@@ -1362,8 +1362,8 @@ pure fn effect_clone_texts(src List[Text]) List[Text] {
 }
 
 pure fn effect_is_allocating_method(mname Text) Bool {
-    mname.match("push" | "push_int" | "push_line" | "push_char" | "push_byte" | "append" | "concat" | "clone"
-        | "replace_all" | "split" | "slice" | "to_string" | "finish" | "insert" | "lines" | "to_bytes")
+    mname.match("push" | "push_int" | "push_line" | "push_char" | "push_byte" | "push_text" | "append" | "concat"
+        | "clone" | "replace_all" | "split" | "slice" | "to_string" | "finish" | "insert" | "lines" | "to_bytes")
 }
 pure fn effect_is_bigint_ty(h Text) Bool { h == "BigInt" || h.ends_with(".BigInt") }
 pure fn effect_is_bigint_method(m Text) Bool {

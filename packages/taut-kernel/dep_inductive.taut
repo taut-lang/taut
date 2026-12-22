@@ -61,7 +61,12 @@ impl DepIndVerifier {
         ind_name Text,
         field_ty TermId,
         depth Int
-    ) Result[Bool, KernelErr] {
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => depth <= 128
+        Err(_) => true
+    }
+    {
         if depth > 128 {
             return Err(KernelErr.new(FuelExhausted, "strict positivity recursion depth exceeded"))
         }
@@ -82,7 +87,10 @@ impl DepIndVerifier {
             ctx2.push_var(fv, nd.name, nd.t0)
             let fv_t = kernel.terms.mk_fvar(fv)
             let cod_f = kernel.terms.subst(nd.t1, 0, fv_t, 0)
-            return DepIndVerifier.check_strict_positivity(kernel, ctx2, ind_name, cod_f, step_inc(depth))
+            match DepIndVerifier.check_strict_positivity(kernel, ctx2, ind_name, cod_f, step_inc(depth)) {
+                Ok(_) => { return Ok(true) }
+                Err(e) => { return Err(e) }
+            }
         }
 
         let (head, args) = kernel.terms.split_app(w)
@@ -119,7 +127,12 @@ impl DepIndVerifier {
         ctx LocalCtx,
         ind_name Text,
         field_ty TermId
-    ) Bool {
+    ) Bool
+        ensures ind_name.len() == 0 => !result
+    {
+        if ind_name.len() == 0 {
+            return false
+        }
         match kernel.whnf(ctx, field_ty, if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }) {
             Err(_) => false
             Ok(w) => {
@@ -138,7 +151,12 @@ impl DepIndVerifier {
     pub pure fn add_inductive(
         inout kernel DepKernel,
         decl DepIndInput
-    ) Result[Bool, KernelErr] {
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => kernel.entries.len() >= 1
+        Err(_) => true
+    }
+    {
         if kernel.has_entry(decl.name) {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate inductive declaration `" ++ decl.name ++ "`"))
         }
@@ -547,7 +565,12 @@ impl DepIndVerifier {
         index TermId,
         target_fv FVarId,
         depth Int
-    ) Result[Bool, KernelErr] {
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => target_fv.raw() >= 0
+        Err(_) => true
+    }
+    {
         if depth > 16 {
             return Ok(false)
         }
@@ -633,7 +656,9 @@ impl DepIndVerifier {
         index_fvs List[ParamBinder],
         parsed_ctors List[ParsedCtor],
         can_large_elim Bool
-    ) DepEnvEntry {
+    ) DepEnvEntry
+        ensures result.num_fields == 0 && !result.is_theorem && !result.is_subsingleton_prop
+    {
         var rec_lparams List[Text] = []
         var elim_level = LevelId.from(0)
         if can_large_elim {
@@ -818,7 +843,12 @@ impl DepIndVerifier {
     // 3. Standard Prelude (`Nat`, `Eq`, `False`, `True`, `And`, `Or`)
     // =========================================================================
 
-    pub pure fn add_std_prelude(inout kernel DepKernel) Result[Bool, KernelErr] {
+    pub pure fn add_std_prelude(inout kernel DepKernel) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => kernel.entries.len() >= 1
+        Err(_) => true
+    }
+    {
         let empty_lp List[Text] = []
         let prop = kernel.terms.mk_prop()
         let type0 = kernel.mk_type0()
@@ -909,7 +939,7 @@ impl DepIndVerifier {
         let or_inr_h = kernel.terms.mk_pi("h", b0, or_ret)
         let or_inr_q = kernel.terms.mk_pi("Q", prop, or_inr_h)
         let or_inr_ty = kernel.terms.mk_pi("P", prop, or_inr_q)
-        DepIndVerifier.add_inductive(
+        match DepIndVerifier.add_inductive(
             kernel,
             DepIndInput.new(
                 "Or",
@@ -918,6 +948,14 @@ impl DepIndVerifier {
                 or_ty,
                 [DepCtorInput.new("Or.inl", or_inl_ty), DepCtorInput.new("Or.inr", or_inr_ty)]
             )
-        )
+        ) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {
+                if kernel.entries.len() == 0 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "prelude registration invariant violated"))
+                }
+                Ok(true)
+            }
+        }
     }
 }

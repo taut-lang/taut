@@ -4653,3 +4653,85 @@ fn test_s8_expr_density_verify_option_try_let_else_repr_enum_eq_and_negatives() 
     let r_ec = PureVerifier.check_source(neg_enum_cex, false)
     testing.assert_true(!r_ec.ok && r_ec.has_code(DiagCode.E0414), "NEG: contradictory assert m == Mode.Safe when m == Mode.Fast MUST fail E0414")
 }
+
+@test
+fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
+    // 1. Exhaustive `@ffi.repr` unit-enum `match` (`pre_arm_env` soundness): true ensures passes, false ensures MUST fail closed!
+    let enum_pos = "@ffi.repr(UInt8)\npub enum Tri { A = 0\n B = 1\n C = 2 }\npub pure fn tri_val(t Tri) Int\n    ensures result >= 1 && result <= 3\n{\n    match t {\n        Tri.A => 1\n        Tri.B => 2\n        Tri.C => 3\n    }\n}\n"
+    let r_ep = PureVerifier.check_source(enum_pos, true)
+    testing.assert_true(r_ep.ok && r_ep.all_clauses_proved(), "POS: exhaustive @ffi.repr match with true ensures must pass")
+
+    let enum_neg = "@ffi.repr(UInt8)\npub enum Tri { A = 0\n B = 1\n C = 2 }\npub pure fn tri_bad(t Tri) Int\n    ensures result == 99\n{\n    match t {\n        Tri.A => 1\n        Tri.B => 2\n        Tri.C => 3\n    }\n}\n"
+    let r_en = PureVerifier.check_source(enum_neg, true)
+    testing.assert_true(!r_en.ok && r_en.has_code(DiagCode.E0414), "NEG: exhaustive @ffi.repr match with false ensures MUST fail E0414")
+
+    // 2. Coupled loop difference-bound shifting (`preserve_rel_le_on_unit_inc` + `local_rel_le` in `eval_while_step_once`) + `ExTupleIdx`
+    let loop_pos = "pub pure fn peel_ok(flag Bool) (Int, Int)\n    ensures result.1 >= 0 && result.1 <= 128\n{\n    var k = 0\n    var guard = 0\n    while guard < 128\n        invariant guard >= 0 && k >= 0 && k <= guard && k <= 128 && guard <= 128\n    {\n        if flag { k = k + 1 } else { break }\n        guard = guard + 1\n    }\n    (0, k)\n}\n"
+    let r_lp = PureVerifier.check_source(loop_pos, true)
+    testing.assert_true(r_lp.ok && r_lp.all_clauses_proved(), "POS: coupled loop k <= guard && guard < 128 with tuple ensures must pass")
+
+    let loop_neg_step = "pub pure fn peel_bad(flag Bool) (Int, Int)\n    ensures result.1 >= 0 && result.1 <= 128\n{\n    var k = 0\n    var guard = 0\n    while guard < 128\n        invariant guard >= 0 && k >= 0 && k <= guard && k <= 128 && guard <= 128\n    {\n        if flag { k = k + 2 } else { break }\n        guard = guard + 1\n    }\n    (0, k)\n}\n"
+    let r_lns = PureVerifier.check_source(loop_neg_step, true)
+    testing.assert_true(!r_lns.ok, "NEG: k = k + 2 violating k <= guard <= 128 MUST fail closed")
+
+    let loop_neg_dec = "pub pure fn scan_bad(pos Int, n Int) Int\n    requires pos >= 0 && n >= 0\n    ensures result >= pos\n{\n    var p = pos\n    while p > 0\n        invariant p >= pos\n    {\n        p = p - 1\n    }\n    p\n}\n"
+    let r_lnd = PureVerifier.check_source(loop_neg_dec, true)
+    testing.assert_true(!r_lnd.ok, "NEG: decrementing p = p - 1 claiming ensures result >= pos MUST fail closed")
+
+    let wrong_dir_cd = "pure fn bad_countdown(n Int) Int {\n    var i = n\n    while i > 0 {\n        i = wrapping { i + 1 }\n    }\n    i\n}\n"
+    let r_wdc = PureVerifier.check_source(wrong_dir_cd, false)
+    var has_auto_bad = false
+    var wi = 0
+    while wi < len(r_wdc.proofs) {
+        if r_wdc.proofs[wi].detail.starts_with("auto-counted loop ") { has_auto_bad = true }
+        wi = v_inc(wi)
+    }
+    testing.assert_true(!has_auto_bad, "NEG: upward while i > 0 { i = wrapping { i + 1 } } MUST NOT be auto-counted")
+
+    // 3. Universal arm conjunction on `match result` + record `where` seeding on `Ok(v)`/`Some(v)`
+    let mr_pos = "pub record PosRec { pub n Int\n where n >= 0 }\npub pure fn mk_pos(x Int) Result[PosRec, Text] {\n    if x < 0 { return Err(\"neg\") }\n    Ok(PosRec { n = x })\n}\npub pure fn wrap_pos(x Int) Result[PosRec, Text]\n    ensures match result {\n        Ok(r) => r.n >= 0 && x > 0\n        Err(_) => true\n    }\n{\n    if x <= 0 { return Err(\"nonpos\") }\n    mk_pos(x)\n}\n"
+    let r_mp = PureVerifier.check_source(mr_pos, true)
+    testing.assert_true(r_mp.ok && r_mp.all_clauses_proved(), "POS: delegated Result[PosRec, Text] match result with record where must pass")
+
+    let mr_neg_strong = "pub record PosRec { pub n Int\n where n >= 0 }\npub pure fn mk_pos(x Int) Result[PosRec, Text] {\n    if x < 0 { return Err(\"neg\") }\n    Ok(PosRec { n = x })\n}\npub pure fn wrap_bad(x Int) Result[PosRec, Text]\n    ensures match result {\n        Ok(r) => r.n >= 10\n        Err(_) => true\n    }\n{\n    if x <= 0 { return Err(\"nonpos\") }\n    mk_pos(x)\n}\n"
+    let r_mns = PureVerifier.check_source(mr_neg_strong, true)
+    testing.assert_true(!r_mns.ok, "NEG: Ok(r) => r.n >= 10 stronger than PosRec where n >= 0 MUST fail closed")
+
+    let mr_neg_inexh = "pub pure fn inexh(x Int) Result[Int, Text]\n    ensures match result {\n        Ok(_) => x > 0\n    }\n{\n    if x <= 0 { return Err(\"bad\") }\n    Ok(x)\n}\n"
+    let r_mni = PureVerifier.check_source(mr_neg_inexh, true)
+    testing.assert_true(!r_mni.ok, "NEG: non-exhaustive match result ensures MUST fail closed")
+
+    // 4. Compositional `push` `+1` & verified `inout` method `len == old(len) + 1` + record literal `#len:result.<f>`
+    let arena_pos = "pub record Arena { pub nodes List[Int]\n where nodes.len() >= 1 }\nimpl Arena {\n    pub pure fn new() Arena\n        ensures result.nodes.len() == 1\n    {\n        var nodes List[Int] = []\n        nodes.push(0)\n        Arena { nodes }\n    }\n    pure fn alloc(inout self, v Int) Int\n        ensures self.nodes.len() == old(self.nodes.len()) + 1\n        ensures result == old(self.nodes.len())\n    {\n        let id = self.nodes.len()\n        self.nodes.push(v)\n        id\n    }\n    pub pure fn mk(inout self, v Int) Int\n        ensures self.nodes.len() == old(self.nodes.len()) + 1\n        ensures result == old(self.nodes.len())\n    {\n        self.alloc(v)\n    }\n}\n"
+    let r_ap = PureVerifier.check_source(arena_pos, true)
+    testing.assert_true(r_ap.ok && r_ap.all_clauses_proved(), "POS: Arena.new/alloc/mk len == old(len) + 1 and result == old(len) must pass")
+
+    let arena_neg_dbl = "pub record Arena { pub nodes List[Int]\n where nodes.len() >= 1 }\nimpl Arena {\n    pub pure fn bad_alloc(inout self, v Int) Int\n        ensures self.nodes.len() == old(self.nodes.len()) + 1\n    {\n        self.nodes.push(v)\n        self.nodes.push(v)\n        0\n    }\n}\n"
+    let r_and = PureVerifier.check_source(arena_neg_dbl, true)
+    testing.assert_true(!r_and.ok, "NEG: double push claiming len == old(len) + 1 MUST fail closed")
+
+    let arena_neg_lit = "pub record Arena { pub nodes List[Int] }\nimpl Arena {\n    pub pure fn bad_new() Arena\n        ensures result.nodes.len() == 2\n    {\n        var nodes List[Int] = []\n        nodes.push(0)\n        Arena { nodes }\n    }\n}\n"
+    let r_anl = PureVerifier.check_source(arena_neg_lit, true)
+    testing.assert_true(!r_anl.ok && r_anl.has_code(DiagCode.E0414), "NEG: 1-elem record literal claiming result.nodes.len() == 2 MUST fail E0414")
+
+    // 5. Leading pure `StLet` before `depth > K` in `analyze_bounded_recursion` + recursive-let negative control
+    let rec_pos = "pure fn scan_rec_ok(s Text, depth Int) Int {\n    let n = s.len()\n    if depth > 64 || n == 0 { return 0 }\n    scan_rec_ok(s, depth + 1)\n}\n"
+    let r_rp = PureVerifier.check_source(rec_pos, true)
+    var has_rec_ok = false
+    var ri = 0
+    while ri < len(r_rp.proofs) {
+        if r_rp.proofs[ri].detail.starts_with("auto-bounded recursion `scan_rec_ok`") { has_rec_ok = true }
+        ri = v_inc(ri)
+    }
+    testing.assert_true(r_rp.ok && has_rec_ok, "POS: pure StLet before depth > 64 guard must certify auto-bounded recursion")
+
+    let rec_neg = "pure fn scan_rec_bad(s Text, depth Int) Int {\n    let x = scan_rec_bad(s, depth)\n    if depth > 64 { return x }\n    scan_rec_bad(s, depth + 1)\n}\n"
+    let r_rn = PureVerifier.check_source(rec_neg, true)
+    var has_rec_bad = false
+    var rni = 0
+    while rni < len(r_rn.proofs) {
+        if r_rn.proofs[rni].detail.starts_with("auto-bounded recursion `scan_rec_bad`") { has_rec_bad = true }
+        rni = v_inc(rni)
+    }
+    testing.assert_true(!has_rec_bad, "NEG: recursive call in leading StLet before depth guard MUST NOT certify auto-bounded recursion")
+}

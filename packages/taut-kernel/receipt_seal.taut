@@ -6,6 +6,7 @@
 import std.crypto
 import std.encoding.json
 import std.text
+import std.verify
 
 // =========================================================================
 // 1. Exhaustive `@deny(wildcard_match)` `json.JsonValue` Helpers
@@ -31,23 +32,34 @@ pub pure fn is_ascii_ws(b Int) Bool {
     b.match(32 | 9 | 10 | 13)
 }
 
-pub pure fn is_blank_text(s Text) Bool {
+pub pure fn is_blank_text(s Text) Bool
+    ensures s.len() == 0 => result
+{
+    if s.len() == 0 {
+        return true
+    }
     let n = s.len()
     var i = 0
-    while i < n {
+    var blank = true
+    while i < n
+        invariant s.len() > 0
+    {
         if !is_ascii_ws(s.byte_at(i)) {
-            return false
+            blank = false
+            break
         }
         i = step_inc(i)
     }
-    true
+    blank
 }
 
-pub pure fn has_outer_whitespace(s Text) Bool {
-    let n = s.len()
-    if n == 0 {
+pub pure fn has_outer_whitespace(s Text) Bool
+    ensures s.len() == 0 => !result
+{
+    if s.len() == 0 {
         return false
     }
+    let n = s.len()
     let last = wrapping { n - 1 }
     if last < 0 || last >= n {
         return false
@@ -55,17 +67,22 @@ pub pure fn has_outer_whitespace(s Text) Bool {
     is_ascii_ws(s.byte_at(0)) || is_ascii_ws(s.byte_at(last))
 }
 
-pub pure fn ascii_trim_lower(s Text) Text {
+pub pure fn ascii_trim_lower(s Text) Text
+    ensures s.len() == 0 => result.len() == 0
+{
+    if s.len() == 0 {
+        return s
+    }
     let n = s.len()
     var lo = 0
     while lo < n && is_ascii_ws(s.byte_at(lo))
-        invariant lo >= 0 && lo <= n
+        invariant lo >= 0 && lo <= n && s.len() > 0
     {
         lo += 1
     }
     var hi = n
     while hi > lo && hi > 0
-        invariant hi >= lo && lo >= 0
+        invariant hi >= lo && lo >= 0 && s.len() > 0
     {
         let prev = hi - 1
         if prev < n && is_ascii_ws(s.byte_at(prev)) {
@@ -76,7 +93,9 @@ pub pure fn ascii_trim_lower(s Text) Text {
     }
     var tb = text.TextBuilder.new()
     var i = lo
-    while i < hi && i < n {
+    while i < hi && i < n
+        invariant s.len() > 0
+    {
         let b = s.byte_at(i)
         if b >= 65 && b <= 90 {
             let low = wrapping { b + 32 }
@@ -131,7 +150,7 @@ pure fn strict_skip_ws(s Text, pos JsonByteOff) JsonByteOff
     while p < n && is_ascii_ws(s.byte_at(p))
         invariant p >= pos.raw()
     {
-        p = step_inc(p)
+        p = p + 1
     }
     JsonByteOff.from(p)
 }
@@ -293,6 +312,10 @@ pure fn strict_match_lit(s Text, pos JsonByteOff, lit Text) Result[JsonByteOff, 
 
 pure fn strict_scan_value(s Text, pos JsonByteOff, depth Int) Result[JsonByteOff, KernelErr]
     requires depth >= 0
+    ensures match result {
+    Ok(_) => depth <= 64
+    Err(_) => true
+}
 {
     if depth > 64 {
         return Err(KernelErr.new(InvalidFormat, "JSON nesting depth exceeded"))
@@ -308,23 +331,37 @@ pure fn strict_scan_value(s Text, pos JsonByteOff, depth Int) Result[JsonByteOff
         return Ok(end)
     }
     if ch == 116 {
-        return strict_match_lit(s, p0, "true")
+        match strict_match_lit(s, p0, "true") {
+            Ok(e) => { return Ok(e) }
+            Err(err) => { return Err(err) }
+        }
     }
     if ch == 102 {
-        return strict_match_lit(s, p0, "false")
+        match strict_match_lit(s, p0, "false") {
+            Ok(e) => { return Ok(e) }
+            Err(err) => { return Err(err) }
+        }
     }
     if ch == 110 {
-        return strict_match_lit(s, p0, "null")
+        match strict_match_lit(s, p0, "null") {
+            Ok(e) => { return Ok(e) }
+            Err(err) => { return Err(err) }
+        }
     }
     if ch == 45 || (ch >= 48 && ch <= 57) {
-        return strict_scan_number(s, p0)
+        match strict_scan_number(s, p0) {
+            Ok(e) => { return Ok(e) }
+            Err(err) => { return Err(err) }
+        }
     }
     if ch == 91 {
         var p = strict_skip_ws(s, JsonByteOff.from(step_inc(p0.raw())))
         if p.raw() < n && s.byte_at(p.raw()) == 93 {
             return Ok(JsonByteOff.from(step_inc(p.raw())))
         }
-        while true {
+        while true
+            invariant p.raw() >= 0 && depth <= 64
+        {
             let np = strict_scan_value(s, p, step_inc(depth))?
             p = strict_skip_ws(s, np)
             if p.raw() < n && s.byte_at(p.raw()) == 44 {
@@ -342,7 +379,9 @@ pure fn strict_scan_value(s Text, pos JsonByteOff, depth Int) Result[JsonByteOff
             return Ok(JsonByteOff.from(step_inc(p.raw())))
         }
         var keys List[Text] = []
-        while true {
+        while true
+            invariant p.raw() >= 0 && depth <= 64
+        {
             let (k, kend) = strict_scan_string(s, p)?
             if text_list_contains(keys, k) {
                 return Err(KernelErr.new(InvalidFormat, "duplicate JSON object key `" ++ k ++ "`"))
@@ -368,7 +407,15 @@ pure fn strict_scan_value(s Text, pos JsonByteOff, depth Int) Result[JsonByteOff
 
 /// Validates strict RFC-8259 JSON syntax (forbidding duplicate keys, leading-zero numbers,
 /// negative-zero integers `-0`, and unpaired UTF-16 surrogates).
-pub pure fn validate_strict_json_syntax(raw Text) Result[Bool, KernelErr] {
+pub pure fn validate_strict_json_syntax(raw Text) Result[Bool, KernelErr]
+    ensures match result {
+    Ok(_) => raw.len() > 0
+    Err(_) => true
+}
+{
+    if raw.len() == 0 {
+        return Err(KernelErr.new(InvalidFormat, "empty JSON input"))
+    }
     let end = strict_scan_value(raw, JsonByteOff.from(0), 0)?
     let tail = strict_skip_ws(raw, end)
     if tail.raw() != raw.len() {
@@ -464,9 +511,18 @@ impl ReceiptSealVerifier {
             None => {}
         }
         match cur.get("property_endpoints") {
-            Some(pv) => if (match json_as_array_strict(pv) { Some(arr) => arr.len() > 0, None => false }) {
-                let pe_str = match ReceiptCanonicalizer.canon_property_endpoints(pv) { Ok(c) => c, Err(_) => serde_rewrite_fallback_str(pv.stringify()) }
-                cur = cur.set("property_endpoints_sha256", json.JStr(crypto.crypto_sha256_hex(pe_str)))
+            Some(pv) => {
+                let has_pe = match json_as_array_strict(pv) {
+                    Some(arr) => arr.len() > 0
+                    None => false
+                }
+                if has_pe {
+                    let pe_str = match ReceiptCanonicalizer.canon_property_endpoints(pv) {
+                        Ok(c) => c
+                        Err(_) => serde_rewrite_fallback_str(pv.stringify())
+                    }
+                    cur = cur.set("property_endpoints_sha256", json.JStr(crypto.crypto_sha256_hex(pe_str)))
+                }
             }
             None => {}
         }
@@ -474,7 +530,9 @@ impl ReceiptSealVerifier {
         cur.set("receipt_sha256", json.JStr(outer))
     }
 
-    pub pure fn verify_seals(root json.JsonValue) CheckResult {
+    pub pure fn verify_seals(root json.JsonValue) CheckResult
+        ensures result.checks >= 0
+    {
         ReceiptSealVerifier.verify_seals_with_mode(root, false)
     }
 
@@ -482,7 +540,9 @@ impl ReceiptSealVerifier {
     /// `layer_coverage_sha256`, `spec_surface_sha256`, `assumptions_sha256`) fail-closed.
     /// Full compiler receipts and `--strict` mode require both `spec_surface` + digest
     /// and `assumptions` + digest.
-    pub pure fn verify_seals_with_mode(root json.JsonValue, strict Bool) CheckResult {
+    pub pure fn verify_seals_with_mode(root json.JsonValue, strict Bool) CheckResult
+        ensures result.checks >= 0
+    {
         let sha = root.get_str("receipt_sha256") ?? return CheckResult.rejected(
             InvalidFormat,
             "missing `receipt_sha256`"

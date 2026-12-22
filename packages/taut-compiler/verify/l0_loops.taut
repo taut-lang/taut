@@ -220,7 +220,14 @@ impl L0Verifier {
 
     /// Seeds tracked container lengths & symbolic `i == len(arr)` / `i <= len(arr)` bounds for `let/var name = init`.
     pure fn seed_binding_lengths(self, arena syntax.AstArena, name Text, init_eid syntax.ExprId, inout env L0Env) {
-        match extract_len_target_name(arena, init_eid) {
+        let len_src = match arena_get_expr(arena, init_eid) {
+            Some(in0) => if in0.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                && in0.text == "from" && len(in0.args) == 1 && env.allows_nominal_from_identity(arena, in0.lhs) {
+                in0.args[0]
+            } else { init_eid }
+            None => init_eid
+        }
+        match extract_len_target_name(arena, len_src) {
             Some(aname) => { env.add_eq_len(name, aname) }
             None => {}
         }
@@ -655,7 +662,7 @@ impl L0Verifier {
         env.mark_mutated(arr_key)
         var next_iv = cur
         if en.text == "push" {
-            env.invalidate_arr_eq_len(arr_key)
+            record_push_old_len_delta(arr_key, env)
             let nlo = if cur.lo < MAX_ALLOC_LEN { wrapping { cur.lo + 1 } } else { MAX_ALLOC_LEN }
             let nhi = if cur.hi < MAX_ALLOC_LEN { wrapping { cur.hi + 1 } } else { MAX_ALLOC_LEN }
             next_iv = Interval.range(nlo, nhi)
@@ -1008,7 +1015,8 @@ impl L0Verifier {
                         if !el_nm.is_empty() {
                             scrut_ok_ty = types.get(self.lookup_ty_id_by_name(el_nm, types))
                         }
-                    } else if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && ln.text == "to_int" {
+                    } else if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                        && ln.text.match("to_int" | "as_int" | "get_int" | "get_int_opt") {
                         scrut_ok_ty = types.get(types.ty_int())
                     }
                 }
@@ -1036,6 +1044,7 @@ impl L0Verifier {
                     }
                 }
             } else {
+                let pre_arm_env = rem_env.clone_env()
                 var arm_env = rem_env.clone_env()
                 narrow_match_repr_enum_arm(arena, en.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
                 let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
@@ -1057,13 +1066,31 @@ impl L0Verifier {
                     self.set_active_var_ty(pat_binds[pbi_clr], "Any")
                     pbi_clr = v_inc(pbi_clr)
                 }
-                if !scrut_ok_ty.name.is_empty() && scrut_ok_ty.name != "Any" && arm.pat.is_some() {
+                if arm.pat.is_some() {
                     match arena_get_pat(arena, arm.pat) {
                         Some(pn) => {
                             if pn.kind.tag() == syntax.PatKind.PatVariant.tag()
                                 && (pn.name == "Some" || pn.name == "Ok")
                                 && len(pn.sub_pats) == 1 {
-                                self.seed_pat_binding_ty(arena, pn.sub_pats[0], scrut_ok_ty, arm_env, types, 0)
+                                if !scrut_ok_ty.name.is_empty() && scrut_ok_ty.name != "Any" {
+                                    self.seed_pat_binding_ty(arena, pn.sub_pats[0], scrut_ok_ty, arm_env, types, 0)
+                                }
+                                let tup_ts = resolve_call_opt_tuple_elem_types(arena, en.lhs, types)
+                                if len(tup_ts) >= 2 {
+                                    match arena_get_pat(arena, pn.sub_pats[0]) {
+                                        Some(tpn) => if tpn.kind.tag() == syntax.PatKind.PatTuple.tag()
+                                            && len(tpn.sub_pats) == len(tup_ts) {
+                                            var tpi = 0
+                                            while tpi < len(tup_ts) {
+                                                self.seed_pat_binding_ty(
+                                                    arena, tpn.sub_pats[tpi], types.get(tup_ts[tpi]), arm_env, types, 0
+                                                )
+                                                tpi = v_inc(tpi)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
                             }
                         }
                         None => {}
@@ -1087,7 +1114,7 @@ impl L0Verifier {
                 self.active_var_tids = saved_vtid_arm
                 let arm_div = expr_diverges_all_paths(arena, arm.body, 0) || arm_env.is_unreachable()
                 if !arm_div {
-                    var arm_out = rem_env.clone_env()
+                    var arm_out = pre_arm_env.clone_env()
                     arm_out.commit_block_scope(arm_env, pat_binds, [])
                     if !has_reachable {
                         joined_env = arm_out
@@ -1340,9 +1367,15 @@ impl L0Verifier {
                 let fkey = var_name ++ "." ++ fnm
                 let fiv = self.eval_expr_silent(arena, en.args[fi], pre_env, types)
                 env.set(fkey, fiv)
+                match expr_arr_key_in_env(arena, en.args[fi], pre_env) {
+                    Some(src_fk) => { env.set_len(fkey, pre_env.get_len(src_fk)) }
+                    None => {}
+                }
                 match arena_get_expr(arena, en.args[fi]) {
                     Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExBool.tag() {
                         env.set_bool_fact(fkey, fe.text == "true")
+                    } else if fe.kind.tag() == syntax.ExprKind.ExList.tag() {
+                        env.set_len(fkey, Interval.point(len(fe.args)))
                     }
                     None => {}
                 }

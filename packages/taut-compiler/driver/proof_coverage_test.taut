@@ -661,3 +661,120 @@ pub fn main() Int {
 
     remove_temp_dir_best_effort(tmp)
 }
+
+@test
+fn test_taut_kernel_all_18_modules_100pct_default_on_coverage() {
+    let root = cov_test_repo_root()
+    let kernel_files = [
+        "packages/taut-kernel/bv_bounds.taut",
+        "packages/taut-kernel/dep_check.taut",
+        "packages/taut-kernel/dep_codec.taut",
+        "packages/taut-kernel/dep_guard.taut",
+        "packages/taut-kernel/dep_inductive.taut",
+        "packages/taut-kernel/dep_kernel.taut",
+        "packages/taut-kernel/dep_level.taut",
+        "packages/taut-kernel/euf.taut",
+        "packages/taut-kernel/farkas.taut",
+        "packages/taut-kernel/main.taut",
+        "packages/taut-kernel/receipt.taut",
+        "packages/taut-kernel/receipt_canon.taut",
+        "packages/taut-kernel/receipt_coverage.taut",
+        "packages/taut-kernel/receipt_seal.taut",
+        "packages/taut-kernel/receipt_types.taut",
+        "packages/taut-kernel/spec_mutate.taut",
+        "packages/taut-kernel/trust_report.taut",
+        "packages/taut-kernel/types.taut",
+    ]
+    var tot_fns = 0
+    var tot_auto = 0
+    var tot_tr = 0
+    var tot_ext = 0
+    var tot_need = 0
+    var fi = 0
+    while fi < len(kernel_files) {
+        let rel = kernel_files[fi]
+        let cov = match ProofCoverageReporter.analyze_file(loader.PathUtil.join(root, rel), CompileOptions.default()) {
+            Ok(r) => r
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert cov.total_fns > 0
+        assert cov.needs_proof == 0
+        assert cov.full_coverage_ok
+        assert cov.require_full_coverage().is_ok()
+        var ei = 0
+        while ei < len(cov.entries) {
+            assert cov.entries[ei].bucket.tag() != ProofCoverageBucket.NeedsProofOrSpec.tag()
+            assert cov.entries[ei].gap_reason.tag() != CoverageGapReason.UnprovedObligation.tag()
+            ei = d_inc(ei)
+        }
+        tot_fns = d_add(tot_fns, cov.total_fns)
+        tot_auto = d_add(tot_auto, cov.auto_proved)
+        tot_tr = d_add(tot_tr, cov.transparent_pure_defs)
+        tot_ext = d_add(tot_ext, cov.external_lean)
+        tot_need = d_add(tot_need, cov.needs_proof)
+        fi = d_inc(fi)
+    }
+    assert tot_fns >= 440 && tot_need == 0 && d_add(tot_auto, tot_ext) == tot_fns && tot_ext == 16
+
+    // Adversarial negative controls for pure JSON/hash formatters, nested enum matchers, & method shadowing:
+    let neg_fmt_src = """
+import std.crypto
+import std.encoding.json
+import std.text
+pub record Good { pub x Int }
+impl Good {
+    pub pure fn val(self) Int ensures result == self.x { self.x }
+}
+pub record Bad { pub x Int }
+impl Bad {
+    pub pure fn val(self) Int { self.x + 1 }
+}
+pub pure fn bad_json_arith(x Int) Text {
+    json.JsonValue.object().set("v", json.JInt(x + 1)).stringify()
+}
+pub pure fn bad_json_shadow_call(b Bad) Text {
+    json.JsonValue.object().set("v", json.JInt(b.val())).stringify()
+}
+pub pure fn bad_json_unsafe(x Int) Text {
+    unsafe { json.JsonValue.object().set("v", json.JInt(x)).stringify() }
+}
+pub pure fn bad_nested_match_arith(opt Option[Int], flag Bool) Int {
+    match opt {
+        None => 0
+        Some(v) => match flag {
+            true => v + 1
+            false => v
+        }
+    }
+}
+pub pure fn bad_hash_arith(x Int) Text {
+    crypto.crypto_sha256_hex(text.from_int(x + 1))
+}
+pub pure fn bad_json_assign(x Int) json.JsonValue {
+    var y = x
+    y = x + 1
+    json.JInt(y)
+}
+"""
+    let cov_neg = match ProofCoverageReporter.analyze_source("neg_json_cov.taut", neg_fmt_src, root, true) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !cov_neg.full_coverage_ok && cov_neg.require_full_coverage().is_err()
+    // Good.val is proved (1); Bad.val, bad_json_arith, bad_json_shadow_call, bad_json_unsafe,
+    // bad_nested_match_arith, bad_hash_arith, bad_json_assign MUST ALL fail closed (7)!
+    assert cov_neg.total_fns == 8 && cov_neg.auto_proved == 1 && cov_neg.needs_proof == 7
+    assert cov_neg.entries[1].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[2].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[3].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[4].gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+    assert cov_neg.entries[5].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+}

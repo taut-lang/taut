@@ -758,8 +758,10 @@ impl L0Env {
             self.set_sym_len_lin(kept_slls[ksi].name, kept_slls[ksi].lin)
             ksi = v_inc(ksi)
         }
-        // Preserve outer `local_rel_le` facts across inner blocks/loops ONLY when neither endpoint
-        // was shadowed or directly written AND `child` itself still proves the same-or-tighter bound!
+        // Preserve outer `local_rel_le` facts across inner blocks/loops AND commit freshly proved
+        // post-mutation `child.ext.local_rel_le` bounds for non-shadowed outer variables (every write
+        // inside `child` already scrubbed stale entries via `clear_for_key`, and write-then-shadow vars
+        // are excluded by `local_decls`).
         var pri = 0
         while pri < len(pre_lrls) {
             let r = pre_lrls[pri]
@@ -778,6 +780,18 @@ impl L0Env {
                 }
             }
             pri = v_inc(pri)
+        }
+        var crj = 0
+        while crj < len(child.ext.local_rel_le) {
+            let cr = child.ext.local_rel_le[crj]
+            let clr = key_root_ident(cr.lhs)
+            let crr = key_root_ident(cr.rhs)
+            if !list_has_text(local_decls, clr) && !list_has_text(local_decls, crr)
+                && (self.has_binding(cr.lhs) || self.has_binding(clr))
+                && (self.has_binding(cr.rhs) || self.has_binding(crr)) {
+                self.add_local_rel_le(cr.lhs, cr.rhs, cr.max_diff)
+            }
+            crj = v_inc(crj)
         }
         // Preserve outer `local_sym_lin` bindings ONLY when neither target nor RHS vars were shadowed
         // or directly written AND `child` itself still holds the exact same linear binding!
@@ -931,17 +945,26 @@ pure fn collect_counted_loop_guards(
         Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
         None => ""
     }
-    // Two-pointer shrinking `hi > lo` (`lo < hi`) where BOTH `lo` and `hi` are distinct variables and `lo >= 0`
-    if !inc && !ctr.is_empty() {
+    // Two-pointer shrinking `hi > lo` (`lo < hi`) or constant countdown `i > C` (`C >= 0`)
+    if !inc {
         let hi_var = match arena_get_expr(a, rhs_e) {
             Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { "" }
             None => ""
         }
         if !hi_var.is_empty() && hi_var != ctr {
-            let lo_iv = env.get(ctr)
             let hi_iv = env.get(hi_var)
-            if !lo_iv.empty && lo_iv.lo >= 0 && !hi_iv.empty && hi_iv.lo >= 0 {
-                out.push(CountedLoopInfo { ctr = hi_var, arr = "", lim = ctr, inclusive = false, lim_hi = hi_iv.hi, is_const_lim = false, is_twoptr_dec = true })
+            if !ctr.is_empty() {
+                let lo_iv = env.get(ctr)
+                if !lo_iv.empty && lo_iv.lo >= 0 && !hi_iv.empty && hi_iv.lo >= 0 {
+                    out.push(CountedLoopInfo { ctr = hi_var, arr = "", lim = ctr, inclusive = false, lim_hi = hi_iv.hi, is_const_lim = false, is_twoptr_dec = true })
+                }
+            } else {
+                match eval_const_int_expr(a, lhs_e, 0) {
+                    Some(c) => if c == 0 && !hi_iv.empty && hi_iv.lo >= 0 && env.has_any_eq_len_idx(hi_var) {
+                        out.push(CountedLoopInfo { ctr = hi_var, arr = "", lim = text.from_int(c), inclusive = false, lim_hi = hi_iv.hi, is_const_lim = true, is_twoptr_dec = true })
+                    }
+                    None => {}
+                }
             }
         }
     }
@@ -1095,7 +1118,7 @@ pure fn stmts_uncond_unit_step_ctr(
                             if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
                                 match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
                             } else if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
-                                match_unit_dec_expr(a, st.expr, ctr)
+                                match_unit_dec_with_pos_dec(a, st.expr, ctr, av, uinc)
                             } else { false }
                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                             match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
@@ -1325,7 +1348,7 @@ impl L0Verifier {
                 if !ce.empty && ce.lo >= 0 && lim_ok {
                     let ur = stmts_uncond_unit_step_ctr(
                         a, st.body, info.ctr, 0, true, false,
-                        self.active_var_names, self.unit_inc_fns, self.frame_summaries,
+                        self.active_var_names, self.pos_dec_fns, self.frame_summaries,
                         self.non_inout_fns, self.has_inout_fns, 0
                     )
                     if ur.0 && (ur.1 == 1 || ur.1 == -1) {
@@ -1382,11 +1405,7 @@ impl L0Verifier {
     /// increments `depth` by `+1` (or verified unit-inc) and `depth` is never mutated in the body.
     pub pure fn analyze_bounded_recursion(inout self, a syntax.AstArena, d syntax.DeclNode) {
         if !d.is_pure || d.is_unsafe || len(d.body) == 0 || len(d.params) == 0 { return }
-        let s0 = match arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return } }
-        if s0.kind.tag() != syntax.StmtKind.StExpr.tag() { return }
-        let ife = match arena_get_expr(a, s0.expr) { Some(v) => v, None => { return } }
-        if ife.kind.tag() != syntax.ExprKind.ExIf.tag() || ife.rhs.is_some()
-            || !stmt_list_diverges_all_paths(a, ife.stmts, 0) { return }
+        let ife = match find_rec_depth_guard_if(a, d) { Some(v) => v, None => { return } }
         let beff = summarize_stmts_effects_with_tables(
             a,
             d.body,

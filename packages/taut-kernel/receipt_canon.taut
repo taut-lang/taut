@@ -21,7 +21,7 @@ pure fn serde_hex_nibble(n Int) Int
 
 /// Appends a JSON string literal with exact Rust `serde_json` escaping (`\b`, `\f`,
 /// `\n`, `\r`, `\t`, `\"`, `\\`, `\u00xx`, and verbatim UTF-8 for bytes >= 0x20).
-pub pure fn serde_push_str(inout b text.TextBuilder, s Text) {
+pure fn serde_push_str(b text.TextBuilder, s Text) {
     b.push_byte(34)
     let n = s.len()
     var i = 0
@@ -55,7 +55,7 @@ pub pure fn serde_push_str(inout b text.TextBuilder, s Text) {
     b.push_byte(34)
 }
 
-pure fn serde_push_key(inout b text.TextBuilder, key Text, first Bool) {
+pure fn serde_push_key(b text.TextBuilder, key Text, first Bool) {
     if !first {
         b.push_byte(44)
     }
@@ -63,7 +63,7 @@ pure fn serde_push_key(inout b text.TextBuilder, key Text, first Bool) {
     b.push_byte(58)
 }
 
-pure fn serde_push_bool(inout b text.TextBuilder, v Bool) {
+pure fn serde_push_bool(b text.TextBuilder, v Bool) {
     if v {
         b.push("true")
     } else {
@@ -71,7 +71,7 @@ pure fn serde_push_bool(inout b text.TextBuilder, v Bool) {
     }
 }
 
-pure fn serde_push_str_list(inout b text.TextBuilder, xs List[Text]) {
+pure fn serde_push_str_list(b text.TextBuilder, xs List[Text]) {
     b.push_byte(91)
     var i = 0
     while i < xs.len() {
@@ -89,7 +89,11 @@ pure fn serde_rewrite_fallback_str(raw Text) Text {
 }
 
 @deny(wildcard_match)
-pure fn serde_push_json_val(inout b text.TextBuilder, v json.JsonValue) {
+pure fn serde_push_json_val_depth(b text.TextBuilder, v json.JsonValue, depth Int) {
+    if depth > 64 {
+        b.push("null")
+        return
+    }
     match v {
         json.JNull => { b.push("null") }
         json.JBool(flag) => { serde_push_bool(b, flag) }
@@ -103,7 +107,7 @@ pure fn serde_push_json_val(inout b text.TextBuilder, v json.JsonValue) {
                 if i > 0 {
                     b.push_byte(44)
                 }
-                serde_push_json_val(b, items[i])
+                serde_push_json_val_depth(b, items[i], step_inc(depth))
                 i = step_inc(i)
             }
             b.push_byte(93)
@@ -112,6 +116,10 @@ pure fn serde_push_json_val(inout b text.TextBuilder, v json.JsonValue) {
             b.push(serde_rewrite_fallback_str(v.stringify()))
         }
     }
+}
+
+pure fn serde_push_json_val(b text.TextBuilder, v json.JsonValue) {
+    serde_push_json_val_depth(b, v, 0)
 }
 
 // =========================================================================
@@ -176,19 +184,25 @@ pub record ReceiptCanonicalizer {
 
 impl ReceiptCanonicalizer {
     /// True when the receipt carries full compiler-emitted `VerificationReceipt` sections.
-    pub pure fn is_full_compiler_receipt(root json.JsonValue) Bool {
-        root.get("compiler_version").is_some()
-            || root.get("proof_summary").is_some()
-            || root.get("tcb_modules").is_some()
-            || root.get("obligation_classes").is_some()
-            || root.get("function_coverage").is_some()
-            || root.get("lean4_receipt_states").is_some()
-            || root.get("module_breakdown").is_some()
-            || root.get("function_breakdown").is_some()
+    @deny(wildcard_match)
+    pure fn is_full_compiler_receipt(root json.JsonValue) Bool {
+        match root {
+            json.JObj(_) => {
+                root.get("compiler_version").is_some()
+                    || root.get("proof_summary").is_some()
+                    || root.get("tcb_modules").is_some()
+                    || root.get("obligation_classes").is_some()
+                    || root.get("function_coverage").is_some()
+                    || root.get("lean4_receipt_states").is_some()
+                    || root.get("module_breakdown").is_some()
+                    || root.get("function_breakdown").is_some()
+            }
+            json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => false
+        }
     }
 
     /// Canonicalizes `Vec<SpecSurfaceEntry>` in exact Rust declaration order.
-    pub pure fn canon_spec_surface(val json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_spec_surface(val json.JsonValue) Result[Text, KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`spec_surface` must be an array"))
         var b = text.TextBuilder.new()
         b.push_byte(91)
@@ -229,7 +243,7 @@ impl ReceiptCanonicalizer {
     }
 
     /// Canonicalizes `Vec<AssumptionEntry>` in exact Rust declaration order.
-    pub pure fn canon_assumptions(val json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_assumptions(val json.JsonValue) Result[Text, KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`assumptions` must be an array"))
         var b = text.TextBuilder.new()
         b.push_byte(91)
@@ -263,7 +277,7 @@ impl ReceiptCanonicalizer {
         Ok(b.finish())
     }
 
-    pure fn push_skipped_list(inout b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_skipped_list(b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
         b.push_byte(91)
         var i = 0
         while i < arr.len() {
@@ -289,7 +303,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_lean_metrics(inout b text.TextBuilder, lm json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_lean_metrics(b text.TextBuilder, lm json.JsonValue) Result[Bool, KernelErr] {
         let auto_p = get_req_obligation_count(lm, "source_tactic_auto_proved")?
         let open_g = get_req_obligation_count(lm, "source_tactic_open_goals")?
         let rep = get_req_obligation_count(lm, "proof_term_replayed_roots")?
@@ -314,7 +328,7 @@ impl ReceiptCanonicalizer {
     /// defaults (`budget_exhausted=0`, `failed_obligations=0`, `axiom_policy_status="UNCHECKED"`)
     /// and `skip_serializing_if` semantics.
     @deny(wildcard_match)
-    pub pure fn canon_layer_coverage(val json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_layer_coverage(val json.JsonValue) Result[Text, KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`layer_coverage` must be an array"))
         var b = text.TextBuilder.new()
         b.push_byte(91)
@@ -440,7 +454,7 @@ impl ReceiptCanonicalizer {
         Ok(b.finish())
     }
 
-    pure fn push_proof_summary(inout b text.TextBuilder, ps json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_proof_summary(b text.TextBuilder, ps json.JsonValue) Result[Bool, KernelErr] {
         if !json_is_object(ps) {
             return Err(KernelErr.new(InvalidFormat, "`proof_summary` must be an object"))
         }
@@ -476,7 +490,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_paranoid_audit(inout b text.TextBuilder, pa json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_paranoid_audit(b text.TextBuilder, pa json.JsonValue) Result[Bool, KernelErr] {
         if !json_is_object(pa) {
             return Err(KernelErr.new(InvalidFormat, "`paranoid_audit` must be an object"))
         }
@@ -504,7 +518,7 @@ impl ReceiptCanonicalizer {
     }
 
     pure fn push_int_record(
-        inout b text.TextBuilder,
+        b text.TextBuilder,
         opt_obj Option[json.JsonValue],
         keys List[Text],
         ctx Text
@@ -536,7 +550,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_lean4_functions(inout b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_lean4_functions(b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
         b.push_byte(91)
         var i = 0
         while i < arr.len() {
@@ -575,7 +589,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_module_breakdown(inout b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_module_breakdown(b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
         let arr = match opt_val {
             None => []
             Some(v) => json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`module_breakdown` must be an array"))
@@ -620,7 +634,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_function_breakdown(inout b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_function_breakdown(b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
         let arr = match opt_val {
             None => []
             Some(v) => json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`function_breakdown` must be an array"))
@@ -693,7 +707,7 @@ impl ReceiptCanonicalizer {
     }
 
     pure fn push_cost_vector(
-        inout b text.TextBuilder,
+        b text.TextBuilder,
         cv json.JsonValue,
         primary_metric Text,
         expected_val Int,
@@ -744,7 +758,7 @@ impl ReceiptCanonicalizer {
     /// Canonicalizes and validates `OptimalityAuditSection` in exact Rust field order,
     /// enforcing D0 two-sided clamping (`L <= U <= C0`), closed enums, and exact `state_counts`.
     @deny(wildcard_match)
-    pub pure fn push_optimality_section(inout b text.TextBuilder, opt json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_optimality_section(b text.TextBuilder, opt json.JsonValue) Result[Bool, KernelErr] {
         if !json_is_object(opt) {
             return Err(KernelErr.new(InvalidFormat, "`optimality` must be an object"))
         }
@@ -1035,7 +1049,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pub pure fn canon_property_endpoints(val json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_property_endpoints(val json.JsonValue) Result[Text, KernelErr] {
         let eps = PropertyEndpoint.parse_list(val)?; var b = text.TextBuilder.new(); b.push_byte(91); var i = 0
         while i < eps.len() {
             if i > 0 { b.push_byte(44) }
@@ -1048,10 +1062,11 @@ impl ReceiptCanonicalizer {
             serde_push_key(b, "solver_kind", false); serde_push_str(b, e.solver_kind.label())
             b.push_byte(125); i = step_inc(i)
         }
-        b.push_byte(93); Ok(b.finish())
+        b.push_byte(93)
+        Ok(b.finish())
     }
 
-    pure fn push_property_endpoint_fields(inout b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_property_endpoint_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
         match root.get("property_endpoints_sha256") {
             Some(psv) => {
                 let s = psv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints_sha256` must be string"))
@@ -1075,7 +1090,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_d81_root_extensions(inout b text.TextBuilder, root json.JsonValue) {
+    pure fn push_d81_root_extensions(b text.TextBuilder, root json.JsonValue) {
         let ext_keys = [
             "safety_lowering_endpoint",
             "safety_lowering_verdict",
@@ -1108,7 +1123,7 @@ impl ReceiptCanonicalizer {
     /// Canonicalizes a full compiler `VerificationReceipt` in exact Rust field order
     /// (with `receipt_sha256` cleared to `""`) for byte-exact SHA-256 verification.
     @deny(wildcard_match)
-    pub pure fn canon_full_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_full_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
         let sv = get_req_obligation_count(root, "schema_version")?
         let fmt = canon_req_str(root, "format")?
         let cv = canon_req_str(root, "compiler_version")?
@@ -1263,7 +1278,7 @@ impl ReceiptCanonicalizer {
     /// Canonicalizes a compact synthetic receipt (non-strict unit fixtures lacking full
     /// compiler telemetry) with deterministic field ordering and `serde_json` escaping.
     @deny(wildcard_match)
-    pub pure fn canon_compact_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_compact_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
         let sv = get_req_obligation_count(root, "schema_version")?
         let fmt = canon_req_str(root, "format")?
         let verdict = canon_req_str(root, "verdict")?
@@ -1386,7 +1401,7 @@ impl ReceiptCanonicalizer {
 
     /// Canonicalizes any `taut-receipt-v1` root (full Rust compiler schema when full
     /// telemetry fields are present; compact schema for minimal unit fixtures).
-    pub pure fn canon_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
         if ReceiptCanonicalizer.is_full_compiler_receipt(root) {
             ReceiptCanonicalizer.canon_full_outer_receipt(root)
         } else {

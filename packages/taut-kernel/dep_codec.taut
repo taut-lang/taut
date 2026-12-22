@@ -17,7 +17,9 @@ impl DepBundleCodec {
 
     /// Independently verifies domain-separated SHA-256 and replays every declaration
     /// in a `taut-dep-kernel-cert-v1` JSON object with zero Z3.
-    pub pure fn audit_bundle(root json.JsonValue) AuditReport {
+    pub pure fn audit_bundle(root json.JsonValue) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
         let decls_val = match root.get("decls") {
             Some(v) => v
             None => {
@@ -102,7 +104,12 @@ impl DepBundleCodec {
         AuditReport.ok(DEP_KERNEL_CERT_FORMAT, n, v_fin)
     }
 
-    pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, KernelErr] {
+    pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, KernelErr]
+        ensures match result {
+        Ok(_) => depth <= 64
+        Err(_) => true
+    }
+    {
         if depth > 64 {
             return Err(KernelErr.new(InvalidFormat, "Level JSON nesting too deep"))
         }
@@ -161,7 +168,12 @@ impl DepBundleCodec {
         Err(KernelErr.new(InvalidFormat, "unrecognized Level JSON"))
     }
 
-    pub pure fn parse_term(inout kernel DepKernel, v json.JsonValue, depth Int) Result[TermId, KernelErr] {
+    pub pure fn parse_term(inout kernel DepKernel, v json.JsonValue, depth Int) Result[TermId, KernelErr]
+        ensures match result {
+        Ok(_) => depth <= 128
+        Err(_) => true
+    }
+    {
         if depth > 128 {
             return Err(KernelErr.new(InvalidFormat, "Term JSON nesting too deep"))
         }
@@ -292,7 +304,15 @@ impl DepBundleCodec {
         Ok(out)
     }
 
-    pub pure fn replay_decl(inout kernel DepKernel, decl json.JsonValue) Result[Bool, KernelErr] {
+    pub pure fn replay_decl(inout kernel DepKernel, decl json.JsonValue) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => kernel.entries.len() >= 1
+        Err(_) => true
+    }
+    {
+        if !json_is_object(decl) {
+            return Err(KernelErr.new(InvalidFormat, "KernelDecl must be a JSON object"))
+        }
         match decl.get("Inductive") {
             Some(ind) => {
                 let name = match ind.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing name")) } }
@@ -313,7 +333,15 @@ impl DepBundleCodec {
                     ctors.push(DepCtorInput.new(cn, cty))
                     i = step_inc(i)
                 }
-                return DepIndVerifier.add_inductive(kernel, DepIndInput.new(name, lps, num_params, ty, ctors))
+                match DepIndVerifier.add_inductive(kernel, DepIndInput.new(name, lps, num_params, ty, ctors)) {
+                    Ok(_) => {
+                        if kernel.entries.len() == 0 {
+                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive entry missing"))
+                        }
+                        return Ok(true)
+                    }
+                    Err(e) => { return Err(e) }
+                }
             }
             None => {}
         }
@@ -326,7 +354,15 @@ impl DepBundleCodec {
                 let is_thm = match def.get_bool("is_theorem") { Some(b) => b None => false }
                 let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
                 let val = match DepBundleCodec.parse_term(kernel, val_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                return kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm))
+                match kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm)) {
+                    Ok(_) => {
+                        if kernel.entries.len() == 0 {
+                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "def entry missing"))
+                        }
+                        return Ok(true)
+                    }
+                    Err(e) => { return Err(e) }
+                }
             }
             None => {}
         }
@@ -336,7 +372,15 @@ impl DepBundleCodec {
                 let lps = match DepBundleCodec.parse_str_list(ax, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
                 let ty_j = match ax.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Axiom missing ty")) } }
                 let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                return kernel.add_axiom(name, lps, ty)
+                match kernel.add_axiom(name, lps, ty) {
+                    Ok(_) => {
+                        if kernel.entries.len() == 0 {
+                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "axiom entry missing"))
+                        }
+                        return Ok(true)
+                    }
+                    Err(e) => { return Err(e) }
+                }
             }
             None => {}
         }

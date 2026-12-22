@@ -409,7 +409,14 @@ impl Resolver {
             let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
             let linfo = self.types.get(lt)
-            res = if linfo.kind.tag() == TyKind.TyOption.tag() && linfo.elem.raw() != 0 { linfo.elem } else { rt }
+            let rhs_div = self.expr_diverges_resolved(arena, en.rhs, 0)
+            res = if linfo.kind.tag() == TyKind.TyOption.tag() && linfo.elem.raw() != 0 {
+                linfo.elem
+            } else if rhs_div {
+                self.types.ty_unknown()
+            } else {
+                rt
+            }
         } else if en.kind.tag() == syntax.ExprKind.ExSlice.tag() {
             let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
             if en.rhs.is_some() { discard self.check_expr(arena, owner, en.rhs, v_inc(depth)) }

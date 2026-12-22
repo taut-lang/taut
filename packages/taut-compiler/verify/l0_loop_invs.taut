@@ -538,6 +538,10 @@ impl L0Verifier {
         types TypeTable
     ) List[Text] {
         var out List[Text] = []
+        let qname = owner_tn ++ "." ++ method_name
+        if list_has_text(self.failed_ensures_fns, qname) {
+            return out
+        }
         match types.find_method(owner_tn, method_name) {
             Some(mi) => match arena_get_decl(arena, mi.decl_id) {
                 Some(md) => {
@@ -590,11 +594,85 @@ impl L0Verifier {
         out
     }
 
+    /// Collects fields `f` guaranteed by a verified callee's `ensures self.<f>.len() == old(self.<f>.len()) + 1`
+    /// (with zero unsatisfied `requires`), paired with whether `ensures result.raw() == old(self.<f>.len())` also holds.
+    pub pure fn collect_ensured_inc_len_fields(
+        self,
+        arena syntax.AstArena,
+        owner_tn Text,
+        method_name Text,
+        types TypeTable
+    ) List[(Text, Bool)] {
+        var out List[(Text, Bool)] = []
+        let qname = owner_tn ++ "." ++ method_name
+        if !list_has_text(self.verified_ensures_fns, qname) || list_has_text(self.failed_ensures_fns, qname) {
+            return out
+        }
+        match types.find_method(owner_tn, method_name) {
+            Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+                Some(md) => {
+                    var rqi = 0
+                    while rqi < len(md.clauses) {
+                        if classify_fn_clause(self.source, arena, md.clauses[rqi]).tag() == FnClauseKind.FnRequires.tag() {
+                            return out
+                        }
+                        rqi = v_inc(rqi)
+                    }
+                    var inc_fs List[Text] = []
+                    var ret_old_fs List[Text] = []
+                    var ci = 0
+                    while ci < len(md.clauses) {
+                        let cid = md.clauses[ci]
+                        if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                            match arena_get_expr(arena, cid) {
+                                Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                    && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                                    match extract_len_target_name(arena, en.lhs) {
+                                        Some(lk) => if lk.starts_with("self.") {
+                                            match extract_old_len_plus_one_target(arena, en.rhs) {
+                                                Some(rk) => if rk == lk {
+                                                    let fnm = text_tail_from(lk, 5)
+                                                    if !list_has_text(inc_fs, fnm) { inc_fs.push(fnm) }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                        None => if expr_is_result_or_result_raw(arena, en.lhs) {
+                                            match extract_old_len_target(arena, en.rhs) {
+                                                Some(rk) => if rk.starts_with("self.") {
+                                                    let fnm = text_tail_from(rk, 5)
+                                                    if !list_has_text(ret_old_fs, fnm) { ret_old_fs.push(fnm) }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        ci = v_inc(ci)
+                    }
+                    var fi = 0
+                    while fi < len(inc_fs) {
+                        out.push((inc_fs[fi], list_has_text(ret_old_fs, inc_fs[fi])))
+                        fi = v_inc(fi)
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        out
+    }
+
     /// Applies an `inout self` method frame while preserving ONLY container field lengths explicitly
-    /// guaranteed by the callee's verified `ensures self.<field>.len() == old(self.<field>.len())`!
+    /// guaranteed by the callee's verified `ensures self.<field>.len() == old(self.<field>.len())`
+    /// or `ensures self.<field>.len() == old(self.<field>.len()) + 1`!
     pub pure fn apply_method_self_frame_with_ensured_lens(
         self,
         arena syntax.AstArena,
+        call_eid syntax.ExprId,
         owner_tn Text,
         method_name Text,
         recv_eid syntax.ExprId,
@@ -603,12 +681,13 @@ impl L0Verifier {
         types TypeTable,
         inout env L0Env
     ) {
-        if !is_public || !pf.is_inout {
+        if !pf.is_inout {
             self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
             return
         }
-        let pres = self.collect_ensured_preserved_len_fields(arena, owner_tn, method_name, types)
-        if len(pres) == 0 {
+        let pres = if is_public { self.collect_ensured_preserved_len_fields(arena, owner_tn, method_name, types) } else { [] }
+        let incs = self.collect_ensured_inc_len_fields(arena, owner_tn, method_name, types)
+        if len(pres) == 0 && len(incs) == 0 {
             self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
             return
         }
@@ -624,6 +703,19 @@ impl L0Verifier {
                 var saved_eq List[SymLenBound] = []
                 var saved_lt List[SymLenBound] = []
                 var saved_le List[SymLenBound] = []
+                var inc_paths List[Text] = []
+                var inc_ivs List[Interval] = []
+                var inc_old_eq List[Bool] = []
+                var inc_ret_old List[Bool] = []
+                var ii = 0
+                while ii < len(incs) {
+                    let ipath = base_key ++ "." ++ incs[ii].0
+                    inc_paths.push(ipath)
+                    inc_ivs.push(env.get_len(ipath))
+                    inc_old_eq.push(env.has_eq_len("#old_len:" ++ ipath, ipath))
+                    inc_ret_old.push(incs[ii].1)
+                    ii = v_inc(ii)
+                }
                 var pi = 0
                 while pi < len(pres) {
                     let fpath = base_key ++ "." ++ pres[pi]
@@ -680,6 +772,23 @@ impl L0Verifier {
                 while ui < len(saved_le) {
                     env.add_le_len(saved_le[ui].idx_var, saved_le[ui].arr_var)
                     ui = v_inc(ui)
+                }
+                var ji = 0
+                while ji < len(inc_paths) && ji < len(inc_ivs) && ji < len(inc_old_eq) && ji < len(inc_ret_old) {
+                    let ip = inc_paths[ji]
+                    let prev_iv = inc_ivs[ji]
+                    let nlo = if prev_iv.lo < MAX_ALLOC_LEN { wrapping { prev_iv.lo + 1 } } else { MAX_ALLOC_LEN }
+                    let nhi = if prev_iv.hi < MAX_ALLOC_LEN { wrapping { prev_iv.hi + 1 } } else { MAX_ALLOC_LEN }
+                    env.set_len(ip, Interval.range(nlo, nhi))
+                    if inc_old_eq[ji] {
+                        env.add_local_rel_le("#len:" ++ ip, "#old_len:" ++ ip, 1)
+                        env.add_local_rel_le("#old_len:" ++ ip, "#len:" ++ ip, -1)
+                        env.add_le_len("#old_len:" ++ ip, ip)
+                        if inc_ret_old[ji] && call_eid.is_some() {
+                            env.set_bool_fact("#ret_eq_old_len:" ++ text.from_int(call_eid.raw()) ++ ":" ++ ip, true)
+                        }
+                    }
+                    ji = v_inc(ji)
                 }
             }
         }

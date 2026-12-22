@@ -328,9 +328,10 @@ pub pure fn make_int_list(count Int, fill Int) List[Int]
     out
 }
 
-/// Safe checked increment for loop counters (zero overflow, always returns `>= 0`).
+/// Safe checked increment for loop counters (zero overflow, always returns `>= 0` and `>= i`).
 pub pure fn step_inc(i Int) Int
     ensures result >= 0
+    ensures result >= i
 {
     if i < 0 { 0 } else if i < KERNEL_I64_MAX { i + 1 } else { i }
 }

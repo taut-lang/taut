@@ -967,32 +967,26 @@ impl L0Verifier {
                 None => {}
             }
         }
-        // 4. Biconditional `A == B` on boolean subexpressions & `len(p) == old(len(p))` frame equality:
+        // 4. Biconditional `A == B` on boolean subexpressions & `len(p) == / >= old(len(p))` frame relations:
+        match verify_old_len_rel(arena, en, polarity, ret_eid, env) {
+            Some(olr) => { return Some(olr) }
+            None => {}
+        }
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() && polarity {
-            match extract_len_target_name(arena, en.lhs) {
-                Some(lk) => match arena_get_expr(arena, en.rhs) {
-                    Some(rn) => {
-                        if rn.kind.tag() == syntax.ExprKind.ExOld.tag() && len(rn.args) == 1 {
-                            match extract_len_target_name(arena, rn.args[0]) {
-                                Some(rk) => {
-                                    let lroot = key_root_ident(lk)
-                                    if lk == rk && !env.is_shadowed_inout(lroot)
-                                        && env.has_eq_len("#old_len:" ++ lk, lk) {
-                                        return Some(AtomicCheckRes.proved(
-                                                ProofTier.TierL0Interval,
-                                                "container length preserved across call",
-                                                false
-                                        ))
-                                    }
-                                }
-                                None => {}
-                            }
-                        }
+            if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
+                && expr_is_ident_named(arena, en.lhs, "result")
+                && expr_is_bool_compound(arena, en.rhs)
+                && self.expr_is_pure_bool_checkable(arena, en.rhs, env, types, 0)
+                && !self.expr_mentions_mutated_param(arena, en.rhs, env) {
+                match arena_get_expr(arena, unwrap_single_stmt_block_expr(arena, ret_eid)) {
+                    Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                        return Some(self.verify_pred_expr(
+                                arena, en.rhs, rn.text == "true", env, ret_eid, ret_iv, true, types, v_inc(depth)
+                        ))
                     }
                     None => {}
                 }
-                None => {}
             }
             if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
                 && expr_is_ident_named(arena, en.lhs, "result")

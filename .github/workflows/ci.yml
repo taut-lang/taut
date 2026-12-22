@@ -222,6 +222,17 @@ jobs:
           ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
           "$RUNNER_TEMP/tautc-pure" --self-test
           ./target/release/taut test --backend kova packages/taut-compiler/driver/driver_test.taut
+      - name: Enforce 100% Default-ON Full Proof Coverage Across All 18 `packages/taut-kernel/` Modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in \
+            bv_bounds dep_check dep_codec dep_guard dep_inductive \
+            dep_kernel dep_level euf farkas main receipt \
+            receipt_canon receipt_coverage receipt_seal receipt_types \
+            spec_mutate trust_report types; do
+            "$RUNNER_TEMP/tautc-pure" check --proof-coverage "packages/taut-kernel/${f}.taut"
+          done
       - name: Verify Pure-Taut Compiler & Kernel Lean 4 Metatheory Workspaces (0 sorry)
         shell: bash
         run: |

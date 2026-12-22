@@ -838,13 +838,13 @@ pure fn extract_field_path_key_d(arena syntax.AstArena, eid syntax.ExprId, depth
     }
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExField.tag() && !en.text.is_empty() {
+            if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) && !en.text.is_empty() {
                 match arena_get_expr(arena, en.lhs) {
                     Some(base) => {
                         if base.kind.tag() == syntax.ExprKind.ExIdent.tag() && !base.text.is_empty() {
                             return Some(FieldPathKey { root = base.text, key = base.text ++ "." ++ en.text })
                         }
-                        if base.kind.tag() == syntax.ExprKind.ExField.tag() {
+                        if base.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
                             match extract_field_path_key_d(arena, en.lhs, v_inc(depth)) {
                                 Some(fp) => {
                                     return Some(FieldPathKey { root = fp.root, key = fp.key ++ "." ++ en.text })
@@ -880,7 +880,8 @@ pub pure fn expr_to_lin(
         Some(n) => n
         None => { return None }
     }
-    if en.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
+    if en.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExMethodCall |
+        syntax.ExprKind.ExCast) {
         match resolve_repr_enum_variant_discr(arena, eid, env) { Some((_, dv)) => { return Some(LinExpr.constant(dv)) }, None => {} }
     }
     match en.kind {
@@ -938,26 +939,21 @@ pub pure fn expr_to_lin(
             }
         }
         ExMethodCall => {
-            if en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs) {
+            if (en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs))
+                || (en.text == "tag" && len(en.args) == 0) {
                 expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
             } else if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
                 expr_to_lin(arena, en.args[0], env, ret_lin_opt, allow_result, v_inc(depth))
             } else if en.text == "len" && len(en.args) == 0 {
                 container_len_to_lin(arena, eid, env, depth, allow_result)
-            } else {
-                None
-            }
+            } else { None }
         }
-        ExUnary => {
-            if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                match expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth)) {
-                    Some(inner) => inner.neg()
-                    None => None
-                }
-            } else {
-                None
+        ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth)) {
+                Some(inner) => inner.neg()
+                None => None
             }
-        }
+        } else { None }
         ExBinary => {
             let la = expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
             let rb = expr_to_lin(arena, en.rhs, env, ret_lin_opt, allow_result, v_inc(depth))
@@ -1045,7 +1041,12 @@ pub pure fn expr_to_lin(
             None
         }
         ExCall => container_len_to_lin(arena, eid, env, depth, allow_result)
-        ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast
+        ExCast => if en.text.match(".as" | ".as!") && !en.flag && en.ty.is_some()
+            && en.ty.raw() > 0 && en.ty.raw() <= len(arena.types)
+            && arena.types[en.ty.raw() - 1].name.match("Int" | "Int64") {
+            expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
+        } else { None }
+        ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
             | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
             | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe
             | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => None
