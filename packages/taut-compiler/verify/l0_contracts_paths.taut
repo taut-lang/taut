@@ -116,18 +116,14 @@ impl L0Verifier {
     /// Snapshots whether the return expression `ret_eid` is known finite in pre-defer `src_env`
     /// onto `dst_env` using reserved non-identifier markers `"$has_ret_finite"` / `"$result"`.
     pub pure fn snapshot_ret_finite(
-        self,
+        inout self,
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
         src_env L0Env,
-        inout dst_env L0Env
+        inout dst_env L0Env,
+        types TypeTable
     ) {
-        dst_env.add_finite("$has_ret_finite")
-        if self.expr_is_known_finite(arena, ret_eid, src_env, 0) {
-            dst_env.add_finite("$result")
-        } else {
-            dst_env.remove_finite("$result")
-        }
+        self.snapshot_ret_float_facts(arena, ret_eid, src_env, dst_env, types)
     }
 
     pure fn verify_pred_with_defers(
@@ -146,7 +142,7 @@ impl L0Verifier {
         var post_env = env.clone_env()
         self.apply_env_defers(arena, post_env, types, false)
         L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, post_env)
-        self.snapshot_ret_finite(arena, ret_eid, env, post_env)
+        self.snapshot_ret_finite(arena, ret_eid, env, post_env, types)
         let eff_ret_eid = if ret_stale { syntax.ExprId.none() } else { ret_eid }
         self.verify_pred_expr(arena, ecid, true, post_env, eff_ret_eid, ret_iv, true, types, 0)
     }
@@ -353,17 +349,13 @@ impl L0Verifier {
                         }
                         PatIdent => {
                             if pat_ident_is_var_name(pn.name) {
-                                let scrut_finite = self.expr_is_known_finite(arena, re.lhs, arm_env, 0)
+                                let pre_scrut_env = arm_env.clone_env()
                                 if self.is_active_param(pn.name) {
                                     arm_env.invalidate_var(pn.name)
                                 } else {
                                     arm_env.reset_local_binding(pn.name)
                                 }
-                                if scrut_finite {
-                                    arm_env.add_finite(pn.name)
-                                } else {
-                                    arm_env.remove_finite(pn.name)
-                                }
+                                self.copy_expr_float_facts_to_var(arena, pn.name, re.lhs, pre_scrut_env, arm_env, types)
                                 self.mark_shadowed_if_inout(arm_env, pn.name)
                                 arm_env.set(pn.name, scrut_iv)
                                 match scrut_name_opt {
@@ -638,7 +630,7 @@ impl L0Verifier {
         types TypeTable
     ) {
         let biv = self.eval_expr_silent_mut(arena, bexpr, benv, types)
-        let bfin = self.expr_is_known_finite(arena, bexpr, benv, 0)
+        let pre_benv = benv.clone_env()
         if self.is_active_param(bname) {
             benv.mark_mutated(bname)
             benv.clear_sym_lin(bname)
@@ -651,7 +643,7 @@ impl L0Verifier {
             benv.clear_var_len_bounds(bname)
             benv.reset_len_under(bname)
         }
-        if bfin { benv.add_finite(bname) } else { benv.remove_finite(bname) }
+        self.copy_expr_float_facts_to_var(arena, bname, bexpr, pre_benv, benv, types)
         self.mark_shadowed_if_inout(benv, bname)
         benv.set(bname, biv)
         benv.record_var_type_tags(

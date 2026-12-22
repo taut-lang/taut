@@ -382,6 +382,7 @@ impl L0Env {
         if !list_has_text(self.finite_vars, name) {
             self.finite_vars.push(name)
         }
+        self.ext.floats.add_non_nan(name)
     }
 
     pub pure fn remove_finite(inout self, name Text) {
@@ -1372,6 +1373,7 @@ impl L0Env {
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, next.nominal_raw_vars)
         out.where_preserved = intersect_text_lists(self.where_preserved, next.where_preserved)
         out.ext = self.ext.join(next.ext, out.mutated_vars)
+        out.ext.floats = self.ext.floats.widen(next.ext.floats, out.mutated_vars)
         out.unreachable = self.unreachable && next.unreachable
         out
     }

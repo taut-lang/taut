@@ -566,19 +566,8 @@ impl L0Env {
                 self.set(wv, Interval.top())
                 self.clear_var_len_bounds(wv)
                 self.set_len(wv, Interval.alloc_len())
-                self.remove_finite(wv)
-            } else if !child.is_finite_var(wv) {
-                self.remove_finite(wv)
             }
             wi = v_inc(wi)
-        }
-        var fi = 0
-        while fi < len(child.finite_vars) {
-            let fv = child.finite_vars[fi]
-            if !list_has_text(local_decls, key_root_ident(fv)) {
-                self.add_finite(fv)
-            }
-            fi = v_inc(fi)
         }
         // 2. Commit updated intervals for non-shadowed outer bindings (including dotted places)
         var bi = 0
@@ -753,6 +742,7 @@ impl L0Env {
             self.ext.clear_for_key(ow, true, true, true)
             ewi = v_inc(ewi)
         }
+        self.commit_float_scope(child, local_decls, all_outer_muts)
         var ksi = 0
         while ksi < len(kept_slls) {
             self.set_sym_len_lin(kept_slls[ksi].name, kept_slls[ksi].lin)

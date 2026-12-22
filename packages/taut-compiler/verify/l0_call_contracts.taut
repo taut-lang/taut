@@ -1195,6 +1195,7 @@ impl L0Verifier {
         var self_key = ""
         if self_eid.is_some() {
             call_env.set("self", self_iv)
+            self.seed_call_arg_float_fact(arena, "self", self_eid, env, call_env, types)
             match expr_arr_key_in_env(arena, self_eid, env) {
                 Some(sk) => {
                     self_key = sk
@@ -1214,6 +1215,7 @@ impl L0Verifier {
                 let a_is_i64 = expr_is_proven_i64_in_env(arena, ord_args[pi], env, 0)
                 let a_is_flt = self.is_float_expr(arena, ord_args[pi], types, 0)
                 call_env.record_var_type_tags(pn, a_is_int, a_is_i64, false, a_is_flt)
+                self.seed_call_arg_float_fact(arena, pn, ord_args[pi], env, call_env, types)
                 match expr_arr_key_in_env(arena, ord_args[pi], env) {
                     Some(k) => {
                         ak = k

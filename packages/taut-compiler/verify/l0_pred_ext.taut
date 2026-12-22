@@ -198,6 +198,7 @@ pub pure fn refine_env_from_cond_subst(
     }
     // Pure Bool predicate call unfolding: `bv_valid_width(bits)`, `bv_shift_range_valid(...)`, `euf_congruence_arity_ok(...)`
     if cn.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        refine_env_float_cond(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
         record_pure_bool_call_fact(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
         match arena_get_expr(arena, cn.lhs) {
             Some(fn_e) => {
@@ -310,6 +311,10 @@ pub pure fn refine_env_from_cond_subst(
             )
         }
         if f_env.is_unreachable() { env = t_env } else if t_env.is_unreachable() { env = f_env } else { env = f_env.join(t_env) }
+        return
+    }
+    if cn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        refine_env_float_cond(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
         return
     }
     if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {
@@ -452,6 +457,9 @@ pub pure fn refine_env_from_cond_subst(
     }
     // Require POSITIVE integer-domain evidence on BOTH operands (prevents NaN comparison flip on unclassified floats!).
     let both_int = !lhs_non_int && !rhs_non_int && lhs_int && rhs_int
+    if !both_int {
+        refine_env_float_cond(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
+    }
     // IEEE-754 NaN violates trichotomy: `!(x < y)` does NOT imply `x >= y` on Floats or unknown types!
     if !polarity && cn.bin_op.match(
         syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe

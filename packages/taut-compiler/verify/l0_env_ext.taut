@@ -90,6 +90,7 @@ pub record L0EnvExt {
     pub has_inout_fns      List[Text]
     pub views              ContainerViewState
     pub span_snaps         SpanSnapshotState
+    pub floats             FloatFactState
 }
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
@@ -286,6 +287,7 @@ impl L0EnvExt {
             has_inout_fns = []
             views = ContainerViewState.new()
             span_snaps = SpanSnapshotState.new()
+            floats = FloatFactState.new()
         }
     }
 
@@ -296,6 +298,7 @@ impl L0EnvExt {
             || len(self.elem_eq_facts) > 0 || len(self.elem_ne_witnesses) > 0
             || len(self.lin_le_facts) > 0 || len(self.local_rel_le) > 0
             || len(self.local_sym_lin) > 0 || self.views.has_any() || self.span_snaps.has_any()
+            || self.floats.has_any()
     }
 
     pub pure fn clone_ext(self) L0EnvExt {
@@ -315,6 +318,7 @@ impl L0EnvExt {
         }
         self.views.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
         self.span_snaps.clear_for_key(target, reset_own_binding, reset_nested)
+        self.floats.clear_for_key(target, reset_own_binding, reset_nested)
         let dot_pfx = target ++ "."
         let brk_pfx = target ++ "["
         if len(self.assumed_disjs) > 0 {
@@ -490,6 +494,7 @@ impl L0EnvExt {
         let j_nonints = merge_text_list_fast(self.non_int_vars, other.non_int_vars)
         let joined_views = self.views.join(other.views, mutated)
         let joined_snaps = self.span_snaps.join(other.span_snaps, mutated)
+        let joined_floats = self.floats.join(other.floats, mutated)
         if !self.has_any_facts() || !other.has_any_facts() {
             var out = L0EnvExt.new()
             out.nominal_from_types = joined_nfts
@@ -503,6 +508,7 @@ impl L0EnvExt {
             out.has_inout_fns = hi_fns
             out.views = joined_views
             out.span_snaps = joined_snaps
+            out.floats = joined_floats
             return out
         }
         var ads List[AssumedDisj] = []
@@ -730,6 +736,7 @@ impl L0EnvExt {
             has_inout_fns = hi_fns
             views = joined_views
             span_snaps = joined_snaps
+            floats = joined_floats
         }
     }
 }

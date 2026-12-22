@@ -645,11 +645,7 @@ impl L0Verifier {
                     ens_eval_env.clear_ne_consts(pname)
                     ens_eval_env.ext.clear_for_key(pname, true, true, true)
                     ens_eval_env.ext.views.unmark_invalidated(pname)
-                    if self.active_entry_env.is_finite_var(pname) {
-                        ens_eval_env.add_finite(pname)
-                    } else {
-                        ens_eval_env.remove_finite(pname)
-                    }
+                    ens_eval_env.restore_float_from(pname, self.active_entry_env)
                 }
                 pi = v_inc(pi)
             }
@@ -696,16 +692,16 @@ impl L0Verifier {
             false
         }
         if eq_struct {
-            let ret_is_fin = if env.is_finite_var("$has_ret_finite") {
-                env.is_finite_var("$result")
+            let ret_is_nn = if env.is_non_nan_var("$has_ret_non_nan") {
+                env.is_non_nan_var("$result")
             } else {
-                self.expr_is_known_finite(arena, ret_eid, env, 0)
+                self.expr_is_known_non_nan(arena, ret_eid, env, types)
             }
             let ret_ty_non_refl = allow_result
                 && self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
-                && !ret_is_fin
+                && !ret_is_nn
             let non_refl_chk = if lhs_is_res && rhs_is_res {
-                ret_ty_non_refl || (!ret_is_fin && self.expr_may_be_non_reflexive(arena, ret_eid, ens_eval_env, 0))
+                ret_ty_non_refl || (!ret_is_nn && self.expr_may_be_non_reflexive(arena, ret_eid, ens_eval_env, 0))
             } else if lhs_is_res {
                 ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.rhs, ens_eval_env, 0)
             } else if rhs_is_res {
@@ -1229,6 +1225,7 @@ impl L0Verifier {
             Some(ir) => { return ir }
             None => {}
         }
+        match self.verify_float_contract_pred(arena, eid, polarity, cur_env, ret_eid, allow_result, types) { Some(fr) => { return fr }, None => {} }
         // Pure Bool predicate calls (`bv_valid_width`), `forall` range quantifiers, & biconditionals
         match self.verify_bool_bicond_or_pred_call(
             arena,
@@ -1392,17 +1389,13 @@ impl L0Verifier {
         if owner.is_empty() {
             return
         }
-        let oblig = ag_oblig_for_ast_type(
-            arena,
-            record_direct_field_type_id(arena, owner, fname),
-            types,
-            self.ptr_width_bits,
-            0
-        )
+        let ftid = record_direct_field_type_id(arena, owner, fname)
+        let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
+        self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, env, types, sp)
+        let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
         if !oblig.has_any() {
             return
         }
-        let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
         let lbl = "field assignment `" ++ owner ++ "." ++ fname ++ "` (`" ++ oblig.display_name ++ "`)"
         discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, env, types, lbl, sp)
     }

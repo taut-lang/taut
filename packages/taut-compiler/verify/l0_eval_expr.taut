@@ -51,6 +51,7 @@ impl L0Verifier {
                     }
                 }
                 if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    if self.is_float_expr(arena, en.lhs, types, 0) { return Interval.top() }
                     let r = inner.neg()
                     if !self.in_wrapping && !r.overflow_ok {
                         if !self.in_ghost {
@@ -163,7 +164,8 @@ impl L0Verifier {
                 }
                 let a = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 let b = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
-                if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag()
+                if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul |
+                    syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem)
                     && (self.is_float_expr(arena, en.lhs, types, 0) || self.is_float_expr(arena, en.rhs, types, 0)) {
                     return Interval.top()
                 }
@@ -1067,7 +1069,11 @@ impl L0Verifier {
                 }
                 Interval.top()
             }
-            ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
+            ExFloat => {
+                self.check_float_lit_explicit_overflow(en, env)
+                Interval.top()
+            }
+            ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
             ExTry => self.eval_try_expr_l0(arena, eid, en, env, types, depth)
             ExTupleIdx => {
                 if en.lhs.is_some() {
@@ -1143,17 +1149,16 @@ impl L0Verifier {
             self.active_bool_implies = []
             self.seed_let_bool_match_and_callee_facts(arena, st.name, st.expr, pre_bind_env, env, types)
         }
-        if !st.ty.is_some() {
-            return
-        }
-        let raw_h = self.ast_type_head_name(arena, st.ty)
-        let ann_el = self.ast_type_first_arg_name(arena, st.ty)
-        if raw_h.match("NonNegative" | "Positive" | "NonZero") {
+        let raw_h = if st.ty.is_some() { self.ast_type_head_name(arena, st.ty) } else { "" }
+        let ann_el = if st.ty.is_some() { self.ast_type_first_arg_name(arena, st.ty) } else { "" }
+        if raw_h.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
             self.set_active_var_ty(st.name, raw_h)
             if !ann_el.is_empty() {
                 self.set_active_var_elem(st.name, ann_el)
             }
         }
+        self.bind_let_float_facts(arena, st.name, st.ty, st.expr, pre_bind_env, env, types, st.span)
+        if !st.ty.is_some() { return }
         if raw_h == "List" && st.expr.is_some() {
             self.check_list_init_ag(arena, st.ty, st.expr, pre_bind_env, types, st.span)
         }
@@ -1271,6 +1276,7 @@ impl L0Verifier {
             let feid = en.args[fi]
             if !fnm.is_empty() {
                 let ftid = record_direct_field_type_id(arena, rec.name, fnm)
+                self.check_record_field_float_ag(arena, rec.name, fnm, ftid, feid, env, types, en.span)
                 let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
                 if oblig.has_any() {
                     let lbl = "record field `" ++ rec.name ++ "." ++ fnm ++ "` (`" ++ oblig.display_name ++ "`)"

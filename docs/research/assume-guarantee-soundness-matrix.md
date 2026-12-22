@@ -2,7 +2,7 @@
 
 **Status**: Authoritative Engineering & Formal Soundness Audit  
 **Scope**: Pure-Taut Verifier (`tautc-pure`, `packages/taut-compiler/verify/`) — shifting from **100% Proof Coverage** to **End-to-End Formal Soundness**  
-**Deferred Scope**: `Finite[Float]` / `UnitInterval[Float]` are explicitly kept **UNDER RESEARCH — DEFERRED** (documented in §3; semantics intentionally unchanged in this PR).
+**Milestone F1 Status**: `Finite[Float32/64]` & `UnitInterval[Float32/64]` are now **ENFORCED (Milestone F1)** end-to-end across all 6 boundaries (`B1`–`B6`), backed by pure-integer IEEE-754 abstract interpretation, 10 mechanized Lean 4.36.0 theorems (`0 sorry`), and Soundness Fuzzer Family 7 (`0` false greens across 68 adversarial/positive float cases).
 
 ---
 
@@ -16,8 +16,8 @@ An **Assume-Without-Guarantee asymmetry** creates a **False Green**: the verifie
 | Marker | Meaning |
 |---|---|
 | `ENFORCED` | Already enforced prior to this PR (verified by audit + adversarial tests). |
-| `FIXED IN THIS PR` | Assume-Without-Guarantee hole discovered by audit / fuzzer and closed fail-closed in this PR. |
-| `UNDER RESEARCH (Finite)` | Explicitly deferred per design decision (`Finite[Float]` / `UnitInterval[Float]` IEEE-754 boundary semantics). |
+| `FIXED IN THIS PR` | Assume-Without-Guarantee hole discovered by audit / fuzzer and closed fail-closed in the baseline AG soundness PR. |
+| `ENFORCED (Milestone F1)` | IEEE-754 `Finite[Float32/64]` & `UnitInterval[Float32/64]` soundness enforced end-to-end across all 6 boundaries (Milestone F1). |
 | `N/A` | Boundary does not apply to this assumption class. |
 | `GAP (file:line)` | Known remaining gap with exact source coordinates. |
 
@@ -48,7 +48,7 @@ The **5 canonical introduction boundaries** audited for every assumption seeded 
 | 11 | **MVS Exclusivity & Value Independence** (`inout` aliasing, copy isolation, branch/loop invalidation)<br>`l0_call_contracts.taut`, `l0_eval_stmt.taut`, `l0_env.taut` | `FIXED IN THIS PR` (`let b = a` copies dotted `a.*` -> `b.*`) | `ENFORCED` (branch/loop field invalidation) | `ENFORCED` | `ENFORCED` (`E0820` overlapping `inout`) | `ENFORCED` | `ENFORCED` | `l0_eval_expr.taut:1130-1143` (copies tracked dotted fields on value copy; `a.x = 99` leaves `b.x` intact), `l0_env.taut:677` (unified `invalidate_var`) |
 | 12 | **`Reads` / `Writes` Frame Summaries & Effects**<br>`frame.taut`, `effects.taut`, `l0_checker.taut` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `frame.taut`, `effects.taut`, `l0_call_contracts.taut` (callee frame invalidation on non-pure/mutating calls) |
 | 13 | **`@linear` Typestate Obligations (`E0821`) & `@verify.gate` (`E0763`)**<br>`safety_rules.taut:398`, `safety_flow.taut` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `ENFORCED` | `safety_rules.taut:398`, `main.taut:89,299-310` (must-consume & no-double-consume across branches/loops) |
-| 14 | **`Finite[Float]` & `UnitInterval[Float]`**<br>`l0_checker.taut:636-637,1033-1075,1346-1368`, `l0_contracts.taut:299,648,699`, `l0_env.taut:45,382-400` | `UNDER RESEARCH (Finite)` | `UNDER RESEARCH (Finite)` | `UNDER RESEARCH (Finite)` | `UNDER RESEARCH (Finite)` | `UNDER RESEARCH (Finite)` | `UNDER RESEARCH (Finite)` | **Intentionally Deferred** — explicitly skipped in `ag_oblig_for_ast_type` (`l0_loop_invs.taut:1335`) and `ag_oblig_for_name_elem` (`l0_loop_invs.taut:1351`); see §3 |
+| 14 | **`Finite[Float32/64]` & `UnitInterval[Float32/64]`** (`is_finite(x)` strict `≠ NonNaN`; target-format F32/F64 bounds; `[0.0, 1.0]` interval)<br>`l0_float_finite.taut:133`, `l0_checker.taut:638`, `l0_pred_ext.taut:201,317,461`, `l0_float_domain.taut:1138-1246` | `ENFORCED (Milestone F1)` | `ENFORCED (Milestone F1)` | `ENFORCED (Milestone F1)` | `ENFORCED (Milestone F1)` | `ENFORCED (Milestone F1)` | `ENFORCED (Milestone F1)` (`List[Finite[T]]`, `List[UnitInterval[T]]`, checked `.as(Float32)`) | `l0_float_domain.taut:38-79,138-532,533-1246` (6 Lean-pinned IEEE kernels, pure-Int `DecFloat` & `FloatInterval`, split `finite_vars` vs `non_nan_vars`), `l0_float_eval.taut:12-625,626-1039` (`FloatAgOblig`, `refine_env_float_cond`, `eval_float_expr`, `eval_float_binop_facts`), `l0_float_finite.taut:11-870` (`B1`–`B6` checks, `check_float_lit_explicit_overflow`, `check_proved_as_float_cast`, `verify_float_contract_pred`), `l0_checker.taut:638,888,1333`, `l0_eval_expr.taut:1073,1160,1279`, `l0_eval_stmt.taut:869`, `l0_counterexample.taut:911,1002,1052,1079`, `l0_contracts.taut:1228,1394`; see §3 |
 
 ### Minor Tracked Non-`Finite` Future Hardening Notes
 - **`Map[K, V]` / `Set[T]` generic element refinements**: L0 does **not** currently seed refined value intervals from `Map.get(k)` into `L0Env` (so there is **no** Assume-Without-Guarantee asymmetry today). If `Map.get(k)` later seeds `V`'s refinement interval, `Map.insert(k, v)` / `m[k] = v` MUST simultaneously call `check_ag_oblig` on `v`.
@@ -56,27 +56,29 @@ The **5 canonical introduction boundaries** audited for every assumption seeded 
 
 ---
 
-## 3. Explicit Deferred Research Note: `Finite[Float]` & `UnitInterval[Float]`
+## 3. Milestone F1: `Finite[Float32/64]` & `UnitInterval[Float32/64]` End-to-End IEEE-754 Soundness
 
-Per explicit project scope, **`Finite[Float]` and `UnitInterval[Float]` enforcement semantics were NOT modified in this PR** and remain **`UNDER RESEARCH (Finite)`**.
+Milestone F1 closes Row 14 end-to-end across all 6 boundaries (`B1`–`B6`) in Pure Taut (`0` runtime `Float` dependency — 100% deterministic integer 17-digit scientific decimal arithmetic, Wasm32 & Stage-2 self-host safe):
 
-### Exact Current Audit Footprint (As-Is)
-1. **Assumed into `L0Env`**:
-   - Parameter annotations `Finite[Float]` / `UnitInterval[Float]` seed `active_finite_vars` and `env.add_finite(p.name)` (`packages/taut-compiler/verify/l0_checker.taut:636-637`).
-   - Preconditions `requires is_finite(x)`, `x.is_finite()`, and `!x.is_nan()` seed `active_finite_vars` (`l0_checker.taut:1033-1075`).
-   - `let`/`assign` propagates finiteness via `expr_is_known_finite` (`l0_checker.taut:1346-1368`, `l0_eval_stmt.taut`), intersecting across control-flow merges (`l0_env.taut:1322,1366`).
-2. **Checked today**:
-   - Only checked in explicit `ensures` / `assert` clauses (`l0_contracts.taut:299,648,699`).
-   - **Not** yet enforced at the 5 type-annotation boundaries (`let x Finite[Float] = 0.0 / 0.0`, `callee(nan)`, `return inf`, `Rec { v = inf }`), nor is `[0.0, 1.0]` interval checking active for `UnitInterval[Float]`.
-3. **Why deferred**:
-   - IEEE-754 floating-point arithmetic (`+`, `-`, `*`, `/`, `sqrt`, transcendental stdlib functions, rounding modes, subnormals, `-0.0` vs `+0.0`, and interval outward-rounding) requires a dedicated floating-point abstract domain (or explicit constructor/refinement protocol) so sound enforcement does not trigger massive false positives in numerical / ML (`taut-nn`, `taut-ai`) code.
-   - `ag_oblig_for_ast_type` (`l0_loop_invs.taut:1335`) and `ag_oblig_for_name_elem` (`l0_loop_invs.taut:1351`) explicitly return `AgTypeOblig.none()` for `Finite` and `UnitInterval` so their behavior is 100% preserved until the floating-point soundness RFC lands.
+1. **Strict `NonNaN` vs `Finite` Lattice Separation (`l0_float_domain.taut:38-79,1138-1246`, `l0_env_ext.taut`, `l0_scope.taut`)**:
+   - Split `non_nan_vars` (`!x.is_nan()`) cleanly from `finite_vars` (`is_finite(x)`). `is_non_nan_var(x) == is_finite_var(x) || has_non_nan(x)` (`Finite ⇒ NonNaN`, NEVER `NonNaN ⇒ Finite`, eliminating the `+Inf` counterexample!).
+   - Removed the unsound `collect_finite_from_requires` merger in `l0_checker.taut`; `NonNaN` suffices for `x == x` reflexivity (`l0_float_finite.taut:665`, `l0_contracts.taut`) and NEVER admits `Finite[T]`.
+   - Exact soundness across `clone_env`, `join`, `widen`, `invalidate_var`, block scope commit (`commit_float_scope`), `if is_finite(x)` / `if !x.is_nan()` branches, and dominating early-exit guards (`if !is_finite(r) { return ... }`).
+2. **Target-Format IEEE-754 Float Literal Rounding & Overflow (`l0_float_domain.taut:53-70,138-532`, `l0_float_finite.taut:108-131`)**:
+   - `DecFloat.parse_lit` parses arbitrary decimal/scientific literals in exact 17-digit significance with sticky tail tracking (`has_tail`) against IEEE-754 binary32 RNE overflow (`3.4028235677973366e38`, max finite `3.4028234663852886e38`) and binary64 RNE overflow (`1.7976931348623158e308`, max finite `1.7976931348623157e308`).
+   - Rejects `1e40` / `3.5e38` / `1e40f32` in `Float32` / `Finite[Float32]` and `1e309` in `Float64` / `Finite[Float64]`; accepts `±0.0`, subnormals, and normal finite literals within target format.
+3. **Exact Arithmetic Preservation, Ergonomics & Fail-Closed Boundaries (`l0_float_eval.taut:626-1039`, `l0_float_finite.taut:11-870`)**:
+   - **Ergonomic plain float arithmetic**: `x + y`, `x - y`, `x * y`, `x / y` on `Finite[T]` produce plain `Float32`/`Float64` with zero spurious errors (`l0_eval_expr.taut`, `l0_loops.taut:1370-1420`, `l0_counterexample.taut:856`).
+   - **Automatically preserved (IEEE-754 exact)**: unary `-x`, `x.abs()`, `UnitInterval[T] * UnitInterval[T]` (RNE-closed in `[0.0, 1.0]`), `1.0 - UnitInterval[T]`, bounded division when BOTH numerator upper bound AND positive denominator lower bound (`|b| >= B_min > 0`) guarantee `|a| / |b| <= MAX_FINITE(target)`, widening `Finite[Float32] -> Finite[Float64]`, and dominating `is_finite(r)` guards.
+   - **Fail-closed rejections (`E0411`/`E0413`/`E0414`)**: `!x.is_nan()` (`+Inf`) into `Finite[T]`; `a / b` with `|a| <= 1e100 && |b| <= 1e100 && b != 0` or `b > 0.0` (no positive lower bound -> `1e100 / 1e-300 = +Inf`); unbounded `Finite op Finite` narrowed directly to `Finite`; `else`-branch escape; unbounded `Float64 -> Float32` narrowing; `List[Finite[T]]` / `List[UnitInterval[T]]` & `record` field smuggling; out-of-range `UnitInterval`.
+4. **Mechanized Lean 4.36.0 Theorems (`packages/taut-compiler/verify/proofs/lean4/VerifyMetatheory.lean:411-565`, `0 sorry`, std-only axioms)**:
+   - 10 new Milestone F1 theorems (`23` total in `VerifyMetatheory.lean`): `thm_finite_implies_non_nan`, `thm_non_nan_not_implies_finite_pos_inf`, `thm_neg_preserves_finite`, `thm_unit_interval_mul_closed`, `thm_unit_interval_mul_rne_closed`, `thm_f64_div_overflow_witness` (`(2^53 - 1) * 2^971 < 10^400`), `thm_bounded_div_finite_sound`, `thm_f32_literal_overflow_witness`, `thm_f32_widening_to_f64_sound`, `thm_float_join_sound`.
 
 ---
 
 ## 4. Empirical Soundness Fuzzer Results (`scripts/fuzz_soundness.py`)
 
-We built a deterministic, zero-flakiness differential soundness fuzzer (`scripts/fuzz_soundness.py`) covering **6 adversarial & random families**, compiling every verified-PASS random program with Kova and executing it against an exact Python reference oracle.
+We built a deterministic, zero-flakiness differential soundness fuzzer (`scripts/fuzz_soundness.py`) covering **7 adversarial & random families** (including Milestone F1's Family 7: `7_finite_float_ieee754`), compiling every verified-PASS random program with Kova and executing it against an exact Python reference oracle.
 
 ### BEFORE vs AFTER (`--seed 20261222 --cases 350`)
 
@@ -87,8 +89,9 @@ We built a deterministic, zero-flakiness differential soundness fuzzer (`scripts
 | `3_callee_contract_early_ret` | 16 | 12 | **4** | 16 | **0** | `fn_can_reach_target` call-graph cycle guard blocking self-recursive & mutually-recursive circular `ensures` + blocking `Interval.bottom()` propagation |
 | `4_container_bounds_loops` | 12 | 12 | **0** | 12 | **0** | Already sound (`E0410`) |
 | `5_mvs_aliasing` | 8 | 8 (1 pos false-reject) | **0** | 7 (+1 valid pos) | **0** | MVS value copy (`let b = a`) copies dotted `a.*` -> `b.*` cleanly |
-| `6_random_diff_oracle` (verify -> Kova compile & execute vs Python oracle) | 60 | 15 | **6 LIVE RUNTIME** | 21 (39 executed) | **0** | Closed 4 live runtime `record where` exploits returning `-5` while `ensures result >= 0` verified + 2 live runtime `(x & 511).as(UInt8)` truncations returning `255 != 511` |
-| **TOTAL (`--seed 20261222`)** | **374** | **112** | **222 FALSE GREENS** | **333 (+41 valid)** | **0 FALSE GREENS** | **100% closure (0 false greens, 0 unexpected positive rejects; also 0/374 on secondary `--seed 20261299` with 44 Kova-executed diff cases)** |
+| `6_random_diff_oracle` (verify -> Kova compile & execute vs Python oracle) | 60 | 15 | **6 LIVE RUNTIME** | 16 (44 executed) | **0** | Closed 4 live runtime `record where` exploits returning `-5` while `ensures result >= 0` verified + 2 live runtime `(x & 511).as(UInt8)` truncations returning `255 != 511` |
+| `7_finite_float_ieee754` (NonNaN vs Finite `+Inf`, target-format F32/F64 overflow, `1e100/1e-300`, unbounded `Finite op Finite`, else escape, F64->F32 narrowing, all 6 boundaries, `UnitInterval`) | 68 | 0 (deferred) | **60** | 60 (+8 valid pos) | **0** | Split `non_nan_vars` vs `finite_vars`, target-format `DecFloat` RNE overflow check, outward-rounded `FloatInterval` + bounded division (`|b| >= B_min > 0`), full `B1`–`B6` enforcement (`l0_float_{domain,eval,finite}.taut`) |
+| **TOTAL (`--seed 20261222`)** | **442** | **112** | **282 FALSE GREENS** | **388 (+54 valid)** | **0 FALSE GREENS** | **100% closure (0 false greens, 0 unexpected positive rejects; also 0/442 on secondary `--seed 20261299` with 43 Kova-executed diff cases)** |
 
 ### Highlighted Live Runtime False Greens Caught & Killed
 1. **Runtime `ensures result >= 0` Violation Returning `-5` (Family 6, 4 cases)**:
@@ -116,4 +119,4 @@ Closing 222 soundness holes required pairing fail-closed enforcement with sound 
 5. **Exact 2-Valued Parity Lattice & Constant Modulo**: Sound `Parity` (`Even`/`Odd`/`Unknown`) in `l0_ast_effects.taut`, expression & callee return-type parity inference (`eval_expr_parity` in `l0_loop_narrow.taut` with non-circular recursion guard), and exact constant modulo evaluation (`verify_const_mod_and_parity_pred` in `l0_counterexample.taut`) genuinely verify `alias Odd/Even` (`date-record` `add_odds(3, 5) -> Even` and all 13/13 Wasm32 Playground presets) while rejecting unsound parity claims (`add_odds(3, 4)`, `Odd + Even -> Even`, `Odd + Odd -> Odd`, circular `fake_even`) fail-closed (`E0411`/`E0414`).
 6. **Verified Zero Regressions**:
    - All **18/18** `packages/taut-kernel/` modules remain at **100.0% default-ON proof coverage** (`443/443`, `tot_ext == 16`, `tot_need == 0`).
-   - All **13/13** Pure-Taut Wasm32 Playground presets (`taut_playground.wasm`, `0` imports, `live_objects=0`), `verify_test.taut`, `soundness_ag_test.taut` (75/75), `playground_test.taut` (5/5), `proof_coverage_test.taut`, `borrow_view_test.taut`, and `driver_test.taut` (61/61) pass with `live=0`.
+   - All **13/13** Pure-Taut Wasm32 Playground presets (`taut_playground.wasm`, `0` imports, `live_objects=0`), `verify_test.taut`, `float_finite_test.taut` + `soundness_ag_test.taut` (80/80), `playground_test.taut` (5/5), `proof_coverage_test.taut` (`taut-kernel` 18/18 + `TrueS2ToS3Bootstrap`), `borrow_view_test.taut`, and `driver_test.taut` pass with `live=0`.
