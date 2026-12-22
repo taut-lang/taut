@@ -1,0 +1,370 @@
+// packages/taut-compiler/driver/ai_diag.taut
+// AI-First Token-Minimal Structured Diagnostics (`--ai-json`, format `taut-ai-diag-v1`):
+//   Emits single-line minified JSON carrying ONLY high-signal fields:
+//   `file`, `line`, `col`, `code`, `fn`, `kind`, `obligation`, `cex`, `hint`
+//   with zero ANSI color codes and zero verbose English prose.
+
+import std.encoding.json
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub const AI_DIAG_FORMAT Text = "taut-ai-diag-v1"
+
+pub record AiDiagItem {
+    pub file       Text
+    pub line       Int
+    pub col        Int
+    pub code       Text
+    pub fn_name    Text
+    pub kind       Text
+    pub obligation Text
+    pub cex_pairs  List[(Text, Text)]
+    pub hint       Text
+}
+
+impl AiDiagItem {
+    pub pure fn new(
+        file Text,
+        line Int,
+        col Int,
+        code Text,
+        fn_name Text,
+        kind Text,
+        obligation Text,
+        cex_pairs List[(Text, Text)],
+        hint Text
+    ) AiDiagItem {
+        AiDiagItem {
+            file = loader.PathUtil.file_name(AiDiagEmitter.strip_ansi(file))
+            line = if line < 1 { 1 } else { line }
+            col = if col < 1 { 1 } else { col }
+            code = AiDiagEmitter.strip_ansi(code)
+            fn_name = AiDiagEmitter.strip_ansi(fn_name)
+            kind = AiDiagEmitter.strip_ansi(kind)
+            obligation = AiDiagEmitter.compact_text(AiDiagEmitter.strip_ansi(obligation), 72)
+            cex_pairs = cex_pairs
+            hint = AiDiagEmitter.compact_text(AiDiagEmitter.strip_ansi(hint), 48)
+        }
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        .set("file", json.JStr(self.file))
+        .set("line", json.JInt(self.line))
+        .set("col", json.JInt(self.col))
+        .set("code", json.JStr(self.code))
+        .set("fn", json.JStr(self.fn_name))
+        .set("kind", json.JStr(self.kind))
+        .set("obligation", json.JStr(self.obligation))
+        if len(self.cex_pairs) > 0 {
+            var cex_obj = json.JsonValue.object()
+            var i = 0
+            while i < len(self.cex_pairs) {
+                let (k, v) = self.cex_pairs[i]
+                cex_obj = cex_obj.set(AiDiagEmitter.strip_ansi(k), json.JStr(AiDiagEmitter.strip_ansi(v)))
+                i = d_inc(i)
+            }
+            obj = obj.set("cex", cex_obj)
+        }
+        if !self.hint.is_empty() {
+            obj = obj.set("hint", json.JStr(self.hint))
+        }
+        obj
+    }
+}
+
+pub record AiDiagEmitter {}
+
+impl AiDiagEmitter {
+    /// Strips any ANSI CSI escape sequences (`\x1b[...m`) fail-closed.
+    pub pure fn strip_ansi(s Text) Text {
+        let n = s.len()
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < n {
+            let ch = s.byte_at(i)
+            if ch == 27 && d_inc(i) < n && s.byte_at(d_inc(i)) == b'[' {
+                i = d_inc(d_inc(i))
+                while i < n {
+                    let ec = s.byte_at(i)
+                    i = d_inc(i)
+                    if (ec >= b'A' && ec <= b'Z') || (ec >= b'a' && ec <= b'z') {
+                        break
+                    }
+                }
+            } else {
+                b.push_byte(ch)
+                i = d_inc(i)
+            }
+        }
+        b.finish()
+    }
+
+    /// Collapses newlines/redundant whitespace and truncates cleanly to `max_len` bytes.
+    pub pure fn compact_text(s Text, max_len Int) Text {
+        let n = s.len()
+        let b = text.TextBuilder.new()
+        var prev_sp = true
+        var written = 0
+        var i = 0
+        while i < n && written < max_len {
+            let ch = s.byte_at(i)
+            if ch.match(b' ' | b'\t' | b'\n' | b'\r') {
+                if !prev_sp {
+                    b.push_byte(b' ')
+                    written = d_inc(written)
+                    prev_sp = true
+                }
+            } else {
+                b.push_byte(ch)
+                written = d_inc(written)
+                prev_sp = false
+            }
+            i = d_inc(i)
+        }
+        b.finish().trim()
+    }
+
+    /// Renders a single-line compact `taut-ai-diag-v1` JSON payload.
+    pub pure fn render(ok Bool, diags List[AiDiagItem]) Text {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < len(diags) {
+            arr.push(diags[i].to_json_value())
+            i = d_inc(i)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(AI_DIAG_FORMAT))
+        .set("ok", json.JBool(ok))
+        .set("diags", json.JArr(arr))
+        .stringify()
+    }
+
+    pub pure fn render_pass() Text {
+        AiDiagEmitter.render(true, [])
+    }
+
+    pub pure fn render_single_error(
+        file Text,
+        line Int,
+        col Int,
+        code Text,
+        fn_name Text,
+        kind Text,
+        obligation Text,
+        cex_pairs List[(Text, Text)],
+        hint Text
+    ) Text {
+        AiDiagEmitter.render(
+            false,
+            [AiDiagItem.new(file, line, col, code, fn_name, kind, obligation, cex_pairs, hint)]
+        )
+    }
+
+    /// Maps `tv.DiagCode` to a concise machine `kind` tag and default repair hint.
+    pure fn classify_verify_code(code tv.DiagCode) (Text, Text) {
+        match code {
+            tv.DiagCode.E0410 => ("bounds", "guard index 0 <= i < len(xs)")
+            tv.DiagCode.E0411 => ("requires", "satisfy callee requires at call site")
+            tv.DiagCode.E0412 => ("overflow", "bound operands or use wrapping/saturating")
+            tv.DiagCode.E0413 => ("cast", "prove range for .as(T) or use .as?(T)")
+            tv.DiagCode.E0414 => ("ensures", "strengthen guard or fix return expr")
+            tv.DiagCode.E0622 => ("checkfree", "discharge runtime check statically")
+            tv.DiagCode.E0701 => ("invariant", "strengthen loop invariant")
+            tv.DiagCode.E0703 => ("ghost", "remove ghost value from runtime path")
+            tv.DiagCode.E0763 => ("gate", "call @verify.gate before gated callee")
+            tv.DiagCode.E0821 => ("linear", "consume @linear value exactly once")
+            tv.DiagCode.E0823 => ("capability", "validate capability gate before mint")
+            tv.DiagCode.E0201 => ("scope", "declare identifier before use")
+            tv.DiagCode.E0202 => ("duplicate", "rename duplicate declaration")
+            tv.DiagCode.E0205 | tv.DiagCode.E0206 | tv.DiagCode.E0207 => ("type", "align expression and expected type")
+            tv.DiagCode.E0235 => ("visibility", "use pub accessor instead of private field")
+            tv.DiagCode.E0301 => ("match", "cover missing match variants")
+            tv.DiagCode.E0001 | tv.DiagCode.E0501 => ("error", "fix semantic error")
+        }
+    }
+
+    /// Resolves the enclosing function/method name for a 1-based source `line`.
+    pub pure fn find_enclosing_fn_at_line(arena syntax.AstArena, prog syntax.ProgramNode, line Int) Text {
+        var best_name = ""
+        var best_line = 0
+        var di = 0
+        while di < len(prog.decls) {
+            match tv.arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if d.span.line <= line && d.span.line >= best_line {
+                            best_line = d.span.line
+                            best_name = d.name
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = d.name
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.span.line <= line && md.span.line >= best_line {
+                                        best_line = md.span.line
+                                        best_name = if owner.is_empty() { md.name } else { owner ++ "." ++ md.name }
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        best_name
+    }
+
+    /// Converts a `VerifyReport` into compact `taut-ai-diag-v1` JSON.
+    pub pure fn from_verify_report(
+        file Text,
+        parsed syntax.ParseOutput,
+        rep tv.VerifyReport
+    ) Text {
+        if rep.ok && rep.all_clauses_proved() && len(rep.diagnostics) == 0 {
+            return AiDiagEmitter.render_pass()
+        }
+        var items List[AiDiagItem] = []
+        var i = 0
+        while i < len(rep.diagnostics) {
+            let d = rep.diagnostics[i]
+            let (kind, def_hint) = AiDiagEmitter.classify_verify_code(d.code)
+            let fn_nm = AiDiagEmitter.find_enclosing_fn_at_line(parsed.arena, parsed.program, d.line)
+            let h = if !d.hint.is_empty() { d.hint } else { def_hint }
+            items.push(AiDiagItem.new(file, d.line, d.col, d.code.code_str(), fn_nm, kind, d.message, [], h))
+            i = d_inc(i)
+        }
+        var ci = 0
+        while ci < len(rep.clause_outcomes) {
+            let co = rep.clause_outcomes[ci]
+            if co.status.tag() != tv.ClauseStatus.Proved.tag() {
+                let code_s = if co.status.tag() == tv.ClauseStatus.Refuted.tag() { "E0414" } else { "E0701" }
+                let h = if co.status.tag() == tv.ClauseStatus.Refuted.tag() {
+                    "fix body or strengthen requires"
+                } else {
+                    "add assert waypoint or loop invariant"
+                }
+                items.push(
+                    AiDiagItem.new(file, co.line, 1, code_s, co.fn_name, co.kind.kind_str(), co.detail, [], h)
+                )
+            }
+            ci = d_inc(ci)
+        }
+        AiDiagEmitter.render(false, items)
+    }
+
+    /// Converts a `CheckSummary` (e.g. parse/comptime/coverage error) into `taut-ai-diag-v1`.
+    pub pure fn from_check_summary(file Text, summary CheckSummary) Text {
+        if summary.ok {
+            return AiDiagEmitter.render_pass()
+        }
+        var items List[AiDiagItem] = []
+        var i = 0
+        while i < len(summary.messages) {
+            let m = summary.messages[i]
+            let code_s = CompilerPipeline.extract_diag_code(m, "E0414")
+            let kind_s = if code_s == "E0791" {
+                "coverage"
+            } else if code_s == "E0795" {
+                "spec_lock"
+            } else if code_s == "E0100" {
+                "parse"
+            } else {
+                "check"
+            }
+            let hint_s = if code_s == "E0791" {
+                "add ensures/invariant or pass --allow-partial-coverage"
+            } else if code_s == "E0795" {
+                "restore locked contract; edit body only"
+            } else {
+                "fix reported diagnostic"
+            }
+            items.push(AiDiagItem.new(file, 1, 1, code_s, "", kind_s, m, [], hint_s))
+            i = d_inc(i)
+        }
+        AiDiagEmitter.render(false, items)
+    }
+
+    /// Maps `mir.VcOriginKind` to concise machine `kind` + repair `hint`.
+    pure fn pcc_vc_kind_and_hint(k mir.VcOriginKind) (Text, Text) {
+        match k {
+            mir.VcOriginKind.VcEnsures => ("ensures", "fix body or strengthen requires")
+            mir.VcOriginKind.VcDivZero => ("div_zero", "add requires divisor != 0")
+            mir.VcOriginKind.VcOverflow => ("overflow", "bound operands or use wrapping")
+            mir.VcOriginKind.VcBounds => ("bounds", "guard index 0 <= i < len(xs)")
+            mir.VcOriginKind.VcInvariantInit => ("invariant_init", "add/fix loop invariant on entry")
+            mir.VcOriginKind.VcInvariantPreserve => ("invariant_step", "preserve loop invariant in body")
+            mir.VcOriginKind.VcDecreases => ("decreases", "prove decreases strictly drops >= 0")
+            mir.VcOriginKind.VcFrame => ("frame", "keep function Pre-RC and frame-clean")
+        }
+    }
+
+    /// Converts a `--verify-pcc` rejection into `taut-ai-diag-v1` with projected `cex` bindings.
+    pub pure fn from_pcc_verdict(
+        file Text,
+        bundle mir.HighMirPccBundle,
+        v PccVerifyVerdict,
+        cex_pairs List[(Text, Text)]
+    ) Text {
+        if v.ok {
+            return AiDiagEmitter.render_pass()
+        }
+        match bundle.find_theorem(v.failed_theorem) {
+            Some(tm) => {
+                let (k, h) = AiDiagEmitter.pcc_vc_kind_and_hint(tm.vc.kind)
+                let code_s = match tm.vc.kind {
+                    mir.VcOriginKind.VcBounds => "E0410"
+                    mir.VcOriginKind.VcOverflow | mir.VcOriginKind.VcDivZero => "E0412"
+                    mir.VcOriginKind.VcInvariantInit | mir.VcOriginKind.VcInvariantPreserve
+                        | mir.VcOriginKind.VcDecreases => "E0701"
+                    mir.VcOriginKind.VcEnsures | mir.VcOriginKind.VcFrame => "E0414"
+                }
+                let ob = tm.vc.describe()
+                AiDiagEmitter.render_single_error(
+                    file, tm.vc.line, tm.vc.col, code_s, tm.fn_name, k, ob, cex_pairs, h
+                )
+            }
+            None => AiDiagEmitter.render_single_error(
+                file, 1, 1, "E0414", "", "pcc", v.source_diagnostic, cex_pairs, "fix PCC verification failure"
+            )
+        }
+    }
+
+    /// Converts `--spec-mutate` weak-spec survivors into `taut-ai-diag-v1` with concrete witnesses.
+    pub pure fn from_mutation_reports(file Text, reports List[MutationAuditReport]) Text {
+        var items List[AiDiagItem] = []
+        var i = 0
+        while i < len(reports) {
+            let r = reports[i]
+            var ei = 0
+            while ei < len(r.entries) {
+                let e = r.entries[ei]
+                if e.verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag() {
+                    let hint_s = if e.id.starts_with("elem_overwrite") {
+                        "add permutation/sum ensures"
+                    } else if e.id.starts_with("cond_negate") || e.id.starts_with("cmp_") {
+                        "add ordering ensures"
+                    } else if e.id.starts_with("stmt_delete") {
+                        "pin mutated state in ensures"
+                    } else {
+                        "strengthen ensures"
+                    }
+                    let cex = if !e.witness.is_empty() { [("w", e.witness)] } else { [] }
+                    items.push(AiDiagItem.new(file, 1, 1, "E0796", r.fn_name, "weak_spec", e.id, cex, hint_s))
+                }
+                ei = d_inc(ei)
+            }
+            i = d_inc(i)
+        }
+        AiDiagEmitter.render(len(items) == 0, items)
+    }
+}

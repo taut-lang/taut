@@ -1,0 +1,1073 @@
+// packages/taut-compiler/driver/pcc_mutate_fast.taut
+// Fast 4-Stage Specification Mutation Engine for `PccMutationAuditor`:
+//   Stage 1: Single-function targeted source scoping (zero redundant re-checking of untouched siblings)
+//            + microsecond concrete contract falsification (proves `MutKilled` without spawning `taut-lean`)
+//   Stage 2: Microsecond concrete boundary probe distinguishing `orig(x) != mut(x)` on scalars,
+//            `inout` records, and small `List[Int]` arrays (immediately classifies `MutSurvivedWeakSpec`
+//            with concrete `(input, orig, mut)` witness and SKIPS `taut-lean`)
+//   Stage 3: Batched single-invocation `taut-lean verify-file --strict` for mutant kernel checking
+//            and ambiguous-survivor `omega` equivalence proofs (supports scalars AND `inout` records!)
+//   Stage 4: Content-addressed function-level cache (`MutationAuditCache`, in-memory + optional disk dir)
+
+import std.ffi
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+const PROBE_SCALAR_SEEDS [Int; 12] = [0, 1, -1, 2, -2, 7, -7, 10, -10, 42, 100, -100]
+const PROBE_U8_SEEDS [Int; 9] = [0, 1, 2, 10, 127, 128, 200, 250, 255]
+const PROBE_REC_VALS [Int; 6] = [0, 1, 2, -1, 5, 10]
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum SpecStrength {
+    SpecStrong  = 0
+    SpecPartial = 1
+    SpecWeak    = 2
+}
+
+impl SpecStrength {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            SpecStrong => "STRONG"
+            SpecPartial => "PARTIAL"
+            SpecWeak => "WEAK SPEC"
+        }
+    }
+}
+
+pub record MutWitness {
+    pub input_desc Text
+    pub orig_desc  Text
+    pub mut_desc   Text
+}
+
+impl MutWitness {
+    pub pure fn format_compact(self) Text {
+        "in=(" ++ self.input_desc ++ ") orig=" ++ self.orig_desc ++ " mut=" ++ self.mut_desc
+    }
+}
+
+record ExtEvalState {
+    status    MirEvalStatus
+    ret_val   Int
+    rec_out   List[Int]
+    list_out  List[Int]
+}
+
+impl ExtEvalState {
+    pure fn trap(st MirEvalStatus) ExtEvalState {
+        ExtEvalState { status = st, ret_val = 0, rec_out = [], list_out = [] }
+    }
+
+    pure fn ok(ret_val Int, rec_out List[Int], list_out List[Int]) ExtEvalState {
+        ExtEvalState { status = MirEvalStatus.EvOk, ret_val, rec_out, list_out }
+    }
+}
+
+// ============================================================================
+// Stage 1/2 Engine: Scoped Slicing & Microsecond Concrete Probe
+// ============================================================================
+
+pub record PccMutateFast {}
+
+impl PccMutateFast {
+    pure fn is_ident_byte(ch Int) Bool {
+        (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
+    }
+
+    pure fn text_has_ident(hay Text, ident Text) Bool {
+        let m = ident.len()
+        let n = hay.len()
+        if m == 0 || m > n { return false }
+        var pos = 0
+        while pos + m <= n {
+            let rem = hay[pos..n]
+            match rem.find(ident) {
+                None => { return false }
+                Some(off) => {
+                    let abs = pos + off
+                    let left_ok = abs == 0 || !PccMutateFast.is_ident_byte(hay.byte_at(d_dec(abs)))
+                    let right_ok = abs + m >= n || !PccMutateFast.is_ident_byte(hay.byte_at(abs + m))
+                    if left_ok && right_ok { return true }
+                    pos = d_inc(abs)
+                }
+            }
+        }
+        false
+    }
+
+    pure fn list_has_text(xs List[Text], s Text) Bool {
+        var i = 0
+        while i < len(xs) {
+            if xs[i] == s { return true }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    /// Stage 1: Extracts a minimal single-function source slice keeping ONLY `fn_name`,
+    /// its transitively referenced helper functions, imports, and type/record/const decls.
+    /// Untouched sibling functions are excluded so mutant re-verification never checks them!
+    pub pure fn extract_scoped_source(src Text, fn_name Text) Text {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(_) => { return src }
+        }
+        let n_decls = len(parsed.program.decls)
+        if n_decls <= 1 {
+            return src
+        }
+        var fn_decls List[syntax.DeclNode] = []
+        var fn_spans List[(Int, Int)] = []
+        var di = 0
+        while di < n_decls {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        let st = d.span.start.raw()
+                        let en = d.span.end.raw()
+                        if st >= 0 && en > st && en <= src.len() {
+                            fn_decls.push(d)
+                            fn_spans.push((st, en))
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        if len(fn_decls) <= 1 {
+            return src
+        }
+        var keep_names List[Text] = [fn_name]
+        var changed = true
+        var hops = 0
+        while changed && hops < 4 {
+            changed = false
+            hops = d_inc(hops)
+            var i = 0
+            while i < len(fn_decls) {
+                let fd = fn_decls[i]
+                if PccMutateFast.list_has_text(keep_names, fd.name) {
+                    let (st, en) = fn_spans[i]
+                    let ftxt = src[st..en]
+                    var j = 0
+                    while j < len(fn_decls) {
+                        let cand = fn_decls[j].name
+                        if !PccMutateFast.list_has_text(keep_names, cand) && PccMutateFast.text_has_ident(ftxt, cand) {
+                            keep_names.push(cand)
+                            changed = true
+                        }
+                        j = d_inc(j)
+                    }
+                }
+                i = d_inc(i)
+            }
+        }
+        // Build ByteCuts covering excluded sibling functions (including any leading `@attr` lines on them).
+        var cuts List[ByteCut] = []
+        var fi = 0
+        while fi < len(fn_decls) {
+            if !PccMutateFast.list_has_text(keep_names, fn_decls[fi].name) {
+                let (st0, en0) = fn_spans[fi]
+                var st = st0
+                if len(fn_decls[fi].attrs) > 0 {
+                    let ast = fn_decls[fi].attrs[0].span.start.raw()
+                    if ast >= 0 && ast < st { st = ast }
+                }
+                cuts.push(ByteCut { start = st, end = en0 })
+            }
+            fi = d_inc(fi)
+        }
+        if len(cuts) == 0 {
+            return src
+        }
+        let sliced = ws_apply_byte_cuts(src, cuts)
+        // Safety verify that the sliced source parses cleanly; otherwise fall back to original `src`.
+        match syntax.Parser.parse_source(sliced) {
+            Ok(_) => sliced
+            Err(_) => src
+        }
+    }
+
+    pure fn clone_ints(xs List[Int]) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        while i < len(xs) {
+            out.push(xs[i])
+            i = d_inc(i)
+        }
+        out
+    }
+
+    pure fn ints_equal(a List[Int], b List[Int]) Bool {
+        if len(a) != len(b) { return false }
+        var i = 0
+        while i < len(a) {
+            if a[i] != b[i] { return false }
+            i = d_inc(i)
+        }
+        true
+    }
+
+    pure fn format_int_list(xs List[Int]) Text {
+        let b = text.TextBuilder.new()
+        b.push("[")
+        var i = 0
+        while i < len(xs) {
+            if i > 0 { b.push(", ") }
+            b.push_int(xs[i])
+            i = d_inc(i)
+        }
+        b.push("]")
+        b.finish()
+    }
+
+    pure fn format_record_vals(rec mir.MirRecordDef, vals List[Int]) Text {
+        let b = text.TextBuilder.new()
+        b.push(rec.name)
+        b.push("{")
+        var i = 0
+        while i < len(rec.field_names) && i < len(vals) {
+            if i > 0 { b.push(", ") }
+            b.push(rec.field_names[i])
+            b.push("=")
+            b.push_int(vals[i])
+            i = d_inc(i)
+        }
+        b.push("}")
+        b.finish()
+    }
+
+    pure fn set_val(inout vals List[Int], vid mir.MirValId, v Int) {
+        let idx = vid.raw()
+        if idx < 0 { return }
+        while len(vals) <= idx { vals.push(0) }
+        if idx < len(vals) { vals[idx] = v }
+    }
+
+    pure fn get_val(vals List[Int], vid mir.MirValId) Int {
+        let idx = vid.raw()
+        if idx >= 0 && idx < len(vals) { vals[idx] } else { 0 }
+    }
+
+    /// Extended Pre-RC MIR concrete evaluator supporting scalars, `inout` records (incl. helper
+    /// calls), and single-`List[Int]` functions (incl. `OpListLen`, `OpListGet`, `OpListSet`, loops).
+    pure fn eval_mir_ext(
+        m mir.MirModule,
+        f mir.MirFunc,
+        scalar_args List[Int],
+        rec_init List[Int],
+        list_init List[Int],
+        call_depth Int
+    ) ExtEvalState {
+        if call_depth > 6 || len(f.blocks) == 0 || len(scalar_args) != len(f.params) {
+            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+        }
+        var vals List[Int] = []
+        var locals List[Int] = []
+        var local_ptr List[Int] = []
+        var cow_local List[Int] = []
+        var rec_fields = PccMutateFast.clone_ints(rec_init)
+        var list_elems = PccMutateFast.clone_ints(list_init)
+        var inout_rec_lid = -1
+        var list_lid = -1
+        var li = 0
+        while li < len(f.locals) {
+            locals.push(0)
+            if f.locals[li].is_inout && f.locals[li].ty.kind.tag() == mir.MirTypeKind.MtRecord.tag()
+                && inout_rec_lid < 0 {
+                inout_rec_lid = li
+            }
+            if f.locals[li].ty.kind.tag() == mir.MirTypeKind.MtList.tag() && list_lid < 0 {
+                list_lid = li
+            }
+            li = d_inc(li)
+        }
+        var pi = 0
+        while pi < len(f.params) {
+            let pm = f.params[pi]
+            PccMutateFast.set_val(vals, pm.val, scalar_args[pi])
+            if pm.ty.kind.tag() == mir.MirTypeKind.MtRecord.tag() {
+                PccMutateFast.set_val(vals, pm.val, 1)
+            } else if pm.ty.kind.tag() == mir.MirTypeKind.MtList.tag() {
+                PccMutateFast.set_val(vals, pm.val, 2)
+            }
+            pi = d_inc(pi)
+        }
+        var cur_bb = 0
+        var steps = 0
+        while steps < 256 {
+            steps = d_inc(steps)
+            if cur_bb < 0 || cur_bb >= len(f.blocks) {
+                return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+            }
+            let blk = f.blocks[cur_bb]
+            var ii = 0
+            while ii < len(blk.insts) {
+                let ins = blk.insts[ii]
+                match ins.op {
+                    mir.MirOpKind.OpConstInt | mir.MirOpKind.OpConstBool => {
+                        PccMutateFast.set_val(vals, ins.dst, ins.imm_int)
+                    }
+                    mir.MirOpKind.OpConstUnit => PccMutateFast.set_val(vals, ins.dst, 0)
+                    mir.MirOpKind.OpParam | mir.MirOpKind.OpBlockParam | mir.MirOpKind.OpLocalAlloc => {}
+                    mir.MirOpKind.OpCopy => {
+                        PccMutateFast.set_val(vals, ins.dst, PccMutateFast.get_val(vals, ins.a0))
+                        let s0 = ins.a0.raw()
+                        if s0 >= 0 && s0 < len(cow_local) {
+                            PccMutateFast.set_val(cow_local, ins.dst, cow_local[s0])
+                        }
+                    }
+                    mir.MirOpKind.OpLocalAddr => {
+                        PccMutateFast.set_val(local_ptr, ins.dst, ins.local_id.raw())
+                    }
+                    mir.MirOpKind.OpCowEnsureUnique => {
+                        let a0i = ins.a0.raw()
+                        let lid = if a0i >= 0 && a0i < len(local_ptr) { local_ptr[a0i] } else { -1 }
+                        PccMutateFast.set_val(cow_local, ins.dst, lid)
+                        PccMutateFast.set_val(vals, ins.dst, if lid == list_lid { 2 } else { 1 })
+                    }
+                    mir.MirOpKind.OpLocalLoad => {
+                        let lid = ins.local_id.raw()
+                        if lid >= 0 && lid < len(locals) {
+                            if lid == inout_rec_lid {
+                                PccMutateFast.set_val(vals, ins.dst, 1)
+                            } else if lid == list_lid {
+                                PccMutateFast.set_val(vals, ins.dst, 2)
+                            } else {
+                                PccMutateFast.set_val(vals, ins.dst, locals[lid])
+                            }
+                        } else {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
+                    }
+                    mir.MirOpKind.OpLocalStore => {
+                        let lid = ins.local_id.raw()
+                        if lid >= 0 && lid < len(locals) {
+                            locals[lid] = PccMutateFast.get_val(vals, ins.a0)
+                        }
+                    }
+                    mir.MirOpKind.OpFieldGet => {
+                        let foff = ins.imm_int
+                        if foff >= 0 && foff < len(rec_fields) {
+                            PccMutateFast.set_val(vals, ins.dst, rec_fields[foff])
+                        } else {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
+                    }
+                    mir.MirOpKind.OpFieldSet => {
+                        let foff = ins.imm_int
+                        if foff >= 0 && foff < len(rec_fields) {
+                            rec_fields[foff] = PccMutateFast.get_val(vals, ins.a1)
+                        } else {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
+                    }
+                    mir.MirOpKind.OpListLen => {
+                        PccMutateFast.set_val(vals, ins.dst, len(list_elems))
+                    }
+                    mir.MirOpKind.OpListGet => {
+                        let idx = PccMutateFast.get_val(vals, ins.a1)
+                        if idx < 0 || idx >= len(list_elems) {
+                            return ExtEvalState.trap(MirEvalStatus.EvTrapAssert)
+                        }
+                        PccMutateFast.set_val(vals, ins.dst, list_elems[idx])
+                    }
+                    mir.MirOpKind.OpListSet => {
+                        let idx = PccMutateFast.get_val(vals, ins.a1)
+                        if idx < 0 || idx >= len(list_elems) {
+                            return ExtEvalState.trap(MirEvalStatus.EvTrapAssert)
+                        }
+                        let nv = if len(ins.args) > 0 { PccMutateFast.get_val(vals, ins.args[0]) } else { 0 }
+                        list_elems[idx] = nv
+                    }
+                    mir.MirOpKind.OpListPush => {
+                        let nv = if len(ins.args) > 0 {
+                            PccMutateFast.get_val(vals, ins.args[0])
+                        } else {
+                            PccMutateFast.get_val(vals, ins.a1)
+                        }
+                        list_elems.push(nv)
+                    }
+                    mir.MirOpKind.OpCall => {
+                        let cidx = m.find_func(ins.imm_str)
+                        if cidx < 0 || cidx >= len(m.funcs) {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
+                        let cf = m.funcs[cidx]
+                        var cargs List[Int] = []
+                        var ai = 0
+                        while ai < len(ins.args) {
+                            cargs.push(PccMutateFast.get_val(vals, ins.args[ai]))
+                            ai = d_inc(ai)
+                        }
+                        let cres = PccMutateFast.eval_mir_ext(m, cf, cargs, rec_fields, list_elems, d_inc(call_depth))
+                        if cres.status.tag() != MirEvalStatus.EvOk.tag() {
+                            return cres
+                        }
+                        rec_fields = cres.rec_out
+                        list_elems = cres.list_out
+                        PccMutateFast.set_val(vals, ins.dst, cres.ret_val)
+                    }
+                    mir.MirOpKind.OpAdd | mir.MirOpKind.OpAddOvf | mir.MirOpKind.OpSub | mir.MirOpKind.OpSubOvf
+                        | mir.MirOpKind.OpMul | mir.MirOpKind.OpMulOvf => {
+                        let a = PccMutateFast.get_val(vals, ins.a0)
+                        let b = PccMutateFast.get_val(vals, ins.a1)
+                        let wr = ins.int_meta.mode.tag() == mir.MirArithMode.AmWrapping.tag()
+                            || ins.op.match(mir.MirOpKind.OpAdd | mir.MirOpKind.OpSub | mir.MirOpKind.OpMul)
+                        let raw_opt = if ins.op.match(mir.MirOpKind.OpAdd | mir.MirOpKind.OpAddOvf) {
+                            if wr { Some(wrapping { a + b }) } else { tv.v_checked_add(a, b) }
+                        } else if ins.op.match(mir.MirOpKind.OpSub | mir.MirOpKind.OpSubOvf) {
+                            if wr { Some(wrapping { a - b }) } else { tv.v_checked_sub(a, b) }
+                        } else {
+                            if wr { Some(wrapping { a * b }) } else { tv.v_checked_mul(a, b) }
+                        }
+                        let raw_v = raw_opt ?? return ExtEvalState.trap(MirEvalStatus.EvTrapOverflow)
+                        let nv = PccCexFinder.apply_narrow(
+                            raw_v, ins.int_meta, wr
+                        ) ?? return ExtEvalState.trap(MirEvalStatus.EvTrapOverflow)
+                        PccMutateFast.set_val(vals, ins.dst, nv)
+                    }
+                    mir.MirOpKind.OpNeg | mir.MirOpKind.OpNegOvf => {
+                        let a = PccMutateFast.get_val(vals, ins.a0)
+                        let wr = ins.int_meta.mode.tag() == mir.MirArithMode.AmWrapping.tag()
+                            || ins.op.tag() == mir.MirOpKind.OpNeg.tag()
+                        let raw_v = if wr {
+                            wrapping { 0 - a }
+                        } else {
+                            tv.v_checked_sub(0, a) ?? return ExtEvalState.trap(MirEvalStatus.EvTrapOverflow)
+                        }
+                        PccMutateFast.set_val(vals, ins.dst, raw_v)
+                    }
+                    mir.MirOpKind.OpDiv | mir.MirOpKind.OpRem => {
+                        let a = PccMutateFast.get_val(vals, ins.a0)
+                        let b = PccMutateFast.get_val(vals, ins.a1)
+                        if b == 0 { return ExtEvalState.trap(MirEvalStatus.EvTrapDivZero) }
+                        if a == tv.VERIFY_I64_MIN && b == -1 {
+                            return ExtEvalState.trap(MirEvalStatus.EvTrapOverflow)
+                        }
+                        PccMutateFast.set_val(
+                            vals,
+                            ins.dst,
+                            if ins.op.tag() == mir.MirOpKind.OpDiv.tag() { tv.safe_i64_div(a, b) } else { tv.safe_i64_rem(a, b) }
+                        )
+                    }
+                    mir.MirOpKind.OpEq | mir.MirOpKind.OpNe | mir.MirOpKind.OpLt | mir.MirOpKind.OpLe
+                        | mir.MirOpKind.OpGt | mir.MirOpKind.OpGe => {
+                        let a = PccMutateFast.get_val(vals, ins.a0)
+                        let b = PccMutateFast.get_val(vals, ins.a1)
+                        let c = match ins.op {
+                            mir.MirOpKind.OpEq => a == b
+                            mir.MirOpKind.OpNe => a != b
+                            mir.MirOpKind.OpLt => a < b
+                            mir.MirOpKind.OpLe => a <= b
+                            mir.MirOpKind.OpGt => a > b
+                            mir.MirOpKind.OpGe => a >= b
+                            _ => false
+                        }
+                        PccMutateFast.set_val(vals, ins.dst, if c { 1 } else { 0 })
+                    }
+                    mir.MirOpKind.OpNot => {
+                        PccMutateFast.set_val(
+                            vals,
+                            ins.dst,
+                            if PccMutateFast.get_val(vals, ins.a0) == 0 { 1 } else { 0 }
+                        )
+                    }
+                    mir.MirOpKind.OpIntCast | mir.MirOpKind.OpIntCastChecked => {
+                        let a = PccMutateFast.get_val(vals, ins.a0)
+                        let wr = ins.op.tag() == mir.MirOpKind.OpIntCast.tag()
+                        let nv = PccCexFinder.apply_narrow(
+                            a, ins.int_meta, wr
+                        ) ?? return ExtEvalState.trap(MirEvalStatus.EvTrapOverflow)
+                        PccMutateFast.set_val(vals, ins.dst, nv)
+                    }
+                    mir.MirOpKind.OpTrap => { return ExtEvalState.trap(MirEvalStatus.EvTrapAssert) }
+                    _ => { return ExtEvalState.trap(MirEvalStatus.EvUnsupported) }
+                }
+                ii = d_inc(ii)
+            }
+            let tm = blk.term
+            match tm.kind {
+                mir.MirTermKind.TermReturn => {
+                    return ExtEvalState.ok(PccMutateFast.get_val(vals, tm.ret_val), rec_fields, list_elems)
+                }
+                mir.MirTermKind.TermJump | mir.MirTermKind.TermBranch => {
+                    let take_then = tm.kind.tag() == mir.MirTermKind.TermJump.tag()
+                        || PccMutateFast.get_val(vals, tm.cond) != 0
+                    let dst = if take_then { tm.target.raw() } else { tm.else_target.raw() }
+                    let eargs = if take_then { tm.args } else { tm.else_args }
+                    if dst < 0 || dst >= len(f.blocks) {
+                        return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                    }
+                    var k = 0
+                    while k < len(f.blocks[dst].params) && k < len(eargs) {
+                        PccMutateFast.set_val(vals, f.blocks[dst].params[k].val, PccMutateFast.get_val(vals, eargs[k]))
+                        k = d_inc(k)
+                    }
+                    cur_bb = dst
+                }
+                mir.MirTermKind.TermUnreachable => { return ExtEvalState.trap(MirEvalStatus.EvTrapAssert) }
+                _ => { return ExtEvalState.trap(MirEvalStatus.EvUnsupported) }
+            }
+        }
+        ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+    }
+
+    pure fn eval_contract_int_ext(
+        a syntax.AstArena,
+        eid syntax.ExprId,
+        vals List[(Text, Int)],
+        old_vals List[(Text, Int)],
+        list_now List[Int],
+        list_old List[Int],
+        in_old Bool,
+        d Int
+    ) Option[Int] {
+        if d > 24 || !eid.is_some() { return None }
+        let en = tv.arena_get_expr(a, eid) ?? return None
+        let nd = d_inc(d)
+        let cur_vals = if in_old { old_vals } else { vals }
+        let cur_list = if in_old { list_old } else { list_now }
+        match en.kind {
+            syntax.ExprKind.ExInt => tv.parse_int_lit(en.text)
+            syntax.ExprKind.ExIdent => PccCexFinder.lookup_val(cur_vals, en.text)
+            syntax.ExprKind.ExOld => {
+                let inner = if len(en.args) > 0 { en.args[0] } else { en.lhs }
+                PccMutateFast.eval_contract_int_ext(a, inner, vals, old_vals, list_now, list_old, true, nd)
+            }
+            syntax.ExprKind.ExField => {
+                let bnode = tv.arena_get_expr(a, en.lhs) ?? return None
+                if bnode.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    return PccCexFinder.lookup_val(cur_vals, bnode.text ++ "." ++ en.text)
+                }
+                None
+            }
+            syntax.ExprKind.ExIndex => {
+                let ix = PccMutateFast.eval_contract_int_ext(
+                    a,
+                    en.rhs,
+                    vals,
+                    old_vals,
+                    list_now,
+                    list_old,
+                    in_old,
+                    nd
+                ) ?? return None
+                if ix >= 0 && ix < len(cur_list) { Some(cur_list[ix]) } else { None }
+            }
+            syntax.ExprKind.ExCall => {
+                let cal = tv.arena_get_expr(a, en.lhs) ?? return None
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "len" && len(en.args) == 1 {
+                    return Some(len(cur_list))
+                }
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "old" && len(en.args) == 1 {
+                    return PccMutateFast.eval_contract_int_ext(
+                        a,
+                        en.args[0],
+                        vals,
+                        old_vals,
+                        list_now,
+                        list_old,
+                        true,
+                        nd
+                    )
+                }
+                None
+            }
+            syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                let v = PccMutateFast.eval_contract_int_ext(
+                    a,
+                    en.lhs,
+                    vals,
+                    old_vals,
+                    list_now,
+                    list_old,
+                    in_old,
+                    nd
+                ) ?? return None
+                tv.v_checked_sub(0, v)
+            } else { None }
+            syntax.ExprKind.ExBinary => {
+                let x = PccMutateFast.eval_contract_int_ext(
+                    a,
+                    en.lhs,
+                    vals,
+                    old_vals,
+                    list_now,
+                    list_old,
+                    in_old,
+                    nd
+                ) ?? return None
+                let y = PccMutateFast.eval_contract_int_ext(
+                    a,
+                    en.rhs,
+                    vals,
+                    old_vals,
+                    list_now,
+                    list_old,
+                    in_old,
+                    nd
+                ) ?? return None
+                match en.bin_op {
+                    syntax.BinOpKind.BinAdd => tv.v_checked_add(x, y)
+                    syntax.BinOpKind.BinSub => tv.v_checked_sub(x, y)
+                    syntax.BinOpKind.BinMul => tv.v_checked_mul(x, y)
+                    syntax.BinOpKind.BinDiv => if y == 0
+                        || (x == tv.VERIFY_I64_MIN && y == -1) { None } else { Some(tv.safe_i64_div(x, y)) }
+                    syntax.BinOpKind.BinRem => if y == 0
+                        || (x == tv.VERIFY_I64_MIN && y == -1) { None } else { Some(tv.safe_i64_rem(x, y)) }
+                    _ => None
+                }
+            }
+            _ => None
+        }
+    }
+
+    pure fn eval_contract_bool_ext(
+        a syntax.AstArena,
+        eid syntax.ExprId,
+        vals List[(Text, Int)],
+        old_vals List[(Text, Int)],
+        list_now List[Int],
+        list_old List[Int],
+        in_old Bool,
+        d Int
+    ) Option[Bool] {
+        if d > 24 || !eid.is_some() { return None }
+        let en = tv.arena_get_expr(a, eid) ?? return None
+        let nd = d_inc(d)
+        match en.kind {
+            syntax.ExprKind.ExBool => Some(en.text == "true")
+            syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                let v = PccMutateFast.eval_contract_bool_ext(
+                    a,
+                    en.lhs,
+                    vals,
+                    old_vals,
+                    list_now,
+                    list_old,
+                    in_old,
+                    nd
+                ) ?? return None
+                Some(!v)
+            } else { None }
+            syntax.ExprKind.ExImplies => {
+                let l = PccMutateFast.eval_contract_bool_ext(
+                    a,
+                    en.lhs,
+                    vals,
+                    old_vals,
+                    list_now,
+                    list_old,
+                    in_old,
+                    nd
+                ) ?? return None
+                if !l { Some(true) } else { PccMutateFast.eval_contract_bool_ext(a, en.rhs, vals, old_vals, list_now, list_old, in_old, nd) }
+            }
+            syntax.ExprKind.ExBinary => match en.bin_op {
+                syntax.BinOpKind.BinAnd => {
+                    let l = PccMutateFast.eval_contract_bool_ext(
+                        a,
+                        en.lhs,
+                        vals,
+                        old_vals,
+                        list_now,
+                        list_old,
+                        in_old,
+                        nd
+                    ) ?? return None
+                    if !l { Some(false) } else { PccMutateFast.eval_contract_bool_ext(a, en.rhs, vals, old_vals, list_now, list_old, in_old, nd) }
+                }
+                syntax.BinOpKind.BinOr => {
+                    let l = PccMutateFast.eval_contract_bool_ext(
+                        a,
+                        en.lhs,
+                        vals,
+                        old_vals,
+                        list_now,
+                        list_old,
+                        in_old,
+                        nd
+                    ) ?? return None
+                    if l { Some(true) } else { PccMutateFast.eval_contract_bool_ext(a, en.rhs, vals, old_vals, list_now, list_old, in_old, nd) }
+                }
+                syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe => {
+                    let x = PccMutateFast.eval_contract_int_ext(
+                        a,
+                        en.lhs,
+                        vals,
+                        old_vals,
+                        list_now,
+                        list_old,
+                        in_old,
+                        nd
+                    ) ?? return None
+                    let y = PccMutateFast.eval_contract_int_ext(
+                        a,
+                        en.rhs,
+                        vals,
+                        old_vals,
+                        list_now,
+                        list_old,
+                        in_old,
+                        nd
+                    ) ?? return None
+                    match en.bin_op {
+                        syntax.BinOpKind.BinEq => Some(x == y)
+                        syntax.BinOpKind.BinNe => Some(x != y)
+                        syntax.BinOpKind.BinLt => Some(x < y)
+                        syntax.BinOpKind.BinLe => Some(x <= y)
+                        syntax.BinOpKind.BinGt => Some(x > y)
+                        syntax.BinOpKind.BinGe => Some(x >= y)
+                        _ => None
+                    }
+                }
+                _ => None
+            }
+            _ => None
+        }
+    }
+
+    pure fn check_clauses_all_true(
+        a syntax.AstArena,
+        clauses List[syntax.ExprId],
+        vals List[(Text, Int)],
+        old_vals List[(Text, Int)],
+        list_now List[Int],
+        list_old List[Int]
+    ) Bool {
+        var i = 0
+        while i < len(clauses) {
+            if PccMutateFast.eval_contract_bool_ext(a, clauses[i], vals, old_vals, list_now, list_old, false, 0) != Some(true) {
+                return false
+            }
+            i = d_inc(i)
+        }
+        true
+    }
+
+    pure fn any_clause_false(
+        a syntax.AstArena,
+        clauses List[syntax.ExprId],
+        vals List[(Text, Int)],
+        old_vals List[(Text, Int)],
+        list_now List[Int],
+        list_old List[Int]
+    ) Bool {
+        var i = 0
+        while i < len(clauses) {
+            if PccMutateFast.eval_contract_bool_ext(a, clauses[i], vals, old_vals, list_now, list_old, false, 0) == Some(false) {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn build_rec_probes(n_fields Int) List[List[Int]] {
+        var out List[List[Int]] = []
+        if n_fields == 2 {
+            out.push([2, 1]); out.push([1, 2]); out.push([0, 5]); out.push([5, 0])
+            out.push([10, 2]); out.push([7, 7]); out.push([-2, 5]); out.push([5, -2])
+            out.push([100, 1]); out.push([0, 0])
+        } else if n_fields == 3 {
+            out.push([2, 1, 2]); out.push([1, 2, 2]); out.push([5, 2, 2]); out.push([0, 3, 2])
+            out.push([7, 3, 2]); out.push([3, 1, 3]); out.push([5, 2, 1]); out.push([10, 4, 2])
+            out.push([100, 1, 2]); out.push([-2, 5, 2]); out.push([5, -2, 2]); out.push([0, 0, 2])
+        } else if n_fields == 4 {
+            out.push([3, 1, 2, 3]); out.push([5, 2, 1, 3]); out.push([1, 2, 3, 3]); out.push([7, 0, 4, 3])
+        }
+        out
+    }
+
+    pure fn build_list_probes() List[List[Int]] {
+        [[2, 1], [1, 2], [5, 2], [0, 3], [7, 0], [3, 1, 2], [5, 2, 1], [1, 3, 2], [10, 1, 4], [-2, 5]]
+    }
+
+    /// Stage 1b: Microsecond concrete contract falsification on a candidate mutant `MirModule`.
+    /// Soundness: if ANY concrete input satisfying `requires` traps or violates `ensures`,
+    /// the mutant is mathematically guaranteed `MutKilled` (0 `taut-lean` subprocesses needed!).
+    pub pure fn falsify_mutant_contract(
+        mut_mod mir.MirModule,
+        fn_name Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        src Text
+    ) Option[Text] {
+        let fidx = mut_mod.find_func(fn_name)
+        if fidx < 0 || fidx >= len(mut_mod.funcs) { return None }
+        let f = mut_mod.funcs[fidx]
+        let d = PccCexFinder.find_fn_decl(arena, prog, fn_name) ?? return None
+        let (reqs, enss) = PccCexFinder.split_clauses(src, arena, d)
+
+        // Case A: Pure scalar 1..3 parameter function
+        var all_scalar = len(f.params) >= 1 && len(f.params) <= 3
+        var pi = 0
+        while pi < len(f.params) {
+            if f.params[pi].is_inout
+                || !(f.params[pi].ty.kind.is_int() || f.params[pi].ty.kind.tag() == mir.MirTypeKind.MtBool.tag()) {
+                all_scalar = false
+            }
+            pi = d_inc(pi)
+        }
+        if all_scalar {
+            let c0 = PccCexFinder.candidates_for_param(f, f.params[0].ty)
+            let c1 = if len(f.params) >= 2 { PccCexFinder.candidates_for_param(f, f.params[1].ty) } else { [0] }
+            let c2 = if len(f.params) >= 3 { PccCexFinder.candidates_for_param(f, f.params[2].ty) } else { [0] }
+            var evals = 0
+            var i = 0
+            while i < len(c0) && evals < 256 {
+                var j = 0
+                while j < len(c1) && evals < 256 {
+                    var k = 0
+                    while k < len(c2) && evals < 256 {
+                        evals = d_inc(evals)
+                        let pvals = if len(f.params) == 1 { [c0[i]] } else if len(f.params) == 2 { [c0[i], c1[j]] } else { [c0[i], c1[j], c2[k]] }
+                        var bds List[(Text, Int)] = []
+                        var bi = 0
+                        while bi < len(f.params) && bi < len(pvals) {
+                            bds.push((f.params[bi].name, pvals[bi]))
+                            bi = d_inc(bi)
+                        }
+                        if PccCexFinder.check_all_requires(arena, reqs, bds) {
+                            let ev = PccCexFinder.eval_mir_func(f, pvals)
+                            match ev.status {
+                                MirEvalStatus.EvTrapDivZero | MirEvalStatus.EvTrapOverflow | MirEvalStatus.EvTrapAssert => {
+                                    return Some("concrete trap (" ++ ev.status.name() ++ ") on " ++ PccMutateFast.format_int_list(pvals))
+                                }
+                                MirEvalStatus.EvOk => {
+                                    bds.push(("result", ev.ret_val))
+                                    if PccMutateFast.any_clause_false(arena, enss, bds, bds, [], []) {
+                                        return Some("concrete ensures counterexample on " ++ PccMutateFast.format_int_list(pvals) ++ " -> " ++ text.from_int(ev.ret_val))
+                                    }
+                                }
+                                MirEvalStatus.EvUnsupported => {}
+                            }
+                        }
+                        k = d_inc(k)
+                    }
+                    j = d_inc(j)
+                }
+                i = d_inc(i)
+            }
+            return None
+        }
+
+        // Case B: Single `inout` record function (e.g. `sort2(inout a Arr2)` or `reserve(inout s Stock, n Int)`)
+        if len(f.params) >= 1 && len(f.params) <= 2 && f.params[0].is_inout
+            && f.params[0].ty.kind.tag() == mir.MirTypeKind.MtRecord.tag() {
+            let ridx = mut_mod.find_record(f.params[0].ty.name)
+            if ridx < 0 || ridx >= len(mut_mod.records) { return None }
+            let rec = mut_mod.records[ridx]
+            let rprobes = PccMutateFast.build_rec_probes(len(rec.field_names))
+            let sp = if len(f.params) == 2 { [0, 1, 2, 4, 10] } else { [0] }
+            var ri = 0
+            while ri < len(rprobes) {
+                let rv = rprobes[ri]
+                var si = 0
+                while si < len(sp) {
+                    var old_bds List[(Text, Int)] = []
+                    var fi = 0
+                    while fi < len(rec.field_names) && fi < len(rv) {
+                        old_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], rv[fi]))
+                        fi = d_inc(fi)
+                    }
+                    let sargs = if len(f.params) == 2 {
+                        old_bds.push((f.params[1].name, sp[si]))
+                        [1, sp[si]]
+                    } else { [1] }
+                    if PccMutateFast.check_clauses_all_true(arena, reqs, old_bds, old_bds, [], []) {
+                        let ev = PccMutateFast.eval_mir_ext(mut_mod, f, sargs, rv, [], 0)
+                        if ev.status.match(MirEvalStatus.EvTrapDivZero | MirEvalStatus.EvTrapOverflow |
+                            MirEvalStatus.EvTrapAssert) {
+                            return Some("concrete trap on " ++ PccMutateFast.format_record_vals(rec, rv))
+                        }
+                        if ev.status.tag() == MirEvalStatus.EvOk.tag() {
+                            var post_bds List[(Text, Int)] = []
+                            fi = 0
+                            while fi < len(rec.field_names) && fi < len(ev.rec_out) {
+                                post_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], ev.rec_out[fi]))
+                                fi = d_inc(fi)
+                            }
+                            if len(f.params) == 2 { post_bds.push((f.params[1].name, sp[si])) }
+                            post_bds.push(("result", ev.ret_val))
+                            if PccMutateFast.any_clause_false(arena, enss, post_bds, old_bds, [], []) {
+                                return Some(
+                                    "concrete ensures counterexample on "
+                                    ++ PccMutateFast.format_record_vals(rec, rv)
+                                    ++ " -> " ++ PccMutateFast.format_record_vals(rec, ev.rec_out)
+                                )
+                            }
+                        }
+                    }
+                    si = d_inc(si)
+                }
+                ri = d_inc(ri)
+            }
+        }
+        None
+    }
+
+    /// Stage 2: Microsecond concrete boundary equivalence pre-filter (`orig(x) != mut(x)`).
+    /// Immediately classifies non-equivalent survivors with a concrete witness `(input, orig, mut)`
+    /// and SKIPS spawning `taut-lean`!
+    pub pure fn find_distinguishing_witness(
+        orig_mod mir.MirModule,
+        mut_mod mir.MirModule,
+        fn_name Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        src Text
+    ) Option[MutWitness] {
+        let oi = orig_mod.find_func(fn_name)
+        let mi = mut_mod.find_func(fn_name)
+        if oi < 0 || oi >= len(orig_mod.funcs) || mi < 0 || mi >= len(mut_mod.funcs) {
+            return None
+        }
+        let ofn = orig_mod.funcs[oi]
+        let mfn = mut_mod.funcs[mi]
+        let d = PccCexFinder.find_fn_decl(arena, prog, fn_name) ?? return None
+        let (reqs, _) = PccCexFinder.split_clauses(src, arena, d)
+
+        // Case 1: Pure scalar functions (1..3 params)
+        var all_scalar = len(ofn.params) >= 1 && len(ofn.params) <= 3
+        var pi = 0
+        while pi < len(ofn.params) {
+            if ofn.params[pi].is_inout
+                || !(ofn.params[pi].ty.kind.is_int() || ofn.params[pi].ty.kind.tag() == mir.MirTypeKind.MtBool.tag()) {
+                all_scalar = false
+            }
+            pi = d_inc(pi)
+        }
+        if all_scalar {
+            let c0 = PccCexFinder.candidates_for_param(ofn, ofn.params[0].ty)
+            let c1 = if len(ofn.params) >= 2 { PccCexFinder.candidates_for_param(ofn, ofn.params[1].ty) } else { [0] }
+            let c2 = if len(ofn.params) >= 3 { PccCexFinder.candidates_for_param(ofn, ofn.params[2].ty) } else { [0] }
+            var evals = 0
+            var i = 0
+            while i < len(c0) && evals < 256 {
+                var j = 0
+                while j < len(c1) && evals < 256 {
+                    var k = 0
+                    while k < len(c2) && evals < 256 {
+                        evals = d_inc(evals)
+                        let pvals = if len(ofn.params) == 1 { [c0[i]] } else if len(ofn.params) == 2 { [c0[i], c1[j]] } else { [c0[i], c1[j], c2[k]] }
+                        var bds List[(Text, Int)] = []
+                        let ib = text.TextBuilder.new()
+                        var bi = 0
+                        while bi < len(ofn.params) && bi < len(pvals) {
+                            bds.push((ofn.params[bi].name, pvals[bi]))
+                            if bi > 0 { ib.push(", ") }
+                            ib.push(ofn.params[bi].name); ib.push("="); ib.push_int(pvals[bi])
+                            bi = d_inc(bi)
+                        }
+                        if PccCexFinder.check_all_requires(arena, reqs, bds) {
+                            let eo = PccCexFinder.eval_mir_func(ofn, pvals)
+                            let em = PccCexFinder.eval_mir_func(mfn, pvals)
+                            if eo.status.tag() == MirEvalStatus.EvOk.tag()
+                                && em.status.tag() == MirEvalStatus.EvOk.tag()
+                                && eo.ret_val != em.ret_val {
+                                return Some(MutWitness {
+                                        input_desc = ib.finish()
+                                        orig_desc = text.from_int(eo.ret_val)
+                                        mut_desc = text.from_int(em.ret_val)
+                                })
+                            }
+                        }
+                        k = d_inc(k)
+                    }
+                    j = d_inc(j)
+                }
+                i = d_inc(i)
+            }
+            return None
+        }
+
+        // Case 2: `inout` record function (e.g. `sort2(inout a Arr2)` / `reserve(inout s Stock, n Int)`)
+        if len(ofn.params) >= 1 && len(ofn.params) <= 2 && ofn.params[0].is_inout
+            && ofn.params[0].ty.kind.tag() == mir.MirTypeKind.MtRecord.tag() {
+            let ridx = orig_mod.find_record(ofn.params[0].ty.name)
+            if ridx < 0 || ridx >= len(orig_mod.records) { return None }
+            let rec = orig_mod.records[ridx]
+            let rprobes = PccMutateFast.build_rec_probes(len(rec.field_names))
+            let sp = if len(ofn.params) == 2 { [0, 1, 2, 4, 10] } else { [0] }
+            var ri = 0
+            while ri < len(rprobes) {
+                let rv = rprobes[ri]
+                var si = 0
+                while si < len(sp) {
+                    var old_bds List[(Text, Int)] = []
+                    var fi = 0
+                    while fi < len(rec.field_names) && fi < len(rv) {
+                        old_bds.push((ofn.params[0].name ++ "." ++ rec.field_names[fi], rv[fi]))
+                        fi = d_inc(fi)
+                    }
+                    let sargs = if len(ofn.params) == 2 {
+                        old_bds.push((ofn.params[1].name, sp[si]))
+                        [1, sp[si]]
+                    } else { [1] }
+                    if PccMutateFast.check_clauses_all_true(arena, reqs, old_bds, old_bds, [], []) {
+                        let eo = PccMutateFast.eval_mir_ext(orig_mod, ofn, sargs, rv, [], 0)
+                        let em = PccMutateFast.eval_mir_ext(mut_mod, mfn, sargs, rv, [], 0)
+                        if eo.status.tag() == MirEvalStatus.EvOk.tag() && em.status.tag() == MirEvalStatus.EvOk.tag() {
+                            let same_rec = PccMutateFast.ints_equal(eo.rec_out, em.rec_out)
+                            if !same_rec || eo.ret_val != em.ret_val {
+                                let in_d = PccMutateFast.format_record_vals(rec, rv)
+                                return Some(MutWitness {
+                                        input_desc = if len(ofn.params) == 2 { in_d ++ ", " ++ ofn.params[1].name ++ "=" ++ text.from_int(sp[si]) } else { in_d }
+                                        orig_desc = PccMutateFast.format_record_vals(rec, eo.rec_out)
+                                        mut_desc = PccMutateFast.format_record_vals(rec, em.rec_out)
+                                })
+                            }
+                        }
+                    }
+                    si = d_inc(si)
+                }
+                ri = d_inc(ri)
+            }
+            return None
+        }
+
+        // Case 3: `List[Int]` container function (e.g. `sort_list(inout a List[Int])`, `binary_search(xs, target)`)
+        if len(ofn.params) >= 1 && len(ofn.params) <= 2 && ofn.params[0].ty.kind.tag() == mir.MirTypeKind.MtList.tag() {
+            let lprobes = PccMutateFast.build_list_probes()
+            let tprobes = if len(ofn.params) == 2 { [0, 1, 2, 3, 5, 7] } else { [0] }
+            var li = 0
+            while li < len(lprobes) {
+                let lv = lprobes[li]
+                var ti = 0
+                while ti < len(tprobes) {
+                    var old_bds List[(Text, Int)] = []
+                    let sargs = if len(ofn.params) == 2 {
+                        old_bds.push((ofn.params[1].name, tprobes[ti]))
+                        [2, tprobes[ti]]
+                    } else { [2] }
+                    if PccMutateFast.check_clauses_all_true(arena, reqs, old_bds, old_bds, lv, lv) {
+                        let eo = PccMutateFast.eval_mir_ext(orig_mod, ofn, sargs, [], lv, 0)
+                        let em = PccMutateFast.eval_mir_ext(mut_mod, mfn, sargs, [], lv, 0)
+                        if eo.status.tag() == MirEvalStatus.EvOk.tag() && em.status.tag() == MirEvalStatus.EvOk.tag() {
+                            let same_list = PccMutateFast.ints_equal(eo.list_out, em.list_out)
+                            if !same_list || eo.ret_val != em.ret_val {
+                                let in_d = PccMutateFast.format_int_list(lv)
+                                return Some(MutWitness {
+                                        input_desc = if len(ofn.params) == 2 { in_d ++ ", " ++ ofn.params[1].name ++ "=" ++ text.from_int(tprobes[ti]) } else { in_d }
+                                        orig_desc = if !same_list { PccMutateFast.format_int_list(eo.list_out) } else { text.from_int(eo.ret_val) }
+                                        mut_desc = if !same_list { PccMutateFast.format_int_list(em.list_out) } else { text.from_int(em.ret_val) }
+                                })
+                            }
+                        }
+                    }
+                    ti = d_inc(ti)
+                }
+                li = d_inc(li)
+            }
+        }
+        None
+    }
+}

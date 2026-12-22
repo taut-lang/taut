@@ -1,0 +1,546 @@
+// packages/taut-compiler/driver/pcc_mutate_batch.taut
+// Stage 3 & Stage 4 of Fast `--spec-mutate`:
+//   - Stage 3: Unified single-invocation `taut-lean verify-file --strict` batcher combining
+//              ALL un-falsified mutant verification VCs AND ALL ambiguous equivalence (`omega`)
+//              theorems across 1 or many functions into ONE `.lean` file and ONE subprocess!
+//   - Stage 4: Function-level content-addressed cache (`MutationAuditCache`, in-memory + disk).
+
+import std.crypto
+import std.encoding.json
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+
+pub const MUT_CACHE_SCHEMA Text = "pcc-spec-mutate-cache-v2"
+
+// ============================================================================
+// Stage 4: Function-Level Content-Addressed Cache (In-Memory + Optional Disk)
+// ============================================================================
+
+pub record MutationAuditCache {
+    cache_dir Text
+    keys      List[Text]
+    reports   List[MutationAuditReport]
+    hit_cnt   Int
+    miss_cnt  Int
+}
+
+impl MutationAuditCache {
+    pub pure fn new() MutationAuditCache {
+        MutationAuditCache { cache_dir = "", keys = [], reports = [], hit_cnt = 0, miss_cnt = 0 }
+    }
+
+    pub pure fn with_dir(dir Text) MutationAuditCache {
+        MutationAuditCache { cache_dir = dir, keys = [], reports = [], hit_cnt = 0, miss_cnt = 0 }
+    }
+
+    pub pure fn hits(self) Int {
+        self.hit_cnt
+    }
+
+    pub pure fn misses(self) Int {
+        self.miss_cnt
+    }
+
+    pub pure fn cache_key(fn_name Text, scoped_src Text) Text {
+        crypto.crypto_sha256_hex(MUT_CACHE_SCHEMA ++ ":" ++ fn_name ++ "\n" ++ scoped_src)
+    }
+
+    pure fn parse_verdict(s Text) MutVerdict {
+        if s == "MutEquivalent" {
+            MutVerdict.MutEquivalent
+        } else if s == "MutSurvivedWeakSpec" {
+            MutVerdict.MutSurvivedWeakSpec
+        } else {
+            MutVerdict.MutKilled
+        }
+    }
+
+    pure fn report_to_json(r MutationAuditReport) Text {
+        var ents List[json.JsonValue] = []
+        var i = 0
+        while i < len(r.entries) {
+            let e = r.entries[i]
+            ents.push(
+                json.JsonValue.object()
+                .set("id", json.JStr(e.id))
+                .set("description", json.JStr(e.description))
+                .set("verdict", json.JStr(e.verdict.name()))
+                .set("detail", json.JStr(e.detail))
+                .set("witness", json.JStr(e.witness))
+            )
+            i = d_inc(i)
+        }
+        json.JsonValue.object()
+        .set("schema", json.JStr(MUT_CACHE_SCHEMA))
+        .set("fn_name", json.JStr(r.fn_name))
+        .set("total", json.JInt(r.total))
+        .set("killed", json.JInt(r.killed))
+        .set("equivalent", json.JInt(r.equivalent))
+        .set("survived_weak_spec", json.JInt(r.survived_weak_spec))
+        .set("effective_kill_pct", json.JInt(r.effective_kill_pct))
+        .set("entries", json.JArr(ents))
+        .stringify()
+    }
+
+    pure fn report_from_json(raw Text) Option[MutationAuditReport] {
+        let jv = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            Err(_) => { return None }
+        }
+        if (jv.get_str("schema") ?? "") != MUT_CACHE_SCHEMA {
+            return None
+        }
+        let fn_name = jv.get_str("fn_name") ?? return None
+        let total = jv.get_int("total") ?? 0
+        let killed = jv.get_int("killed") ?? 0
+        let equivalent = jv.get_int("equivalent") ?? 0
+        let weak = jv.get_int("survived_weak_spec") ?? 0
+        let pct = jv.get_int("effective_kill_pct") ?? 0
+        var entries List[MutantEntry] = []
+        match jv.get("entries") {
+            Some(json.JArr(arr)) => {
+                var i = 0
+                while i < len(arr) {
+                    let it = arr[i]
+                    let id = it.get_str("id") ?? ""
+                    let desc = it.get_str("description") ?? ""
+                    let vd = MutationAuditCache.parse_verdict(it.get_str("verdict") ?? "MutKilled")
+                    let det = it.get_str("detail") ?? ""
+                    let wit = it.get_str("witness") ?? ""
+                    entries.push(MutantEntry { id, description = desc, verdict = vd, detail = det, witness = wit })
+                    i = d_inc(i)
+                }
+            }
+            _ => { return None }
+        }
+        Some(MutationAuditReport {
+                fn_name = fn_name
+                total = total
+                killed = killed
+                equivalent = equivalent
+                survived_weak_spec = weak
+                effective_kill_pct = pct
+                elapsed_ms = 0
+                lean_invocations = 0
+                concrete_kills = 0
+                concrete_witnesses = 0
+                cache_hit = true
+                entries = entries
+        })
+    }
+
+    pub fn lookup(inout self, key Text) Option[MutationAuditReport] {
+        var i = 0
+        while i < len(self.keys) && i < len(self.reports) {
+            if self.keys[i] == key {
+                self.hit_cnt = d_inc(self.hit_cnt)
+                var rep = self.reports[i]
+                rep.cache_hit = true
+                rep.elapsed_ms = 0
+                rep.lean_invocations = 0
+                return Some(rep)
+            }
+            i = d_inc(i)
+        }
+        if !self.cache_dir.is_empty() {
+            let fp = loader.PathUtil.join(self.cache_dir, key ++ ".json")
+            if fs.is_file(fp) {
+                match fs.read(fp) {
+                    Ok(raw) => match MutationAuditCache.report_from_json(raw) {
+                        Some(rep) => {
+                            self.hit_cnt = d_inc(self.hit_cnt)
+                            self.keys.push(key)
+                            self.reports.push(rep)
+                            return Some(rep)
+                        }
+                        None => {}
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        self.miss_cnt = d_inc(self.miss_cnt)
+        None
+    }
+
+    pub fn store(inout self, key Text, rep MutationAuditReport) {
+        var i = 0
+        while i < len(self.keys) && i < len(self.reports) {
+            if self.keys[i] == key {
+                self.reports[i] = rep
+                break
+            }
+            i = d_inc(i)
+        }
+        if i >= len(self.keys) {
+            self.keys.push(key)
+            self.reports.push(rep)
+        }
+        if !self.cache_dir.is_empty() {
+            discard fs.mkdir_all(self.cache_dir)
+            let fp = loader.PathUtil.join(self.cache_dir, key ++ ".json")
+            discard fs.write(fp, MutationAuditCache.report_to_json(rep))
+        }
+    }
+}
+
+// ============================================================================
+// Stage 3: Unified Single-Invocation Multi-Function `taut-lean --strict` Batcher
+// ============================================================================
+
+pub record BatchMutItem {
+    pub fn_idx       Int
+    pub mut_idx      Int
+    pub fn_name      Text
+    pub lean_fn      Text
+    pub is_inout     Bool
+    pub inout_rec    Text
+    pub returns_unit Bool
+    pub has_loop     Bool
+    pub param_names  List[Text]
+    pub param_tys    List[mir.MirType]
+    pub req_props    List[Text]
+    pub mut_bundle   mir.HighMirPccBundle
+    pub check_equiv  Bool
+}
+
+pub record BatchMutOutcome {
+    pub survived Bool
+    pub is_equiv Bool
+    pub fail_thm Text
+}
+
+pub record PccMutateBatch {}
+
+impl PccMutateBatch {
+    pure fn extract_def_block(lean_src Text, def_prefix Text) Text {
+        let lines = lean_src.lines()
+        let b = text.TextBuilder.new()
+        var cap = false
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            if ln.starts_with(def_prefix) {
+                cap = true
+            } else if cap && (ln.starts_with("def ") || ln.starts_with("theorem ") || ln.starts_with("structure ")) {
+                cap = false
+            }
+            if cap { b.push_line(ln) }
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    pure fn extract_theorems_renamed(lean_src Text, lfn Text, tag Text) Text {
+        let renamed = lean_src
+        .replace_all("def " ++ lfn ++ " ", "def " ++ tag ++ "_" ++ lfn ++ " ")
+        .replace_all(" " ++ lfn ++ " ", " " ++ tag ++ "_" ++ lfn ++ " ")
+        .replace_all("[" ++ lfn ++ "]", "[" ++ tag ++ "_" ++ lfn ++ "]")
+        .replace_all("[" ++ lfn ++ ",", "[" ++ tag ++ "_" ++ lfn ++ ",")
+        .replace_all("theorem " ++ lfn ++ "_", "theorem " ++ tag ++ "_" ++ lfn ++ "_")
+        let lines = renamed.lines()
+        let b = text.TextBuilder.new()
+        var cap = false
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            if ln.starts_with("def " ++ tag ++ "_" ++ lfn ++ " ")
+                || ln.starts_with("theorem " ++ tag ++ "_" ++ lfn ++ "_") {
+                cap = true
+            } else if ln.starts_with("structure ") || ln.starts_with("theorem taut_int_tdiv_")
+                || ln.starts_with("def taut_wrap_") || ln.starts_with("-- ") {
+                cap = false
+            }
+            if cap { b.push_line(ln) }
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    pure fn emit_equiv_theorem(
+        orig_bundle mir.HighMirPccBundle,
+        item BatchMutItem,
+        item_idx Int,
+        tag Text,
+        mut_def_txt Text,
+        b text.TextBuilder
+    ) Bool {
+        if item.has_loop {
+            return false
+        }
+        let lfn = item.lean_fn
+        var rec_fields List[Text] = []
+        if item.is_inout && !item.inout_rec.is_empty() {
+            let ridx = orig_bundle.mir_module.find_record(item.inout_rec)
+            if ridx >= 0 && ridx < len(orig_bundle.mir_module.records) {
+                rec_fields = orig_bundle.mir_module.records[ridx].field_names
+            } else {
+                return false
+            }
+        }
+        let orig_def = PccMutateBatch.extract_def_block(orig_bundle.eval_lean_source, "def " ++ lfn ++ " ")
+        if orig_def.is_empty() {
+            return false
+        }
+        b.push("theorem pcc_mut_equiv_")
+        b.push_int(item_idx)
+        let args_b = text.TextBuilder.new()
+        var ai = 0
+        while ai < len(item.param_names) {
+            let pname = item.param_names[ai]
+            let pty = if ai < len(item.param_tys) { item.param_tys[ai] } else { mir.MirType.int64() }
+            let lty = if pty.kind.tag() == mir.MirTypeKind.MtRecord.tag() {
+                pty.name
+            } else if pty.kind.tag() == mir.MirTypeKind.MtBool.tag() {
+                "Bool"
+            } else {
+                "Int"
+            }
+            b.push(" ("); b.push(pname); b.push(" : "); b.push(lty); b.push(")")
+            if pty.kind.is_narrow_int() {
+                let lo = pty.kind.int_min_i64()
+                let hi = pty.kind.int_max_i64()
+                b.push(" (_h_"); b.push(pname); b.push("_lo : ("); b.push(pname); b.push(" >= (")
+                b.push_int(lo); b.push(" : Int))) (_h_"); b.push(pname); b.push("_hi : ("); b.push(pname)
+                b.push(" <= ("); b.push_int(hi); b.push(" : Int)))")
+            }
+            if ai > 0 { args_b.push(" ") }
+            args_b.push(pname)
+            ai = d_inc(ai)
+        }
+        var ri = 0
+        while ri < len(item.req_props) {
+            b.push(" (_h_req_"); b.push_int(ri); b.push(" : "); b.push(item.req_props[ri]); b.push(")")
+            ri = d_inc(ri)
+        }
+        let args_s = args_b.finish()
+        b.push(" :\n    ")
+        let mut_fn = tag ++ "_" ++ lfn
+        if item.is_inout && len(rec_fields) > 0 && item.returns_unit {
+            var rfi = 0
+            while rfi < len(rec_fields) {
+                if rfi > 0 { b.push(" ∧ ") }
+                b.push("(("); b.push(lfn); b.push(" "); b.push(args_s); b.push(").")
+                b.push(rec_fields[rfi]); b.push(" = ("); b.push(mut_fn); b.push(" "); b.push(args_s)
+                b.push(")."); b.push(rec_fields[rfi]); b.push(")")
+                rfi = d_inc(rfi)
+            }
+        } else {
+            b.push(lfn); b.push(" "); b.push(args_s)
+            b.push(" = "); b.push(mut_fn); b.push(" "); b.push(args_s)
+        }
+        b.push_line(" := by")
+        let n_ifs = PccMutationAuditor.count_ifs(orig_def) + PccMutationAuditor.count_ifs(mut_def_txt)
+        b.push("  dsimp only ["); b.push(lfn); b.push(", "); b.push(mut_fn)
+        if n_ifs >= 2 || item.is_inout {
+            b.push_line("]")
+            let max_s = if n_ifs > 6 { 6 } else if n_ifs < 2 { 2 } else { n_ifs }
+            var si = 0
+            while si < max_s {
+                b.push_line("  all_goals try split")
+                si = d_inc(si)
+            }
+            b.push_line("  all_goals omega")
+        } else if n_ifs == 1 {
+            b.push_line("] <;> split <;> omega")
+        } else {
+            b.push_line("] <;> omega")
+        }
+        b.push_line("")
+        true
+    }
+
+    pure fn strip_unused_tdiv_preamble(eval_src Text, need_tdiv Bool) Text {
+        if need_tdiv {
+            return eval_src
+        }
+        let lines = eval_src.lines()
+        let b = text.TextBuilder.new()
+        var skipping = false
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            if ln.starts_with("theorem taut_int_tdiv_") {
+                skipping = true
+            } else if skipping
+                && (ln.starts_with("def ") || ln.starts_with("structure ") || ln.starts_with("theorem ")) {
+                if !ln.starts_with("theorem taut_int_tdiv_") {
+                    skipping = false
+                }
+            }
+            if !skipping {
+                b.push_line(ln)
+            }
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Runs ALL pending mutant verification theorems AND ambiguous equivalence (`omega`) theorems
+    /// across 1 or many functions in ONE single `taut-lean verify-file --strict` invocation!
+    /// Only peels off a failing theorem (by exact name) if the combined file fails.
+    pub fn run_combined_batch(
+        orig_bundle mir.HighMirPccBundle,
+        items List[BatchMutItem]
+    ) (List[BatchMutOutcome], Int) {
+        let n = len(items)
+        var out List[BatchMutOutcome] = []
+        var active_v List[Bool] = []
+        var active_eq List[Bool] = []
+        var renamed_blocks List[Text] = []
+        var i = 0
+        while i < n {
+            out.push(BatchMutOutcome { survived = false, is_equiv = false, fail_thm = "" })
+            let it = items[i]
+            if it.has_loop {
+                active_v.push(false)
+                active_eq.push(false)
+                renamed_blocks.push("")
+            } else {
+                let tag = "pm" ++ text.from_int(i)
+                let blk = PccMutateBatch.extract_theorems_renamed(it.mut_bundle.lean_source, it.lean_fn, tag)
+                active_v.push(!blk.is_empty())
+                active_eq.push(!blk.is_empty() && it.check_equiv)
+                renamed_blocks.push(blk)
+            }
+            i = d_inc(i)
+        }
+        if n == 0 {
+            return (out, 0)
+        }
+
+        var calls = 0
+        // Handle loop items individually (rare; loop VCs have distinct step theorems)
+        i = 0
+        while i < n {
+            if items[i].has_loop {
+                let v = PccKernelGate.verify_bundle_taut_lean(items[i].mut_bundle, false)
+                calls = d_inc(calls)
+                out[i] = BatchMutOutcome { survived = v.ok, is_equiv = false, fail_thm = v.failed_theorem }
+            }
+            i = d_inc(i)
+        }
+
+        // Combined single-invocation loop for all non-loop items (typically exits in 1 call!)
+        var guard_iters = 0
+        let max_iters = d_add(d_add(n, n), 2)
+        while guard_iters < max_iters {
+            guard_iters = d_inc(guard_iters)
+            var any_active = false
+            var ai = 0
+            while ai < n {
+                if active_v[ai] || active_eq[ai] {
+                    any_active = true
+                    break
+                }
+                ai = d_inc(ai)
+            }
+            if !any_active {
+                break
+            }
+            let fb = text.TextBuilder.new()
+            var any_need_tdiv = false
+            var tdi = 0
+            while tdi < n {
+                if (active_v[tdi] || active_eq[tdi]) && items[tdi].mut_bundle.has_tdiv {
+                    any_need_tdiv = true
+                    break
+                }
+                tdi = d_inc(tdi)
+            }
+            // Strip unused `taut_int_tdiv_*` lemmas when no active mutant uses `Int.tdiv`!
+            fb.push(PccMutateBatch.strip_unused_tdiv_preamble(orig_bundle.eval_lean_source, any_need_tdiv))
+            fb.push_line("")
+            var ki = 0
+            while ki < n {
+                if active_v[ki] || active_eq[ki] {
+                    let tag = "pm" ++ text.from_int(ki)
+                    if active_v[ki] {
+                        fb.push(renamed_blocks[ki])
+                        fb.push_line("")
+                    } else {
+                        // Already survived verify; emit only `def pm<k>_<lfn>` needed for equiv theorem
+                        let mut_def = PccMutateBatch.extract_def_block(
+                            renamed_blocks[ki], "def " ++ tag ++ "_" ++ items[ki].lean_fn ++ " "
+                        )
+                        fb.push(mut_def)
+                        fb.push_line("")
+                    }
+                    if active_eq[ki] {
+                        if !PccMutateBatch.emit_equiv_theorem(orig_bundle, items[ki], ki, tag, renamed_blocks[ki], fb) {
+                            active_eq[ki] = false
+                        }
+                    }
+                }
+                ki = d_inc(ki)
+            }
+            calls = d_inc(calls)
+            match PccKernelGate.run_lean_temp(
+                "tautc_pcc_comb", "mut_combined.lean", fb.finish(), find_taut_lean_bin(), ["verify-file", "--strict"]
+            ) {
+                Ok((true, _, _)) => {
+                    var si = 0
+                    while si < n {
+                        if active_v[si] {
+                            out[si].survived = true
+                        }
+                        if active_eq[si] {
+                            out[si].survived = true
+                            out[si].is_equiv = true
+                        }
+                        si = d_inc(si)
+                    }
+                    break
+                }
+                Ok((false, _, raw_out)) => {
+                    var handled = false
+                    var ci = 0
+                    while ci < n {
+                        if active_v[ci] {
+                            let pfx = "pm" ++ text.from_int(ci) ++ "_" ++ items[ci].lean_fn ++ "_"
+                            if raw_out.contains(pfx) {
+                                out[ci] = BatchMutOutcome {
+                                    survived = false
+                                    is_equiv = false
+                                    fail_thm = items[ci].lean_fn ++ "_ensures"
+                                }
+                                active_v[ci] = false
+                                active_eq[ci] = false
+                                handled = true
+                                break
+                            }
+                        }
+                        if active_eq[ci] && raw_out.contains("pcc_mut_equiv_" ++ text.from_int(ci)) {
+                            out[ci].survived = true
+                            out[ci].is_equiv = false
+                            active_v[ci] = false
+                            active_eq[ci] = false
+                            handled = true
+                            break
+                        }
+                        ci = d_inc(ci)
+                    }
+                    if !handled {
+                        // Conservative per-item fallback if error message lacked theorem tag
+                        var fi = 0
+                        while fi < n {
+                            if active_v[fi] {
+                                let v = PccKernelGate.verify_bundle_taut_lean(items[fi].mut_bundle, false)
+                                calls = d_inc(calls)
+                                out[fi] = BatchMutOutcome { survived = v.ok, is_equiv = false, fail_thm = v.failed_theorem }
+                                active_v[fi] = false
+                                active_eq[fi] = false
+                            }
+                            fi = d_inc(fi)
+                        }
+                        break
+                    }
+                }
+                Err(_) => { break }
+            }
+        }
+        (out, calls)
+    }
+}

@@ -185,6 +185,9 @@ pub record CompileOptions {
     pub verbose_pcc           Bool
     pub spec_mutate           Bool
     pub spec_mutate_fn        Text
+    pub spec_mutate_cache_dir Text
+    pub write_spec_lock_path  Text
+    pub lock_specs_path       Text
     pub diff_oracle           Bool
     pub diff_oracle_fn        Text
     pub emit_cex_test         Bool
@@ -201,6 +204,7 @@ pub record CompileOptions {
     pub zero_c_rt                      Bool
     pub skip_verify           Bool
     pub json_output           Bool
+    pub ai_json               Bool
     pub fmt_check_only        Bool
     pub no_origins            Bool
     pub show_erased           Bool
@@ -229,6 +233,9 @@ impl CompileOptions {
             verbose_pcc = false
             spec_mutate = false
             spec_mutate_fn = ""
+            spec_mutate_cache_dir = ""
+            write_spec_lock_path = ""
+            lock_specs_path = ""
             diff_oracle = false
             diff_oracle_fn = ""
             emit_cex_test = false
@@ -245,6 +252,7 @@ impl CompileOptions {
             zero_c_rt = false
             skip_verify = false
             json_output = false
+            ai_json = false
             fmt_check_only = false
             no_origins = false
             show_erased = false

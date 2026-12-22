@@ -38,10 +38,11 @@ impl TautcDriver {
         b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
-        b.push_line("  tautc-pure check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
+        b.push_line("  tautc-pure check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path>")
         b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
         b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--std <dir>] [--skip-verify]")
+        b.push_line("  tautc-pure emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")
         b.push_line("  tautc-pure expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
         b.push_line("  tautc-pure fmt [--check] <file.taut>")
         b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
@@ -241,7 +242,8 @@ impl TautcDriver {
                             let sa = argv[scan]
                             if sa.match(
                                 "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
-                                | "--pcc-solver" | "--spec-mutate-fn" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
+                                | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
+                                | "--lock-specs" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
                                 | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler"
                                 | "--target"
                             ) {
@@ -271,6 +273,8 @@ impl TautcDriver {
                 opts.skip_verify = true
             } else if a == "--json" {
                 opts.json_output = true
+            } else if a == "--ai-json" {
+                opts.ai_json = true
             } else if a == "--check" {
                 opts.fmt_check_only = true
             } else if a == "--no-origins" {
@@ -283,7 +287,8 @@ impl TautcDriver {
                 // default mode for `lsp`
             } else if a.match(
                 "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
-                | "--pcc-solver" | "--spec-mutate-fn" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
+                | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
+                | "--lock-specs" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
                 | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler" | "--target"
             ) {
                 let next_i = d_inc(i)
@@ -322,6 +327,13 @@ impl TautcDriver {
                 } else if a == "--spec-mutate-fn" {
                     opts.spec_mutate = true
                     opts.spec_mutate_fn = val
+                } else if a == "--spec-mutate-cache" {
+                    opts.spec_mutate = true
+                    opts.spec_mutate_cache_dir = val
+                } else if a == "--write-spec-lock" {
+                    opts.write_spec_lock_path = val
+                } else if a == "--lock-specs" {
+                    opts.lock_specs_path = val
                 } else if a == "--diff-oracle-fn" {
                     opts.diff_oracle = true
                     opts.diff_oracle_fn = val
@@ -372,6 +384,10 @@ impl TautcDriver {
             io.eprintln("error: conflicting flags: `--strict-coverage` cannot be combined with `--allow-partial-coverage`, `--unproved`, or `--skip-verify`")
             return 2
         }
+        if !opts.write_spec_lock_path.is_empty() && !opts.lock_specs_path.is_empty() {
+            io.eprintln("error: conflicting flags: `--write-spec-lock` and `--lock-specs` are mutually exclusive")
+            return 2
+        }
         if opts.skip_verify && !opts.explicit_allow_partial && !opts.explicit_unproved {
             opts.coverage_policy = CoveragePolicy.UnprovedOptOut
             opts.require_full_coverage = false
@@ -398,6 +414,53 @@ impl TautcDriver {
                 if target.is_empty() {
                     io.eprintln("error: `check` requires <path>")
                     return 2
+                }
+                if !opts.write_spec_lock_path.is_empty() {
+                    let lr = SpecLockEngine.write_lock(target, opts.write_spec_lock_path, opts)
+                    PccCliRunner.print_cli_result(lr, opts.json_output || opts.ai_json)
+                    return lr.exit_code
+                }
+                if !opts.lock_specs_path.is_empty() {
+                    let lr = SpecLockEngine.verify_lock(target, opts.lock_specs_path, opts)
+                    if !lr.ok {
+                        PccCliRunner.print_cli_result(lr, opts.json_output || opts.ai_json)
+                        return lr.exit_code
+                    }
+                    if !opts.verify_pcc && !opts.spec_mutate && !opts.diff_oracle && !opts.emit_cex_test
+                        && !opts.proof_coverage && !opts.proof_coverage_json && opts.proof_coverage_out.is_empty()
+                        && opts.export_lean4_dir.is_empty() && opts.receipt_out_path.is_empty() && !opts.strict_coverage {
+                        // Also run standard check after spec-lock passes so body edits are still verified!
+                        if fs.is_dir(target) {
+                            let (ws_sum, ws_warn) = CompilerPipeline.check_workspace_or_package_with_policy(target, opts)
+                            if !ws_warn.is_empty() && !opts.ai_json { io.eprintln(ws_warn) }
+                            if opts.ai_json {
+                                io.println(AiDiagEmitter.from_check_summary(target, ws_sum))
+                            } else if opts.json_output {
+                                io.println(ws_sum.json_body)
+                            } else {
+                                io.println(lr.stdout)
+                                io.println(ws_sum.format_human())
+                            }
+                            return if ws_sum.ok { 0 } else { 1 }
+                        }
+                        let (summary, cov_opt, warn) = CompilerPipeline.check_file_with_policy(target, opts)
+                        if !warn.is_empty() && !opts.ai_json { io.eprintln(warn) }
+                        if opts.ai_json {
+                            io.println(AiDiagEmitter.from_check_summary(target, summary))
+                        } else if opts.json_output {
+                            io.println(summary.json_body)
+                        } else {
+                            io.println(lr.stdout)
+                            io.println(summary.format_human())
+                            if summary.ok {
+                                match cov_opt {
+                                    Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }
+                                    None => {}
+                                }
+                            }
+                        }
+                        return if summary.ok { 0 } else { 1 }
+                    }
                 }
                 if opts.verify_pcc || opts.spec_mutate || opts.diff_oracle || opts.emit_cex_test {
                     return PccCliRunner.run_check_pcc_modes(target, opts)
@@ -518,14 +581,41 @@ impl TautcDriver {
                     }
                 } else if fs.is_dir(target) {
                     let (summary, warn) = CompilerPipeline.check_workspace_or_package_with_policy(target, opts)
-                    if !warn.is_empty() { io.eprintln(warn) }
-                    if opts.json_output {
+                    if !warn.is_empty() && !opts.ai_json { io.eprintln(warn) }
+                    if opts.ai_json {
+                        io.println(AiDiagEmitter.from_check_summary(target, summary))
+                    } else if opts.json_output {
                         io.println(summary.json_body)
                     } else {
                         io.println(summary.format_human())
                     }
                     if summary.ok { 0 } else { 1 }
                 } else {
+                    if opts.ai_json {
+                        let raw_s = match CompilerPipeline.bundle_source_with_local_imports(target) {
+                            Ok(s) => s
+                            Err(msg) => {
+                                io.println(AiDiagEmitter.render_single_error(target, 1, 1, "E0101", "", "load", msg, [], "check target path"))
+                                return 1
+                            }
+                        }
+                        let (exp_s, parsed_s) = match CompilerPipeline.expand_source_to_parsed(target, raw_s) {
+                            Ok(v) => v
+                            Err(msg) => {
+                                io.println(AiDiagEmitter.render_single_error(target, 1, 1, CompilerPipeline.extract_diag_code(msg, "E0100"), "", "parse", msg, [], "fix syntax error"))
+                                return 1
+                            }
+                        }
+                        let rep_s = taut_verify_pure.PureVerifier.check_parsed(parsed_s, exp_s, opts.strict_overflow)
+                        let base_s = CompilerPipeline.summary_from_report(rep_s)
+                        if !base_s.ok {
+                            io.println(AiDiagEmitter.from_verify_report(target, parsed_s, rep_s))
+                            return 1
+                        }
+                        let (summary_ai, _, _) = CompilerPipeline.check_file_with_policy(target, opts)
+                        io.println(AiDiagEmitter.from_check_summary(target, summary_ai))
+                        return if summary_ai.ok { 0 } else { 1 }
+                    }
                     let (summary, cov_opt, warn) = CompilerPipeline.check_file_with_policy(target, opts)
                     if !warn.is_empty() { io.eprintln(warn) }
                     if opts.json_output {
@@ -685,6 +775,40 @@ impl TautcDriver {
                             io.eprintln(e)
                             1
                         }
+                    }
+                }
+            }
+            CmdEmitSig => {
+                if target.is_empty() {
+                    io.eprintln("error: `emit-sig` requires <file|pkg>")
+                    return 2
+                }
+                match SigEmitter.emit_path(target) {
+                    Ok(rep) => {
+                        if !opts.out_path.is_empty() {
+                            match fs.write(opts.out_path, rep.sig_text) {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    io.eprintln("error: failed to write `" ++ opts.out_path ++ "`: " ++ e.message())
+                                    return 1
+                                }
+                            }
+                        }
+                        if opts.json_output {
+                            io.println(rep.to_json())
+                        } else if opts.out_path.is_empty() {
+                            io.print(rep.sig_text)
+                        } else {
+                            io.println(
+                                "EMIT-SIG OK: " ++ opts.out_path ++ " (src=" ++ text.from_int(rep.source_bytes)
+                                ++ "B -> sig=" ++ text.from_int(rep.sig_bytes) ++ "B)"
+                            )
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
                     }
                 }
             }

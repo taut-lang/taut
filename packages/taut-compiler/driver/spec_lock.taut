@@ -1,0 +1,959 @@
+// packages/taut-compiler/driver/spec_lock.taut
+// AI-First `--lock-specs` Anti-Reward-Hacking Gate (`taut-spec-lock-v1`, `E0795`):
+//   - `tautc-pure check --write-spec-lock <lockfile.json> <target>`:
+//       Extracts every function/method's canonical normalized contract fingerprint
+//       (name, visibility, modifiers, params, return type, normalized requires/ensures/
+//       invariant/decreases/where/@verify.*/@mem.*/@linear attrs, plus type/record `where`
+//       refinements — ignoring whitespace/comments and strictly independent of function body)
+//       and writes a SHA-256-sealed `taut-spec-lock-v1` JSON lockfile.
+//   - `tautc-pure check --lock-specs <lockfile.json> <target>`:
+//       Recomputes canonical fingerprints and FAILS CLOSED (`E0795: SpecLockViolation`) if ANY
+//       locked function's contract was modified, weakened, deleted, or had `@allow`/`assume`/
+//       `unsafe` added — while ALLOWING arbitrary function body edits!
+
+import std.crypto
+import std.encoding.json
+import std.ffi
+import std.os.fs
+import std.text
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub const SPEC_LOCK_FORMAT Text = "taut-spec-lock-v1"
+pub const SPEC_LOCK_ERR_CODE Text = "E0795"
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum SpecLockViolationKind {
+    ViolContractModified = 0
+    ViolFnDeleted        = 1
+    ViolEscapeAdded      = 2
+    ViolSignatureChanged = 3
+    ViolRefinementChanged = 4
+    ViolLockTampered     = 5
+}
+
+impl SpecLockViolationKind {
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            ViolContractModified => "contract_modified"
+            ViolFnDeleted => "fn_deleted"
+            ViolEscapeAdded => "escape_added"
+            ViolSignatureChanged => "signature_changed"
+            ViolRefinementChanged => "refinement_changed"
+            ViolLockTampered => "lock_tampered"
+        }
+    }
+}
+
+pub record SpecLockEntry {
+    pub name         Text
+    pub kind         Text
+    pub vis          Text
+    pub modifiers    Text
+    pub params       Text
+    pub ret_ty       Text
+    pub attrs        List[Text]
+    pub requires_c   List[Text]
+    pub ensures_c    List[Text]
+    pub invariants_c List[Text]
+    pub decreases_c  List[Text]
+    pub where_c      List[Text]
+    pub allow_count  Int
+    pub assume_count Int
+    pub unsafe_count Int
+    pub line         Int
+    pub spec_sha256  Text
+}
+
+impl SpecLockEntry {
+    pub pure fn canonical_payload(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("spec-entry-v1|")
+        b.push(self.kind); b.push("|")
+        b.push(self.name); b.push("|")
+        b.push(self.vis); b.push("|")
+        b.push(self.modifiers); b.push("|")
+        b.push(self.params); b.push("->")
+        b.push(self.ret_ty)
+        SpecLockEntry.push_list(b, "|attrs=", self.attrs)
+        SpecLockEntry.push_list(b, "|req=", self.requires_c)
+        SpecLockEntry.push_list(b, "|ens=", self.ensures_c)
+        SpecLockEntry.push_list(b, "|inv=", self.invariants_c)
+        SpecLockEntry.push_list(b, "|dec=", self.decreases_c)
+        SpecLockEntry.push_list(b, "|whr=", self.where_c)
+        b.push("|allow="); b.push_int(self.allow_count)
+        b.push("|assume="); b.push_int(self.assume_count)
+        b.push("|unsafe="); b.push_int(self.unsafe_count)
+        b.finish()
+    }
+
+    pure fn push_list(b text.TextBuilder, pfx Text, xs List[Text]) {
+        b.push(pfx)
+        var i = 0
+        while i < len(xs) {
+            if i > 0 { b.push(";") }
+            b.push(xs[i])
+            i = d_inc(i)
+        }
+    }
+
+    pub pure fn compute_sha256(self) Text {
+        crypto.crypto_sha256_hex(self.canonical_payload())
+    }
+
+    pure fn text_list_to_json(xs List[Text]) json.JsonValue {
+        var out List[json.JsonValue] = []
+        var i = 0
+        while i < len(xs) {
+            out.push(json.JStr(xs[i]))
+            i = d_inc(i)
+        }
+        json.JArr(out)
+    }
+
+    pure fn json_to_text_list(v json.JsonValue, key Text) List[Text] {
+        var out List[Text] = []
+        match v.get(key) {
+            Some(val) => match val {
+                json.JArr(items) => {
+                    var i = 0
+                    while i < len(items) {
+                        match items[i] {
+                            json.JStr(s) => out.push(s)
+                            _ => {}
+                        }
+                        i = d_inc(i)
+                    }
+                }
+                _ => {}
+            }
+            None => {}
+        }
+        out
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("name", json.JStr(self.name))
+        .set("kind", json.JStr(self.kind))
+        .set("vis", json.JStr(self.vis))
+        .set("modifiers", json.JStr(self.modifiers))
+        .set("params", json.JStr(self.params))
+        .set("ret_ty", json.JStr(self.ret_ty))
+        .set("attrs", SpecLockEntry.text_list_to_json(self.attrs))
+        .set("requires", SpecLockEntry.text_list_to_json(self.requires_c))
+        .set("ensures", SpecLockEntry.text_list_to_json(self.ensures_c))
+        .set("invariants", SpecLockEntry.text_list_to_json(self.invariants_c))
+        .set("decreases", SpecLockEntry.text_list_to_json(self.decreases_c))
+        .set("where", SpecLockEntry.text_list_to_json(self.where_c))
+        .set("allow_count", json.JInt(self.allow_count))
+        .set("assume_count", json.JInt(self.assume_count))
+        .set("unsafe_count", json.JInt(self.unsafe_count))
+        .set("spec_sha256", json.JStr(self.spec_sha256))
+    }
+
+    pub pure fn from_json_value(v json.JsonValue) Option[SpecLockEntry] {
+        let name = v.get_str("name") ?? return None
+        let kind = v.get_str("kind") ?? "fn"
+        let vis = v.get_str("vis") ?? ""
+        let modifiers = v.get_str("modifiers") ?? ""
+        let params = v.get_str("params") ?? "()"
+        let ret_ty = v.get_str("ret_ty") ?? "Unit"
+        let sha = v.get_str("spec_sha256") ?? return None
+        let allow_c = v.get_int("allow_count") ?? 0
+        let assume_c = v.get_int("assume_count") ?? 0
+        let unsafe_c = v.get_int("unsafe_count") ?? 0
+        Some(SpecLockEntry {
+                name = name
+                kind = kind
+                vis = vis
+                modifiers = modifiers
+                params = params
+                ret_ty = ret_ty
+                attrs = SpecLockEntry.json_to_text_list(v, "attrs")
+                requires_c = SpecLockEntry.json_to_text_list(v, "requires")
+                ensures_c = SpecLockEntry.json_to_text_list(v, "ensures")
+                invariants_c = SpecLockEntry.json_to_text_list(v, "invariants")
+                decreases_c = SpecLockEntry.json_to_text_list(v, "decreases")
+                where_c = SpecLockEntry.json_to_text_list(v, "where")
+                allow_count = allow_c
+                assume_count = assume_c
+                unsafe_count = unsafe_c
+                line = 1
+                spec_sha256 = sha
+        })
+    }
+}
+
+pub record SpecLockViolation {
+    pub fn_name      Text
+    pub kind         SpecLockViolationKind
+    pub line         Int
+    pub col          Int
+    pub expected_sha Text
+    pub actual_sha   Text
+    pub detail       Text
+    pub hint         Text
+}
+
+pub record SpecLockCheckResult {
+    pub ok            Bool
+    pub locked_count  Int
+    pub checked_count Int
+    pub violations    List[SpecLockViolation]
+}
+
+impl SpecLockCheckResult {
+    pub pure fn format_human(self, target Text) Text {
+        if self.ok {
+            return "SPEC-LOCK PASS: " ++ target ++ " (" ++ text.from_int(self.locked_count) ++ " locked spec(s) intact)"
+        }
+        let b = text.TextBuilder.new()
+        b.push("SPEC-LOCK FAIL: ")
+        b.push(target)
+        b.push(" (")
+        b.push_int(len(self.violations))
+        b.push(" violation(s))")
+        var i = 0
+        while i < len(self.violations) {
+            let v = self.violations[i]
+            b.push("\n  ")
+            b.push(target)
+            b.push(":")
+            b.push_int(v.line)
+            b.push(":")
+            b.push_int(v.col)
+            b.push(": error[E0795]: SpecLockViolation (`")
+            b.push(v.fn_name)
+            b.push("`, ")
+            b.push(v.kind.slug())
+            b.push("): ")
+            b.push(v.detail)
+            if !v.hint.is_empty() {
+                b.push(" (hint: ")
+                b.push(v.hint)
+                b.push(")")
+            }
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json(self, target Text) Text {
+        var vs List[json.JsonValue] = []
+        var i = 0
+        while i < len(self.violations) {
+            let v = self.violations[i]
+            vs.push(
+                json.JsonValue.object()
+                .set("code", json.JStr(SPEC_LOCK_ERR_CODE))
+                .set("fn", json.JStr(v.fn_name))
+                .set("kind", json.JStr(v.kind.slug()))
+                .set("line", json.JInt(v.line))
+                .set("col", json.JInt(v.col))
+                .set("expected_sha256", json.JStr(v.expected_sha))
+                .set("actual_sha256", json.JStr(v.actual_sha))
+                .set("detail", json.JStr(v.detail))
+                .set("hint", json.JStr(v.hint))
+            )
+            i = d_inc(i)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(SPEC_LOCK_FORMAT))
+        .set("ok", json.JBool(self.ok))
+        .set("target", json.JStr(target))
+        .set("locked_count", json.JInt(self.locked_count))
+        .set("checked_count", json.JInt(self.checked_count))
+        .set("violations", json.JArr(vs))
+        .stringify()
+    }
+
+    pub pure fn to_ai_json(self, target Text) Text {
+        if self.ok {
+            return AiDiagEmitter.render_pass()
+        }
+        var items List[AiDiagItem] = []
+        var i = 0
+        while i < len(self.violations) {
+            let v = self.violations[i]
+            items.push(
+                AiDiagItem.new(
+                    target,
+                    v.line,
+                    v.col,
+                    SPEC_LOCK_ERR_CODE,
+                    v.fn_name,
+                    v.kind.slug(),
+                    v.detail,
+                    [],
+                    v.hint
+                )
+            )
+            i = d_inc(i)
+        }
+        AiDiagEmitter.render(false, items)
+    }
+}
+
+pub record SpecLockFile {
+    pub format      Text
+    pub target      Text
+    pub lock_sha256 Text
+    pub entries     List[SpecLockEntry]
+}
+
+impl SpecLockFile {
+    pure fn text_lt(a Text, b Text) Bool {
+        let na = a.len()
+        let nb = b.len()
+        let m = if na < nb { na } else { nb }
+        var i = 0
+        while i < m {
+            let ca = a.byte_at(i)
+            let cb = b.byte_at(i)
+            if ca != cb {
+                return ca < cb
+            }
+            i = d_inc(i)
+        }
+        na < nb
+    }
+
+    pure fn sort_entries(entries List[SpecLockEntry]) List[SpecLockEntry] {
+        var out List[SpecLockEntry] = []
+        var i = 0
+        while i < len(entries) {
+            out.push(entries[i])
+            i = d_inc(i)
+        }
+        var j = 1
+        while j < len(out) {
+            let key = out[j]
+            var k = j
+            while k > 0 && k < len(out) && SpecLockFile.text_lt(key.name, out[k - 1].name) {
+                out[k] = out[k - 1]
+                k = d_dec(k)
+            }
+            if k >= 0 && k < len(out) {
+                out[k] = key
+            }
+            j = d_inc(j)
+        }
+        out
+    }
+
+    pure fn compute_lock_sha256(entries List[SpecLockEntry]) Text {
+        let b = text.TextBuilder.new()
+        b.push("taut-spec-lock-v1:")
+        var i = 0
+        while i < len(entries) {
+            b.push(entries[i].kind)
+            b.push(":")
+            b.push(entries[i].name)
+            b.push("=")
+            b.push(entries[i].spec_sha256)
+            b.push("\n")
+            i = d_inc(i)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pure fn fmt_norm_expr(arena syntax.AstArena, eid syntax.ExprId) Text {
+        let b = text.TextBuilder.new()
+        syntax.SyntaxFmt.fmt_expr(arena, eid, b, 0)
+        AiDiagEmitter.compact_text(b.finish(), 4096)
+    }
+
+    pure fn fmt_norm_type(arena syntax.AstArena, tid syntax.TypeId) Text {
+        if !tid.is_some() {
+            return "Unit"
+        }
+        let b = text.TextBuilder.new()
+        syntax.SyntaxFmt.fmt_type(arena, tid, b, 0)
+        AiDiagEmitter.compact_text(b.finish(), 1024)
+    }
+
+    pure fn fmt_norm_attr(arena syntax.AstArena, a syntax.AttrNode) Text {
+        let b = text.TextBuilder.new()
+        b.push("@")
+        b.push(a.path)
+        if len(a.args) > 0 {
+            b.push("(")
+            var i = 0
+            while i < len(a.args) {
+                if i > 0 { b.push(",") }
+                if i < len(a.arg_names) && !a.arg_names[i].is_empty() {
+                    b.push(a.arg_names[i]); b.push("=")
+                }
+                b.push(SpecLockFile.fmt_norm_expr(arena, a.args[i]))
+                i = d_inc(i)
+            }
+            b.push(")")
+        }
+        b.finish()
+    }
+
+    pure fn vis_str(vis syntax.VisKind) Text {
+        match vis {
+            syntax.VisKind.VisPub => "pub"
+            syntax.VisKind.VisPubPkg => "pub(pkg)"
+            syntax.VisKind.VisPrivate => "priv"
+        }
+    }
+
+    pure fn scan_expr_escapes(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout assume_c Int,
+        inout unsafe_c Int,
+        inout invs List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 40 {
+            return
+        }
+        let en = tv.arena_get_expr(arena, eid) ?? return
+        let nd = d_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExUnsafe => {
+                unsafe_c = d_inc(unsafe_c)
+                SpecLockFile.scan_stmts_escapes(arena, en.stmts, assume_c, unsafe_c, invs, nd)
+            }
+            syntax.ExprKind.ExCall => {
+                match tv.arena_get_expr(arena, en.lhs) {
+                    Some(cal) => {
+                        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && cal.text.match("assume" | "verify_assume" | "unchecked_assume") {
+                            assume_c = d_inc(assume_c)
+                        }
+                    }
+                    None => {}
+                }
+                SpecLockFile.scan_expr_escapes(arena, en.lhs, assume_c, unsafe_c, invs, nd)
+                var ai = 0
+                while ai < len(en.args) {
+                    SpecLockFile.scan_expr_escapes(arena, en.args[ai], assume_c, unsafe_c, invs, nd)
+                    ai = d_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                if en.text.match("assume" | "verify_assume") {
+                    assume_c = d_inc(assume_c)
+                }
+                SpecLockFile.scan_expr_escapes(arena, en.lhs, assume_c, unsafe_c, invs, nd)
+                var ai = 0
+                while ai < len(en.args) {
+                    SpecLockFile.scan_expr_escapes(arena, en.args[ai], assume_c, unsafe_c, invs, nd)
+                    ai = d_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExIf => {
+                SpecLockFile.scan_expr_escapes(arena, en.cond, assume_c, unsafe_c, invs, nd)
+                SpecLockFile.scan_stmts_escapes(arena, en.stmts, assume_c, unsafe_c, invs, nd)
+                SpecLockFile.scan_expr_escapes(arena, en.rhs, assume_c, unsafe_c, invs, nd)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExComptime => {
+                SpecLockFile.scan_stmts_escapes(arena, en.stmts, assume_c, unsafe_c, invs, nd)
+            }
+            syntax.ExprKind.ExMatch => {
+                SpecLockFile.scan_expr_escapes(arena, en.cond, assume_c, unsafe_c, invs, nd)
+                var ai = 0
+                while ai < len(en.arms) {
+                    SpecLockFile.scan_expr_escapes(arena, en.arms[ai].guard, assume_c, unsafe_c, invs, nd)
+                    SpecLockFile.scan_expr_escapes(arena, en.arms[ai].body, assume_c, unsafe_c, invs, nd)
+                    ai = d_inc(ai)
+                }
+            }
+            _ => {
+                SpecLockFile.scan_expr_escapes(arena, en.lhs, assume_c, unsafe_c, invs, nd)
+                SpecLockFile.scan_expr_escapes(arena, en.rhs, assume_c, unsafe_c, invs, nd)
+                SpecLockFile.scan_expr_escapes(arena, en.cond, assume_c, unsafe_c, invs, nd)
+                var ai = 0
+                while ai < len(en.args) {
+                    SpecLockFile.scan_expr_escapes(arena, en.args[ai], assume_c, unsafe_c, invs, nd)
+                    ai = d_inc(ai)
+                }
+            }
+        }
+    }
+
+    pure fn scan_stmts_escapes(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout assume_c Int,
+        inout unsafe_c Int,
+        inout invs List[Text],
+        depth Int
+    ) {
+        if depth > 40 { return }
+        let nd = d_inc(depth)
+        var i = 0
+        while i < len(stmts) {
+            match tv.arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if st.kind.match(syntax.StmtKind.StWhile | syntax.StmtKind.StFor) {
+                        var ii = 0
+                        while ii < len(st.invariants) {
+                            invs.push(SpecLockFile.fmt_norm_expr(arena, st.invariants[ii]))
+                            ii = d_inc(ii)
+                        }
+                    }
+                    SpecLockFile.scan_expr_escapes(arena, st.lhs, assume_c, unsafe_c, invs, nd)
+                    SpecLockFile.scan_expr_escapes(arena, st.expr, assume_c, unsafe_c, invs, nd)
+                    SpecLockFile.scan_stmts_escapes(arena, st.body, assume_c, unsafe_c, invs, nd)
+                    SpecLockFile.scan_stmts_escapes(arena, st.else_body, assume_c, unsafe_c, invs, nd)
+                }
+                None => {}
+            }
+            i = d_inc(i)
+        }
+    }
+
+    pure fn extract_fn_entry(
+        arena syntax.AstArena,
+        src Text,
+        d syntax.DeclNode,
+        qual_name Text
+    ) SpecLockEntry {
+        let mb = text.TextBuilder.new()
+        if d.is_ghost { mb.push("ghost ") }
+        if d.is_proof { mb.push("proof ") }
+        if d.is_comptime { mb.push("comptime ") }
+        if d.is_unsafe { mb.push("unsafe ") }
+        if d.is_async { mb.push("async ") }
+        if d.is_pure { mb.push("pure ") }
+        let mods = mb.finish().trim()
+
+        let pb = text.TextBuilder.new()
+        pb.push("(")
+        var pi = 0
+        while pi < len(d.params) {
+            if pi > 0 { pb.push(",") }
+            let pm = d.params[pi]
+            if pm.is_inout { pb.push("inout ") }
+            pb.push(pm.name)
+            pb.push(":")
+            pb.push(SpecLockFile.fmt_norm_type(arena, pm.ty))
+            pi = d_inc(pi)
+        }
+        pb.push(")")
+
+        var attrs List[Text] = []
+        var allow_c = 0
+        var ai = 0
+        while ai < len(d.attrs) {
+            let at = d.attrs[ai]
+            if at.path == "allow" || at.path.starts_with("allow.") {
+                allow_c = d_inc(allow_c)
+            }
+            attrs.push(SpecLockFile.fmt_norm_attr(arena, at))
+            ai = d_inc(ai)
+        }
+
+        var reqs List[Text] = []
+        var enss List[Text] = []
+        var decs List[Text] = []
+        var whrs List[Text] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            let cid = d.clauses[ci]
+            let txt = SpecLockFile.fmt_norm_expr(arena, cid)
+            let ck = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+                d.clause_kinds[ci]
+            } else {
+                match tv.classify_fn_clause(src, arena, cid) {
+                    tv.FnClauseKind.FnRequires => "requires"
+                    tv.FnClauseKind.FnEnsures => "ensures"
+                    tv.FnClauseKind.FnDecreases => "decreases"
+                    tv.FnClauseKind.FnWhere => "where"
+                }
+            }
+            if ck == "requires" {
+                reqs.push(txt)
+            } else if ck == "ensures" {
+                enss.push(txt)
+            } else if ck == "decreases" {
+                decs.push(txt)
+            } else {
+                whrs.push(txt)
+            }
+            ci = d_inc(ci)
+        }
+
+        var assume_c = 0
+        var unsafe_c = if d.is_unsafe { 1 } else { 0 }
+        var invs List[Text] = []
+        SpecLockFile.scan_stmts_escapes(arena, d.body, assume_c, unsafe_c, invs, 0)
+
+        var entry = SpecLockEntry {
+            name = qual_name
+            kind = "fn"
+            vis = SpecLockFile.vis_str(d.vis)
+            modifiers = mods
+            params = pb.finish()
+            ret_ty = SpecLockFile.fmt_norm_type(arena, d.ret_ty)
+            attrs = attrs
+            requires_c = reqs
+            ensures_c = enss
+            invariants_c = invs
+            decreases_c = decs
+            where_c = whrs
+            allow_count = allow_c
+            assume_count = assume_c
+            unsafe_count = unsafe_c
+            line = if d.span.line < 1 { 1 } else { d.span.line }
+            spec_sha256 = ""
+        }
+        entry.spec_sha256 = entry.compute_sha256()
+        entry
+    }
+
+    /// Extracts canonical spec lock entries from parsed Taut source (strictly independent of fn bodies!).
+    pub pure fn from_parsed(target Text, src Text, parsed syntax.ParseOutput) SpecLockFile {
+        var raw List[SpecLockEntry] = []
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            raw.push(SpecLockFile.extract_fn_entry(parsed.arena, src, d, d.name))
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = d.name
+                            let tr = d.target_name
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if !tr.is_empty() && !owner.is_empty() {
+                                                tr ++ "::" ++ owner ++ "." ++ md.name
+                                            } else if !owner.is_empty() {
+                                                owner ++ "." ++ md.name
+                                            } else {
+                                                md.name
+                                            }
+                                            raw.push(SpecLockFile.extract_fn_entry(parsed.arena, src, md, qn))
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = d_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkRecord => {
+                            if len(d.clauses) > 0 {
+                                var whrs List[Text] = []
+                                var ci = 0
+                                while ci < len(d.clauses) {
+                                    whrs.push(SpecLockFile.fmt_norm_expr(parsed.arena, d.clauses[ci]))
+                                    ci = d_inc(ci)
+                                }
+                                var te = SpecLockEntry {
+                                    name = d.name
+                                    kind = if d.kind.tag() == syntax.DeclKind.DkRecord.tag() { "record" } else { "type" }
+                                    vis = SpecLockFile.vis_str(d.vis)
+                                    modifiers = if d.is_distinct { "type" } else { "alias" }
+                                    params = ""
+                                    ret_ty = SpecLockFile.fmt_norm_type(parsed.arena, d.ret_ty)
+                                    attrs = []
+                                    requires_c = []
+                                    ensures_c = []
+                                    invariants_c = []
+                                    decreases_c = []
+                                    where_c = whrs
+                                    allow_count = 0
+                                    assume_count = 0
+                                    unsafe_count = 0
+                                    line = if d.span.line < 1 { 1 } else { d.span.line }
+                                    spec_sha256 = ""
+                                }
+                                te.spec_sha256 = te.compute_sha256()
+                                raw.push(te)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        let sorted = SpecLockFile.sort_entries(raw)
+        SpecLockFile {
+            format = SPEC_LOCK_FORMAT
+            target = target
+            lock_sha256 = SpecLockFile.compute_lock_sha256(sorted)
+            entries = sorted
+        }
+    }
+
+    pub pure fn from_source(target Text, src Text) Result[SpecLockFile, Text] {
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
+        Ok(SpecLockFile.from_parsed(target, expanded, parsed))
+    }
+
+    pub pure fn to_json(self) Text {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < len(self.entries) {
+            arr.push(self.entries[i].to_json_value())
+            i = d_inc(i)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(self.format))
+        .set("target", json.JStr(self.target))
+        .set("lock_sha256", json.JStr(self.lock_sha256))
+        .set("entries", json.JArr(arr))
+        .stringify()
+    }
+
+    pub pure fn parse_json(raw Text) Result[SpecLockFile, Text] {
+        let jv = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            Err(_) => { return Err("error[E0795]: malformed spec-lock JSON") }
+        }
+        let fmt = jv.get_str("format") ?? ""
+        if fmt != SPEC_LOCK_FORMAT {
+            return Err("error[E0795]: invalid spec-lock format `" ++ fmt ++ "` (expected `" ++ SPEC_LOCK_FORMAT ++ "`)")
+        }
+        let tgt = jv.get_str("target") ?? ""
+        let lsha = jv.get_str("lock_sha256") ?? ""
+        var entries List[SpecLockEntry] = []
+        var parse_err = ""
+        match jv.get("entries") {
+            Some(ev) => match ev {
+                json.JArr(items) => {
+                    var i = 0
+                    while i < len(items) && parse_err.is_empty() {
+                        match SpecLockEntry.from_json_value(items[i]) {
+                            Some(e) => {
+                                if e.compute_sha256() != e.spec_sha256 {
+                                    parse_err = "error[E0795]: tampered spec_sha256 for `" ++ e.name ++ "` in lockfile"
+                                } else {
+                                    entries.push(e)
+                                }
+                            }
+                            None => {
+                                parse_err = "error[E0795]: malformed entry in spec-lock JSON"
+                            }
+                        }
+                        i = d_inc(i)
+                    }
+                }
+                _ => { parse_err = "error[E0795]: missing `entries` array in spec-lock JSON" }
+            }
+            None => { parse_err = "error[E0795]: missing `entries` array in spec-lock JSON" }
+        }
+        if !parse_err.is_empty() {
+            return Err(parse_err)
+        }
+        let sorted = SpecLockFile.sort_entries(entries)
+        let expected_sha = SpecLockFile.compute_lock_sha256(sorted)
+        if lsha != expected_sha {
+            return Err("error[E0795]: spec-lock `lock_sha256` tampered or mismatched")
+        }
+        Ok(SpecLockFile { format = fmt, target = tgt, lock_sha256 = lsha, entries = sorted })
+    }
+
+    pure fn find_entry(self, kind Text, name Text) Option[SpecLockEntry] {
+        var i = 0
+        while i < len(self.entries) {
+            if self.entries[i].kind == kind && self.entries[i].name == name {
+                return Some(self.entries[i])
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    /// Compares every locked entry against `current`, failing closed on any drift, deletion, or escape addition.
+    pub pure fn verify_against(self, current SpecLockFile) SpecLockCheckResult {
+        var viols List[SpecLockViolation] = []
+        var i = 0
+        while i < len(self.entries) {
+            let exp = self.entries[i]
+            match current.find_entry(exp.kind, exp.name) {
+                None => {
+                    viols.push(SpecLockViolation {
+                            fn_name = exp.name
+                            kind = SpecLockViolationKind.ViolFnDeleted
+                            line = 1
+                            col = 1
+                            expected_sha = exp.spec_sha256
+                            actual_sha = ""
+                            detail = "locked " ++ exp.kind ++ " `" ++ exp.name ++ "` was deleted"
+                            hint = "restore locked declaration `" ++ exp.name ++ "`"
+                    })
+                }
+                Some(act) => {
+                    if act.spec_sha256 != exp.spec_sha256 {
+                        let (vk, msg, h) = if act.allow_count > exp.allow_count
+                            || act.assume_count > exp.assume_count
+                            || act.unsafe_count > exp.unsafe_count {
+                            (
+                                SpecLockViolationKind.ViolEscapeAdded,
+                                "reward-hacking escape (`@allow`/`assume`/`unsafe`) added to locked `" ++ exp.name ++ "`",
+                                "remove added @allow/assume/unsafe escape"
+                            )
+                        } else if exp.kind != "fn" {
+                            (
+                                SpecLockViolationKind.ViolRefinementChanged,
+                                "locked " ++ exp.kind ++ " refinement `where` changed on `" ++ exp.name ++ "`",
+                                "restore locked where refinement"
+                            )
+                        } else if act.params != exp.params || act.ret_ty != exp.ret_ty
+                            || act.vis != exp.vis || act.modifiers != exp.modifiers {
+                            (
+                                SpecLockViolationKind.ViolSignatureChanged,
+                                "locked signature changed on `" ++ exp.name ++ "` (expected `" ++ exp.params ++ " -> " ++ exp.ret_ty ++ "`)",
+                                "restore locked parameter/return signature"
+                            )
+                        } else {
+                            (
+                                SpecLockViolationKind.ViolContractModified,
+                                "locked contract (requires/ensures/invariant/decreases/@verify) modified on `" ++ exp.name ++ "`",
+                                "restore locked contract; edit function body only"
+                            )
+                        }
+                        viols.push(SpecLockViolation {
+                                fn_name = exp.name
+                                kind = vk
+                                line = act.line
+                                col = 1
+                                expected_sha = exp.spec_sha256
+                                actual_sha = act.spec_sha256
+                                detail = msg
+                                hint = h
+                        })
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        SpecLockCheckResult {
+            ok = len(viols) == 0
+            locked_count = len(self.entries)
+            checked_count = len(current.entries)
+            violations = viols
+        }
+    }
+}
+
+pub record SpecLockEngine {}
+
+impl SpecLockEngine {
+    fn load_target_source(path Text, opts CompileOptions) Result[Text, Text] {
+        if fs.is_dir(path) {
+            let bp = CompilerPipeline.bundle_package_dir(path, opts.std_override, false)?
+            return Ok(bp.source)
+        }
+        CompilerPipeline.bundle_source_with_local_imports(path)
+    }
+
+    pub fn write_lock(path Text, lock_path Text, opts CompileOptions) PccCliResult {
+        let src = match SpecLockEngine.load_target_source(path, opts) {
+            Ok(s) => s
+            Err(e) => {
+                let jb = AiDiagEmitter.render_single_error(path, 1, 1, "E0101", "", "load", e, [], "check target path")
+                return PccCliResult.fail(e, jb)
+            }
+        }
+        let lf = match SpecLockFile.from_source(path, src) {
+            Ok(f) => f
+            Err(e) => {
+                let jb = AiDiagEmitter.render_single_error(path, 1, 1, "E0100", "", "parse", e, [], "fix syntax error")
+                return PccCliResult.fail(e, jb)
+            }
+        }
+        let jtxt = lf.to_json()
+        match fs.write(lock_path, jtxt ++ "\n") {
+            Ok(_) => {}
+            Err(e) => {
+                let msg = "error[E0795]: failed to write spec lock `" ++ lock_path ++ "`: " ++ e.message()
+                return PccCliResult.fail(msg, AiDiagEmitter.render_single_error(lock_path, 1, 1, SPEC_LOCK_ERR_CODE, "", "io", msg, [], "check output path"))
+            }
+        }
+        let human = "SPEC-LOCK WRITTEN: " ++ lock_path ++ " (entries=" ++ text.from_int(len(lf.entries))
+            ++ ", lock_sha256=" ++ lf.lock_sha256 ++ ")"
+        PccCliResult.pass(human, jtxt)
+    }
+
+    pub fn verify_lock(path Text, lock_path Text, opts CompileOptions) PccCliResult {
+        let raw_lock = match fs.read(lock_path) {
+            Ok(s) => s
+            Err(e) => {
+                let msg = "error[E0795]: failed to read spec lock `" ++ lock_path ++ "`: " ++ e.message()
+                let jb = if opts.ai_json {
+                    AiDiagEmitter.render_single_error(
+                        lock_path,
+                        1,
+                        1,
+                        SPEC_LOCK_ERR_CODE,
+                        "",
+                        "lock_missing",
+                        msg,
+                        [],
+                        "generate lockfile with --write-spec-lock"
+                    )
+                } else {
+                    PccCliRunner.err_json(SPEC_LOCK_FORMAT, path, "error", msg)
+                }
+                return PccCliResult.fail(msg, jb)
+            }
+        }
+        let locked = match SpecLockFile.parse_json(raw_lock) {
+            Ok(f) => f
+            Err(e) => {
+                let jb = if opts.ai_json {
+                    AiDiagEmitter.render_single_error(
+                        lock_path,
+                        1,
+                        1,
+                        SPEC_LOCK_ERR_CODE,
+                        "",
+                        "lock_tampered",
+                        e,
+                        [],
+                        "restore untampered lockfile"
+                    )
+                } else {
+                    PccCliRunner.err_json(SPEC_LOCK_FORMAT, path, "error", e)
+                }
+                return PccCliResult.fail(e, jb)
+            }
+        }
+        let src = match SpecLockEngine.load_target_source(path, opts) {
+            Ok(s) => s
+            Err(e) => {
+                let jb = if opts.ai_json {
+                    AiDiagEmitter.render_single_error(path, 1, 1, "E0101", "", "load", e, [], "check target path")
+                } else {
+                    PccCliRunner.err_json(SPEC_LOCK_FORMAT, path, "error", e)
+                }
+                return PccCliResult.fail(e, jb)
+            }
+        }
+        let current = match SpecLockFile.from_source(path, src) {
+            Ok(f) => f
+            Err(e) => {
+                let jb = if opts.ai_json {
+                    AiDiagEmitter.render_single_error(path, 1, 1, "E0100", "", "parse", e, [], "fix syntax error")
+                } else {
+                    PccCliRunner.err_json(SPEC_LOCK_FORMAT, path, "error", e)
+                }
+                return PccCliResult.fail(e, jb)
+            }
+        }
+        let res = locked.verify_against(current)
+        let body_json = if opts.ai_json { res.to_ai_json(path) } else { res.to_json(path) }
+        if res.ok {
+            PccCliResult.pass(res.format_human(path), body_json)
+        } else {
+            PccCliResult.fail(res.format_human(path), body_json)
+        }
+    }
+}

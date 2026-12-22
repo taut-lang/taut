@@ -1,0 +1,735 @@
+// packages/taut-compiler/driver/sig_emit.taut
+// AI-First Contract-Only Module Summary (`tautc-pure emit-sig <file|pkg>`):
+//   Generates a minimal, valid-looking `.taut.sig` interface containing ONLY:
+//     - Module imports
+//     - Public `const` / `type` (with `where` refinements) / `alias` / `record` (pub fields + `where`)
+//       / `enum` (`@ffi.repr` + variants) / `union` / `trait` declarations
+//     - Public `fn` & `impl` method signatures with ALL `requires`, `ensures`, `decreases`, `where`,
+//       `@verify.*` / `@mem.*` / `@linear` / `@ffi.*` attributes, and inferred `Reads`/`Writes`
+//       frame summary comment when available
+//     - 0% function bodies (all bodies replaced concisely with `{ ... }`)
+
+import std.encoding.json
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub const SIG_EMIT_FORMAT Text = "taut-sig-v1"
+
+pub record SigEmitReport {
+    pub target            Text
+    pub files_processed   Int
+    pub source_bytes      Int
+    pub sig_bytes         Int
+    pub approx_src_tokens Int
+    pub approx_sig_tokens Int
+    pub byte_ratio_x100   Int
+    pub token_ratio_x100  Int
+    pub sig_text          Text
+}
+
+impl SigEmitReport {
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("format", json.JStr(SIG_EMIT_FORMAT))
+        .set("target", json.JStr(self.target))
+        .set("files_processed", json.JInt(self.files_processed))
+        .set("source_bytes", json.JInt(self.source_bytes))
+        .set("sig_bytes", json.JInt(self.sig_bytes))
+        .set("approx_src_tokens", json.JInt(self.approx_src_tokens))
+        .set("approx_sig_tokens", json.JInt(self.approx_sig_tokens))
+        .set("byte_compression_x100", json.JInt(self.byte_ratio_x100))
+        .set("token_compression_x100", json.JInt(self.token_ratio_x100))
+        .set("sig", json.JStr(self.sig_text))
+        .stringify()
+    }
+}
+
+pub record SigEmitter {}
+
+impl SigEmitter {
+    /// Estimates LLM token count deterministically via word/punctuation tokenization
+    /// (closely tracking BPE token counts on source code).
+    pub pure fn approx_tokens(s Text) Int {
+        let n = s.len()
+        var toks = 0
+        var i = 0
+        while i < n {
+            let c = s.byte_at(i)
+            if c.match(b' ' | b'\t' | b'\n' | b'\r') {
+                i = d_inc(i)
+            } else if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')
+                || (c >= b'0' && c <= b'9') || c == b'_' {
+                var run = 0
+                while i < n {
+                    let k = s.byte_at(i)
+                    if (k >= b'a' && k <= b'z') || (k >= b'A' && k <= b'Z')
+                        || (k >= b'0' && k <= b'9') || k == b'_' {
+                        i = d_inc(i)
+                        run = d_inc(run)
+                    } else {
+                        break
+                    }
+                }
+                let chunks = if run <= 6 { 1 } else { (run + 5) / 6 }
+                toks = d_add(toks, chunks)
+            } else {
+                toks = d_inc(toks)
+                i = d_inc(i)
+            }
+        }
+        toks
+    }
+
+    pure fn ratio_x100(num Int, den Int) Int {
+        if den <= 0 {
+            return 0
+        }
+        if num <= 0 {
+            return 0
+        }
+        let capped = if num > 90000000000000000 { 90000000000000000 } else { num }
+        (capped * 100) / den
+    }
+
+    pure fn has_test_attr(attrs List[syntax.AttrNode]) Bool {
+        var i = 0
+        while i < len(attrs) {
+            if attrs[i].path == "test" {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn push_indent(b text.TextBuilder, level Int) {
+        var i = 0
+        while i < level {
+            b.push("    ")
+            i = d_inc(i)
+        }
+    }
+
+    pure fn push_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int) {
+        var i = 0
+        while i < len(attrs) {
+            let a = attrs[i]
+            if a.path != "test" {
+                SigEmitter.push_indent(b, indent)
+                b.push("@")
+                b.push(a.path)
+                if len(a.args) > 0 {
+                    b.push("(")
+                    var ai = 0
+                    while ai < len(a.args) {
+                        if ai > 0 { b.push(", ") }
+                        if ai < len(a.arg_names) && !a.arg_names[ai].is_empty() {
+                            b.push(a.arg_names[ai])
+                            b.push(" = ")
+                        }
+                        syntax.SyntaxFmt.fmt_expr(arena, a.args[ai], b, 0)
+                        ai = d_inc(ai)
+                    }
+                    b.push(")")
+                }
+                b.push_line("")
+            }
+            i = d_inc(i)
+        }
+    }
+
+    pure fn push_type_params(d syntax.DeclNode, b text.TextBuilder) {
+        if len(d.type_params) == 0 && len(d.effect_params) == 0 {
+            return
+        }
+        b.push("[")
+        var wrote = false
+        var i = 0
+        while i < len(d.type_params) {
+            if wrote { b.push(", ") }
+            b.push(d.type_params[i])
+            if i < len(d.type_param_bounds) && !d.type_param_bounds[i].is_empty() {
+                b.push(": ")
+                b.push(d.type_param_bounds[i])
+            }
+            wrote = true
+            i = d_inc(i)
+        }
+        var ei = 0
+        while ei < len(d.effect_params) {
+            if wrote { b.push(", ") }
+            b.push("effect ")
+            b.push(d.effect_params[ei])
+            wrote = true
+            ei = d_inc(ei)
+        }
+        b.push("]")
+    }
+
+    pure fn format_frame_comment(fr tv.FnFrameSummary, is_pure Bool) Text {
+        if fr.is_readnone {
+            return "frame: readnone"
+        }
+        let rb = text.TextBuilder.new()
+        let wb = text.TextBuilder.new()
+        var r_cnt = 0
+        var w_cnt = 0
+        var i = 0
+        while i < len(fr.params) {
+            let p = fr.params[i]
+            if p.has_reads() {
+                if r_cnt > 0 { rb.push(", ") }
+                rb.push(p.param_name)
+                if !p.reads.is_all && len(p.reads.paths) <= 3 {
+                    rb.push(".")
+                    rb.push(p.reads.format())
+                }
+                r_cnt = d_inc(r_cnt)
+            }
+            if p.has_writes() {
+                if w_cnt > 0 { wb.push(", ") }
+                wb.push(p.param_name)
+                if !p.writes.is_all && len(p.writes.paths) <= 3 {
+                    wb.push(".")
+                    wb.push(p.writes.format())
+                }
+                w_cnt = d_inc(w_cnt)
+            }
+            i = d_inc(i)
+        }
+        if !is_pure && fr.writes_global && w_cnt == 0 {
+            wb.push("io")
+            w_cnt = d_inc(w_cnt)
+        }
+        let b = text.TextBuilder.new()
+        b.push("frame: ")
+        if (is_pure || fr.is_readonly) && r_cnt == 0 && w_cnt == 0 {
+            b.push("readonly")
+        } else {
+            if r_cnt > 0 {
+                b.push("reads=[")
+                b.push(rb.finish())
+                b.push("]")
+            }
+            if w_cnt > 0 {
+                if r_cnt > 0 { b.push(" ") }
+                b.push("writes=[")
+                b.push(wb.finish())
+                b.push("]")
+            } else if is_pure || fr.is_readonly {
+                if r_cnt > 0 { b.push(" ") }
+                b.push("readonly")
+            }
+        }
+        b.finish()
+    }
+
+    pure fn fmt_expr_clean(arena syntax.AstArena, eid syntax.ExprId) Text {
+        let eb = text.TextBuilder.new()
+        syntax.SyntaxFmt.fmt_expr(arena, eid, eb, 0)
+        var s = eb.finish().trim()
+        // Strip single matching outer parentheses `(a && b)` -> `a && b` for cleaner, shorter `.taut.sig`
+        if s.len() >= 2 && s.byte_at(0) == b'(' && s.byte_at(d_dec(s.len())) == b')' {
+            var depth = 0
+            var closes_at_end = true
+            var i = 0
+            while i < s.len() {
+                let c = s.byte_at(i)
+                if c == b'(' { depth = d_inc(depth) } else if c == b')' {
+                    depth = d_dec(depth)
+                    if depth == 0 && d_inc(i) < s.len() {
+                        closes_at_end = false
+                        break
+                    }
+                }
+                i = d_inc(i)
+            }
+            if closes_at_end {
+                s = s[1..d_dec(s.len())]
+            }
+        }
+        s
+    }
+
+    pure fn emit_fn_sig(
+        arena syntax.AstArena,
+        src Text,
+        d syntax.DeclNode,
+        frame_key Text,
+        frames List[tv.FnFrameSummary],
+        b text.TextBuilder,
+        indent Int,
+        include_body_stub Bool
+    ) {
+        SigEmitter.push_attrs(arena, d.attrs, b, indent)
+        match tv.FrameAnalyzer.find_summary(frames, frame_key) {
+            Some(fr) => {
+                SigEmitter.push_indent(b, indent)
+                b.push("// ")
+                b.push_line(SigEmitter.format_frame_comment(fr, d.is_pure))
+            }
+            None => {}
+        }
+        SigEmitter.push_indent(b, indent)
+        if d.vis.tag() == syntax.VisKind.VisPub.tag() {
+            b.push("pub ")
+        }
+        if d.is_ghost { b.push("ghost ") }
+        if d.is_proof { b.push("proof ") }
+        if d.is_comptime { b.push("comptime ") }
+        if d.is_unsafe { b.push("unsafe ") }
+        if d.is_async { b.push("async ") }
+        if d.is_pure { b.push("pure ") }
+        b.push("fn ")
+        b.push(d.name)
+        SigEmitter.push_type_params(d, b)
+        b.push("(")
+        var pi = 0
+        while pi < len(d.params) {
+            if pi > 0 { b.push(", ") }
+            let pm = d.params[pi]
+            if pm.is_inout { b.push("inout ") }
+            b.push(pm.name)
+            if pm.ty.is_some() {
+                b.push(" ")
+                syntax.SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
+            }
+            if pm.has_def && pm.def_expr.is_some() {
+                b.push(" = ")
+                syntax.SyntaxFmt.fmt_expr(arena, pm.def_expr, b, 0)
+            }
+            pi = d_inc(pi)
+        }
+        b.push(")")
+        if d.ret_ty.is_some() {
+            b.push(" ")
+            syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+        }
+        if len(d.effects) > 0 {
+            b.push(" / ")
+            var efi = 0
+            while efi < len(d.effects) {
+                if efi > 0 { b.push(" + ") }
+                b.push(d.effects[efi])
+                efi = d_inc(efi)
+            }
+        }
+        if len(d.clauses) > 0 {
+            b.push_line("")
+            var ci = 0
+            while ci < len(d.clauses) {
+                let cid = d.clauses[ci]
+                let kw = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+                    d.clause_kinds[ci]
+                } else {
+                    match tv.classify_fn_clause(src, arena, cid) {
+                        tv.FnClauseKind.FnRequires => "requires"
+                        tv.FnClauseKind.FnEnsures => "ensures"
+                        tv.FnClauseKind.FnDecreases => "decreases"
+                        tv.FnClauseKind.FnWhere => "where"
+                    }
+                }
+                SigEmitter.push_indent(b, d_inc(indent))
+                b.push(kw)
+                b.push(" ")
+                b.push(SigEmitter.fmt_expr_clean(arena, cid))
+                b.push_line("")
+                ci = d_inc(ci)
+            }
+            if include_body_stub {
+                SigEmitter.push_indent(b, indent)
+                b.push_line("{ ... }")
+            }
+        } else {
+            if include_body_stub {
+                b.push_line(" { ... }")
+            } else {
+                b.push_line("")
+            }
+        }
+    }
+
+    pure fn emit_decl_sig(
+        arena syntax.AstArena,
+        src Text,
+        d syntax.DeclNode,
+        frames List[tv.FnFrameSummary],
+        b text.TextBuilder
+    ) Bool {
+        match d.kind {
+            syntax.DeclKind.DkImport => {
+                b.push("import ")
+                b.push(d.name)
+                if !d.target_name.is_empty() {
+                    b.push(" as ")
+                    b.push(d.target_name)
+                }
+                b.push_line("")
+                true
+            }
+            syntax.DeclKind.DkConst => {
+                if d.vis.tag() != syntax.VisKind.VisPub.tag() { return false }
+                b.push("pub const ")
+                b.push(d.name)
+                if d.ret_ty.is_some() {
+                    b.push(" ")
+                    syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
+                if d.expr.is_some() {
+                    let eb = text.TextBuilder.new()
+                    syntax.SyntaxFmt.fmt_expr(arena, d.expr, eb, 0)
+                    let etxt = eb.finish()
+                    if etxt.len() <= 80 && !etxt.contains("\n") {
+                        b.push(" = ")
+                        b.push(etxt)
+                    } else {
+                        b.push(" = ...")
+                    }
+                }
+                b.push_line("")
+                true
+            }
+            syntax.DeclKind.DkTypeAlias => {
+                if d.vis.tag() != syntax.VisKind.VisPub.tag() { return false }
+                SigEmitter.push_attrs(arena, d.attrs, b, 0)
+                b.push(if d.is_distinct { "pub type " } else { "pub alias " })
+                b.push(d.name)
+                SigEmitter.push_type_params(d, b)
+                b.push(" = ")
+                syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                var ci = 0
+                while ci < len(d.clauses) {
+                    b.push(" where ")
+                    syntax.SyntaxFmt.fmt_expr(arena, d.clauses[ci], b, 0)
+                    ci = d_inc(ci)
+                }
+                b.push_line("")
+                true
+            }
+            syntax.DeclKind.DkRecord => {
+                if d.vis.tag() != syntax.VisKind.VisPub.tag() { return false }
+                SigEmitter.push_attrs(arena, d.attrs, b, 0)
+                b.push("pub ")
+                if d.is_ghost { b.push("ghost ") }
+                b.push("record ")
+                b.push(d.name)
+                SigEmitter.push_type_params(d, b)
+                var pub_fields List[syntax.FieldNode] = []
+                var fi = 0
+                while fi < len(d.fields) {
+                    if d.fields[fi].vis.tag() == syntax.VisKind.VisPub.tag() {
+                        pub_fields.push(d.fields[fi])
+                    }
+                    fi = d_inc(fi)
+                }
+                if len(pub_fields) == 0 && len(d.clauses) == 0 {
+                    b.push_line(" {}")
+                    return true
+                }
+                b.push_line(" {")
+                var pfi = 0
+                while pfi < len(pub_fields) {
+                    let f = pub_fields[pfi]
+                    b.push("    pub ")
+                    if f.is_ghost { b.push("ghost ") }
+                    b.push(f.name)
+                    if f.ty.is_some() {
+                        b.push(" ")
+                        syntax.SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                    }
+                    if f.has_pred && f.pred.is_some() {
+                        b.push(" where ")
+                        syntax.SyntaxFmt.fmt_expr(arena, f.pred, b, 0)
+                    }
+                    b.push_line("")
+                    pfi = d_inc(pfi)
+                }
+                var ci = 0
+                while ci < len(d.clauses) {
+                    b.push("    where ")
+                    syntax.SyntaxFmt.fmt_expr(arena, d.clauses[ci], b, 0)
+                    b.push_line("")
+                    ci = d_inc(ci)
+                }
+                b.push_line("}")
+                true
+            }
+            syntax.DeclKind.DkEnum => {
+                if d.vis.tag() != syntax.VisKind.VisPub.tag() { return false }
+                SigEmitter.push_attrs(arena, d.attrs, b, 0)
+                b.push("pub enum ")
+                b.push(d.name)
+                SigEmitter.push_type_params(d, b)
+                b.push_line(" {")
+                var vi = 0
+                while vi < len(d.variants) {
+                    let v = d.variants[vi]
+                    b.push("    ")
+                    b.push(v.name)
+                    if len(v.payload) > 0 {
+                        b.push("(")
+                        var pti = 0
+                        while pti < len(v.payload) {
+                            if pti > 0 { b.push(", ") }
+                            syntax.SyntaxFmt.fmt_type(arena, v.payload[pti], b, 0)
+                            pti = d_inc(pti)
+                        }
+                        b.push(")")
+                    }
+                    if v.discr.is_some() {
+                        b.push(" = ")
+                        syntax.SyntaxFmt.fmt_expr(arena, v.discr, b, 0)
+                    }
+                    b.push_line("")
+                    vi = d_inc(vi)
+                }
+                b.push_line("}")
+                true
+            }
+            syntax.DeclKind.DkUnion => {
+                if d.vis.tag() != syntax.VisKind.VisPub.tag() { return false }
+                SigEmitter.push_attrs(arena, d.attrs, b, 0)
+                b.push("pub union ")
+                b.push(d.name)
+                b.push_line(" {")
+                var fi = 0
+                while fi < len(d.fields) {
+                    let f = d.fields[fi]
+                    if f.vis.tag() == syntax.VisKind.VisPub.tag() {
+                        b.push("    pub ")
+                        b.push(f.name)
+                        if f.ty.is_some() {
+                            b.push(" ")
+                            syntax.SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                        }
+                        b.push_line("")
+                    }
+                    fi = d_inc(fi)
+                }
+                b.push_line("}")
+                true
+            }
+            syntax.DeclKind.DkTrait => {
+                if d.vis.tag() != syntax.VisKind.VisPub.tag() { return false }
+                SigEmitter.push_attrs(arena, d.attrs, b, 0)
+                b.push("pub trait ")
+                b.push(d.name)
+                SigEmitter.push_type_params(d, b)
+                b.push_line(" {")
+                var mi = 0
+                while mi < len(d.methods) {
+                    match tv.arena_get_decl(arena, d.methods[mi]) {
+                        Some(md) => {
+                            if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                SigEmitter.emit_fn_sig(arena, src, md, d.name ++ "." ++ md.name, frames, b, 1, false)
+                            }
+                        }
+                        None => {}
+                    }
+                    mi = d_inc(mi)
+                }
+                b.push_line("}")
+                true
+            }
+            syntax.DeclKind.DkFn => {
+                if d.vis.tag() != syntax.VisKind.VisPub.tag() || SigEmitter.has_test_attr(d.attrs) {
+                    return false
+                }
+                SigEmitter.emit_fn_sig(arena, src, d, d.name, frames, b, 0, true)
+                true
+            }
+            syntax.DeclKind.DkImpl => {
+                let is_trait_impl = !d.target_name.is_empty()
+                let owner = if is_trait_impl { d.target_name } else { d.name }
+                var pub_methods List[syntax.DeclNode] = []
+                var mi = 0
+                while mi < len(d.methods) {
+                    match tv.arena_get_decl(arena, d.methods[mi]) {
+                        Some(md) => {
+                            if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                && !SigEmitter.has_test_attr(md.attrs)
+                                && (is_trait_impl || md.vis.tag() == syntax.VisKind.VisPub.tag()) {
+                                pub_methods.push(md)
+                            }
+                        }
+                        None => {}
+                    }
+                    mi = d_inc(mi)
+                }
+                if len(pub_methods) == 0 {
+                    return false
+                }
+                b.push("impl ")
+                if is_trait_impl {
+                    b.push(d.name)
+                    b.push(" for ")
+                    b.push(d.target_name)
+                } else {
+                    b.push(d.name)
+                }
+                SigEmitter.push_type_params(d, b)
+                b.push_line(" {")
+                var pmi = 0
+                while pmi < len(pub_methods) {
+                    let md = pub_methods[pmi]
+                    let fkey = if !owner.is_empty() { owner ++ "." ++ md.name } else { md.name }
+                    SigEmitter.emit_fn_sig(arena, src, md, fkey, frames, b, 1, true)
+                    pmi = d_inc(pmi)
+                }
+                b.push_line("}")
+                true
+            }
+            syntax.DeclKind.DkExtern => {
+                var emitted = false
+                var mi = 0
+                while mi < len(d.methods) {
+                    match tv.arena_get_decl(arena, d.methods[mi]) {
+                        Some(md) => {
+                            if md.vis.tag() == syntax.VisKind.VisPub.tag() {
+                                b.push("pub extern \"C\" fn ")
+                                b.push(md.name)
+                                b.push("(")
+                                var pi = 0
+                                while pi < len(md.params) {
+                                    if pi > 0 { b.push(", ") }
+                                    b.push(md.params[pi].name)
+                                    if md.params[pi].ty.is_some() {
+                                        b.push(" ")
+                                        syntax.SyntaxFmt.fmt_type(arena, md.params[pi].ty, b, 0)
+                                    }
+                                    pi = d_inc(pi)
+                                }
+                                b.push(")")
+                                if md.ret_ty.is_some() {
+                                    b.push(" ")
+                                    syntax.SyntaxFmt.fmt_type(arena, md.ret_ty, b, 0)
+                                }
+                                b.push_line("")
+                                emitted = true
+                            }
+                        }
+                        None => {}
+                    }
+                    mi = d_inc(mi)
+                }
+                emitted
+            }
+            _ => false
+        }
+    }
+
+    /// Generates a contract-only `.taut.sig` interface summary from a single Taut source string.
+    pub pure fn emit_source(target Text, src Text) Result[SigEmitReport, Text] {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => { return Err(target ++ ": error[E0100]: parse error: " ++ pe.message) }
+        }
+        let frames = tv.FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        let b = text.TextBuilder.new()
+        b.push("// taut.sig: ")
+        b.push_line(target)
+        var emitted_imports = false
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        discard SigEmitter.emit_decl_sig(parsed.arena, src, d, frames, b)
+                        emitted_imports = true
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        if emitted_imports {
+            b.push_line("")
+        }
+        di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() != syntax.DeclKind.DkImport.tag() {
+                        if SigEmitter.emit_decl_sig(parsed.arena, src, d, frames, b) {
+                            b.push_line("")
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        let sig_txt = b.finish()
+        let src_b = src.len()
+        let sig_b = sig_txt.len()
+        let src_t = SigEmitter.approx_tokens(src)
+        let sig_t = SigEmitter.approx_tokens(sig_txt)
+        Ok(SigEmitReport {
+                target = target
+                files_processed = 1
+                source_bytes = src_b
+                sig_bytes = sig_b
+                approx_src_tokens = src_t
+                approx_sig_tokens = sig_t
+                byte_ratio_x100 = SigEmitter.ratio_x100(src_b, sig_b)
+                token_ratio_x100 = SigEmitter.ratio_x100(src_t, sig_t)
+                sig_text = sig_txt
+        })
+    }
+
+    /// Generates a contract-only `.taut.sig` interface summary for a single file OR a directory package.
+    pub fn emit_path(path Text) Result[SigEmitReport, Text] {
+        if !fs.is_dir(path) {
+            let src = match fs.read(path) {
+                Ok(s) => s
+                Err(e) => { return Err("error[E0101]: failed to read `" ++ path ++ "`: " ++ e.message()) }
+            }
+            return SigEmitter.emit_source(path, src)
+        }
+        let entries = loader.PathUtil.sort_texts(fs.read_dir(path))
+        let out_b = text.TextBuilder.new()
+        var total_files = 0
+        var total_src_b = 0
+        var total_src_t = 0
+        var i = 0
+        while i < len(entries) {
+            let nm = entries[i]
+            if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+                let fp = loader.PathUtil.join(path, nm)
+                if fs.is_file(fp) {
+                    let src = match fs.read(fp) {
+                        Ok(s) => s
+                        Err(e) => { return Err("error[E0101]: failed to read `" ++ fp ++ "`: " ++ e.message()) }
+                    }
+                    let sub = SigEmitter.emit_source(nm, src)?
+                    if total_files > 0 { out_b.push_line("") }
+                    out_b.push(sub.sig_text)
+                    total_files = d_inc(total_files)
+                    total_src_b = d_add(total_src_b, sub.source_bytes)
+                    total_src_t = d_add(total_src_t, sub.approx_src_tokens)
+                }
+            }
+            i = d_inc(i)
+        }
+        if total_files == 0 {
+            return Err("error[E0101]: no non-test `.taut` files found in `" ++ path ++ "`")
+        }
+        let sig_txt = out_b.finish()
+        let sig_b = sig_txt.len()
+        let sig_t = SigEmitter.approx_tokens(sig_txt)
+        Ok(SigEmitReport {
+                target = path
+                files_processed = total_files
+                source_bytes = total_src_b
+                sig_bytes = sig_b
+                approx_src_tokens = total_src_t
+                approx_sig_tokens = sig_t
+                byte_ratio_x100 = SigEmitter.ratio_x100(total_src_b, sig_b)
+                token_ratio_x100 = SigEmitter.ratio_x100(total_src_t, sig_t)
+                sig_text = sig_txt
+        })
+    }
+}

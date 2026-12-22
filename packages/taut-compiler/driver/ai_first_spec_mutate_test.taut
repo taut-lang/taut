@@ -1,0 +1,739 @@
+// packages/taut-compiler/driver/ai_first_spec_mutate_test.taut
+// End-to-End FTDD Test & Benchmark Suite for AI-First Extreme-Efficiency Toolchain:
+//   1. Fast 4-Stage `--spec-mutate` + `cond_negate` / `stmt_delete` / `elem_overwrite`
+//      + Canonical 3-Case Sorting Weak-Spec Detection (Case 1 len-only -> WEAK SPEC,
+//      Case 2 sorted+len no permutation -> WEAK SPEC via `elem_overwrite`, Case 3 strong -> STRONG)
+//   2. Cross-function single-invocation batching + Stage-4 content-addressed cache (`~0 ms` hit)
+//   3. `--write-spec-lock` / `--lock-specs` anti-reward-hacking gate (`E0795`, pos + 6 neg controls)
+//   4. `tautc-pure emit-sig <file|pkg>` contract-only `.taut.sig` + real repo compression benchmark
+//   5. `--ai-json` (`taut-ai-diag-v1`) token-minimal diagnostics + token reduction benchmark
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+
+fn find_repo_root_for_ai_tests() Text {
+    var cur = env.Env.cwd()
+    var step = 0
+    while step < 8 {
+        if fs.is_file(loader.PathUtil.join(cur, "packages/taut-compiler/driver/taut.toml")) {
+            return cur
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur { break }
+        cur = par
+        step = d_inc(step)
+    }
+    "."
+}
+
+@test
+fn test_ai_first_1_sorting_weak_spec_3cases_and_list_operators() {
+    // --- Case 1: Proves safety + length equality ONLY (missing sortedness!) ---
+    // `cond_negate` AND `stmt_delete` MUST survive & be flagged `WEAK SPEC` with concrete witness!
+    let sort_case1 = """
+pub record Arr2 {
+    pub a0     Int
+    pub a1     Int
+    pub length Int
+}
+
+pub fn sort2_len_only(inout a Arr2)
+    requires a.a0 >= 0 && a.a1 >= 0 && a.length == 2
+    ensures a.length == old(a.length)
+{
+    if a.a0 > a.a1 {
+        let tmp = a.a0
+        a.a0 = a.a1
+        a.a1 = tmp
+    }
+}
+"""
+    let r1 = match PccMutationAuditor.audit_source(sort_case1, "sort2_len_only") {
+        Ok(r) => r
+        Err(e) => {
+            io.println("sort_case1 audit failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert r1.strength().tag() == SpecStrength.SpecWeak.tag()
+    assert r1.survived_weak_spec >= 3
+    assert r1.concrete_witnesses >= 3
+    var saw_cond_neg_weak = false
+    var saw_stmt_del_weak = false
+    var i = 0
+    while i < len(r1.entries) {
+        let e = r1.entries[i]
+        if e.id == "cond_negate" && e.verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag()
+            && !e.witness.is_empty() {
+            saw_cond_neg_weak = true
+        }
+        if e.id.starts_with("stmt_delete") && e.verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag()
+            && !e.witness.is_empty() {
+            saw_stmt_del_weak = true
+        }
+        i = d_inc(i)
+    }
+    assert saw_cond_neg_weak
+    assert saw_stmt_del_weak
+
+    // --- Case 2: Proves sortedness + length equality, OMITS element conservation / permutation! ---
+    // `elem_overwrite` (`a.a0 = 0`) MUST survive & be flagged `WEAK SPEC` with concrete witness!
+    let sort_case2 = """
+pub record Arr2 {
+    pub a0     Int
+    pub a1     Int
+    pub length Int
+}
+
+pub fn sort2_sorted_no_perm(inout a Arr2)
+    requires a.a0 >= 0 && a.a1 >= 0 && a.length == 2
+    ensures a.length == old(a.length)
+    ensures a.a0 <= a.a1
+{
+    if a.a0 > a.a1 {
+        let tmp = a.a0
+        a.a0 = a.a1
+        a.a1 = tmp
+    }
+}
+"""
+    let r2 = match PccMutationAuditor.audit_source(sort_case2, "sort2_sorted_no_perm") {
+        Ok(r) => r
+        Err(e) => {
+            io.println("sort_case2 audit failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert r2.strength().tag() == SpecStrength.SpecWeak.tag()
+    assert r2.survived_weak_spec >= 1
+    var saw_elem_ow_weak = false
+    var saw_cond_neg_killed = false
+    i = 0
+    while i < len(r2.entries) {
+        let e = r2.entries[i]
+        if e.id.starts_with("elem_overwrite") && e.verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag()
+            && !e.witness.is_empty() {
+            saw_elem_ow_weak = true
+        }
+        if e.id == "cond_negate" && e.verdict.tag() == MutVerdict.MutKilled.tag() {
+            saw_cond_neg_killed = true
+        }
+        i = d_inc(i)
+    }
+    assert saw_elem_ow_weak
+    assert saw_cond_neg_killed
+
+    // --- Case 3: Strong spec (sorted + length + sum conservation + exact permutation) ---
+    // ALL non-equivalent mutants KILLED, `cmp_gt_to_ge` proved `MutEquivalent` -> `STRONG` (100%)!
+    let sort_case3 = """
+pub record Arr2 {
+    pub a0     Int
+    pub a1     Int
+    pub length Int
+}
+
+pub fn sort2_strong(inout a Arr2)
+    requires a.a0 >= 0 && a.a1 >= 0 && a.length == 2
+    ensures a.length == old(a.length)
+    ensures a.a0 <= a.a1
+    ensures a.a0 + a.a1 == old(a.a0) + old(a.a1)
+    ensures (a.a0 == old(a.a0) && a.a1 == old(a.a1)) || (a.a0 == old(a.a1) && a.a1 == old(a.a0))
+{
+    if a.a0 > a.a1 {
+        let tmp = a.a0
+        a.a0 = a.a1
+        a.a1 = tmp
+    }
+}
+"""
+    let r3 = match PccMutationAuditor.audit_source(sort_case3, "sort2_strong") {
+        Ok(r) => r
+        Err(e) => {
+            io.println("sort_case3 audit failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    if r3.survived_weak_spec != 0 {
+        io.println("sort_case3 unexpected weak survivors:")
+        var di = 0
+        while di < len(r3.entries) {
+            io.println("  " ++ r3.entries[di].id ++ " -> " ++ r3.entries[di].verdict.name() ++ ": " ++ r3.entries[di].detail)
+            di = d_inc(di)
+        }
+    }
+    assert r3.strength().tag() == SpecStrength.SpecStrong.tag()
+    assert r3.survived_weak_spec == 0
+    assert r3.equivalent >= 1
+    assert r3.effective_kill_pct == 100
+
+    // --- Verify `a[j] = expr` and `a.set(j, expr)` container operator generation + spec protection ---
+    let list_sort_src = """
+pub fn sort_list_demo(inout a List[Int])
+    requires len(a) >= 2
+    ensures len(a) == old(len(a))
+{
+    assert len(a) >= 2
+    if a[0] > a[1] {
+        let tmp = a[0]
+        a[0] = a[1]
+        a.set(1, tmp)
+    }
+}
+"""
+    let lmuts = PccMutationAuditor.generate_mutants(list_sort_src, "sort_list_demo")
+    var has_cond_neg = false
+    var has_stmt_del_idx = false
+    var has_elem_ow_idx = false
+    var has_elem_ow_set = false
+    var mi = 0
+    while mi < len(lmuts) {
+        let (mid, _, msrc) = lmuts[mi]
+        // Contracts MUST NEVER be mutated; per-statement/op mutants MUST NEVER touch `assert`!
+        assert msrc.contains("requires len(a) >= 2")
+        assert msrc.contains("ensures len(a) == old(len(a))")
+        if mid != "noop_body" {
+            assert msrc.contains("assert len(a) >= 2")
+        }
+        if mid == "cond_negate" && msrc.contains("if !(a[0] > a[1])") { has_cond_neg = true }
+        if mid.starts_with("stmt_delete") && !msrc.contains("a[0] = a[1]") { has_stmt_del_idx = true }
+        if mid.starts_with("elem_overwrite") && msrc.contains("a[0] = 0") { has_elem_ow_idx = true }
+        if mid.starts_with("elem_overwrite") && msrc.contains("a.set(1, 0)") { has_elem_ow_set = true }
+        mi = d_inc(mi)
+    }
+    assert has_cond_neg && has_stmt_del_idx && has_elem_ow_idx && has_elem_ow_set
+
+    // Live L0 container audit on `List[Int]` array sort (`a[0] = a[1]; a[1] = tmp`) with concrete `[2, 1]` witness!
+    let list_weak_src = """
+pub fn sort_list_weak(inout a List[Int])
+    requires len(a) >= 2
+    ensures len(a) == old(len(a))
+{
+    if a[0] > a[1] {
+        let tmp = a[0]
+        a[0] = a[1]
+        a[1] = tmp
+    }
+}
+"""
+    let r_list = match PccMutationAuditor.audit_source(list_weak_src, "sort_list_weak") {
+        Ok(r) => r
+        Err(e) => {
+            io.println("sort_list_weak audit failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert r_list.strength().tag() == SpecStrength.SpecWeak.tag()
+    assert r_list.survived_weak_spec >= 3
+    assert r_list.concrete_witnesses >= 3
+
+    io.println(
+        "BENCH_SORTING: case1=" ++ r1.strength().label() ++ "(weak=" ++ text.from_int(r1.survived_weak_spec)
+        ++ ",ms=" ++ text.from_int(r1.elapsed_ms) ++ ") | case2=" ++ r2.strength().label()
+        ++ "(weak=" ++ text.from_int(r2.survived_weak_spec) ++ ",ms=" ++ text.from_int(r2.elapsed_ms)
+        ++ ") | case3=" ++ r3.strength().label() ++ "(kill=" ++ text.from_int(r3.effective_kill_pct)
+        ++ "%,equiv=" ++ text.from_int(r3.equivalent) ++ ",ms=" ++ text.from_int(r3.elapsed_ms) ++ ")"
+    )
+}
+
+@test
+fn test_ai_first_2_fast_4stage_batch_speed_and_cache() {
+    let multi_src = """
+pub pure fn clamp(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+    ensures x < lo => result == lo
+    ensures x > hi => result == hi
+    ensures x >= lo && x <= hi => result == x
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub pure fn abs_i64(x Int) Int
+    requires x >= -1000000 && x <= 1000000
+    ensures result >= 0
+    ensures x < 0 => result == -x
+    ensures x >= 0 => result == x
+{
+    if x < 0 { -x } else { x }
+}
+
+pub pure fn safe_div(a Int, b Int) Int
+    requires a >= -1000000 && a <= 1000000 && b != 0
+    ensures result == a / b
+{
+    a / b
+}
+
+pub pure fn max_u8(a UInt8, b UInt8) UInt8
+    ensures result >= a && result >= b && (result == a || result == b)
+{
+    if a >= b { a } else { b }
+}
+"""
+    let tmp_dir = match make_unique_temp_dir("tautc_ai_mcache") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(tmp_dir, "mut_cache")
+    var cache = MutationAuditCache.with_dir(cache_dir)
+
+    // Cold run: cross-function single-invocation batching + microsecond concrete kills!
+    let cold_reps = match PccMutationAuditor.audit_all_contracted_cached(multi_src, "", cache) {
+        Ok(rs) => rs
+        Err(e) => {
+            io.println("cold 4-fn audit failed: " ++ e)
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert len(cold_reps) == 4
+    var cold_ms = 0
+    var cold_lean = 0
+    var cold_ckills = 0
+    var cold_muts = 0
+    var i = 0
+    while i < len(cold_reps) {
+        assert cold_reps[i].survived_weak_spec == 0
+        assert cold_reps[i].effective_kill_pct == 100
+        assert !cold_reps[i].cache_hit
+        cold_ms = d_add(cold_ms, cold_reps[i].elapsed_ms)
+        cold_lean = d_add(cold_lean, cold_reps[i].lean_invocations)
+        cold_ckills = d_add(cold_ckills, cold_reps[i].concrete_kills)
+        cold_muts = d_add(cold_muts, cold_reps[i].total)
+        i = d_inc(i)
+    }
+    // Cross-function batching MUST invoke `taut-lean` at most ONCE for all mutants+equivs across 4 fns!
+    assert cold_lean <= 2
+    assert cold_ckills >= 15
+
+    // Warm run #1 (in-memory Stage-4 cache hit): 0 Lean calls, ~0 ms!
+    let warm_mem = match PccMutationAuditor.audit_all_contracted_cached(multi_src, "", cache) {
+        Ok(rs) => rs
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert len(warm_mem) == 4
+    i = 0
+    while i < len(warm_mem) {
+        assert warm_mem[i].cache_hit && warm_mem[i].lean_invocations == 0 && warm_mem[i].elapsed_ms == 0
+        i = d_inc(i)
+    }
+
+    // Warm run #2 (fresh process / disk Stage-4 cache hit): 0 Lean calls!
+    var disk_cache = MutationAuditCache.with_dir(cache_dir)
+    let warm_disk = match PccMutationAuditor.audit_all_contracted_cached(multi_src, "", disk_cache) {
+        Ok(rs) => rs
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert len(warm_disk) == 4 && disk_cache.hits() == 4
+    assert warm_disk[0].cache_hit && warm_disk[0].lean_invocations == 0
+
+    // Partial edit invalidation: editing ONLY `abs_i64` hits cache on the other 3 unchanged fns!
+    let edited_src = multi_src.replace_all("if x < 0 { -x } else { x }", "if x <= -1 { 0 - x } else { x }")
+    var part_cache = MutationAuditCache.with_dir(cache_dir)
+    let part_reps = match PccMutationAuditor.audit_all_contracted_cached(edited_src, "", part_cache) {
+        Ok(rs) => rs
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert len(part_reps) == 4
+    assert part_reps[0].cache_hit && !part_reps[1].cache_hit && part_reps[2].cache_hit && part_reps[3].cache_hit
+
+    io.println(
+        "BENCH_FAST_MUTATE_4FN: mutants=" ++ text.from_int(cold_muts)
+        ++ " concrete_kills=" ++ text.from_int(cold_ckills)
+        ++ " lean_batch_calls=" ++ text.from_int(cold_lean)
+        ++ " cold_ms=" ++ text.from_int(cold_ms) ++ " warm_ms=0"
+    )
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_ai_first_3_spec_lock_anti_reward_hacking_pos_and_neg() {
+    let tmp_dir = match make_unique_temp_dir("tautc_ai_slock") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let src_path = loader.PathUtil.join(tmp_dir, "locked_mod.taut")
+    let lock_path = loader.PathUtil.join(tmp_dir, "spec.lock.json")
+    let orig_src = """
+pub type PosInt = Int where self >= 0
+
+pub pure fn clamp(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+pub pure fn double_nonneg(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result == x + x && result >= 0
+{
+    x + x
+}
+"""
+    assert fs.write(src_path, orig_src).is_ok()
+    assert TautcDriver.run_argv(["check", "--write-spec-lock", lock_path, src_path]) == 0
+    assert fs.is_file(lock_path)
+
+    // Positive 1: unchanged passes `--lock-specs`
+    assert TautcDriver.run_argv(["check", "--lock-specs", lock_path, src_path]) == 0
+
+    // Positive 2: arbitrary function BODY refactor + local `assert` waypoint + comments/whitespace PASSES!
+    let refactored_body = """
+pub type PosInt = Int where self >= 0
+
+// refactored body with local assert waypoint & formatting changes
+pub pure fn clamp(x Int, lo Int, hi Int) Int
+    requires   lo <= hi
+    ensures  result >= lo && result <= hi
+{
+    assert lo <= hi
+    if x <= hi {
+        if x < lo { lo } else { x }
+    } else {
+        hi
+    }
+}
+
+pub pure fn double_nonneg(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result == x + x && result >= 0
+{
+    assert x >= 0
+    let y = x + x
+    y
+}
+"""
+    assert fs.write(src_path, refactored_body).is_ok()
+    assert TautcDriver.run_argv(["check", "--lock-specs", lock_path, src_path]) == 0
+
+    // Negative 1: weakening `ensures` MUST FAIL CLOSED with `E0795`!
+    let weak_ens = orig_src.replace_all("ensures result >= lo && result <= hi", "ensures result >= lo")
+    assert fs.write(src_path, weak_ens).is_ok()
+    let r_n1 = SpecLockEngine.verify_lock(src_path, lock_path, CompileOptions.default())
+    assert !r_n1.ok && r_n1.stderr.contains("E0795") && r_n1.stderr.contains("contract_modified")
+    assert TautcDriver.run_argv(["check", "--lock-specs", lock_path, src_path]) != 0
+
+    // Negative 2: deleting `requires` MUST FAIL CLOSED with `E0795`!
+    let del_req = orig_src.replace_all("    requires lo <= hi\n", "")
+    assert fs.write(src_path, del_req).is_ok()
+    let r_n2 = SpecLockEngine.verify_lock(src_path, lock_path, CompileOptions.default())
+    assert !r_n2.ok && r_n2.stderr.contains("E0795")
+
+    // Negative 3: weakening `type ... where` refinement MUST FAIL CLOSED with `E0795`!
+    let weak_ref = orig_src.replace_all("where self >= 0", "where self >= -1")
+    assert fs.write(src_path, weak_ref).is_ok()
+    let r_n3 = SpecLockEngine.verify_lock(src_path, lock_path, CompileOptions.default())
+    assert !r_n3.ok && r_n3.stderr.contains("E0795") && r_n3.stderr.contains("refinement_changed")
+
+    // Negative 4: deleting a locked function MUST FAIL CLOSED with `E0795`!
+    let del_fn = "pub type PosInt = Int where self >= 0\n\npub pure fn clamp(x Int, lo Int, hi Int) Int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo { lo } else if x > hi { hi } else { x }\n}\n"
+    assert fs.write(src_path, del_fn).is_ok()
+    let r_n4 = SpecLockEngine.verify_lock(src_path, lock_path, CompileOptions.default())
+    assert !r_n4.ok && r_n4.stderr.contains("E0795") && r_n4.stderr.contains("fn_deleted")
+
+    // Negative 5: adding `@allow(...)` OR `assume(...)` escape hatch MUST FAIL CLOSED with `E0795`!
+    let add_allow = orig_src.replace_all("pub pure fn clamp(", "@allow(redundant_check)\npub pure fn clamp(")
+    assert fs.write(src_path, add_allow).is_ok()
+    let r_n5a = SpecLockEngine.verify_lock(src_path, lock_path, CompileOptions.default())
+    assert !r_n5a.ok && r_n5a.stderr.contains("E0795") && r_n5a.stderr.contains("escape_added")
+
+    let add_assume = orig_src.replace_all("    x + x\n", "    assume(x >= 0)\n    x + x\n")
+    assert fs.write(src_path, add_assume).is_ok()
+    let r_n5b = SpecLockEngine.verify_lock(src_path, lock_path, CompileOptions.default())
+    assert !r_n5b.ok && r_n5b.stderr.contains("E0795") && r_n5b.stderr.contains("escape_added")
+
+    // Negative 6: tampered lockfile JSON MUST FAIL CLOSED with `E0795`!
+    assert fs.write(src_path, orig_src).is_ok()
+    let raw_lock = match fs.read(lock_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let bad_lock = loader.PathUtil.join(tmp_dir, "tampered.lock.json")
+    assert fs.write(bad_lock, raw_lock.replace_all("\"clamp\"", "\"clamped\"")).is_ok()
+    let r_n6 = SpecLockEngine.verify_lock(src_path, bad_lock, CompileOptions.default())
+    assert !r_n6.ok && r_n6.stderr.contains("E0795")
+
+    // Conflicting flags exit 2
+    assert TautcDriver.run_argv(["check", "--write-spec-lock", lock_path, "--lock-specs", lock_path, src_path]) == 2
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_ai_first_4_emit_sig_interface_and_real_repo_compression() {
+    let sample_src = """
+import std.ffi
+import std.text
+
+pub const MAX_SLOTS Int = 64
+const SECRET_INTERNAL Int = 999
+
+@derive(Eq, Ord)
+pub type SlotId = Int where self >= 0 && self < 64
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum OpMode {
+    Fast = 0
+    Safe = 1
+}
+
+@linear
+pub record Vault {
+    pub balance Int
+    secret_key  Int
+    where balance >= 0
+}
+
+record PrivateHelper {
+    x Int
+}
+
+fn private_math(a Int) Int {
+    let tmp = a * 7 + 13
+    tmp - 1
+}
+
+impl Vault {
+    pub pure fn new(init Int) Vault
+        requires init >= 0
+        ensures result.balance == init
+    {
+        Vault { balance = init, secret_key = 42 }
+    }
+
+    pub fn deposit(inout self, amt Int)
+        requires amt >= 0 && self.balance + amt <= 1000000
+        ensures self.balance == old(self.balance) + amt
+    {
+        let hidden_step = private_math(amt)
+        discard hidden_step
+        self.balance = self.balance + amt
+    }
+
+    pure fn internal_secret(self) Int {
+        self.secret_key
+    }
+}
+"""
+    let srep = match SigEmitter.emit_source("vault.taut", sample_src) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("emit-sig failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let sig = srep.sig_text
+    assert sig.contains("import std.ffi")
+    assert sig.contains("pub const MAX_SLOTS Int = 64")
+    assert !sig.contains("SECRET_INTERNAL")
+    assert sig.contains("pub type SlotId = Int where ")
+    assert sig.contains("@ffi.repr(UInt8)") && sig.contains("pub enum OpMode")
+    assert sig.contains("@linear") && sig.contains("pub record Vault") && sig.contains("pub balance Int")
+    assert !sig.contains("secret_key")
+    assert !sig.contains("PrivateHelper")
+    assert !sig.contains("private_math")
+    assert !sig.contains("internal_secret")
+    assert !sig.contains("hidden_step")
+    assert sig.contains("requires ") && sig.contains("amt >= 0") && sig.contains("ensures ")
+    assert sig.contains("// frame: ")
+    assert sig.contains("{ ... }")
+
+    // Benchmark real repo compression across `packages/taut-compiler/driver/` & `packages/taut-kernel/`!
+    let repo = find_repo_root_for_ai_tests()
+    let bench_files = [
+        "packages/taut-compiler/driver/pipeline.taut",
+        "packages/taut-compiler/driver/pcc_cli.taut",
+        "packages/taut-compiler/driver/pcc_xverify.taut",
+        "packages/taut-compiler/driver/cli.taut",
+        "packages/taut-kernel/farkas.taut",
+        "packages/taut-kernel/euf.taut",
+        "packages/taut-kernel/receipt.taut",
+    ]
+    var tot_src_b = 0
+    var tot_sig_b = 0
+    var tot_src_t = 0
+    var tot_sig_t = 0
+    var bi = 0
+    while bi < len(bench_files) {
+        let fp = loader.PathUtil.join(repo, bench_files[bi])
+        assert fs.is_file(fp)
+        let r = match SigEmitter.emit_path(fp) {
+            Ok(sr) => sr
+            Err(e) => {
+                io.println("emit_path failed on " ++ fp ++ ": " ++ e)
+                assert false
+                return
+            }
+        }
+        tot_src_b = d_add(tot_src_b, r.source_bytes)
+        tot_sig_b = d_add(tot_sig_b, r.sig_bytes)
+        tot_src_t = d_add(tot_src_t, r.approx_src_tokens)
+        tot_sig_t = d_add(tot_sig_t, r.approx_sig_tokens)
+        io.println(
+            "BENCH_EMIT_SIG: " ++ bench_files[bi]
+            ++ " bytes=" ++ text.from_int(r.source_bytes) ++ "->" ++ text.from_int(r.sig_bytes)
+            ++ " (" ++ text.from_int(r.byte_ratio_x100 / 100) ++ "." ++ text.from_int(r.byte_ratio_x100 % 100) ++ "x)"
+            ++ " tokens=" ++ text.from_int(r.approx_src_tokens) ++ "->" ++ text.from_int(r.approx_sig_tokens)
+            ++ " (" ++ text.from_int(r.token_ratio_x100 / 100) ++ "." ++ text.from_int(r.token_ratio_x100 % 100) ++ "x)"
+        )
+        bi = d_inc(bi)
+    }
+    let agg_b_x100 = if tot_sig_b > 0 { (tot_src_b * 100) / tot_sig_b } else { 0 }
+    let agg_t_x100 = if tot_sig_t > 0 { (tot_src_t * 100) / tot_sig_t } else { 0 }
+    io.println(
+        "BENCH_EMIT_SIG_TOTAL: bytes=" ++ text.from_int(tot_src_b) ++ "->" ++ text.from_int(tot_sig_b)
+        ++ " (" ++ text.from_int(agg_b_x100 / 100) ++ "." ++ text.from_int(agg_b_x100 % 100) ++ "x)"
+        ++ " tokens=" ++ text.from_int(tot_src_t) ++ "->" ++ text.from_int(tot_sig_t)
+        ++ " (" ++ text.from_int(agg_t_x100 / 100) ++ "." ++ text.from_int(agg_t_x100 % 100) ++ "x)"
+    )
+    // Target: >= 5x compression across real compiler & kernel modules!
+    assert agg_b_x100 >= 500
+    assert agg_t_x100 >= 500
+
+    // CLI dispatch `tautc-pure emit-sig <file> -o <out.sig> --json`
+    let tmp_dir = match make_unique_temp_dir("tautc_ai_sig") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let out_sig = loader.PathUtil.join(tmp_dir, "pcc_cli.taut.sig")
+    assert TautcDriver.run_argv([
+            "emit-sig", loader.PathUtil.join(repo, "packages/taut-compiler/driver/pcc_cli.taut"), "-o", out_sig, "--json"
+    ]) == 0
+    assert fs.is_file(out_sig)
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_ai_first_5_ai_json_token_minimal_diagnostics_and_benchmark() {
+    let tmp_dir = match make_unique_temp_dir("tautc_ai_diag") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // 1. Failing PCC verification -> `--ai-json` vs human verbose diagnostic
+    let bug_path = loader.PathUtil.join(tmp_dir, "bug_div.taut")
+    let bug_src = """
+pub pure fn split_ratio(amount Int, denom Int) Int
+    ensures result >= -1000000
+{
+    if amount > 0 {
+        amount / denom
+    } else {
+        0
+    }
+}
+"""
+    assert fs.write(bug_path, bug_src).is_ok()
+    var v_human_opts = CompileOptions.default()
+    v_human_opts.verify_pcc = true
+    let vr_h = PccCliRunner.run_verify_pcc(bug_path, v_human_opts)
+    assert !vr_h.ok
+
+    var v_ai_opts = CompileOptions.default()
+    v_ai_opts.verify_pcc = true
+    v_ai_opts.ai_json = true
+    let vr_ai = PccCliRunner.run_verify_pcc(bug_path, v_ai_opts)
+    assert !vr_ai.ok
+    // Strictly single-line JSON, zero ANSI escapes!
+    assert !vr_ai.json_body.contains("\n")
+    assert !vr_ai.json_body.contains("\x1b")
+    let aj = match json.JsonValue.parse(vr_ai.json_body) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert aj.get_str("format") == Some("taut-ai-diag-v1")
+    assert aj.get_bool("ok") == Some(false)
+    assert vr_ai.json_body.contains("\"fn\":\"split_ratio\"")
+    assert vr_ai.json_body.contains("\"kind\":\"div_zero\"")
+    assert vr_ai.json_body.contains("\"cex\":{")
+    assert vr_ai.json_body.contains("\"denom\":\"0\"")
+    assert vr_ai.json_body.contains("\"hint\":")
+
+    // 2. Failing `--spec-mutate --ai-json` on weak spec -> carries witness + repair hint
+    let weak_path = loader.PathUtil.join(tmp_dir, "weak_clamp.taut")
+    assert fs.write(weak_path, "pub pure fn clamp_weak(x Int) Int\n    ensures result >= 0\n{\n    if x < 0 { 0 } else { x }\n}\n").is_ok()
+    var m_h_opts = CompileOptions.default()
+    m_h_opts.spec_mutate = true
+    let mr_h = PccCliRunner.run_spec_mutate(weak_path, m_h_opts)
+    assert !mr_h.ok
+
+    var m_ai_opts = CompileOptions.default()
+    m_ai_opts.spec_mutate = true
+    m_ai_opts.ai_json = true
+    let mr_ai = PccCliRunner.run_spec_mutate(weak_path, m_ai_opts)
+    assert !mr_ai.ok && !mr_ai.json_body.contains("\n")
+    assert mr_ai.json_body.contains("\"format\":\"taut-ai-diag-v1\"")
+    assert mr_ai.json_body.contains("\"code\":\"E0796\"")
+    assert mr_ai.json_body.contains("\"kind\":\"weak_spec\"")
+    assert mr_ai.json_body.contains("\"cex\":{")
+
+    // 3. Passing `--ai-json`
+    let ok_path = loader.PathUtil.join(tmp_dir, "ok_fn.taut")
+    assert fs.write(ok_path, "pub pure fn id_safe(x Int) Int\n    ensures result == x\n{\n    x\n}\n").is_ok()
+    assert TautcDriver.run_argv(["check", "--ai-json", ok_path]) == 0
+
+    // Measure token & byte savings (`--ai-json` vs full human/standard JSON output)
+    let h_pcc_toks = SigEmitter.approx_tokens(vr_h.stderr)
+    let j_pcc_toks = SigEmitter.approx_tokens(vr_h.json_body)
+    let ai_pcc_toks = SigEmitter.approx_tokens(vr_ai.json_body)
+    let h_mut_toks = SigEmitter.approx_tokens(mr_h.stderr)
+    let j_mut_toks = SigEmitter.approx_tokens(mr_h.json_body)
+    let ai_mut_toks = SigEmitter.approx_tokens(mr_ai.json_body)
+    io.println(
+        "BENCH_AI_JSON_PCC: human_bytes=" ++ text.from_int(vr_h.stderr.len())
+        ++ "(toks=" ++ text.from_int(h_pcc_toks) ++ ") full_json_bytes=" ++ text.from_int(vr_h.json_body.len())
+        ++ "(toks=" ++ text.from_int(j_pcc_toks) ++ ") ai_json_bytes=" ++ text.from_int(vr_ai.json_body.len())
+        ++ "(toks=" ++ text.from_int(ai_pcc_toks) ++ ")"
+    )
+    io.println(
+        "BENCH_AI_JSON_MUT: human_bytes=" ++ text.from_int(mr_h.stderr.len())
+        ++ "(toks=" ++ text.from_int(h_mut_toks) ++ ") full_json_bytes=" ++ text.from_int(mr_h.json_body.len())
+        ++ "(toks=" ++ text.from_int(j_mut_toks) ++ ") ai_json_bytes=" ++ text.from_int(mr_ai.json_body.len())
+        ++ "(toks=" ++ text.from_int(ai_mut_toks) ++ ")"
+    )
+    assert vr_ai.json_body.len() < vr_h.json_body.len()
+    assert mr_ai.json_body.len() < mr_h.json_body.len()
+    remove_temp_dir_best_effort(tmp_dir)
+}
