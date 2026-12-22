@@ -1275,7 +1275,7 @@ pub const C99_FMT Text = match ty {
 }
 
 fn corpus_find_repo_root() Text {
-    var cur = env.Env.cwd()
+    var cur = env.Env.cwd().replace_all("\\", "/")
     var step = 0
     while step < 8 {
         if fs.is_dir(cur ++ "/std") && fs.is_dir(cur ++ "/packages") && fs.is_file(cur ++ "/AGENTS.md") {
@@ -1293,23 +1293,36 @@ fn corpus_find_repo_root() Text {
     "."
 }
 
-fn corpus_collect_taut_files(dir Text, depth Int, inout out List[Text]) {
-    if depth > 16 || !fs.is_dir(dir) {
+fn corpus_collect_taut_files(root_dir Text, inout out List[Text]) {
+    if !fs.is_dir(root_dir) {
         return
     }
-    let ents = fs.read_dir(dir)
-    var i = 0
-    while i < len(ents) {
-        let name = ents[i]
-        if name != ".git" && name != ".lake" && name != "target" && name != "build" && name != ".taut-cache" {
-            let full = dir ++ "/" ++ name
-            if name.ends_with(".taut") && fs.is_file(full) {
-                out.push(full)
-            } else if fs.is_dir(full) {
-                corpus_collect_taut_files(full, syntax.step_inc(depth), out)
-            }
+    var stack List[Text] = [root_dir]
+    var depths List[Int] = [0]
+    var head = 0
+    while head < len(stack) && head < len(depths) {
+        let dir = stack[head]
+        let depth = depths[head]
+        head = syntax.step_inc(head)
+        if depth > 16 || !fs.is_dir(dir) {
+            continue
         }
-        i = syntax.step_inc(i)
+        let ents = fs.read_dir(dir)
+        var i = 0
+        while i < len(ents) {
+            let name = ents[i]
+            if name != "." && name != ".." && name != ".git" && name != ".lake"
+                && name != "target" && name != "build" && name != ".taut-cache" {
+                let full = dir ++ "/" ++ name
+                if name.ends_with(".taut") && fs.is_file(full) {
+                    out.push(full)
+                } else if fs.is_dir(full) {
+                    stack.push(full)
+                    depths.push(syntax.step_inc(depth))
+                }
+            }
+            i = syntax.step_inc(i)
+        }
     }
 }
 
@@ -1317,9 +1330,9 @@ fn corpus_collect_taut_files(dir Text, depth Int, inout out List[Text]) {
 fn test_pure_parser_corpus_100pct_std_and_packages() {
     let root = corpus_find_repo_root()
     var files List[Text] = []
-    corpus_collect_taut_files(root ++ "/std", 0, files)
+    corpus_collect_taut_files(root ++ "/std", files)
     let std_count = len(files)
-    corpus_collect_taut_files(root ++ "/packages", 0, files)
+    corpus_collect_taut_files(root ++ "/packages", files)
     let total = len(files)
     assert std_count >= 120
     assert total >= 550
