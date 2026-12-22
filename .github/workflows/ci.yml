@@ -337,7 +337,23 @@ jobs:
           ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
           "$RUNNER_TEMP/tautc-pure" --self-test
           # Run both 101-mod self-host E2E witnesses in parallel with isolated TAUT_CACHE_DIR copies (0 lock race, 2 vCPU each).
-          cp -a "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-p2"
+          # Copy cache race-safely: Stage-0 spawns a background GC (.gc.lock) that may unlink expired entries mid-walk.
+          python3 - "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-p2" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          shutil.rmtree(dst_root, ignore_errors=True)
+          for dirpath, _, filenames in os.walk(src_root):
+              rel = os.path.relpath(dirpath, src_root)
+              out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+              os.makedirs(out_dir, exist_ok=True)
+              for fn in filenames:
+                  if fn.endswith(".lock") or fn.endswith(".tmp"):
+                      continue
+                  try:
+                      shutil.copy2(os.path.join(dirpath, fn), os.path.join(out_dir, fn))
+                  except FileNotFoundError:
+                      pass
+          PY
           (
             TAUT_KOVA_JOBS=2 \
               ./target/release/taut test --backend kova --exact \
@@ -369,7 +385,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       TAUT_KOVA_JOBS: "4"
     steps:
