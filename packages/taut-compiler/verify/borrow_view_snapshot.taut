@@ -1,0 +1,843 @@
+// packages/taut-compiler/verify/borrow_view_snapshot.taut
+// Milestone 1: Verifier-Only Byte-Interval Snapshot Algebra for `Span[UInt8]`.
+// Tracks `(owner, offset_lin, len_lin, is_empty)` for single-origin non-empty `Span[UInt8]` views
+// (runtime representation stays pure `(ptr, len)`):
+//   - `Span[UInt8].from_bytes(b)` -> `(owner = b, offset = 0, len = len(b))`
+//   - `s.subspan(lo, n)`          -> `(owner = s.owner, offset = s.offset + lo, len = n)`
+//   - `Cursor.as_span(self)`      -> non-empty `(owner = self.data, offset = self.pos, len = len(self.data) - self.pos)`,
+//                                    empty `StaticOrEmpty` (`len = 0`)
+//   - Sound snapshot equality: `view.get_byte(i) == snapshot(owner)[offset + i]` (fails closed on
+//     `view.get_byte(i) == owner[i]` whenever `offset > 0`!).
+// Embedded inside `L0EnvExt` so `L0Env.clear_facts_for_key` scrubs it atomically.
+
+import std.text
+import taut_compiler.syntax
+
+pub record SpanSnapshotEntry {
+    pub view_key   Text
+    pub owner_key  Text
+    pub offset_lin LinExpr
+    pub len_lin    LinExpr
+    pub is_empty   Bool
+}
+
+pub record ByteReadAlias {
+    pub var_name  Text
+    pub owner_key Text
+    pub idx_lin   LinExpr
+}
+
+pub record SpanSnapshotState {
+    pub snaps      List[SpanSnapshotEntry]
+    pub byte_reads List[ByteReadAlias]
+}
+
+impl SpanSnapshotEntry {
+    pub pure fn empty_view(view_key Text) SpanSnapshotEntry {
+        SpanSnapshotEntry {
+            view_key = view_key
+            owner_key = ""
+            offset_lin = LinExpr.constant(0)
+            len_lin = LinExpr.constant(0)
+            is_empty = true
+        }
+    }
+
+    pub pure fn of_owner(view_key Text, owner_key Text, offset_lin LinExpr, len_lin LinExpr) SpanSnapshotEntry {
+        SpanSnapshotEntry {
+            view_key = view_key
+            owner_key = owner_key
+            offset_lin = offset_lin
+            len_lin = len_lin
+            is_empty = false
+        }
+    }
+
+    pub pure fn rebind(self, new_key Text) SpanSnapshotEntry {
+        SpanSnapshotEntry {
+            view_key = new_key
+            owner_key = self.owner_key
+            offset_lin = self.offset_lin
+            len_lin = self.len_lin
+            is_empty = self.is_empty
+        }
+    }
+}
+
+impl SpanSnapshotState {
+    pub pure fn new() SpanSnapshotState {
+        SpanSnapshotState { snaps = [], byte_reads = [] }
+    }
+
+    pub pure fn has_any(self) Bool {
+        len(self.snaps) > 0 || len(self.byte_reads) > 0
+    }
+
+    pub pure fn get_snap(self, view_key Text) Option[SpanSnapshotEntry] {
+        var i = len(self.snaps)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.snaps[idx].view_key == view_key {
+                return Some(self.snaps[idx])
+            }
+            i = idx
+        }
+        None
+    }
+
+    pub pure fn set_snap(inout self, entry SpanSnapshotEntry) {
+        var i = 0
+        while i < len(self.snaps) {
+            if self.snaps[i].view_key == entry.view_key {
+                self.snaps[i] = entry
+                return
+            }
+            i = v_inc(i)
+        }
+        self.snaps.push(entry)
+    }
+
+    pub pure fn get_byte_read(self, var_name Text) Option[ByteReadAlias] {
+        var i = len(self.byte_reads)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.byte_reads[idx].var_name == var_name {
+                return Some(self.byte_reads[idx])
+            }
+            i = idx
+        }
+        None
+    }
+
+    pub pure fn set_byte_read(inout self, alias ByteReadAlias) {
+        var i = 0
+        while i < len(self.byte_reads) {
+            if self.byte_reads[i].var_name == alias.var_name {
+                self.byte_reads[i] = alias
+                return
+            }
+            i = v_inc(i)
+        }
+        self.byte_reads.push(alias)
+    }
+
+    /// Atomically scrubs any span snapshot or byte-read alias invalidated by mutating `target`.
+    pub pure fn clear_for_key(inout self, target Text, own Bool, nested Bool) {
+        if !self.has_any() {
+            return
+        }
+        if len(self.snaps) > 0 {
+            var kept List[SpanSnapshotEntry] = []
+            var i = 0
+            while i < len(self.snaps) {
+                let s = self.snaps[i]
+                let hit_v = env_key_overlaps(s.view_key, target)
+                let hit_o = !s.owner_key.is_empty() && env_key_overlaps(s.owner_key, target)
+                let hit_lin = (own || nested)
+                    && (s.offset_lin.mentions_overlapping(target) || s.len_lin.mentions_overlapping(target))
+                if !hit_v && !hit_o && !hit_lin {
+                    kept.push(s)
+                }
+                i = v_inc(i)
+            }
+            self.snaps = kept
+        }
+        if len(self.byte_reads) > 0 {
+            var kept_br List[ByteReadAlias] = []
+            var j = 0
+            while j < len(self.byte_reads) {
+                let br = self.byte_reads[j]
+                let hit = env_key_overlaps(br.var_name, target)
+                    || env_key_overlaps(br.owner_key, target)
+                    || br.idx_lin.mentions_overlapping(target)
+                if !hit {
+                    kept_br.push(br)
+                }
+                j = v_inc(j)
+            }
+            self.byte_reads = kept_br
+        }
+    }
+
+    /// Sound join across two CFG branches: keeps only snapshots/byte-reads agreeing on both branches.
+    pub pure fn join(self, other SpanSnapshotState, mutated List[Text]) SpanSnapshotState {
+        if !self.has_any() || !other.has_any() {
+            return SpanSnapshotState.new()
+        }
+        var out_s List[SpanSnapshotEntry] = []
+        var i = 0
+        while i < len(self.snaps) {
+            let a = self.snaps[i]
+            if !text_list_hits_key(mutated, a.view_key)
+                && (a.owner_key.is_empty() || !text_list_hits_key(mutated, a.owner_key)) {
+                match other.get_snap(a.view_key) {
+                    Some(b) => {
+                        if a.is_empty == b.is_empty && a.owner_key == b.owner_key
+                            && lin_eq_exact(a.offset_lin, b.offset_lin)
+                            && lin_eq_exact(a.len_lin, b.len_lin) {
+                            out_s.push(a)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        var out_b List[ByteReadAlias] = []
+        var j = 0
+        while j < len(self.byte_reads) {
+            let a = self.byte_reads[j]
+            if !text_list_hits_key(mutated, a.var_name) && !text_list_hits_key(mutated, a.owner_key) {
+                match other.get_byte_read(a.var_name) {
+                    Some(b) => {
+                        if a.owner_key == b.owner_key && lin_eq_exact(a.idx_lin, b.idx_lin) {
+                            out_b.push(a)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            j = v_inc(j)
+        }
+        SpanSnapshotState { snaps = out_s, byte_reads = out_b }
+    }
+
+    pub pure fn commit_from_block(inout self, child SpanSnapshotState, locals List[Text], outer_muts List[Text]) {
+        var i = 0
+        while i < len(child.snaps) {
+            let s = child.snaps[i]
+            if !list_has_text(locals, key_root_ident(s.view_key))
+                && (s.owner_key.is_empty() || !list_has_text(locals, key_root_ident(s.owner_key)))
+                && !s.offset_lin.mentions_any_root(locals)
+                && !s.len_lin.mentions_any_root(locals)
+                && !text_list_hits_key(outer_muts, s.owner_key) {
+                self.set_snap(s)
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(child.byte_reads) {
+            let br = child.byte_reads[j]
+            if !list_has_text(locals, key_root_ident(br.var_name))
+                && !list_has_text(locals, key_root_ident(br.owner_key))
+                && !br.idx_lin.mentions_any_root(locals)
+                && !text_list_hits_key(outer_muts, br.owner_key) {
+                self.set_byte_read(br)
+            }
+            j = v_inc(j)
+        }
+    }
+}
+
+/// Evaluates `snap.len_lin` into a concrete `Interval`, resolving `#len:<owner>` via `env.get_len`.
+pure fn eval_snap_len_interval(snap SpanSnapshotEntry, env L0Env) Interval {
+    if snap.is_empty {
+        return Interval.point(0)
+    }
+    let iv = snap.len_lin.eval_interval(env)
+    if !iv.empty && !iv.is_top() {
+        return iv
+    }
+    if snap.len_lin.const_val == 0 && len(snap.len_lin.terms) == 1 && snap.len_lin.terms[0].coeff == 1 {
+        let tn = snap.len_lin.terms[0].name
+        if tn.starts_with("#len:") && tn.len() > 5 {
+            let inner = text_tail_from(tn, 5)
+            let liv = env.get_len(inner)
+            if !liv.empty && !liv.is_top() {
+                return liv
+            }
+        }
+    }
+    if !snap.owner_key.is_empty() && snap.offset_lin.is_const() && snap.offset_lin.const_val == 0 {
+        let oiv = env.get_len(snap.owner_key)
+        if !oiv.empty && !oiv.is_top() {
+            return oiv
+        }
+    }
+    if !snap.owner_key.is_empty() {
+        let oiv = env.get_len(snap.owner_key)
+        var off_iv = snap.offset_lin.eval_interval(env)
+        if off_iv.is_top() && snap.offset_lin.const_val == 0 && len(snap.offset_lin.terms) == 1
+            && snap.offset_lin.terms[0].coeff == 1 {
+            let ot = snap.offset_lin.terms[0].name
+            let olen = ot.len()
+            if ot.starts_with("old(") && ot.ends_with(")") && olen > 5 {
+                let inner_p = ot.slice(4, olen - 1)
+                off_iv = env.get(inner_p)
+            }
+        }
+        if !oiv.empty && !oiv.is_top() && !off_iv.empty && !off_iv.is_top() && off_iv.lo >= 0 && off_iv.hi <= oiv.lo {
+            let sub_res = oiv.sub(off_iv)
+            if sub_res.overflow_ok && !sub_res.iv.empty {
+                return sub_res.iv
+            }
+        }
+    }
+    Interval.top()
+}
+
+/// Returns `Some(arr_key)` when `lin` represents exactly `len(arr_key)` (`1 * #len:<arr_key> + 0`).
+pure fn snap_len_exact_owner_key(lin LinExpr) Option[Text] {
+    if lin.const_val == 0 && len(lin.terms) == 1 && lin.terms[0].coeff == 1 {
+        let tn = lin.terms[0].name
+        if tn.starts_with("#len:") && tn.len() > 5 {
+            return Some(text_tail_from(tn, 5))
+        }
+    }
+    None
+}
+
+/// Checks if `eid` refers to static receiver `Span` or `Span[...]` (optionally module-qualified `mem.Span`).
+pure fn expr_is_span_type_recv(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                return en.text == "Span" || en.text == "MutSpan"
+            }
+            if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+                return en.text == "Span" || en.text == "MutSpan"
+            }
+            if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                return expr_is_span_type_recv(arena, en.lhs)
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Resolves a verifier-only `SpanSnapshotEntry` for an expression `eid` in `env` (`depth <= 8`).
+pub pure fn resolve_span_snapshot_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[SpanSnapshotEntry] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() || en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match expr_arr_key_in_env(arena, eid, env) {
+            Some(k) => { return env.ext.span_snaps.get_snap(k) }
+            None => {}
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return env.ext.span_snaps.get_snap(en.text)
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
+        match arena_get_stmt(arena, en.stmts[0]) {
+            Some(st) => {
+                if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    return resolve_span_snapshot_expr(arena, st.expr, env, v_inc(depth))
+                }
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+        let rhead = bv_type_head(en.text)
+        if rhead == "Span" || rhead == "MutSpan" {
+            var fi = 0
+            while fi < len(en.arg_names) && fi < len(en.args) {
+                if en.arg_names[fi] == "len" {
+                    match extract_len_target_name(arena, en.args[fi]) {
+                        Some(bkey) => {
+                            let blin = env.get_sym_len_lin(bkey) ?? LinExpr.var_term("#len:" ++ bkey)
+                            return Some(SpanSnapshotEntry.of_owner("#span_lit", bkey, LinExpr.constant(0), blin))
+                        }
+                        None => {}
+                    }
+                    match expr_to_lin(arena, en.args[fi], env, None, false, 0) {
+                        Some(llin) => {
+                            return Some(SpanSnapshotEntry.of_owner("#span_lit", "", LinExpr.constant(0), llin))
+                        }
+                        None => {}
+                    }
+                }
+                fi = v_inc(fi)
+            }
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        // 1. `Span[UInt8].empty()` -> StaticOrEmpty (`len = 0`)
+        if en.text == "empty" && len(en.args) == 0 && expr_is_span_type_recv(arena, en.lhs) {
+            return Some(SpanSnapshotEntry.empty_view("#empty"))
+        }
+        // 2. `Span[UInt8].from_bytes(b)` -> `(owner = b, offset = 0, len = len(b))`
+        if en.text == "from_bytes" && len(en.args) == 1 && expr_is_span_type_recv(arena, en.lhs) {
+            match expr_arr_key_in_env(arena, en.args[0], env) {
+                Some(bkey) => {
+                    let blen = env.get_sym_len_lin(bkey) ?? LinExpr.var_term("#len:" ++ bkey)
+                    return Some(SpanSnapshotEntry.of_owner("#from_bytes", bkey, LinExpr.constant(0), blen))
+                }
+                None => { return None }
+            }
+        }
+        // 3. `s.subspan(lo, n)` -> `(owner = s.owner, offset = s.offset + lo, len = n)`
+        if en.text == "subspan" && len(en.args) == 2 {
+            let base = resolve_span_snapshot_expr(arena, en.lhs, env, v_inc(depth)) ?? return None
+            if base.is_empty || base.owner_key.is_empty() {
+                return None
+            }
+            let lo_lin = expr_to_lin(arena, en.args[0], env, None, false, 0) ?? return None
+            let n_lin = expr_to_lin(arena, en.args[1], env, None, false, 0) ?? return None
+            let off_sum = if base.offset_lin.is_const() && lo_lin.is_const() {
+                let c_sum = v_checked_add(base.offset_lin.const_val, lo_lin.const_val) ?? return None
+                discard span_subspan_offset(base.offset_lin.const_val, lo_lin.const_val)
+                LinExpr.constant(c_sum)
+            } else {
+                base.offset_lin.add(lo_lin) ?? return None
+            }
+            return Some(SpanSnapshotEntry.of_owner("#subspan", base.owner_key, off_sum, n_lin))
+        }
+        // 4. `cur.as_span()`:
+        //    - If receiver is a `MutSpan` with snapshot -> propagate directly
+        //    - If receiver is a `Cursor` (`cur.data`, `cur.pos`):
+        //      - When `cur.pos < len(cur.data)` is known -> `(owner = cur.data, offset = cur.pos, len = len(cur.data) - cur.pos)`
+        //      - When `cur.pos >= len(cur.data)` is known -> `StaticOrEmpty` (`len = 0`)
+        if en.text == "as_span" && len(en.args) == 0 {
+            match resolve_span_snapshot_expr(arena, en.lhs, env, v_inc(depth)) {
+                Some(ms) => { return Some(ms) }
+                None => {}
+            }
+            match expr_arr_key_in_env(arena, en.lhs, env) {
+                Some(ckey) => {
+                    let data_k = ckey ++ ".data"
+                    let pos_k = ckey ++ ".pos"
+                    let pos_iv = env.get(pos_k)
+                    let dlen_iv = env.get_len(data_k)
+                    let default_pos_term = if !env.is_path_mutated(key_root_ident(pos_k), pos_k) {
+                        "old(" ++ pos_k ++ ")"
+                    } else {
+                        pos_k
+                    }
+                    let pos_lin = env.get_sym_lin(pos_k) ?? LinExpr.var_term(default_pos_term)
+                    let dlen_lin = env.get_sym_len_lin(data_k) ?? LinExpr.var_term("#len:" ++ data_k)
+                    // Check empty branch (`pos >= len(data)`)
+                    if !pos_iv.empty && !dlen_iv.empty && pos_iv.lo >= dlen_iv.hi {
+                        return Some(SpanSnapshotEntry.empty_view("#cursor_empty"))
+                    }
+                    // Check non-empty branch (`pos < len(data)` via interval or relational `lt_len` / `rel_le`)
+                    let non_empty_proved = (!pos_iv.empty && !dlen_iv.empty && pos_iv.hi < dlen_iv.lo)
+                        || env.has_lt_len(pos_k, data_k)
+                        || pos_lin.proved_lt(dlen_lin, env)
+                    if non_empty_proved {
+                        match dlen_lin.sub(pos_lin) {
+                            Some(rem_lin) => {
+                                return Some(SpanSnapshotEntry.of_owner("#cursor_span", data_k, pos_lin, rem_lin))
+                            }
+                            None => {}
+                        }
+                    }
+                    // Even when branch is not yet narrowed, if caller later checks `s.len() > 0` or reads `s.get_byte(i)`
+                    // under `pos <= len(data)`, `pos < len(data)` holds iff `s` is non-empty.
+                    let non_neg_rem = (!pos_iv.empty && !dlen_iv.empty && pos_iv.hi <= dlen_iv.lo)
+                        || env.has_le_len(pos_k, data_k)
+                    if non_neg_rem {
+                        match dlen_lin.sub(pos_lin) {
+                            Some(rem_lin) => {
+                                return Some(SpanSnapshotEntry.of_owner("#cursor_span", data_k, pos_lin, rem_lin))
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        // 5. `SpanCursor.new(sp)` -> propagates `sp`'s snapshot onto `.data` (handled at binding site)
+    }
+    None
+}
+
+/// Resolves a canonical byte-read `(owner_key, byte_offset_lin)` from `s.get_byte(i)`,
+/// `buf.get(j)`, `bytes_get(buf, j)`, `buf[j]`, or a `ByteReadAlias` local variable.
+pub pure fn resolve_byte_read_snapshot(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[(Text, LinExpr)] {
+    if !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    // 1. Local variable bound to a previous `s.get_byte(i)` or `buf.get(j)`
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        match env.ext.span_snaps.get_byte_read(en.text) {
+            Some(br) => { return Some((br.owner_key, br.idx_lin)) }
+            None => { return None }
+        }
+    }
+    // 2. `s.get_byte(i)` -> `(s.owner, s.offset + i)` (ONLY for valid non-empty Span[UInt8] snapshot!)
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get_byte" && len(en.args) == 1 {
+        let snap = resolve_span_snapshot_expr(arena, en.lhs, env, 0) ?? return None
+        if snap.is_empty || snap.owner_key.is_empty() {
+            return None
+        }
+        let idx_lin = expr_to_lin(arena, en.args[0], env, None, false, 0) ?? return None
+        let off_iv = snap.offset_lin.eval_interval(env)
+        let slen_iv = snap.len_lin.eval_interval(env)
+        let idx_iv = idx_lin.eval_interval(env)
+        let olen_iv = env.get_len(snap.owner_key)
+        if !off_iv.empty && !slen_iv.empty && !idx_iv.empty && !olen_iv.empty
+            && off_iv.lo >= 0 && off_iv.hi <= MAX_ALLOC_LEN && slen_iv.hi <= MAX_ALLOC_LEN {
+            discard span_snapshot_index_safe(olen_iv.lo, off_iv.lo, slen_iv.lo, idx_iv.lo)
+        }
+        let total_idx = snap.offset_lin.add(idx_lin) ?? return None
+        return Some((snap.owner_key, total_idx))
+    }
+    // 3. `buf.get(j)` (Bytes OOP byte read)
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1 {
+        let bkey = expr_arr_key_in_env(arena, en.lhs, env) ?? return None
+        let idx_lin = expr_to_lin(arena, en.args[0], env, None, false, 0) ?? return None
+        return Some((bkey, idx_lin))
+    }
+    // 4. `bytes_get(buf, j)` (StdIntrinsic byte read)
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 2 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => {
+                if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "bytes_get" {
+                    let bkey = expr_arr_key_in_env(arena, en.args[0], env) ?? return None
+                    let idx_lin = expr_to_lin(arena, en.args[1], env, None, false, 0) ?? return None
+                    return Some((bkey, idx_lin))
+                }
+            }
+            None => {}
+        }
+    }
+    // 5. `buf[j]` (indexed Bytes read)
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        let bkey = expr_arr_key_in_env(arena, en.lhs, env) ?? return None
+        let idx_lin = expr_to_lin(arena, en.rhs, env, None, false, 0) ?? return None
+        return Some((bkey, idx_lin))
+    }
+    None
+}
+
+impl L0Verifier {
+    /// Seeds verifier-only `Span[UInt8]` interval snapshot and byte-read alias on `let`/`var` bindings.
+    pub pure fn seed_span_snapshot_binding(self, arena syntax.AstArena, name Text, eid syntax.ExprId, inout env L0Env) {
+        if name.is_empty() || !eid.is_some() {
+            return
+        }
+        // Check `SpanCursor.new(sp)` -> seed `name.data` with `sp`'s snapshot
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "new" && len(en.args) == 1 {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "SpanCursor" {
+                                match resolve_span_snapshot_expr(arena, en.args[0], env, 0) {
+                                    Some(sp) => {
+                                        env.ext.span_snaps.set_snap(sp.rebind(name ++ ".data"))
+                                        env.set_sym_len_lin(name ++ ".data", sp.len_lin)
+                                        env.set_sym_lin(name ++ ".data.len", sp.len_lin)
+                                        let spliv = eval_snap_len_interval(sp, env)
+                                        if !spliv.empty && !spliv.is_top() {
+                                            env.set(name ++ ".data.len", spliv)
+                                            env.set_len(name ++ ".data", spliv)
+                                        }
+                                        env.set(name ++ ".pos", Interval.point(0))
+                                    }
+                                    None => {}
+                                }
+                                return
+                            }
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "Cursor" {
+                                env.set(name ++ ".pos", Interval.point(0))
+                                match expr_arr_key_in_env(arena, en.args[0], env) {
+                                    Some(dk) => {
+                                        let dliv = env.get_len(dk)
+                                        if !dliv.empty && !dliv.is_top() {
+                                            env.set_len(name ++ ".data", dliv)
+                                        }
+                                        env.add_eq_len(name ++ ".data", dk)
+                                    }
+                                    None => {}
+                                }
+                                return
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+        match resolve_span_snapshot_expr(arena, eid, env, 0) {
+            Some(snap) => {
+                env.ext.span_snaps.set_snap(snap.rebind(name))
+                env.set_sym_len_lin(name, snap.len_lin)
+                env.set_sym_lin(name ++ ".len", snap.len_lin)
+                let liv = eval_snap_len_interval(snap, env)
+                if !liv.empty && !liv.is_top() {
+                    env.set(name ++ ".len", liv)
+                    env.set_len(name, liv)
+                }
+                match snap_len_exact_owner_key(snap.len_lin) {
+                    Some(okey) => { env.add_eq_len(name ++ ".len", okey) }
+                    None => {}
+                }
+                return
+            }
+            None => {}
+        }
+        // Propagate verified callee `ensures result.len == E` / `ensures result.len() == E`
+        // (including separately-compiled verified `extern` view interfaces!) onto `name.len` & `len(name)`!
+        self.apply_verified_call_view_len_ensures(arena, name, eid, env)
+        match resolve_byte_read_snapshot(arena, eid, env) {
+            Some((owner_k, idx_lin)) => {
+                env.ext.span_snaps.set_byte_read(ByteReadAlias {
+                        var_name = name
+                        owner_key = owner_k
+                        idx_lin = idx_lin
+                })
+            }
+            None => {}
+        }
+    }
+
+    /// Propagates verifier-only `Span[UInt8]` snapshot onto `"result"` before `ensures` checking.
+    pub pure fn snapshot_ret_span_snapshot(self, arena syntax.AstArena, ret syntax.ExprId, src L0Env, inout dst L0Env) {
+        if !ret.is_some() {
+            return
+        }
+        match resolve_span_snapshot_expr(arena, ret, src, 0) {
+            Some(snap) => {
+                dst.ext.span_snaps.set_snap(snap.rebind("result"))
+                dst.set_sym_len_lin("result", snap.len_lin)
+                dst.set_sym_lin("result.len", snap.len_lin)
+                let rliv = eval_snap_len_interval(snap, src)
+                if !rliv.empty && !rliv.is_top() {
+                    dst.set("result.len", rliv)
+                    dst.set_len("result", rliv)
+                }
+                match snap_len_exact_owner_key(snap.len_lin) {
+                    Some(okey) => { dst.add_eq_len("result.len", okey) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        match resolve_byte_read_snapshot(arena, ret, src) {
+            Some((owner_k, idx_lin)) => {
+                dst.ext.span_snaps.set_byte_read(ByteReadAlias {
+                        var_name = "result"
+                        owner_key = owner_k
+                        idx_lin = idx_lin
+                })
+            }
+            None => {}
+        }
+    }
+
+    /// Soundly verifies `view.get_byte(i) == snapshot(owner)[offset + i]` (and rejects/fails closed
+    /// on `view.get_byte(i) == owner[i]` when `offset > 0`!).
+    pub pure fn verify_span_snapshot_pred(
+        self,
+        arena syntax.AstArena,
+        lhs syntax.ExprId,
+        rhs syntax.ExprId,
+        op_tag UInt8,
+        env L0Env
+    ) Option[AtomicCheckRes] {
+        if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
+            return None
+        }
+        // Soundly verify `span.len == len(owner)` / `result.len == len(b)` from tracked `eq_len` facts
+        if op_tag == syntax.BinOpKind.BinEq.tag() {
+            match extract_len_target_name(arena, rhs) {
+                Some(r_arr) => {
+                    match extract_field_path_key(arena, lhs) {
+                        Some(lfp) => {
+                            if env.has_eq_len(lfp.key, r_arr) {
+                                return Some(AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "Span.len == len(owner) proved via eq_len",
+                                        false
+                                ))
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            match extract_len_target_name(arena, lhs) {
+                Some(l_arr) => {
+                    match extract_field_path_key(arena, rhs) {
+                        Some(rfp) => {
+                            if env.has_eq_len(rfp.key, l_arr) {
+                                return Some(AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "len(owner) == Span.len proved via eq_len",
+                                        false
+                                ))
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        let (owner_a, idx_a) = resolve_byte_read_snapshot(arena, lhs, env) ?? return None
+        let (owner_b, idx_b) = resolve_byte_read_snapshot(arena, rhs, env) ?? return None
+        if owner_a != owner_b {
+            return None
+        }
+        // Soundness guard: if `owner_a` was mutated after snapshot, snapshot facts were already scrubbed,
+        // and we double-check offset equality via `proved_rel` (exact linear difference == 0!).
+        let rel = idx_a.proved_rel(idx_b, env)
+        if rel.tag() == ViewCmpStatus.VcEqual.tag() {
+            if op_tag == syntax.BinOpKind.BinEq.tag() {
+                return Some(AtomicCheckRes.proved(
+                        ProofTier.TierL0Interval,
+                        "Span[UInt8] byte-interval snapshot equality proved (`owner[offset + i]`)",
+                        false
+                ))
+            }
+            return Some(AtomicCheckRes.refuted(
+                    "Span[UInt8] byte-interval snapshot proves bytes at equal offset are equal, contradicting `!=`"
+            ))
+        }
+        // Fail closed when offsets differ (`offset > 0` vs `0`): NEVER falsely prove `s.get_byte(i) == buf[i]`!
+        None
+    }
+
+    /// Finds a `DkFn` declaration (including inside `DkExtern.methods`) matching `fname`.
+    pure fn find_fn_or_extern_decl(arena syntax.AstArena, fname Text) Option[syntax.DeclNode] {
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fname {
+                return Some(d)
+            }
+            if d.kind.tag() == syntax.DeclKind.DkExtern.tag() {
+                var mi = 0
+                while mi < len(d.methods) {
+                    match arena_get_decl(arena, d.methods[mi]) {
+                        Some(md) => {
+                            if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == fname {
+                                return Some(md)
+                            }
+                        }
+                        None => {}
+                    }
+                    mi = v_inc(mi)
+                }
+            }
+            di = v_inc(di)
+        }
+        None
+    }
+
+    /// True if `eid` denotes `result.len`, `result.len()`, or `len(result)`.
+    pure fn expr_is_result_len(arena syntax.AstArena, eid syntax.ExprId) Bool {
+        let en = arena_get_expr(arena, eid) ?? return false
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() && en.text == "len" {
+            return match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "result"
+                None => false
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+            return match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "result"
+                None => false
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+            let is_len = match arena_get_expr(arena, en.lhs) {
+                Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len"
+                None => false
+            }
+            if is_len {
+                return match arena_get_expr(arena, en.args[0]) {
+                    Some(an) => an.kind.tag() == syntax.ExprKind.ExIdent.tag() && an.text == "result"
+                    None => false
+                }
+            }
+        }
+        false
+    }
+
+    /// Propagates verified callee `ensures result.len <op> E` onto local binding `name`
+    /// (enabling true separate-compilation bounds proofs such as `first_byte_view` -> `s.get_byte(0)`).
+    pure fn apply_verified_call_view_len_ensures(
+        self,
+        arena syntax.AstArena,
+        name Text,
+        eid syntax.ExprId,
+        inout env L0Env
+    ) {
+        let en = arena_get_expr(arena, eid) ?? return
+        var fname = ""
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { fname = cn.text }
+                None => {}
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            fname = en.text
+        }
+        if fname.is_empty() || !list_has_text(self.verified_ensures_fns, fname)
+            || list_has_text(self.failed_ensures_fns, fname) {
+            return
+        }
+        let md = L0Verifier.find_fn_or_extern_decl(arena, fname) ?? return
+        var ci = 0
+        while ci < len(md.clauses) {
+            let cid = md.clauses[ci]
+            let is_ens = if ci < len(md.clause_kinds) {
+                md.clause_kinds[ci] == "ensures"
+            } else {
+                classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag()
+            }
+            if is_ens {
+                match arena_get_expr(arena, cid) {
+                    Some(ce) => {
+                        if ce.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && L0Verifier.expr_is_result_len(arena, ce.lhs) {
+                            match expr_to_lin(arena, ce.rhs, env, None, false, 0) {
+                                Some(rlin) => {
+                                    let riv = rlin.eval_interval(env)
+                                    if !riv.empty && !riv.is_top() {
+                                        if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                                            env.set(name ++ ".len", riv)
+                                            env.set_len(name, riv)
+                                            env.set_sym_len_lin(name, rlin)
+                                            env.set_sym_lin(name ++ ".len", rlin)
+                                        } else if ce.bin_op.tag() == syntax.BinOpKind.BinGe.tag() {
+                                            let ge_iv = Interval.range(riv.lo, MAX_ALLOC_LEN)
+                                            env.set(name ++ ".len", ge_iv)
+                                            env.set_len(name, ge_iv)
+                                        } else if ce.bin_op.tag() == syntax.BinOpKind.BinGt.tag()
+                                            && riv.lo < MAX_ALLOC_LEN {
+                                            let gt_iv = Interval.range(v_inc(riv.lo), MAX_ALLOC_LEN)
+                                            env.set(name ++ ".len", gt_iv)
+                                            env.set_len(name, gt_iv)
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ci = v_inc(ci)
+        }
+    }
+}

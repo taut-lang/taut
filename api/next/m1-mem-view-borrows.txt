@@ -1,0 +1,3 @@
+# Milestone 1: Cross-module compiler-checked read-only byte views (`@mem.view`, `@mem.borrows`)
+pkg std.mem, attr borrows(...args Any) #m1-mem-view-borrows
+pkg std.mem, attr view() #m1-mem-view-borrows

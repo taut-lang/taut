@@ -7,9 +7,9 @@
 import std.verify
 pub import std.prelude.{Span}
 
-/// Mutable non-owning contiguous view over `len` elements of type `T`.
-/// Caller is responsible for ensuring the backing storage outlives this `MutSpan[T]`
-/// and has no conflicting aliases during mutation.
+/// Mutable non-owning contiguous view over `len` elements of type `T` (`@mem.view`).
+/// Enforces borrowed-view escape and lifetime rules while permitting in-place element writes.
+@view
 pub record MutSpan[T] {
     ptr MutPtr[T]
     len Int
@@ -36,10 +36,12 @@ impl[T] Span[T] {
         Span { ptr = ptr, len = len }
     }
 
-    /// Creates a non-owning read-only byte span over `b`'s contiguous buffer.
-    /// The caller must keep `b` alive and unmutated while using the returned `Span[UInt8]`.
+    /// Creates a compiler-checked non-owning read-only byte span over `b`'s contiguous buffer.
+    /// Borrowing `b` freezes mutations/drops of `b` until the last use of all derived views;
+    /// `Span[UInt8]` additionally tracks verifier-only `(owner, offset, len)` byte-interval snapshots.
     @inline
     @no_cow
+    @borrows(b)
     pub fn from_bytes(b Bytes) Span[UInt8]
         ensures result.len == bytes_len(b)
         ensures result.len >= 0
@@ -82,9 +84,11 @@ impl[T] Span[T] {
         self.ptr.as(Int)
     }
 
-    /// Returns a contiguous sub-view `[start, start + count)` with static bounds proof.
+    /// Returns a contiguous sub-view `[start, start + count)` with static bounds proof
+    /// and inherited single-origin borrow provenance (`@mem.borrows(self)`).
     @inline
     @no_cow
+    @borrows(self)
     pub fn subspan(self, start Int, count Int) Span[T]
         requires start >= 0 && count >= 0 && start + count <= self.len
         ensures result.len == count
@@ -176,18 +180,22 @@ impl[T] MutSpan[T] {
         self.ptr.as(Int)
     }
 
-    /// Downgrades this mutable span to an immutable `Span[T]` of identical bounds.
+    /// Downgrades this mutable span to an immutable `Span[T]` of identical bounds,
+    /// propagating `self`'s underlying borrow provenance (`@mem.borrows(self)`).
     @inline
     @no_cow
+    @borrows(self)
     pub pure fn as_span(self) Span[T]
         ensures result.len == self.len
     {
         Span { ptr = self.ptr.as(Ptr[T]), len = self.len }
     }
 
-    /// Returns a mutable contiguous sub-view `[start, start + count)` with static bounds proof.
+    /// Returns a mutable contiguous sub-view `[start, start + count)` with static bounds proof
+    /// and inherited single-origin borrow provenance (`@mem.borrows(self)`).
     @inline
     @no_cow
+    @borrows(self)
     pub fn subspan(self, start Int, count Int) MutSpan[T]
         requires start >= 0 && count >= 0 && start + count <= self.len
         ensures result.len == count

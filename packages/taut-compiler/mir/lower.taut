@@ -925,6 +925,9 @@ impl AstLowerer {
                 if idx1 >= 0 && idx1 < len(self.arena.decls) {
                     let d1 = self.arena.decls[idx1]
                     if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d1.is_ghost {
+                        if AstLowerer.record_is_view_decl(d1) {
+                            self.module.register_view_record(d1.name)
+                        }
                         if self.module.find_record(d1.name) < 0 {
                             self.module.records.push(MirRecordDef {
                                     name = d1.name
@@ -1189,6 +1192,7 @@ impl AstLowerer {
         self.self_type = owner_ty
         let rty = self.resolve_type_id(d.ret_ty)
         var f = MirFunc.new(fid, full_name, rty, is_extern)
+        f.borrows_param_idx = self.extract_borrows_param_idx(d)
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]

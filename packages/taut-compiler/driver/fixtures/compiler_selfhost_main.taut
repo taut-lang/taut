@@ -1,8 +1,8 @@
 // packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
 // Gate C1 Milestone 6 (Wave T5): Full Pure-Taut Compiler + Comptime + Verifier + Loader + Driver Self-Compilation Slice!
 // Imports ALL 11 production `syntax/*.taut` modules + ALL 20 production `comptime/*.taut` modules +
-// ALL 16 production `mir/*.taut` modules + ALL 39 pure production `verify/*.taut` modules +
-// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 91 modules!
+// ALL 17 production `mir/*.taut` modules + ALL 43 pure production `verify/*.taut` modules +
+// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 96 modules!
 
 import "../../syntax/ast.taut"
 import "../../syntax/lexer.taut"
@@ -41,6 +41,7 @@ import "../../mir/high_mir_pcc_types.taut"
 import "../../mir/high_mir_pcc_sym.taut"
 import "../../mir/high_mir_pcc.taut"
 import "../../mir/mir_verify.taut"
+import "../../mir/borrow_edge.taut"
 import "../../mir/perceus_rc.taut"
 import "../../mir/coro_lower.taut"
 import "../../mir/kbc_buf.taut"
@@ -90,6 +91,10 @@ import "../../verify/resolve_expr.taut"
 import "../../verify/safety_rules.taut"
 import "../../verify/safety_flow.taut"
 import "../../verify/safety_helpers.taut"
+import "../../verify/borrow_view_core.taut"
+import "../../verify/borrow_view_snapshot.taut"
+import "../../verify/borrow_view.taut"
+import "../../verify/borrow_view_flow.taut"
 import "../../loader/types.taut"
 import "../../loader/toml.taut"
 import "../../loader/topo.taut"

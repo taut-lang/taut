@@ -311,6 +311,13 @@ pub enum DiagCode {
     E0823 = 17
     E0001 = 18
     E0501 = 19
+    E0880 = 20
+    E0881 = 21
+    E0882 = 22
+    E0883 = 23
+    E0884 = 24
+    E0885 = 25
+    E0886 = 26
 }
 
 impl DiagCode {
@@ -336,6 +343,13 @@ impl DiagCode {
             E0823 => "E0823"
             E0001 => "E0001"
             E0501 => "E0501"
+            E0880 => "E0880"
+            E0881 => "E0881"
+            E0882 => "E0882"
+            E0883 => "E0883"
+            E0884 => "E0884"
+            E0885 => "E0885"
+            E0886 => "E0886"
         }
     }
 }
@@ -531,6 +545,7 @@ pub record RecordInfo {
     pub fields       List[SemFieldInfo]
     pub is_linear    Bool
     pub is_ghost     Bool
+    pub is_view      Bool
     pub is_external  Bool
     pub where_exprs  List[syntax.ExprId]
 }

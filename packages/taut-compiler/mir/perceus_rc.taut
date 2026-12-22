@@ -161,15 +161,21 @@ impl PerceusPlanner {
         }
     }
 
-    /// Computes a Perceus RC plan with Step-5 Transitive Borrowed-Child Protection (`DEF-134`).
+    /// Computes a Perceus RC plan with Step-5 Transitive Borrowed-Child Protection (`DEF-134`)
+    /// and Milestone 1 full-path `@mem.view` / `@mem.borrows` `BorrowEdge` liveness extension.
     pub pure fn plan_function(self, f MirFunc) RcPlan {
+        self.plan_function_in_module(MirModule.new(""), f)
+    }
+
+    pub pure fn plan_function_in_module(self, m MirModule, f MirFunc) RcPlan {
         let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        let (view_edges, is_view_val) = PerceusPlanner.collect_view_borrow_edges(m, f, cap)
         var direct_last = List.filled(cap, -1)
         var def_block = List.filled(cap, -1)
         var is_owned_temp = List.filled(cap, false)
         var is_managed_val = List.filled(cap, false)
         var alias_count = List.filled(cap, 0)
-        var edges List[BorrowEdge] = []
+        var edges = view_edges
         var cow_sites List[CowMutationSite] = []
         var cand_moves List[LastUseMove] = []
         var ret_vals = List.filled(cap, false)
@@ -183,7 +189,7 @@ impl PerceusPlanner {
             let pv = f.params[p_i].val.raw()
             if pv >= 0 && pv < cap {
                 alias_count[pv] = 2
-                if f.params[p_i].ty.is_managed() {
+                if f.params[p_i].ty.is_managed() && !(pv < len(is_view_val) && is_view_val[pv]) {
                     is_managed_val[pv] = true
                 }
             }
@@ -197,25 +203,29 @@ impl PerceusPlanner {
             var ii = 0
             while ii < len(blk.insts) {
                 let ins = blk.insts[ii]
-                // Track value definitions & ownership
+                // Track value definitions & ownership (views incur ZERO RC inc/dec!)
                 if ins.dst.is_some() {
                     let dv = ins.dst.raw()
                     if dv >= 0 && dv < cap {
                         def_block[dv] = bi
-                        if ins.ty.is_managed() {
+                        let dv_is_view = (dv < len(is_view_val) && is_view_val[dv]) || m.is_view_type(ins.ty)
+                        if ins.ty.is_managed() && !dv_is_view {
                             is_managed_val[dv] = true
                         }
-                        if ins.op.is_owned_alloc(ins.ty) {
+                        if ins.op.is_owned_alloc(ins.ty) && !dv_is_view {
                             is_owned_temp[dv] = true
                             alias_count[dv] = 1
                             direct_last[dv] = cursor
-                        } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.ty.is_managed() {
+                        } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.ty.is_managed() && !dv_is_view {
                             // Local loads may alias existing bindings -> require CoW uniqueness check
                             alias_count[dv] = 2
                         }
+                        if dv_is_view && cursor > direct_last[dv] {
+                            direct_last[dv] = cursor
+                        }
                         // Record borrowed-child projection edges (`child -> parent`)
                         if PerceusPlanner.is_borrow_projection(ins.op) && ins.a0.is_some() {
-                            edges.push(BorrowEdge { child = ins.dst, parent = ins.a0 })
+                            mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0)
                             let pv = ins.a0.raw()
                             if ins.op.tag() == MirOpKind.OpCopy.tag() && pv >= 0 && pv < cap {
                                 alias_count[pv] = mir_inc(if alias_count[pv] < 1 { 1 } else { alias_count[pv] })
@@ -425,11 +435,11 @@ impl PerceusPlanner {
             cmi = mir_inc(cmi)
         }
 
-        // Collect managed local slots (excluding pass-by-slot `inout` parameters owned by caller)
+        // Collect managed local slots (excluding pass-by-slot `inout` params and zero-RC `@mem.view` locals!)
         var mlocals List[MirLocalId] = []
         var li = 0
         while li < len(f.locals) {
-            if f.locals[li].is_heap && !f.locals[li].is_inout {
+            if f.locals[li].is_heap && !f.locals[li].is_inout && !m.is_view_type(f.locals[li].ty) {
                 mlocals.push(f.locals[li].id)
             }
             li = mir_inc(li)
@@ -549,12 +559,17 @@ impl PerceusPlanner {
     }
 
     /// Materializes exact Perceus RC (`OpRcInc`, `OpRcDec`, cross-block temp spills, and
-    /// `%__mir_ret_epilogue` `OpRcDropLocal`) on `f` with `DEF-134` transitive borrow safety.
+    /// `%__mir_ret_epilogue` `OpRcDropLocal`) on `f` with `DEF-134` transitive borrow safety
+    /// and Milestone 1 zero-RC `@mem.view` handling.
     pub pure fn materialize_rc(self, inout f MirFunc) {
+        self.materialize_rc_in_module(MirModule.new(""), f)
+    }
+
+    pub pure fn materialize_rc_in_module(self, m MirModule, inout f MirFunc) {
         if f.is_extern {
             return
         }
-        // Step 0: split `TermBranch` edges that pass RC-managed block params so `OpRcInc` runs ONLY on the taken edge
+        // Step 0: split `TermBranch` edges that pass RC-managed non-view block params so `OpRcInc` runs ONLY on the taken edge
         let orig_nb = len(f.blocks)
         var sbi = 0
         while sbi < orig_nb && sbi < len(f.blocks) {
@@ -583,13 +598,14 @@ impl PerceusPlanner {
             sbi = mir_inc(sbi)
         }
 
-        // Step 1: collect value definitions, ownership, and `child -> parent` borrow edges
+        // Step 1: collect value definitions, ownership, and full-path `child -> parent` borrow edges
         let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        let (view_edges, is_view_val) = PerceusPlanner.collect_view_borrow_edges(m, f, cap)
         var def_blk = List.filled(cap, -1)
         var def_inst = List.filled(cap, -1)
         var def_tys = List.filled(cap, MirType.int64())
         var is_owned = List.filled(cap, false)
-        var borrow_edges List[BorrowEdge] = []
+        var borrow_edges = view_edges
 
         var pi = 0
         while pi < len(f.params) {
@@ -611,7 +627,7 @@ impl PerceusPlanner {
                     def_blk[pv] = bi
                     def_inst[pv] = -2
                     def_tys[pv] = bp.ty
-                    if bp.ty.is_rc_managed() {
+                    if bp.ty.is_rc_managed() && !(pv < len(is_view_val) && is_view_val[pv]) && !m.is_view_type(bp.ty) {
                         is_owned[pv] = true
                     }
                 }
@@ -631,11 +647,12 @@ impl PerceusPlanner {
                         } else {
                             def_tys[dv] = ins.ty
                         }
-                        if ins.op.is_owned_rc_alloc(ins.ty) {
+                        if ins.op.is_owned_rc_alloc(ins.ty) && !(dv < len(is_view_val) && is_view_val[dv])
+                            && !m.is_view_type(ins.ty) {
                             is_owned[dv] = true
                         }
                         if ins.op.is_borrow_projection() && ins.a0.is_some() {
-                            borrow_edges.push(BorrowEdge { child = ins.dst, parent = ins.a0 })
+                            mir_add_borrow_edge_uniq(borrow_edges, ins.dst, ins.a0)
                         }
                     }
                 }
@@ -814,7 +831,8 @@ impl PerceusPlanner {
                 if tgt >= 0 && tgt < len(f.blocks) {
                     var tai = 0
                     while tai < len(tm.args) && tai < len(f.blocks[tgt].params) {
-                        if f.blocks[tgt].params[tai].ty.is_rc_managed() {
+                        let pty_j = f.blocks[tgt].params[tai].ty
+                        if pty_j.is_rc_managed() && !m.is_view_type(pty_j) {
                             var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
                             inc_i.a0 = tm.args[tai]
                             new_insts.push(inc_i)
@@ -824,7 +842,10 @@ impl PerceusPlanner {
                 }
             } else if tm.kind.tag() == MirTermKind.TermReturn.tag() && tm.ret_val.is_some() {
                 let rv_r = tm.ret_val.raw()
-                let rv_rc = f.ret_ty.is_rc_managed() || (rv_r >= 0 && rv_r < cap && def_tys[rv_r].is_rc_managed())
+                let rv_is_view = m.is_view_type(f.ret_ty)
+                    || (rv_r >= 0 && rv_r < cap && rv_r < len(is_view_val) && is_view_val[rv_r])
+                let rv_rc = !rv_is_view
+                    && (f.ret_ty.is_rc_managed() || (rv_r >= 0 && rv_r < cap && def_tys[rv_r].is_rc_managed()))
                 if rv_rc {
                     var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
                     inc_i.a0 = tm.ret_val
@@ -847,11 +868,11 @@ impl PerceusPlanner {
             bi = mir_inc(bi)
         }
 
-        // Step 4: route returns through `%__mir_ret_epilogue` dropping ALL non-`inout` RC-managed locals
+        // Step 4: route returns through `%__mir_ret_epilogue` dropping ALL non-`inout`, non-`@mem.view` RC-managed locals
         var rc_locals List[MirLocalId] = []
         var li = 0
         while li < len(f.locals) {
-            if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout {
+            if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout && !m.is_view_type(f.locals[li].ty) {
                 rc_locals.push(f.locals[li].id)
             }
             li = mir_inc(li)
@@ -912,12 +933,12 @@ impl PerceusPlanner {
         while fi < len(m.funcs) {
             var f = m.funcs[fi]
             if !f.is_extern {
-                let plan = self.plan_function(f)
+                let plan = self.plan_function_in_module(m, f)
                 match RcVerifier.verify_rc_plan(f, plan) {
                     Ok(_) => {}
                     Err(e) => { return Err(e) }
                 }
-                self.materialize_rc(f)
+                self.materialize_rc_in_module(m, f)
                 m.funcs[fi] = f
                 plans.push(plan)
             }

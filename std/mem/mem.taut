@@ -1,7 +1,9 @@
 // Taut Standard Library — std/mem/mem.taut
 // Importable memory-contract attributes (`import std.mem` -> `@mem.no_heap`, `@mem.arena`,
-// `@mem.fip`, `@mem.no_cow`), pure-Taut `@comptime.check` validation, runtime CoW/immortal
-// observability, generic ownership utilities (`take`/`swap`), and linear bump `ScratchArena`.
+// `@mem.fip`, `@mem.no_cow`, `@mem.borrow` [linear param borrow], `@mem.consume`,
+// `@mem.view` [borrowed view record], `@mem.borrows(param)` [single-origin view borrow contract]),
+// pure-Taut `@comptime.check` validation, runtime CoW/immortal observability,
+// generic ownership utilities (`take`/`swap`), and linear bump `ScratchArena`.
 
 @builtin_attr("mem.no_heap")
 pub attr no_heap(...args Any)
@@ -15,6 +17,7 @@ pub attr fip(...args Any)
 @builtin_attr("mem.no_cow")
 pub attr no_cow(...args Any)
 
+/// Marks a non-consuming borrow of a `@linear` parameter (distinct from `@mem.borrows(param)`).
 @builtin_attr("mem.borrow")
 pub attr borrow()
 
@@ -29,6 +32,17 @@ pub attr packed()
 
 @builtin_attr("mem.thread_local")
 pub attr thread_local()
+
+/// Marks a `record` type carrying borrowed views (obeys view escape/lifetime rules;
+/// own non-view value fields remain mutable via `inout self`).
+@builtin_attr("mem.view")
+pub attr view()
+
+/// Declares single-origin view borrow provenance (`@mem.borrows(param)` or `@mem.borrows(self)`)
+/// on functions/methods returning a `@mem.view` (or `Option`/`Result` wrapping a `@mem.view`).
+/// Distinct from `@mem.borrow` (linear parameter borrow).
+@builtin_attr("mem.borrows")
+pub attr borrows(...args Any)
 
 comptime fn _mem_contains(xs List[Text], target Text) Bool {
     for x in xs {

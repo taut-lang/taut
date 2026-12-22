@@ -1,0 +1,292 @@
+// packages/taut-compiler/verify/borrow_view_core.taut
+// Milestone 1: Pure Self-Hostable Core (std.ffi + std.text + std.verify ONLY — zero crypto/json):
+//   - 7 Pinned Lean 4 Decision Kernels (`VerifyMetatheory.lean`, 0 sorry)
+//   - 3-State Fail-Closed Origin Lattice (`StaticOrEmpty | Borrowed | Unknown`)
+//   - Separate-Compilation `ViewInterfaceManifest` Data Types (`taut-view-iface-v1`)
+// SHA-256 sealing & JSON serialization live in `borrow_view_iface.taut`.
+
+import std.ffi
+import std.text
+import std.verify
+
+pub pure fn view_iface_format() Text {
+    "taut-view-iface-v1"
+}
+
+// ============================================================================
+// 1. Pinned Pure Decision Kernels (100% Proved in VerifyMetatheory.lean, 0 sorry)
+// ============================================================================
+
+/// 3-state origin lattice join tag (`0 = StaticOrEmpty`, `1 = Borrowed`, `2 = Unknown`).
+/// `Unknown (2)` is absorbing top; joining distinct `Borrowed` roots degrades fail-closed to `Unknown (2)`.
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_view_origin_lattice_monotone")
+pub pure fn view_origin_join_tag(a_tag Int, a_root Int, b_tag Int, b_root Int) Int {
+    if a_tag == 2 || b_tag == 2 {
+        2
+    } else if a_tag == 0 {
+        if b_tag == 0 || b_tag == 1 { b_tag } else { 2 }
+    } else if b_tag == 0 {
+        if a_tag == 1 { 1 } else { 2 }
+    } else if a_tag == 1 && b_tag == 1 && a_root == b_root {
+        1
+    } else {
+        2
+    }
+}
+
+/// 3-state origin lattice join root index (`-1` when `StaticOrEmpty` or `Unknown`).
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_view_origin_lattice_monotone")
+pub pure fn view_origin_join_root(a_tag Int, a_root Int, b_tag Int, b_root Int) Int {
+    if a_tag == 2 || b_tag == 2 {
+        -1
+    } else if a_tag == 0 && b_tag == 1 {
+        b_root
+    } else if b_tag == 0 && a_tag == 1 {
+        a_root
+    } else if a_tag == 1 && b_tag == 1 && a_root == b_root {
+        a_root
+    } else {
+        -1
+    }
+}
+
+/// Fail-closed `@mem.borrows(expected_root)` check:
+/// `StaticOrEmpty (0)` legally satisfies any borrow contract; `Borrowed (1)` requires exact match;
+/// `Unknown (2)` ALWAYS fails closed (`false`).
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_view_origin_unknown_fails_closed")
+pub pure fn view_origin_satisfies_borrows(o_tag Int, o_root Int, expected_root Int) Bool {
+    if o_tag == 0 {
+        true
+    } else if o_tag == 1 {
+        o_root == expected_root && expected_root >= 0
+    } else {
+        false
+    }
+}
+
+/// Operation-spanning overlap + ASAP reuse gate (`ActiveViewsDuring(op) = ReadViewsIn(op) U LiveViewsAfter(op)`).
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_view_mutation_overlap_and_asap")
+pub pure fn view_mutation_allowed(in_read_views Bool, in_live_after Bool, is_own_nonview_field Bool) Bool {
+    if is_own_nonview_field {
+        true
+    } else {
+        !in_read_views && !in_live_after
+    }
+}
+
+/// Verifier-only byte-interval subspan offset composition (`(off1 + off2) + i == off1 + (off2 + i)`).
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_span_subspan_offset_assoc")
+pub pure fn span_subspan_offset(base_off Int, sub_lo Int) Int {
+    base_off + sub_lo
+}
+
+/// Verifier-only byte-interval index bounds check against owner buffer length.
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_span_snapshot_index_safe_sound")
+pub pure fn span_snapshot_index_safe(owner_len Int, base_off Int, sub_len Int, idx Int) Bool {
+    base_off >= 0 && sub_len >= 0 && base_off + sub_len <= owner_len && idx >= 0 && idx < sub_len
+}
+
+/// Fail-closed separate-compilation verified view interface gate.
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_view_iface_gate_fail_closed")
+pub pure fn view_iface_gate_ok(iface_present Bool, hash_verified Bool, sig_origin_tag Int) Bool {
+    iface_present && hash_verified && (sig_origin_tag == 0 || sig_origin_tag == 1)
+}
+
+// ============================================================================
+// 2. 3-State Fail-Closed Origin Lattice (`StaticOrEmpty | Borrowed | Unknown`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum OriginKind {
+    StaticOrEmpty = 0
+    Borrowed      = 1
+    Unknown       = 2
+}
+
+impl OriginKind {
+    pub pure fn label(self) Text {
+        match self {
+            OriginKind.StaticOrEmpty => "StaticOrEmpty"
+            OriginKind.Borrowed => "Borrowed"
+            OriginKind.Unknown => "Unknown"
+        }
+    }
+
+    pub pure fn parse(s Text) OriginKind {
+        if s == "StaticOrEmpty" {
+            OriginKind.StaticOrEmpty
+        } else if s == "Borrowed" {
+            OriginKind.Borrowed
+        } else {
+            OriginKind.Unknown
+        }
+    }
+
+    pub pure fn code(self) Int {
+        match self {
+            OriginKind.StaticOrEmpty => 0
+            OriginKind.Borrowed => 1
+            OriginKind.Unknown => 2
+        }
+    }
+}
+
+pub record OriginState {
+    pub kind     OriginKind
+    pub root_var Text
+    pub reason   Text
+}
+
+impl OriginState {
+    pub pure fn static_or_empty() OriginState {
+        OriginState { kind = OriginKind.StaticOrEmpty, root_var = "", reason = "" }
+    }
+
+    pub pure fn borrowed(root_var Text) OriginState {
+        if root_var.is_empty() {
+            OriginState.unknown("empty borrow root")
+        } else {
+            OriginState { kind = OriginKind.Borrowed, root_var = root_var, reason = "" }
+        }
+    }
+
+    pub pure fn unknown(reason Text) OriginState {
+        OriginState { kind = OriginKind.Unknown, root_var = "", reason = reason }
+    }
+
+    pub pure fn is_static_or_empty(self) Bool {
+        self.kind.tag() == OriginKind.StaticOrEmpty.tag()
+    }
+
+    pub pure fn is_borrowed(self) Bool {
+        self.kind.tag() == OriginKind.Borrowed.tag()
+    }
+
+    pub pure fn is_unknown(self) Bool {
+        self.kind.tag() == OriginKind.Unknown.tag()
+    }
+
+    /// Monotone 3-state lattice join pinned to `view_origin_join_tag` / `view_origin_join_root`.
+    pub pure fn join(self, other OriginState) OriginState {
+        let a_tag = self.kind.code()
+        let b_tag = other.kind.code()
+        let a_id = if a_tag == 1 { 1 } else { -1 }
+        let b_id = if b_tag == 1 {
+            if a_tag == 1 && self.root_var == other.root_var { 1 } else { 2 }
+        } else {
+            -1
+        }
+        let j_tag = view_origin_join_tag(a_tag, a_id, b_tag, b_id)
+        if j_tag == 0 {
+            OriginState.static_or_empty()
+        } else if j_tag == 1 {
+            let j_root = view_origin_join_root(a_tag, a_id, b_tag, b_id)
+            if j_root == 1 {
+                OriginState.borrowed(self.root_var)
+            } else if j_root == 2 {
+                OriginState.borrowed(other.root_var)
+            } else {
+                OriginState.unknown("unresolved borrow root join")
+            }
+        } else {
+            let r = if !self.reason.is_empty() {
+                self.reason
+            } else if !other.reason.is_empty() {
+                other.reason
+            } else if self.is_borrowed() && other.is_borrowed() && self.root_var != other.root_var {
+                "conflicting origins `" ++ self.root_var ++ "` vs `" ++ other.root_var ++ "` (multi-origin rejected in v1)"
+            } else {
+                "unknown view origin"
+            }
+            OriginState.unknown(r)
+        }
+    }
+
+    /// Fail-closed check whether `self` legally satisfies `@mem.borrows(expected_param)`.
+    pub pure fn satisfies_borrows(self, expected_param Text) Bool {
+        let o_tag = self.kind.code()
+        let o_root = if o_tag == 1 && self.root_var == expected_param { 1 } else { 0 }
+        let exp_root = if expected_param.is_empty() { -1 } else { 1 }
+        view_origin_satisfies_borrows(o_tag, o_root, exp_root)
+    }
+
+    pub pure fn format(self) Text {
+        match self.kind {
+            OriginKind.StaticOrEmpty => "StaticOrEmpty"
+            OriginKind.Borrowed => "Borrowed(" ++ self.root_var ++ ")"
+            OriginKind.Unknown => if self.reason.is_empty() { "Unknown" } else { "Unknown(" ++ self.reason ++ ")" }
+        }
+    }
+}
+
+// ============================================================================
+// 3. Verified View Interface Manifest Types (`taut-view-iface-v1`)
+// ============================================================================
+
+pub record ViewRecordIface {
+    pub name             Text
+    pub is_view          Bool
+    pub has_owned_fields Bool
+    pub view_fields      List[Text]
+    pub field_names      List[Text]
+    pub field_tys        List[Text]
+}
+
+pub record ViewEnumIface {
+    pub name     Text
+    pub variants List[Text]
+}
+
+pub record ViewFnIface {
+    pub name              Text
+    pub owner_type        Text
+    pub param_names       List[Text]
+    pub param_tys         List[Text]
+    pub param_is_view     List[Bool]
+    pub param_is_inout    List[Bool]
+    pub ret_ty            Text
+    pub ret_is_view       Bool
+    pub origin_kind       OriginKind
+    pub borrows_param     Text
+    pub borrows_param_idx Int
+    pub requires_clauses  List[Text]
+    pub ensures_clauses   List[Text]
+}
+
+pub record ViewInterfaceManifest {
+    pub format          Text
+    pub module_name     Text
+    pub artifact_sha256 Text
+    pub records         List[ViewRecordIface]
+    pub enums           List[ViewEnumIface]
+    pub fns             List[ViewFnIface]
+    pub sig_text        Text
+    pub payload_sha256  Text
+    pub hash_verified   Bool
+}
+
+impl ViewInterfaceManifest {
+    pub pure fn find_record(self, name Text) Option[ViewRecordIface] {
+        var i = 0
+        while i < len(self.records) {
+            if self.records[i].name == name {
+                return Some(self.records[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_fn(self, owner_type Text, fn_name Text) Option[ViewFnIface] {
+        var i = 0
+        while i < len(self.fns) {
+            let f = self.fns[i]
+            if f.name == fn_name && (owner_type.is_empty() || f.owner_type == owner_type || f.owner_type.is_empty()) {
+                return Some(f)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}

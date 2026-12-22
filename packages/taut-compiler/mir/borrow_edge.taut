@@ -1,0 +1,433 @@
+// packages/taut-compiler/mir/borrow_edge.taut
+// Milestone 1: Full-Path `@mem.view` / `@mem.borrows` -> Perceus RC `BorrowEdge` Wiring.
+// Wires ALL 5 paths into `BorrowEdge { child, parent }` & `perceus_extend_liveness` (`DEF-134`):
+//   1. Cross-module & local `@mem.borrows(param)` `OpCall` results
+//   2. Local-slot `OpLocalStore` / `OpLocalLoad` borrow propagation (connecting owner alloc -> view reads)
+//   3. Aggregate `@mem.view` struct construction (`OpAllocRecord`) & field loads (`OpFieldGet`)
+//   4. `Option`/`Result` payloads (`OpEnumNew`, `OpEnumPayload`)
+//   5. CFG branch merges (`TermJump` / `TermBranch` block arguments -> target `blk.params`)
+// Ensures `@mem.view` values & locals incur ZERO `OpRcInc`/`OpRcDec`/`OpRcDropLocal` while keeping
+// the owning buffer alive (`effective_last_use(owner) >= last_use(all derived views)`).
+
+import std.text
+import taut_compiler.syntax
+
+impl MirModule {
+    pub pure fn register_view_record(inout self, rec_name Text) {
+        if rec_name.is_empty() {
+            return
+        }
+        var i = 0
+        while i < len(self.view_records) {
+            if self.view_records[i] == rec_name {
+                return
+            }
+            i = mir_inc(i)
+        }
+        self.view_records.push(rec_name)
+    }
+
+    pub pure fn register_external_borrow(inout self, fn_name Text, param_idx Int) {
+        if fn_name.is_empty() || param_idx < 0 {
+            return
+        }
+        var i = 0
+        while i < len(self.external_borrows) {
+            if self.external_borrows[i].fn_name == fn_name {
+                self.external_borrows[i] = MirExternalBorrow { fn_name = fn_name, param_idx = param_idx }
+                return
+            }
+            i = mir_inc(i)
+        }
+        self.external_borrows.push(MirExternalBorrow { fn_name = fn_name, param_idx = param_idx })
+    }
+
+    /// True iff `rec_name` is a `@mem.view` record (explicit `@mem.view` or builtin `Span`/`MutSpan`/`SpanCursor`).
+    pub pure fn is_view_record_name(self, rec_name Text) Bool {
+        if rec_name.is_empty() {
+            return false
+        }
+        if rec_name.match("Span" | "MutSpan" | "SpanCursor") {
+            // Distinguish `syntax.Span` (4-field non-view AST record) from `Span[T]` (`ptr`, `len`)
+            if rec_name == "Span" {
+                let ridx = self.find_record("Span")
+                if ridx >= 0 && ridx < len(self.records) {
+                    let fns = self.records[ridx].field_names
+                    if len(fns) > 0 && fns[0] != "ptr" {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+        var i = 0
+        while i < len(self.view_records) {
+            if self.view_records[i] == rec_name {
+                return true
+            }
+            i = mir_inc(i)
+        }
+        false
+    }
+
+    /// True iff `ty` is a zero-RC `@mem.view` record type.
+    pub pure fn is_view_type(self, ty MirType) Bool {
+        if ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+            return self.is_view_record_name(ty.name)
+        }
+        false
+    }
+
+    /// Resolves `@mem.borrows(param)` argument index (`>= 0`, or `-1` if non-borrowing) for `fn_name`.
+    pub pure fn find_borrow_arg_idx(self, fn_name Text) Int {
+        let fidx = self.find_func(fn_name)
+        if fidx >= 0 && fidx < len(self.funcs) {
+            if self.funcs[fidx].borrows_param_idx >= 0 {
+                return self.funcs[fidx].borrows_param_idx
+            }
+        }
+        var i = 0
+        while i < len(self.external_borrows) {
+            if self.external_borrows[i].fn_name == fn_name {
+                return self.external_borrows[i].param_idx
+            }
+            i = mir_inc(i)
+        }
+        if fn_name.match(
+            "Span__from_bytes" | "Span__subspan" | "MutSpan__as_span"
+            | "MutSpan__subspan" | "Cursor__as_span" | "SpanCursor__new"
+        ) {
+            return 0
+        }
+        -1
+    }
+}
+
+impl AstLowerer {
+    /// Checks if `DkRecord` declaration `d` is a `@mem.view` record.
+    pub pure fn record_is_view_decl(d syntax.DeclNode) Bool {
+        if AstLowerer.attrs_contain(d.attrs, "mem.view") || AstLowerer.attrs_contain(d.attrs, "view") {
+            return true
+        }
+        if (d.name == "Span" || d.name == "MutSpan") && len(d.type_params) > 0 {
+            return true
+        }
+        false
+    }
+
+    /// Extracts single-origin `@mem.borrows(param)` / `@borrows(param)` parameter index (`-1` if none).
+    pub pure fn extract_borrows_param_idx(self, d syntax.DeclNode) Int {
+        var ai = 0
+        while ai < len(d.attrs) {
+            let at = d.attrs[ai]
+            if (at.path == "mem.borrows" || at.path == "borrows") && len(at.args) == 1 {
+                let eid = at.args[0]
+                if eid.is_some() {
+                    let eidx = eid.raw() - 1
+                    if eidx >= 0 && eidx < len(self.arena.exprs) {
+                        let ae = self.arena.exprs[eidx]
+                        if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            var pi = 0
+                            while pi < len(d.params) {
+                                if d.params[pi].name == ae.text {
+                                    return pi
+                                }
+                                pi = mir_inc(pi)
+                            }
+                        }
+                    }
+                }
+            }
+            ai = mir_inc(ai)
+        }
+        -1
+    }
+
+    /// Lowers a parsed program and attaches cross-module `@mem.view` records & `@mem.borrows`
+    /// external-borrow metadata (from verified interfaces) before Perceus RC planning!
+    pub pure fn lower_source_with_external_borrows(
+        mod_name Text,
+        src Text,
+        view_records List[Text],
+        ext_borrows List[MirExternalBorrow]
+    ) Result[MirModule, Text] {
+        var m = AstLowerer.lower_source(mod_name, src)?
+        var vi = 0
+        while vi < len(view_records) {
+            m.register_view_record(view_records[vi])
+            vi = mir_inc(vi)
+        }
+        var ei = 0
+        while ei < len(ext_borrows) {
+            m.register_external_borrow(ext_borrows[ei].fn_name, ext_borrows[ei].param_idx)
+            ei = mir_inc(ei)
+        }
+        // Tag every `OpCall` matching an external/local `@mem.borrows` callee with its `borrow_arg_idx`
+        var fi = 0
+        while fi < len(m.funcs) {
+            var bi = 0
+            while bi < len(m.funcs[fi].blocks) {
+                var ii = 0
+                while ii < len(m.funcs[fi].blocks[bi].insts) {
+                    let ins = m.funcs[fi].blocks[bi].insts[ii]
+                    if ins.op.tag() == MirOpKind.OpCall.tag() && ins.borrow_arg_idx < 0 {
+                        let bidx = m.find_borrow_arg_idx(ins.imm_str)
+                        if bidx >= 0 {
+                            m.funcs[fi].blocks[bi].insts[ii].borrow_arg_idx = bidx
+                        }
+                    }
+                    ii = mir_inc(ii)
+                }
+                bi = mir_inc(bi)
+            }
+            fi = mir_inc(fi)
+        }
+        Ok(m)
+    }
+}
+
+pure fn mir_add_borrow_edge_uniq(inout edges List[BorrowEdge], child MirValId, parent MirValId) {
+    if !child.is_some() || !parent.is_some() || child.raw() == parent.raw() {
+        return
+    }
+    var i = 0
+    while i < len(edges) {
+        if edges[i].child.raw() == child.raw() && edges[i].parent.raw() == parent.raw() {
+            return
+        }
+        i = mir_inc(i)
+    }
+    edges.push(BorrowEdge { child = child, parent = parent })
+}
+
+impl PerceusPlanner {
+    /// Collects all Milestone 1 `@mem.view` / `@mem.borrows` `BorrowEdge`s across:
+    ///   (1) `@mem.borrows` `OpCall` results (local & cross-module),
+    ///   (2) `OpLocalStore`/`OpLocalLoad` local slot chains,
+    ///   (3) aggregate `@mem.view` `OpAllocRecord` & `OpFieldGet`,
+    ///   (4) `Option`/`Result` `OpEnumNew` & `OpEnumPayload`,
+    ///   (5) CFG `TermJump`/`TermBranch` block-arg merges (`arg -> target.param`),
+    /// and returns `(edges, is_view_val)` where `is_view_val[v]` marks zero-RC view values!
+    pub pure fn collect_view_borrow_edges(
+        m MirModule,
+        f MirFunc,
+        cap Int
+    ) (List[BorrowEdge], List[Bool]) {
+        var edges List[BorrowEdge] = []
+        var is_view_val = List.filled(cap, false)
+        var carries_borrow = List.filled(cap, false)
+        var is_borrow_parent = List.filled(cap, false)
+        let n_locals = len(f.locals)
+        var local_stores List[List[MirValId]] = []
+        var li0 = 0
+        while li0 < n_locals {
+            local_stores.push([])
+            li0 = mir_inc(li0)
+        }
+
+        // Seed params
+        var pi = 0
+        while pi < len(f.params) {
+            let pv = f.params[pi].val.raw()
+            if pv >= 0 && pv < cap && m.is_view_type(f.params[pi].ty) {
+                is_view_val[pv] = true
+                carries_borrow[pv] = true
+            }
+            pi = mir_inc(pi)
+        }
+
+        // First scan: collect all `OpLocalStore` values per local slot and direct borrow sources
+        var bi = 0
+        while bi < len(f.blocks) {
+            let blk = f.blocks[bi]
+            var bpi = 0
+            while bpi < len(blk.params) {
+                let pv = blk.params[bpi].val.raw()
+                if pv >= 0 && pv < cap && m.is_view_type(blk.params[bpi].ty) {
+                    is_view_val[pv] = true
+                    carries_borrow[pv] = true
+                }
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < len(blk.insts) {
+                let ins = blk.insts[ii]
+                if ins.dst.is_some() {
+                    let dv = ins.dst.raw()
+                    if dv >= 0 && dv < cap && m.is_view_type(ins.ty) {
+                        is_view_val[dv] = true
+                        carries_borrow[dv] = true
+                    }
+                }
+                if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
+                    let lid = ins.local_id.raw()
+                    if lid >= 0 && lid < len(local_stores) {
+                        local_stores[lid].push(ins.a0)
+                    }
+                }
+                // Path 1: `@mem.borrows(k)` `OpCall` results (cross-module & local!)
+                if ins.op.tag() == MirOpKind.OpCall.tag() && ins.dst.is_some() {
+                    let bidx = if ins.borrow_arg_idx >= 0 {
+                        ins.borrow_arg_idx
+                    } else {
+                        m.find_borrow_arg_idx(ins.imm_str)
+                    }
+                    if bidx >= 0 && bidx < len(ins.args) && ins.args[bidx].is_some() {
+                        mir_add_borrow_edge_uniq(edges, ins.dst, ins.args[bidx])
+                        let dv = ins.dst.raw()
+                        let pv = ins.args[bidx].raw()
+                        if dv >= 0 && dv < cap {
+                            carries_borrow[dv] = true
+                        }
+                        if pv >= 0 && pv < cap {
+                            is_borrow_parent[pv] = true
+                        }
+                    }
+                }
+                // Existing borrow projections (`OpFieldGet`, `OpEnumPayload`, `OpCopy`, `OpListGet`)
+                if ins.op.is_borrow_projection() && ins.dst.is_some() && ins.a0.is_some() {
+                    mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0)
+                    let dv = ins.dst.raw()
+                    let av = ins.a0.raw()
+                    if dv >= 0 && dv < cap && av >= 0 && av < cap && carries_borrow[av] {
+                        carries_borrow[dv] = true
+                        is_borrow_parent[av] = true
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+
+        // Fixed-point pass connecting local loads, aggregate `@mem.view` construction,
+        // `Option`/`Result` payloads, and CFG `TermJump`/`TermBranch` block-arg merges!
+        var changed = true
+        var pass = 0
+        while changed && pass < 8 {
+            changed = false
+            bi = 0
+            while bi < len(f.blocks) {
+                let blk = f.blocks[bi]
+                var ii = 0
+                while ii < len(blk.insts) {
+                    let ins = blk.insts[ii]
+                    if ins.dst.is_some() {
+                        let dv = ins.dst.raw()
+                        // Path 2: `OpLocalLoad` bridges stored view/borrowed-owner values into loaded SSA value
+                        // (without adding spurious edges on unrelated non-view locals!)
+                        if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                            let lid = ins.local_id.raw()
+                            if lid >= 0 && lid < len(local_stores) {
+                                var si = 0
+                                while si < len(local_stores[lid]) {
+                                    let sv = local_stores[lid][si]
+                                    let svr = sv.raw()
+                                    let dv_in_chain = dv >= 0 && dv < cap
+                                        && (is_view_val[dv] || carries_borrow[dv] || is_borrow_parent[dv])
+                                    let sv_in_chain = svr >= 0 && svr < cap
+                                        && (is_view_val[svr] || carries_borrow[svr])
+                                    if dv_in_chain || sv_in_chain {
+                                        let old_n = len(edges)
+                                        mir_add_borrow_edge_uniq(edges, ins.dst, sv)
+                                        if len(edges) > old_n { changed = true }
+                                        if svr >= 0 && svr < cap && !is_borrow_parent[svr] {
+                                            is_borrow_parent[svr] = true
+                                            changed = true
+                                        }
+                                        if dv >= 0 && dv < cap && svr >= 0 && svr < cap && carries_borrow[svr]
+                                            && !carries_borrow[dv] {
+                                            carries_borrow[dv] = true
+                                            changed = true
+                                        }
+                                    }
+                                    si = mir_inc(si)
+                                }
+                            }
+                        }
+                        // Path 3 & 4: Aggregate `@mem.view` struct construction (`OpAllocRecord`) &
+                        // `Option`/`Result` construction (`OpEnumNew`) propagate borrow edges from args!
+                        if ins.op.tag() == MirOpKind.OpAllocRecord.tag()
+                            || ins.op.tag() == MirOpKind.OpEnumNew.tag() {
+                            var ai = 0
+                            while ai < len(ins.args) {
+                                let av = ins.args[ai]
+                                let avr = av.raw()
+                                if avr >= 0 && avr < cap && (is_view_val[avr] || carries_borrow[avr]) {
+                                    let old_n = len(edges)
+                                    mir_add_borrow_edge_uniq(edges, ins.dst, av)
+                                    if len(edges) > old_n { changed = true }
+                                    if dv >= 0 && dv < cap && !carries_borrow[dv] {
+                                        carries_borrow[dv] = true
+                                        changed = true
+                                    }
+                                }
+                                ai = mir_inc(ai)
+                            }
+                        }
+                        // Propagate `carries_borrow` across `OpFieldGet` / `OpEnumPayload` / `OpCopy`
+                        if ins.op.is_borrow_projection() && ins.a0.is_some() {
+                            let avr = ins.a0.raw()
+                            if dv >= 0 && dv < cap && avr >= 0 && avr < cap && carries_borrow[avr]
+                                && !carries_borrow[dv] {
+                                carries_borrow[dv] = true
+                                changed = true
+                            }
+                        }
+                    }
+                    ii = mir_inc(ii)
+                }
+                // Path 5: CFG branch merges (`TermJump`/`TermBranch` args -> target `blk.params`)
+                let tm = blk.term
+                if tm.kind.tag() == MirTermKind.TermJump.tag() || tm.kind.tag() == MirTermKind.TermBranch.tag() {
+                    let tb = tm.target.raw()
+                    if tb >= 0 && tb < len(f.blocks) {
+                        var tai = 0
+                        while tai < len(tm.args) && tai < len(f.blocks[tb].params) {
+                            let av = tm.args[tai]
+                            let bpv = f.blocks[tb].params[tai].val
+                            let avr = av.raw()
+                            let bpr = bpv.raw()
+                            if avr >= 0 && avr < cap
+                                && (is_view_val[avr] || carries_borrow[avr] || (bpr >= 0 && bpr < cap && is_view_val[bpr])) {
+                                let old_n = len(edges)
+                                mir_add_borrow_edge_uniq(edges, bpv, av)
+                                if len(edges) > old_n { changed = true }
+                                if bpr >= 0 && bpr < cap && !carries_borrow[bpr] {
+                                    carries_borrow[bpr] = true
+                                    changed = true
+                                }
+                            }
+                            tai = mir_inc(tai)
+                        }
+                    }
+                    if tm.kind.tag() == MirTermKind.TermBranch.tag() {
+                        let eb = tm.else_target.raw()
+                        if eb >= 0 && eb < len(f.blocks) {
+                            var eai = 0
+                            while eai < len(tm.else_args) && eai < len(f.blocks[eb].params) {
+                                let av = tm.else_args[eai]
+                                let bpv = f.blocks[eb].params[eai].val
+                                let avr = av.raw()
+                                let bpr = bpv.raw()
+                                if avr >= 0 && avr < cap
+                                    && (is_view_val[avr] || carries_borrow[avr] || (bpr >= 0 && bpr < cap && is_view_val[bpr])) {
+                                    let old_n = len(edges)
+                                    mir_add_borrow_edge_uniq(edges, bpv, av)
+                                    if len(edges) > old_n { changed = true }
+                                    if bpr >= 0 && bpr < cap && !carries_borrow[bpr] {
+                                        carries_borrow[bpr] = true
+                                        changed = true
+                                    }
+                                }
+                                eai = mir_inc(eai)
+                            }
+                        }
+                    }
+                }
+                bi = mir_inc(bi)
+            }
+            pass = mir_inc(pass)
+        }
+        (edges, is_view_val)
+    }
+}

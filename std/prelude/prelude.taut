@@ -237,8 +237,9 @@ pub trait StateMachine {
     pure fn step(self, event Self.Event) Result[Self, Self.Rejection]
 }
 
-/// Immutable non-owning contiguous view over `len` elements of type `T`.
-/// Caller is responsible for ensuring the backing storage outlives this `Span[T]`.
+/// Immutable non-owning contiguous view over `len` elements of type `T` (core `@mem.view` type).
+/// Enforces compiler-checked borrowed-view escape/lifetime constraints across modules,
+/// with verifier-only `(owner, offset, len)` byte-interval snapshot proofs for `Span[UInt8]`.
 /// Methods (`empty`, `from_raw`, `from_bytes`, `len`, `subspan`, `get_byte`, `get`)
 /// are provided by `std.mem`.
 pub record Span[T] {

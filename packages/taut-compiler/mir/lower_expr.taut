@@ -1398,6 +1398,7 @@ impl AstLowerer {
         ins.imm_str = fname
         ins.imm_int = fidx
         ins.args = coerced_args
+        ins.borrow_arg_idx = self.module.find_borrow_arg_idx(fname)
         self.emit_inst(ins)
         if dst.is_some() { Ok(dst) } else { Ok(self.emit_const_unit()) }
     }

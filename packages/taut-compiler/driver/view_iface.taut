@@ -1,0 +1,496 @@
+// packages/taut-compiler/driver/view_iface.taut
+// Milestone 1: True Separate-Compilation Verified View Interface Contract (`taut-view-iface-v1`).
+//   - Library side (`ViewInterfaceEmitter.emit_from_source` / `emit_from_file`):
+//       Verifies EVERY `@mem.borrows(p)` return path & contract against the library's body,
+//       fails closed if verification fails, and emits a SHA-256-sealed `ViewInterfaceManifest`
+//       containing ONLY public `@mem.view` records, `@mem.borrows` origins, `requires`/`ensures`,
+//       and library `artifact_sha256` (0% implementation bodies!).
+//   - Caller side (`ViewInterfaceLoader.check_caller_against_interfaces` / `lower_caller_mir`):
+//       Loads ONLY the serialized verified interface JSON (ZERO access to library source bodies!),
+//       cryptographically verifies `payload_sha256` & `artifact_sha256` (fail-closed `E0886`),
+//       synthesizes body-free interface stubs for L0 contract checking, enforces all `@mem.view` /
+//       `@mem.borrows` / length contracts, AND wires cross-module `MirExternalBorrow` into Perceus RC!
+
+import std.os.fs
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub record ViewInterfaceEmitter {}
+
+impl ViewInterfaceEmitter {
+    /// Verifies `lib_src` fail-closed and emits a SHA-256-sealed `ViewInterfaceManifest`
+    /// with ZERO library implementation bodies.
+    pub pure fn emit_from_source(
+        mod_name Text,
+        lib_src Text,
+        artifact_bytes Bytes
+    ) Result[tv.ViewInterfaceManifest, Text] {
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(mod_name, lib_src)?
+        let rep = tv.PureVerifier.check_parsed(parsed, expanded, false)
+        let summary = CompilerPipeline.summary_from_report(rep)
+        if !summary.ok {
+            return Err(
+                "FAIL-CLOSED library verification failed for `" ++ mod_name
+                ++ "` — refusing to emit verified view interface:\n" ++ summary.format_human()
+            )
+        }
+        var bv = tv.BorrowViewChecker.new()
+        bv.check_program(parsed.arena, parsed.program, rep.hir)
+        if len(bv.diagnostics) > 0 {
+            return Err(
+                "FAIL-CLOSED borrow-view check failed for `" ++ mod_name
+                ++ "` — refusing to emit verified view interface"
+            )
+        }
+
+        // Collect ONLY public record & enum view metadata (0% implementation bodies!)
+        var rec_ifaces List[tv.ViewRecordIface] = []
+        var enum_ifaces List[tv.ViewEnumIface] = []
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        && d.vis.tag() == syntax.VisKind.VisPub.tag() {
+                        match bv.find_record_meta(d.name) {
+                            Some(rm) => {
+                                var fnames List[Text] = []
+                                var ftys List[Text] = []
+                                var fi_d = 0
+                                while fi_d < len(d.fields) {
+                                    fnames.push(d.fields[fi_d].name)
+                                    ftys.push(tv.BorrowViewChecker.ast_type_name(parsed.arena, d.fields[fi_d].ty))
+                                    fi_d = d_inc(fi_d)
+                                }
+                                rec_ifaces.push(tv.ViewRecordIface {
+                                        name = rm.name
+                                        is_view = rm.is_view
+                                        has_owned_fields = rm.has_owned_fields
+                                        view_fields = rm.view_fields
+                                        field_names = fnames
+                                        field_tys = ftys
+                                })
+                            }
+                            None => {}
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                        && d.vis.tag() == syntax.VisKind.VisPub.tag() {
+                        var vnames List[Text] = []
+                        var evi = 0
+                        while evi < len(d.variants) {
+                            vnames.push(d.variants[evi].name)
+                            evi = d_inc(evi)
+                        }
+                        enum_ifaces.push(tv.ViewEnumIface { name = d.name, variants = vnames })
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+
+        // Collect ONLY public function & impl-method view/borrow/contract metadata (0% bodies!)
+        var fn_ifaces List[tv.ViewFnIface] = []
+        di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                        && d.vis.tag() == syntax.VisKind.VisPub.tag()
+                        && !tv.attrs_has(d.attrs, "test") {
+                        ViewInterfaceEmitter.push_fn_iface(parsed.arena, expanded, d, "", bv, fn_ifaces)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                        && md.vis.tag() == syntax.VisKind.VisPub.tag()
+                                        && !tv.attrs_has(md.attrs, "test") {
+                                        ViewInterfaceEmitter.push_fn_iface(
+                                            parsed.arena, expanded, md, owner, bv, fn_ifaces
+                                        )
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+
+        let sig_txt = match SigEmitter.emit_source(mod_name, expanded) {
+            Ok(sr) => sr.sig_text
+            Err(_) => "// taut.sig: " ++ mod_name ++ "\n"
+        }
+        let art_sha = if artifact_bytes.len() > 0 {
+            CompilerPipeline.sha256_hex_bytes(artifact_bytes)
+        } else {
+            CompilerPipeline.sha256_hex_bytes(expanded.to_bytes())
+        }
+        Ok(tv.ViewInterfaceManifest.seal(mod_name, art_sha, rec_ifaces, enum_ifaces, fn_ifaces, sig_txt))
+    }
+
+    pure fn push_fn_iface(
+        arena syntax.AstArena,
+        src Text,
+        d syntax.DeclNode,
+        owner Text,
+        bv tv.BorrowViewChecker,
+        inout out List[tv.ViewFnIface]
+    ) {
+        let fm_opt = bv.find_fn_meta(owner, d.name)
+        var ptys List[Text] = []
+        var pi = 0
+        while pi < len(d.params) {
+            let pm = d.params[pi]
+            if pm.name == "self" && !owner.is_empty() && !pm.ty.is_some() {
+                ptys.push(owner)
+            } else {
+                ptys.push(tv.BorrowViewChecker.ast_type_name(arena, pm.ty))
+            }
+            pi = d_inc(pi)
+        }
+        var reqs List[Text] = []
+        var enss List[Text] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            let cid = d.clauses[ci]
+            let kw = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+                d.clause_kinds[ci]
+            } else {
+                match tv.classify_fn_clause(src, arena, cid) {
+                    tv.FnClauseKind.FnRequires => "requires"
+                    tv.FnClauseKind.FnEnsures => "ensures"
+                    tv.FnClauseKind.FnDecreases => "decreases"
+                    tv.FnClauseKind.FnWhere => "where"
+                }
+            }
+            let ctxt = SigEmitter.fmt_expr_clean(arena, cid)
+            if kw == "requires" {
+                reqs.push(ctxt)
+            } else if kw == "ensures" {
+                enss.push(ctxt)
+            }
+            ci = d_inc(ci)
+        }
+        match fm_opt {
+            Some(fm) => {
+                out.push(tv.ViewFnIface {
+                        name = d.name
+                        owner_type = owner
+                        param_names = fm.param_names
+                        param_tys = ptys
+                        param_is_view = fm.param_is_view
+                        param_is_inout = fm.param_is_inout
+                        ret_ty = if !fm.ret_ty.is_empty() { fm.ret_ty } else { tv.BorrowViewChecker.ast_type_name(arena, d.ret_ty) }
+                        ret_is_view = fm.ret_is_view
+                        origin_kind = fm.origin_kind
+                        borrows_param = fm.borrows_param
+                        borrows_param_idx = fm.borrows_param_idx
+                        requires_clauses = reqs
+                        ensures_clauses = enss
+                })
+            }
+            None => {}
+        }
+    }
+
+    pub fn emit_from_file(in_path Text, out_json_path Text) Result[tv.ViewInterfaceManifest, Text] {
+        let src = match fs.read(in_path) {
+            Ok(s) => s
+            Err(e) => { return Err("error[E0101]: failed to read `" ++ in_path ++ "`: " ++ e.message()) }
+        }
+        let mod_name = CompilerPipeline.module_name_from_path(in_path)
+        let mf = ViewInterfaceEmitter.emit_from_source(mod_name, src, bytes_empty_driver())?
+        if !out_json_path.is_empty() {
+            match fs.write(out_json_path, mf.to_json()) {
+                Ok(_) => {}
+                Err(e) => { return Err("error: failed to write view interface `" ++ out_json_path ++ "`: " ++ e.message()) }
+            }
+        }
+        Ok(mf)
+    }
+}
+
+pure fn bytes_empty_driver() Bytes {
+    "".to_bytes()
+}
+
+pub record ViewInterfaceLoader {}
+
+impl ViewInterfaceLoader {
+    /// Synthesizes strictly body-free interface stub declarations (0% library bodies!)
+    /// from verified `ViewInterfaceManifest`s so downstream `Resolver` and `L0Verifier`
+    /// check types, `requires`, and `ensures` purely from interface metadata.
+    pub pure fn synthesize_body_free_stubs(ifaces List[tv.ViewInterfaceManifest]) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(ifaces) {
+            let mf = ifaces[i]
+            // 1. Public enums & record shapes (`@mem.view` records + non-view records, 0% bodies!)
+            var eui = 0
+            while eui < len(mf.enums) {
+                let eu = mf.enums[eui]
+                b.push("pub enum ")
+                b.push(eu.name)
+                b.push_line(" {")
+                var evi = 0
+                while evi < len(eu.variants) {
+                    b.push("    ")
+                    b.push_line(eu.variants[evi])
+                    evi = d_inc(evi)
+                }
+                b.push_line("}")
+                eui = d_inc(eui)
+            }
+            var ri = 0
+            while ri < len(mf.records) {
+                let r = mf.records[ri]
+                if r.is_view {
+                    b.push_line("@mem.view")
+                }
+                b.push("pub record ")
+                b.push(r.name)
+                if len(r.field_names) > 0 {
+                    b.push_line(" {")
+                    var fi_r = 0
+                    while fi_r < len(r.field_names) {
+                        b.push("    pub ")
+                        b.push(r.field_names[fi_r])
+                        b.push(" ")
+                        let fty = if fi_r < len(r.field_tys) && !r.field_tys[fi_r].is_empty() {
+                            r.field_tys[fi_r]
+                        } else {
+                            "Span[UInt8]"
+                        }
+                        b.push_line(fty)
+                        fi_r = d_inc(fi_r)
+                    }
+                    b.push_line("}")
+                } else if len(r.view_fields) == 0 {
+                    b.push_line(" { pub _opaque Int }")
+                } else {
+                    b.push_line(" {")
+                    var vi = 0
+                    while vi < len(r.view_fields) {
+                        b.push("    pub ")
+                        b.push(r.view_fields[vi])
+                        b.push_line(" Span[UInt8]")
+                        vi = d_inc(vi)
+                    }
+                    b.push_line("}")
+                }
+                ri = d_inc(ri)
+            }
+            // 2. Body-free `extern "C" fn` declarations carrying verified `@mem.borrows` + `requires`/`ensures`
+            var fi = 0
+            while fi < len(mf.fns) {
+                let f = mf.fns[fi]
+                if f.owner_type.is_empty() {
+                    if f.ret_is_view && !f.borrows_param.is_empty() {
+                        b.push("@mem.borrows(")
+                        b.push(f.borrows_param)
+                        b.push_line(")")
+                    }
+                    b.push("pub extern \"C\" fn ")
+                    b.push(f.name)
+                    b.push("(")
+                    var pi = 0
+                    while pi < len(f.param_names) {
+                        if pi > 0 { b.push(", ") }
+                        if pi < len(f.param_is_inout) && f.param_is_inout[pi] {
+                            b.push("inout ")
+                        }
+                        b.push(f.param_names[pi])
+                        if pi < len(f.param_tys) && !f.param_tys[pi].is_empty() {
+                            b.push(" ")
+                            b.push(f.param_tys[pi])
+                        }
+                        pi = d_inc(pi)
+                    }
+                    b.push(")")
+                    if !f.ret_ty.is_empty() {
+                        b.push(" ")
+                        b.push(f.ret_ty)
+                    }
+                    b.push_line("")
+                    var qi = 0
+                    while qi < len(f.requires_clauses) {
+                        b.push("    requires ")
+                        b.push_line(f.requires_clauses[qi])
+                        qi = d_inc(qi)
+                    }
+                    var ei = 0
+                    while ei < len(f.ensures_clauses) {
+                        b.push("    ensures ")
+                        b.push_line(f.ensures_clauses[ei])
+                        ei = d_inc(ei)
+                    }
+                }
+                fi = d_inc(fi)
+            }
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    /// True separate-compilation caller verification:
+    /// Parses & cryptographically verifies ONLY serialized `raw_iface_jsons` (ZERO library bodies!),
+    /// fails closed with `E0886` on any tampered/stale/malformed interface, and runs full
+    /// `PureVerifier.check_parsed_with_view_ifaces` on `caller_src`.
+    pub pure fn check_caller_against_interfaces(
+        caller_src Text,
+        raw_iface_jsons List[Text],
+        expected_artifact_shas List[Text],
+        strict_overflow Bool
+    ) tv.VerifyReport {
+        var verified List[tv.ViewInterfaceManifest] = []
+        var iface_diags List[tv.Diag] = []
+        var i = 0
+        while i < len(raw_iface_jsons) {
+            let exp_sha = if i < len(expected_artifact_shas) { expected_artifact_shas[i] } else { "" }
+            match tv.ViewInterfaceManifest.parse_and_verify(raw_iface_jsons[i], exp_sha) {
+                Ok(mf) => {
+                    verified.push(mf)
+                }
+                Err(msg) => {
+                    iface_diags.push(tv.Diag {
+                            code = tv.DiagCode.E0886
+                            message = "separate-compilation view interface rejected: " ++ msg
+                            hint = "re-emit the verified library interface with `--emit-view-iface`"
+                            line = 1
+                            col = 1
+                    })
+                }
+            }
+            i = d_inc(i)
+        }
+        if len(iface_diags) > 0 {
+            return tv.VerifyReport {
+                ok = false
+                diagnostics = iface_diags
+                proofs = []
+                clause_outcomes = []
+                l0_proofs = 0
+                farkas_certified = 0
+                bv_certified = 0
+                clauses_proved = 0
+                clauses_refuted = 0
+                clauses_unsupported = 0
+                hir = tv.VerifiedHir.new(tv.TypeTable.new())
+            }
+        }
+        let stubs = ViewInterfaceLoader.synthesize_body_free_stubs(verified)
+        let combined = if stubs.is_empty() { caller_src } else { stubs ++ "\n" ++ caller_src }
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed("caller.taut", combined) {
+            Ok(v) => v
+            Err(e) => {
+                return tv.VerifyReport {
+                    ok = false
+                    diagnostics = [tv.Diag {
+                            code = tv.DiagCode.E0001
+                            message = e
+                            hint = ""
+                            line = 1
+                            col = 1
+                    }]
+                    proofs = []
+                    clause_outcomes = []
+                    l0_proofs = 0
+                    farkas_certified = 0
+                    bv_certified = 0
+                    clauses_proved = 0
+                    clauses_refuted = 0
+                    clauses_unsupported = 0
+                    hir = tv.VerifiedHir.new(tv.TypeTable.new())
+                }
+            }
+        }
+        tv.PureVerifier.check_parsed_with_view_ifaces(parsed, expanded, strict_overflow, verified)
+    }
+
+    /// Lowers a separately-compiled caller into SSA MIR + Perceus `RcPlan` using ONLY verified
+    /// `ViewInterfaceManifest`s (0% library bodies!) and wires cross-module `MirExternalBorrow`
+    /// edges directly into Perceus RC!
+    pub pure fn lower_and_plan_caller_mir(
+        mod_name Text,
+        caller_src Text,
+        verified_ifaces List[tv.ViewInterfaceManifest]
+    ) Result[(mir.MirModule, List[mir.RcPlan]), Text] {
+        let stubs = ViewInterfaceLoader.synthesize_body_free_stubs(verified_ifaces)
+        let combined = if stubs.is_empty() { caller_src } else { stubs ++ "\n" ++ caller_src }
+        var v_recs List[Text] = []
+        var ext_b List[mir.MirExternalBorrow] = []
+        var i = 0
+        while i < len(verified_ifaces) {
+            let mf = verified_ifaces[i]
+            var ri = 0
+            while ri < len(mf.records) {
+                if mf.records[ri].is_view {
+                    v_recs.push(mf.records[ri].name)
+                }
+                ri = d_inc(ri)
+            }
+            var fi = 0
+            while fi < len(mf.fns) {
+                let f = mf.fns[fi]
+                if f.ret_is_view && f.borrows_param_idx >= 0 {
+                    let fname = if f.owner_type.is_empty() { f.name } else { f.owner_type ++ "__" ++ f.name }
+                    ext_b.push(mir.MirExternalBorrow { fn_name = fname, param_idx = f.borrows_param_idx })
+                }
+                fi = d_inc(fi)
+            }
+            i = d_inc(i)
+        }
+        var m = mir.AstLowerer.lower_source_with_external_borrows(mod_name, combined, v_recs, ext_b)?
+        let planner = mir.PerceusPlanner.new()
+        let plans = planner.run_module(m)?
+        Ok((m, plans))
+    }
+
+    /// File-based CLI entrypoint for `tautc-pure check --view-iface <iface.json> <caller.taut>`.
+    pub fn check_caller_file_with_iface_path(
+        caller_path Text,
+        iface_path Text,
+        strict_overflow Bool
+    ) Result[tv.VerifyReport, Text] {
+        let caller_src = match fs.read(caller_path) {
+            Ok(s) => s
+            Err(e) => { return Err("error[E0101]: failed to read `" ++ caller_path ++ "`: " ++ e.message()) }
+        }
+        let raw_iface = match fs.read(iface_path) {
+            Ok(s) => s
+            Err(_) => {
+                // Missing interface file MUST FAIL CLOSED with `E0886`!
+                return Ok(tv.VerifyReport {
+                        ok = false
+                        diagnostics = [tv.Diag {
+                                code = tv.DiagCode.E0886
+                                message = "missing verified view interface file `" ++ iface_path ++ "`"
+                                hint = "emit the library's verified interface via `tautc-pure check --emit-view-iface`"
+                                line = 1
+                                col = 1
+                        }]
+                        proofs = []
+                        clause_outcomes = []
+                        l0_proofs = 0
+                        farkas_certified = 0
+                        bv_certified = 0
+                        clauses_proved = 0
+                        clauses_refuted = 0
+                        clauses_unsupported = 0
+                        hir = tv.VerifiedHir.new(tv.TypeTable.new())
+                })
+            }
+        }
+        Ok(ViewInterfaceLoader.check_caller_against_interfaces(caller_src, [raw_iface], [], strict_overflow))
+    }
+}
