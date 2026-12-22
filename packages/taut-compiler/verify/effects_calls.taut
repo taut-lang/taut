@@ -166,14 +166,12 @@ impl EffectAnalyzer {
                         if cidx >= 0 && cidx < len(self.summaries) {
                             raw_ret = self.summaries[cidx].ret_type_name
                         } else {
-                            let tsuf = "::" ++ rhead ++ "." ++ en.text
-                            var si = 0
-                            while si < len(self.summaries) {
-                                if self.summaries[si].fn_name.ends_with(tsuf) {
-                                    raw_ret = self.summaries[si].ret_type_name
-                                    break
+                            let tis = self.find_trait_impl_summaries(rhead, en.text)
+                            if len(tis) > 0 {
+                                let t0 = tis[0]
+                                if t0 >= 0 && t0 < len(self.summaries) {
+                                    raw_ret = self.summaries[t0].ret_type_name
                                 }
-                                si = v_inc(si)
                             }
                             if raw_ret.is_empty() {
                                 var pi = 0
@@ -598,11 +596,12 @@ impl EffectAnalyzer {
                     depth
                 )
             }
-            let tsuf = "::" ++ recv_head ++ "." ++ mname
+            let tis2 = self.find_trait_impl_summaries(recv_head, mname)
             var found_trait_impl = false
-            var tsi = 0
-            while tsi < len(self.summaries) {
-                if self.summaries[tsi].fn_name.ends_with(tsuf) {
+            var tci = 0
+            while tci < len(tis2) {
+                let tsi = tis2[tci]
+                if tsi >= 0 && tsi < len(self.summaries) {
                     found_trait_impl = true
                     let has_self = len(self.summaries[tsi].all_param_names) > 0
                         && self.summaries[tsi].all_param_names[0] == "self"
@@ -622,7 +621,7 @@ impl EffectAnalyzer {
                         )
                     )
                 }
-                tsi = v_inc(tsi)
+                tci = v_inc(tci)
             }
             if found_trait_impl {
                 return res
@@ -692,11 +691,12 @@ impl EffectAnalyzer {
             discard res.mask.union_with(EffectMask.all())
             return res
         }
-        let suffix = "." ++ mname
+        let mis = self.find_method_sfx_summaries(mname)
         var matched_impl = false
-        var si = 0
-        while si < len(self.summaries) {
-            if self.summaries[si].fn_name.ends_with(suffix) {
+        var mci = 0
+        while mci < len(mis) {
+            let si = mis[mci]
+            if si >= 0 && si < len(self.summaries) {
                 matched_impl = true
                 let has_self = len(self.summaries[si].all_param_names) > 0
                     && self.summaries[si].all_param_names[0] == "self"
@@ -716,7 +716,7 @@ impl EffectAnalyzer {
                     )
                 )
             }
-            si = v_inc(si)
+            mci = v_inc(mci)
         }
         if effect_is_allocating_method(mname) || mname == "unwrap" || mname == "expect"
             || effect_is_combinator_method(mname) {

@@ -603,3 +603,236 @@ impl AstLowerer {
         )
     }
 }
+
+/// Deterministic FNV-1a 64-bit hash for Pure-Taut MIR symbol & string interning tables.
+pure fn mir_fnv1a_text(s Text) Int {
+    var h = -3750763034362895579
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let b = s.byte_at(i).as(Int)
+        h = wrapping { (h ^ b) * 1099511628211 }
+        i = mir_inc(i)
+    }
+    h
+}
+
+/// Deterministic open-addressing `Text -> Int` hash index (`-1` = empty slot) for O(1) MIR lookup.
+pub record MirStrIndex {
+    pub keys        List[Text]
+    pub vals        List[Int]
+    pub cap         Int
+    pub count       Int
+    pub indexed_len Int
+}
+
+impl MirStrIndex {
+    pub pure fn new() MirStrIndex {
+        MirStrIndex { keys = [], vals = [], cap = 0, count = 0, indexed_len = 0 }
+    }
+
+    pub pure fn with_capacity(min_entries Int) MirStrIndex {
+        var c = 16
+        let target = wrapping { min_entries * 2 }
+        while c < target && c < 1048576 {
+            c = wrapping { c * 2 }
+        }
+        MirStrIndex {
+            keys = List.filled(c, "")
+            vals = List.filled(c, -1)
+            cap = c
+            count = 0
+            indexed_len = 0
+        }
+    }
+
+    pure fn grow(inout self) {
+        let new_cap = if self.cap < 16 { 16 } else { wrapping { self.cap * 2 } }
+        let old_keys = self.keys
+        let old_vals = self.vals
+        self.keys = List.filled(new_cap, "")
+        self.vals = List.filled(new_cap, -1)
+        self.cap = new_cap
+        self.count = 0
+        let mask = wrapping { new_cap - 1 }
+        var i = 0
+        while i < len(old_vals) && i < len(old_keys) {
+            let v = old_vals[i]
+            if v >= 0 {
+                let k = old_keys[i]
+                var slot = mir_fnv1a_text(k) & mask
+                var probes = 0
+                while probes < new_cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+                    if self.vals[slot] < 0 {
+                        self.keys[slot] = k
+                        self.vals[slot] = v
+                        self.count = mir_inc(self.count)
+                        break
+                    }
+                    slot = wrapping { slot + 1 } & mask
+                    probes = mir_inc(probes)
+                }
+            }
+            i = mir_inc(i)
+        }
+    }
+
+    pub pure fn get(self, key Text) Int {
+        if self.cap <= 0 || self.count <= 0 {
+            return -1
+        }
+        let mask = wrapping { self.cap - 1 }
+        var slot = mir_fnv1a_text(key) & mask
+        var probes = 0
+        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+            let v = self.vals[slot]
+            if v < 0 {
+                return -1
+            }
+            if self.keys[slot] == key {
+                return v
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = mir_inc(probes)
+        }
+        -1
+    }
+
+    pub pure fn insert_if_absent(inout self, key Text, val Int) {
+        if val < 0 {
+            return
+        }
+        self.indexed_len = mir_inc(self.indexed_len)
+        if self.cap <= 0 || wrapping { (self.count + 1) * 2 } >= self.cap {
+            self.grow()
+        }
+        let mask = wrapping { self.cap - 1 }
+        var slot = mir_fnv1a_text(key) & mask
+        var probes = 0
+        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+            let cur = self.vals[slot]
+            if cur < 0 {
+                self.keys[slot] = key
+                self.vals[slot] = val
+                self.count = mir_inc(self.count)
+                return
+            }
+            if self.keys[slot] == key {
+                return
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = mir_inc(probes)
+        }
+    }
+}
+
+impl MirModule {
+    /// Rebuilds O(1) symbol lookup indexes after Pass 1 / coroutine registration.
+    pub pure fn rebuild_indexes(inout self) {
+        self.record_idx = MirStrIndex.with_capacity(len(self.records))
+        var ri = 0
+        while ri < len(self.records) {
+            self.record_idx.insert_if_absent(self.records[ri].name, ri)
+            ri = mir_inc(ri)
+        }
+        self.enum_idx = MirStrIndex.with_capacity(len(self.enums))
+        var ei = 0
+        while ei < len(self.enums) {
+            self.enum_idx.insert_if_absent(self.enums[ei].name, ei)
+            ei = mir_inc(ei)
+        }
+        self.distinct_idx = MirStrIndex.with_capacity(len(self.distincts))
+        var di = 0
+        while di < len(self.distincts) {
+            self.distinct_idx.insert_if_absent(self.distincts[di].name, di)
+            di = mir_inc(di)
+        }
+        self.func_idx = MirStrIndex.with_capacity(len(self.funcs))
+        var fi = 0
+        while fi < len(self.funcs) {
+            self.func_idx.insert_if_absent(self.funcs[fi].name, fi)
+            fi = mir_inc(fi)
+        }
+        self.str_idx = MirStrIndex.with_capacity(len(self.strings))
+        var si = 0
+        while si < len(self.strings) {
+            self.str_idx.insert_if_absent(self.strings[si], si)
+            si = mir_inc(si)
+        }
+    }
+
+    pub pure fn find_distinct(self, name Text) Int {
+        if self.distinct_idx.indexed_len == len(self.distincts) {
+            return self.distinct_idx.get(name)
+        }
+        let hit = self.distinct_idx.get(name)
+        if hit >= 0 { return hit }
+        var i = if self.distinct_idx.indexed_len > 0 { self.distinct_idx.indexed_len } else { 0 }
+        while i < len(self.distincts) {
+            if self.distincts[i].name == name { return i }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn intern_string(inout self, s Text) Int {
+        if self.str_idx.indexed_len == len(self.strings) {
+            let hit = self.str_idx.get(s)
+            if hit >= 0 { return hit }
+            let idx = len(self.strings)
+            self.strings.push(s)
+            self.str_idx.insert_if_absent(s, idx)
+            return idx
+        }
+        var i = 0
+        while i < len(self.strings) {
+            if self.strings[i] == s { return i }
+            i = mir_inc(i)
+        }
+        let idx = len(self.strings)
+        self.strings.push(s)
+        idx
+    }
+
+    pub pure fn find_record(self, name Text) Int {
+        if self.record_idx.indexed_len == len(self.records) {
+            return self.record_idx.get(name)
+        }
+        let hit = self.record_idx.get(name)
+        if hit >= 0 { return hit }
+        var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
+        while i < len(self.records) {
+            if self.records[i].name == name { return i }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn find_enum(self, name Text) Int {
+        if self.enum_idx.indexed_len == len(self.enums) {
+            return self.enum_idx.get(name)
+        }
+        let hit = self.enum_idx.get(name)
+        if hit >= 0 { return hit }
+        var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
+        while i < len(self.enums) {
+            if self.enums[i].name == name { return i }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn find_func(self, name Text) Int {
+        if self.func_idx.indexed_len == len(self.funcs) {
+            return self.func_idx.get(name)
+        }
+        let hit = self.func_idx.get(name)
+        if hit >= 0 { return hit }
+        var i = if self.func_idx.indexed_len > 0 { self.func_idx.indexed_len } else { 0 }
+        while i < len(self.funcs) {
+            if self.funcs[i].name == name { return i }
+            i = mir_inc(i)
+        }
+        -1
+    }
+}

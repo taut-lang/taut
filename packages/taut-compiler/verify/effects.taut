@@ -20,6 +20,14 @@ pub record EffectAnalyzer {
     ffi_repr_enums   List[Text]
     enum_name_types  List[Text]
     extern_fns       List[Text]
+    pub summary_idx      StrIndex
+    pub rec_field_idx    StrPairIndex
+    pub rec_tparam_idx   StrIndex
+    pub l0_trap_idx      StrIndex
+    pub method_sfx_idx   StrIndex
+    pub method_sfx_buks  List[List[Int]]
+    pub trait_sfx_idx    StrPairIndex
+    pub trait_sfx_buks   List[List[Int]]
 }
 
 impl EffectAnalyzer {
@@ -43,6 +51,14 @@ impl EffectAnalyzer {
             ffi_repr_enums = []
             enum_name_types = []
             extern_fns = []
+            summary_idx = StrIndex.new()
+            rec_field_idx = StrPairIndex.new()
+            rec_tparam_idx = StrIndex.new()
+            l0_trap_idx = StrIndex.new()
+            method_sfx_idx = StrIndex.new()
+            method_sfx_buks = []
+            trait_sfx_idx = StrPairIndex.new()
+            trait_sfx_buks = []
         }
     }
 
@@ -58,11 +74,12 @@ impl EffectAnalyzer {
     }
 
     pub pure fn find_idx(self, fn_name Text) Int {
-        var i = 0
+        let hit = self.summary_idx.get(fn_name)
+        if hit >= 0 && hit < len(self.summaries) { return hit }
+        if self.summary_idx.indexed_len == len(self.summaries) { return -1 }
+        var i = if self.summary_idx.indexed_len > 0 { self.summary_idx.indexed_len } else { 0 }
         while i < len(self.summaries) {
-            if self.summaries[i].fn_name == fn_name {
-                return i
-            }
+            if self.summaries[i].fn_name == fn_name { return i }
             i = v_inc(i)
         }
         -1
@@ -129,35 +146,6 @@ impl EffectAnalyzer {
         }
     }
 
-    pure fn lookup_record_tparams(self, rec_name Text) List[Text] {
-        var i = 0
-        while i < len(self.record_tparams) {
-            if self.record_tparams[i].rec_name == rec_name {
-                return self.record_tparams[i].type_params
-            }
-            i = v_inc(i)
-        }
-        []
-    }
-
-    pure fn lookup_record_field_ty(self, base_ty Text, field_name Text) Text {
-        let rec_name = effect_type_str_head(base_ty)
-        let rec_args = effect_type_str_args(base_ty)
-        var i = 0
-        while i < len(self.record_fields) {
-            let rf = self.record_fields[i]
-            if rf.rec_name == rec_name && rf.field_name == field_name {
-                if len(rec_args) > 0 {
-                    let rtp = self.lookup_record_tparams(rec_name)
-                    return effect_subst_type_str(rf.field_ty, rtp, rec_args)
-                }
-                return rf.field_ty
-            }
-            i = v_inc(i)
-        }
-        ""
-    }
-
     pure fn add_trait_impl_unique(inout self, trait_name Text, mname Text, impl_fn_name Text) {
         var i = 0
         while i < len(self.trait_impls) {
@@ -193,6 +181,7 @@ impl EffectAnalyzer {
         prog syntax.ProgramNode,
         l0_traps List[FnTrapInfo]
     ) {
+        self.build_l0_trap_index(l0_traps)
         // Pass 1a: Collect transparent type aliases (incl. generic `alias Id[T] = T`), record type params & extern "C" first
         var record_names List[Text] = []
         var i0 = 0
@@ -440,6 +429,8 @@ impl EffectAnalyzer {
             i = v_inc(i)
         }
 
+        // Build O(1) lookup indexes before Pass 1d & Pass 2 fixpoint
+        self.build_lookup_indexes()
         // Pass 1d: Link split `impl X { fn get(...) }; impl Run for X {}` inherent methods ONLY when
         // `impl Run for X` omitted that method (declaration-order independent per `D-76`!)
         var tpi2 = 0
@@ -476,7 +467,7 @@ impl EffectAnalyzer {
             while fi < len(decl_ids) && fi < len(self.summaries) {
                 match arena_get_decl(arena, decl_ids[fi]) {
                     Some(d) => {
-                        let has_l0 = EffectAnalyzer.lookup_l0_may_trap(l0_traps, self.summaries[fi].fn_name).is_some()
+                        let has_l0 = self.l0_trap_idx.get(self.summaries[fi].fn_name) >= 0
                         var env = self.seed_fn_env(fi)
                         let body_res = self.analyze_stmts(arena, d.body, fi, has_l0, false, env, 0)
                         if self.summaries[fi].direct_effects.union_with(body_res.mask) {
@@ -591,11 +582,14 @@ impl EffectAnalyzer {
             tpi = v_inc(tpi)
         }
         s.fn_type_params = all_tp
-        match EffectAnalyzer.lookup_l0_may_trap(l0_traps, fn_name) {
-            Some(mt) => {
-                if mt { s.direct_effects.may_trap = true }
+        let tidx = self.l0_trap_idx.get(fn_name)
+        if tidx >= 0 && tidx < len(l0_traps) {
+            if l0_traps[tidx].may_trap { s.direct_effects.may_trap = true }
+        } else if self.l0_trap_idx.indexed_len != len(l0_traps) {
+            match EffectAnalyzer.lookup_l0_may_trap(l0_traps, fn_name) {
+                Some(mt) => { if mt { s.direct_effects.may_trap = true } }
+                None => {}
             }
-            None => {}
         }
         var pi = 0
         while pi < len(d.params) {

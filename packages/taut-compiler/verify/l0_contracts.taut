@@ -834,7 +834,7 @@ impl L0Verifier {
             || is_scalar_int_type_head(self.active_ret_ty_name, types)
             || is_repr_unit_enum_name(self.active_ret_ty_name, types))
         var lin_env = if allow_result { ens_eval_env.clone_env() } else { env.clone_env() }
-        if allow_result && is_unoverridden_nominal_raw(self.active_ret_ty_name, types, self.frame_summaries) {
+        if allow_result && self.is_unoverridden_nominal_raw_fast(self.active_ret_ty_name, types) {
             lin_env.add_nominal_raw_var("result")
         }
         let lin_int_ok = expr_is_proven_int_for_lin(arena, en.lhs, lin_env, ret_is_int_dom, 0)
@@ -1389,7 +1389,7 @@ impl L0Verifier {
         if owner.is_empty() {
             return
         }
-        let ftid = record_direct_field_type_id(arena, owner, fname)
+        let ftid = record_direct_field_type_id_indexed(arena, types, owner, fname)
         let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
         self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, env, types, sp)
         let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)

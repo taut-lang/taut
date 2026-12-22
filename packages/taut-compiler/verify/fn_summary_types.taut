@@ -248,6 +248,7 @@ record UsageCounts {
     names   List[Text]
     calls   List[Int]
     escapes List[Bool]
+    idx_map StrIndex
 }
 
 impl UsageCounts {
@@ -255,25 +256,21 @@ impl UsageCounts {
         var nms List[Text] = []
         var cs List[Int] = []
         var es List[Bool] = []
+        var im = StrIndex.with_capacity(len(cands))
         var i = 0
         while i < len(cands) {
-            nms.push(cands[i].qualified_name)
+            let qn = cands[i].qualified_name
+            nms.push(qn)
             cs.push(0)
             es.push(false)
+            im.insert_if_absent(qn, i)
             i = v_inc(i)
         }
-        UsageCounts { names = nms, calls = cs, escapes = es }
+        UsageCounts { names = nms, calls = cs, escapes = es, idx_map = im }
     }
 
     pure fn find_idx(self, name Text) Int {
-        var i = 0
-        while i < len(self.names) {
-            if self.names[i] == name {
-                return i
-            }
-            i = v_inc(i)
-        }
-        -1
+        self.idx_map.get(name)
     }
 
     pure fn inc_call(inout self, name Text) {
@@ -655,13 +652,20 @@ pub pure fn unwrap_underlying_int_head_name(
     if is_narrow_int_type_head(head) || head.match("Int" | "Int64" | "ISize") {
         return head
     }
-    var i = 0
-    while i < len(arena.decls) {
-        let d = arena.decls[i]
-        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == head && d.ret_ty.is_some() {
-            return unwrap_underlying_int_head_tid(arena, types, d.ret_ty, v_inc(depth))
+    if types.alias_indexed {
+        let t_id = types.find_type_alias_target(head)
+        if t_id.is_some() {
+            return unwrap_underlying_int_head_tid(arena, types, t_id, v_inc(depth))
         }
-        i = v_inc(i)
+    } else {
+        var i = 0
+        while i < len(arena.decls) {
+            let d = arena.decls[i]
+            if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == head && d.ret_ty.is_some() {
+                return unwrap_underlying_int_head_tid(arena, types, d.ret_ty, v_inc(depth))
+            }
+            i = v_inc(i)
+        }
     }
     match types.find_distinct(head) {
         Some(di) => {
@@ -800,8 +804,12 @@ pub pure fn collect_record_where_obligations(
     if depth > 6 || rec_name.is_empty() || prefix.is_empty() {
         return
     }
-    var di = 0
-    while di < len(arena.decls) {
+    if types.rec_arena_indexed && !types.record_has_any_where(rec_name) { return }
+    let fast_di = types.find_record_decl_idx(rec_name)
+    let lo_di = if fast_di >= 0 { fast_di } else { 0 }
+    let hi_di = if fast_di >= 0 { v_inc(fast_di) } else if types.rec_arena_indexed { 0 } else { len(arena.decls) }
+    var di = lo_di
+    while di >= 0 && di < hi_di && di < len(arena.decls) {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name && !d.is_ghost {
             var ci = 0
@@ -816,16 +824,10 @@ pub pure fn collect_record_where_obligations(
                 let f = d.fields[fi]
                 if !f.is_ghost {
                     let fhead = unwrap_underlying_int_head_tid(arena, types, f.ty, 0)
-                    if !fhead.is_empty() && fhead != rec_name && types.find_record(fhead).is_some() {
+                    if !fhead.is_empty() && fhead != rec_name && types.record_has_any_where(fhead)
+                        && types.find_record(fhead).is_some() {
                         collect_record_where_obligations(
-                            arena,
-                            types,
-                            fhead,
-                            prefix ++ "." ++ f.name,
-                            out_recs,
-                            out_prefixes,
-                            out_exprs,
-                            v_inc(depth)
+                            arena, types, fhead, prefix ++ "." ++ f.name, out_recs, out_prefixes, out_exprs, v_inc(depth)
                         )
                     }
                 }
@@ -903,8 +905,11 @@ pub pure fn record_has_narrow_int_field(
     if depth > 6 || rec_name.is_empty() {
         return false
     }
-    var di = 0
-    while di < len(arena.decls) {
+    let fast_di = types.find_record_decl_idx(rec_name)
+    let lo_di = if fast_di >= 0 { fast_di } else { 0 }
+    let hi_di = if fast_di >= 0 { v_inc(fast_di) } else if types.rec_arena_indexed { 0 } else { len(arena.decls) }
+    var di = lo_di
+    while di >= 0 && di < hi_di && di < len(arena.decls) {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name && !d.is_ghost {
             var fi = 0
@@ -912,13 +917,9 @@ pub pure fn record_has_narrow_int_field(
                 let f = d.fields[fi]
                 if !f.is_ghost {
                     let u = unwrap_underlying_int_head_tid(arena, types, f.ty, 0)
-                    if is_narrow_int_type_head(u) {
-                        return true
-                    }
+                    if is_narrow_int_type_head(u) { return true }
                     if !u.is_empty() && u != rec_name && types.find_record(u).is_some() {
-                        if record_has_narrow_int_field(arena, types, u, v_inc(depth)) {
-                            return true
-                        }
+                        if record_has_narrow_int_field(arena, types, u, v_inc(depth)) { return true }
                     }
                 }
                 fi = v_inc(fi)
@@ -958,17 +959,18 @@ pub pure fn record_direct_field_type_head(
     rec_name Text,
     field_name Text
 ) Text {
-    var di = 0
-    while di < len(arena.decls) {
+    let fast_di = types.find_record_decl_idx(rec_name)
+    let lo_di = if fast_di >= 0 { fast_di } else { 0 }
+    let hi_di = if fast_di >= 0 { v_inc(fast_di) } else if types.rec_arena_indexed { 0 } else { len(arena.decls) }
+    var di = lo_di
+    while di >= 0 && di < hi_di && di < len(arena.decls) {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
             var dfi = 0
             while dfi < len(d.fields) {
                 if d.fields[dfi].name == field_name {
                     let h = frame_ast_type_head(arena, d.fields[dfi].ty)
-                    if !h.is_empty() {
-                        return h
-                    }
+                    if !h.is_empty() { return h }
                 }
                 dfi = v_inc(dfi)
             }
@@ -988,6 +990,31 @@ pub pure fn record_direct_field_type_head(
         None => {}
     }
     ""
+}
+
+/// Resolves the direct AST `TypeId` of `rec_name.field_name` in O(1) via `types.record_decl_idx` when indexed.
+pub pure fn record_direct_field_type_id_indexed(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    field_name Text
+) syntax.TypeId {
+    let fast_di = types.find_record_decl_idx(rec_name)
+    let lo_di = if fast_di >= 0 { fast_di } else { 0 }
+    let hi_di = if fast_di >= 0 { v_inc(fast_di) } else if types.rec_arena_indexed { 0 } else { len(arena.decls) }
+    var di = lo_di
+    while di >= 0 && di < hi_di && di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+            var dfi = 0
+            while dfi < len(d.fields) {
+                if d.fields[dfi].name == field_name { return d.fields[dfi].ty }
+                dfi = v_inc(dfi)
+            }
+        }
+        di = v_inc(di)
+    }
+    syntax.TypeId.none()
 }
 
 /// Resolves the direct AST `TypeId` of `rec_name.field_name` (or `TypeId.none()` if absent).
@@ -1027,7 +1054,7 @@ pub pure fn resolve_field_path_type_id(
     var cur_rec = root_rec
     var si = 0
     while si < len(segs) {
-        let ftid = record_direct_field_type_id(arena, cur_rec, segs[si])
+        let ftid = record_direct_field_type_id_indexed(arena, types, cur_rec, segs[si])
         if v_inc(si) == len(segs) {
             return ftid
         }
@@ -1202,7 +1229,7 @@ pure fn record_field_decl_bounds(
         let is_leaf = v_inc(si) == len(segs)
         if is_leaf {
             var res_iv = Interval.top()
-            let ftid = record_direct_field_type_id(arena, cur_rec, fname)
+            let ftid = record_direct_field_type_id_indexed(arena, types, cur_rec, fname)
             if ftid.is_some() {
                 let u_head = unwrap_underlying_int_head_tid(arena, types, ftid, 0)
                 let u_iv = refinement_interval_for_type_head(u_head, types)

@@ -355,7 +355,7 @@ impl L0Verifier {
                         }
                     }
                     if en.text == "raw" && len(en.args) == 0
-                        && is_unoverridden_nominal_raw(recv_tn, types, self.frame_summaries) {
+                        && self.is_unoverridden_nominal_raw_fast(recv_tn, types) {
                         let base_tn = unwrap_underlying_int_head_name(arena, types, recv_tn, 0)
                         if int_nonneg_bits_for_head(base_tn, self.ptr_width_bits) > 0 { return base_tn }
                     }
@@ -643,7 +643,7 @@ impl L0Verifier {
                             if !next_iv.empty { env.set(fk, next_iv) }
                         }
                     }
-                    if !fty.name.is_empty() && is_unoverridden_nominal_raw(fty.name, types, self.frame_summaries) {
+                    if !fty.name.is_empty() && self.is_unoverridden_nominal_raw_fast(fty.name, types) {
                         env.add_nominal_raw_var(fk)
                     }
                     if fty.kind.tag() == TyKind.TyRecord.tag() && !fty.name.is_empty() {
@@ -1010,7 +1010,7 @@ impl L0Verifier {
                     None => {}
                 }
                 if en.text == "raw" && len(en.args) == 0
-                    && is_unoverridden_nominal_raw(recv_t, types, self.frame_summaries) {
+                    && self.is_unoverridden_nominal_raw_fast(recv_t, types) {
                     let under = unwrap_underlying_int_head_name(arena, types, recv_t, 0)
                     if is_scalar_int_type_head(under, types) {
                         return self.lookup_ty_id_by_name(under, types)
@@ -1092,7 +1092,9 @@ impl L0Verifier {
                     if !lt.is_empty() { return lt }
                     if types.is_known_type_name(en.text) { return en.text }
                 }
-                match resolve_repr_enum_variant_discr(arena, eid, L0Env.new()) {
+                var tmp_re = L0Env.new()
+                tmp_re.repr_enums = self.repr_enum_index
+                match resolve_repr_enum_variant_discr(arena, eid, tmp_re) {
                     Some((enm, _)) => { return enm }
                     None => {}
                 }

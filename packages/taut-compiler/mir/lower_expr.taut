@@ -1092,6 +1092,39 @@ impl AstLowerer {
     }
 
     pure fn lower_method_call_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+        // Fast compile-time fold for constant unit-enum `.tag()` (`DeclKind.DkFn.tag()`, `syntax.ExprKind.ExInt.tag()`)
+        if e.text == "tag" && len(e.args) == 0 && e.lhs.is_some() {
+            let lidx_t = e.lhs.raw() - 1
+            if lidx_t >= 0 && lidx_t < len(self.arena.exprs) {
+                let ln_t = self.arena.exprs[lidx_t]
+                if ln_t.kind.tag() == syntax.ExprKind.ExField.tag() && ln_t.lhs.is_some() {
+                    let bidx = ln_t.lhs.raw() - 1
+                    if bidx >= 0 && bidx < len(self.arena.exprs) {
+                        let bn = self.arena.exprs[bidx]
+                        let can_fold = if bn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            self.find_local(bn.text) < 0
+                        } else if bn.kind.tag() == syntax.ExprKind.ExField.tag() && bn.lhs.is_some() {
+                            let ridx = bn.lhs.raw() - 1
+                            ridx >= 0 && ridx < len(self.arena.exprs)
+                                && self.arena.exprs[ridx].kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                && self.find_local(self.arena.exprs[ridx].text) < 0
+                        } else {
+                            false
+                        }
+                        if can_fold {
+                            let (ei, vi) = self.find_enum_variant(bn.text, ln_t.text)
+                            if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
+                                let ed = self.module.enums[ei]
+                                if vi < len(ed.variant_tags) && vi < len(ed.has_payload) && !ed.has_payload[vi]
+                                    && self.find_method_func(ed.name, "tag")?.is_empty() {
+                                    return Ok(self.emit_const_int(ed.variant_tags[vi]))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Consume `VerifiedHir` resolved static method call directly when available
         let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
         if rc_kind == MirCallHintKind.MchStatic.code() && !rc_owner.is_empty() && !rc_target.is_empty() {

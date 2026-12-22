@@ -841,3 +841,64 @@ pure fn kbc_emit_float_binop(inout fb KbcFnBuf, is_f32 Bool, kop Int, v0 Int, v1
     let fr = fb.emit(kop, K_FLAG_NONE, K_TY_F64, 0, f0, f1, MK_A0_A1_VID)
     fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fr, 0, MK_A0_VID)
 }
+
+impl KbcFnBuf {
+    /// Returns address of immortal `.rodata` unit-enum singleton `t` (`0 <= t < 256`, 32-byte stride).
+    pub pure fn emit_unit_enum_addr(inout self, blob_idx Int, tag Int) Int {
+        let tbl_p = self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, blob_idx, 0, 0, MK_RAW)
+        if tag == 0 {
+            return tbl_p
+        }
+        let off = self.const_int(K_TY_I64, wrapping { tag * 32 })
+        self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, tbl_p, off, MK_A0_A1_VID)
+    }
+
+    /// Inline load of `len` (`off 16`) from a 40-byte List or Bytes header.
+    pub pure fn emit_buf_len_inline(inout self, ptr Int) Int {
+        let off16 = self.const_int(K_TY_I64, 16)
+        let p_len = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off16, MK_A0_A1_VID)
+        self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_len, 0, MK_A0_VID)
+    }
+
+    /// Inline load of `lst[idx]` (`i64`) from a 40-byte List header.
+    pub pure fn emit_list_get_inline(inout self, ptr Int, idx64 Int) Int {
+        let off32 = self.const_int(K_TY_I64, 32)
+        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off32, MK_A0_A1_VID)
+        let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+        let eight = self.const_int(K_TY_I64, 8)
+        let boff = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, idx64, eight, MK_A0_A1_VID)
+        let eptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+        self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, eptr, 0, MK_A0_VID)
+    }
+
+    /// Inline load of `bytes[idx]` zero-extended to `i64` from a 40-byte Bytes header.
+    pub pure fn emit_bytes_get_inline(inout self, ptr Int, idx64 Int) Int {
+        let off32 = self.const_int(K_TY_I64, 32)
+        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off32, MK_A0_A1_VID)
+        let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+        let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, idx64, MK_A0_A1_VID)
+        let b8 = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
+        self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
+    }
+
+    /// Inline load of `text.byte_at(idx)` zero-extended to `i64`.
+    pub pure fn emit_text_byte_at_inline(inout self, ptr Int, idx64 Int) Int {
+        let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, idx64, MK_A0_A1_VID)
+        let b8 = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
+        self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
+    }
+
+    /// Computes element pointer `&lst[idx]` from a 40-byte List header.
+    pub pure fn emit_list_elem_addr(inout self, lp Int, idx64 Int) Int {
+        let off32 = self.const_int(K_TY_I64, 32)
+        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, off32, MK_A0_A1_VID)
+        let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+        let c8 = self.const_int(K_TY_I64, 8)
+        let boff = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, idx64, c8, MK_A0_A1_VID)
+        self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+    }
+}
+
+pub pure fn kbc_map_mty(vmap List[MirType], v Int) MirType {
+    if v >= 0 && v < len(vmap) { vmap[v] } else { MirType.int64() }
+}

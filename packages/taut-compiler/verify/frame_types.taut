@@ -710,3 +710,617 @@ pure fn project_call_frame_places(f FnFrameSummary, args List[Text]) (FieldFrame
     }
     (rset, wset)
 }
+
+// ============================================================================
+// 4. Deterministic Pure-Taut O(1) Hash Indexes (`StrIndex`, `StrPairIndex`)
+// ============================================================================
+
+/// Deterministic FNV-1a 64-bit hash over UTF-8 bytes (zero external deps, self-hostable).
+pub pure fn v_fnv1a_text(s Text) Int {
+    var h = -3750763034362895579
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let b = s.byte_at(i).as(Int)
+        h = wrapping { (h ^ b) * 1099511628211 }
+        i = v_inc(i)
+    }
+    h
+}
+
+/// Deterministic FNV-1a 64-bit hash over a `(k1, k2)` pair with zero string concatenation.
+pub pure fn v_fnv1a_pair(a Text, b Text) Int {
+    var h = v_fnv1a_text(a)
+    h = wrapping { (h ^ 31) * 1099511628211 }
+    let nb = b.len()
+    var i = 0
+    while i < nb {
+        let ch = b.byte_at(i).as(Int)
+        h = wrapping { (h ^ ch) * 1099511628211 }
+        i = v_inc(i)
+    }
+    h
+}
+
+/// Deterministic open-addressing `Text -> Int` hash index (`-1` = empty slot).
+pub record StrIndex {
+    pub keys        List[Text]
+    pub vals        List[Int]
+    pub cap         Int
+    pub count       Int
+    pub indexed_len Int
+}
+
+impl StrIndex {
+    pub pure fn new() StrIndex {
+        StrIndex { keys = [], vals = [], cap = 0, count = 0, indexed_len = 0 }
+    }
+
+    pub pure fn with_capacity(min_entries Int) StrIndex {
+        var c = 16
+        let target = wrapping { min_entries * 2 }
+        while c < target && c < 1048576 {
+            c = wrapping { c * 2 }
+        }
+        StrIndex {
+            keys = List.filled(c, "")
+            vals = List.filled(c, -1)
+            cap = c
+            count = 0
+            indexed_len = 0
+        }
+    }
+
+    pure fn grow(inout self) {
+        let new_cap = if self.cap < 16 { 16 } else { wrapping { self.cap * 2 } }
+        let old_keys = self.keys
+        let old_vals = self.vals
+        self.keys = List.filled(new_cap, "")
+        self.vals = List.filled(new_cap, -1)
+        self.cap = new_cap
+        self.count = 0
+        let mask = wrapping { new_cap - 1 }
+        var i = 0
+        while i < len(old_vals) && i < len(old_keys) {
+            let v = old_vals[i]
+            if v != -1 {
+                let k = old_keys[i]
+                var slot = v_fnv1a_text(k) & mask
+                var probes = 0
+                while probes < new_cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+                    if self.vals[slot] == -1 {
+                        self.keys[slot] = k
+                        self.vals[slot] = v
+                        self.count = v_inc(self.count)
+                        break
+                    }
+                    slot = wrapping { slot + 1 } & mask
+                    probes = v_inc(probes)
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pub pure fn get(self, key Text) Int {
+        if self.cap <= 0 || self.count <= 0 {
+            return -1
+        }
+        let mask = wrapping { self.cap - 1 }
+        var slot = v_fnv1a_text(key) & mask
+        var probes = 0
+        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+            let v = self.vals[slot]
+            if v == -1 {
+                return -1
+            }
+            if self.keys[slot] == key {
+                return v
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = v_inc(probes)
+        }
+        -1
+    }
+
+    pub pure fn insert_if_absent(inout self, key Text, val Int) {
+        if val == -1 {
+            return
+        }
+        self.indexed_len = v_inc(self.indexed_len)
+        if self.cap <= 0 || wrapping { (self.count + 1) * 2 } >= self.cap {
+            self.grow()
+        }
+        let mask = wrapping { self.cap - 1 }
+        var slot = v_fnv1a_text(key) & mask
+        var probes = 0
+        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+            let cur = self.vals[slot]
+            if cur == -1 {
+                self.keys[slot] = key
+                self.vals[slot] = val
+                self.count = v_inc(self.count)
+                return
+            }
+            if self.keys[slot] == key {
+                return
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = v_inc(probes)
+        }
+    }
+
+    pub pure fn put(inout self, key Text, val Int) {
+        if val == -1 {
+            return
+        }
+        self.indexed_len = v_inc(self.indexed_len)
+        if self.cap <= 0 || wrapping { (self.count + 1) * 2 } >= self.cap {
+            self.grow()
+        }
+        let mask = wrapping { self.cap - 1 }
+        var slot = v_fnv1a_text(key) & mask
+        var probes = 0
+        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+            let cur = self.vals[slot]
+            if cur == -1 {
+                self.keys[slot] = key
+                self.vals[slot] = val
+                self.count = v_inc(self.count)
+                return
+            }
+            if self.keys[slot] == key {
+                self.vals[slot] = val
+                return
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = v_inc(probes)
+        }
+    }
+}
+
+/// Deterministic open-addressing `(Text, Text) -> Int` hash index (zero string concatenation on lookup).
+pub record StrPairIndex {
+    pub k1          List[Text]
+    pub k2          List[Text]
+    pub vals        List[Int]
+    pub cap         Int
+    pub count       Int
+    pub indexed_len Int
+}
+
+impl StrPairIndex {
+    pub pure fn new() StrPairIndex {
+        StrPairIndex { k1 = [], k2 = [], vals = [], cap = 0, count = 0, indexed_len = 0 }
+    }
+
+    pub pure fn with_capacity(min_entries Int) StrPairIndex {
+        var c = 16
+        let target = wrapping { min_entries * 2 }
+        while c < target && c < 1048576 {
+            c = wrapping { c * 2 }
+        }
+        StrPairIndex {
+            k1 = List.filled(c, "")
+            k2 = List.filled(c, "")
+            vals = List.filled(c, -1)
+            cap = c
+            count = 0
+            indexed_len = 0
+        }
+    }
+
+    pure fn grow(inout self) {
+        let new_cap = if self.cap < 16 { 16 } else { wrapping { self.cap * 2 } }
+        let ok1 = self.k1
+        let ok2 = self.k2
+        let ovals = self.vals
+        self.k1 = List.filled(new_cap, "")
+        self.k2 = List.filled(new_cap, "")
+        self.vals = List.filled(new_cap, -1)
+        self.cap = new_cap
+        self.count = 0
+        let mask = wrapping { new_cap - 1 }
+        var i = 0
+        while i < len(ovals) && i < len(ok1) && i < len(ok2) {
+            let v = ovals[i]
+            if v != -1 {
+                let a = ok1[i]
+                let b = ok2[i]
+                var slot = v_fnv1a_pair(a, b) & mask
+                var probes = 0
+                while probes < new_cap && slot >= 0 && slot < len(self.vals) && slot < len(self.k1)
+                    && slot < len(self.k2) {
+                    if self.vals[slot] == -1 {
+                        self.k1[slot] = a
+                        self.k2[slot] = b
+                        self.vals[slot] = v
+                        self.count = v_inc(self.count)
+                        break
+                    }
+                    slot = wrapping { slot + 1 } & mask
+                    probes = v_inc(probes)
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pub pure fn get(self, a Text, b Text) Int {
+        if self.cap <= 0 || self.count <= 0 {
+            return -1
+        }
+        let mask = wrapping { self.cap - 1 }
+        var slot = v_fnv1a_pair(a, b) & mask
+        var probes = 0
+        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.k1) && slot < len(self.k2) {
+            let v = self.vals[slot]
+            if v == -1 {
+                return -1
+            }
+            if self.k1[slot] == a && self.k2[slot] == b {
+                return v
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = v_inc(probes)
+        }
+        -1
+    }
+
+    pub pure fn insert_if_absent(inout self, a Text, b Text, val Int) {
+        if val == -1 {
+            return
+        }
+        self.indexed_len = v_inc(self.indexed_len)
+        if self.cap <= 0 || wrapping { (self.count + 1) * 2 } >= self.cap {
+            self.grow()
+        }
+        let mask = wrapping { self.cap - 1 }
+        var slot = v_fnv1a_pair(a, b) & mask
+        var probes = 0
+        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.k1) && slot < len(self.k2) {
+            let cur = self.vals[slot]
+            if cur == -1 {
+                self.k1[slot] = a
+                self.k2[slot] = b
+                self.vals[slot] = val
+                self.count = v_inc(self.count)
+                return
+            }
+            if self.k1[slot] == a && self.k2[slot] == b {
+                return
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = v_inc(probes)
+        }
+    }
+}
+
+impl TypeTable {
+    /// Rebuilds O(1) hash indexes over `records`, `enums`, `distincts`, `fns`, and `methods`.
+    pub pure fn rebuild_indexes(inout self) {
+        self.record_idx = StrIndex.with_capacity(len(self.records))
+        var ri = 0
+        while ri < len(self.records) {
+            self.record_idx.insert_if_absent(self.records[ri].name, ri)
+            ri = v_inc(ri)
+        }
+        self.enum_idx = StrIndex.with_capacity(len(self.enums))
+        var ei = 0
+        while ei < len(self.enums) {
+            self.enum_idx.insert_if_absent(self.enums[ei].name, ei)
+            ei = v_inc(ei)
+        }
+        self.distinct_idx = StrIndex.with_capacity(len(self.distincts))
+        var di = 0
+        while di < len(self.distincts) {
+            self.distinct_idx.insert_if_absent(self.distincts[di].name, di)
+            di = v_inc(di)
+        }
+        self.fn_idx = StrIndex.with_capacity(len(self.fns))
+        var fi = 0
+        while fi < len(self.fns) {
+            self.fn_idx.insert_if_absent(self.fns[fi].name, fi)
+            fi = v_inc(fi)
+        }
+        self.method_idx = StrPairIndex.with_capacity(len(self.methods))
+        var mi = 0
+        while mi < len(self.methods) {
+            self.method_idx.insert_if_absent(self.methods[mi].owner, self.methods[mi].name, mi)
+            mi = v_inc(mi)
+        }
+    }
+
+    /// Indexes `arena.decls` ONCE per program for O(1) type-alias unwrapping, record decl lookup,
+    /// and transitive `record ... where` presence pruning.
+    pub pure fn index_arena(inout self, arena syntax.AstArena) {
+        self.rebuild_indexes()
+        self.type_alias_idx = StrIndex.with_capacity(32)
+        self.type_alias_targets = []
+        let nrec = len(self.records)
+        var rdecl = List.filled(if nrec > 0 { nrec } else { 1 }, -1)
+        var rwhere = List.filled(if nrec > 0 { nrec } else { 1 }, false)
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && !d.name.is_empty() && d.ret_ty.is_some() {
+                if self.type_alias_idx.get(d.name) < 0 {
+                    let ti = len(self.type_alias_targets)
+                    self.type_alias_targets.push(d.ret_ty)
+                    self.type_alias_idx.insert_if_absent(d.name, ti)
+                }
+            } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.name.is_empty() {
+                let ridx = self.record_idx.get(d.name)
+                if ridx >= 0 && ridx < len(rdecl) && rdecl[ridx] < 0 {
+                    rdecl[ridx] = di
+                    if !d.is_ghost && len(d.clauses) > 0 && ridx < len(rwhere) {
+                        rwhere[ridx] = true
+                    }
+                }
+            }
+            di = v_inc(di)
+        }
+        self.alias_indexed = true
+        self.record_decl_idx = rdecl
+        self.record_has_where_trans = rwhere
+        self.rec_arena_indexed = true
+        // Propagate transitive `record ... where` through non-ghost record fields (bounded to depth 6)
+        var pass = 0
+        while pass < 6 {
+            var changed = false
+            var ri = 0
+            while ri < nrec && ri < len(self.record_decl_idx) && ri < len(self.record_has_where_trans) {
+                if !self.record_has_where_trans[ri] {
+                    let d_i = self.record_decl_idx[ri]
+                    if d_i >= 0 && d_i < len(arena.decls) {
+                        let rd = arena.decls[d_i]
+                        if !rd.is_ghost {
+                            var fi = 0
+                            while fi < len(rd.fields) {
+                                let f = rd.fields[fi]
+                                if !f.is_ghost {
+                                    let fh = unwrap_underlying_int_head_tid(arena, self, f.ty, 0)
+                                    if !fh.is_empty() && fh != rd.name {
+                                        let fr = self.record_idx.get(fh)
+                                        if fr >= 0 && fr < len(self.record_has_where_trans)
+                                            && self.record_has_where_trans[fr] {
+                                            self.record_has_where_trans[ri] = true
+                                            changed = true
+                                            break
+                                        }
+                                    }
+                                }
+                                fi = v_inc(fi)
+                            }
+                        }
+                    }
+                }
+                ri = v_inc(ri)
+            }
+            if !changed {
+                break
+            }
+            pass = v_inc(pass)
+        }
+    }
+
+    pub pure fn find_type_alias_target(self, name Text) syntax.TypeId {
+        let idx = self.type_alias_idx.get(name)
+        if idx >= 0 && idx < len(self.type_alias_targets) {
+            return self.type_alias_targets[idx]
+        }
+        syntax.TypeId.none()
+    }
+
+    pub pure fn find_record_decl_idx(self, rec_name Text) Int {
+        if !self.rec_arena_indexed {
+            return -1
+        }
+        let ridx = self.record_idx.get(rec_name)
+        if ridx >= 0 && ridx < len(self.record_decl_idx) {
+            return self.record_decl_idx[ridx]
+        }
+        -1
+    }
+
+    pub pure fn record_has_any_where(self, rec_name Text) Bool {
+        if !self.rec_arena_indexed {
+            return true
+        }
+        let ridx = self.record_idx.get(rec_name)
+        if ridx >= 0 && ridx < len(self.record_has_where_trans) {
+            return self.record_has_where_trans[ridx]
+        }
+        false
+    }
+}
+
+impl EffectAnalyzer {
+    pure fn build_l0_trap_index(inout self, l0_traps List[FnTrapInfo]) {
+        self.l0_trap_idx = StrIndex.with_capacity(len(l0_traps))
+        var i = 0
+        while i < len(l0_traps) {
+            self.l0_trap_idx.insert_if_absent(l0_traps[i].fn_name, i)
+            i = v_inc(i)
+        }
+    }
+
+    pure fn build_lookup_indexes(inout self) {
+        self.summary_idx = StrIndex.with_capacity(len(self.summaries))
+        self.method_sfx_idx = StrIndex.with_capacity(256)
+        self.method_sfx_buks = []
+        self.trait_sfx_idx = StrPairIndex.with_capacity(64)
+        self.trait_sfx_buks = []
+        var si = 0
+        while si < len(self.summaries) {
+            let fnm = self.summaries[si].fn_name
+            self.summary_idx.insert_if_absent(fnm, si)
+            match fnm.rfind(".") {
+                Some(dot) => {
+                    let mstart = v_inc(dot)
+                    let flen = fnm.len()
+                    if mstart > 0 && mstart < flen {
+                        let mname = fnm.slice(mstart, flen)
+                        let mb = self.method_sfx_idx.get(mname)
+                        if mb >= 0 && mb < len(self.method_sfx_buks) {
+                            self.method_sfx_buks[mb].push(si)
+                        } else {
+                            let nmb = len(self.method_sfx_buks)
+                            self.method_sfx_buks.push([si])
+                            self.method_sfx_idx.insert_if_absent(mname, nmb)
+                        }
+                        match fnm.rfind("::") {
+                            Some(dc) => {
+                                let ostart = v_inc(v_inc(dc))
+                                if ostart >= 2 && ostart < dot {
+                                    let owner = fnm.slice(ostart, dot)
+                                    let tb = self.trait_sfx_idx.get(owner, mname)
+                                    if tb >= 0 && tb < len(self.trait_sfx_buks) {
+                                        self.trait_sfx_buks[tb].push(si)
+                                    } else {
+                                        let ntb = len(self.trait_sfx_buks)
+                                        self.trait_sfx_buks.push([si])
+                                        self.trait_sfx_idx.insert_if_absent(owner, mname, ntb)
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+        self.rec_field_idx = StrPairIndex.with_capacity(len(self.record_fields))
+        var ri = 0
+        while ri < len(self.record_fields) {
+            self.rec_field_idx.insert_if_absent(self.record_fields[ri].rec_name, self.record_fields[ri].field_name, ri)
+            ri = v_inc(ri)
+        }
+        self.rec_tparam_idx = StrIndex.with_capacity(len(self.record_tparams))
+        var ti = 0
+        while ti < len(self.record_tparams) {
+            self.rec_tparam_idx.insert_if_absent(self.record_tparams[ti].rec_name, ti)
+            ti = v_inc(ti)
+        }
+    }
+
+    pure fn find_trait_impl_summaries(self, owner Text, mname Text) List[Int] {
+        if self.summary_idx.indexed_len == len(self.summaries) {
+            let tb = self.trait_sfx_idx.get(owner, mname)
+            if tb >= 0 && tb < len(self.trait_sfx_buks) { return self.trait_sfx_buks[tb] }
+            return []
+        }
+        let tsuf = "::" ++ owner ++ "." ++ mname
+        var out List[Int] = []
+        var i = 0
+        while i < len(self.summaries) {
+            if self.summaries[i].fn_name.ends_with(tsuf) { out.push(i) }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pure fn find_method_sfx_summaries(self, mname Text) List[Int] {
+        if self.summary_idx.indexed_len == len(self.summaries) {
+            let mb = self.method_sfx_idx.get(mname)
+            if mb >= 0 && mb < len(self.method_sfx_buks) { return self.method_sfx_buks[mb] }
+            return []
+        }
+        let sfx = "." ++ mname
+        var out List[Int] = []
+        var i = 0
+        while i < len(self.summaries) {
+            if self.summaries[i].fn_name.ends_with(sfx) { out.push(i) }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pure fn lookup_record_tparams(self, rec_name Text) List[Text] {
+        let hit = self.rec_tparam_idx.get(rec_name)
+        if hit >= 0 && hit < len(self.record_tparams) { return self.record_tparams[hit].type_params }
+        if self.rec_tparam_idx.indexed_len == len(self.record_tparams) { return [] }
+        var i = if self.rec_tparam_idx.indexed_len > 0 { self.rec_tparam_idx.indexed_len } else { 0 }
+        while i < len(self.record_tparams) {
+            if self.record_tparams[i].rec_name == rec_name { return self.record_tparams[i].type_params }
+            i = v_inc(i)
+        }
+        []
+    }
+
+    pure fn lookup_record_field_ty(self, base_ty Text, field_name Text) Text {
+        let rec_name = effect_type_str_head(base_ty)
+        let rec_args = effect_type_str_args(base_ty)
+        let hit = self.rec_field_idx.get(rec_name, field_name)
+        if hit >= 0 && hit < len(self.record_fields) {
+            let rf = self.record_fields[hit]
+            return if len(rec_args) > 0 {
+                effect_subst_type_str(rf.field_ty, self.lookup_record_tparams(rec_name), rec_args)
+            } else {
+                rf.field_ty
+            }
+        }
+        if self.rec_field_idx.indexed_len == len(self.record_fields) { return "" }
+        var i = if self.rec_field_idx.indexed_len > 0 { self.rec_field_idx.indexed_len } else { 0 }
+        while i < len(self.record_fields) {
+            let rf = self.record_fields[i]
+            if rf.rec_name == rec_name && rf.field_name == field_name {
+                return if len(rec_args) > 0 {
+                    effect_subst_type_str(rf.field_ty, self.lookup_record_tparams(rec_name), rec_args)
+                } else {
+                    rf.field_ty
+                }
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+}
+
+impl VerifiedHir {
+    pub pure fn record_expr_ty(inout self, eid syntax.ExprId, tid SemTypeId) {
+        if !eid.is_some() {
+            return
+        }
+        let prev_len = len(self.expr_types)
+        let synced = self.expr_ty_indexed_len == prev_len
+        self.expr_types.push(ExprTypeEntry { expr_id = eid, ty_id = tid })
+        if synced {
+            let id = eid.raw()
+            if id >= 0 {
+                while len(self.expr_ty_map) <= id {
+                    self.expr_ty_map.push(0)
+                }
+                if id < len(self.expr_ty_map) {
+                    self.expr_ty_map[id] = tid.raw()
+                    self.expr_ty_indexed_len = len(self.expr_types)
+                }
+            }
+        }
+    }
+
+    pub pure fn expr_ty(self, eid syntax.ExprId) SemTypeId {
+        if !eid.is_some() {
+            return SemTypeId.from(0)
+        }
+        if self.expr_ty_indexed_len == len(self.expr_types) {
+            let id = eid.raw()
+            if id >= 0 && id < len(self.expr_ty_map) {
+                let raw_t = self.expr_ty_map[id]
+                if raw_t >= 0 { return SemTypeId.from(raw_t) }
+            }
+            return SemTypeId.from(0)
+        }
+        var i = len(self.expr_types)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.expr_types[idx].expr_id.raw() == eid.raw() {
+                return self.expr_types[idx].ty_id
+            }
+            i = idx
+        }
+        SemTypeId.from(0)
+    }
+}

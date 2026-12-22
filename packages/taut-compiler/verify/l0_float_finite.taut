@@ -199,7 +199,7 @@ impl L0Verifier {
             Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
                 let owner_tn = self.infer_l0_ty_name(arena, ln.lhs, types, 0)
                 if !owner_tn.is_empty() {
-                    let ftid = record_direct_field_type_id(arena, owner_tn, ln.text)
+                    let ftid = record_direct_field_type_id_indexed(arena, types, owner_tn, ln.text)
                     let fidx = ftid.raw() - 1
                     if fidx >= 0 && fidx < len(arena.types)
                         && strip_type_mod_prefix(arena.types[fidx].name) == "List"
@@ -866,5 +866,404 @@ impl L0Verifier {
             return Some(AtomicCheckRes.unsupported("IEEE-754 float bound unproved (fail-closed)"))
         }
         None
+    }
+}
+
+// ============================================================================
+// 5. Shared Precomputed L0 Tables (`L0ConstTable`, `L0ReprEnumIndex`) & Fast Clause Classifier
+// ============================================================================
+
+/// Immutable program-wide resolved module `const` table (shared by O(1) RC ref across all `L0Env`s).
+pub record L0ConstTable {
+    pub int_idx        StrIndex
+    pub int_vals       List[Int]
+    pub list_len_idx   StrIndex
+    pub list_lens      List[Int]
+    pub names          List[Text]
+    pub pure_fn_idx    StrIndex
+    pub non_inout_idx  StrIndex
+    pub has_inout_idx  StrIndex
+    pub fn_meta_loaded Bool
+}
+
+impl L0ConstTable {
+    pub pure fn empty() L0ConstTable {
+        L0ConstTable {
+            int_idx = StrIndex.new()
+            int_vals = []
+            list_len_idx = StrIndex.new()
+            list_lens = []
+            names = []
+            pure_fn_idx = StrIndex.new()
+            non_inout_idx = StrIndex.new()
+            has_inout_idx = StrIndex.new()
+            fn_meta_loaded = false
+        }
+    }
+
+    /// Evaluates all module-level `const` initializers once per program (up to 4 dependency passes).
+    pub pure fn build(arena syntax.AstArena, const_inits List[ConstInitEntry]) L0ConstTable {
+        var tbl = L0ConstTable {
+            int_idx = StrIndex.with_capacity(len(const_inits))
+            int_vals = []
+            list_len_idx = StrIndex.with_capacity(16)
+            list_lens = []
+            names = []
+            pure_fn_idx = StrIndex.new()
+            non_inout_idx = StrIndex.new()
+            has_inout_idx = StrIndex.new()
+            fn_meta_loaded = false
+        }
+        var tmp = L0Env.new()
+        var pass = 0
+        while pass < 4 {
+            var changed = false
+            var i = 0
+            while i < len(const_inits) {
+                let ce = const_inits[i]
+                match arena_get_expr(arena, ce.expr) {
+                    Some(in_e) => {
+                        if in_e.kind.tag() == syntax.ExprKind.ExList.tag() {
+                            if pass == 0 {
+                                let li = len(tbl.list_lens)
+                                tbl.list_lens.push(len(in_e.args))
+                                tbl.list_len_idx.put(ce.name, li)
+                            }
+                        } else if tbl.int_idx.get(ce.name) < 0 {
+                            match eval_const_int_in_env(arena, ce.expr, tmp, 0) {
+                                Some(v) => {
+                                    let vi = len(tbl.int_vals)
+                                    tbl.int_vals.push(v)
+                                    tbl.int_idx.put(ce.name, vi)
+                                    tbl.names.push(ce.name)
+                                    tmp.consts = tbl
+                                    changed = true
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                i = v_inc(i)
+            }
+            if !changed {
+                break
+            }
+            pass = v_inc(pass)
+        }
+        tbl
+    }
+
+    pub pure fn get_int(self, name Text) Option[Int] {
+        let idx = self.int_idx.get(name)
+        if idx >= 0 && idx < len(self.int_vals) {
+            return Some(self.int_vals[idx])
+        }
+        None
+    }
+
+    pub pure fn has_int(self, name Text) Bool {
+        self.int_idx.get(name) >= 0
+    }
+
+    pub pure fn get_list_len(self, name Text) Option[Int] {
+        let idx = self.list_len_idx.get(name)
+        if idx >= 0 && idx < len(self.list_lens) {
+            return Some(self.list_lens[idx])
+        }
+        None
+    }
+
+    /// Precomputes O(1) pure non-unsafe `DkFn` and non-inout/has-inout sets once per program.
+    pub pure fn populate_fn_meta(
+        inout self,
+        arena syntax.AstArena,
+        non_inout List[Text],
+        has_inout List[Text]
+    ) {
+        self.non_inout_idx = StrIndex.with_capacity(len(non_inout))
+        var ni = 0
+        while ni < len(non_inout) {
+            self.non_inout_idx.insert_if_absent(non_inout[ni], ni)
+            ni = v_inc(ni)
+        }
+        self.has_inout_idx = StrIndex.with_capacity(len(has_inout))
+        var hi = 0
+        while hi < len(has_inout) {
+            self.has_inout_idx.insert_if_absent(has_inout[hi], hi)
+            hi = v_inc(hi)
+        }
+        // Track pure non-unsafe top-level `DkFn`s (sentinel `-2` if any same-named `DkFn` is impure/unsafe).
+        self.pure_fn_idx = StrIndex.with_capacity(len(non_inout))
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
+                if d.is_pure && !d.is_unsafe {
+                    if self.pure_fn_idx.get(d.name) == -1 {
+                        self.pure_fn_idx.put(d.name, di)
+                    }
+                } else {
+                    self.pure_fn_idx.put(d.name, -2)
+                }
+            }
+            di = v_inc(di)
+        }
+        self.fn_meta_loaded = true
+    }
+}
+
+/// Precomputed O(1) index over `frame_summaries` by full `fn_name` AND by short method name (`*.<m>`).
+/// Eliminates all O(N) `ends_with("." ++ m)` scans in `walk_expr_effects_fast` & `method_is_known_pure_observer`.
+pub record L0FrameIndex {
+    pub indexed           Bool
+    pub frames            List[FnFrameSummary]
+    pub fn_idx            StrIndex
+    pub method_idx        StrIndex
+    pub method_frames     List[List[Int]]
+    pub method_has_inout  List[Bool]
+    pub method_self_inout List[Bool]
+    pub free_idx          StrIndex
+    pub free_frames       List[List[Int]]
+}
+
+impl L0FrameIndex {
+    pub pure fn empty() L0FrameIndex {
+        L0FrameIndex {
+            indexed = false
+            frames = []
+            fn_idx = StrIndex.new()
+            method_idx = StrIndex.new()
+            method_frames = []
+            method_has_inout = []
+            method_self_inout = []
+            free_idx = StrIndex.new()
+            free_frames = []
+        }
+    }
+
+    pub pure fn from_raw(frames List[FnFrameSummary]) L0FrameIndex {
+        L0FrameIndex {
+            indexed = false
+            frames = frames
+            fn_idx = StrIndex.new()
+            method_idx = StrIndex.new()
+            method_frames = []
+            method_has_inout = []
+            method_self_inout = []
+            free_idx = StrIndex.new()
+            free_frames = []
+        }
+    }
+
+    pub pure fn build(frames List[FnFrameSummary]) L0FrameIndex {
+        var out = L0FrameIndex {
+            indexed = true
+            frames = frames
+            fn_idx = StrIndex.with_capacity(len(frames))
+            method_idx = StrIndex.with_capacity(256)
+            method_frames = []
+            method_has_inout = []
+            method_self_inout = []
+            free_idx = StrIndex.with_capacity(256)
+            free_frames = []
+        }
+        var fi = 0
+        while fi < len(frames) {
+            let f = frames[fi]
+            out.fn_idx.insert_if_absent(f.fn_name, fi)
+            match f.fn_name.rfind(".") {
+                Some(dot) => {
+                    let mstart = v_inc(dot)
+                    let flen = f.fn_name.len()
+                    if mstart > 0 && mstart < flen {
+                        let mname = f.fn_name.slice(mstart, flen)
+                        var any_io = false
+                        var self_io = false
+                        var pi = 0
+                        while pi < len(f.params) {
+                            if f.params[pi].is_inout {
+                                any_io = true
+                                if pi == 0 && f.params[pi].param_name == "self" {
+                                    self_io = true
+                                }
+                            }
+                            pi = v_inc(pi)
+                        }
+                        let b = out.method_idx.get(mname)
+                        if b >= 0 && b < len(out.method_frames) && b < len(out.method_has_inout)
+                            && b < len(out.method_self_inout) {
+                            out.method_frames[b].push(fi)
+                            if any_io { out.method_has_inout[b] = true }
+                            if self_io { out.method_self_inout[b] = true }
+                        } else {
+                            let nb = len(out.method_frames)
+                            out.method_frames.push([fi])
+                            out.method_has_inout.push(any_io)
+                            out.method_self_inout.push(self_io)
+                            out.method_idx.insert_if_absent(mname, nb)
+                        }
+                    }
+                }
+                None => {
+                    let fb = out.free_idx.get(f.fn_name)
+                    if fb >= 0 && fb < len(out.free_frames) {
+                        out.free_frames[fb].push(fi)
+                    } else {
+                        let nfb = len(out.free_frames)
+                        out.free_frames.push([fi])
+                        out.free_idx.insert_if_absent(f.fn_name, nfb)
+                    }
+                }
+            }
+            fi = v_inc(fi)
+        }
+        out
+    }
+
+    pub pure fn matching_method_or_free(self, mname Text) List[Int] {
+        var out List[Int] = []
+        if self.indexed {
+            let mb = self.method_idx.get(mname)
+            if mb >= 0 && mb < len(self.method_frames) {
+                let mf = self.method_frames[mb]
+                var i = 0
+                while i < len(mf) {
+                    out.push(mf[i])
+                    i = v_inc(i)
+                }
+            }
+            let fb = self.free_idx.get(mname)
+            if fb >= 0 && fb < len(self.free_frames) {
+                let ff = self.free_frames[fb]
+                var j = 0
+                while j < len(ff) {
+                    out.push(ff[j])
+                    j = v_inc(j)
+                }
+            }
+            return out
+        }
+        let suffix = "." ++ mname
+        var k = 0
+        while k < len(self.frames) {
+            if self.frames[k].fn_name.ends_with(suffix) || self.frames[k].fn_name == mname {
+                out.push(k)
+            }
+            k = v_inc(k)
+        }
+        out
+    }
+}
+
+/// Immutable program-wide O(1) index over all `@ffi.repr(...)` unit enum variants & discriminants.
+/// Unqualified ambiguous variants store sentinel `-2` to preserve exact `hits == 1` uniqueness.
+pub record L0ReprEnumIndex {
+    pub indexed     Bool
+    pub qual_idx    StrPairIndex
+    pub unqual_idx  StrIndex
+    pub entry_enum  List[Text]
+    pub entry_discr List[Int]
+    pub enum_idx    StrIndex
+    pub enum_discrs List[List[Int]]
+}
+
+impl L0ReprEnumIndex {
+    pub pure fn empty() L0ReprEnumIndex {
+        L0ReprEnumIndex {
+            indexed = false
+            qual_idx = StrPairIndex.new()
+            unqual_idx = StrIndex.new()
+            entry_enum = []
+            entry_discr = []
+            enum_idx = StrIndex.new()
+            enum_discrs = []
+        }
+    }
+
+    pub pure fn build(arena syntax.AstArena) L0ReprEnumIndex {
+        var out = L0ReprEnumIndex {
+            indexed = true
+            qual_idx = StrPairIndex.with_capacity(256)
+            unqual_idx = StrIndex.with_capacity(256)
+            entry_enum = []
+            entry_discr = []
+            enum_idx = StrIndex.with_capacity(64)
+            enum_discrs = []
+        }
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                let discrs = decl_repr_unit_enum_discrs(arena, d)
+                if len(discrs) == len(d.variants) && len(discrs) > 0 {
+                    if out.enum_idx.get(d.name) < 0 {
+                        let eidx = len(out.enum_discrs)
+                        out.enum_discrs.push(discrs)
+                        out.enum_idx.insert_if_absent(d.name, eidx)
+                    }
+                    var vi = 0
+                    while vi < len(d.variants) {
+                        let vn = d.variants[vi].name
+                        let dv = discrs[vi]
+                        let ent = len(out.entry_enum)
+                        out.entry_enum.push(d.name)
+                        out.entry_discr.push(dv)
+                        let prev_q = out.qual_idx.get(d.name, vn)
+                        if prev_q == -1 {
+                            out.qual_idx.insert_if_absent(d.name, vn, ent)
+                        }
+                        let prev_u = out.unqual_idx.get(vn)
+                        if prev_u == -1 {
+                            out.unqual_idx.put(vn, ent)
+                        } else {
+                            out.unqual_idx.put(vn, -2)
+                        }
+                        vi = v_inc(vi)
+                    }
+                }
+            }
+            di = v_inc(di)
+        }
+        out
+    }
+
+    pub pure fn lookup(self, ename Text, vname Text) Option[(Text, Int)] {
+        if vname.is_empty() {
+            return None
+        }
+        let ent = if ename.is_empty() {
+            self.unqual_idx.get(vname)
+        } else {
+            self.qual_idx.get(ename, vname)
+        }
+        if ent >= 0 && ent < len(self.entry_enum) && ent < len(self.entry_discr) {
+            return Some((self.entry_enum[ent], self.entry_discr[ent]))
+        }
+        None
+    }
+
+    pub pure fn get_discrs(self, ename Text) Option[List[Int]] {
+        let idx = self.enum_idx.get(ename)
+        if idx >= 0 && idx < len(self.enum_discrs) {
+            return Some(self.enum_discrs[idx])
+        }
+        None
+    }
+
+    pub pure fn get_discrs_or_scan(self, arena syntax.AstArena, ename Text) List[Int] {
+        if self.indexed {
+            return self.get_discrs(ename) ?? []
+        }
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.name == ename {
+                return decl_repr_unit_enum_discrs(arena, d)
+            }
+            di = v_inc(di)
+        }
+        []
     }
 }

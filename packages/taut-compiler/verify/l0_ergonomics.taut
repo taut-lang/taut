@@ -165,10 +165,10 @@ pub pure fn resolve_repr_enum_variant_discr(
             Some(ln) => {
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     if !env.has_binding_name(ln.text) {
-                        return lookup_repr_enum_variant_discr_by_name(arena, ln.text, en.text)
+                        return if env.repr_enums.indexed { env.repr_enums.lookup(ln.text, en.text) } else { lookup_repr_enum_variant_discr_by_name(arena, ln.text, en.text) }
                     }
                 } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
-                    return lookup_repr_enum_variant_discr_by_name(arena, ln.text, en.text)
+                    return if env.repr_enums.indexed { env.repr_enums.lookup(ln.text, en.text) } else { lookup_repr_enum_variant_discr_by_name(arena, ln.text, en.text) }
                 }
             }
             None => {}
@@ -177,7 +177,7 @@ pub pure fn resolve_repr_enum_variant_discr(
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         if !env.has_binding_name(en.text) && !env.has_const_name(en.text) {
-            return lookup_repr_enum_variant_discr_by_name(arena, "", en.text)
+            return if env.repr_enums.indexed { env.repr_enums.lookup("", en.text) } else { lookup_repr_enum_variant_discr_by_name(arena, "", en.text) }
         }
     }
     None
@@ -195,36 +195,28 @@ pub pure fn tighten_enum_interval_ne(
     if var_name.is_empty() || ename.is_empty() {
         return
     }
-    var di = 0
-    while di < len(arena.decls) {
-        let d = arena.decls[di]
-        if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.name == ename {
-            let discrs = decl_repr_unit_enum_discrs(arena, d)
-            if len(discrs) == 0 {
-                return
-            }
-            let cur = env.get(var_name)
-            var min_rem = VERIFY_I64_MAX
-            var max_rem = VERIFY_I64_MIN
-            var count = 0
-            var vi = 0
-            while vi < len(discrs) {
-                let dv = discrs[vi]
-                if cur.contains(dv) && !env.excludes_const(var_name, dv) {
-                    if dv < min_rem { min_rem = dv }
-                    if dv > max_rem { max_rem = dv }
-                    count = v_inc(count)
-                }
-                vi = v_inc(vi)
-            }
-            if count == 0 {
-                env.unreachable = true
-            } else {
-                env.set(var_name, cur.intersect(Interval.range(min_rem, max_rem)))
-            }
-            return
+    let discrs = env.repr_enums.get_discrs_or_scan(arena, ename)
+    if len(discrs) == 0 {
+        return
+    }
+    let cur = env.get(var_name)
+    var min_rem = VERIFY_I64_MAX
+    var max_rem = VERIFY_I64_MIN
+    var count = 0
+    var vi = 0
+    while vi < len(discrs) {
+        let dv = discrs[vi]
+        if cur.contains(dv) && !env.excludes_const(var_name, dv) {
+            if dv < min_rem { min_rem = dv }
+            if dv > max_rem { max_rem = dv }
+            count = v_inc(count)
         }
-        di = v_inc(di)
+        vi = v_inc(vi)
+    }
+    if count == 0 {
+        env.unreachable = true
+    } else {
+        env.set(var_name, cur.intersect(Interval.range(min_rem, max_rem)))
     }
 }
 
@@ -311,6 +303,7 @@ pub pure fn refine_repr_enum_cmp(
 
 pure fn collect_repr_enum_pat_discrs(
     arena syntax.AstArena,
+    repr_enums L0ReprEnumIndex,
     pat_id syntax.PatId,
     inout res_enum Text,
     inout out List[Int],
@@ -330,7 +323,8 @@ pure fn collect_repr_enum_pat_discrs(
             }
             None => ""
         }
-        return match lookup_repr_enum_variant_discr_by_name(arena, ename, short_v) {
+        let found = if repr_enums.indexed { repr_enums.lookup(ename, short_v) } else { lookup_repr_enum_variant_discr_by_name(arena, ename, short_v) }
+        return match found {
             Some((re, dv)) => {
                 if !res_enum.is_empty() && res_enum != re { return false }
                 res_enum = re
@@ -343,7 +337,7 @@ pure fn collect_repr_enum_pat_discrs(
     if pn.kind.tag() == syntax.PatKind.PatOr.tag() && len(pn.sub_pats) > 0 {
         var i = 0
         while i < len(pn.sub_pats) {
-            if !collect_repr_enum_pat_discrs(arena, pn.sub_pats[i], res_enum, out, v_inc(depth)) {
+            if !collect_repr_enum_pat_discrs(arena, repr_enums, pn.sub_pats[i], res_enum, out, v_inc(depth)) {
                 return false
             }
             i = v_inc(i)
@@ -684,7 +678,8 @@ pub pure fn narrow_match_repr_enum_arm(
     }
     var res_e = ""
     var matched List[Int] = []
-    if !collect_repr_enum_pat_discrs(arena, pat_id, res_e, matched, 0) || len(matched) == 0 || res_e.is_empty() {
+    if !collect_repr_enum_pat_discrs(arena, arm_env.repr_enums, pat_id, res_e, matched, 0) || len(matched) == 0
+        || res_e.is_empty() {
         return
     }
     // Narrow `arm_env` to the union of live matched discriminants and exclude all other variants of `res_e`.
@@ -705,21 +700,11 @@ pub pure fn narrow_match_repr_enum_arm(
         arm_env.unreachable = true
     } else {
         arm_env.set(skey, arm_env.get(skey).intersect(Interval.range(min_d, max_d)))
-        var di = 0
-        while di < len(arena.decls) {
-            let d = arena.decls[di]
-            if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.name == res_e {
-                let all_ds = decl_repr_unit_enum_discrs(arena, d)
-                var ai = 0
-                while ai < len(all_ds) {
-                    if !int_list_has(matched, all_ds[ai]) {
-                        arm_env.add_ne_const(skey, all_ds[ai])
-                    }
-                    ai = v_inc(ai)
-                }
-                break
-            }
-            di = v_inc(di)
+        let all_ds = arm_env.repr_enums.get_discrs_or_scan(arena, res_e)
+        var ai = 0
+        while ai < len(all_ds) {
+            if !int_list_has(matched, all_ds[ai]) { arm_env.add_ne_const(skey, all_ds[ai]) }
+            ai = v_inc(ai)
         }
     }
     if !has_guard {
@@ -1253,7 +1238,7 @@ impl L0Verifier {
             let is_ens = if ci < len(md.clause_kinds) {
                 md.clause_kinds[ci] == "ensures"
             } else {
-                classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag()
+                self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
             }
             if is_ens {
                 refine_env_from_cond(arena, cid, true, req_env, 0)

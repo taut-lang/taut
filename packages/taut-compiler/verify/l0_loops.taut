@@ -826,11 +826,11 @@ impl L0Verifier {
         // Fail closed on container length mutation inside `for` body (`xs.push`/`xs.pop`/`xs.clear`)!
         let mutates_bound = (!idx_lt_arr.is_empty()
             && loop_body_mutates_container_len(
-                arena, st.body, idx_lt_arr, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
+                arena, st.body, idx_lt_arr, self.frame_index, self.non_inout_fns, self.has_inout_fns
         ))
             || (!iter_arr.is_empty() && iter_arr != idx_lt_arr
             && loop_body_mutates_container_len(
-                arena, st.body, iter_arr, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
+                arena, st.body, iter_arr, self.frame_index, self.non_inout_fns, self.has_inout_fns
         ))
         let safe_lt_arr = if mutates_bound { "" } else { idx_lt_arr }
 
@@ -1134,7 +1134,7 @@ impl L0Verifier {
                         && is_scalar_int_type_head(types.get(ty.elem).name, types))
                     let ok_is_non_int = ty.kind.is_float_scalar()
                     arm_env.record_var_type_tags(nm, ok_is_int, ok_is_i64, ok_is_int_arr, ok_is_non_int)
-                    if is_unoverridden_nominal_raw(ty.name, types, self.frame_summaries) {
+                    if self.is_unoverridden_nominal_raw_fast(ty.name, types) {
                         arm_env.add_nominal_raw_var(nm)
                     }
                     if types.find_record(ty.name).is_some() {

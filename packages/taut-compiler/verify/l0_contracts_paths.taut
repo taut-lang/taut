@@ -522,7 +522,7 @@ impl L0Verifier {
                             types
                         )
                     }
-                    let st_has_ret = summarize_stmts_effects(arena, [sid], self.frame_summaries).has_return
+                    let st_has_ret = summarize_stmts_effects_indexed(arena, [sid], self.frame_index, [], []).has_return
                     if !st_has_ret && st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar)
                         && !st.name.is_empty() && st.expr.is_some() && split_depth < 6 {
                         match arena_get_expr(arena, st.expr) {
@@ -706,7 +706,7 @@ impl L0Verifier {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable then path", false)
         } else if stmt_list_returns_all_paths(arena, if_ex.stmts, 0) {
             self.verify_ensures_on_stmt_list(arena, ecid, if_ex.stmts, then_env, types, v_inc(split_depth))
-        } else if summarize_stmts_effects(arena, if_ex.stmts, self.frame_summaries).has_return {
+        } else if summarize_stmts_effects_indexed(arena, if_ex.stmts, self.frame_index, [], []).has_return {
             AtomicCheckRes.unsupported("partial early return inside if branch")
         } else {
             let (div, then_out) = self.eval_branch_block_for_split(arena, if_ex.stmts, then_env, types)
@@ -731,7 +731,7 @@ impl L0Verifier {
                     } else if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
                         if stmt_list_returns_all_paths(arena, er.stmts, 0) {
                             self.verify_ensures_on_stmt_list(arena, ecid, er.stmts, else_env, types, v_inc(split_depth))
-                        } else if summarize_stmts_effects(arena, er.stmts, self.frame_summaries).has_return {
+                        } else if summarize_stmts_effects_indexed(arena, er.stmts, self.frame_index, [], []).has_return {
                             AtomicCheckRes.unsupported("partial early return inside else branch")
                         } else {
                             let (div, el_out) = self.eval_branch_block_for_split(arena, er.stmts, else_env, types)
@@ -769,7 +769,7 @@ impl L0Verifier {
             return self.verify_pred_with_defers(arena, ecid, b_env, syntax.ExprId.none(), Interval.top(), types)
         }
         if stmt_list_returns_all_paths(arena, stmts, 0)
-            || summarize_stmts_effects(arena, stmts, self.frame_summaries).has_return {
+            || summarize_stmts_effects_indexed(arena, stmts, self.frame_index, [], []).has_return {
             return self.verify_ensures_on_stmt_list(arena, ecid, stmts, b_env, types, v_inc(depth))
         }
         let last_idx = v_dec(n)
@@ -1227,7 +1227,7 @@ impl L0Verifier {
                             None => {}
                         }
                     }
-                    if summarize_stmts_effects(arena, [sid], self.frame_summaries).has_return {
+                    if summarize_stmts_effects_indexed(arena, [sid], self.frame_index, [], []).has_return {
                         return AtomicCheckRes.unsupported("early return inside unsplit compound statement")
                     }
                     let prev = self.suppress_diags

@@ -1310,6 +1310,11 @@ pub record MirModule {
     pub coro_plans       List[CoroLowerPlan]
     pub view_records     List[Text]
     pub external_borrows List[MirExternalBorrow]
+    record_idx           MirStrIndex
+    enum_idx             MirStrIndex
+    distinct_idx         MirStrIndex
+    func_idx             MirStrIndex
+    str_idx              MirStrIndex
 }
 
 impl MirModule {
@@ -1329,72 +1334,18 @@ impl MirModule {
             coro_plans = []
             view_records = []
             external_borrows = []
+            record_idx = MirStrIndex.new()
+            enum_idx = MirStrIndex.new()
+            distinct_idx = MirStrIndex.new()
+            func_idx = MirStrIndex.new()
+            str_idx = MirStrIndex.new()
         }
     }
 
     pub pure fn find_coro_plan(self, fn_name Text) Int {
         var i = 0
         while i < len(self.coro_plans) {
-            if self.coro_plans[i].fn_name == fn_name {
-                return i
-            }
-            i = mir_inc(i)
-        }
-        -1
-    }
-
-    pub pure fn find_distinct(self, name Text) Int {
-        var i = 0
-        while i < len(self.distincts) {
-            if self.distincts[i].name == name {
-                return i
-            }
-            i = mir_inc(i)
-        }
-        -1
-    }
-
-    pub pure fn intern_string(inout self, s Text) Int {
-        var i = 0
-        while i < len(self.strings) {
-            if self.strings[i] == s {
-                return i
-            }
-            i = mir_inc(i)
-        }
-        let idx = len(self.strings)
-        self.strings.push(s)
-        idx
-    }
-
-    pub pure fn find_record(self, name Text) Int {
-        var i = 0
-        while i < len(self.records) {
-            if self.records[i].name == name {
-                return i
-            }
-            i = mir_inc(i)
-        }
-        -1
-    }
-
-    pub pure fn find_enum(self, name Text) Int {
-        var i = 0
-        while i < len(self.enums) {
-            if self.enums[i].name == name {
-                return i
-            }
-            i = mir_inc(i)
-        }
-        -1
-    }
-
-    pub pure fn find_func(self, name Text) Int {
-        var i = 0
-        while i < len(self.funcs) {
-            if self.funcs[i].name == name {
-                return i
-            }
+            if self.coro_plans[i].fn_name == fn_name { return i }
             i = mir_inc(i)
         }
         -1

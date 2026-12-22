@@ -316,7 +316,7 @@ pub pure fn float_ag_oblig_for_name_elem(
     }
     match types.find_distinct(head) {
         Some(di) => {
-            let alias_ret = ag_find_type_alias_ret_ty(arena, head)
+            let alias_ret = ag_find_type_alias_ret_ty(arena, types, head)
             var out = if alias_ret.is_some() {
                 float_ag_oblig_for_ast_type(arena, alias_ret, types, v_inc(depth))
             } else {
@@ -853,7 +853,7 @@ impl L0Verifier {
                 var fact = FloatValFact.unknown(target_fmt)
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
                 if !owner_tn.is_empty() {
-                    let ftid = record_direct_field_type_id(arena, owner_tn, en.text)
+                    let ftid = record_direct_field_type_id_indexed(arena, types, owner_tn, en.text)
                     let fo = float_ag_oblig_for_ast_type(arena, ftid, types, 0)
                     if fo.active {
                         fact = FloatValFact.from_oblig(fo)
@@ -1038,4 +1038,188 @@ impl L0Verifier {
         FloatValFact.unknown(op_fmt)
     }
 
+}
+
+pub pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, types TypeTable, name Text) syntax.TypeId {
+    if types.alias_indexed {
+        return types.find_type_alias_target(name)
+    }
+    var i = 0
+    while i < len(arena.decls) {
+        let d = arena.decls[i]
+        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == name { return d.ret_ty }
+        i = v_inc(i)
+    }
+    syntax.TypeId.none()
+}
+
+/// Zero-allocation, zero-`strlen` contract clause keyword classifier given precomputed `slen = src.len()`.
+pub pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+    let st = expr_leftmost_start(arena, cid, 0)
+    if slen > 0 && st > 0 && st <= slen {
+        var p = st
+        while p > 0 {
+            let prev = v_dec(p)
+            let ch = src.byte_at(prev)
+            if ch.match(b' ' | b'\t' | b'\n' | b'\r' | b'(') {
+                p = prev
+            } else {
+                break
+            }
+        }
+        let word_end = p
+        while p > 0 {
+            let prev = v_dec(p)
+            if is_ascii_ident_byte(src.byte_at(prev)) {
+                p = prev
+            } else {
+                break
+            }
+        }
+        if p >= 0 && word_end > p && word_end <= slen {
+            let wlen = word_end - p
+            if wlen == 7 && src.byte_at(p) == b'e' && src.byte_at(p + 1) == b'n'
+                && src.byte_at(p + 2) == b's' && src.byte_at(p + 3) == b'u'
+                && src.byte_at(p + 4) == b'r' && src.byte_at(p + 5) == b'e'
+                && src.byte_at(p + 6) == b's' {
+                return FnClauseKind.FnEnsures
+            }
+            if wlen == 8 && src.byte_at(p) == b'r' && src.byte_at(p + 1) == b'e'
+                && src.byte_at(p + 2) == b'q' && src.byte_at(p + 3) == b'u'
+                && src.byte_at(p + 4) == b'i' && src.byte_at(p + 5) == b'r'
+                && src.byte_at(p + 6) == b'e' && src.byte_at(p + 7) == b's' {
+                return FnClauseKind.FnRequires
+            }
+            if wlen == 9 && src.byte_at(p) == b'd' && src.byte_at(p + 1) == b'e'
+                && src.byte_at(p + 2) == b'c' && src.byte_at(p + 3) == b'r'
+                && src.byte_at(p + 4) == b'e' && src.byte_at(p + 5) == b'a'
+                && src.byte_at(p + 6) == b's' && src.byte_at(p + 7) == b'e'
+                && src.byte_at(p + 8) == b's' {
+                return FnClauseKind.FnDecreases
+            }
+            if wlen == 5 && src.byte_at(p) == b'w' && src.byte_at(p + 1) == b'h'
+                && src.byte_at(p + 2) == b'e' && src.byte_at(p + 3) == b'r'
+                && src.byte_at(p + 4) == b'e' {
+                return FnClauseKind.FnWhere
+            }
+        }
+    }
+    if expr_mentions_ident(arena, cid, "result", 0) {
+        FnClauseKind.FnEnsures
+    } else {
+        FnClauseKind.FnRequires
+    }
+}
+
+impl L0Verifier {
+    pub pure fn fn_can_reach_target(self, arena syntax.AstArena, start_fn Text, target_fn Text) Bool {
+        var frontier List[Text] = [start_fn]
+        var visited List[Text] = []
+        var step = 0
+        while step < 8 && len(frontier) > 0 {
+            var next List[Text] = []
+            var fi = 0
+            while fi < len(frontier) {
+                let cur = frontier[fi]
+                if !list_has_text(visited, cur) {
+                    visited.push(cur)
+                    let fdi = self.fn_decl_idx.get(cur)
+                    if fdi >= 0 && fdi < len(arena.decls) {
+                        var calls List[Text] = []
+                        ag_stmts_collect_callees(arena, arena.decls[fdi].body, calls, 0)
+                        var ci = 0
+                        while ci < len(calls) {
+                            if calls[ci] == target_fn { return true }
+                            if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
+                                next.push(calls[ci])
+                            }
+                            ci = v_inc(ci)
+                        }
+                    } else if self.fn_decl_idx.cap <= 0 {
+                        var di = 0
+                        while di < len(arena.decls) {
+                            let d = arena.decls[di]
+                            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == cur {
+                                var calls List[Text] = []
+                                ag_stmts_collect_callees(arena, d.body, calls, 0)
+                                var ci = 0
+                                while ci < len(calls) {
+                                    if calls[ci] == target_fn { return true }
+                                    if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
+                                        next.push(calls[ci])
+                                    }
+                                    ci = v_inc(ci)
+                                }
+                            }
+                            di = v_inc(di)
+                        }
+                    }
+                }
+                fi = v_inc(fi)
+            }
+            frontier = next
+            step = v_inc(step)
+        }
+        false
+    }
+}
+
+pub pure fn call_is_known_non_inout(
+    name Text,
+    non_inout List[Text],
+    has_inout List[Text],
+    fidx L0FrameIndex,
+    allow_builtin_observer Bool
+) Bool {
+    if name.is_empty() {
+        return false
+    }
+    if sorted_text_contains(has_inout, name) {
+        return false
+    }
+    if sorted_text_contains(non_inout, name) {
+        return true
+    }
+    if !allow_builtin_observer {
+        return false
+    }
+    method_is_known_pure_observer(name, fidx)
+}
+
+pub pure fn method_is_known_pure_observer(name Text, fidx L0FrameIndex) Bool {
+    if !name.match(
+        "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err"
+        | "raw" | "tag" | "as" | "wrapping_as"
+        | "byte_at" | "starts_with" | "ends_with" | "contains" | "slice"
+        | "from" | "try_from" | "from_tag" | "from_int"
+        | "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq"
+        | "to_int" | "to_text" | "abs" | "neg" | "add" | "sub" | "mul"
+        | "pow" | "div_rem" | "zero" | "one" | "trim" | "to_bytes"
+        | "push_int" | "push_line" | "finish"
+        | "as_str" | "as_int" | "as_bool" | "as_float" | "as_arr" | "as_obj"
+        | "get" | "get_str" | "get_int" | "get_bool" | "get_float" | "get_arr" | "get_obj"
+        | "is_null" | "is_str" | "is_int" | "is_bool" | "is_arr" | "is_obj"
+        | "keys" | "has" | "stringify" | "parse" | "object" | "array"
+        | "find" | "rfind" | "replace_all" | "lines" | "trim_start" | "trim_end" | "to_lower" | "to_upper"
+    ) {
+        return false
+    }
+    if fidx.indexed {
+        let b = fidx.method_idx.get(name)
+        return b < 0 || b >= len(fidx.method_has_inout) || !fidx.method_has_inout[b]
+    }
+    let frames = fidx.frames
+    let suffix = "." ++ name
+    var i = 0
+    while i < len(frames) {
+        if frames[i].fn_name.ends_with(suffix) {
+            var pi = 0
+            while pi < len(frames[i].params) {
+                if frames[i].params[pi].is_inout { return false }
+                pi = v_inc(pi)
+            }
+        }
+        i = v_inc(i)
+    }
+    true
 }

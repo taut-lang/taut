@@ -156,7 +156,7 @@ pub pure fn resolve_subst_arr_key(
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
         match resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, v_inc(depth)) {
-            Some(bk) => if list_has_text(env.ext.int_scalar_vars, bk) { return Some(bk) }
+            Some(bk) => if env.is_int_scalar_var(bk) { return Some(bk) }
             None => {}
         }
     }
@@ -368,7 +368,7 @@ pub pure fn subst_expr_is_proven_int(
         var i = 0
         while i < len(snames) && i < len(sexprs) {
             if snames[i] == en.text {
-                return if sexprs[i].is_some() { expr_is_proven_int_in_env(arena, sexprs[i], env, 0) } else { list_has_text(env.ext.int_scalar_vars, en.text) }
+                return if sexprs[i].is_some() { expr_is_proven_int_in_env(arena, sexprs[i], env, 0) } else { env.is_int_scalar_var(en.text) }
             }
             i = v_inc(i)
         }
@@ -379,7 +379,7 @@ pub pure fn subst_expr_is_proven_int(
     }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() {
         match resolve_subst_arr_key(arena, eid, snames, sexprs, env, v_inc(depth)) {
-            Some(k) => { return list_has_text(env.ext.int_scalar_vars, k) }
+            Some(k) => { return env.is_int_scalar_var(k) }
             None => { return false }
         }
     }
@@ -446,7 +446,13 @@ pub pure fn expr_is_pure_subst_arg(
                         || expr_is_proven_int_in_env(arena, en.lhs, env, 0)
                 }
                 if en.text == "len" {
-                    return call_is_known_non_inout("len", env.ext.non_inout_fns, env.ext.has_inout_fns, [], true)
+                    return call_is_known_non_inout(
+                        "len",
+                        env.ext.non_inout_fns,
+                        env.ext.has_inout_fns,
+                        L0FrameIndex.empty(),
+                        true
+                    )
                 }
                 false
             }
@@ -777,7 +783,7 @@ pure fn expr_only_depends_on_ident(
     arena syntax.AstArena,
     eid syntax.ExprId,
     only_ident Text,
-    const_names List[Text]
+    env L0Env
 ) Bool {
     var vars List[Text] = []
     if collect_expr_var_deps(arena, eid, vars, 0) {
@@ -786,7 +792,7 @@ pure fn expr_only_depends_on_ident(
     var i = 0
     while i < len(vars) {
         let rt = key_root_ident(vars[i])
-        if rt != only_ident && !list_has_text(const_names, rt) {
+        if rt != only_ident && !env.has_const_name(rt) {
             return false
         }
         i = v_inc(i)
@@ -810,7 +816,7 @@ pub pure fn project_assumed_disjs_to_call_env(
     while ai < len(env.ext.assumed_disjs) {
         let ad = env.ext.assumed_disjs[ai]
         if !ad.has_unknown && len(ad.subst_names) == 1 && len(ad.subst_exprs) == 1
-            && expr_only_depends_on_ident(arena, ad.expr, ad.subst_names[0], env.const_names) {
+            && expr_only_depends_on_ident(arena, ad.expr, ad.subst_names[0], env) {
             match expr_arr_key_in_env(arena, ad.subst_exprs[0], env) {
                 Some(src_k) => {
                     let src_root = key_root_ident(src_k)
@@ -866,11 +872,11 @@ pub pure fn project_assumed_disjs_to_call_env(
                                 if !collides {
                                     call_env.set(src_k, env.get(src_k))
                                     call_env.set_sym_lin(pnames[pi], LinExpr.var_term(src_k))
-                                    if list_has_text(env.ext.int_scalar_vars, src_k) {
+                                    if env.is_int_scalar_var(src_k) {
                                         call_env.record_var_type_tags(
                                             src_k,
                                             true,
-                                            list_has_text(env.ext.i64_vars, src_k),
+                                            env.is_i64_var(src_k),
                                             false,
                                             false
                                         )
@@ -1167,7 +1173,7 @@ impl L0Verifier {
         var has_req = false
         var ci = 0
         while ci < len(clauses) {
-            if classify_fn_clause(self.source, arena, clauses[ci]).tag() == FnClauseKind.FnRequires.tag() {
+            if self.classify_clause(arena, clauses[ci]).tag() == FnClauseKind.FnRequires.tag() {
                 has_req = true
                 break
             }
@@ -1266,7 +1272,7 @@ impl L0Verifier {
         ci = 0
         while ci < len(clauses) {
             let cid = clauses[ci]
-            if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnRequires.tag() {
+            if self.classify_clause(arena, cid).tag() == FnClauseKind.FnRequires.tag() {
                 let res = self.verify_pred_expr(
                     arena, cid, true, call_env, syntax.ExprId.none(), Interval.top(), false, types, 0
                 )

@@ -79,82 +79,124 @@ impl FnSummaryAnalyzer {
             ci = v_inc(ci)
         }
 
+        let slen = source.len()
         var out List[PrivateFnSummary] = []
         let n = len(cands)
         var done = List.filled(if n > 0 { n } else { 1 }, false)
-        var is_rec_flags List[Bool] = []
+        // Build O(1) integer call-graph adjacency (`out_adj` & `rev_adj`) once from `edges`
+        var out_adj List[List[Int]] = []
+        var rev_adj List[List[Int]] = []
+        var ai = 0
+        while ai < n {
+            out_adj.push([])
+            rev_adj.push([])
+            ai = v_inc(ai)
+        }
+        var ei = 0
+        while ei < len(edges) {
+            let u = usage.find_idx(edges[ei].caller)
+            let v = usage.find_idx(edges[ei].callee)
+            if u >= 0 && u < len(out_adj) && v >= 0 && v < len(rev_adj) {
+                var dup = false
+                var di = 0
+                while di < len(out_adj[u]) {
+                    if out_adj[u][di] == v {
+                        dup = true
+                        break
+                    }
+                    di = v_inc(di)
+                }
+                if !dup {
+                    out_adj[u].push(v)
+                    rev_adj[v].push(u)
+                }
+            }
+            ei = v_inc(ei)
+        }
+        // O(V * reachable) stamped-integer BFS cycle detection (zero string compares!)
+        var is_rec_flags = List.filled(if n > 0 { n } else { 1 }, false)
+        var vis_stamp = List.filled(if n > 0 { n } else { 1 }, 0)
         var ri = 0
-        while ri < n {
-            let rnm = cands[ri].qualified_name
-            is_rec_flags.push(fn_can_reach(edges, rnm, rnm, [rnm], 0))
+        while ri < n && ri < len(is_rec_flags) {
+            let stamp = v_inc(ri)
+            var queue List[Int] = [ri]
+            var qh = 0
+            var found_cyc = false
+            while qh < len(queue) && !found_cyc {
+                let cur = queue[qh]
+                qh = v_inc(qh)
+                if cur >= 0 && cur < len(out_adj) {
+                    var ki = 0
+                    while ki < len(out_adj[cur]) {
+                        let nxt = out_adj[cur][ki]
+                        if nxt == ri {
+                            found_cyc = true
+                            break
+                        }
+                        if nxt >= 0 && nxt < len(vis_stamp) && vis_stamp[nxt] != stamp {
+                            vis_stamp[nxt] = stamp
+                            queue.push(nxt)
+                        }
+                        ki = v_inc(ki)
+                    }
+                }
+            }
+            is_rec_flags[ri] = found_cyc
             ri = v_inc(ri)
         }
-        var round = 0
-        while round <= n {
-            var progressed = false
-            var idx = 0
-            while idx < n && idx < len(done) {
-                if !done[idx] {
-                    let c = cands[idx]
-                    let is_rec = if idx < len(is_rec_flags) { is_rec_flags[idx] } else { true }
-                    var ready = true
-                    if !is_rec {
-                        var ei = 0
-                        while ei < len(edges) {
-                            if edges[ei].caller == c.qualified_name {
-                                let cal = edges[ei].callee
-                                var cj = 0
-                                while cj < n && cj < len(done) {
-                                    if cands[cj].qualified_name == cal && !done[cj] {
-                                        ready = false
-                                    }
-                                    cj = v_inc(cj)
-                                }
+        // O(V + E) deterministic topological emission using `rem_deps` + reverse-edge updates
+        var rem_deps = List.filled(if n > 0 { n } else { 1 }, 0)
+        var di0 = 0
+        while di0 < n && di0 < len(out_adj) && di0 < len(rem_deps) && di0 < len(is_rec_flags) {
+            rem_deps[di0] = if is_rec_flags[di0] { 0 } else { len(out_adj[di0]) }
+            di0 = v_inc(di0)
+        }
+        var ready_q List[Int] = []
+        var rqi = 0
+        while rqi < n && rqi < len(rem_deps) {
+            if rem_deps[rqi] == 0 { ready_q.push(rqi) }
+            rqi = v_inc(rqi)
+        }
+        var rqh = 0
+        while rqh < len(ready_q) {
+            let idx = ready_q[rqh]
+            rqh = v_inc(rqh)
+            if idx >= 0 && idx < n && idx < len(done) && !done[idx] {
+                done[idx] = true
+                let c = cands[idx]
+                let is_rec = if idx < len(is_rec_flags) { is_rec_flags[idx] } else { true }
+                let sum = synthesize_single_summary(
+                    arena, c, types, frames, out, source, slen, is_rec,
+                    usage.get_calls(c.qualified_name), usage.get_escapes(c.qualified_name)
+                )
+                out.push(sum)
+                if idx < len(rev_adj) {
+                    var rvi = 0
+                    while rvi < len(rev_adj[idx]) {
+                        let caller = rev_adj[idx][rvi]
+                        if caller >= 0 && caller < len(rem_deps) && caller < len(done) && !done[caller] {
+                            if rem_deps[caller] > 0 {
+                                rem_deps[caller] = v_dec(rem_deps[caller])
+                                if rem_deps[caller] == 0 { ready_q.push(caller) }
                             }
-                            ei = v_inc(ei)
                         }
-                    }
-                    if ready {
-                        done[idx] = true
-                        progressed = true
-                        let sum = synthesize_single_summary(
-                            arena,
-                            c,
-                            types,
-                            frames,
-                            out,
-                            source,
-                            is_rec,
-                            usage.get_calls(c.qualified_name),
-                            usage.get_escapes(c.qualified_name)
-                        )
-                        out.push(sum)
+                        rvi = v_inc(rvi)
                     }
                 }
-                idx = v_inc(idx)
             }
-            if !progressed {
-                var k = 0
-                while k < n && k < len(done) {
-                    if !done[k] {
-                        done[k] = true
-                        let c = cands[k]
-                        out.push(PrivateFnSummary.ineligible(
-                                c.fn_name,
-                                c.qualified_name,
-                                c.owner_ty,
-                                "cyclic call graph (fail-closed)",
-                                true,
-                                attrs_has(c.decl.attrs, "verify.opaque"),
-                                usage.get_calls(c.qualified_name),
-                                usage.get_escapes(c.qualified_name)
-                        ))
-                    }
-                    k = v_inc(k)
-                }
-                break
+        }
+        var k = 0
+        while k < n && k < len(done) {
+            if !done[k] {
+                done[k] = true
+                let c = cands[k]
+                out.push(PrivateFnSummary.ineligible(
+                        c.fn_name, c.qualified_name, c.owner_ty, "cyclic call graph (fail-closed)",
+                        true, attrs_has(c.decl.attrs, "verify.opaque"),
+                        usage.get_calls(c.qualified_name), usage.get_escapes(c.qualified_name)
+                ))
             }
-            round = v_inc(round)
+            k = v_inc(k)
         }
         out
     }
@@ -627,6 +669,7 @@ pure fn synthesize_single_summary(
     frames List[FnFrameSummary],
     known List[PrivateFnSummary],
     source Text,
+    source_len Int,
     is_recursive Bool,
     call_count Int,
     escapes_as_value Bool
@@ -728,7 +771,7 @@ pure fn synthesize_single_summary(
     var rci = 0
     while rci < len(d.clauses) {
         let cid = d.clauses[rci]
-        if classify_fn_clause(source, arena, cid).tag() == FnClauseKind.FnRequires.tag() {
+        if classify_fn_clause_len(source, source_len, arena, cid).tag() == FnClauseKind.FnRequires.tag() {
             preconds.push(HelperPrecond {
                     kind = PrecondKind.PreExplicit
                     param_idx = -1

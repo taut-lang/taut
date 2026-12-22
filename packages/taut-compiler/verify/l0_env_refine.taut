@@ -1326,7 +1326,7 @@ impl L0Verifier {
             let is_ens = if ci < len(md.clause_kinds) {
                 md.clause_kinds[ci] == "ensures"
             } else {
-                classify_fn_clause(self.source, arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
+                self.classify_clause(arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
             }
             if is_ens {
                 refine_env_from_cond_subst(arena, md.clauses[ci], true, snames, sexprs, [], [], env, 0)
@@ -1353,19 +1353,29 @@ pub pure fn pure_bool_call_key(
         Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExIdent.tag() { fe.text } else { "" }
         None => ""
     }
-    if fname.is_empty() || !list_has_text(env.ext.non_inout_fns, fname) || list_has_text(env.ext.has_inout_fns, fname) {
-        return None
-    }
-    var is_pure_decl = false
-    var di = 0
-    while di < len(arena.decls) {
-        let d = arena.decls[di]
-        if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fname {
-            if d.is_pure && !d.is_unsafe { is_pure_decl = true } else { return None }
+    if fname.is_empty() { return None }
+    if env.consts.fn_meta_loaded {
+        if env.consts.non_inout_idx.get(fname) < 0 || env.consts.has_inout_idx.get(fname) >= 0 {
+            return None
         }
-        di = v_inc(di)
+        if env.consts.pure_fn_idx.get(fname) < 0 {
+            return None
+        }
+    } else {
+        if !list_has_text(env.ext.non_inout_fns, fname) || list_has_text(env.ext.has_inout_fns, fname) {
+            return None
+        }
+        var is_pure_decl = false
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fname {
+                if d.is_pure && !d.is_unsafe { is_pure_decl = true } else { return None }
+            }
+            di = v_inc(di)
+        }
+        if !is_pure_decl { return None }
     }
-    if !is_pure_decl { return None }
     var key = "#call:" ++ fname ++ "|"
     var ai = 0
     while ai < len(cn.args) {
