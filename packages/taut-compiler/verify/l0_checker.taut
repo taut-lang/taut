@@ -923,8 +923,8 @@ impl L0Verifier {
                 && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start
                 && !list_has_text(self.verified_ensures_fns, qualified_fn) {
                 self.verified_ensures_fns.push(qualified_fn)
-            } else if len(ens_clauses) > 0
-                && (self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
+            } else if (len(self.diagnostics) > fn_diag_start
+                || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
                 && !list_has_text(self.failed_ensures_fns, qualified_fn) {
                 self.failed_ensures_fns.push(qualified_fn)
             }

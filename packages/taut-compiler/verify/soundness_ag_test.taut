@@ -308,3 +308,53 @@ pub fn test_ag_mvs_value_independence_and_invalidation() {
     )
     bad_loop.assert_rejected_contract()
 }
+
+@test
+pub fn test_ag_parity_algebra_and_const_modulo() {
+    let hdr = "pub alias Odd = Int64 where self % 2 != 0\npub alias Even = Int64 where self % 2 == 0\n"
+
+    // Positive: exact `date-record` preset pattern (non-strict overflow as in Playground)
+    let preset_src = hdr ++ "pub pure fn add_odds(a Odd, b Odd) Even { a + b }\npub fn main() Int { let sum Even = add_odds(3, 5); sum }\n"
+    let r_preset = PureVerifier.check_source(preset_src, false)
+    testing.assert_true(r_preset.ok, "date-record add_odds(3, 5) Even must pass")
+
+    // Positive: full parity algebra (+, -, *, unary -, if-cond refinement, compound assign, const mod)
+    let algebra_ok = hdr
+        ++ "pub pure fn add_odds(a Odd, b Odd) Even requires a >= -100 && a <= 100 && b >= -100 && b <= 100 ensures result >= -200 && result <= 200 { a + b }\n"
+        ++ "pub pure fn add_evens(a Even, b Even) Even requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a + b }\n"
+        ++ "pub pure fn add_oe(a Odd, b Even) Odd requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a + b }\n"
+        ++ "pub pure fn sub_oo(a Odd, b Odd) Even requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a - b }\n"
+        ++ "pub pure fn sub_eo(a Even, b Odd) Odd requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a - b }\n"
+        ++ "pub pure fn mul_ex(a Even, x Int) Even requires a >= -100 && a <= 100 && x >= -100 && x <= 100 { a * x }\n"
+        ++ "pub pure fn mul_xe(x Int, a Even) Even requires a >= -100 && a <= 100 && x >= -100 && x <= 100 { x * a }\n"
+        ++ "pub pure fn mul_oo(a Odd, b Odd) Odd requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a * b }\n"
+        ++ "pub pure fn neg_o(a Odd) Odd requires a >= -100 && a <= 100 { -a }\n"
+        ++ "pub pure fn neg_e(a Even) Even requires a >= -100 && a <= 100 { -a }\n"
+        ++ "pub pure fn branch_parity(x Int) Even requires x >= -100 && x <= 100 { if x % 2 == 0 { x } else { x + 1 } }\n"
+        ++ "pub pure fn ok_use() Even { var v Even = add_odds(3, 5); v += 2; v -= 4; v *= 3; let _n Odd = -3; v }\n"
+    let r_alg = PureVerifier.check_source(algebra_ok, true)
+    testing.assert_true(r_alg.ok, "sound parity algebra + compound assign + branch refinement must pass")
+
+    // Negative controls: all unsound parity / modulo claims MUST fail closed with E0411/E0414
+    let negatives = [
+        AgCase.of("add_odds(3, 4) even arg", hdr ++ "pub pure fn add_odds(a Odd, b Odd) Even { a + b }\npub pure fn bad() Even { add_odds(3, 4) }"),
+        AgCase.of("let x Odd = 4", hdr ++ "pub pure fn bad() Int { let x Odd = 4; x }"),
+        AgCase.of("let x Even = 3", hdr ++ "pub pure fn bad() Int { let x Even = 3; x }"),
+        AgCase.of("Odd + Even claimed Even", hdr ++ "pub pure fn bad(a Odd, b Even) Even { a + b }"),
+        AgCase.of("Odd + Odd claimed Odd", hdr ++ "pub pure fn bad(a Odd, b Odd) Odd { a + b }"),
+        AgCase.of("Odd + Unknown claimed Even", hdr ++ "pub pure fn bad(a Odd, b Int) Even { a + b }"),
+        AgCase.of("Odd * Unknown claimed Even", hdr ++ "pub pure fn bad(a Odd, b Int) Even { a * b }"),
+        AgCase.of("let bad Odd = add_odds(3, 5)", hdr ++ "pub pure fn add_odds(a Odd, b Odd) Even { a + b }\npub pure fn bad() Int { let x Odd = add_odds(3, 5); x }"),
+        AgCase.of("var Even += 1", hdr ++ "pub pure fn bad() Even { var x Even = 2; x += 1; x }"),
+        AgCase.of("self-recursive fake_even", hdr ++ "pub pure fn fake_even(x Int) Even { fake_even(x) }"),
+        AgCase.of("Odd claimed % 2 == 1 without >= 0", hdr ++ "pub pure fn bad(a Odd) Int ensures result % 2 == 1 { a }"),
+    ]
+    for c in negatives {
+        let res = PureVerifier.check_source(c.source, false)
+        testing.assert_true(!res.ok, "FALSE GREEN — expected parity reject for: " ++ c.name)
+        testing.assert_true(
+            res.has_code(DiagCode.E0411) || res.has_code(DiagCode.E0414),
+            "expected E0411/E0414 parity diag for: " ++ c.name
+        )
+    }
+}

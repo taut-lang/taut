@@ -1432,6 +1432,7 @@ impl L0Verifier {
             refine_env_from_cond(arena, oblig.where_expr, true, w_env, 0)
             let wiv = w_env.get("self")
             if !wiv.is_top() && !wiv.empty { env.set(pname, env.get(pname).intersect(wiv)) }
+            env.record_parity(pname, extract_parity_from_where(arena, oblig.where_expr, "self", 0))
             var ni = 0
             while ni < len(w_env.ne_consts) {
                 if w_env.ne_consts[ni].name == "self" { env.add_ne_const(pname, w_env.ne_consts[ni].val) }

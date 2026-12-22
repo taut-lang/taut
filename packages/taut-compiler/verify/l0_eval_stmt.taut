@@ -425,6 +425,7 @@ impl L0Verifier {
                                         }
                                         env.mark_mutated(ln.text)
                                         env.invalidate_dotted_under(ln.text)
+                                        env.clear_parity(ln.text)
                                         if assign_rhs_finite {
                                             env.add_finite(ln.text)
                                         } else {
@@ -546,17 +547,6 @@ impl L0Verifier {
                                                 st.span
                                             )
                                             env.set(ln.text, next_iv)
-                                            self.check_ident_assign_ag(
-                                                arena,
-                                                ln.text,
-                                                st.assign_op,
-                                                st.expr,
-                                                next_iv,
-                                                pre_assign_env,
-                                                env,
-                                                types,
-                                                st.span
-                                            )
                                             if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
                                                 && rhs_iv.lo == 1 && rhs_iv.hi == 1 {
                                                 env.demote_lt_to_le_on_inc(ln.text)
@@ -569,6 +559,17 @@ impl L0Verifier {
                                             } else {
                                                 env.clear_var_len_bounds(ln.text)
                                             }
+                                            self.check_ident_assign_ag(
+                                                arena,
+                                                ln.text,
+                                                st.assign_op,
+                                                st.expr,
+                                                next_iv,
+                                                pre_assign_env,
+                                                env,
+                                                types,
+                                                st.span
+                                            )
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
                                             let r = env.get(ln.text).sub(rhs_iv)
                                             self.check_assign_ovf(
@@ -581,6 +582,12 @@ impl L0Verifier {
                                                 st.span
                                             )
                                             env.set(ln.text, r.iv)
+                                            if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
+                                                && rhs_iv.lo >= 1 {
+                                                env.promote_le_to_lt_on_dec(ln.text)
+                                            } else {
+                                                env.clear_var_len_bounds(ln.text)
+                                            }
                                             self.check_ident_assign_ag(
                                                 arena,
                                                 ln.text,
@@ -592,12 +599,6 @@ impl L0Verifier {
                                                 types,
                                                 st.span
                                             )
-                                            if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
-                                                && rhs_iv.lo >= 1 {
-                                                env.promote_le_to_lt_on_dec(ln.text)
-                                            } else {
-                                                env.clear_var_len_bounds(ln.text)
-                                            }
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignMul.tag() {
                                             let r = env.get(ln.text).mul(rhs_iv)
                                             self.check_assign_ovf(
@@ -628,6 +629,17 @@ impl L0Verifier {
                                             }
                                             env.clear_var_len_bounds(ln.text)
                                             env.set(ln.text, Interval.top())
+                                            self.check_ident_assign_ag(
+                                                arena,
+                                                ln.text,
+                                                st.assign_op,
+                                                st.expr,
+                                                Interval.top(),
+                                                pre_assign_env,
+                                                env,
+                                                types,
+                                                st.span
+                                            )
                                         }
                                     } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
                                         if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {

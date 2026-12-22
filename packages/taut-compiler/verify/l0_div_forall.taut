@@ -404,6 +404,12 @@ impl L0Verifier {
         allow_result Bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
+        match self.verify_const_mod_and_parity_pred(
+            arena, lhs_eid, rhs_eid, op_tag, env, ret_eid, allow_result, types
+        ) {
+            Some(pr) => { return Some(pr) }
+            None => {}
+        }
         // Case 1: `result % d == 0` or `var % d == 0` (`((n + 7) / 8) * 8 % 8 == 0`)
         if op_tag == syntax.BinOpKind.BinEq.tag() {
             match eval_const_int_in_env(arena, rhs_eid, env, 0) {

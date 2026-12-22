@@ -801,6 +801,14 @@ impl L0Verifier {
             }
             w_env.set("self", val_iv)
             w_env.record_var_type_tags("self", true, true, false, false)
+            let val_p = if val_eid.is_some() {
+                self.eval_expr_parity(arena, val_eid, env, types, 0)
+            } else if val_iv.is_point() {
+                Parity.from_const(val_iv.lo)
+            } else {
+                env.get_parity(var_name)
+            }
+            w_env.record_parity("self", val_p)
             if val_eid.is_some() {
                 match extract_ident_or_raw_in_env(arena, val_eid, env) {
                     Some(vk) => {
@@ -888,6 +896,18 @@ impl L0Verifier {
         if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() && rhs_eid.is_some() {
             self.check_escaped_record_wheres(arena, rhs_eid, pre_env, types, sp)
         }
+        let next_p = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+            self.eval_expr_parity(arena, rhs_eid, pre_env, types, 0)
+        } else if assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag()
+            || assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+            pre_env.get_parity(vname).add(self.eval_expr_parity(arena, rhs_eid, pre_env, types, 0))
+        } else if assign_op.tag() == syntax.AssignOpKind.AssignMul.tag() {
+            pre_env.get_parity(vname).mul(self.eval_expr_parity(arena, rhs_eid, pre_env, types, 0))
+        } else {
+            Parity.Unknown
+        }
+        env.clear_parity(vname)
+        env.record_parity(vname, next_p)
         let oblig = ag_oblig_for_name_elem(
             arena,
             self.lookup_active_var_ty(vname),
@@ -898,10 +918,13 @@ impl L0Verifier {
         )
         if !oblig.has_any() { return }
         let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
+        let chk_env = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { pre_env } else { env }
         let lbl = "assignment to `" ++ vname ++ "` (`" ++ oblig.display_name ++ "`)"
-        if self.check_ag_value_against_oblig(arena, vname, val_e, next_iv, oblig, pre_env, types, lbl, sp)
-            && oblig.need_nonzero {
-            env.add_ne_const(vname, 0)
+        if self.check_ag_value_against_oblig(arena, vname, val_e, next_iv, oblig, chk_env, types, lbl, sp) {
+            if oblig.need_nonzero { env.add_ne_const(vname, 0) }
+            if oblig.where_expr.is_some() {
+                env.record_parity(vname, extract_parity_from_where(arena, oblig.where_expr, "self", 0))
+            }
         }
     }
 
@@ -1178,6 +1201,7 @@ impl L0Verifier {
         inout env L0Env,
         types TypeTable
     ) {
+        env.record_parity(vname, self.eval_expr_parity(arena, init_eid, pre_env, types, 0))
         let en = match arena_get_expr(arena, init_eid) { Some(n) => n, None => { return } }
         if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(en.arms) == 2 {
             let a0 = en.arms[0]; let a1 = en.arms[1]
@@ -1308,5 +1332,109 @@ impl L0Verifier {
             }
             bfi = v_inc(bfi)
         }
+    }
+
+    pub pure fn verify_const_mod_and_parity_pred(
+        self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        op_tag UInt8,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        allow_result Bool,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        var mod_eid = syntax.ExprId.none()
+        var r_opt Option[Int] = None
+        var eff_op = op_tag
+        match arena_get_expr(arena, lhs_eid) {
+            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && ln.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+                mod_eid = lhs_eid
+                r_opt = eval_const_int_in_env(arena, rhs_eid, env, 0)
+            }
+            None => {}
+        }
+        if !mod_eid.is_some() {
+            match arena_get_expr(arena, rhs_eid) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && rn.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+                    mod_eid = rhs_eid
+                    r_opt = eval_const_int_in_env(arena, lhs_eid, env, 0)
+                    eff_op = if op_tag == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGt.tag() }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGe.tag() }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLt.tag() }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLe.tag() }
+                    else { op_tag }
+                }
+                None => {}
+            }
+        }
+        let r = match r_opt { Some(v) => v, None => { return None } }
+        let mn = match arena_get_expr(arena, mod_eid) { Some(n) => n, None => { return None } }
+        let k = match eval_const_int_in_env(arena, mn.rhs, env, 0) { Some(v) => v, None => { return None } }
+        if k == 0 { return None }
+        let target_eid = if allow_result && expr_is_ident_named(arena, mn.lhs, "result") && ret_eid.is_some() {
+            ret_eid
+        } else {
+            mn.lhs
+        }
+        match eval_const_int_in_env(arena, target_eid, env, 0) {
+            Some(c) => if !(c == VERIFY_I64_MIN && k == -1) {
+                let rem = safe_i64_rem(c, k)
+                let ok = if eff_op == syntax.BinOpKind.BinEq.tag() { rem == r }
+                else if eff_op == syntax.BinOpKind.BinNe.tag() { rem != r }
+                else if eff_op == syntax.BinOpKind.BinLt.tag() { rem < r }
+                else if eff_op == syntax.BinOpKind.BinLe.tag() { rem <= r }
+                else if eff_op == syntax.BinOpKind.BinGt.tag() { rem > r }
+                else if eff_op == syntax.BinOpKind.BinGe.tag() { rem >= r }
+                else { return None }
+                return Some(
+                    if ok { AtomicCheckRes.proved(ProofTier.TierL0Interval, "exact constant modulo proved", false) }
+                    else { AtomicCheckRes.refuted("exact constant modulo refuted") }
+                )
+            }
+            None => {}
+        }
+        if (k == 2 || k == -2)
+            && (eff_op == syntax.BinOpKind.BinEq.tag() || eff_op == syntax.BinOpKind.BinNe.tag()) {
+            var p = self.eval_expr_parity(arena, target_eid, env, types, 0)
+            if p.tag() == Parity.Unknown.tag() && allow_result && expr_is_ident_named(arena, mn.lhs, "result") {
+                p = env.get_parity("$result")
+            }
+            let is_eq = eff_op == syntax.BinOpKind.BinEq.tag()
+            match p {
+                Parity.Even => {
+                    let holds = if is_eq { r == 0 } else { r != 0 }
+                    return Some(
+                        if holds {
+                            AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "even parity proves modulo-2 predicate",
+                                false
+                            )
+                        }
+                        else { AtomicCheckRes.refuted("even parity refutes modulo-2 predicate") }
+                    )
+                }
+                Parity.Odd => {
+                    if r == 0 {
+                        return Some(
+                            if is_eq { AtomicCheckRes.refuted("odd parity refutes % 2 == 0") }
+                            else { AtomicCheckRes.proved(ProofTier.TierL0Interval, "odd parity proves % 2 != 0", false) }
+                        )
+                    }
+                    if r != 1 && r != -1 {
+                        return Some(
+                            if is_eq { AtomicCheckRes.refuted("modulo-2 remainder cannot equal constant") }
+                            else { AtomicCheckRes.proved(ProofTier.TierL0Interval, "modulo-2 remainder cannot equal constant", false) }
+                        )
+                    }
+                }
+                Parity.Unknown => {}
+            }
+        }
+        None
     }
 }
