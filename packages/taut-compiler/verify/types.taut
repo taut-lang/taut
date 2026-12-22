@@ -605,6 +605,7 @@ pub record TypeTable {
     pub distincts          List[DistinctInfo]
     pub methods            List[MethodInfo]
     pub fns                List[FnSigInfo]
+    pub generic_decls      List[GenericDeclEntry]
     record_idx             StrIndex
     enum_idx               StrIndex
     distinct_idx           StrIndex
@@ -627,6 +628,7 @@ impl TypeTable {
             distincts = []
             methods = []
             fns = []
+            generic_decls = []
             record_idx = StrIndex.new()
             enum_idx = StrIndex.new()
             distinct_idx = StrIndex.new()
@@ -659,6 +661,8 @@ impl TypeTable {
         discard tbl.intern_prim(TyKind.TyError, "<error>")
         discard tbl.intern_prim(TyKind.TyInt64, "ISize")
         discard tbl.intern_prim(TyKind.TyUInt64, "USize")
+        discard tbl.intern_prim(TyKind.TyFloat32, "Float16")
+        discard tbl.intern_prim(TyKind.TyFloat32, "BFloat16")
         tbl
     }
 
@@ -787,11 +791,16 @@ impl TypeTable {
     pub pure fn find_record(self, name Text) Option[RecordInfo] {
         let hit = self.record_idx.get(name)
         if hit >= 0 && hit < len(self.records) { return Some(self.records[hit]) }
-        if self.record_idx.indexed_len == len(self.records) { return None }
-        var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
-        while i < len(self.records) {
-            if self.records[i].name == name { return Some(self.records[i]) }
-            i = v_inc(i)
+        if self.record_idx.indexed_len < len(self.records) {
+            var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
+            while i < len(self.records) {
+                if self.records[i].name == name { return Some(self.records[i]) }
+                i = v_inc(i)
+            }
+        }
+        if name.contains("[") {
+            let base = strip_generic_inst_args(name)
+            if base != name { return self.find_record(base) }
         }
         None
     }
@@ -815,11 +824,16 @@ impl TypeTable {
     pub pure fn find_enum(self, name Text) Option[EnumInfo] {
         let hit = self.enum_idx.get(name)
         if hit >= 0 && hit < len(self.enums) { return Some(self.enums[hit]) }
-        if self.enum_idx.indexed_len == len(self.enums) { return None }
-        var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
-        while i < len(self.enums) {
-            if self.enums[i].name == name { return Some(self.enums[i]) }
-            i = v_inc(i)
+        if self.enum_idx.indexed_len < len(self.enums) {
+            var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
+            while i < len(self.enums) {
+                if self.enums[i].name == name { return Some(self.enums[i]) }
+                i = v_inc(i)
+            }
+        }
+        if name.contains("[") {
+            let base = strip_generic_inst_args(name)
+            if base != name { return self.find_enum(base) }
         }
         None
     }
@@ -851,11 +865,16 @@ impl TypeTable {
     pub pure fn find_method(self, owner Text, mname Text) Option[MethodInfo] {
         let hit = self.method_idx.get(owner, mname)
         if hit >= 0 && hit < len(self.methods) { return Some(self.methods[hit]) }
-        if self.method_idx.indexed_len == len(self.methods) { return None }
-        var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
-        while i < len(self.methods) {
-            if self.methods[i].owner == owner && self.methods[i].name == mname { return Some(self.methods[i]) }
-            i = v_inc(i)
+        if self.method_idx.indexed_len < len(self.methods) {
+            var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
+            while i < len(self.methods) {
+                if self.methods[i].owner == owner && self.methods[i].name == mname { return Some(self.methods[i]) }
+                i = v_inc(i)
+            }
+        }
+        if owner.contains("[") {
+            let base = strip_generic_inst_args(owner)
+            if base != owner { return self.find_method(base, mname) }
         }
         None
     }
@@ -864,7 +883,8 @@ impl TypeTable {
         if name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "Int64"
             || name == "UInt8" || name == "Byte" || name == "UInt16" || name == "UInt32" || name == "UInt64"
             || name == "ISize" || name == "USize"
-            || name == "Float" || name == "Float32" || name == "Float64" || name == "Bool"
+            || name == "Float" || name == "Float32" || name == "Float64" || name == "Float16" || name == "BFloat16"
+            || name == "Bool"
             || name == "Text" || name == "Bytes" || name == "Unit" || name == "List" || name == "Map"
             || name == "Option" || name == "Result" || name == "GhostSeq" || name == "GhostMap"
             || name == "GhostSet" || name == "GhostMultiset" {
@@ -920,6 +940,8 @@ impl TypeTable {
         if name == "USize" { return SemTypeId.from(18) }
         if name == "Float" || name == "Float64" { return SemTypeId.from(12) }
         if name == "Float32" { return SemTypeId.from(13) }
+        if name == "Float16" { return SemTypeId.from(19) }
+        if name == "BFloat16" { return SemTypeId.from(20) }
         if name == "Text" { return SemTypeId.from(14) }
         if name == "Bytes" { return SemTypeId.from(15) }
         match self.find_record(name) {
@@ -1228,6 +1250,7 @@ pub record VerifiedHir {
     pub types               TypeTable
     pub expr_types          List[ExprTypeEntry]
     pub resolved_calls      List[ResolvedCallEntry]
+    pub call_bindings       List[CallBindingEntry]
     pub proved_sites        List[ProvedSiteEntry]
     pub frames              List[FnFrameSummary]
     pub effects             List[FnEffectSummary]
@@ -1243,6 +1266,7 @@ impl VerifiedHir {
             types = types
             expr_types = []
             resolved_calls = []
+            call_bindings = []
             proved_sites = []
             frames = []
             effects = []

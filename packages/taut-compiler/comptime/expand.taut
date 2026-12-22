@@ -1222,6 +1222,7 @@ impl ComptimeExpander {
                 ntargs.push(ComptimeExpander.expand_in_type(ev, m, e.type_args[tai], ct_step_inc(depth))?)
                 tai = ct_step_inc(tai)
             }
+            let ngargs = ComptimeExpander.expand_in_generic_args(ev, m, e.generic_args, ct_step_inc(depth))?
             var nargs List[syntax.ExprId] = []
             var ai = 0
             while ai < len(spliced_args) {
@@ -1233,6 +1234,7 @@ impl ComptimeExpander {
                 var ne = ev.ctx.arena.exprs[idx]
                 ne.lhs = nlhs
                 ne.type_args = ntargs
+                ne.generic_args = ngargs
                 ne.args = nargs
                 ne.arg_names = new_names
                 ev.ctx.arena.exprs[idx] = ne
@@ -1305,6 +1307,7 @@ impl ComptimeExpander {
             ntargs.push(ComptimeExpander.expand_in_type(ev, m, e.type_args[tai], ct_step_inc(depth))?)
             tai = ct_step_inc(tai)
         }
+        let ngargs = ComptimeExpander.expand_in_generic_args(ev, m, e.generic_args, ct_step_inc(depth))?
         // Quantifiers (`forall`/`exists`): expand domains in outer scope, then push quantifier binders
         // into `runtime_locals` while expanding triggers & body (`R4 qshadow`, `lamMacro`/`arraytyp`)!
         if e.kind.tag() == syntax.ExprKind.ExForall.tag() || e.kind.tag() == syntax.ExprKind.ExExists.tag() {
@@ -1403,6 +1406,7 @@ impl ComptimeExpander {
             ne.ty = nty
             ne.param_types = nptys
             ne.type_args = ntargs
+            ne.generic_args = ngargs
             ne.lhs = nlhs
             ne.rhs = nrhs
             ne.cond = ncond

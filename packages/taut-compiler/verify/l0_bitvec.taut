@@ -1083,13 +1083,13 @@ impl L0Verifier {
         let tid = self.infer_l0_ty_id(arena, eid, types, depth)
         let tn = types.get(tid).name
         if !tn.is_empty() && tn != "Any" {
-            return tn
+            return strip_generic_inst_args(tn)
         }
         match arena_get_expr(arena, eid) {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let lt = self.lookup_active_var_ty(en.text)
-                    if !lt.is_empty() { return lt }
+                    if !lt.is_empty() { return strip_generic_inst_args(lt) }
                     if types.is_known_type_name(en.text) { return en.text }
                 }
                 var tmp_re = L0Env.new()

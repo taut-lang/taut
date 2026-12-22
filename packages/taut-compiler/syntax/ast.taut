@@ -511,6 +511,25 @@ pub enum DeclKind {
     DkMacroCall = 14
 }
 
+/// Kind of generic parameter declared inside `[...]` (`is_variadic` is orthogonal!).
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum GenericParamKind {
+    GpType = 0
+    GpConst = 1
+    GpEffect = 2
+}
+
+/// Kind of structured generic argument passed inside `[...]` in BOTH type & expression positions.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum GenericArgKind {
+    GaType = 0
+    GaConst = 1
+    GaPackSpread = 2
+    GaComptimeSplice = 3
+}
+
 // ============================================================================
 // Core Source Span, Token, and Diagnostic Records
 // ============================================================================
@@ -617,11 +636,49 @@ pub record AttrNode {
     pub span      Span
 }
 
+/// Structured generic parameter declaration preserving kind (`Type|Const|Effect`),
+/// orthogonal `is_variadic`, keyword-only `named_only` (from `, *,` or post-pack),
+/// bounds/const-type, and optional default type/expression.
+pub record GenericParamNode {
+    pub name          Text
+    pub kind          GenericParamKind
+    pub is_variadic   Bool
+    pub named_only    Bool
+    pub bound_text    Text
+    pub const_ty      TypeId
+    pub has_def       Bool
+    pub def_type      TypeId
+    pub def_expr      ExprId
+    pub comptime_expr ExprId
+    pub span          Span
+}
+
+/// Structured generic argument unified across BOTH type position (`Matrix[3, 4, DType = Float16]`)
+/// and expression position (`f[DType = Float16](...)`) with zero `__named_type:` string wrapping.
+pub record GenericArgNode {
+    pub label      Option[Text]
+    pub kind       GenericArgKind
+    pub ty         TypeId
+    pub const_expr ExprId
+    pub span       Span
+}
+
+impl GenericArgNode {
+    pub pure fn label_text(self) Text {
+        self.label ?? ""
+    }
+
+    pub pure fn is_named(self) Bool {
+        self.label.is_some()
+    }
+}
+
 pub record ParsedTypeParams {
     pub type_params        List[Text]
     pub type_param_bounds  List[Text]
     pub type_param_splices List[ExprId]
     pub effect_params      List[Text]
+    pub generic_params     List[GenericParamNode]
 }
 
 pub record ParsedCallArgs {
@@ -634,8 +691,10 @@ pub record ParamNode {
     pub ty            TypeId
     pub is_inout      Bool
     pub is_var        Bool
+    pub named_only    Bool
     pub has_def       Bool
     pub def_expr      ExprId
+    pub where_expr    ExprId
     pub doc           Text
     pub comptime_expr ExprId
     pub span          Span
@@ -675,15 +734,16 @@ pub record MatchArmNode {
 }
 
 pub record TypeNode {
-    pub id          NodeId
-    pub kind        TypeKind
-    pub name        Text
-    pub args        List[TypeId]
-    pub param_inout List[Bool]
-    pub ret_ty      TypeId
-    pub arr_len     ExprId
-    pub effects     List[Text]
-    pub span        Span
+    pub id           NodeId
+    pub kind         TypeKind
+    pub name         Text
+    pub args         List[TypeId]
+    pub generic_args List[GenericArgNode]
+    pub param_inout  List[Bool]
+    pub ret_ty       TypeId
+    pub arr_len      ExprId
+    pub effects      List[Text]
+    pub span         Span
 }
 
 pub record PatNode {
@@ -709,11 +769,12 @@ pub record ExprNode {
     pub cond      ExprId
     pub ty        TypeId
     pub pat       PatId
-    pub args        List[ExprId]
-    pub arg_names   List[Text]
-    pub param_types List[TypeId]
-    pub type_args   List[TypeId]
-    pub stmts       List[StmtId]
+    pub args         List[ExprId]
+    pub arg_names    List[Text]
+    pub param_types  List[TypeId]
+    pub type_args    List[TypeId]
+    pub generic_args List[GenericArgNode]
+    pub stmts        List[StmtId]
     pub arms      List[MatchArmNode]
     pub flag      Bool
     pub span      Span
@@ -757,7 +818,8 @@ pub record DeclNode {
     pub type_param_bounds  List[Text]
     pub type_param_splices List[ExprId]
     pub effect_params      List[Text]
-    pub effects       List[Text]
+    pub generic_params     List[GenericParamNode]
+    pub effects            List[Text]
     pub supertraits   List[Text]
     pub params        List[ParamNode]
     pub ret_ty        TypeId
@@ -885,6 +947,7 @@ impl ExprNode {
             arg_names = []
             param_types = []
             type_args = []
+            generic_args = []
             stmts = []
             arms = []
             flag = false
@@ -922,6 +985,7 @@ impl TypeNode {
             kind = kind
             name = name
             args = []
+            generic_args = []
             param_inout = []
             ret_ty = TypeId.none()
             arr_len = ExprId.none()
@@ -968,6 +1032,7 @@ impl DeclNode {
             type_param_bounds = []
             type_param_splices = []
             effect_params = []
+            generic_params = []
             effects = []
             supertraits = []
             params = []

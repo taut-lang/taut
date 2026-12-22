@@ -31,7 +31,7 @@ impl ComptimeEvaluator {
         var pi = 0
         while pi < len(fn_decl.params) {
             let pm = fn_decl.params[pi]
-            let val = if pi < len(arg_vals) {
+            let val = if pi < len(arg_vals) && arg_vals[pi].is_some() {
                 arg_vals[pi]
             } else if pm.has_def {
                 let df = self.eval_expr(pm.def_expr, callee_env)
@@ -70,68 +70,6 @@ impl ComptimeEvaluator {
         }
     }
 
-    /// Reorders evaluated call arguments & their resolved places into parameter order when
-    /// named arguments (`sub(b = 2, a = 9)`) are used (P1-8 Case 78), preserving exact
-    /// place mapping for `inout` writebacks (P0-1).
-    pure fn map_named_call_args(
-        self,
-        params List[syntax.ParamNode],
-        param_offset Int,
-        arg_names List[Text],
-        raw_vals List[CtValId],
-        raw_places List[ResolvedPlace],
-        inout out_vals List[CtValId],
-        inout out_places List[ResolvedPlace]
-    ) {
-        let param_slots = if len(params) > param_offset { len(params) - param_offset } else { 0 }
-        var has_named = false
-        var ni = 0
-        while ni < len(arg_names) {
-            if !arg_names[ni].is_empty() {
-                has_named = true
-                break
-            }
-            ni = ct_step_inc(ni)
-        }
-        if !has_named {
-            out_vals = raw_vals
-            out_places = raw_places
-            return
-        }
-        var pi = 0
-        while pi < param_slots {
-            let pidx = param_offset + pi
-            if pidx < 0 || pidx >= len(params) {
-                break
-            }
-            let pname = params[pidx].name
-            var found_idx = -1
-            var ai = 0
-            while ai < len(raw_vals) {
-                let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
-                if aname == pname {
-                    found_idx = ai
-                    break
-                }
-                ai = ct_step_inc(ai)
-            }
-            if found_idx < 0 && pi < len(raw_vals) {
-                let aname = if pi < len(arg_names) { arg_names[pi] } else { "" }
-                if aname.is_empty() {
-                    found_idx = pi
-                }
-            }
-            if found_idx >= 0 && found_idx < len(raw_vals) && found_idx < len(raw_places) {
-                out_vals.push(raw_vals[found_idx])
-                out_places.push(raw_places[found_idx])
-            } else {
-                out_vals.push(CtValId.none())
-                out_places.push(ResolvedPlace.invalid(CtValId.none()))
-            }
-            pi = ct_step_inc(pi)
-        }
-    }
-
     pure fn invoke_with_resolved_args(
         inout self,
         callee_pkg Text,
@@ -146,9 +84,57 @@ impl ComptimeEvaluator {
         inout env CtEnv
     ) CtFlow {
         let offset = if has_self { 1 } else { 0 }
-        var ordered_vals List[CtValId] = []
+        // Shared canonical binding engine (`ParamSpec + ArgList -> BindingPlan`):
+        // enforces `, *,` keyword-only, positional-after-named, duplicate/unknown names,
+        // variadic packs, and exact formal slot mapping (Wave L1-Part B).
+        let plan = match syntax.CallParamBinder.bind_fn_call(fd.params, offset, len(raw_vals), arg_names) {
+            Ok(p) => p
+            Err(be) => {
+                return CtFlow.fail(ComptimeError.eval_err("call to `" ++ fd.name ++ "`: " ++ be.message, sp))
+            }
+        }
+        var full_args List[CtValId] = []
         var ordered_places List[ResolvedPlace] = []
-        self.map_named_call_args(fd.params, offset, arg_names, raw_vals, raw_places, ordered_vals, ordered_places)
+        if has_self {
+            full_args.push(recv_place.val)
+        }
+        var si = 0
+        while si < len(plan.slots) {
+            let sl = plan.slots[si]
+            match sl.source {
+                syntax.SlotSourceKind.SrcExplicit => {
+                    let ai = sl.arg_index
+                    if ai >= 0 && ai < len(raw_vals) && ai < len(raw_places) {
+                        full_args.push(raw_vals[ai])
+                        ordered_places.push(raw_places[ai])
+                    } else {
+                        full_args.push(CtValId.none())
+                        ordered_places.push(ResolvedPlace.invalid(CtValId.none()))
+                    }
+                }
+                syntax.SlotSourceKind.SrcPack => {
+                    var pack_vals List[CtValId] = []
+                    var pk = 0
+                    while pk < len(sl.pack_indices) {
+                        let ai = sl.pack_indices[pk]
+                        if ai >= 0 && ai < len(raw_vals) {
+                            pack_vals.push(raw_vals[ai])
+                        }
+                        pk = ct_step_inc(pk)
+                    }
+                    full_args.push(self.heap.alloc_list(pack_vals))
+                    ordered_places.push(ResolvedPlace.invalid(CtValId.none()))
+                }
+                syntax.SlotSourceKind.SrcDefault | syntax.SlotSourceKind.SrcUnbound => {
+                    // Leave `CtValId.none()` so `invoke_fn_with_writebacks` evaluates ALL omitted
+                    // defaults (both trailing and named-arg gaps!) identically in `callee_env`
+                    // in strict declaration order, seeing preceding bound parameters (Rule 3)!
+                    full_args.push(CtValId.none())
+                    ordered_places.push(ResolvedPlace.invalid(CtValId.none()))
+                }
+            }
+            si = ct_step_inc(si)
+        }
         // Switch active context to callee's defining module/file for defaults & body (R2 `callee`/`privcallee`)!
         // Reset `in_wrapping = false` across every call boundary (R4 `wrapcallee`: `wrapping {}` is strictly lexical)!
         let prev_pkg = self.ctx.active_pkg
@@ -162,34 +148,6 @@ impl ComptimeEvaluator {
         }
         self.runtime_locals = []
         self.in_wrapping = false
-        var full_args List[CtValId] = []
-        if has_self {
-            full_args.push(recv_place.val)
-        }
-        var vi = 0
-        while vi < len(ordered_vals) {
-            let pidx = offset + vi
-            if ordered_vals[vi].is_some() {
-                full_args.push(ordered_vals[vi])
-            } else if pidx >= 0 && pidx < len(fd.params) && fd.params[pidx].has_def {
-                var def_env = CtEnv.new()
-                let df = self.eval_expr(fd.params[pidx].def_expr, def_env)
-                if df.is_normal() {
-                    full_args.push(df.val)
-                } else {
-                    self.ctx.active_pkg = prev_pkg
-                    self.ctx.active_file = prev_file
-                    self.ctx.active_imports = prev_imps
-                    self.ctx.active_attr_scope = prev_attrs
-                    self.runtime_locals = prev_rt
-                    self.in_wrapping = prev_wrap
-                    return df
-                }
-            } else {
-                full_args.push(self.heap.alloc_unit())
-            }
-            vi = ct_step_inc(vi)
-        }
         let outcome = self.invoke_fn_with_writebacks(fd, full_args, sp)
         self.ctx.active_pkg = prev_pkg
         self.ctx.active_file = prev_file

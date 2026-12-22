@@ -772,6 +772,7 @@ impl Parser {
         node.type_param_bounds = tp_res.type_param_bounds
         node.type_param_splices = tp_res.type_param_splices
         node.effect_params = eff_params
+        node.generic_params = tp_res.generic_params
         node.effects = fn_effects
         node.params = params
         node.ret_ty = ret_ty
@@ -941,8 +942,10 @@ impl Parser {
                     ty = pty
                     is_inout = false
                     is_var = false
+                    named_only = false
                     has_def = false
                     def_expr = ExprId.none()
+                    where_expr = ExprId.none()
                     doc = ""
                     comptime_expr = ExprId.none()
                     span = p_tok.span

@@ -605,7 +605,24 @@ impl CompilerPipeline {
             }
             ci = d_inc(ci)
         }
-        let has_hir = len(hints) > 0 || len(psites) > 0 || len(rcalls) > 0
+        var cbinds List[mir.MirCallBindingHint] = []
+        var cbi = 0
+        while cbi < len(hir.call_bindings) {
+            let cb = hir.call_bindings[cbi]
+            if cb.expr_id.is_some() {
+                cbinds.push(mir.MirCallBindingHint {
+                        expr_id = cb.expr_id
+                        eval_order = cb.eval_order
+                        slot_map = cb.slot_map
+                        default_eval_order = cb.default_eval_order
+                        pack_slot = cb.pack_slot
+                        pack_indices = cb.pack_indices
+                        decl_id = cb.decl_id
+                })
+            }
+            cbi = d_inc(cbi)
+        }
+        let has_hir = len(hints) > 0 || len(psites) > 0 || len(rcalls) > 0 || len(cbinds) > 0
             || len(hir.frames) > 0 || len(hir.effects) > 0
         mir.MirLowerConfig {
             ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
@@ -613,6 +630,7 @@ impl CompilerPipeline {
             expr_hints = hints
             proved_sites = psites
             resolved_calls = rcalls
+            call_bindings = cbinds
         }
     }
 

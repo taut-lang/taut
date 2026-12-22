@@ -1,0 +1,373 @@
+// packages/taut-compiler/verify/param_bind_test.taut
+// Wave L1-Part B Comprehensive Verifier FTDD Test Suite:
+//   1. `, *,` keyword-only rejection of positional args & valid named calls in BOTH functions and generics
+//   2. Rule 1 `VerifiedHir.call_bindings` (`eval_order` + `slot_map` + `default_eval_order`)
+//      + `@mem.borrows` / `inout` under named-arg reordering
+//   3. Rule 3 non-circular dependent default refinement verification (PASS vs E0411 vs E0201)
+//   4. Rule 4 exact canonical generic type identity table (`Matrix[3, 4]` / `Float32` / `Float16` / `BFloat16`)
+//   5. Rule 2 generic defaulting vs inference precedence (NEVER mask an inference conflict with a default!)
+
+import std.testing
+import taut_compiler.syntax
+
+@test
+pub fn test_wave_l1b_kwonly_fn_and_generic_pos_and_neg() {
+    // Positive: valid named & defaulted calls in functions and generics
+    let ok_src = """
+pub record MatrixKW[M Int, N Int, *, DType = Float32] {
+    pub tag Int
+}
+pub record Tensor[...Shape Int, *, DType = Float32] {
+    pub tag Int
+}
+pub pure fn scale_kw(a Int, *, factor Int = 2) Int {
+    a * factor
+}
+pub pure fn make_kw[M Int, N Int, *, DType = Float32]() Int {
+    M + N
+}
+pub pure fn use_ok() Int {
+    let x = scale_kw(5)
+    let y = scale_kw(5, factor = 3)
+    let z = make_kw[3, 4]()
+    let w = make_kw[3, 4, DType = Float16]()
+    let m1 MatrixKW[3, 4] = MatrixKW[3, 4, DType = Float32] { tag = 1 }
+    let t1 Tensor[3, 4] = Tensor[3, 4, DType = Float32] { tag = 2 }
+    x + y + z + w + m1.tag + t1.tag
+}
+"""
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "valid `, *,` fn/generic calls MUST PASS")
+
+    // Negative 1: positional arg into `, *,` function parameter -> E0202
+    let bad_fn_pos = "pub pure fn scale_kw(a Int, *, factor Int = 2) Int { a * factor }\npub pure fn bad() Int { scale_kw(5, 3) }\n"
+    let r1 = PureVerifier.check_source(bad_fn_pos, false)
+    testing.assert_true(!r1.ok && r1.has_code(DiagCode.E0202), "positional into `, *,` fn param MUST fail with E0202")
+
+    // Negative 2: positional arg into `, *,` generic type parameter -> E0202
+    let bad_gen_ty_pos = "pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }\npub pure fn bad(m MatrixKW[3, 4, Float16]) Int { m.tag }\n"
+    let r2 = PureVerifier.check_source(bad_gen_ty_pos, false)
+    testing.assert_true(!r2.ok && r2.has_code(DiagCode.E0202), "positional into `, *,` generic record param MUST fail with E0202")
+
+    // Negative 3: positional arg into `, *,` generic fn parameter -> E0202
+    let bad_gen_fn_pos = "pub pure fn make_kw[M Int, N Int, *, DType = Float32]() Int { 0 }\npub pure fn bad() Int { make_kw[3, 4, Float16]() }\n"
+    let r3 = PureVerifier.check_source(bad_gen_fn_pos, false)
+    testing.assert_true(!r3.ok && r3.has_code(DiagCode.E0202), "positional into `, *,` generic fn param MUST fail with E0202")
+
+    // Negative 4: type arg passed positionally into const variadic pack `...Shape Int` -> E0205
+    let bad_pack_kind = "pub record Tensor[...Shape Int, *, DType = Float32] { pub tag Int }\npub pure fn bad(t Tensor[3, 4, Float16]) Int { t.tag }\n"
+    let r4 = PureVerifier.check_source(bad_pack_kind, false)
+    testing.assert_true(!r4.ok && r4.has_code(DiagCode.E0205), "type arg in const variadic pack MUST fail with E0205")
+
+    // Negative 5: missing required `, *,` param, duplicate named, unknown named, pos-after-named -> E0202
+    let bad_req = "pub pure fn f(a Int, *, key Int) Int { a + key }\npub pure fn bad() Int { f(1) }\n"
+    let r5 = PureVerifier.check_source(bad_req, false)
+    testing.assert_true(!r5.ok && r5.has_code(DiagCode.E0202), "missing required `, *,` param MUST fail with E0202")
+
+    let bad_dup = "pub pure fn f(a Int, b Int) Int { a + b }\npub pure fn bad() Int { f(a = 1, a = 2) }\n"
+    let r6 = PureVerifier.check_source(bad_dup, false)
+    testing.assert_true(!r6.ok && r6.has_code(DiagCode.E0202), "duplicate named arg MUST fail with E0202")
+
+    let bad_unk = "pub pure fn f(a Int) Int { a }\npub pure fn bad() Int { f(1, nope = 2) }\n"
+    let r7 = PureVerifier.check_source(bad_unk, false)
+    testing.assert_true(!r7.ok && r7.has_code(DiagCode.E0202), "unknown named arg MUST fail with E0202")
+
+    let bad_pan = "pub pure fn f(a Int, b Int) Int { a + b }\npub pure fn bad() Int { f(a = 1, 2) }\n"
+    let r8 = PureVerifier.check_source(bad_pan, false)
+    testing.assert_true(!r8.ok && r8.has_code(DiagCode.E0202), "positional after named MUST fail with E0202")
+}
+
+@test
+pub fn test_wave_l1b_rule1_hir_binding_plan_and_borrow_inout_slot_mapping() {
+    // 1. Inspect exact `VerifiedHir.call_bindings` (`eval_order`, `slot_map`, `default_eval_order`)
+    let src = """
+pub pure fn mark(x Int) Int { x }
+pub pure fn f(a Int, b Int) Int { a * 10 + b }
+pub pure fn g(a Int, b Int = a, c Int = b + 1) Int { a + b + c }
+pub pure fn caller() Int {
+    let r1 = f(b = mark(2), a = mark(1))
+    let r2 = g(7, c = 9)
+    r1 + r2
+}
+"""
+    let rep = PureVerifier.check_source(src, false)
+    testing.assert_true(rep.ok, "reordered named calls and gap defaults MUST verify")
+    var saw_f = false
+    var saw_g = false
+    var i = 0
+    while i < len(rep.hir.call_bindings) {
+        let cb = rep.hir.call_bindings[i]
+        if cb.callee_name == "f" {
+            saw_f = true
+            testing.assert_eq(len(cb.eval_order), 2, "f eval_order len == 2")
+            testing.assert_eq(cb.eval_order[0], 0, "f eval_order[0] == 0 (leftmost b=mark(2))")
+            testing.assert_eq(cb.eval_order[1], 1, "f eval_order[1] == 1 (second a=mark(1))")
+            testing.assert_eq(len(cb.slot_map), 2, "f slot_map len == 2")
+            testing.assert_eq(cb.slot_map[0], 1, "f formal slot 0 (a) <- arg 1")
+            testing.assert_eq(cb.slot_map[1], 0, "f formal slot 1 (b) <- arg 0")
+            testing.assert_eq(len(cb.default_eval_order), 0, "f has 0 omitted defaults")
+        } else if cb.callee_name == "g" {
+            saw_g = true
+            testing.assert_eq(len(cb.eval_order), 2, "g eval_order len == 2")
+            testing.assert_eq(cb.eval_order[0], 0, "g eval_order[0] == 0")
+            testing.assert_eq(cb.eval_order[1], 1, "g eval_order[1] == 1")
+            testing.assert_eq(len(cb.slot_map), 3, "g slot_map len == 3")
+            testing.assert_eq(cb.slot_map[0], 0, "g formal slot 0 (a) <- arg 0")
+            testing.assert_eq(cb.slot_map[1], -1, "g formal slot 1 (b) defaulted")
+            testing.assert_eq(cb.slot_map[2], 1, "g formal slot 2 (c) <- arg 1")
+            testing.assert_eq(len(cb.default_eval_order), 1, "g default_eval_order len == 1")
+            testing.assert_eq(cb.default_eval_order[0], 1, "g omitted default is formal slot 1 (b)")
+        }
+        i = v_inc(i)
+    }
+    testing.assert_true(saw_f && saw_g, "VerifiedHir.call_bindings must record plans for both f and g")
+
+    // 2. `@mem.borrows` + `inout` under named-arg reordering MUST use exact formal slot mapping!
+    let bv_hdr = """
+pub record Span[T] { pub ptr Int pub len Int }
+impl[T] Span[T] {
+    @mem.borrows(b)
+    pub pure fn from_bytes(b Bytes) Span[UInt8] { Span { ptr = 0, len = len(b) } }
+    pub pure fn get_byte(self, idx Int) UInt8 requires idx >= 0 && idx < self.len { 0u8 }
+}
+@mem.borrows(buf)
+pub pure fn view_tagged(tag Int, buf Bytes) Span[UInt8]
+    ensures result.len == len(buf)
+{
+    Span[UInt8].from_bytes(buf)
+}
+pub fn touch_and_read(inout target Bytes, v Span[UInt8]) UInt8
+    requires v.len > 0
+{
+    v.get_byte(0)
+}
+"""
+    // Negative A: `view_tagged(buf = b, tag = 1)` borrows `b` (formal slot 1, arg 0) -> mutating `b` while `v` live -> E0880!
+    let bad_borrow_reorder = bv_hdr ++ """
+pub fn bad_reorder(inout b Bytes) UInt8
+    requires len(b) > 0
+{
+    let v = view_tagged(buf = b, tag = 1)
+    b.clear()
+    v.get_byte(0)
+}
+"""
+    let r_br = PureVerifier.check_source(bad_borrow_reorder, false)
+    testing.assert_true(!r_br.ok && r_br.has_code(DiagCode.E0880), "@mem.borrows(buf) under named reordering MUST reject E0880")
+
+    // Negative B: `touch_and_read(v = s, target = b)` passes `inout target = b` alongside view `s` borrowing `b` -> E0880!
+    let bad_inout_reorder = bv_hdr ++ """
+pub fn bad_same_call(inout b Bytes) UInt8
+    requires len(b) > 0
+{
+    let s = Span[UInt8].from_bytes(b)
+    touch_and_read(v = s, target = b)
+}
+"""
+    let r_ior = PureVerifier.check_source(bad_inout_reorder, false)
+    testing.assert_true(!r_ior.ok && r_ior.has_code(DiagCode.E0880), "inout overlap under named reordering MUST reject E0880")
+}
+
+@test
+pub fn test_wave_l1b_rule3_non_circular_dependent_default_refinements() {
+    // Positive 1: `x Positive[Int], y Positive[Int] = x` PASSES!
+    let ok_pos = """
+pub pure fn ok_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] {
+    y
+}
+pub pure fn call_ok(n Positive[Int]) Positive[Int] {
+    ok_pos(n)
+}
+"""
+    let r_ok1 = PureVerifier.check_source(ok_pos, false)
+    testing.assert_true(r_ok1.ok, "x Positive[Int], y Positive[Int] = x MUST PASS")
+
+    // Positive 2: `x NonNegative[Int], y Positive[Int] = x + 1` PASSES!
+    let ok_chain = """
+pub pure fn ok_chain(x NonNegative[Int], y Positive[Int] = x + 1) Positive[Int]
+    requires x < 1000
+{
+    y
+}
+"""
+    let r_ok2 = PureVerifier.check_source(ok_chain, false)
+    testing.assert_true(r_ok2.ok, "x NonNegative[Int], y Positive[Int] = x + 1 MUST PASS")
+
+    // Negative 1: `x Int, y Positive[Int] = x` REJECTED (`E0411`)!
+    let bad_pos = """
+pub pure fn bad_pos(x Int, y Positive[Int] = x) Positive[Int] {
+    y
+}
+"""
+    let r_bad1 = PureVerifier.check_source(bad_pos, false)
+    testing.assert_true(!r_bad1.ok && r_bad1.has_code(DiagCode.E0411), "x Int, y Positive[Int] = x MUST reject with E0411")
+
+    // Negative 2: self-circular `y Int = y` REJECTED (`E0201`)!
+    let bad_self = "pub pure fn bad_self(x Int, y Int = y) Int { x + y }\n"
+    let r_bad2 = PureVerifier.check_source(bad_self, false)
+    testing.assert_true(!r_bad2.ok && r_bad2.has_code(DiagCode.E0201), "self-circular default y = y MUST reject with E0201")
+
+    // Negative 3: forward-referencing default `a Int = b, b Int = 1` REJECTED (`E0201`)!
+    let bad_fwd = "pub pure fn bad_fwd(a Int = b, b Int = 1) Int { a + b }\n"
+    let r_bad3 = PureVerifier.check_source(bad_fwd, false)
+    testing.assert_true(!r_bad3.ok && r_bad3.has_code(DiagCode.E0201), "forward-ref default a = b MUST reject with E0201")
+
+    // Negative 4: circular / forward generic defaults REJECTED (`E0201`)!
+    let bad_gself = "pub record BadSelf[A = A] { pub x A }\n"
+    let r_bad4 = PureVerifier.check_source(bad_gself, false)
+    testing.assert_true(!r_bad4.ok && r_bad4.has_code(DiagCode.E0201), "self-circular generic default A = A MUST reject with E0201")
+
+    let bad_gfwd = "pub record BadFwd[A = B, B = Int] { pub x A }\n"
+    let r_bad5 = PureVerifier.check_source(bad_gfwd, false)
+    testing.assert_true(!r_bad5.ok && r_bad5.has_code(DiagCode.E0201), "forward-ref generic default A = B MUST reject with E0201")
+
+    // Positive + Negative 5: callee `requires` sees actual omitted dependent default interval!
+    let req_ok = """
+pub pure fn need_pos(a Int, b Int = a) Int
+    requires b >= 1
+{
+    b
+}
+pub pure fn call_req_ok() Int { need_pos(5) }
+"""
+    testing.assert_true(PureVerifier.check_source(req_ok, false).ok, "need_pos(5) with default b = a satisfies requires b >= 1")
+
+    let req_bad = """
+pub pure fn need_pos(a Int, b Int = a) Int
+    requires b >= 1
+{
+    b
+}
+pub pure fn call_req_bad() Int { need_pos(0) }
+"""
+    let r_rb = PureVerifier.check_source(req_bad, false)
+    testing.assert_true(!r_rb.ok && r_rb.has_code(DiagCode.E0411), "need_pos(0) with default b = a MUST violate requires b >= 1")
+}
+
+@test
+pub fn test_wave_l1b_rule4_canonical_generic_type_identity_matrix_table() {
+    let hdr = """
+pub record Matrix[M Int, N Int, DType = Float32] {
+    pub tag Int
+}
+pub pure fn take_f32_def(m Matrix[3, 4]) Int { m.tag }
+pub pure fn take_f32_pos(m Matrix[3, 4, Float32]) Int { m.tag }
+pub pure fn take_f32_named(m Matrix[3, 4, DType = Float32]) Int { m.tag }
+pub pure fn take_f16_pos(m Matrix[3, 4, Float16]) Int { m.tag }
+pub pure fn take_f16_named(m Matrix[3, 4, DType = Float16]) Int { m.tag }
+pub pure fn take_bf16_named(m Matrix[3, 4, DType = BFloat16]) Int { m.tag }
+"""
+    // 1. ALL EQUAL equivalences MUST PASS + have exact identical `SemTypeId`s!
+    let eq_src = hdr ++ """
+pub pure fn check_eq(
+    m_def Matrix[3, 4],
+    m_f32p Matrix[3, 4, Float32],
+    m_f32n Matrix[3, 4, DType = Float32],
+    m_f16p Matrix[3, 4, Float16],
+    m_f16n Matrix[3, 4, DType = Float16],
+    m_bf16 Matrix[3, 4, DType = BFloat16]
+) Int {
+    let a = take_f32_def(m_f32p) + take_f32_def(m_f32n)
+    let b = take_f32_pos(m_def) + take_f32_pos(m_f32n)
+    let c = take_f32_named(m_def) + take_f32_named(m_f32p)
+    let d = take_f16_pos(m_f16n) + take_f16_named(m_f16p)
+    let e = take_bf16_named(m_bf16)
+    a + b + c + d + e
+}
+"""
+    let r_eq = PureVerifier.check_source(eq_src, false)
+    testing.assert_true(r_eq.ok, "Canonical Matrix equivalences MUST PASS")
+    // Verify exact `SemTypeId` equality & inequality in `VerifiedHir.types`!
+    match r_eq.hir.types.find_fn("check_eq") {
+        Some(fs) => {
+            testing.assert_eq(len(fs.param_tys), 6, "check_eq has 6 matrix params")
+            let t_def = fs.param_tys[0]
+            let t_f32p = fs.param_tys[1]
+            let t_f32n = fs.param_tys[2]
+            let t_f16p = fs.param_tys[3]
+            let t_f16n = fs.param_tys[4]
+            let t_bf16 = fs.param_tys[5]
+            testing.assert_eq(t_def.raw(), t_f32p.raw(), "Matrix[3, 4] == Matrix[3, 4, Float32]")
+            testing.assert_eq(t_def.raw(), t_f32n.raw(), "Matrix[3, 4] == Matrix[3, 4, DType = Float32]")
+            testing.assert_eq(t_f16p.raw(), t_f16n.raw(), "Matrix[3, 4, Float16] == Matrix[3, 4, DType = Float16]")
+            testing.assert_true(t_def.raw() != t_f16n.raw(), "Matrix[3, 4] != Matrix[3, 4, DType = Float16]")
+            testing.assert_true(t_def.raw() != t_bf16.raw(), "Matrix[3, 4] != Matrix[3, 4, DType = BFloat16]")
+            testing.assert_true(t_f16n.raw() != t_bf16.raw(), "Matrix[3, 4, DType = Float16] != Matrix[3, 4, DType = BFloat16]")
+        }
+        None => { testing.assert_true(false, "missing check_eq in TypeTable") }
+    }
+
+    // 2. ALL 3 DISTINCT negative pairs MUST REJECT with E0205!
+    let neq1 = hdr ++ "pub pure fn bad1(m Matrix[3, 4]) Int { take_f16_named(m) }\n"
+    let r1 = PureVerifier.check_source(neq1, false)
+    testing.assert_true(!r1.ok && r1.has_code(DiagCode.E0205), "Matrix[3, 4] != Matrix[3, 4, DType = Float16] MUST reject E0205")
+
+    let neq2 = hdr ++ "pub pure fn bad2(m Matrix[3, 4]) Int { take_bf16_named(m) }\n"
+    let r2 = PureVerifier.check_source(neq2, false)
+    testing.assert_true(!r2.ok && r2.has_code(DiagCode.E0205), "Matrix[3, 4] != Matrix[3, 4, DType = BFloat16] MUST reject E0205")
+
+    let neq3 = hdr ++ "pub pure fn bad3(m Matrix[3, 4, DType = Float16]) Int { take_bf16_named(m) }\n"
+    let r3 = PureVerifier.check_source(neq3, false)
+    testing.assert_true(!r3.ok && r3.has_code(DiagCode.E0205), "Matrix[3, 4, DType = Float16] != Matrix[3, 4, DType = BFloat16] MUST reject E0205")
+}
+
+@test
+pub fn test_wave_l1b_rule2_generic_defaulting_vs_inference_precedence() {
+    // 1. Value-argument inference precedes declared default (`same("a", "b")` -> `Text`, NOT default `Int`)
+    let ok_infer = """
+pub pure fn same[T = Int](a T, b T) T { a }
+pub pure fn test_infer() Text {
+    let s Text = same("a", "b")
+    s
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_infer, false).ok, "inference of T=Text precedes default T=Int")
+
+    // 2. Inference conflict MUST NOT be masked by declared default `T = Int`!
+    let bad_conflict = """
+pub pure fn same[T = Int](a T, b T) T { a }
+pub pure fn test_conflict() Int {
+    same(1, "hi")
+}
+"""
+    let rc = PureVerifier.check_source(bad_conflict, false)
+    testing.assert_true(!rc.ok && rc.has_code(DiagCode.E0205), "generic inference conflict Int vs Text MUST NOT be masked by default T = Int")
+
+    // 3. Float width inference conflict (`Float16` vs `BFloat16`) NOT masked by `T = Float32`!
+    let bad_flt_conflict = """
+pub pure fn same_flt[T = Float32](a T, b T) T { a }
+pub pure fn test_flt(a Float16, b BFloat16) Float32 {
+    same_flt(a, b)
+}
+"""
+    let rfc = PureVerifier.check_source(bad_flt_conflict, false)
+    testing.assert_true(!rfc.ok && rfc.has_code(DiagCode.E0205), "Float16 vs BFloat16 inference conflict MUST NOT be masked by default Float32")
+
+    // 4. Undetermined generic param falls back to default; expected-type inference precedes default!
+    let mat_hdr = """
+pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
+pub pure fn make_mat[M Int, N Int, DType = Float32]() Matrix[M, N, DType] {
+    Matrix { tag = M + N }
+}
+"""
+    let ok_mat_def = mat_hdr ++ """
+pub pure fn use_def() Matrix[3, 4, Float32] {
+    let m = make_mat[3, 4]()
+    m
+}
+pub pure fn use_expected() Matrix[3, 4, Float16] {
+    let m Matrix[3, 4, Float16] = make_mat[3, 4]()
+    m
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_mat_def, false).ok, "default fallback and expected-type precedence MUST PASS")
+
+    let bad_mat_explicit = mat_hdr ++ """
+pub pure fn bad_exp() Matrix[3, 4, Float16] {
+    let m Matrix[3, 4, Float16] = make_mat[3, 4, DType = BFloat16]()
+    m
+}
+"""
+    let rme = PureVerifier.check_source(bad_mat_explicit, false)
+    testing.assert_true(!rme.ok && rme.has_code(DiagCode.E0205), "explicit BFloat16 vs expected Float16 MUST reject E0205")
+}

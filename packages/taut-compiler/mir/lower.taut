@@ -79,52 +79,34 @@ pub record MirLowerConfig {
     pub expr_hints     List[MirExprTypeHint]
     pub proved_sites   List[MirProvedSiteHint]
     pub resolved_calls List[MirResolvedCallHint]
-}
-
-impl MirLowerConfig {
-    pub pure fn default() MirLowerConfig {
-        MirLowerConfig {
-            ptr_bits = 64
-            has_hir = false
-            expr_hints = []
-            proved_sites = []
-            resolved_calls = []
-        }
-    }
-
-    pub pure fn for_target(ptr_bits Int) MirLowerConfig {
-        MirLowerConfig {
-            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
-            has_hir = false
-            expr_hints = []
-            proved_sites = []
-            resolved_calls = []
-        }
-    }
+    pub call_bindings  List[MirCallBindingHint]
 }
 
 pub record AstLowerer {
-    pub arena          syntax.AstArena
-    pub module         MirModule
-    pub cur_fn         MirFunc
-    pub cur_bb         MirBlockId
-    pub val_tys        List[MirType]
-    pub scope_env      List[LocalScopeEntry]
-    pub loops          List[LoopTargets]
-    pub consts         List[ConstBinding]
-    pub self_type      Text
-    pub next_blk       Int
-    pub in_wrapping    Bool
-    pub ptr_bits       Int
-    pub has_hir        Bool
-    pub expr_hints     List[MirType]
-    pub proved_masks   List[Int]
-    pub call_kinds     List[Int]
-    pub call_targets   List[Text]
-    pub call_owners    List[Text]
-    pub coro_xor_lhs   Text
-    pub coro_xor_rhs   Text
-    pub coro_xor_local MirLocalId
+    pub arena           syntax.AstArena
+    pub module          MirModule
+    pub cur_fn          MirFunc
+    pub cur_bb          MirBlockId
+    pub val_tys         List[MirType]
+    pub scope_env       List[LocalScopeEntry]
+    pub loops           List[LoopTargets]
+    pub consts          List[ConstBinding]
+    pub self_type       Text
+    pub next_blk        Int
+    pub in_wrapping     Bool
+    pub ptr_bits        Int
+    pub has_hir         Bool
+    pub expr_hints      List[MirType]
+    pub proved_masks    List[Int]
+    pub call_kinds      List[Int]
+    pub call_targets    List[Text]
+    pub call_owners     List[Text]
+    pub call_bind_idx   List[Int]
+    pub call_bind_table List[MirCallBindingHint]
+    pub fn_decl_ids     List[syntax.DeclId]
+    pub coro_xor_lhs    Text
+    pub coro_xor_rhs    Text
+    pub coro_xor_local  MirLocalId
 }
 
 impl AstLowerer {
@@ -150,6 +132,7 @@ impl AstLowerer {
         var dense_ckinds = List.filled(dense_n, MirCallHintKind.MchNone.code())
         var dense_ctargets = List.filled(dense_n, "")
         var dense_cowners = List.filled(dense_n, "")
+        var dense_cbinds = List.filled(dense_n, -1)
         var hi = 0
         while hi < len(cfg.expr_hints) {
             let h = cfg.expr_hints[hi]
@@ -181,6 +164,14 @@ impl AstLowerer {
                 }
                 ci = mir_inc(ci)
             }
+            var cbi = 0
+            while cbi < len(cfg.call_bindings) {
+                let cbr = cfg.call_bindings[cbi].expr_id.raw()
+                if cbr > 0 && cbr < len(dense_cbinds) {
+                    dense_cbinds[cbr] = cbi
+                }
+                cbi = mir_inc(cbi)
+            }
         }
         var lo = AstLowerer {
             arena = arena
@@ -201,12 +192,16 @@ impl AstLowerer {
             call_kinds = dense_ckinds
             call_targets = dense_ctargets
             call_owners = dense_cowners
+            call_bind_idx = dense_cbinds
+            call_bind_table = cfg.call_bindings
+            fn_decl_ids = []
             coro_xor_lhs = ""
             coro_xor_rhs = ""
             coro_xor_local = MirLocalId.zero()
         }
         lo.register_builtin_enums()
         let std_shim_opt = lo.parse_and_register_std_shims(prog.decls)?
+        lo.fn_decl_ids = []
         discard lo.register_decls(prog.decls)?
         lo.module.rebuild_indexes()
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
@@ -450,6 +445,9 @@ impl AstLowerer {
         if tname == "Float" || tname == "Float64" {
             return MirType.float64()
         }
+        if tname == "Float16" || tname == "BFloat16" {
+            return MirType.float32()
+        }
         if tname == "Text" || tname == "CStr" {
             return MirType.text_ty()
         }
@@ -546,6 +544,12 @@ impl AstLowerer {
         }
         if last_dot >= 0 && mir_inc(last_dot) < tname.len() {
             return self.resolve_type_name(tname[mir_inc(last_dot)..tname.len()])
+        }
+        if tname.contains("[") {
+            let base_nm = mir_strip_generic_args(tname)
+            if base_nm != tname {
+                return self.resolve_type_name(base_nm)
+            }
         }
         MirType.int64()
     }
@@ -1072,8 +1076,9 @@ impl AstLowerer {
                                         Err(e) => { return Err(e) }
                                     }
                                 } else {
+                                    let new_fid = len(self.module.funcs)
                                     match self.register_fn_sig(d, d.name, "", false) {
-                                        Ok(_) => {}
+                                        Ok(_) => { self.record_fn_decl_id(new_fid, did) }
                                         Err(e) => { return Err(e) }
                                     }
                                 }
@@ -1087,8 +1092,9 @@ impl AstLowerer {
                                     let midx = mdid.raw() - 1
                                     if midx >= 0 && midx < len(self.arena.decls) {
                                         let md = self.arena.decls[midx]
+                                        let new_efid = len(self.module.funcs)
                                         match self.register_fn_sig(md, md.name, "", true) {
-                                            Ok(_) => {}
+                                            Ok(_) => { self.record_fn_decl_id(new_efid, mdid) }
                                             Err(e) => { return Err(e) }
                                         }
                                     }
@@ -1111,8 +1117,9 @@ impl AstLowerer {
                                     if midx >= 0 && midx < len(self.arena.decls) {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                            let new_mfid = len(self.module.funcs)
                                             match self.register_fn_sig(md, pfx ++ md.name, owner_ty, false) {
-                                                Ok(_) => {}
+                                                Ok(_) => { self.record_fn_decl_id(new_mfid, mdid) }
                                                 Err(e) => { return Err(e) }
                                             }
                                         }
@@ -1173,10 +1180,15 @@ impl AstLowerer {
         while pi < len(d.params) {
             let p = d.params[pi]
             discard self.validate_type_id_supported(p.ty)?
-            let pty = if p.name == "self" && !owner_ty.is_empty() {
+            let raw_pty = if p.name == "self" && !owner_ty.is_empty() {
                 self.resolve_type_name(owner_ty)
             } else {
                 self.resolve_type_id(p.ty)
+            }
+            let pty = if p.is_var && raw_pty.kind.tag() != MirTypeKind.MtList.tag() {
+                MirType.list_of(AstLowerer.mir_type_key(raw_pty))
+            } else {
+                raw_pty
             }
             let pv = f.alloc_val()
             f.params.push(MirParam { name = p.name, ty = pty, val = pv, is_inout = p.is_inout })

@@ -53,20 +53,14 @@ impl ExpandFmt {
 
     pure fn fmt_type_args(
         arena syntax.AstArena,
+        gargs List[syntax.GenericArgNode],
         type_args List[syntax.TypeId],
         raw_body Text,
         b text.TextBuilder,
         depth Int
     ) {
-        if len(type_args) > 0 {
-            b.push("[")
-            var ti = 0
-            while ti < len(type_args) {
-                if ti > 0 { b.push(", ") }
-                ExpandFmt.fmt_type(arena, type_args[ti], b, ct_step_inc(depth))
-                ti = ct_step_inc(ti)
-            }
-            b.push("]")
+        if len(gargs) > 0 || len(type_args) > 0 {
+            ExpandFmt.fmt_generic_arg_list(arena, gargs, type_args, b, depth)
             return
         }
         if !raw_body.is_empty() {
@@ -89,7 +83,7 @@ impl ExpandFmt {
             }
             ExIdent => {
                 b.push(e.text)
-                ExpandFmt.fmt_type_args(arena, e.type_args, e.raw_body, b, depth)
+                ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, depth)
             }
             ExStr => { ExpandFmt.push_escaped_str(b, e.text) }
             ExCStr => {
@@ -171,7 +165,7 @@ impl ExpandFmt {
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
-                ExpandFmt.fmt_type_args(arena, e.type_args, e.raw_body, b, depth)
+                ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, depth)
                 b.push("(")
                 var i = 0
                 while i < len(e.args) {
@@ -192,7 +186,7 @@ impl ExpandFmt {
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
-                ExpandFmt.fmt_type_args(arena, e.type_args, e.raw_body, b, depth)
+                ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, depth)
             }
             ExIndex => {
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
@@ -258,7 +252,7 @@ impl ExpandFmt {
                     }
                 }
                 b.push(e.text)
-                ExpandFmt.fmt_type_args(arena, e.type_args, e.raw_body, b, depth)
+                ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, depth)
                 b.push(" { ")
                 var i = 0
                 while i < len(e.args) && i < len(e.arg_names) {
@@ -838,11 +832,22 @@ impl ExpandFmt {
                 }
                 if has_param_doc {
                     b.push("\n")
+                    var emitted_star = false
+                    var saw_var = false
                     var pi = 0
                     while pi < len(d.params) {
                         let pm = d.params[pi]
+                        if pm.named_only && !emitted_star && !saw_var {
+                            ExpandFmt.push_indent(b, ct_step_inc(indent))
+                            b.push("*,\n")
+                            emitted_star = true
+                        }
                         ExpandFmt.push_doc(pm.doc, b, ct_step_inc(indent))
                         ExpandFmt.push_indent(b, ct_step_inc(indent))
+                        if pm.is_var && pm.name != "..." {
+                            b.push("...")
+                            saw_var = true
+                        }
                         if pm.is_inout { b.push("inout ") }
                         b.push(pm.name)
                         if pm.ty.is_some() {
@@ -858,10 +863,20 @@ impl ExpandFmt {
                     }
                     ExpandFmt.push_indent(b, indent)
                 } else {
+                    var emitted_star = false
+                    var saw_var = false
                     var pi = 0
                     while pi < len(d.params) {
                         if pi > 0 { b.push(", ") }
                         let pm = d.params[pi]
+                        if pm.named_only && !emitted_star && !saw_var {
+                            b.push("*, ")
+                            emitted_star = true
+                        }
+                        if pm.is_var && pm.name != "..." {
+                            b.push("...")
+                            saw_var = true
+                        }
                         if pm.is_inout { b.push("inout ") }
                         b.push(pm.name)
                         if pm.ty.is_some() {

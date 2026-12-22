@@ -1371,3 +1371,136 @@ fn test_pure_parser_corpus_100pct_std_and_packages() {
     assert fail_count == 0
     assert ok_count == total
 }
+
+@test
+fn test_wave_l1b_unified_generics_kwonly_and_shared_param_binder() {
+    // 1. Unified structured GenericArgNode in BOTH type and expression position (zero `__named_type:`!)
+    let src = """
+pub record Matrix[M Int, N Int, DType = Float32] {
+    pub tag Int
+}
+pub record Tensor[...Shape Int, *, DType = Float32] {
+    pub tag Int
+}
+pub fn make_mat[M Int, N Int, *, DType = Float32](a Int, *, scale Int = 2) Matrix[3, 4, DType = Float16] {
+    let x Matrix[3, 4, DType = Float16] = make_mat[3, 4, DType = Float16](a, scale = scale)
+    x
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(e) => {
+            io.println("wave l1b parse failed: " ++ e.format("l1b.taut"))
+            assert false
+        }
+        Ok(p) => {
+            let d_mat = p.arena.decls[p.program.decls[0].raw() - 1]
+            assert len(d_mat.generic_params) == 3
+            assert d_mat.generic_params[0].kind.tag() == syntax.GenericParamKind.GpConst.tag()
+            assert !d_mat.generic_params[0].is_variadic
+            assert d_mat.generic_params[2].kind.tag() == syntax.GenericParamKind.GpType.tag()
+            assert d_mat.generic_params[2].has_def
+            assert !d_mat.generic_params[2].named_only
+
+            let d_ten = p.arena.decls[p.program.decls[1].raw() - 1]
+            assert len(d_ten.generic_params) == 2
+            assert d_ten.generic_params[0].kind.tag() == syntax.GenericParamKind.GpConst.tag()
+            assert d_ten.generic_params[0].is_variadic
+            assert d_ten.generic_params[1].named_only
+            assert d_ten.generic_params[1].has_def
+
+            let d_fn = p.arena.decls[p.program.decls[2].raw() - 1]
+            assert len(d_fn.generic_params) == 3
+            assert !d_fn.generic_params[0].named_only
+            assert d_fn.generic_params[2].named_only
+            assert len(d_fn.params) == 2
+            assert !d_fn.params[0].named_only
+            assert d_fn.params[1].named_only && d_fn.params[1].has_def
+
+            // Return type has unified structured GenericArgNode with label = Some("DType")
+            let rty = p.arena.types[d_fn.ret_ty.raw() - 1]
+            assert len(rty.generic_args) == 3
+            assert rty.generic_args[0].kind.tag() == syntax.GenericArgKind.GaConst.tag()
+            assert rty.generic_args[2].label_text() == "DType"
+            assert rty.generic_args[2].kind.tag() == syntax.GenericArgKind.GaType.tag()
+
+            // Expression-position call inside body also has structured GenericArgNode with label = Some("DType")
+            let st0 = p.arena.stmts[d_fn.body[0].raw() - 1]
+            let call_n = p.arena.exprs[st0.expr.raw() - 1]
+            let callee_n = p.arena.exprs[call_n.lhs.raw() - 1]
+            assert len(callee_n.generic_args) == 3
+            assert callee_n.generic_args[0].kind.tag() == syntax.GenericArgKind.GaConst.tag()
+            assert callee_n.generic_args[2].label_text() == "DType"
+            assert callee_n.generic_args[2].kind.tag() == syntax.GenericArgKind.GaType.tag()
+            let eb = text.TextBuilder.new()
+            syntax.SyntaxFmt.fmt_expr(p.arena, st0.expr, eb, 0)
+            let call_fmt = eb.finish()
+            assert call_fmt.contains("make_mat[3, 4, DType = Float16]")
+            assert !call_fmt.contains("__named_type:")
+            assert !call_fmt.contains("__named_const:")
+
+            // Zero `__named_type:` or `__named_const:` anywhere in formatted program output!
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert !fmted.contains("__named_type:")
+            assert !fmted.contains("__named_const:")
+            assert fmted.contains("Matrix[M Int, N Int, DType = Float32]")
+            assert fmted.contains("Tensor[...Shape Int, DType = Float32]")
+                || fmted.contains("Tensor[...Shape Int, *, DType = Float32]")
+            assert fmted.contains("*, scale Int = 2")
+            assert fmted.contains("Matrix[3, 4, DType = Float16]")
+            // Roundtrip reparse succeeds cleanly
+            assert syntax.Parser.parse_source(fmted).is_ok()
+        }
+    }
+
+    // 2. Negative parser controls for invalid `, *,` & variadic syntax in BOTH `(...)` and `[...]`
+    assert syntax.Parser.parse_source("fn bad1(a Int, *) Int { a }\n").is_err()
+    assert syntax.Parser.parse_source("fn bad2(a Int, *, b Int, *, c Int) Int { a }\n").is_err()
+    assert syntax.Parser.parse_source("fn bad3(*, ...xs Int) Int { 0 }\n").is_err()
+    assert syntax.Parser.parse_source("fn bad4(...a Int, ...b Int) Int { 0 }\n").is_err()
+    assert syntax.Parser.parse_source("record BadG1[T, *] { x T }\n").is_err()
+    assert syntax.Parser.parse_source("record BadG2[T, *, U, *, V] { x T }\n").is_err()
+    assert syntax.Parser.parse_source("record BadG3[*, ...Shape Int] { x Int }\n").is_err()
+
+    // 3. Direct shared `CallParamBinder` engine & `is_well_formed()` invariant checks
+    let specs = [
+        syntax.ParamSpec { name = "a", kind = syntax.ParamKind.PkValue, is_variadic = false, named_only = false, has_default = false, is_inout = false, decl_index = 0 },
+        syntax.ParamSpec { name = "b", kind = syntax.ParamKind.PkValue, is_variadic = false, named_only = false, has_default = true, is_inout = false, decl_index = 1 },
+        syntax.ParamSpec { name = "c", kind = syntax.ParamKind.PkValue, is_variadic = false, named_only = true, has_default = true, is_inout = false, decl_index = 2 },
+    ]
+    let gap_args = syntax.CallParamBinder.args_from_call(2, ["", "c"])
+    match syntax.CallParamBinder.bind(specs, gap_args, false) {
+        Ok(plan) => {
+            assert plan.is_well_formed(specs, gap_args)
+            assert len(plan.eval_order) == 2 && plan.eval_order[0] == 0 && plan.eval_order[1] == 1
+            let sm = plan.slot_map()
+            assert len(sm) == 3 && sm[0] == 0 && sm[1] == -1 && sm[2] == 1
+            assert len(plan.default_eval_order) == 1 && plan.default_eval_order[0] == 1
+        }
+        Err(_) => { assert false }
+    }
+    // Positional into named_only slot `c` -> `BePosIntoNamedOnly`
+    match syntax.CallParamBinder.bind(specs, syntax.CallParamBinder.args_from_call(3, ["", "", ""]), false) {
+        Ok(_) => { assert false }
+        Err(be) => { assert be.kind.tag() == syntax.BindErrorKind.BePosIntoNamedOnly.tag() }
+    }
+    // Positional after named -> `BePosAfterNamed`
+    match syntax.CallParamBinder.bind(specs, syntax.CallParamBinder.args_from_call(2, ["a", ""]), false) {
+        Ok(_) => { assert false }
+        Err(be) => { assert be.kind.tag() == syntax.BindErrorKind.BePosAfterNamed.tag() }
+    }
+    // Duplicate arg -> `BeDuplicateBinding`
+    match syntax.CallParamBinder.bind(specs, syntax.CallParamBinder.args_from_call(2, ["a", "a"]), false) {
+        Ok(_) => { assert false }
+        Err(be) => { assert be.kind.tag() == syntax.BindErrorKind.BeDuplicateBinding.tag() }
+    }
+    // Unknown arg -> `BeUnknownName`
+    match syntax.CallParamBinder.bind(specs, syntax.CallParamBinder.args_from_call(2, ["", "nope"]), false) {
+        Ok(_) => { assert false }
+        Err(be) => { assert be.kind.tag() == syntax.BindErrorKind.BeUnknownName.tag() }
+    }
+    // Missing required -> `BeMissingRequired`
+    match syntax.CallParamBinder.bind(specs, syntax.CallParamBinder.args_from_call(0, []), false) {
+        Ok(_) => { assert false }
+        Err(be) => { assert be.kind.tag() == syntax.BindErrorKind.BeMissingRequired.tag() }
+    }
+}

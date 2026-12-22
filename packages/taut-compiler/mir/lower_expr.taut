@@ -717,7 +717,13 @@ impl AstLowerer {
     }
 
     pure fn lower_record_lit_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
-        let rname = e.text
+        var rname = e.text
+        if rname.is_empty() && e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < len(self.arena.exprs) {
+                rname = self.arena.exprs[lidx].text
+            }
+        }
         var vals List[MirValId] = []
         var i = 0
         while i < len(e.args) {
@@ -853,43 +859,6 @@ impl AstLowerer {
         ins.imm_str = e.text
         self.emit_inst(ins)
         Ok(dst)
-    }
-
-    pure fn lower_call_args_for_func(
-        inout self,
-        fname Text,
-        arg_exprs List[syntax.ExprId],
-        param_offset Int
-    ) Result[List[MirValId], Text] {
-        let fidx = self.module.find_func(fname)
-        var is_io = List.filled(len(arg_exprs), false)
-        if fidx >= 0 && fidx < len(self.module.funcs) {
-            let params = self.module.funcs[fidx].params
-            var k = 0
-            while k < len(arg_exprs) && k < len(is_io) {
-                let pi = param_offset + k
-                if pi >= 0 && pi < len(params) && params[pi].is_inout {
-                    is_io[k] = true
-                }
-                k = mir_inc(k)
-            }
-        }
-        var out = List.filled(len(arg_exprs), MirValId.none())
-        var i = 0
-        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
-            if !is_io[i] {
-                out[i] = self.lower_expr(arg_exprs[i])?
-            }
-            i = mir_inc(i)
-        }
-        i = 0
-        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
-            if is_io[i] {
-                out[i] = self.lower_inout_place_addr(arg_exprs[i])?
-            }
-            i = mir_inc(i)
-        }
-        Ok(out)
     }
 
     pure fn lower_expr_list(inout self, arg_exprs List[syntax.ExprId]) Result[List[MirValId], Text] {
@@ -1085,7 +1054,7 @@ impl AstLowerer {
                     }
                 }
             }
-            let call_args = self.lower_call_args_for_func(cname, e.args, 0)?
+            let call_args = self.lower_bound_call_args_for_func(eid, cname, e.args, e.arg_names, 0, None)?
             return self.emit_direct_call(cname, call_args)
         }
         Err("unsupported indirect callee expression in MIR lowerer")
@@ -1130,7 +1099,7 @@ impl AstLowerer {
         if rc_kind == MirCallHintKind.MchStatic.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
             let static_name = self.find_method_func(rc_owner, rc_target)?
             if !static_name.is_empty() {
-                let sargs = self.lower_call_args_for_func(static_name, e.args, 0)?
+                let sargs = self.lower_bound_call_args_for_func(eid, static_name, e.args, e.arg_names, 0, None)?
                 return self.emit_direct_call(static_name, sargs)
             }
         }
@@ -1141,11 +1110,11 @@ impl AstLowerer {
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.find_local(ln.text) < 0 {
                     let static_name = self.find_method_func(ln.text, e.text)?
                     if !static_name.is_empty() {
-                        let sargs = self.lower_call_args_for_func(static_name, e.args, 0)?
+                        let sargs = self.lower_bound_call_args_for_func(eid, static_name, e.args, e.arg_names, 0, None)?
                         return self.emit_direct_call(static_name, sargs)
                     }
                     if self.module.find_func(e.text) >= 0 {
-                        let fargs = self.lower_call_args_for_func(e.text, e.args, 0)?
+                        let fargs = self.lower_bound_call_args_for_func(eid, e.text, e.args, e.arg_names, 0, None)?
                         return self.emit_direct_call(e.text, fargs)
                     }
                     let arg_vals = self.lower_expr_list(e.args)?
@@ -1196,7 +1165,14 @@ impl AstLowerer {
                     && self.infer_place_type(e.lhs).kind.tag() == MirTypeKind.MtUnit.tag() {
                     let static_name_q = self.find_method_func(ln.text, e.text)?
                     if !static_name_q.is_empty() {
-                        let sargs_q = self.lower_call_args_for_func(static_name_q, e.args, 0)?
+                        let sargs_q = self.lower_bound_call_args_for_func(
+                            eid,
+                            static_name_q,
+                            e.args,
+                            e.arg_names,
+                            0,
+                            None
+                        )?
                         return self.emit_direct_call(static_name_q, sargs_q)
                     }
                     let arg_vals_q = self.lower_expr_list(e.args)?
@@ -1242,8 +1218,11 @@ impl AstLowerer {
                 let io_self = pfidx >= 0 && pfidx < len(self.module.funcs)
                     && len(self.module.funcs[pfidx].params) > 0
                     && self.module.funcs[pfidx].params[0].is_inout
-                let arg_vals = self.lower_call_args_for_func(resolved_p, e.args, 1)?
-                let recv_v = if io_self { self.lower_inout_place_addr(e.lhs)? } else { self.lower_expr(e.lhs)? }
+                let self_val_for_def = if io_self { None } else { Some(self.lower_expr(e.lhs)?) }
+                let arg_vals = self.lower_bound_call_args_for_func(
+                    eid, resolved_p, e.args, e.arg_names, 1, self_val_for_def
+                )?
+                let recv_v = self_val_for_def ?? self.lower_inout_place_addr(e.lhs)?
                 var full_args List[MirValId] = [recv_v]
                 var ai = 0
                 while ai < len(arg_vals) {
@@ -1291,7 +1270,7 @@ impl AstLowerer {
         let io_self_r = mfidx >= 0 && mfidx < len(self.module.funcs)
             && len(self.module.funcs[mfidx].params) > 0
             && self.module.funcs[mfidx].params[0].is_inout
-        let m_args = self.lower_call_args_for_func(mname, e.args, 1)?
+        let m_args = self.lower_bound_call_args_for_func(eid, mname, e.args, e.arg_names, 1, Some(recv))?
         var recv_final = recv
         if io_self_r {
             let tmp_lid = self.cur_fn.add_local_ext("__io_self_" ++ text.from_int(recv.raw()), rty, true, false)

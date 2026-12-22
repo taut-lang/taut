@@ -1135,3 +1135,76 @@ pub pure fn c99_name(ty AbiType) Text {
         }
     }
 }
+
+@test
+fn test_wave_l1b_comptime_dependent_defaults_eval_order_and_kwonly_parity() {
+    let src = """
+comptime fn dep(a Int, b Int = a, c Int = b + 1) Int {
+    a * 100 + b * 10 + c
+}
+comptime fn kw_scale(a Int, *, factor Int = 2) Int {
+    a * factor
+}
+comptime fn mark(inout log List[Int], tag Int) Int {
+    log.push(tag)
+    tag
+}
+comptime fn combine(a Int, b Int) Int {
+    a * 10 + b
+}
+comptime fn bump_pair(inout a Int, inout b Int) Int {
+    a = a + 1
+    b = b + 10
+    a + b
+}
+comptime {
+    let a = 999
+    let r_trail = dep(7)
+    let r_gap = dep(7, c = 9)
+    let r_kw_def = kw_scale(5)
+    let r_kw_named = kw_scale(5, factor = 3)
+    var log List[Int] = []
+    let r_order_val = combine(b = mark(log, 2), a = mark(log, 1))
+    let r_log0 = log[0]
+    let r_log1 = log[1]
+    var x = 10
+    var y = 20
+    let r_io = bump_pair(b = y, a = x)
+    let r_x = x
+    let r_y = y
+    quote items {
+        pub const CT_DEP_TRAIL Int = unquote(r_trail)
+        pub const CT_DEP_GAP Int = unquote(r_gap)
+        pub const CT_KW_DEF Int = unquote(r_kw_def)
+        pub const CT_KW_NAMED Int = unquote(r_kw_named)
+        pub const CT_ORDER_VAL Int = unquote(r_order_val)
+        pub const CT_LOG0 Int = unquote(r_log0)
+        pub const CT_LOG1 Int = unquote(r_log1)
+        pub const CT_IO_SUM Int = unquote(r_io)
+        pub const CT_IO_X Int = unquote(r_x)
+        pub const CT_IO_Y Int = unquote(r_y)
+    }
+}
+"""
+    match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(exp) => {
+            testing.assert_true(exp.contains("pub const CT_DEP_TRAIL Int = 778"), "dep(7) == 778: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_DEP_GAP Int = 779"), "dep(7, c = 9) == 779 (callee_env parity, not caller a=999!): " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_KW_DEF Int = 10"), "kw_scale(5) == 10: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_KW_NAMED Int = 15"), "kw_scale(5, factor = 3) == 15: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_ORDER_VAL Int = 12"), "combine(b=mark(2), a=mark(1)) receives (a=1, b=2) -> 12: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_LOG0 Int = 2"), "eval order first arg mark(2) ran first: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_LOG1 Int = 1"), "eval order second arg mark(1) ran second: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_IO_SUM Int = 41"), "bump_pair(b=y, a=x) sum == 41: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_IO_X Int = 11"), "inout writeback x == 11: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_IO_Y Int = 30"), "inout writeback y == 30: " ++ exp)
+        }
+        Err(e) => {
+            testing.assert_true(false, "wave l1b comptime parity failed: " ++ e.format("l1b_ct.taut"))
+        }
+    }
+
+    // Negative control: positional argument into `, *,` keyword-only parameter MUST fail at comptime!
+    let bad_kw = "comptime fn kw(a Int, *, b Int = 1) Int { a + b }\ncomptime { let v = kw(1, 2); quote items { pub const K Int = unquote(v) } }\n"
+    testing.assert_true(ComptimeExpander.expand_source(bad_kw).is_err(), "comptime MUST reject positional arg into `, *,` param")
+}

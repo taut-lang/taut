@@ -1,12 +1,14 @@
 // packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
 // Gate C1 Milestone 6 (Wave T5): Full Pure-Taut Compiler + Comptime + Verifier + Loader + Driver Self-Compilation Slice!
-// Imports ALL 11 production `syntax/*.taut` modules + ALL 20 production `comptime/*.taut` modules +
-// ALL 17 production `mir/*.taut` modules + ALL 43 pure production `verify/*.taut` modules +
-// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 96 modules!
+// Imports ALL 13 production `syntax/*.taut` modules + ALL 20 production `comptime/*.taut` modules +
+// ALL 20 production `mir/*.taut` modules + ALL 48 pure production `verify/*.taut` modules +
+// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 106 modules!
 
 import "../../syntax/ast.taut"
+import "../../syntax/param_bind.taut"
 import "../../syntax/lexer.taut"
 import "../../syntax/parser.taut"
+import "../../syntax/parser_params.taut"
 import "../../syntax/parser_type.taut"
 import "../../syntax/parser_pat.taut"
 import "../../syntax/parser_decl.taut"
@@ -49,12 +51,15 @@ import "../../mir/kbc_rt_abi.taut"
 import "../../mir/kbc_os_abi.taut"
 import "../../mir/kbc_emit.taut"
 import "../../mir/lower.taut"
+import "../../mir/lower_call_bind.taut"
 import "../../mir/lower_containers.taut"
 import "../../mir/lower_std_shims.taut"
 import "../../mir/lower_expr.taut"
 import "../../mir/lower_match.taut"
 import "../../mir/lower_stmt.taut"
 import "../../verify/types.taut"
+import "../../verify/param_bind.taut"
+import "../../verify/generic_bind.taut"
 import "../../verify/frame_types.taut"
 import "../../verify/frame.taut"
 import "../../verify/lean_export.taut"
@@ -391,12 +396,30 @@ pub fn main() Int {
         }
         rci = mir_inc(rci)
     }
+    var m_cbinds List[MirCallBindingHint] = []
+    var cbi = 0
+    while cbi < len(hir.call_bindings) {
+        let cb = hir.call_bindings[cbi]
+        if cb.expr_id.is_some() {
+            m_cbinds.push(MirCallBindingHint {
+                    expr_id = cb.expr_id
+                    eval_order = cb.eval_order
+                    slot_map = cb.slot_map
+                    default_eval_order = cb.default_eval_order
+                    pack_slot = cb.pack_slot
+                    pack_indices = cb.pack_indices
+                    decl_id = cb.decl_id
+            })
+        }
+        cbi = mir_inc(cbi)
+    }
     let m_cfg = MirLowerConfig {
         ptr_bits = 64
         has_hir = true
         expr_hints = m_hints
         proved_sites = m_psites
         resolved_calls = m_rcalls
+        call_bindings = m_cbinds
     }
     var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm

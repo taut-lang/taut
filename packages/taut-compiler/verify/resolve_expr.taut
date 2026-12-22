@@ -41,6 +41,8 @@ pure fn int_lit_suffix_type_head(raw Text) Text {
 
 impl Resolver {
     pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) SemTypeId {
+        let outer_expected_ty = self.expected_call_ty
+        self.expected_call_ty = SemTypeId.from(0)
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }
@@ -213,7 +215,7 @@ impl Resolver {
                     let rty_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
                     let rty = self.types.get(rty_id)
                     if rty.kind.tag() == TyKind.TyRecord.tag() {
-                        match self.types.find_record(rty.name) {
+                        match self.types.find_record(strip_generic_inst_args(rty.name)) {
                             Some(rec) => {
                                 var found = false
                                 var fi = 0
@@ -275,9 +277,10 @@ impl Resolver {
                 self.types.ty_unknown()
             }
         } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
-            match self.types.find_record(en.text) {
+            let (rec_base_name, inst_ty) = self.check_generic_record_lit_type(arena, en)
+            match self.types.find_record(rec_base_name) {
                 Some(rec) => {
-                    res = rec.ty_id
+                    res = if inst_ty.raw() > 0 { inst_ty } else { rec.ty_id }
                     // D-63 E0235: reject struct literal construction of external record with private fields
                     if rec.is_external && owner != rec.name {
                         var fi = 0
@@ -296,7 +299,7 @@ impl Resolver {
                     }
                 }
                 None => {
-                    res = self.types.lookup_named_type(en.text)
+                    res = if inst_ty.raw() > 0 { inst_ty } else { self.types.lookup_named_type(rec_base_name) }
                 }
             }
             var ai = 0
@@ -314,9 +317,9 @@ impl Resolver {
             }
             res = self.types.intern_compound(TyKind.TyList, "List", elem_t, self.types.ty_unknown())
         } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
-            res = self.check_method_call(arena, owner, eid, en, v_inc(depth))
+            res = self.check_method_call(arena, owner, eid, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
-            res = self.check_fn_call(arena, owner, eid, en, v_inc(depth))
+            res = self.check_fn_call(arena, owner, eid, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
             discard self.check_expr(arena, owner, en.cond, v_inc(depth))
             let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
@@ -397,7 +400,7 @@ impl Resolver {
             res = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            let target_ty = self.types.resolve_ast_type(arena, en.ty)
+            let target_ty = self.resolve_ast_type_in_resolver(arena, en.ty)
             res = if en.text == ".as?" {
                 self.types.intern_compound(TyKind.TyOption, "Option", target_ty, self.types.ty_unknown())
             } else if en.text == "as?" {
@@ -517,6 +520,7 @@ impl Resolver {
         owner Text,
         eid syntax.ExprId,
         en syntax.ExprNode,
+        expected_ret_ty SemTypeId,
         depth Int
     ) SemTypeId {
         if en.text == "offset_of" {
@@ -539,12 +543,27 @@ impl Resolver {
         // Determine whether receiver is a static type qualifier (`Type.method(...)` or `mod.Type.method(...)`) or module call (`mod.fn(...)`)
         var is_type_qual = false
         var type_qual_name = ""
+        var type_qual_inst_ty = self.types.ty_unknown()
         match arena_get_expr(arena, en.lhs) {
             Some(rn) => {
                 if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     if self.syms.lookup(rn.text).is_none() && self.types.is_known_type_name(rn.text) {
                         is_type_qual = true
                         type_qual_name = rn.text
+                        if len(rn.generic_args) > 0 {
+                            match self.types.find_generic_decl(rn.text) {
+                                Some(gde) => match arena_get_decl(arena, gde.decl_id) {
+                                    Some(gd) => if len(gd.generic_params) > 0 {
+                                        let (_, itid) = self.instantiate_generic_type_decl(
+                                            arena, gde, gd, rn.generic_args, GenericSubst.empty(), rn.span, 0
+                                        )
+                                        type_qual_inst_ty = itid
+                                    }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                        }
                     } else if self.syms.lookup(rn.text).is_none() && list_has_text(self.imported_mods, rn.text) {
                         if rn.text == "text" && en.text == "from_int" {
                             return self.types.ty_text()
@@ -552,7 +571,11 @@ impl Resolver {
                         match self.types.find_fn(en.text) {
                             Some(fsig) => {
                                 self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, en.text, "")
-                                return fsig.ret_ty
+                                return self.check_bound_call_target(
+                                    arena, eid, en.text, "", false, fsig.decl_id, fsig.param_names, fsig.param_tys,
+                                    fsig.ret_ty, en.generic_args, len(en.args), en.arg_names, arg_tys,
+                                    expected_ret_ty, en.span
+                                )
                             }
                             None => { return self.types.ty_unknown() }
                         }
@@ -583,7 +606,7 @@ impl Resolver {
                     while vi < len(ei.variants) {
                         if ei.variants[vi] == en.text {
                             self.hir.record_resolved_call(eid, ResolvedCallKind.RcEnumCtor, en.text, type_qual_name)
-                            return ei.ty_id
+                            return if type_qual_inst_ty.raw() > 0 { type_qual_inst_ty } else { ei.ty_id }
                         }
                         vi = v_inc(vi)
                     }
@@ -608,7 +631,18 @@ impl Resolver {
             match self.types.find_method(type_qual_name, en.text) {
                 Some(mi) => {
                     self.hir.record_resolved_call(eid, ResolvedCallKind.RcStaticMethod, en.text, type_qual_name)
-                    return mi.ret_ty
+                    let rty = self.check_bound_call_target(
+                        arena, eid, type_qual_name ++ "." ++ en.text, type_qual_name, false, mi.decl_id,
+                        mi.param_names, mi.param_tys, mi.ret_ty, en.generic_args, len(en.args), en.arg_names,
+                        arg_tys, expected_ret_ty, en.span
+                    )
+                    let sub_rty = self.subst_method_ret_for_owner_inst(
+                        arena, type_qual_name, type_qual_inst_ty, mi.decl_id, rty
+                    )
+                    if type_qual_inst_ty.raw() > 0 && self.types.get(sub_rty).name == type_qual_name {
+                        return type_qual_inst_ty
+                    }
+                    return sub_rty
                 }
                 None => {
                     if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map") {
@@ -704,19 +738,25 @@ impl Resolver {
             return recv_id
         }
         // Check `impl` methods on receiver type — enforce DEF-137!
-        match self.types.find_method(recv_t.name, en.text) {
+        let recv_owner = strip_generic_inst_args(recv_t.name)
+        match self.types.find_method(recv_owner, en.text) {
             Some(mi) => {
                 if !mi.has_self {
                     self.add_diag(
                         DiagCode.E0205,
-                        "associated function `" ++ recv_t.name ++ "." ++ en.text ++ "` has no `self` parameter; call it as `" ++ recv_t.name ++ "." ++ en.text ++ "(...)` instead of on an instance",
-                        "call `" ++ recv_t.name ++ "." ++ en.text ++ "(...)` on the type name",
+                        "associated function `" ++ recv_owner ++ "." ++ en.text ++ "` has no `self` parameter; call it as `" ++ recv_owner ++ "." ++ en.text ++ "(...)` instead of on an instance",
+                        "call `" ++ recv_owner ++ "." ++ en.text ++ "(...)` on the type name",
                         en.span
                     )
                     return self.types.ty_error()
                 }
-                self.hir.record_resolved_call(eid, ResolvedCallKind.RcInstanceMethod, en.text, recv_t.name)
-                return mi.ret_ty
+                self.hir.record_resolved_call(eid, ResolvedCallKind.RcInstanceMethod, en.text, recv_owner)
+                let rty = self.check_bound_call_target(
+                    arena, eid, recv_owner ++ "." ++ en.text, recv_owner, true, mi.decl_id, mi.param_names,
+                    mi.param_tys, mi.ret_ty, en.generic_args, len(en.args), en.arg_names, arg_tys,
+                    expected_ret_ty, en.span
+                )
+                return self.subst_method_ret_for_owner_inst(arena, recv_owner, recv_id, mi.decl_id, rty)
             }
             None => {}
         }
@@ -729,6 +769,7 @@ impl Resolver {
         owner Text,
         eid syntax.ExprId,
         en syntax.ExprNode,
+        expected_ret_ty SemTypeId,
         depth Int
     ) SemTypeId {
         var arg_tys List[SemTypeId] = []
@@ -777,28 +818,11 @@ impl Resolver {
                     match self.types.find_fn(cn.text) {
                         Some(fsig) => {
                             self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, cn.text, "")
-                            if len(arg_tys) != len(fsig.param_tys) {
-                                self.add_diag(
-                                    DiagCode.E0202,
-                                    "function `" ++ cn.text ++ "` expects " ++ text.from_int(len(fsig.param_tys)) ++ " argument(s), found " ++ text.from_int(len(arg_tys)),
-                                    "",
-                                    en.span
-                                )
-                            } else {
-                                var pi = 0
-                                while pi < len(arg_tys) && pi < len(fsig.param_tys) && pi < len(fsig.param_names) {
-                                    if !self.types_compatible(fsig.param_tys[pi], arg_tys[pi]) {
-                                        self.add_diag(
-                                            DiagCode.E0205,
-                                            "argument `" ++ fsig.param_names[pi] ++ "` of `" ++ cn.text ++ "` expects `" ++ self.types.get(fsig.param_tys[pi]).display_name() ++ "`, found `" ++ self.types.get(arg_tys[pi]).display_name() ++ "`",
-                                            "",
-                                            en.span
-                                        )
-                                    }
-                                    pi = v_inc(pi)
-                                }
-                            }
-                            return fsig.ret_ty
+                            return self.check_bound_call_target(
+                                arena, eid, cn.text, "", false, fsig.decl_id, fsig.param_names, fsig.param_tys,
+                                fsig.ret_ty, cn.generic_args, len(en.args), en.arg_names, arg_tys,
+                                expected_ret_ty, en.span
+                            )
                         }
                         None => {}
                     }

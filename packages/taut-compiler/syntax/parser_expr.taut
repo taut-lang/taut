@@ -373,9 +373,11 @@ impl Parser {
                 if self.at(TokKind.LBracket) {
                     let gen_start = self.peek().span.start.raw()
                     var gen_types List[TypeId] = []
+                    var gen_args List[GenericArgNode] = []
                     let generic_ok = self.try_consume_generic_args_for_postfix(
                         is_upper_ident(field_tok.text),
-                        gen_types
+                        gen_types,
+                        gen_args
                     )
                     var gen_raw = ""
                     if generic_ok {
@@ -400,6 +402,7 @@ impl Parser {
                         node.args = ca.args
                         node.arg_names = ca.arg_names
                         node.type_args = gen_types
+                        node.generic_args = gen_args
                         node.raw_body = gen_raw
                         node.flag = true
                         return Ok(Some(self.arena.alloc_expr(node)))
@@ -470,7 +473,8 @@ impl Parser {
         let recv_is_type = self.expr_is_upper_name(expr_id)
         let gen_start = self.peek().span.start.raw()
         var gen_types List[TypeId] = []
-        if self.try_consume_generic_args_for_postfix(recv_is_type, gen_types) {
+        var gen_args List[GenericArgNode] = []
+        if self.try_consume_generic_args_for_postfix(recv_is_type, gen_types, gen_args) {
             let prev_idx = step_dec(self.pos.raw())
             if prev_idx >= 0 && prev_idx < len(self.tokens) {
                 let gen_end = self.tokens[prev_idx].span.end.raw()
@@ -478,6 +482,7 @@ impl Parser {
                 if eidx >= 0 && eidx < len(self.arena.exprs) {
                     var en = self.arena.exprs[eidx]
                     en.type_args = gen_types
+                    en.generic_args = gen_args
                     if gen_start >= 0 && gen_end >= gen_start && gen_end <= self.src.len() {
                         en.raw_body = self.src[gen_start..gen_end]
                     }
@@ -624,7 +629,12 @@ impl Parser {
         if self.at(TokKind.LBracket) {
             let gen_start = self.peek().span.start.raw()
             var gen_types List[TypeId] = []
-            let generic_ok = self.try_consume_generic_args_for_postfix(is_upper_ident(field_tok.text), gen_types)
+            var gen_args List[GenericArgNode] = []
+            let generic_ok = self.try_consume_generic_args_for_postfix(
+                is_upper_ident(field_tok.text),
+                gen_types,
+                gen_args
+            )
             var gen_raw = ""
             if generic_ok {
                 let prev_idx = step_dec(self.pos.raw())
@@ -643,6 +653,7 @@ impl Parser {
                 node.args = ca.args
                 node.arg_names = ca.arg_names
                 node.type_args = gen_types
+                node.generic_args = gen_args
                 node.raw_body = gen_raw
                 return Ok(self.arena.alloc_expr(node))
             }
@@ -652,6 +663,7 @@ impl Parser {
                 if ridx >= 0 && ridx < len(self.arena.exprs) {
                     var rn = self.arena.exprs[ridx]
                     rn.type_args = gen_types
+                    rn.generic_args = gen_args
                     rn.raw_body = gen_raw
                     self.arena.exprs[ridx] = rn
                 }
@@ -662,6 +674,7 @@ impl Parser {
                 var node = ExprNode.make(nid, ExprKind.ExField, field_tok.text, dot.span.merge(field_tok.span))
                 node.lhs = expr_id
                 node.type_args = gen_types
+                node.generic_args = gen_args
                 node.raw_body = gen_raw
                 return Ok(self.arena.alloc_expr(node))
             }
@@ -693,12 +706,14 @@ impl Parser {
         (n.kind.tag() == ExprKind.ExIdent.tag() || n.kind.tag() == ExprKind.ExField.tag()) && is_upper_ident(n.text)
     }
 
-    /// Backtracking disambiguation for `[TypeArgs]` before `(`, `.`, or `{` (for uppercase types),
-    /// returning parsed `TypeId`s in `out_types` so downstream expansion & audits never scan raw text (R5-1).
+    /// Backtracking disambiguation for `[GenericArgs]` before `(`, `.`, or `{` (for uppercase types),
+    /// returning unified structured `GenericArgNode`s in `out_gargs` (identical to type-position generics,
+    /// zero `__named_type:`/`__named_const:` wrappers!) plus unwrapped `TypeId`s in `out_types`.
     pure fn try_consume_generic_args_for_postfix(
         inout self,
         recv_is_upper Bool,
-        inout out_types List[TypeId]
+        inout out_types List[TypeId],
+        inout out_gargs List[GenericArgNode]
     ) Bool {
         let saved_pos = self.pos
         let saved_paren = self.paren_depth
@@ -716,33 +731,62 @@ impl Parser {
         let first_tok = self.peek()
         // Avoid misparsing `arr[i].len()`, `arr[i[j]].len()`, or `arr[CONST].len()` as generic type args (R6-1)!
         var parsed_types List[TypeId] = []
+        var parsed_gargs List[GenericArgNode] = []
         var count = 0
         var saw_type_shape = first_tok.is_kind(TokKind.KwFn) || first_tok.is_kind(TokKind.KwDyn)
             || first_tok.is_kind(TokKind.LBracket) || first_tok.is_kind(TokKind.LParen)
+            || first_tok.is_kind(TokKind.DotDotDot)
             || (first_tok.is_kind(TokKind.Ident) && is_upper_ident(first_tok.text))
         var ok = true
         while !self.at(TokKind.RBracket) && !self.at_eof() {
-            var arg_label = ""
+            let item_sp = self.peek().span
+            var arg_label Option[Text] = None
             if self.peek().is_kind(TokKind.Ident) && self.peek_ahead_non_nl(1).is_kind(TokKind.Eq) {
                 saw_type_shape = true
-                arg_label = self.bump().text
+                arg_label = Some(self.bump().text)
                 self.skip_newlines()
                 discard self.bump()
                 self.skip_newlines()
             }
-            if self.at(TokKind.IntLit) || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit)) {
+            if self.at(TokKind.DotDotDot) {
+                saw_type_shape = true
+                let dtok = self.bump()
+                match self.parse_type_expr() {
+                    Ok(pack_tid) => {
+                        let pnid = self.arena.alloc_node_id()
+                        var pnode = TypeNode.make(pnid, TypeKind.TyNamed, "...", dtok.span)
+                        pnode.args = [pack_tid]
+                        parsed_types.push(self.arena.alloc_type(pnode))
+                        parsed_gargs.push(GenericArgNode {
+                                label = arg_label
+                                kind = GenericArgKind.GaPackSpread
+                                ty = pack_tid
+                                const_expr = ExprId.none()
+                                span = item_sp.merge(dtok.span)
+                        })
+                    }
+                    Err(_) => {
+                        ok = false
+                        break
+                    }
+                }
+            } else if self.at(TokKind.IntLit)
+                || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit)) {
                 let ce_sp = self.peek().span
                 match self.parse_unary() {
                     Ok(ce) => {
                         let nid = self.arena.alloc_node_id()
-                        let tnm = if arg_label.is_empty() {
-                            "__const_expr"
-                        } else {
-                            "__named_const:" ++ arg_label
-                        }
-                        var tn = TypeNode.make(nid, TypeKind.TyNamed, tnm, ce_sp)
+                        var tn = TypeNode.make(nid, TypeKind.TyNamed, "__const_expr", ce_sp)
                         tn.arr_len = ce
-                        parsed_types.push(self.arena.alloc_type(tn))
+                        let ctid = self.arena.alloc_type(tn)
+                        parsed_types.push(ctid)
+                        parsed_gargs.push(GenericArgNode {
+                                label = arg_label
+                                kind = GenericArgKind.GaConst
+                                ty = ctid
+                                const_expr = ce
+                                span = item_sp.merge(ce_sp)
+                        })
                     }
                     Err(_) => {
                         ok = false
@@ -754,14 +798,17 @@ impl Parser {
                 match self.parse_postfix() {
                     Ok(ce) => {
                         let nid = self.arena.alloc_node_id()
-                        let tnm = if arg_label.is_empty() {
-                            "__const_expr"
-                        } else {
-                            "__named_const:" ++ arg_label
-                        }
-                        var tn = TypeNode.make(nid, TypeKind.TyNamed, tnm, ce_sp)
+                        var tn = TypeNode.make(nid, TypeKind.TyNamed, "__const_expr", ce_sp)
                         tn.arr_len = ce
-                        parsed_types.push(self.arena.alloc_type(tn))
+                        let ctid = self.arena.alloc_type(tn)
+                        parsed_types.push(ctid)
+                        parsed_gargs.push(GenericArgNode {
+                                label = arg_label
+                                kind = GenericArgKind.GaConst
+                                ty = ctid
+                                const_expr = ce
+                                span = item_sp.merge(ce_sp)
+                        })
                     }
                     Err(_) => {
                         ok = false
@@ -790,14 +837,14 @@ impl Parser {
                                 }
                             }
                         }
-                        if !arg_label.is_empty() {
-                            let nid = self.arena.alloc_node_id()
-                            var wn = TypeNode.make(nid, TypeKind.TyNamed, "__named_type:" ++ arg_label, first_tok.span)
-                            wn.args = [tid]
-                            parsed_types.push(self.arena.alloc_type(wn))
-                        } else {
-                            parsed_types.push(tid)
-                        }
+                        parsed_types.push(tid)
+                        parsed_gargs.push(GenericArgNode {
+                                label = arg_label
+                                kind = GenericArgKind.GaType
+                                ty = tid
+                                const_expr = ExprId.none()
+                                span = item_sp
+                        })
                     }
                     Err(_) => {
                         ok = false
@@ -827,6 +874,7 @@ impl Parser {
             || (recv_is_upper && (after.is_kind(TokKind.Dot) || (!self.no_struct_lit && after.is_kind(TokKind.LBrace))))
         if valid_follow && (recv_is_upper || saw_type_shape) {
             out_types = parsed_types
+            out_gargs = parsed_gargs
             return true
         }
         self.pos = saved_pos

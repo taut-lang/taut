@@ -615,6 +615,7 @@ impl L0Verifier {
 
     pure fn verify_fn_decl(inout self, arena syntax.AstArena, d syntax.DeclNode, types TypeTable) {
         if len(d.body) == 0 {
+            self.verify_bodyless_fn_param_defaults(arena, d, types)
             return
         }
         let fn_proof_start = len(self.proofs)
@@ -736,7 +737,9 @@ impl L0Verifier {
                     self.active_non_refl.push(p.name)
                 }
             }
+            self.check_param_default_decl_site(arena, d, pi, p, env, types)
             env.set(p.name, piv)
+            self.seed_param_inline_where(arena, p, all_params, env)
             self.seed_param_ag_where(arena, p.name, p.ty, types, env)
             self.seed_list_elem_float_oblig(arena, p.name, p.ty, env, types)
             let p_direct_list = raw_ty_name == "List"

@@ -1,0 +1,223 @@
+// packages/taut-compiler/driver/sig_param_bind_test.taut
+// Wave L1-Part B Rule 5 & End-to-End Driver Tests:
+//   1. Cross-module `.taut.sig` round-trip preserving param names, defaults, `is_variadic`, and `, *,` `named_only`
+//   2. Separate-compilation caller binding verification against ONLY `.taut.sig` (zero implementation bodies!)
+//   3. Breaking compatibility detection (`SigEmitter.check_compat`): param rename, positional -> `, *,`,
+//      default removed/changed, new required param, while permitting additive defaulted params
+//   4. End-to-end `CompilerPipeline.compile_source_to_kbc` propagating `VerifiedHir.call_bindings` -> MIR -> KBC
+
+import std.os.io
+import std.testing
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure as tv
+
+@test
+fn test_wave_l1b_rule5_sig_roundtrip_separate_caller_and_compat_gates() {
+    let lib_v1 = """
+pub record Matrix[M Int, N Int, DType = Float32] {
+    pub tag Int
+}
+
+pub record MatrixKW[M Int, N Int, *, DType = Float32] {
+    pub tag Int
+}
+
+pub record Tensor[...Shape Int, *, DType = Float32] {
+    pub tag Int
+}
+
+pub pure fn scale(a Int, *, factor Int = 2) Int {
+    let secret_impl = a * factor
+    secret_impl
+}
+
+pub pure fn pair_sum(x Int, y Int = 10) Int {
+    x + y
+}
+
+pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] {
+    y
+}
+
+pub pure fn sum_var(...xs Int, offset Int = 0) Int {
+    offset + len(xs)
+}
+
+pub pure fn take_f32(m Matrix[3, 4]) Int {
+    m.tag
+}
+"""
+    // 1. Emit `.taut.sig` and verify zero bodies + full preservation of `, *,`, `...`, defaults
+    let rep_v1 = match SigEmitter.emit_source("lib_v1.taut", lib_v1) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "emit_source lib_v1 failed: " ++ e)
+            return
+        }
+    }
+    let sig_v1 = rep_v1.sig_text
+    testing.assert_true(!sig_v1.contains("secret_impl"), ".taut.sig must strip function bodies")
+    testing.assert_true(sig_v1.contains("Matrix[M Int, N Int, DType = Float32]"), "sig preserves Matrix generic default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("MatrixKW[M Int, N Int, *, DType = Float32]"), "sig preserves generic `, *,`: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("Tensor[...Shape Int, DType = Float32]"), "sig preserves generic variadic + default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("scale(a Int, *, factor Int = 2)"), "sig preserves fn `, *,` + default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("dep_pos(x Positive[Int], y Positive[Int] = x)"), "sig preserves dependent default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("sum_var(...xs Int, offset Int = 0)"), "sig preserves fn variadic + post-pack default: " ++ sig_v1)
+
+    // Reparse `.taut.sig` losslessly and verify AST flags (`named_only`, `is_var`/`is_variadic`, `has_def`)
+    match SigEmitter.parse_sig(sig_v1) {
+        Ok(parsed) => {
+            var saw_scale = false
+            var saw_matkw = false
+            var saw_sum = false
+            var di = 0
+            while di < len(parsed.program.decls) {
+                match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                    Some(d) => {
+                        if d.name == "scale" {
+                            saw_scale = true
+                            testing.assert_eq(len(d.params), 2, "parsed sig scale has 2 params")
+                            testing.assert_true(!d.params[0].named_only && d.params[1].named_only && d.params[1].has_def, "sig roundtrip preserves scale named_only + default")
+                        } else if d.name == "MatrixKW" {
+                            saw_matkw = true
+                            testing.assert_eq(len(d.generic_params), 3, "parsed sig MatrixKW has 3 generic params")
+                            testing.assert_true(d.generic_params[2].named_only && d.generic_params[2].has_def, "sig roundtrip preserves MatrixKW named_only + default")
+                        } else if d.name == "sum_var" {
+                            saw_sum = true
+                            testing.assert_eq(len(d.params), 2, "parsed sig sum_var has 2 params")
+                            testing.assert_true(d.params[0].is_var && d.params[1].named_only && d.params[1].has_def, "sig roundtrip preserves variadic + post-pack named_only")
+                        }
+                    }
+                    None => {}
+                }
+                di = d_inc(di)
+            }
+            testing.assert_true(saw_scale && saw_matkw && saw_sum, "all sig declarations parsed cleanly")
+        }
+        Err(e) => { testing.assert_true(false, "parse_sig failed: " ++ e) }
+    }
+
+    // 2. Separate-compilation caller verified against ONLY `.taut.sig` (zero implementation bodies!)
+    let ok_caller = """
+pub pure fn client_ok(m Matrix[3, 4, DType = Float32], mk MatrixKW[3, 4, DType = Float16], n Positive[Int]) Int {
+    let a = scale(5)
+    let b = scale(5, factor = 3)
+    let c = take_f32(m)
+    let d = dep_pos(n)
+    let e = sum_var(1, 2, offset = 3)
+    a + b + c + d + e + mk.tag
+}
+"""
+    let r_ok = SigEmitter.check_caller_against_sig(sig_v1, ok_caller)
+    testing.assert_true(r_ok.ok, "valid separately-compiled caller against .taut.sig MUST PASS")
+
+    // Negative separate-compilation caller 1: positional arg into `, *,` fn param -> E0202
+    let bad_caller_fn_kw = "pub pure fn bad_kw() Int { scale(5, 3) }\n"
+    let r_b1 = SigEmitter.check_caller_against_sig(sig_v1, bad_caller_fn_kw)
+    testing.assert_true(!r_b1.ok && r_b1.has_code(tv.DiagCode.E0202), "separate caller positional into `, *,` fn MUST fail E0202")
+
+    // Negative separate-compilation caller 2: positional arg into `, *,` generic param -> E0202
+    let bad_caller_gen_kw = "pub pure fn bad_gkw(m MatrixKW[3, 4, Float16]) Int { m.tag }\n"
+    let r_b2 = SigEmitter.check_caller_against_sig(sig_v1, bad_caller_gen_kw)
+    testing.assert_true(!r_b2.ok && r_b2.has_code(tv.DiagCode.E0202), "separate caller positional into `, *,` generic MUST fail E0202")
+
+    // Negative separate-compilation caller 3: Float16 matrix passed to Matrix[3, 4] (Float32) -> E0205
+    let bad_caller_mat = "pub pure fn bad_mat(m Matrix[3, 4, DType = Float16]) Int { take_f32(m) }\n"
+    let r_b3 = SigEmitter.check_caller_against_sig(sig_v1, bad_caller_mat)
+    testing.assert_true(!r_b3.ok && r_b3.has_code(tv.DiagCode.E0205), "separate caller Matrix[3, 4, Float16] != Matrix[3, 4] MUST fail E0205")
+
+    // 3. Compatibility checks (`SigEmitter.check_compat`)
+    // 3a. Additive backwards-compatible change (new trailing defaulted param) -> COMPATIBLE!
+    let lib_compat = """
+pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
+pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
+pub record Tensor[...Shape Int, *, DType = Float32] { pub tag Int }
+pub pure fn scale(a Int, *, factor Int = 2, bias Int = 0) Int { a * factor + bias }
+pub pure fn pair_sum(x Int, y Int = 10) Int { x + y }
+pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
+pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+"""
+    let sig_compat = match SigEmitter.emit_source("lib_compat.taut", lib_compat) {
+        Ok(r) => r.sig_text
+        Err(_) => {
+            testing.assert_true(false, "emit lib_compat failed")
+            return
+        }
+    }
+    match SigEmitter.check_compat(sig_v1, sig_compat) {
+        Ok(cr) => { testing.assert_true(cr.compatible && len(cr.issues) == 0, "additive defaulted param must be compatible") }
+        Err(e) => { testing.assert_true(false, "check_compat failed: " ++ e) }
+    }
+
+    // 3b. Breaking changes: rename param, positional -> `, *,`, change default, remove default, change generic default
+    let lib_break = """
+pub record Matrix[M Int, N Int, DType = Float16] { pub tag Int }
+pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
+pub record Tensor[...Shape Int, *, DType = Float32] { pub tag Int }
+pub pure fn scale(val Int, *, factor Int = 4) Int { val * factor }
+pub pure fn pair_sum(x Int, *, y Int) Int { x + y }
+pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
+pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+"""
+    let sig_break = match SigEmitter.emit_source("lib_break.taut", lib_break) {
+        Ok(r) => r.sig_text
+        Err(_) => {
+            testing.assert_true(false, "emit lib_break failed")
+            return
+        }
+    }
+    match SigEmitter.check_compat(sig_v1, sig_break) {
+        Ok(cr) => {
+            testing.assert_true(!cr.compatible, "breaking sig changes MUST report incompatible")
+            testing.assert_true(cr.has_kind(SigCompatKind.ScParamRenamed), "must detect renamed param `a` -> `val`")
+            testing.assert_true(cr.has_kind(SigCompatKind.ScParamBecameNamedOnly), "must detect `y` becoming keyword-only")
+            testing.assert_true(cr.has_kind(SigCompatKind.ScDefaultChanged), "must detect default change (`2->4`, `Float32->Float16`)")
+            testing.assert_true(cr.has_kind(SigCompatKind.ScDefaultRemoved), "must detect default removed on `pair_sum.y`")
+        }
+        Err(e) => { testing.assert_true(false, "check_compat break failed: " ++ e) }
+    }
+}
+
+@test
+fn test_wave_l1b_end_to_end_pipeline_hir_to_mir_to_kbc() {
+    let src = """
+pub pure fn combine(a Int, b Int = a + 1, *, scale Int = 2) Int {
+    (a * 10 + b) * scale
+}
+
+pub pure fn main() Int {
+    let x = combine(b = 4, a = 3, scale = 1)
+    let y = combine(5)
+    x + y
+}
+"""
+    match CompilerPipeline.compile_source_to_kbc("wave_l1b_e2e", src, false, false) {
+        Ok((kbc, fn_cnt, _, gate, _)) => {
+            testing.assert_true(len(kbc) > 0 && fn_cnt >= 2, "full HIR->MIR->Perceus->KBC emit succeeded for Wave L1-Part B")
+            testing.assert_true(gate.tag() == spec.GateVerdict.GatePassed.tag(), "verification gate must pass")
+        }
+        Err(e) => {
+            testing.assert_true(false, "compile_source_to_kbc failed for Wave L1-Part B: " ++ e)
+        }
+    }
+
+    // Verify bundled `driver/cli.taut` parses cleanly (self-host regression guard!)
+    let drv_dir = find_driver_dir_for_tests()
+    let cli_path = loader.PathUtil.join(drv_dir, "cli.taut")
+    match CompilerPipeline.bundle_entry_path(cli_path, "", false) {
+        Ok(bp) => {
+            match syntax.Parser.parse_source(bp.source) {
+                Ok(_) => {}
+                Err(pe) => {
+                    io.println("BUNDLE PARSE ERR: " ++ pe.format("bundled_cli.taut"))
+                    testing.assert_true(false, "bundled cli.taut parse failed: " ++ pe.format("bundled_cli.taut"))
+                }
+            }
+        }
+        Err(e) => { testing.assert_true(false, "bundle_entry_path failed: " ++ e) }
+    }
+}

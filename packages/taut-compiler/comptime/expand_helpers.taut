@@ -5,6 +5,38 @@
 import taut_compiler.syntax
 
 impl ComptimeExpander {
+    pure fn expand_in_generic_args(
+        inout ev ComptimeEvaluator,
+        m ExpandedModule,
+        gargs List[syntax.GenericArgNode],
+        depth Int
+    ) Result[List[syntax.GenericArgNode], ComptimeError] {
+        var out List[syntax.GenericArgNode] = []
+        var i = 0
+        while i < len(gargs) {
+            let ga = gargs[i]
+            let nty = if ga.ty.is_some() {
+                ComptimeExpander.expand_in_type(ev, m, ga.ty, ct_step_inc(depth))?
+            } else {
+                syntax.TypeId.none()
+            }
+            let nce = if ga.const_expr.is_some() {
+                ComptimeExpander.expand_in_expr(ev, m, ga.const_expr, ct_step_inc(depth))?
+            } else {
+                syntax.ExprId.none()
+            }
+            out.push(syntax.GenericArgNode {
+                    label = ga.label
+                    kind = ga.kind
+                    ty = nty
+                    const_expr = nce
+                    span = ga.span
+            })
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+
     pure fn expand_in_type(
         inout ev ComptimeEvaluator,
         m ExpandedModule,
@@ -27,12 +59,14 @@ impl ComptimeExpander {
             nargs.push(ComptimeExpander.expand_in_type(ev, m, t.args[i], ct_step_inc(depth))?)
             i = ct_step_inc(i)
         }
+        let ngargs = ComptimeExpander.expand_in_generic_args(ev, m, t.generic_args, ct_step_inc(depth))?
         let nret = ComptimeExpander.expand_in_type(ev, m, t.ret_ty, ct_step_inc(depth))?
         let nlen = ComptimeExpander.expand_in_expr(ev, m, t.arr_len, ct_step_inc(depth))?
         let idx = tid.raw() - 1
         if idx >= 0 && idx < len(ev.ctx.arena.types) {
             var nt = ev.ctx.arena.types[idx]
             nt.args = nargs
+            nt.generic_args = ngargs
             nt.ret_ty = nret
             nt.arr_len = nlen
             ev.ctx.arena.types[idx] = nt

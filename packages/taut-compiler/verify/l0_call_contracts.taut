@@ -1071,38 +1071,14 @@ impl L0Verifier {
                 let off = if mi.has_self { 1 } else { 0 }
                 var ord_args List[syntax.ExprId] = en.args
                 var ord_ivs List[Interval] = arg_ivs
-                if call_has_named_args(en.arg_names) {
-                    match order_call_arg_indices(en.args, en.arg_names, mi.param_names, off) {
-                        Ok(perm) => {
-                            var na List[syntax.ExprId] = []
-                            var niv List[Interval] = []
-                            var pk = 0
-                            while pk < len(perm) {
-                                let ci_idx = perm[pk]
-                                if ci_idx >= 0 && ci_idx < len(en.args) && ci_idx < len(arg_ivs) {
-                                    na.push(en.args[ci_idx])
-                                    niv.push(arg_ivs[ci_idx])
-                                } else {
-                                    na.push(syntax.ExprId.none())
-                                    niv.push(Interval.top())
-                                }
-                                pk = v_inc(pk)
-                            }
-                            ord_args = na
-                            ord_ivs = niv
-                        }
-                        Err(msg) => {
-                            self.add_diag(
-                                DiagCode.E0411,
-                                "invalid method call arguments to `" ++ owner_tn ++ "." ++ en.text ++ "`: " ++ msg,
-                                "place all positional arguments before named arguments and match declared parameter names",
-                                en.span
-                            )
-                            self.invalidate_single_arg(arena, en.lhs, env)
-                            self.invalidate_all_call_args(arena, en.args, env)
-                            return false
-                        }
-                    }
+                var ord_names List[Text] = en.arg_names
+                if !self.bind_call_args_l0(
+                    arena, owner_tn ++ "." ++ en.text, mi.decl_id, mi.param_names, off, en.args, en.arg_names,
+                    arg_ivs, ord_args, ord_ivs, ord_names, env, types, en.span
+                ) {
+                    self.invalidate_single_arg(arena, en.lhs, env)
+                    self.invalidate_all_call_args(arena, en.args, env)
+                    return false
                 }
                 if mi.has_self {
                     self.check_escaped_record_wheres(arena, en.lhs, env, types, en.span)

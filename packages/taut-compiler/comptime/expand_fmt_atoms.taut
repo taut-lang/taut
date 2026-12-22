@@ -132,6 +132,68 @@ impl ExpandFmt {
         }
     }
 
+    pure fn fmt_generic_arg(
+        arena syntax.AstArena,
+        ga syntax.GenericArgNode,
+        b text.TextBuilder,
+        depth Int
+    ) {
+        match ga.label {
+            Some(lbl) => {
+                b.push(lbl)
+                b.push(" = ")
+            }
+            None => {}
+        }
+        match ga.kind {
+            syntax.GenericArgKind.GaType => {
+                ExpandFmt.fmt_type(arena, ga.ty, b, ct_step_inc(depth))
+            }
+            syntax.GenericArgKind.GaConst => {
+                if ga.const_expr.is_some() {
+                    ExpandFmt.fmt_expr(arena, ga.const_expr, b, 0, ct_step_inc(depth))
+                } else {
+                    ExpandFmt.fmt_type(arena, ga.ty, b, ct_step_inc(depth))
+                }
+            }
+            syntax.GenericArgKind.GaPackSpread => {
+                b.push("...")
+                ExpandFmt.fmt_type(arena, ga.ty, b, ct_step_inc(depth))
+            }
+            syntax.GenericArgKind.GaComptimeSplice => {
+                ExpandFmt.fmt_expr(arena, ga.const_expr, b, 0, ct_step_inc(depth))
+            }
+        }
+    }
+
+    pure fn fmt_generic_arg_list(
+        arena syntax.AstArena,
+        gargs List[syntax.GenericArgNode],
+        fallback_types List[syntax.TypeId],
+        b text.TextBuilder,
+        depth Int
+    ) {
+        if len(gargs) > 0 {
+            b.push("[")
+            var gi = 0
+            while gi < len(gargs) {
+                if gi > 0 { b.push(", ") }
+                ExpandFmt.fmt_generic_arg(arena, gargs[gi], b, depth)
+                gi = ct_step_inc(gi)
+            }
+            b.push("]")
+        } else if len(fallback_types) > 0 {
+            b.push("[")
+            var i = 0
+            while i < len(fallback_types) {
+                if i > 0 { b.push(", ") }
+                ExpandFmt.fmt_type(arena, fallback_types[i], b, ct_step_inc(depth))
+                i = ct_step_inc(i)
+            }
+            b.push("]")
+        }
+    }
+
     pure fn fmt_type(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
         if !tid.is_some() || depth > 48 {
             return
@@ -147,47 +209,13 @@ impl ExpandFmt {
                     ExpandFmt.fmt_expr(arena, t.arr_len, b, 0, ct_step_inc(depth))
                     return
                 }
-                if t.name.starts_with("__named_const:") && t.arr_len.is_some() {
-                    b.push(t.name[14..t.name.len()])
-                    b.push(" = ")
-                    ExpandFmt.fmt_expr(arena, t.arr_len, b, 0, ct_step_inc(depth))
-                    return
-                }
-                if t.name.starts_with("__named_type:") && len(t.args) == 1 {
-                    b.push(t.name[13..t.name.len()])
-                    b.push(" = ")
-                    ExpandFmt.fmt_type(arena, t.args[0], b, ct_step_inc(depth))
-                    return
-                }
                 b.push(t.name)
-                if len(t.args) > 0 {
-                    b.push("[")
-                    var i = 0
-                    while i < len(t.args) {
-                        if i > 0 {
-                            b.push(", ")
-                        }
-                        ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
-                        i = ct_step_inc(i)
-                    }
-                    b.push("]")
-                }
+                ExpandFmt.fmt_generic_arg_list(arena, t.generic_args, t.args, b, depth)
             }
             TyDyn => {
                 b.push("dyn ")
                 b.push(t.name)
-                if len(t.args) > 0 {
-                    b.push("[")
-                    var i = 0
-                    while i < len(t.args) {
-                        if i > 0 {
-                            b.push(", ")
-                        }
-                        ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
-                        i = ct_step_inc(i)
-                    }
-                    b.push("]")
-                }
+                ExpandFmt.fmt_generic_arg_list(arena, t.generic_args, t.args, b, depth)
             }
             TyTuple => {
                 b.push("(")

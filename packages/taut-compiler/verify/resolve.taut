@@ -16,14 +16,15 @@ pub record ConstInitEntry {
 }
 
 pub record Resolver {
-    pub types         TypeTable
-    pub syms          SymTable
-    pub hir           VerifiedHir
-    pub diagnostics   List[Diag]
-    pub const_inits   List[ConstInitEntry]
-    pub imported_mods List[Text]
-    pub drop_types    List[Text]
-    pub active_ret_ty SemTypeId
+    pub types            TypeTable
+    pub syms             SymTable
+    pub hir              VerifiedHir
+    pub diagnostics      List[Diag]
+    pub const_inits      List[ConstInitEntry]
+    pub imported_mods    List[Text]
+    pub drop_types       List[Text]
+    pub active_ret_ty    SemTypeId
+    pub expected_call_ty SemTypeId
 }
 
 impl Resolver {
@@ -38,6 +39,7 @@ impl Resolver {
             imported_mods = []
             drop_types = []
             active_ret_ty = SemTypeId.from(0)
+            expected_call_ty = SemTypeId.from(0)
         }
     }
 
@@ -159,6 +161,10 @@ impl Resolver {
                                 is_external = attrs_has(d.attrs, "external_pkg") || attrs_has(d.attrs, "foreign_pkg")
                                 where_exprs = d.clauses
                         })
+                        if len(d.generic_params) > 0 {
+                            self.types.register_generic_decl(d.name, TyKind.TyRecord, tid, prog.decls[i])
+                            self.check_generic_decl_defaults(arena, d)
+                        }
                     } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
                         let tid = self.types.intern_compound(
                             TyKind.TyEnum,
@@ -211,6 +217,10 @@ impl Resolver {
                                 discr_lo = if has_db { d_lo } else { 0 }
                                 discr_hi = if has_db { d_hi } else { 0 }
                         })
+                        if len(d.generic_params) > 0 {
+                            self.types.register_generic_decl(d.name, TyKind.TyEnum, tid, prog.decls[i])
+                            self.check_generic_decl_defaults(arena, d)
+                        }
                     } else if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
                         let is_dist = d.is_distinct
                         let base_id = self.types.resolve_ast_type(arena, d.ret_ty)
@@ -249,6 +259,11 @@ impl Resolver {
                                 bound_hi = bhi
                                 where_expr = wexpr
                         })
+                        if len(d.generic_params) > 0 {
+                            let gkind = if is_dist { TyKind.TyDistinct } else { base_t.kind }
+                            self.types.register_generic_decl(d.name, gkind, tid, prog.decls[i])
+                            self.check_generic_decl_defaults(arena, d)
+                        }
                     }
                 }
                 None => {}
@@ -274,7 +289,7 @@ impl Resolver {
                         var fi = 0
                         while fi < len(d.fields) {
                             let f = d.fields[fi]
-                            let fty = self.types.resolve_ast_type(arena, f.ty)
+                            let fty = self.resolve_ast_type_in_resolver(arena, f.ty)
                             fs.push(SemFieldInfo {
                                     name = f.name
                                     ty = fty
@@ -289,10 +304,13 @@ impl Resolver {
                     } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
                         self.register_enum_derived_methods(arena, d)
                     } else if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
-                        let cty = self.types.resolve_ast_type(arena, d.ret_ty)
+                        let cty = self.resolve_ast_type_in_resolver(arena, d.ret_ty)
                         discard self.syms.insert(root_scope, SymKind.SymConst, d.name, cty, false, false)
                         self.const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
                     } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if len(d.generic_params) > 0 {
+                            self.check_generic_decl_defaults(arena, d)
+                        }
                         self.register_fn_sig(arena, d, prog.decls[j])
                     } else if d.kind.tag() == syntax.DeclKind.DkExtern.tag() {
                         var emi = 0
@@ -458,11 +476,11 @@ impl Resolver {
         while i < len(d.params) {
             let p = d.params[i]
             pnames.push(p.name)
-            ptys.push(self.types.resolve_ast_type(arena, p.ty))
+            ptys.push(self.resolve_ast_type_in_resolver(arena, p.ty))
             pinouts.push(p.is_inout)
             i = v_inc(i)
         }
-        let rty = if d.ret_ty.is_some() { self.types.resolve_ast_type(arena, d.ret_ty) } else { self.types.ty_unit() }
+        let rty = if d.ret_ty.is_some() { self.resolve_ast_type_in_resolver(arena, d.ret_ty) } else { self.types.ty_unit() }
         var ok_tag = ""
         var ai = 0
         while ai < len(d.attrs) {
@@ -560,6 +578,9 @@ impl Resolver {
     }
 
     pure fn register_impl_method(inout self, arena syntax.AstArena, owner Text, md syntax.DeclNode, did syntax.DeclId) {
+        if len(md.generic_params) > 0 {
+            self.check_generic_decl_defaults(arena, md)
+        }
         var pnames List[Text] = []
         var ptys List[SemTypeId] = []
         var has_self = false
@@ -574,11 +595,11 @@ impl Resolver {
                 ptys.push(self.types.lookup_named_type(owner))
             } else {
                 pnames.push(p.name)
-                ptys.push(self.types.resolve_ast_type(arena, p.ty))
+                ptys.push(self.resolve_ast_type_in_resolver(arena, p.ty))
             }
             i = v_inc(i)
         }
-        let rty = if md.ret_ty.is_some() { self.types.resolve_ast_type(arena, md.ret_ty) } else { self.types.ty_unit() }
+        let rty = if md.ret_ty.is_some() { self.resolve_ast_type_in_resolver(arena, md.ret_ty) } else { self.types.ty_unit() }
         self.types.methods.push(MethodInfo {
                 owner = owner
                 name = md.name
@@ -682,30 +703,14 @@ impl Resolver {
     }
 
     pure fn check_fn_body(inout self, arena syntax.AstArena, owner Text, d syntax.DeclNode) {
-        if len(d.body) == 0 {
-            return
-        }
         let mark = len(self.syms.entries)
         let sc = self.syms.enter_scope()
-        var i = 0
-        while i < len(d.params) {
-            let p = d.params[i]
-            let pty = if p.name == "self" && !owner.is_empty() {
-                self.types.lookup_named_type(owner)
-            } else {
-                self.types.resolve_ast_type(arena, p.ty)
-            }
-            discard self.syms.insert(
-                sc,
-                SymKind.SymParam,
-                p.name,
-                pty,
-                p.is_inout || p.is_var,
-                self.types.is_ghost_type(pty)
-            )
-            i = v_inc(i)
+        self.check_fn_param_defaults_scope(arena, owner, d, sc)
+        if len(d.body) == 0 {
+            self.syms.truncate_to(mark)
+            return
         }
-        let ret_ty = if d.ret_ty.is_some() { self.types.resolve_ast_type(arena, d.ret_ty) } else { self.types.ty_unit() }
+        let ret_ty = if d.ret_ty.is_some() { self.resolve_ast_type_in_resolver(arena, d.ret_ty) } else { self.types.ty_unit() }
         let prev_ret_ty = self.active_ret_ty
         self.active_ret_ty = ret_ty
         let body_ty = self.check_stmt_list(arena, owner, d.body, ret_ty, 0)
@@ -747,7 +752,15 @@ impl Resolver {
         }
         if et.kind.tag() == at.kind.tag() {
             if et.kind.tag() == TyKind.TyRecord.tag() || et.kind.tag() == TyKind.TyEnum.tag() {
-                return et.name == at.name
+                if et.name == at.name {
+                    return true
+                }
+                let e_inst = et.name.contains("[")
+                let a_inst = at.name.contains("[")
+                if e_inst != a_inst {
+                    return strip_generic_inst_args(et.name) == strip_generic_inst_args(at.name)
+                }
+                return false
             }
             return true
         }
@@ -773,8 +786,11 @@ impl Resolver {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag() {
+                        let ann_ty = self.resolve_ast_type_in_resolver(arena, st.ty)
+                        let prev_exp = self.expected_call_ty
+                        self.expected_call_ty = ann_ty
                         let init_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
-                        let ann_ty = self.types.resolve_ast_type(arena, st.ty)
+                        self.expected_call_ty = prev_exp
                         let final_ty = if ann_ty.raw() != 0 {
                             if !self.types_compatible(ann_ty, init_ty) {
                                 self.add_diag(
@@ -851,7 +867,10 @@ impl Resolver {
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
                         if st.expr.is_some() {
+                            let prev_exp = self.expected_call_ty
+                            self.expected_call_ty = ret_ty
                             let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                            self.expected_call_ty = prev_exp
                             if !self.types_compatible(ret_ty, rty) {
                                 self.add_diag(
                                     DiagCode.E0205,

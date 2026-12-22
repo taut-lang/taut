@@ -339,6 +339,8 @@ impl Parser {
         node.type_params = tp_res.type_params
         node.type_param_bounds = tp_res.type_param_bounds
         node.type_param_splices = tp_res.type_param_splices
+        node.effect_params = tp_res.effect_params
+        node.generic_params = tp_res.generic_params
         node.fields = fields
         node.clauses = clauses
         Ok(self.arena.alloc_decl(node))
@@ -660,6 +662,8 @@ impl Parser {
         node.type_params = tp_res.type_params
         node.type_param_bounds = tp_res.type_param_bounds
         node.type_param_splices = tp_res.type_param_splices
+        node.effect_params = tp_res.effect_params
+        node.generic_params = tp_res.generic_params
         node.variants = variants
         node.clauses = clauses
         Ok(self.arena.alloc_decl(node))
@@ -814,6 +818,8 @@ impl Parser {
         node.type_params = tp_res.type_params
         node.type_param_bounds = tp_res.type_param_bounds
         node.type_param_splices = tp_res.type_param_splices
+        node.effect_params = tp_res.effect_params
+        node.generic_params = tp_res.generic_params
         node.supertraits = supertraits
         node.methods = methods
         Ok(self.arena.alloc_decl(node))
@@ -928,6 +934,8 @@ impl Parser {
         node.type_params = tp_res.type_params
         node.type_param_bounds = tp_res.type_param_bounds
         node.type_param_splices = tp_res.type_param_splices
+        node.effect_params = tp_res.effect_params
+        node.generic_params = tp_res.generic_params
         node.ret_ty = target_ty
         node.methods = methods
         Ok(self.arena.alloc_decl(node))
@@ -945,7 +953,8 @@ impl Parser {
     ) Result[DeclId, SyntaxError] {
         discard self.bump()
         let aname = self.expect_name_or_unquote(false)?
-        let atparams = self.parse_type_params()?
+        let atp_res = self.parse_type_params_with_effects()?
+        let atparams = atp_res.type_params
         var abounds List[Text] = []
         if self.eat(TokKind.Colon) {
             self.skip_newlines()
@@ -991,6 +1000,10 @@ impl Parser {
         anode.doc = doc
         anode.is_distinct = is_type_kw
         anode.type_params = atparams
+        anode.type_param_bounds = atp_res.type_param_bounds
+        anode.type_param_splices = atp_res.type_param_splices
+        anode.effect_params = atp_res.effect_params
+        anode.generic_params = atp_res.generic_params
         anode.supertraits = abounds
         anode.ret_ty = def_ty
         anode.clauses = aclauses
@@ -1033,6 +1046,8 @@ impl Parser {
         node.type_params = tp_res.type_params
         node.type_param_bounds = tp_res.type_param_bounds
         node.type_param_splices = tp_res.type_param_splices
+        node.effect_params = tp_res.effect_params
+        node.generic_params = tp_res.generic_params
         node.ret_ty = base_ty
         node.clauses = clauses
         Ok(self.arena.alloc_decl(node))
