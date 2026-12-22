@@ -16,17 +16,11 @@ impl KbcEmitter {
     /// Validates a `.kbc` v1 binary header fail-closed.
     pub pure fn validate_header(buf Bytes) Result[KbcHeaderInfo, Text] {
         let n = len(buf)
-        if n < 20 {
-            return Err("truncated .kbc buffer (< 20 bytes)")
-        }
+        if n < 20 { return Err("truncated .kbc buffer (< 20 bytes)") }
         let magic = (buf[0].as(Int)) | ((buf[1].as(Int)) << 8) | ((buf[2].as(Int)) << 16) | ((buf[3].as(Int)) << 24)
-        if magic != KBC_MAGIC_VAL {
-            return Err("invalid .kbc magic (expected KBC\\0)")
-        }
+        if magic != KBC_MAGIC_VAL { return Err("invalid .kbc magic (expected KBC\\0)") }
         let ver = (buf[4].as(Int)) | ((buf[5].as(Int)) << 8) | ((buf[6].as(Int)) << 16) | ((buf[7].as(Int)) << 24)
-        if ver != KBC_VERSION_VAL {
-            return Err("unsupported .kbc version")
-        }
+        if ver != KBC_VERSION_VAL { return Err("unsupported .kbc version") }
         let flags = (buf[8].as(Int)) | ((buf[9].as(Int)) << 8) | ((buf[10].as(Int)) << 16) | ((buf[11].as(Int)) << 24)
         let fn_count = (buf[12].as(Int)) | ((buf[13].as(Int)) << 8) | ((buf[14].as(Int)) << 16) | ((buf[15].as(Int)) << 24)
         if fn_count < 0 || fn_count > 1048576 || n < kbc_header_min_bytes(fn_count) {
@@ -47,9 +41,10 @@ impl KbcEmitter {
             Err(e) => { return Err(e) }
         }
         let user_nf = len(m.funcs)
-        let rt = KbcRtSyms.allocate(user_nf)
+        var rt = KbcRtSyms.allocate(user_nf)
+        rt.unit_enum_blob = len(m.strings)
         let has_os = m.uses_os_abi()
-        let os_rt = KbcOsSyms.allocate(user_nf + KBC_RT_HELPER_COUNT, len(m.strings), target_triple)
+        let os_rt = KbcOsSyms.allocate(user_nf + KBC_RT_HELPER_COUNT, mir_inc(len(m.strings)), target_triple)
 
         var fbs List[KbcFnBuf] = []
         var fi = 0
@@ -89,8 +84,9 @@ impl KbcEmitter {
             fi = mir_inc(fi)
         }
 
-        // Data blobs: NUL-terminated .rodata string literals (+ optional OS data blobs)
-        let total_blobs = if has_os { len(m.strings) + KBC_OS_DATA_BLOB_COUNT } else { len(m.strings) }
+        // Data blobs: NUL-terminated .rodata string literals + immortal unit-enum table (+ optional OS blobs)
+        let base_blobs = mir_inc(len(m.strings))
+        let total_blobs = if has_os { base_blobs + KBC_OS_DATA_BLOB_COUNT } else { base_blobs }
         discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc string count")?
         var si = 0
         while si < len(m.strings) {
@@ -103,6 +99,7 @@ impl KbcEmitter {
             kbc.push(0u8)
             si = mir_inc(si)
         }
+        discard kbc_append_unit_enum_blob(kbc)?
         if has_os {
             discard kbc_append_os_data_blobs(kbc)?
         }
@@ -1106,32 +1103,42 @@ impl KbcEmitter {
             }
             MirOpKind.OpEnumNew => {
                 let n_pay = len(ins.args)
-                if n_pay > 64 {
-                    return Err("KBC emit fail-closed: enum payload count exceeds 64")
-                }
-                let sz_v = fb.const_int(K_TY_I64, 32 + n_pay * 8)
-                let ptr_v = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
-                var mask_lo = 0u64
-                var pi = 0
-                while pi < n_pay {
-                    let pv_raw = kbc_map_v(m2k, ins.args[pi].raw())
-                    let pv_ty = kbc_map_v(m2k_ty, ins.args[pi].raw())
-                    let pv_mty = kbc_map_mty(m2k_mty, ins.args[pi].raw())
-                    let pv = KbcEmitter.coerce_to_i64_mir(fb, pv_raw, pv_ty, pv_mty)
-                    if pv_mty.is_rc_managed() {
-                        let pvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, pv, 0, MK_A0_VID)
-                        discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [pvp])
-                        if pi >= 0 && pi < 64 {
-                            mask_lo = mask_lo | (1u64 << pi.as(UInt64))
-                        }
+                if n_pay == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
+                    fb.emit_unit_enum_addr(rt.unit_enum_blob, ins.imm_int)
+                } else {
+                    if n_pay > 64 {
+                        return Err("KBC emit fail-closed: enum payload count exceeds 64")
                     }
-                    let ov = fb.const_int(K_TY_I64, 32 + pi * 8)
-                    let pptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
-                    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pptr, pv, MK_A0_A1_VID)
-                    pi = mir_inc(pi)
+                    let sz_v = fb.const_int(K_TY_I64, 32 + n_pay * 8)
+                    let ptr_v = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+                    var mask_lo = 0u64
+                    var pi = 0
+                    while pi < n_pay {
+                        let pv_raw = kbc_map_v(m2k, ins.args[pi].raw())
+                        let pv_ty = kbc_map_v(m2k_ty, ins.args[pi].raw())
+                        let pv_mty = kbc_map_mty(m2k_mty, ins.args[pi].raw())
+                        let pv = KbcEmitter.coerce_to_i64_mir(fb, pv_raw, pv_ty, pv_mty)
+                        if pv_mty.is_rc_managed() {
+                            let pvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, pv, 0, MK_A0_VID)
+                            discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [pvp])
+                            if pi >= 0 && pi < 64 {
+                                mask_lo = mask_lo | (1u64 << pi.as(UInt64))
+                            }
+                        }
+                        let ov = fb.const_int(K_TY_I64, 32 + pi * 8)
+                        let pptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
+                        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pptr, pv, MK_A0_A1_VID)
+                        pi = mir_inc(pi)
+                    }
+                    KbcEmitter.emit_rc_hdr32(
+                        fb,
+                        ptr_v,
+                        KBC_OBJ_META_ENUM | n_pay,
+                        mask_lo.wrapping_as(Int),
+                        ins.imm_int
+                    )
+                    ptr_v
                 }
-                KbcEmitter.emit_rc_hdr32(fb, ptr_v, KBC_OBJ_META_ENUM | n_pay, mask_lo.wrapping_as(Int), ins.imm_int)
-                ptr_v
             }
             MirOpKind.OpEnumTag => {
                 let ep = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
@@ -1182,12 +1189,12 @@ impl KbcEmitter {
             }
             MirOpKind.OpListLen => {
                 let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-                fb.emit_call(rt.list_len_idx, K_TY_I64, [lp])
+                fb.emit_buf_len_inline(lp)
             }
             MirOpKind.OpListGet => {
                 let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
                 let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                let raw = fb.emit_call(rt.list_get_idx, K_TY_I64, [lp, idx64])
+                let raw = fb.emit_list_get_inline(lp, idx64)
                 KbcEmitter.coerce_from_i64(fb, raw, kty)
             }
             MirOpKind.OpListSet => {
@@ -1233,12 +1240,12 @@ impl KbcEmitter {
             }
             MirOpKind.OpBytesLen => {
                 let bp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-                fb.emit_call(rt.bytes_len_idx, K_TY_I64, [bp])
+                fb.emit_buf_len_inline(bp)
             }
             MirOpKind.OpBytesGet => {
                 let bp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
                 let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                let raw = fb.emit_call(rt.bytes_get_idx, K_TY_I64, [bp, idx64])
+                let raw = fb.emit_bytes_get_inline(bp, idx64)
                 KbcEmitter.coerce_from_i64(fb, raw, kty)
             }
             MirOpKind.OpBytesSet => {
@@ -1268,7 +1275,7 @@ impl KbcEmitter {
             MirOpKind.OpTextByteAt => {
                 let t0 = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
                 let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                fb.emit_call(rt.text_byte_idx, K_TY_I64, [t0, idx64])
+                fb.emit_text_byte_at_inline(t0, idx64)
             }
             MirOpKind.OpTextEq => {
                 let t0 = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
@@ -1407,12 +1414,7 @@ impl KbcEmitter {
             MirOpKind.OpListElemAddr => {
                 let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
                 let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                let off32 = fb.const_int(K_TY_I64, 32)
-                let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, off32, MK_A0_A1_VID)
-                let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-                let c8 = fb.const_int(K_TY_I64, 8)
-                let boff = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, idx64, c8, MK_A0_A1_VID)
-                fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+                fb.emit_list_elem_addr(lp, idx64)
             }
             MirOpKind.OpCowEnsureUnique => {
                 let slot_p = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
@@ -1437,8 +1439,4 @@ impl KbcEmitter {
         }
         Ok(res_vid)
     }
-}
-
-pure fn kbc_map_mty(vmap List[MirType], v Int) MirType {
-    if v >= 0 && v < len(vmap) { vmap[v] } else { MirType.int64() }
 }

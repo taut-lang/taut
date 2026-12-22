@@ -1269,7 +1269,7 @@ pub pure fn expr_is_proven_i64_in_env(
                 let suf = int_literal_suffix_type_head(en.text)
                 suf.is_empty() || suf == "Int" || suf == "Int64"
             }
-            syntax.ExprKind.ExIdent => list_has_text(env.ext.i64_vars, en.text)
+            syntax.ExprKind.ExIdent => env.is_i64_var(en.text)
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.i64_vars, k)
                     || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
@@ -1356,8 +1356,7 @@ pub pure fn expr_is_proven_int_in_env(
     match arena_get_expr(arena, eid) {
         Some(en) => match en.kind {
             syntax.ExprKind.ExInt => true
-            syntax.ExprKind.ExIdent => list_has_text(env.ext.int_scalar_vars, en.text)
-                || env.has_const_name(en.text)
+            syntax.ExprKind.ExIdent => env.is_int_scalar_var(en.text)
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.int_scalar_vars, k)
                     || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)

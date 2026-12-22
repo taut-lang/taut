@@ -536,7 +536,7 @@ impl L0Verifier {
                     }
                 }
                 let has_user_method = !owner_tn.is_empty()
-                    && (FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text).is_some()
+                    && (self.find_frame_summary(owner_tn ++ "." ++ en.text).is_some()
                     || types.find_method(owner_tn, en.text).is_some())
                 if en.text == "len" && len(en.args) == 0 && !has_user_method {
                     match expr_arr_key_in_env(arena, en.lhs, env) {
@@ -546,7 +546,7 @@ impl L0Verifier {
                     return Interval.alloc_len()
                 }
                 if en.text == "raw" && len(en.args) == 0 && !has_user_method
-                    && (is_unoverridden_nominal_raw(owner_tn, types, self.frame_summaries)
+                    && (self.is_unoverridden_nominal_raw_fast(owner_tn, types)
                     || match extract_field_path_key(arena, en.lhs) {
                         Some(fp) => list_has_text(env.nominal_raw_vars, fp.key)
                         None => false
@@ -621,7 +621,7 @@ impl L0Verifier {
                     }
                     if !from_tname.is_empty()
                         && types.find_method(from_tname, "from").is_none()
-                        && FrameAnalyzer.find_summary(self.frame_summaries, from_tname ++ ".from").is_none() {
+                        && self.find_frame_summary(from_tname ++ ".from").is_none() {
                         match types.find_distinct(from_tname) {
                             Some(_) => {
                                 self.check_nominal_from_ag(
@@ -641,7 +641,7 @@ impl L0Verifier {
                 }
                 var applied_method_frame = false
                 if !owner_tn.is_empty() {
-                    match FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text) {
+                    match self.find_frame_summary(owner_tn ++ "." ++ en.text) {
                         Some(fsum) => {
                             applied_method_frame = true
                             let m_off = if len(fsum.params) > 0 && fsum.params[0].param_name == "self" { 1 } else { 0 }
@@ -750,10 +750,12 @@ impl L0Verifier {
                         self.lookup_active_tparam_bounds(owner_tn)
                     } else { "" }
                     var matched_any_sum = false
-                    var fsi = 0
-                    while fsi < len(self.frame_summaries) {
-                        let fsum = self.frame_summaries[fsi]
-                        if fsum.fn_name.ends_with(suffix) || fsum.fn_name == en.text {
+                    let cand_fs = self.frame_index.matching_method_or_free(en.text)
+                    var ci = 0
+                    while ci < len(cand_fs) {
+                        let fsi = cand_fs[ci]
+                        if fsi >= 0 && fsi < len(self.frame_summaries) {
+                            let fsum = self.frame_summaries[fsi]
                             matched_any_sum = true
                             let fn_len = fsum.fn_name.len()
                             let sfx_len = suffix.len()
@@ -791,11 +793,11 @@ impl L0Verifier {
                                 )
                             }
                         }
-                        fsi = v_inc(fsi)
+                        ci = v_inc(ci)
                     }
                     if !matched_any_sum && !frame_is_readonly_method(en.text)
                         && !frame_is_mutating_container_method(en.text)
-                        && !method_is_known_pure_observer(en.text, self.frame_summaries) {
+                        && !method_is_known_pure_observer(en.text, self.frame_index) {
                         let recv_is_value = match arena_get_expr(arena, en.lhs) {
                             Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                 self.is_shadowed_callee(ln.text, env)
@@ -954,10 +956,10 @@ impl L0Verifier {
                                 var applied_private = false
                                 var has_priv_ret_iv = false
                                 var priv_ret_iv = Interval.top()
-                                match FnSummaryAnalyzer.find_summary(self.private_summaries, cn.text) {
+                                match self.find_private_summary(cn.text) {
                                     Some(psum) => {
                                         if psum.is_eligible {
-                                            match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
+                                            match self.find_frame_summary(cn.text) {
                                                 Some(fsum) => {
                                                     let p_out = self.apply_private_helper_call(
                                                         arena,
@@ -995,7 +997,7 @@ impl L0Verifier {
                                         types,
                                         en.span
                                     )
-                                    match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
+                                    match self.find_frame_summary(cn.text) {
                                         Some(fsum) => {
                                             if !list_has_text(self.non_inout_fns, cn.text) {
                                                 self.active_bool_implies = []
@@ -1053,7 +1055,7 @@ impl L0Verifier {
                                 )
                             }
                             None => {
-                                match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
+                                match self.find_frame_summary(cn.text) {
                                     Some(fsum) => {
                                         discard self.check_frame_call_inout_aliasing(
                                             arena, en.args, en.arg_names, 0, fsum, syntax.ExprId.none(), false, cn.text, en.span, env
@@ -1108,7 +1110,7 @@ impl L0Verifier {
     }
 
     pure fn callee_defers_checks(self, qname Text) Bool {
-        match FnSummaryAnalyzer.find_summary(self.private_summaries, qname) {
+        match self.find_private_summary(qname) {
             Some(ps) => ps.defers_preconds_to_callers()
             None => false
         }
@@ -1212,43 +1214,6 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn fn_can_reach_target(self, arena syntax.AstArena, start_fn Text, target_fn Text) Bool {
-        var frontier List[Text] = [start_fn]
-        var visited List[Text] = []
-        var step = 0
-        while step < 8 && len(frontier) > 0 {
-            var next List[Text] = []
-            var fi = 0
-            while fi < len(frontier) {
-                let cur = frontier[fi]
-                if !list_has_text(visited, cur) {
-                    visited.push(cur)
-                    var di = 0
-                    while di < len(arena.decls) {
-                        let d = arena.decls[di]
-                        if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == cur {
-                            var calls List[Text] = []
-                            ag_stmts_collect_callees(arena, d.body, calls, 0)
-                            var ci = 0
-                            while ci < len(calls) {
-                                if calls[ci] == target_fn { return true }
-                                if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
-                                    next.push(calls[ci])
-                                }
-                                ci = v_inc(ci)
-                            }
-                        }
-                        di = v_inc(di)
-                    }
-                }
-                fi = v_inc(fi)
-            }
-            frontier = next
-            step = v_inc(step)
-        }
-        false
-    }
-
     pure fn eval_and_check_record_lit(
         inout self,
         arena syntax.AstArena,
@@ -1275,7 +1240,7 @@ impl L0Verifier {
             let fnm = en.arg_names[fi]
             let feid = en.args[fi]
             if !fnm.is_empty() {
-                let ftid = record_direct_field_type_id(arena, rec.name, fnm)
+                let ftid = record_direct_field_type_id_indexed(arena, types, rec.name, fnm)
                 self.check_record_field_float_ag(arena, rec.name, fnm, ftid, feid, env, types, en.span)
                 let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
                 if oblig.has_any() {

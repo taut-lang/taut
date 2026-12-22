@@ -896,7 +896,7 @@ impl L0Verifier {
         if collect_expr_var_deps(arena, eid, vars, 0) {
             return false
         }
-        let body_eff = summarize_stmts_effects(arena, self.active_body, self.frame_summaries)
+        let body_eff = summarize_stmts_effects_indexed(arena, self.active_body, self.frame_index, [], [])
         var i = 0
         while i < len(vars) {
             let root = key_root_ident(vars[i])

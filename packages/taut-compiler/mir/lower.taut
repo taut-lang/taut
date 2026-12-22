@@ -208,9 +208,11 @@ impl AstLowerer {
         lo.register_builtin_enums()
         let std_shim_opt = lo.parse_and_register_std_shims(prog.decls)?
         discard lo.register_decls(prog.decls)?
+        lo.module.rebuild_indexes()
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
         discard lo.lower_registered_std_shims(std_shim_opt)?
         discard lo.lower_decls(prog.decls)?
+        lo.module.rebuild_indexes()
         match lo.module.validate_ssa() {
             Ok(_) => Ok(lo.module)
             Err(e) => Err(e)

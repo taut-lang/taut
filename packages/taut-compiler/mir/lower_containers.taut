@@ -1134,14 +1134,15 @@ impl AstLowerer {
                 return Ok(dst)
             }
             if method_name == "is_empty" && len(arg_vals) == 0 {
-                let lv = self.fresh_val(MirType.int64())
-                var ins = MirInst.make(lv, MirOpKind.OpTextLen, MirType.int64())
-                ins.a0 = recv
-                self.emit_inst(ins)
                 let z = self.emit_const_int(0)
+                let b0 = self.fresh_val(MirType.int64())
+                var ins = MirInst.make(b0, MirOpKind.OpTextByteAt, MirType.int64())
+                ins.a0 = recv
+                ins.a1 = z
+                self.emit_inst(ins)
                 let dst = self.fresh_val(MirType.bool_ty())
-                var cmp = MirInst.make(dst, MirOpKind.OpEq, MirType.bool_ty())
-                cmp.a0 = lv
+                var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, MirType.int64())
+                cmp.a0 = b0
                 cmp.a1 = z
                 self.emit_inst(cmp)
                 return Ok(dst)
@@ -1179,7 +1180,63 @@ impl AstLowerer {
                 self.emit_inst(ins)
                 return Ok(dst)
             }
-            if (method_name == "starts_with" || method_name == "ends_with") && len(arg_vals) == 1 {
+            if method_name == "starts_with" && len(arg_vals) == 1 {
+                let needle = arg_vals[0]
+                let loop_bb = self.fresh_block("txt_sw_loop")
+                let body_bb = self.fresh_block("txt_sw_body")
+                let merge_bb = self.fresh_block("txt_sw_merge")
+                let iv = self.cur_fn.add_block_param(loop_bb, MirType.int64())
+                while len(self.val_tys) <= iv.raw() {
+                    self.val_tys.push(MirType.int64())
+                }
+                self.val_tys[iv.raw()] = MirType.int64()
+                let res_p = self.cur_fn.add_block_param(merge_bb, MirType.bool_ty())
+                while len(self.val_tys) <= res_p.raw() {
+                    self.val_tys.push(MirType.bool_ty())
+                }
+                self.val_tys[res_p.raw()] = MirType.bool_ty()
+                let z0 = self.emit_const_int(0)
+                self.emit_term(MirTerm.jump(loop_bb, [z0]))
+
+                self.cur_bb = loop_bb
+                let b1 = self.fresh_val(MirType.int64())
+                var g1 = MirInst.make(b1, MirOpKind.OpTextByteAt, MirType.int64())
+                g1.a0 = needle
+                g1.a1 = iv
+                self.emit_inst(g1)
+                let z1 = self.emit_const_int(0)
+                let done_sw = self.fresh_val(MirType.bool_ty())
+                var dcmp = MirInst.make_int_cmp(done_sw, MirOpKind.OpEq, MirType.int64())
+                dcmp.a0 = b1
+                dcmp.a1 = z1
+                self.emit_inst(dcmp)
+                let tval = self.emit_const_bool(true)
+                self.emit_term(MirTerm.branch(done_sw, merge_bb, [tval], body_bb, []))
+
+                self.cur_bb = body_bb
+                let b0 = self.fresh_val(MirType.int64())
+                var g0 = MirInst.make(b0, MirOpKind.OpTextByteAt, MirType.int64())
+                g0.a0 = recv
+                g0.a1 = iv
+                self.emit_inst(g0)
+                let beq = self.fresh_val(MirType.bool_ty())
+                var bcmp = MirInst.make_int_cmp(beq, MirOpKind.OpEq, MirType.int64())
+                bcmp.a0 = b0
+                bcmp.a1 = b1
+                self.emit_inst(bcmp)
+                let one = self.emit_const_int(1)
+                let nxt = self.fresh_val(MirType.int64())
+                var inc = MirInst.make(nxt, MirOpKind.OpAdd, MirType.int64())
+                inc.a0 = iv
+                inc.a1 = one
+                self.emit_inst(inc)
+                let fval2 = self.emit_const_bool(false)
+                self.emit_term(MirTerm.branch(beq, loop_bb, [nxt], merge_bb, [fval2]))
+
+                self.cur_bb = merge_bb
+                return Ok(res_p)
+            }
+            if method_name == "ends_with" && len(arg_vals) == 1 {
                 let needle = arg_vals[0]
                 let slen = self.fresh_val(MirType.int64())
                 var sl_ins = MirInst.make(slen, MirOpKind.OpTextLen, MirType.int64())

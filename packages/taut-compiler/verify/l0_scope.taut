@@ -508,14 +508,7 @@ pub pure fn collect_block_local_decls(arena syntax.AstArena, stmts List[syntax.S
 /// monotonic decrement validation, `D-20` counting loops, defer effects, and `&&`/`||` RHS purity.
 impl L0Env {
     pub pure fn has_binding(self, name Text) Bool {
-        var i = 0
-        while i < len(self.bindings) {
-            if self.bindings[i].name == name {
-                return true
-            }
-            i = v_inc(i)
-        }
-        false
+        self.has_local_binding(name) || self.consts.has_int(name)
     }
 
     /// Resets a newly-bound inner variable (e.g. `match` pattern binding) inside a child env
@@ -1000,10 +993,10 @@ pure fn collect_counted_loop_guards(
 
 pure fn expr_mut_or_cnt(
     a syntax.AstArena, eid syntax.ExprId, v Text, chk_cnt Bool,
-    fs List[FnFrameSummary], nio List[Text], hio List[Text]
+    fs L0FrameIndex, nio List[Text], hio List[Text]
 ) Bool {
     if !eid.is_some() { return false }
-    let e = summarize_expr_effects_with_tables(a, eid, fs, nio, hio)
+    let e = summarize_expr_effects_indexed(a, eid, fs, nio, hio)
     e.has_unknown_node || e.may_mutate(v) || (chk_cnt && (e.has_unlabeled_cnt || e.has_labeled_cnt))
 }
 
@@ -1011,9 +1004,9 @@ pure fn expr_mut_or_cnt(
 /// `pop`, `clear`, reassignment, or `inout` call on `arr`). Allows in-place element writes `arr[k] = v`.
 pub pure fn loop_body_mutates_container_len(
     a syntax.AstArena, stmts List[syntax.StmtId], arr Text,
-    fs List[FnFrameSummary], nio List[Text], hio List[Text]
+    fs L0FrameIndex, nio List[Text], hio List[Text]
 ) Bool {
-    let eff = summarize_stmts_effects_with_tables(a, stmts, fs, nio, hio)
+    let eff = summarize_stmts_effects_indexed(a, stmts, fs, nio, hio)
     let rt = key_root_ident(arr)
     if !eff.has_unknown_node && !eff.may_mutate(rt) { return false }
     stmts_mut_len_rec(a, stmts, arr, rt, fs, nio, hio, 0)
@@ -1021,7 +1014,7 @@ pub pure fn loop_body_mutates_container_len(
 
 pure fn stmts_mut_len_rec(
     a syntax.AstArena, stmts List[syntax.StmtId], arr Text, rt Text,
-    fs List[FnFrameSummary], nio List[Text], hio List[Text], d Int
+    fs L0FrameIndex, nio List[Text], hio List[Text], d Int
 ) Bool {
     if d > 12 { return true }
     var i = 0
@@ -1086,7 +1079,7 @@ pure fn match_unit_dec_expr(a syntax.AstArena, eid syntax.ExprId, ctr Text) Bool
 /// steps `ctr` by exact `+1` (or `-1` when `is_dec == true`), and never mutates `ctr` otherwise.
 pure fn stmts_uncond_unit_step_ctr(
     a syntax.AstArena, stmts List[syntax.StmtId], ctr Text, prior Int, is_dec Bool, allow_wrap Bool,
-    av List[Text], uinc List[Text], fs List[FnFrameSummary], nio List[Text], hio List[Text], d Int
+    av List[Text], uinc List[Text], fs L0FrameIndex, nio List[Text], hio List[Text], d Int
 ) (Bool, Int) {
     if d > 10 { return (false, 0) }
     var step = prior; var i = 0
@@ -1096,7 +1089,7 @@ pure fn stmts_uncond_unit_step_ctr(
             syntax.StmtKind.StBreak | syntax.StmtKind.StReturn => { return (true, -1) }
             syntax.StmtKind.StContinue => { return (step == 1, -1) }
             syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
-                let eb = summarize_stmts_effects_with_tables(a, st.else_body, fs, nio, hio)
+                let eb = summarize_stmts_effects_indexed(a, st.else_body, fs, nio, hio)
                 if st.name == ctr || expr_mut_or_cnt(a, st.expr, ctr, true, fs, nio, hio)
                     || eb.has_unknown_node || eb.has_unlabeled_cnt || eb.has_labeled_cnt || eb.may_mutate(ctr) {
                     return (false, 0)
@@ -1192,7 +1185,7 @@ pure fn stmts_uncond_unit_step_ctr(
                 step = r.1
             }
             syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
-                let be = summarize_stmts_effects_with_tables(a, st.body, fs, nio, hio)
+                let be = summarize_stmts_effects_indexed(a, st.body, fs, nio, hio)
                 if expr_mut_or_cnt(a, st.expr, ctr, true, fs, nio, hio)
                     || be.has_unknown_node || be.has_labeled_cnt || be.may_mutate(ctr) { return (false, 0) }
             }
@@ -1327,11 +1320,11 @@ impl L0Verifier {
             let ce = entry_env.get(info.ctr)
             let arr_ok = info.arr.is_empty()
                 || !loop_body_mutates_container_len(
-                a, st.body, info.arr, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
+                a, st.body, info.arr, self.frame_index, self.non_inout_fns, self.has_inout_fns
             )
             let lim_ok = if info.lim.is_empty() || info.is_const_lim { true } else {
-                let be = summarize_stmts_effects_with_tables(
-                    a, st.body, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
+                let be = summarize_stmts_effects_indexed(
+                    a, st.body, self.frame_index, self.non_inout_fns, self.has_inout_fns
                 )
                 !be.has_unknown_node && !be.may_mutate(key_root_ident(info.lim))
             }
@@ -1339,7 +1332,7 @@ impl L0Verifier {
                 if !ce.empty && ce.lo >= 0 && lim_ok {
                     let ur = stmts_uncond_unit_step_ctr(
                         a, st.body, info.ctr, 0, true, false,
-                        self.active_var_names, self.pos_dec_fns, self.frame_summaries,
+                        self.active_var_names, self.pos_dec_fns, self.frame_index,
                         self.non_inout_fns, self.has_inout_fns, 0
                     )
                     if ur.0 && (ur.1 == 1 || ur.1 == -1) {
@@ -1364,7 +1357,7 @@ impl L0Verifier {
                 if entry_nonneg && arr_ok && lim_ok {
                     let ur = stmts_uncond_unit_step_ctr(
                         a, st.body, info.ctr, 0, false, allow_wrap,
-                        self.active_var_names, self.unit_inc_fns, self.frame_summaries,
+                        self.active_var_names, self.unit_inc_fns, self.frame_index,
                         self.non_inout_fns, self.has_inout_fns, 0
                     )
                     if ur.0 && (ur.1 == 1 || ur.1 == -1) {
@@ -1397,10 +1390,10 @@ impl L0Verifier {
     pub pure fn analyze_bounded_recursion(inout self, a syntax.AstArena, d syntax.DeclNode) {
         if !d.is_pure || d.is_unsafe || len(d.body) == 0 || len(d.params) == 0 { return }
         let ife = match find_rec_depth_guard_if(a, d) { Some(v) => v, None => { return } }
-        let beff = summarize_stmts_effects_with_tables(
+        let beff = summarize_stmts_effects_indexed(
             a,
             d.body,
-            self.frame_summaries,
+            self.frame_index,
             self.non_inout_fns,
             self.has_inout_fns
         )

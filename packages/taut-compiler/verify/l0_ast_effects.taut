@@ -55,61 +55,6 @@ pure fn method_is_known_container_mutator(name Text) Bool {
     )
 }
 
-pure fn call_is_known_non_inout(
-    name Text,
-    non_inout List[Text],
-    has_inout List[Text],
-    frames List[FnFrameSummary],
-    allow_builtin_observer Bool
-) Bool {
-    if name.is_empty() {
-        return false
-    }
-    if sorted_text_contains(has_inout, name) {
-        return false
-    }
-    if sorted_text_contains(non_inout, name) {
-        return true
-    }
-    if !allow_builtin_observer {
-        return false
-    }
-    method_is_known_pure_observer(name, frames)
-}
-
-pure fn method_is_known_pure_observer(name Text, frames List[FnFrameSummary]) Bool {
-    if !name.match(
-        "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err"
-        | "raw" | "tag" | "as" | "wrapping_as"
-        | "byte_at" | "starts_with" | "ends_with" | "contains" | "slice"
-        | "from" | "try_from" | "from_tag" | "from_int"
-        | "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq"
-        | "to_int" | "to_text" | "abs" | "neg" | "add" | "sub" | "mul"
-        | "pow" | "div_rem" | "zero" | "one" | "trim" | "to_bytes"
-        | "push_int" | "push_line" | "finish"
-        | "as_str" | "as_int" | "as_bool" | "as_float" | "as_arr" | "as_obj"
-        | "get" | "get_str" | "get_int" | "get_bool" | "get_float" | "get_arr" | "get_obj"
-        | "is_null" | "is_str" | "is_int" | "is_bool" | "is_arr" | "is_obj"
-        | "keys" | "has" | "stringify" | "parse" | "object" | "array"
-        | "find" | "rfind" | "replace_all" | "lines" | "trim_start" | "trim_end" | "to_lower" | "to_upper"
-    ) {
-        return false
-    }
-    let suffix = "." ++ name
-    var i = 0
-    while i < len(frames) {
-        if frames[i].fn_name.ends_with(suffix) {
-            var pi = 0
-            while pi < len(frames[i].params) {
-                if frames[i].params[pi].is_inout { return false }
-                pi = v_inc(pi)
-            }
-        }
-        i = v_inc(i)
-    }
-    true
-}
-
 /// Exhaustive statement-list effect & control-flow walker (all 16 `StmtKind` variants, 0 `_ =>`).
 pub pure fn walk_stmts_effects(
     arena syntax.AstArena,
@@ -121,7 +66,18 @@ pub pure fn walk_stmts_effects(
     inout acc AstEffectSummary,
     depth Int
 ) {
-    walk_stmts_effects_fast(arena, stmts, shadowed, loop_depth, in_wrapping, frames, [], [], acc, depth)
+    walk_stmts_effects_fast(
+        arena,
+        stmts,
+        shadowed,
+        loop_depth,
+        in_wrapping,
+        L0FrameIndex.from_raw(frames),
+        [],
+        [],
+        acc,
+        depth
+    )
 }
 
 pure fn walk_stmts_effects_fast(
@@ -130,7 +86,7 @@ pure fn walk_stmts_effects_fast(
     shadowed List[Text],
     loop_depth Int,
     in_wrapping Bool,
-    frames List[FnFrameSummary],
+    frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text],
     inout acc AstEffectSummary,
@@ -370,7 +326,18 @@ pub pure fn walk_expr_effects(
     inout acc AstEffectSummary,
     depth Int
 ) {
-    walk_expr_effects_fast(arena, eid, shadowed, loop_depth, in_wrapping, frames, [], [], acc, depth)
+    walk_expr_effects_fast(
+        arena,
+        eid,
+        shadowed,
+        loop_depth,
+        in_wrapping,
+        L0FrameIndex.from_raw(frames),
+        [],
+        [],
+        acc,
+        depth
+    )
 }
 
 pure fn walk_expr_effects_fast(
@@ -379,7 +346,7 @@ pure fn walk_expr_effects_fast(
     shadowed List[Text],
     loop_depth Int,
     in_wrapping Bool,
-    frames List[FnFrameSummary],
+    frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text],
     inout acc AstEffectSummary,
@@ -752,8 +719,13 @@ pure fn walk_expr_effects_fast(
             if (callee_nm != "len" || len(en.args) != 1) && !is_builtin_ctor {
                 if !call_is_known_non_inout(callee_nm, non_inout, has_inout, frames, false) {
                     var fsum_opt Option[FnFrameSummary] = None
-                    if !callee_nm.is_empty() && len(frames) > 0 {
-                        fsum_opt = FrameAnalyzer.find_summary(frames, callee_nm)
+                    if !callee_nm.is_empty() && len(frames.frames) > 0 {
+                        if frames.indexed {
+                            let fh = frames.fn_idx.get(callee_nm)
+                            if fh >= 0 && fh < len(frames.frames) { fsum_opt = Some(frames.frames[fh]) }
+                        } else {
+                            fsum_opt = FrameAnalyzer.find_summary(frames.frames, callee_nm)
+                        }
                     }
                     match fsum_opt {
                         Some(fsum) => {
@@ -857,20 +829,31 @@ pure fn walk_expr_effects_fast(
             // `helper.clear(inout out)`) and resolve receiver offset `0` (static) vs `1` (`self`)!
             if is_known_mut || !call_is_known_non_inout(en.text, non_inout, has_inout, frames, true) {
                 acc.has_call_effect = true
-                let suffix = "." ++ en.text
                 var found_m = false
                 var self_may_io = false
-                var fi = 0
-                while fi < len(frames) {
-                    if frames[fi].fn_name.ends_with(suffix) {
+                var matched_fidxs List[Int] = []
+                if frames.indexed {
+                    let mb = frames.method_idx.get(en.text)
+                    if mb >= 0 && mb < len(frames.method_frames) && mb < len(frames.method_self_inout) {
                         found_m = true
-                        if len(frames[fi].params) > 0
-                            && frames[fi].params[0].param_name == "self"
-                            && frames[fi].params[0].is_inout {
-                            self_may_io = true
-                        }
+                        self_may_io = frames.method_self_inout[mb]
+                        matched_fidxs = frames.method_frames[mb]
                     }
-                    fi = v_inc(fi)
+                } else {
+                    let suffix = "." ++ en.text
+                    var fi = 0
+                    while fi < len(frames.frames) {
+                        if frames.frames[fi].fn_name.ends_with(suffix) {
+                            found_m = true
+                            matched_fidxs.push(fi)
+                            if len(frames.frames[fi].params) > 0
+                                && frames.frames[fi].params[0].param_name == "self"
+                                && frames.frames[fi].params[0].is_inout {
+                                self_may_io = true
+                            }
+                        }
+                        fi = v_inc(fi)
+                    }
                 }
                 if !is_known_mut && (!found_m || self_may_io) && !r.is_empty() && !list_has_text(shadowed, r) {
                     scope_push_unique(acc.call_arg_roots, r)
@@ -883,16 +866,15 @@ pure fn walk_expr_effects_fast(
                     var arg_may_io = !found_m
                     if found_m {
                         let anm = if ci < len(en.arg_names) { en.arg_names[ci] } else { "" }
-                        var fj = 0
-                        while fj < len(frames) {
-                            if frames[fj].fn_name.ends_with(suffix) {
-                                let fps = frames[fj].params
+                        var mi = 0
+                        while mi < len(matched_fidxs) {
+                            let fj = matched_fidxs[mi]
+                            if fj >= 0 && fj < len(frames.frames) {
+                                let fps = frames.frames[fj].params
                                 let param_off = if len(fps) > 0 && fps[0].param_name == "self" { 1 } else { 0 }
                                 if anm.is_empty() {
                                     let pidx = if param_off == 1 { v_inc(ci) } else { ci }
-                                    if pidx >= len(fps) || fps[pidx].is_inout {
-                                        arg_may_io = true
-                                    }
+                                    if pidx >= len(fps) || fps[pidx].is_inout { arg_may_io = true }
                                 } else {
                                     var matched_p = false
                                     var pk = 0
@@ -907,7 +889,7 @@ pure fn walk_expr_effects_fast(
                                     if !matched_p { arg_may_io = true }
                                 }
                             }
-                            fj = v_inc(fj)
+                            mi = v_inc(mi)
                         }
                     } else if is_known_mut {
                         // Builtin container mutators (`push`/`set`/etc.) take values by value unless
@@ -978,69 +960,69 @@ pure fn walk_expr_effects_fast(
     }
 }
 
+pub pure fn summarize_stmts_effects_indexed(
+    arena syntax.AstArena, stmts List[syntax.StmtId], fidx L0FrameIndex, non_inout List[Text], has_inout List[Text]
+) AstEffectSummary {
+    var acc = AstEffectSummary.new("")
+    walk_stmts_effects_fast(arena, stmts, [], 0, false, fidx, non_inout, has_inout, acc, 0)
+    acc
+}
+
+pub pure fn summarize_expr_effects_indexed(
+    arena syntax.AstArena, eid syntax.ExprId, fidx L0FrameIndex, non_inout List[Text], has_inout List[Text]
+) AstEffectSummary {
+    var acc = AstEffectSummary.new("")
+    walk_expr_effects_fast(arena, eid, [], 0, false, fidx, non_inout, has_inout, acc, 0)
+    acc
+}
+
 pub pure fn summarize_stmts_effects_with_tables(
     arena syntax.AstArena, stmts List[syntax.StmtId], frames List[FnFrameSummary], non_inout List[Text], has_inout List[Text]
 ) AstEffectSummary {
-    var acc = AstEffectSummary.new("")
-    walk_stmts_effects_fast(arena, stmts, [], 0, false, frames, non_inout, has_inout, acc, 0)
-    acc
+    summarize_stmts_effects_indexed(arena, stmts, L0FrameIndex.from_raw(frames), non_inout, has_inout)
 }
 
 pub pure fn summarize_expr_effects_with_tables(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    frames List[FnFrameSummary],
-    non_inout List[Text],
-    has_inout List[Text]
+    arena syntax.AstArena, eid syntax.ExprId, frames List[FnFrameSummary], non_inout List[Text], has_inout List[Text]
 ) AstEffectSummary {
-    var acc = AstEffectSummary.new("")
-    walk_expr_effects_fast(arena, eid, [], 0, false, frames, non_inout, has_inout, acc, 0)
-    acc
+    summarize_expr_effects_indexed(arena, eid, L0FrameIndex.from_raw(frames), non_inout, has_inout)
 }
 
 pub pure fn summarize_stmts_effects(
-    arena syntax.AstArena,
-    stmts List[syntax.StmtId],
-    frames List[FnFrameSummary]
+    arena syntax.AstArena, stmts List[syntax.StmtId], frames List[FnFrameSummary]
 ) AstEffectSummary {
-    var acc = AstEffectSummary.new("")
-    walk_stmts_effects(arena, stmts, [], 0, false, frames, acc, 0)
-    acc
+    summarize_stmts_effects_indexed(arena, stmts, L0FrameIndex.from_raw(frames), [], [])
 }
 
 pub pure fn summarize_expr_effects(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    frames List[FnFrameSummary]
+    arena syntax.AstArena, eid syntax.ExprId, frames List[FnFrameSummary]
 ) AstEffectSummary {
-    var acc = AstEffectSummary.new("")
-    walk_expr_effects(arena, eid, [], 0, false, frames, acc, 0)
-    acc
+    summarize_expr_effects_indexed(arena, eid, L0FrameIndex.from_raw(frames), [], [])
 }
 
 /// Summarizes effects of all pending `defer` entries in `defers` (for stale-return-expr checks).
-pub pure fn summarize_defer_effects(
-    arena syntax.AstArena,
-    defers List[DeferEntry],
-    frames List[FnFrameSummary]
+pub pure fn summarize_defer_effects_indexed(
+    arena syntax.AstArena, defers List[DeferEntry], fidx L0FrameIndex
 ) AstEffectSummary {
     var acc = AstEffectSummary.new("")
     var i = 0
     while i < len(defers) {
         match arena_get_stmt(arena, defers[i].stmt) {
             Some(dst) => {
-                if len(dst.body) > 0 {
-                    walk_stmts_effects(arena, dst.body, [], 0, false, frames, acc, 0)
-                }
-                if dst.expr.is_some() {
-                    walk_expr_effects(arena, dst.expr, [], 0, false, frames, acc, 0)
-                }
+                if len(dst.body) > 0 { walk_stmts_effects_fast(arena, dst.body, [], 0, false, fidx, [], [], acc, 0) }
+                if dst.expr.is_some() { walk_expr_effects_fast(arena, dst.expr, [], 0, false, fidx, [], [], acc, 0) }
             }
             None => { acc.has_unknown_node = true }
         }
         i = v_inc(i)
     }
     acc
+}
+
+pub pure fn summarize_defer_effects(
+    arena syntax.AstArena, defers List[DeferEntry], frames List[FnFrameSummary]
+) AstEffectSummary {
+    summarize_defer_effects_indexed(arena, defers, L0FrameIndex.from_raw(frames))
 }
 
 /// Collects outer variable names mutated inside `stmts` BEFORE any local `let`/`var` shadows them.
@@ -1069,23 +1051,20 @@ pub pure fn collect_outer_writes_expr(
 /// Sound check via shared exhaustive walker: returns `true` iff `stmts` ONLY decrements `v`
 /// (`v -= c` / `v = v - c` with `c >= 1`; if `exact_unit == true`, requires exact `c == 1`)
 /// and NEVER overwrites `v` via `else`, `match`, `wrapping`, `unsafe`, `defer`, or `inout` calls.
-pub pure fn stmts_only_dec_var_checked(
-    arena syntax.AstArena,
-    stmts List[syntax.StmtId],
-    v Text,
-    exact_unit Bool,
-    in_wrapping Bool,
-    frames List[FnFrameSummary]
+pub pure fn stmts_only_dec_var_indexed(
+    arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit Bool, in_wrapping Bool, fidx L0FrameIndex
 ) Bool {
     var acc = AstEffectSummary.new(v)
-    walk_stmts_effects(arena, stmts, [], 0, in_wrapping, frames, acc, 0)
-    if acc.has_unknown_node || acc.target_non_dec {
-        return false
-    }
-    if exact_unit && (acc.target_non_unit || acc.target_dec_count != 1) {
-        return false
-    }
+    walk_stmts_effects_fast(arena, stmts, [], 0, in_wrapping, fidx, [], [], acc, 0)
+    if acc.has_unknown_node || acc.target_non_dec { return false }
+    if exact_unit && (acc.target_non_unit || acc.target_dec_count != 1) { return false }
     true
+}
+
+pub pure fn stmts_only_dec_var_checked(
+    arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit Bool, in_wrapping Bool, frames List[FnFrameSummary]
+) Bool {
+    stmts_only_dec_var_indexed(arena, stmts, v, exact_unit, in_wrapping, L0FrameIndex.from_raw(frames))
 }
 
 /// Sound outer-break check via shared exhaustive walker (handles nested loops & labeled breaks).

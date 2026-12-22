@@ -599,12 +599,23 @@ pub record FnSigInfo {
 }
 
 pub record TypeTable {
-    pub types     List[Ty]
-    pub records   List[RecordInfo]
-    pub enums     List[EnumInfo]
-    pub distincts List[DistinctInfo]
-    pub methods   List[MethodInfo]
-    pub fns       List[FnSigInfo]
+    pub types              List[Ty]
+    pub records            List[RecordInfo]
+    pub enums              List[EnumInfo]
+    pub distincts          List[DistinctInfo]
+    pub methods            List[MethodInfo]
+    pub fns                List[FnSigInfo]
+    record_idx             StrIndex
+    enum_idx               StrIndex
+    distinct_idx           StrIndex
+    fn_idx                 StrIndex
+    method_idx             StrPairIndex
+    pub alias_indexed      Bool
+    type_alias_idx         StrIndex
+    type_alias_targets     List[syntax.TypeId]
+    pub rec_arena_indexed  Bool
+    record_decl_idx        List[Int]
+    record_has_where_trans List[Bool]
 }
 
 impl TypeTable {
@@ -616,6 +627,17 @@ impl TypeTable {
             distincts = []
             methods = []
             fns = []
+            record_idx = StrIndex.new()
+            enum_idx = StrIndex.new()
+            distinct_idx = StrIndex.new()
+            fn_idx = StrIndex.new()
+            method_idx = StrPairIndex.new()
+            alias_indexed = false
+            type_alias_idx = StrIndex.new()
+            type_alias_targets = []
+            rec_arena_indexed = false
+            record_decl_idx = []
+            record_has_where_trans = []
         }
         // Pre-intern primitive types at fixed indices 0..18
         discard tbl.intern_prim(TyKind.TyUnknown, "Any")
@@ -763,11 +785,12 @@ impl TypeTable {
     }
 
     pub pure fn find_record(self, name Text) Option[RecordInfo] {
-        var i = 0
+        let hit = self.record_idx.get(name)
+        if hit >= 0 && hit < len(self.records) { return Some(self.records[hit]) }
+        if self.record_idx.indexed_len == len(self.records) { return None }
+        var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
         while i < len(self.records) {
-            if self.records[i].name == name {
-                return Some(self.records[i])
-            }
+            if self.records[i].name == name { return Some(self.records[i]) }
             i = v_inc(i)
         }
         None
@@ -790,44 +813,48 @@ impl TypeTable {
     }
 
     pub pure fn find_enum(self, name Text) Option[EnumInfo] {
-        var i = 0
+        let hit = self.enum_idx.get(name)
+        if hit >= 0 && hit < len(self.enums) { return Some(self.enums[hit]) }
+        if self.enum_idx.indexed_len == len(self.enums) { return None }
+        var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
         while i < len(self.enums) {
-            if self.enums[i].name == name {
-                return Some(self.enums[i])
-            }
+            if self.enums[i].name == name { return Some(self.enums[i]) }
             i = v_inc(i)
         }
         None
     }
 
     pub pure fn find_distinct(self, name Text) Option[DistinctInfo] {
-        var i = 0
+        let hit = self.distinct_idx.get(name)
+        if hit >= 0 && hit < len(self.distincts) { return Some(self.distincts[hit]) }
+        if self.distinct_idx.indexed_len == len(self.distincts) { return None }
+        var i = if self.distinct_idx.indexed_len > 0 { self.distinct_idx.indexed_len } else { 0 }
         while i < len(self.distincts) {
-            if self.distincts[i].name == name {
-                return Some(self.distincts[i])
-            }
+            if self.distincts[i].name == name { return Some(self.distincts[i]) }
             i = v_inc(i)
         }
         None
     }
 
     pub pure fn find_fn(self, name Text) Option[FnSigInfo] {
-        var i = 0
+        let hit = self.fn_idx.get(name)
+        if hit >= 0 && hit < len(self.fns) { return Some(self.fns[hit]) }
+        if self.fn_idx.indexed_len == len(self.fns) { return None }
+        var i = if self.fn_idx.indexed_len > 0 { self.fn_idx.indexed_len } else { 0 }
         while i < len(self.fns) {
-            if self.fns[i].name == name {
-                return Some(self.fns[i])
-            }
+            if self.fns[i].name == name { return Some(self.fns[i]) }
             i = v_inc(i)
         }
         None
     }
 
     pub pure fn find_method(self, owner Text, mname Text) Option[MethodInfo] {
-        var i = 0
+        let hit = self.method_idx.get(owner, mname)
+        if hit >= 0 && hit < len(self.methods) { return Some(self.methods[hit]) }
+        if self.method_idx.indexed_len == len(self.methods) { return None }
+        var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
         while i < len(self.methods) {
-            if self.methods[i].owner == owner && self.methods[i].name == mname {
-                return Some(self.methods[i])
-            }
+            if self.methods[i].owner == owner && self.methods[i].name == mname { return Some(self.methods[i]) }
             i = v_inc(i)
         }
         None
@@ -1198,14 +1225,16 @@ pub record ProvedSiteEntry {
 }
 
 pub record VerifiedHir {
-    pub types             TypeTable
-    pub expr_types        List[ExprTypeEntry]
-    pub resolved_calls    List[ResolvedCallEntry]
-    pub proved_sites      List[ProvedSiteEntry]
-    pub frames            List[FnFrameSummary]
-    pub effects           List[FnEffectSummary]
-    pub private_summaries List[PrivateFnSummary]
-    pub fn_safety         List[FnSafetySummary]
+    pub types               TypeTable
+    pub expr_types          List[ExprTypeEntry]
+    pub resolved_calls      List[ResolvedCallEntry]
+    pub proved_sites        List[ProvedSiteEntry]
+    pub frames              List[FnFrameSummary]
+    pub effects             List[FnEffectSummary]
+    pub private_summaries   List[PrivateFnSummary]
+    pub fn_safety           List[FnSafetySummary]
+    pub expr_ty_map         List[Int]
+    pub expr_ty_indexed_len Int
 }
 
 impl VerifiedHir {
@@ -1219,6 +1248,8 @@ impl VerifiedHir {
             effects = []
             private_summaries = []
             fn_safety = []
+            expr_ty_map = []
+            expr_ty_indexed_len = 0
         }
     }
 
@@ -1237,13 +1268,6 @@ impl VerifiedHir {
 
     pub pure fn find_effect(self, fn_name Text) Option[FnEffectSummary] {
         EffectAnalyzer.find_summary(self.effects, fn_name)
-    }
-
-    pub pure fn record_expr_ty(inout self, eid syntax.ExprId, tid SemTypeId) {
-        if !eid.is_some() {
-            return
-        }
-        self.expr_types.push(ExprTypeEntry { expr_id = eid, ty_id = tid })
     }
 
     pub pure fn record_resolved_call(
@@ -1283,21 +1307,6 @@ impl VerifiedHir {
             i = v_inc(i)
         }
         false
-    }
-
-    pub pure fn expr_ty(self, eid syntax.ExprId) SemTypeId {
-        if !eid.is_some() {
-            return SemTypeId.from(0)
-        }
-        var i = len(self.expr_types)
-        while i > 0 {
-            let idx = v_dec(i)
-            if self.expr_types[idx].expr_id.raw() == eid.raw() {
-                return self.expr_types[idx].ty_id
-            }
-            i = idx
-        }
-        SemTypeId.from(0)
     }
 }
 

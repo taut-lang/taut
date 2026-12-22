@@ -1299,7 +1299,7 @@ impl L0Verifier {
         while ci < len(md.clauses) {
             let cid = md.clauses[ci]
             let is_ens = if ci < len(md.clause_kinds) { md.clause_kinds[ci] == "ensures" }
-            else { classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() }
+            else { self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() }
             if is_ens {
                 match arena_get_expr(arena, cid) {
                     Some(ce) => if ce.kind.tag() == syntax.ExprKind.ExImplies.tag() {

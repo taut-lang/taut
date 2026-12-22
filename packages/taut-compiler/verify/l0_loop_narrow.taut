@@ -1356,7 +1356,7 @@ impl L0Verifier {
                 None => {}
             }
             let rty = self.infer_l0_ty_name(arena, en.lhs, types, 0)
-            let ftid = record_direct_field_type_id(arena, rty, en.text)
+            let ftid = record_direct_field_type_id_indexed(arena, types, rty, en.text)
             if ftid.is_some() {
                 let fo = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
                 return extract_parity_from_where(arena, fo.where_expr, "self", 0)
@@ -1388,7 +1388,7 @@ impl L0Verifier {
                     var ci = 0
                     while ci < len(fs.clauses) {
                         let cid = fs.clauses[ci]
-                        if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                        if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
                             let ep = extract_parity_from_where(arena, cid, "result", 0)
                             if ep.tag() != Parity.Unknown.tag() { return ep }
                         }

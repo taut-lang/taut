@@ -48,6 +48,8 @@ pub record L0Env {
     pub nominal_raw_vars      List[Text]
     pub where_preserved       List[Text]
     pub ext                   L0EnvExt
+    pub consts                L0ConstTable
+    pub repr_enums            L0ReprEnumIndex
     pub unreachable           Bool
 }
 
@@ -106,6 +108,8 @@ impl L0Env {
             nominal_raw_vars = []
             where_preserved = []
             ext = L0EnvExt.new()
+            consts = L0ConstTable.empty()
+            repr_enums = L0ReprEnumIndex.empty()
             unreachable = false
         }
     }
@@ -113,11 +117,9 @@ impl L0Env {
     pub pure fn empty_preserving_raw_flags(self) L0Env {
         var out = L0Env.new()
         out.has_user_raw_override = self.has_user_raw_override
-        var i = 0
-        while i < len(self.nominal_raw_vars) {
-            out.nominal_raw_vars.push(self.nominal_raw_vars[i])
-            i = v_inc(i)
-        }
+        out.nominal_raw_vars = self.nominal_raw_vars
+        out.consts = self.consts
+        out.repr_enums = self.repr_enums
         out
     }
 
@@ -422,10 +424,10 @@ impl L0Env {
     }
 
     pub pure fn has_const_name(self, name Text) Bool {
-        list_has_text(self.const_names, name)
+        self.consts.has_int(name) || list_has_text(self.const_names, name)
     }
 
-    pub pure fn has_binding_name(self, name Text) Bool {
+    pub pure fn has_local_binding(self, name Text) Bool {
         var i = 0
         while i < len(self.bindings) {
             if self.bindings[i].name == name {
@@ -436,117 +438,22 @@ impl L0Env {
         false
     }
 
+    pub pure fn has_binding_name(self, name Text) Bool {
+        self.has_local_binding(name) || self.consts.has_int(name)
+    }
+
+    pub pure fn is_i64_var(self, name Text) Bool {
+        list_has_text(self.ext.i64_vars, name)
+            || (!self.has_local_binding(name) && self.consts.has_int(name))
+    }
+
+    pub pure fn is_int_scalar_var(self, name Text) Bool {
+        list_has_text(self.ext.int_scalar_vars, name)
+            || (!self.has_local_binding(name) && self.has_const_name(name))
+    }
+
     pub pure fn clone_env(self) L0Env {
-        var bs List[EnvBinding] = []
-        var i = 0
-        while i < len(self.bindings) {
-            bs.push(self.bindings[i])
-            i = v_inc(i)
-        }
-        var ls List[EnvBinding] = []
-        var j = 0
-        while j < len(self.len_map) {
-            ls.push(self.len_map[j])
-            j = v_inc(j)
-        }
-        var sls List[SymLenBound] = []
-        var k = 0
-        while k < len(self.lt_len) {
-            sls.push(self.lt_len[k])
-            k = v_inc(k)
-        }
-        var les List[SymLenBound] = []
-        var m = 0
-        while m < len(self.le_len) {
-            les.push(self.le_len[m])
-            m = v_inc(m)
-        }
-        var eqs List[SymLenBound] = []
-        var em = 0
-        while em < len(self.eq_len) {
-            eqs.push(self.eq_len[em])
-            em = v_inc(em)
-        }
-        var syms List[SymLinBinding] = []
-        var s = 0
-        while s < len(self.sym_lin) {
-            syms.push(self.sym_lin[s])
-            s = v_inc(s)
-        }
-        var rels List[RelDiffBound] = []
-        var r = 0
-        while r < len(self.rel_le) {
-            rels.push(self.rel_le[r])
-            r = v_inc(r)
-        }
-        var nes List[VarNeConst] = []
-        var q = 0
-        while q < len(self.ne_consts) {
-            nes.push(self.ne_consts[q])
-            q = v_inc(q)
-        }
-        var muts List[Text] = []
-        var u = 0
-        while u < len(self.mutated_vars) {
-            muts.push(self.mutated_vars[u])
-            u = v_inc(u)
-        }
-        var cns List[Text] = []
-        var ci = 0
-        while ci < len(self.const_names) {
-            cns.push(self.const_names[ci])
-            ci = v_inc(ci)
-        }
-        var shs List[Text] = []
-        var shi = 0
-        while shi < len(self.shadowed_inout) {
-            shs.push(self.shadowed_inout[shi])
-            shi = v_inc(shi)
-        }
-        var fvs List[Text] = []
-        var fvi = 0
-        while fvi < len(self.finite_vars) {
-            fvs.push(self.finite_vars[fvi])
-            fvi = v_inc(fvi)
-        }
-        var dfs List[DeferEntry] = []
-        var di = 0
-        while di < len(self.defers) {
-            dfs.push(self.defers[di])
-            di = v_inc(di)
-        }
-        var nrvs List[Text] = []
-        var nri = 0
-        while nri < len(self.nominal_raw_vars) {
-            nrvs.push(self.nominal_raw_vars[nri])
-            nri = v_inc(nri)
-        }
-        var wps List[Text] = []
-        var wpi = 0
-        while wpi < len(self.where_preserved) {
-            wps.push(self.where_preserved[wpi])
-            wpi = v_inc(wpi)
-        }
-        L0Env {
-            bindings = bs
-            len_map = ls
-            lt_len = sls
-            le_len = les
-            eq_len = eqs
-            sym_lin = syms
-            rel_le = rels
-            ne_consts = nes
-            mutated_vars = muts
-            const_names = cns
-            shadowed_inout = shs
-            finite_vars = fvs
-            defers = dfs
-            has_user_raw_override = self.has_user_raw_override
-            nominal_raw_vars = nrvs
-            where_preserved = wps
-            ext = self.ext.clone_ext()
-            unreachable = self.unreachable
-        }
+        self
     }
 
     /// Single canonical fact-table scrubber covering ALL 9 fact tables atomically:
@@ -1130,7 +1037,10 @@ impl L0Env {
             }
             i = idx
         }
-        Interval.top()
+        match self.consts.get_int(name) {
+            Some(v) => Interval.point(v)
+            None => Interval.top()
+        }
     }
 
     pub pure fn set_len(inout self, name Text, iv Interval) {
@@ -1147,14 +1057,22 @@ impl L0Env {
 
     pub pure fn get_len(self, name Text) Interval {
         var cur = Interval.alloc_len()
+        var found_local = false
         var i = len(self.len_map)
         while i > 0 {
             let idx = v_dec(i)
             if self.len_map[idx].name == name {
                 cur = self.len_map[idx].iv.intersect(Interval.alloc_len())
+                found_local = true
                 break
             }
             i = idx
+        }
+        if !found_local {
+            match self.consts.get_list_len(name) {
+                Some(clen) => { cur = Interval.point(clen) }
+                None => {}
+            }
         }
         var ei = 0
         while ei < len(self.eq_len) {

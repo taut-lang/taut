@@ -15,7 +15,16 @@ pub record L0Verifier {
     pub in_ghost            Bool
     pub suppress_diags      Bool
     pub source              Text
+    pub source_len          Int
     pub const_inits         List[ConstInitEntry]
+    pub const_table         L0ConstTable
+    pub repr_enum_index     L0ReprEnumIndex
+    pub frame_index         L0FrameIndex
+    pub priv_sum_idx        StrIndex
+    pub fn_decl_idx         StrIndex
+    pub has_user_raw_ov     Bool
+    pub nominal_from_cache  List[Text]
+    pub nominal_raw_idx     StrIndex
     pub pos_dec_fns         List[Text]
     pub unit_inc_fns        List[Text]
     pub pure_bool_fns       List[Int]
@@ -92,7 +101,16 @@ impl L0Verifier {
             in_ghost = false
             suppress_diags = false
             source = source
+            source_len = source.len()
             const_inits = []
+            const_table = L0ConstTable.empty()
+            repr_enum_index = L0ReprEnumIndex.empty()
+            frame_index = L0FrameIndex.empty()
+            priv_sum_idx = StrIndex.new()
+            fn_decl_idx = StrIndex.new()
+            has_user_raw_ov = false
+            nominal_from_cache = []
+            nominal_raw_idx = StrIndex.new()
             pos_dec_fns = []
             unit_inc_fns = []
             pure_bool_fns = []
@@ -440,6 +458,39 @@ impl L0Verifier {
         }
     }
 
+    pub pure fn classify_clause(self, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+        classify_fn_clause_len(self.source, self.source_len, arena, cid)
+    }
+
+    pub pure fn find_frame_summary(self, fn_name Text) Option[FnFrameSummary] {
+        let hit = self.frame_index.fn_idx.get(fn_name)
+        if hit >= 0 && hit < len(self.frame_summaries) {
+            return Some(self.frame_summaries[hit])
+        }
+        if self.frame_index.indexed && self.frame_index.fn_idx.indexed_len == len(self.frame_summaries) {
+            return None
+        }
+        FrameAnalyzer.find_summary(self.frame_summaries, fn_name)
+    }
+
+    pub pure fn find_private_summary(self, fn_name Text) Option[PrivateFnSummary] {
+        let hit = self.priv_sum_idx.get(fn_name)
+        if hit >= 0 && hit < len(self.private_summaries) {
+            return Some(self.private_summaries[hit])
+        }
+        if self.priv_sum_idx.indexed_len == len(self.private_summaries) {
+            return None
+        }
+        FnSummaryAnalyzer.find_summary(self.private_summaries, fn_name)
+    }
+
+    pub pure fn is_unoverridden_nominal_raw_fast(self, tn Text, types TypeTable) Bool {
+        if self.nominal_raw_idx.cap > 0 {
+            return self.nominal_raw_idx.get(tn) >= 0
+        }
+        is_unoverridden_nominal_raw(tn, types, self.frame_summaries)
+    }
+
     /// Verifies all top-level functions and impl methods in `program`.
     pub pure fn verify_program(
         inout self,
@@ -447,6 +498,10 @@ impl L0Verifier {
         prog syntax.ProgramNode,
         types TypeTable
     ) {
+        var types_idx = types
+        if !types_idx.alias_indexed || !types_idx.rec_arena_indexed {
+            types_idx.index_arena(arena)
+        }
         let site_cap = v_inc(len(arena.exprs))
         self.proved_bits = List.filled(site_cap, 0)
         self.tainted_bits = List.filled(site_cap, 0)
@@ -458,8 +513,8 @@ impl L0Verifier {
         self.has_inout_fns = mut_tbl.1
         self.any_record_where = false
         var rwi = 0
-        while rwi < len(types.records) {
-            if len(types.records[rwi].where_exprs) > 0 {
+        while rwi < len(types_idx.records) {
+            if len(types_idx.records[rwi].where_exprs) > 0 {
                 self.any_record_where = true
                 break
             }
@@ -472,10 +527,41 @@ impl L0Verifier {
             self.private_summaries = FnSummaryAnalyzer.compute_program_summaries(
                 arena,
                 prog,
-                types,
+                types_idx,
                 self.frame_summaries,
                 self.source
             )
+        }
+        self.frame_index = L0FrameIndex.build(self.frame_summaries)
+        self.priv_sum_idx = StrIndex.with_capacity(len(self.private_summaries))
+        var psi = 0
+        while psi < len(self.private_summaries) {
+            self.priv_sum_idx.insert_if_absent(self.private_summaries[psi].qualified_name, psi)
+            psi = v_inc(psi)
+        }
+        self.fn_decl_idx = StrIndex.with_capacity(len(types_idx.fns))
+        var fdi = 0
+        while fdi < len(arena.decls) {
+            if arena.decls[fdi].kind.tag() == syntax.DeclKind.DkFn.tag() {
+                self.fn_decl_idx.insert_if_absent(arena.decls[fdi].name, fdi)
+            }
+            fdi = v_inc(fdi)
+        }
+        self.has_user_raw_ov = program_has_user_raw_method(self.frame_summaries, types_idx)
+        self.nominal_from_cache = []
+        self.nominal_raw_idx = StrIndex.with_capacity(len(types_idx.distincts))
+        var ndi = 0
+        while ndi < len(types_idx.distincts) {
+            let di_ent = types_idx.distincts[ndi]
+            let tn = di_ent.name
+            if types_idx.find_method(tn, "from").is_none() && self.find_frame_summary(tn ++ ".from").is_none() {
+                self.nominal_from_cache.push(tn)
+            }
+            if di_ent.is_distinct && types_idx.find_method(tn, "raw").is_none()
+                && self.find_frame_summary(tn ++ ".raw").is_none() {
+                self.nominal_raw_idx.insert_if_absent(tn, ndi)
+            }
+            ndi = v_inc(ndi)
         }
         var ci = 0
         while ci < len(prog.decls) {
@@ -489,6 +575,9 @@ impl L0Verifier {
             }
             ci = v_inc(ci)
         }
+        self.const_table = L0ConstTable.build(arena, self.const_inits)
+        self.const_table.populate_fn_meta(arena, self.non_inout_fns, self.has_inout_fns)
+        self.repr_enum_index = L0ReprEnumIndex.build(arena)
         var i = 0
         while i < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[i]) {
@@ -496,7 +585,7 @@ impl L0Verifier {
                     match d.kind {
                         DkFn => {
                             self.active_self_ty = ""
-                            self.verify_fn_decl(arena, d, types)
+                            self.verify_fn_decl(arena, d, types_idx)
                         }
                         DkImpl => {
                             self.active_self_ty = d.name
@@ -505,7 +594,7 @@ impl L0Verifier {
                                 match arena_get_decl(arena, d.methods[mi]) {
                                     Some(md) => {
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                            self.verify_fn_decl(arena, md, types)
+                                            self.verify_fn_decl(arena, md, types_idx)
                                         }
                                     }
                                     None => {}
@@ -533,13 +622,14 @@ impl L0Verifier {
         let fn_ref_start = self.clauses_refuted
         let fn_unsup_start = self.clauses_unsupported
         var env = L0Env.new()
-        env.has_user_raw_override = program_has_user_raw_method(self.frame_summaries, types)
-        self.seed_nominal_from_types(types, env)
+        env.has_user_raw_override = self.has_user_raw_ov
+        env.ext.nominal_from_types = self.nominal_from_cache
         env.ext.pure_bool_seeded = true
         env.ext.pure_bool_decls = self.pure_bool_fns
         env.ext.non_inout_fns = self.non_inout_fns
         env.ext.has_inout_fns = self.has_inout_fns
-        self.seed_const_lengths(arena, env)
+        env.consts = self.const_table
+        env.repr_enums = self.repr_enum_index
         self.active_non_refl = []
         self.active_finite_vars = []
         self.active_var_names = []
@@ -602,7 +692,7 @@ impl L0Verifier {
             } else {
                 pty.name
             }
-            if is_unoverridden_nominal_raw(effective_tn, types, self.frame_summaries) {
+            if self.is_unoverridden_nominal_raw_fast(effective_tn, types) {
                 env.add_nominal_raw_var(p.name)
             }
             if p.ty.is_some() {
@@ -762,7 +852,7 @@ impl L0Verifier {
         var ci = 0
         while ci < len(d.clauses) {
             let cid = d.clauses[ci]
-            let ckind = classify_fn_clause(self.source, arena, cid)
+            let ckind = self.classify_clause(arena, cid)
             if ckind.tag() == FnClauseKind.FnEnsures.tag() {
                 ens_clauses.push(cid)
             } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
@@ -775,7 +865,7 @@ impl L0Verifier {
         let ret_ty_id = self.resolve_param_ty(arena, d.ret_ty, types)
         let ret_ty = types.get(ret_ty_id)
         let ret_head = self.ast_type_head_name(arena, d.ret_ty)
-        if !ret_head.is_empty() && is_unoverridden_nominal_raw(ret_head, types, self.frame_summaries) {
+        if !ret_head.is_empty() && self.is_unoverridden_nominal_raw_fast(ret_head, types) {
             env.add_nominal_raw_var("result")
         }
         var ret_bounds = self.refinement_bounds_for_ty(ret_ty, types)

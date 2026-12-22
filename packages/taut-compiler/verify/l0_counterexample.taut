@@ -1205,8 +1205,10 @@ impl L0Verifier {
                 match extract_ident_or_raw_in_env(arena, en.lhs, pre_env) {
                     Some(ek) => {
                         var e0 = ""; var d0 List[Int] = []; var e1 = ""; var d1 List[Int] = []
-                        if collect_repr_enum_pat_discrs(arena, a0.pat, e0, d0, 0) && len(d0) == 1 && d0[0] == 0
-                            && collect_repr_enum_pat_discrs(arena, a1.pat, e1, d1, 0) && len(d1) >= 1 {
+                        if collect_repr_enum_pat_discrs(arena, self.repr_enum_index, a0.pat, e0, d0, 0) && len(d0) == 1
+                            && d0[0] == 0
+                            && collect_repr_enum_pat_discrs(arena, self.repr_enum_index, a1.pat, e1, d1, 0)
+                            && len(d1) >= 1 {
                             var min1 = d1[0]; var max1 = d1[0]; var k = 1
                             while k < len(d1) {
                                 if d1[k] < min1 { min1 = d1[k] }
@@ -1239,7 +1241,7 @@ impl L0Verifier {
                             var ci = 0
                             while ci < len(fs.clauses) {
                                 let cid = fs.clauses[ci]
-                                if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                                if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
                                     self.try_seed_callee_neg_flag_tag_fact(
                                         arena,
                                         vname,

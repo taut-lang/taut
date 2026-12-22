@@ -53,12 +53,14 @@ record ParamPathHit {
 // ============================================================================
 
 pub record FrameAnalyzer {
-    records     List[FrameRecField]
-    fns         List[FrameFnMeta]
-    static_vars List[Text]
-    summaries   List[FnFrameSummary]
-    param_edges List[FrameParamCallEdge]
-    fn_edges    List[FrameFnCallEdge]
+    records       List[FrameRecField]
+    fns           List[FrameFnMeta]
+    static_vars   List[Text]
+    summaries     List[FnFrameSummary]
+    param_edges   List[FrameParamCallEdge]
+    fn_edges      List[FrameFnCallEdge]
+    fn_idx_map    StrIndex
+    rec_field_idx StrPairIndex
 }
 
 impl FrameAnalyzer {
@@ -70,11 +72,20 @@ impl FrameAnalyzer {
             summaries = []
             param_edges = []
             fn_edges = []
+            fn_idx_map = StrIndex.new()
+            rec_field_idx = StrPairIndex.new()
         }
     }
 
     pure fn find_fn_idx(self, key Text) Option[Int] {
-        var i = 0
+        let hit = self.fn_idx_map.get(key)
+        if hit >= 0 && hit < len(self.fns) {
+            return Some(hit)
+        }
+        if self.fn_idx_map.indexed_len == len(self.fns) {
+            return None
+        }
+        var i = if self.fn_idx_map.indexed_len > 0 { self.fn_idx_map.indexed_len } else { 0 }
         while i < len(self.fns) {
             if self.fns[i].fn_name == key {
                 return Some(i)
@@ -101,14 +112,17 @@ impl FrameAnalyzer {
             if is_dot {
                 if i > start && start >= 0 && i <= n {
                     let seg = rel_path.slice(start, i)
-                    var found = ""
-                    var ri = 0
-                    while ri < len(self.records) {
-                        if self.records[ri].owner == cur_ty && self.records[ri].field == seg {
-                            found = self.records[ri].ty_head
-                            break
+                    let rhit = self.rec_field_idx.get(cur_ty, seg)
+                    var found = if rhit >= 0 && rhit < len(self.records) { self.records[rhit].ty_head } else { "" }
+                    if found.is_empty() && self.rec_field_idx.indexed_len != len(self.records) {
+                        var ri = if self.rec_field_idx.indexed_len > 0 { self.rec_field_idx.indexed_len } else { 0 }
+                        while ri < len(self.records) {
+                            if self.records[ri].owner == cur_ty && self.records[ri].field == seg {
+                                found = self.records[ri].ty_head
+                                break
+                            }
+                            ri = v_inc(ri)
                         }
-                        ri = v_inc(ri)
                     }
                     if found.is_empty() {
                         return ""
@@ -134,11 +148,13 @@ impl FrameAnalyzer {
                                 while fi < len(d.fields) {
                                     let f = d.fields[fi]
                                     if !f.is_ghost {
+                                        let ridx = len(self.records)
                                         self.records.push(FrameRecField {
                                                 owner = d.name
                                                 field = f.name
                                                 ty_head = frame_ast_type_head(arena, f.ty)
                                         })
+                                        self.rec_field_idx.insert_if_absent(d.name, f.name, ridx)
                                     }
                                     fi = v_inc(fi)
                                 }
@@ -236,6 +252,7 @@ impl FrameAnalyzer {
             }
             pi = v_inc(pi)
         }
+        let fidx = len(self.fns)
         self.fns.push(FrameFnMeta {
                 fn_name = full_name
                 owner_ty = owner_ty
@@ -247,6 +264,7 @@ impl FrameAnalyzer {
                 param_tys = ptys
                 body = d.body
         })
+        self.fn_idx_map.insert_if_absent(full_name, fidx)
         var summary = FnFrameSummary.new(full_name, pframes)
         summary.is_public = is_extern || d.vis.tag() != syntax.VisKind.VisPrivate.tag()
         if is_opaque || is_extern || !has_body {

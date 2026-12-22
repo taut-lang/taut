@@ -256,6 +256,8 @@ impl Resolver {
             i = v_inc(i)
         }
 
+        // Index Pass 1a nominal types (`records`/`enums`/`distincts`) for O(1) lookup in Pass 1b
+        self.types.rebuild_indexes()
         // Pass 1b: resolve record field types, top-level fn signatures, consts, and impl methods
         let root_scope = self.syms.enter_scope()
         var j = 0
@@ -331,7 +333,8 @@ impl Resolver {
             j = v_inc(j)
         }
 
-        // Pass 2: type-check every function and method body
+        // Pass 2: type-check every function and method body (index fns, methods & arena decls once)
+        self.types.index_arena(arena)
         self.hir = VerifiedHir.new(self.types)
         var k = 0
         while k < len(prog.decls) {

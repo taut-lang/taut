@@ -221,7 +221,7 @@ pure fn analyze_counting_loop_body(
     arr Text,
     active_vars List[Text],
     unit_inc_fns List[Text],
-    frames List[FnFrameSummary],
+    frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text]
 ) (Bool, Int, Int) {
@@ -295,7 +295,7 @@ pure fn analyze_counting_loop_body(
                         if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) {
                             return (false, 0, 0)
                         }
-                        let inner_eff = summarize_stmts_effects_with_tables(
+                        let inner_eff = summarize_stmts_effects_indexed(
                             arena,
                             st.body,
                             frames,
@@ -330,11 +330,11 @@ pure fn expr_has_loop_hazard(
     eid syntax.ExprId,
     ctr Text,
     arr Text,
-    frames List[FnFrameSummary],
+    frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text]
 ) Bool {
-    let eff = summarize_expr_effects_with_tables(arena, eid, frames, non_inout, has_inout)
+    let eff = summarize_expr_effects_indexed(arena, eid, frames, non_inout, has_inout)
     eff.has_unknown_node || eff.has_unlabeled_brk || eff.has_labeled_brk
         || eff.has_unlabeled_cnt || eff.has_labeled_cnt
         || eff.may_mutate(ctr) || eff.may_mutate(arr)
@@ -345,11 +345,11 @@ pure fn stmts_has_loop_hazard(
     stmts List[syntax.StmtId],
     ctr Text,
     arr Text,
-    frames List[FnFrameSummary],
+    frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text]
 ) Bool {
-    let eff = summarize_stmts_effects_with_tables(arena, stmts, frames, non_inout, has_inout)
+    let eff = summarize_stmts_effects_indexed(arena, stmts, frames, non_inout, has_inout)
     eff.has_unknown_node || eff.has_unlabeled_brk || eff.has_labeled_brk
         || eff.has_unlabeled_cnt || eff.has_labeled_cnt
         || eff.may_mutate(ctr) || eff.may_mutate(arr)
@@ -370,8 +370,8 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) List[(Text, Text)] {
-        let body_eff = summarize_stmts_effects_with_tables(
-            arena, st.body, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
+        let body_eff = summarize_stmts_effects_indexed(
+            arena, st.body, self.frame_index, self.non_inout_fns, self.has_inout_fns
         )
         // 1. Preserve countdown `lt_len(v, arr)` when `v` ONLY decreases inside `st.body` and `arr` is untouched!
         var lti = 0
@@ -382,8 +382,8 @@ impl L0Verifier {
                 && !list_has_text(body_writes, arr_root)
                 && !body_eff.may_mutate(arr_root)
                 && list_has_text(body_writes, b.idx_var)
-                && stmts_only_dec_var_checked(
-                arena, st.body, b.idx_var, false, self.in_wrapping, self.frame_summaries
+                && stmts_only_dec_var_indexed(
+                arena, st.body, b.idx_var, false, self.in_wrapping, self.frame_index
             ) {
                 loop_env.add_lt_len(b.idx_var, b.arr_var)
             }
@@ -424,15 +424,21 @@ impl L0Verifier {
                                         Some(ls) => ls.kind.tag() == syntax.StmtKind.StAssign.tag()
                                         None => false
                                     }
-                                    let pref_eff = summarize_stmts_effects(arena, prefix, self.frame_summaries)
+                                    let pref_eff = summarize_stmts_effects_indexed(
+                                        arena,
+                                        prefix,
+                                        self.frame_index,
+                                        self.non_inout_fns,
+                                        self.has_inout_fns
+                                    )
                                     // Require: prefix has NO continue/unknown/ctr-mut, AND final stmt is exact top-level `ctr -= 1` / `ctr = ctr - 1`!
                                     if last_is_direct_assign
                                         && !pref_eff.has_unknown_node && !pref_eff.has_unlabeled_cnt
                                         && !pref_eff.has_labeled_cnt
                                         && !pref_eff.may_mutate(ctr) && !pref_eff.may_mutate(arr_a)
                                         && !pref_eff.may_mutate(arr_b)
-                                        && stmts_only_dec_var_checked(
-                                        arena, last_only, ctr, true, self.in_wrapping, self.frame_summaries
+                                        && stmts_only_dec_var_indexed(
+                                        arena, last_only, ctr, true, self.in_wrapping, self.frame_index
                                     ) {
                                         var pref_env = loop_env.clone_env()
                                         pref_env.add_range_eq(arr_a, arr_b, lo_raw, hi_e)
@@ -503,7 +509,7 @@ impl L0Verifier {
                                                     let alen_e = entry_env.get_len(cand_arr)
                                                     if alen_e.is_point() && alen_e.lo == 0 {
                                                         let (ok_c, pcnt, icnt) = analyze_counting_loop_body(
-                                                            arena, st.body, ctr, cand_arr, self.active_var_names, self.unit_inc_fns, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
+                                                            arena, st.body, ctr, cand_arr, self.active_var_names, self.unit_inc_fns, self.frame_index, self.non_inout_fns, self.has_inout_fns
                                                         )
                                                         if ok_c && pcnt == 1 && icnt == 1 {
                                                             loop_env.add_eq_len(ctr, cand_arr)
@@ -548,7 +554,7 @@ impl L0Verifier {
                     var ci = 0
                     while ci < len(md.clauses) {
                         let cid = md.clauses[ci]
-                        if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                        if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
                             match arena_get_expr(arena, cid) {
                                 Some(en) => {
                                     if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
@@ -613,7 +619,7 @@ impl L0Verifier {
                 Some(md) => {
                     var rqi = 0
                     while rqi < len(md.clauses) {
-                        if classify_fn_clause(self.source, arena, md.clauses[rqi]).tag() == FnClauseKind.FnRequires.tag() {
+                        if self.classify_clause(arena, md.clauses[rqi]).tag() == FnClauseKind.FnRequires.tag() {
                             return out
                         }
                         rqi = v_inc(rqi)
@@ -623,7 +629,7 @@ impl L0Verifier {
                     var ci = 0
                     while ci < len(md.clauses) {
                         let cid = md.clauses[ci]
-                        if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                        if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
                             match arena_get_expr(arena, cid) {
                                 Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
                                     && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
@@ -800,7 +806,7 @@ impl L0Verifier {
         while i < len(types.distincts) {
             let tn = types.distincts[i].name
             if types.find_method(tn, "from").is_none()
-                && FrameAnalyzer.find_summary(self.frame_summaries, tn ++ ".from").is_none() {
+                && self.find_frame_summary(tn ++ ".from").is_none() {
                 env.add_nominal_from_type(tn)
             }
             i = v_inc(i)
@@ -1292,16 +1298,6 @@ pub pure fn ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] 
     None
 }
 
-pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, name Text) syntax.TypeId {
-    var i = 0
-    while i < len(arena.decls) {
-        let d = arena.decls[i]
-        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == name { return d.ret_ty }
-        i = v_inc(i)
-    }
-    syntax.TypeId.none()
-}
-
 pure fn ag_apply_refinement_head(head Text, base AgTypeOblig) AgTypeOblig {
     var out = base
     out.display_name = head
@@ -1364,7 +1360,7 @@ pub pure fn ag_oblig_for_name_elem(
     match types.find_distinct(head) {
         Some(di) => {
             if types.get(di.base_ty).kind.is_float_scalar() { return AgTypeOblig.none() }
-            let alias_ret = ag_find_type_alias_ret_ty(arena, head)
+            let alias_ret = ag_find_type_alias_ret_ty(arena, types, head)
             var out = if alias_ret.is_some() {
                 ag_oblig_for_ast_type(arena, alias_ret, types, ptr_bits, v_inc(depth))
             } else {

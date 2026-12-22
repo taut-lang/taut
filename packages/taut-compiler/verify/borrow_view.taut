@@ -163,6 +163,8 @@ pub record BorrowViewChecker {
     pub local_nonview_span Bool
     pub imported_mods      List[Text]
     pub has_any_iface_err  Bool
+    rec_meta_idx           StrIndex
+    fn_meta_idx            StrPairIndex
 }
 
 /// Strips module qualifier prefix (`pkg.Type` -> `Type`).
@@ -223,6 +225,8 @@ impl BorrowViewChecker {
             local_nonview_span = false
             imported_mods = []
             has_any_iface_err = false
+            rec_meta_idx = StrIndex.new()
+            fn_meta_idx = StrPairIndex.new()
         }
     }
 
@@ -237,13 +241,9 @@ impl BorrowViewChecker {
     }
 
     pub pure fn find_record_meta(self, name Text) Option[ViewRecMeta] {
-        let bare = bv_type_head(name)
-        var i = 0
-        while i < len(self.records) {
-            if self.records[i].name == bare {
-                return Some(self.records[i])
-            }
-            i = v_inc(i)
+        let idx = self.find_record_idx(name)
+        if idx >= 0 && idx < len(self.records) {
+            return Some(self.records[idx])
         }
         None
     }
@@ -748,6 +748,12 @@ impl BorrowViewChecker {
                     non_view_fields = ["pos"]
             })
         }
+        self.rec_meta_idx = StrIndex.with_capacity(len(self.records))
+        var rii = 0
+        while rii < len(self.records) {
+            self.rec_meta_idx.insert_if_absent(self.records[rii].name, rii)
+            rii = v_inc(rii)
+        }
 
         // Transitive fixpoint: any record containing a view field MUST carry `@mem.view` (`E0882`)!
         var changed = true
@@ -836,7 +842,10 @@ impl BorrowViewChecker {
 
     pure fn find_record_idx(self, name Text) Int {
         let bare = bv_type_head(name)
-        var i = 0
+        let hit = self.rec_meta_idx.get(bare)
+        if hit >= 0 && hit < len(self.records) { return hit }
+        if self.rec_meta_idx.indexed_len == len(self.records) { return -1 }
+        var i = if self.rec_meta_idx.indexed_len > 0 { self.rec_meta_idx.indexed_len } else { 0 }
         while i < len(self.records) {
             if self.records[i].name == bare {
                 return i
@@ -1037,7 +1046,27 @@ impl BorrowViewChecker {
         })
     }
 
+    pure fn rebuild_fn_index(inout self) {
+        self.fn_meta_idx = StrPairIndex.with_capacity(len(self.fns) + 256)
+        var i = 0
+        while i < len(self.fns) {
+            self.fn_meta_idx.insert_if_absent(self.fns[i].owner_type, self.fns[i].name, i)
+            i = v_inc(i)
+        }
+    }
+
     pure fn upsert_fn_meta(inout self, fm ViewFnMeta) {
+        if self.fn_meta_idx.indexed_len == len(self.fns) {
+            let hit = self.fn_meta_idx.get(fm.owner_type, fm.name)
+            if hit >= 0 && hit < len(self.fns) {
+                self.fns[hit] = fm
+                return
+            }
+            let nidx = len(self.fns)
+            self.fns.push(fm)
+            self.fn_meta_idx.insert_if_absent(fm.owner_type, fm.name, nidx)
+            return
+        }
         var i = 0
         while i < len(self.fns) {
             if self.fns[i].name == fm.name && self.fns[i].owner_type == fm.owner_type {
@@ -1051,6 +1080,19 @@ impl BorrowViewChecker {
 
     pub pure fn find_fn_meta(self, owner_type Text, fn_name Text) Option[ViewFnMeta] {
         let bare_owner = bv_type_head(owner_type)
+        if self.fn_meta_idx.indexed_len == len(self.fns) {
+            let hit = self.fn_meta_idx.get(bare_owner, fn_name)
+            if hit >= 0 && hit < len(self.fns) {
+                return Some(self.fns[hit])
+            }
+            if !bare_owner.is_empty() {
+                let fhit = self.fn_meta_idx.get("", fn_name)
+                if fhit >= 0 && fhit < len(self.fns) {
+                    return Some(self.fns[fhit])
+                }
+            }
+            return None
+        }
         var i = 0
         while i < len(self.fns) {
             let f = self.fns[i]
@@ -1060,7 +1102,6 @@ impl BorrowViewChecker {
             i = v_inc(i)
         }
         if !bare_owner.is_empty() {
-            // Fall back to unique free/interface fn when owner was a module qualifier (e.g. `lib.first_byte_view`)
             var j = 0
             while j < len(self.fns) {
                 let f = self.fns[j]
@@ -1083,6 +1124,7 @@ impl BorrowViewChecker {
         discard hir
         self.seed_builtin_view_sigs()
         self.ingest_verified_interfaces(prog.span)
+        self.rebuild_fn_index()
         self.collect_records_and_check_transitive(arena, prog)
 
         // Pass 2: validate & register all fn/method `@mem.borrows` signatures

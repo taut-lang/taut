@@ -1382,7 +1382,7 @@ impl L0Verifier {
         var chk_i = 0
         while chk_i < len(fs.clauses) {
             let cid0 = fs.clauses[chk_i]
-            if classify_fn_clause(self.source, arena, cid0).tag() == FnClauseKind.FnEnsures.tag()
+            if self.classify_clause(arena, cid0).tag() == FnClauseKind.FnEnsures.tag()
                 && expr_mentions_ident(arena, cid0, "result", 0) {
                 has_res_ens = true
                 break
@@ -1403,7 +1403,7 @@ impl L0Verifier {
         var ci = 0
         while ci < len(fs.clauses) {
             let cid = fs.clauses[ci]
-            if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag()
+            if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
                 && expr_mentions_ident(arena, cid, "result", 0) {
                 var req_env = env.empty_preserving_raw_flags()
                 req_env.set("result", Interval.top())
