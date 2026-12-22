@@ -288,7 +288,7 @@ impl TautcDriver {
             } else if a.match(
                 "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
                 | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
-                | "--lock-specs" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
+                | "--lock-specs" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
                 | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler" | "--target"
             ) {
                 let next_i = d_inc(i)
@@ -334,6 +334,10 @@ impl TautcDriver {
                     opts.write_spec_lock_path = val
                 } else if a == "--lock-specs" {
                     opts.lock_specs_path = val
+                } else if a == "--emit-view-iface" {
+                    opts.emit_view_iface_path = val
+                } else if a == "--view-iface" {
+                    opts.view_iface_path = val
                 } else if a == "--diff-oracle-fn" {
                     opts.diff_oracle = true
                     opts.diff_oracle_fn = val
@@ -414,6 +418,49 @@ impl TautcDriver {
                 if target.is_empty() {
                     io.eprintln("error: `check` requires <path>")
                     return 2
+                }
+                if !opts.emit_view_iface_path.is_empty() {
+                    match ViewInterfaceEmitter.emit_from_file(target, opts.emit_view_iface_path) {
+                        Ok(mf) => {
+                            if opts.json_output {
+                                io.println(mf.to_json())
+                            } else {
+                                io.println(
+                                    "EMITTED VIEW INTERFACE: " ++ opts.emit_view_iface_path
+                                    ++ " (module=" ++ mf.module_name
+                                    ++ ", records=" ++ text.from_int(len(mf.records))
+                                    ++ ", fns=" ++ text.from_int(len(mf.fns))
+                                    ++ ", payload_sha256=" ++ mf.payload_sha256 ++ ")"
+                                )
+                            }
+                            return 0
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            return 1
+                        }
+                    }
+                }
+                if !opts.view_iface_path.is_empty() {
+                    match ViewInterfaceLoader.check_caller_file_with_iface_path(
+                        target,
+                        opts.view_iface_path,
+                        opts.strict_overflow
+                    ) {
+                        Ok(rep) => {
+                            let summary = CompilerPipeline.summary_from_report(rep)
+                            if opts.json_output {
+                                io.println(summary.json_body)
+                            } else {
+                                io.println(summary.format_human())
+                            }
+                            return if summary.ok { 0 } else { 1 }
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            return 1
+                        }
+                    }
                 }
                 if !opts.write_spec_lock_path.is_empty() {
                     let lr = SpecLockEngine.write_lock(target, opts.write_spec_lock_path, opts)

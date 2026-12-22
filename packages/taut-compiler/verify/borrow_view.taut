@@ -1,0 +1,1144 @@
+// packages/taut-compiler/verify/borrow_view.taut
+// Milestone 1: Cross-Module Compiler-Checked Read-Only Byte Views (`@mem.view` + `@mem.borrows(param)`).
+// Owns:
+//   - View-type registry & transitive `@mem.view` record enforcement (`E0882`)
+//   - Hybrid `@mem.view` detection (view record also holding owned storage, `E0885`)
+//   - Single-origin `@mem.borrows(param)` signature validation (`E0883`, `E0884`)
+//   - Callee borrow-origin resolution across local decls, builtin stdlib views,
+//     and SHA-256-verified separate-compilation interfaces (`E0886` fail-closed)
+// Flow analysis, origin evaluation, escape checks, and backward liveness live in `borrow_view_flow.taut`.
+
+import std.text
+import taut_compiler.syntax
+
+pub record ViewRecMeta {
+    pub name             Text
+    pub is_view          Bool
+    pub has_owned_fields Bool
+    pub view_fields      List[Text]
+    pub non_view_fields  List[Text]
+}
+
+pub record ViewFnMeta {
+    pub name              Text
+    pub owner_type        Text
+    pub param_names       List[Text]
+    pub param_is_view     List[Bool]
+    pub param_is_inout    List[Bool]
+    pub ret_ty            Text
+    pub ret_is_view       Bool
+    pub origin_kind       OriginKind
+    pub borrows_param     Text
+    pub borrows_param_idx Int
+    pub is_pub            Bool
+    pub is_unsafe         Bool
+    pub from_verified_if  Bool
+}
+
+pub record ViewVarEntry {
+    pub name     Text
+    pub ty_name  Text
+    pub is_view  Bool
+    pub origin   OriginState
+}
+
+pub record LiveUseEntry {
+    pub name Text
+    pub line Int
+}
+
+pub record ViewFlowCtx {
+    pub fn_name        Text
+    pub owner_type     Text
+    pub param_names    List[Text]
+    pub ret_is_view    Bool
+    pub has_borrows    Bool
+    pub borrows_param  Text
+    pub vars           List[ViewVarEntry]
+    pub shadowed_param List[Text]
+    pub temp_counter   Int
+}
+
+impl ViewFlowCtx {
+    pub pure fn find_var_idx(self, name Text) Int {
+        var i = len(self.vars)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.vars[idx].name == name {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+
+    pub pure fn lookup_var(self, name Text) Option[ViewVarEntry] {
+        let idx = self.find_var_idx(name)
+        if idx >= 0 && idx < len(self.vars) {
+            Some(self.vars[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn set_var(inout self, name Text, ty_name Text, is_view Bool, origin OriginState) {
+        if name.is_empty() {
+            return
+        }
+        let idx = self.find_var_idx(name)
+        if idx >= 0 && idx < len(self.vars) {
+            self.vars[idx] = ViewVarEntry { name = name, ty_name = ty_name, is_view = is_view, origin = origin }
+            return
+        }
+        self.vars.push(ViewVarEntry { name = name, ty_name = ty_name, is_view = is_view, origin = origin })
+    }
+
+    pub pure fn is_view_var(self, name Text) Bool {
+        match self.lookup_var(name) {
+            Some(v) => v.is_view
+            None => false
+        }
+    }
+
+    pub pure fn var_origin(self, name Text) OriginState {
+        match self.lookup_var(name) {
+            Some(v) => v.origin
+            None => OriginState.unknown("unbound variable `" ++ name ++ "`")
+        }
+    }
+
+    pub pure fn clone_ctx(self) ViewFlowCtx {
+        var vs List[ViewVarEntry] = []
+        var i = 0
+        while i < len(self.vars) {
+            vs.push(self.vars[i])
+            i = v_inc(i)
+        }
+        var sp List[Text] = []
+        var j = 0
+        while j < len(self.shadowed_param) {
+            sp.push(self.shadowed_param[j])
+            j = v_inc(j)
+        }
+        ViewFlowCtx {
+            fn_name = self.fn_name
+            owner_type = self.owner_type
+            param_names = self.param_names
+            ret_is_view = self.ret_is_view
+            has_borrows = self.has_borrows
+            borrows_param = self.borrows_param
+            vars = vs
+            shadowed_param = sp
+            temp_counter = self.temp_counter
+        }
+    }
+
+    pub pure fn join_from(inout self, other ViewFlowCtx) {
+        var i = 0
+        while i < len(self.vars) {
+            let v = self.vars[i]
+            match other.lookup_var(v.name) {
+                Some(ov) => {
+                    if v.is_view || ov.is_view {
+                        self.vars[i] = ViewVarEntry {
+                            name = v.name
+                            ty_name = if !v.ty_name.is_empty() { v.ty_name } else { ov.ty_name }
+                            is_view = true
+                            origin = v.origin.join(ov.origin)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+pub record BorrowViewChecker {
+    pub diagnostics        List[Diag]
+    pub records            List[ViewRecMeta]
+    pub fns                List[ViewFnMeta]
+    pub verified_ifaces    List[ViewInterfaceManifest]
+    pub local_nonview_span Bool
+    pub imported_mods      List[Text]
+    pub has_any_iface_err  Bool
+}
+
+/// Strips module qualifier prefix (`pkg.Type` -> `Type`).
+pub pure fn bv_strip_mod_prefix(name Text) Text {
+    let n = name.len()
+    var last_dot = -1
+    var i = 0
+    while i < n {
+        if name.byte_at(i) == b'.' {
+            last_dot = i
+        }
+        i = v_inc(i)
+    }
+    let start = v_inc(last_dot)
+    if last_dot >= 0 && start >= 0 && start < n {
+        name.slice(start, n)
+    } else {
+        name
+    }
+}
+
+/// Extracts base type head (`Span[UInt8]` -> `"Span"`, `mem.Span[UInt8]` -> `"Span"`).
+pub pure fn bv_type_head(raw Text) Text {
+    let base = match raw.find("[") {
+        Some(p) => if p > 0 { raw.slice(0, p) } else { raw }
+        None => raw
+    }
+    bv_strip_mod_prefix(base.trim())
+}
+
+/// Checks whether a parsed attribute path is `@mem.view` or `@view`.
+pub pure fn bv_is_view_attr(path Text) Bool {
+    path == "mem.view" || path == "view"
+}
+
+/// Checks whether a parsed attribute path is `@mem.borrows` or `@borrows`.
+pub pure fn bv_is_borrows_attr(path Text) Bool {
+    path == "mem.borrows" || path == "borrows"
+}
+
+/// Returns true for owned storage types that make a `@mem.view` record hybrid if stored alongside views.
+pub pure fn bv_is_owning_storage_head(head Text) Bool {
+    head.match("Bytes" | "List" | "Map" | "Text" | "Set" | "Deque" | "Cursor" | "BytesWriter")
+}
+
+/// Returns true for container types that MUST NEVER store `@mem.view` elements in v1 (`E0882`).
+pub pure fn bv_is_forbidden_view_container(head Text) Bool {
+    head.match("List" | "Map" | "Set" | "Deque" | "Channel" | "OrderedMap" | "OrderedSet" | "Store" | "Heap")
+}
+
+impl BorrowViewChecker {
+    pub pure fn new() BorrowViewChecker {
+        BorrowViewChecker {
+            diagnostics = []
+            records = []
+            fns = []
+            verified_ifaces = []
+            local_nonview_span = false
+            imported_mods = []
+            has_any_iface_err = false
+        }
+    }
+
+    pub pure fn with_verified_ifaces(ifaces List[ViewInterfaceManifest]) BorrowViewChecker {
+        var c = BorrowViewChecker.new()
+        c.verified_ifaces = ifaces
+        c
+    }
+
+    pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
+        self.diagnostics.push(Diag.new(code, msg, hint, sp))
+    }
+
+    pub pure fn find_record_meta(self, name Text) Option[ViewRecMeta] {
+        let bare = bv_type_head(name)
+        var i = 0
+        while i < len(self.records) {
+            if self.records[i].name == bare {
+                return Some(self.records[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn is_builtin_span_name(self, name Text, has_type_args Bool) Bool {
+        let bare = bv_type_head(name)
+        if bare == "MutSpan" {
+            return true
+        }
+        if bare == "Span" {
+            if has_type_args {
+                return true
+            }
+            return !self.local_nonview_span
+        }
+        false
+    }
+
+    /// True iff `name` resolves to a `@mem.view` record (explicit `@mem.view`, builtin `Span[T]`/`MutSpan[T]`,
+    /// or external `ViewRecordIface` with `is_view == true`).
+    pub pure fn is_view_record_name(self, name Text) Bool {
+        let has_args = name.contains("[")
+        let bare = bv_type_head(name)
+        if self.is_builtin_span_name(bare, has_args) {
+            return true
+        }
+        match self.find_record_meta(bare) {
+            Some(rm) => rm.is_view
+            None => false
+        }
+    }
+
+    /// True iff AST type `tid` IS or CONTAINS a `@mem.view` (directly or inside `Option`/`Result`/tuple).
+    pub pure fn ast_type_contains_view(self, arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
+        if depth > 8 || !tid.is_some() {
+            return false
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return false
+        }
+        let tn = arena.types[idx]
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let bare = bv_strip_mod_prefix(tn.name)
+                if self.is_builtin_span_name(bare, len(tn.args) > 0) {
+                    return true
+                }
+                match self.find_record_meta(bare) {
+                    Some(rm) => {
+                        if rm.is_view {
+                            return true
+                        }
+                    }
+                    None => {}
+                }
+                if bare == "Option" || bare == "Result" {
+                    var ai = 0
+                    while ai < len(tn.args) {
+                        if self.ast_type_contains_view(arena, tn.args[ai], v_inc(depth)) {
+                            return true
+                        }
+                        ai = v_inc(ai)
+                    }
+                    return false
+                }
+                false
+            }
+            syntax.TypeKind.TyTuple => {
+                var ti = 0
+                while ti < len(tn.args) {
+                    if self.ast_type_contains_view(arena, tn.args[ti], v_inc(depth)) {
+                        return true
+                    }
+                    ti = v_inc(ti)
+                }
+                false
+            }
+            syntax.TypeKind.TyArray => {
+                if len(tn.args) >= 1 {
+                    self.ast_type_contains_view(arena, tn.args[0], v_inc(depth))
+                } else {
+                    false
+                }
+            }
+            syntax.TypeKind.TyFn | syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => false
+        }
+    }
+
+    /// Checks whether a type annotation illegally places a `@mem.view` inside a forbidden heap/sync container
+    /// (`List[View]`, `Map[K, View]`, `Channel[View]`, etc.) and emits `E0882` if so.
+    pub pure fn check_type_no_forbidden_view_container(
+        inout self,
+        arena syntax.AstArena,
+        tid syntax.TypeId,
+        ctx Text,
+        sp syntax.Span,
+        depth Int
+    ) {
+        if depth > 8 || !tid.is_some() {
+            return
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return
+        }
+        let tn = arena.types[idx]
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let bare = bv_strip_mod_prefix(tn.name)
+                if bv_is_forbidden_view_container(bare) {
+                    var ai = 0
+                    while ai < len(tn.args) {
+                        if self.ast_type_contains_view(arena, tn.args[ai], 0) {
+                            self.add_diag(
+                                DiagCode.E0882,
+                                "cannot store `@mem.view` value inside `" ++ bare ++ "[...]` in " ++ ctx,
+                                "keep `@mem.view` values in scoped locals or `@mem.view` records rather than heap/sync containers",
+                                sp
+                            )
+                        }
+                        ai = v_inc(ai)
+                    }
+                }
+                var ci = 0
+                while ci < len(tn.args) {
+                    self.check_type_no_forbidden_view_container(arena, tn.args[ci], ctx, sp, v_inc(depth))
+                    ci = v_inc(ci)
+                }
+            }
+            syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray => {
+                var ti = 0
+                while ti < len(tn.args) {
+                    self.check_type_no_forbidden_view_container(arena, tn.args[ti], ctx, sp, v_inc(depth))
+                    ti = v_inc(ti)
+                }
+            }
+            syntax.TypeKind.TyFn | syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => {}
+        }
+    }
+
+    /// Formats a clean top-level name for `TypeId` (preserving `[...]` for `Span[UInt8]`).
+    pub pure fn ast_type_name(arena syntax.AstArena, tid syntax.TypeId) Text {
+        if !tid.is_some() {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return ""
+        }
+        let tn = arena.types[idx]
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                if len(tn.args) > 0 {
+                    let b = text.TextBuilder.new()
+                    b.push(bv_strip_mod_prefix(tn.name))
+                    b.push("[")
+                    var i = 0
+                    while i < len(tn.args) {
+                        if i > 0 { b.push(", ") }
+                        b.push(BorrowViewChecker.ast_type_name(arena, tn.args[i]))
+                        i = v_inc(i)
+                    }
+                    b.push("]")
+                    b.finish()
+                } else {
+                    bv_strip_mod_prefix(tn.name)
+                }
+            }
+            syntax.TypeKind.TyTuple => "Tuple"
+            syntax.TypeKind.TyArray => "Array"
+            syntax.TypeKind.TyFn => "Fn"
+            syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => ""
+        }
+    }
+
+    /// Extracts inner payload type name for `Option[V]` / `Result[V, E]` when unwrapping via `?` or `match`.
+    pub pure fn unwrap_wrapper_view_ty_name(ty_name Text) Text {
+        let head = bv_type_head(ty_name)
+        if head != "Option" && head != "Result" {
+            return ty_name
+        }
+        match ty_name.find("[") {
+            Some(lb) => {
+                let start = v_inc(lb)
+                let end = v_dec(ty_name.len())
+                if start >= 0 && start < end && end < ty_name.len() {
+                    let inner = ty_name.slice(start, end)
+                    if head == "Result" {
+                        // Take first generic arg before top-level comma
+                        var depth = 0
+                        var i = 0
+                        let ilen = inner.len()
+                        while i >= 0 && i < ilen {
+                            let c = inner.byte_at(i)
+                            if c == b'[' { depth = v_inc(depth) }
+                            else if c == b']' { depth = v_dec(depth) }
+                            else if c == b',' && depth == 0 {
+                                return inner.slice(0, i).trim()
+                            }
+                            i = v_inc(i)
+                        }
+                    }
+                    return inner.trim()
+                }
+                ""
+            }
+            None => ""
+        }
+    }
+
+    /// Seeds builtin stdlib view signatures (`Span`, `MutSpan`, `Cursor.as_span`, `SpanCursor.new`).
+    pure fn seed_builtin_view_sigs(inout self) {
+        self.fns.push(ViewFnMeta {
+                name = "empty"
+                owner_type = "Span"
+                param_names = []
+                param_is_view = []
+                param_is_inout = []
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.StaticOrEmpty
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "from_bytes"
+                owner_type = "Span"
+                param_names = ["b"]
+                param_is_view = [false]
+                param_is_inout = [false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "b"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "subspan"
+                owner_type = "Span"
+                param_names = ["self", "start", "count"]
+                param_is_view = [true, false, false]
+                param_is_inout = [false, false, false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "from_raw"
+                owner_type = "Span"
+                param_names = ["ptr", "len"]
+                param_is_view = [false, false]
+                param_is_inout = [false, false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Unknown
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = true
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "empty"
+                owner_type = "MutSpan"
+                param_names = []
+                param_is_view = []
+                param_is_inout = []
+                ret_ty = "MutSpan[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.StaticOrEmpty
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "from_raw"
+                owner_type = "MutSpan"
+                param_names = ["ptr", "len"]
+                param_is_view = [false, false]
+                param_is_inout = [false, false]
+                ret_ty = "MutSpan[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Unknown
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = true
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "as_span"
+                owner_type = "MutSpan"
+                param_names = ["self"]
+                param_is_view = [true]
+                param_is_inout = [false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "subspan"
+                owner_type = "MutSpan"
+                param_names = ["self", "start", "count"]
+                param_is_view = [true, false, false]
+                param_is_inout = [false, false, false]
+                ret_ty = "MutSpan[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "as_span"
+                owner_type = "Cursor"
+                param_names = ["self"]
+                param_is_view = [false]
+                param_is_inout = [false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "new"
+                owner_type = "SpanCursor"
+                param_names = ["data"]
+                param_is_view = [true]
+                param_is_inout = [false]
+                ret_ty = "SpanCursor"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "data"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "reset"
+                owner_type = "SpanCursor"
+                param_names = ["self"]
+                param_is_view = [true]
+                param_is_inout = [true]
+                ret_ty = "Unit"
+                ret_is_view = false
+                origin_kind = OriginKind.StaticOrEmpty
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+    }
+
+    /// Loads external records & functions ONLY from cryptographically verified `ViewInterfaceManifest`s.
+    /// Any unverified/tampered interface fails closed with `E0886`.
+    pure fn ingest_verified_interfaces(inout self, prog_sp syntax.Span) {
+        var i = 0
+        while i < len(self.verified_ifaces) {
+            let mf = self.verified_ifaces[i]
+            if !mf.hash_verified || mf.format != view_iface_format() {
+                self.has_any_iface_err = true
+                self.add_diag(
+                    DiagCode.E0886,
+                    "unverified or tampered view interface manifest for module `" ++ mf.module_name ++ "`",
+                    "re-export the library interface via `tautc-pure check --emit-view-iface` and do not modify its digest",
+                    prog_sp
+                )
+                i = v_inc(i)
+                continue
+            }
+            var ri = 0
+            while ri < len(mf.records) {
+                let vr = mf.records[ri]
+                if self.find_record_meta(vr.name).is_none() {
+                    self.records.push(ViewRecMeta {
+                            name = vr.name
+                            is_view = vr.is_view
+                            has_owned_fields = vr.has_owned_fields
+                            view_fields = vr.view_fields
+                            non_view_fields = []
+                    })
+                }
+                ri = v_inc(ri)
+            }
+            var fi = 0
+            while fi < len(mf.fns) {
+                let vf = mf.fns[fi]
+                let eff_origin = if view_iface_gate_ok(true, mf.hash_verified, vf.origin_kind.code()) {
+                    vf.origin_kind
+                } else {
+                    OriginKind.Unknown
+                }
+                self.fns.push(ViewFnMeta {
+                        name = vf.name
+                        owner_type = vf.owner_type
+                        param_names = vf.param_names
+                        param_is_view = vf.param_is_view
+                        param_is_inout = vf.param_is_inout
+                        ret_ty = vf.ret_ty
+                        ret_is_view = vf.ret_is_view
+                        origin_kind = eff_origin
+                        borrows_param = vf.borrows_param
+                        borrows_param_idx = vf.borrows_param_idx
+                        is_pub = true
+                        is_unsafe = false
+                        from_verified_if = true
+                })
+                fi = v_inc(fi)
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Pass 1: collects all record declarations, computes transitive `@mem.view` closure,
+    /// rejects unannotated view-carrying records (`E0882`), and flags hybrid `@mem.view` records.
+    pure fn collect_records_and_check_transitive(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        // First detect whether this program declares a local non-view `record Span` (e.g. `syntax.Span`)
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        let alias = Resolver.extract_import_alias(d.name, d.target_name)
+                        if !alias.is_empty() && !list_has_text(self.imported_mods, alias) {
+                            self.imported_mods.push(alias)
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == "Span" {
+                        let explicit_v = attrs_has(d.attrs, "mem.view") || attrs_has(d.attrs, "view")
+                        var has_ptr = false
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            if d.fields[fi].name == "ptr" { has_ptr = true }
+                            fi = v_inc(fi)
+                        }
+                        if !explicit_v && len(d.type_params) == 0 && !has_ptr {
+                            self.local_nonview_span = true
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        // Seed built-in `SpanCursor` when not locally redefined
+        var has_local_sc = false
+        di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                        if d.name == "SpanCursor" { has_local_sc = true }
+                        let explicit_v = attrs_has(d.attrs, "mem.view")
+                            || attrs_has(d.attrs, "view")
+                            || self.is_builtin_span_name(d.name, len(d.type_params) > 0)
+                        self.records.push(ViewRecMeta {
+                                name = d.name
+                                is_view = explicit_v
+                                has_owned_fields = false
+                                view_fields = []
+                                non_view_fields = []
+                        })
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        if !has_local_sc && self.find_record_meta("SpanCursor").is_none() {
+            self.records.push(ViewRecMeta {
+                    name = "SpanCursor"
+                    is_view = true
+                    has_owned_fields = false
+                    view_fields = ["data"]
+                    non_view_fields = ["pos"]
+            })
+        }
+
+        // Transitive fixpoint: any record containing a view field MUST carry `@mem.view` (`E0882`)!
+        var changed = true
+        var pass = 0
+        let max_passes = v_inc(v_inc(len(self.records)))
+        var reported_missing List[Text] = []
+        while changed && pass < max_passes {
+            changed = false
+            di = 0
+            while di < len(prog.decls) {
+                match arena_get_decl(arena, prog.decls[di]) {
+                    Some(d) => {
+                        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                            var vfields List[Text] = []
+                            var nvfields List[Text] = []
+                            var has_owned = false
+                            var fi = 0
+                            while fi < len(d.fields) {
+                                let f = d.fields[fi]
+                                if pass == 0 {
+                                    self.check_type_no_forbidden_view_container(
+                                        arena,
+                                        f.ty,
+                                        "field `" ++ d.name ++ "." ++ f.name ++ "`",
+                                        f.span,
+                                        0
+                                    )
+                                }
+                                if self.ast_type_contains_view(arena, f.ty, 0) {
+                                    vfields.push(f.name)
+                                } else {
+                                    nvfields.push(f.name)
+                                    let fhead = bv_type_head(BorrowViewChecker.ast_type_name(arena, f.ty))
+                                    if bv_is_owning_storage_head(fhead) {
+                                        has_owned = true
+                                    }
+                                }
+                                fi = v_inc(fi)
+                            }
+                            let idx = self.find_record_idx(d.name)
+                            if idx >= 0 && idx < len(self.records) {
+                                let cur = self.records[idx]
+                                let now_view = cur.is_view || len(vfields) > 0
+                                if len(vfields) > 0 && !cur.is_view && !list_has_text(reported_missing, d.name) {
+                                    reported_missing.push(d.name)
+                                    self.add_diag(
+                                        DiagCode.E0882,
+                                        "record `" ++ d.name ++ "` contains `@mem.view` field `" ++ vfields[0]
+                                        ++ "` and MUST be annotated with `@mem.view`",
+                                        "add `@mem.view` above `record " ++ d.name ++ "`",
+                                        d.span
+                                    )
+                                }
+                                if (now_view != cur.is_view || len(vfields) != len(cur.view_fields)
+                                    || len(nvfields) != len(cur.non_view_fields) || has_owned != cur.has_owned_fields)
+                                    && idx < len(self.records) {
+                                    self.records[idx] = ViewRecMeta {
+                                        name = cur.name
+                                        is_view = now_view
+                                        has_owned_fields = has_owned
+                                        view_fields = vfields
+                                        non_view_fields = nvfields
+                                    }
+                                    changed = true
+                                }
+                            }
+                        } else if (d.kind.tag() == syntax.DeclKind.DkStaticVar.tag()
+                            || d.kind.tag() == syntax.DeclKind.DkConst.tag()) && pass == 0 {
+                            if self.ast_type_contains_view(arena, d.ret_ty, 0) {
+                                self.add_diag(
+                                    DiagCode.E0882,
+                                    "cannot store `@mem.view` in global/static `" ++ d.name ++ "`",
+                                    "borrowed views are stack/scope-bound and cannot escape to globals or statics",
+                                    d.span
+                                )
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                di = v_inc(di)
+            }
+            pass = v_inc(pass)
+        }
+    }
+
+    pure fn find_record_idx(self, name Text) Int {
+        let bare = bv_type_head(name)
+        var i = 0
+        while i < len(self.records) {
+            if self.records[i].name == bare {
+                return i
+            }
+            i = v_inc(i)
+        }
+        -1
+    }
+
+    /// Parses and validates `@mem.borrows(param)` on a function/method declaration (`E0883`, `E0884`).
+    pure fn register_fn_decl_meta(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        owner_type Text
+    ) {
+        // Preserve already-verified external interface entries when scanning body-free `extern` stubs
+        if len(d.body) == 0 {
+            match self.find_fn_meta(owner_type, d.name) {
+                Some(ex) => {
+                    if ex.from_verified_if {
+                        return
+                    }
+                }
+                None => {}
+            }
+        }
+        // Check all param & return type annotations for forbidden `List[View]`/`Map[K, View]`/`Channel[View]`
+        var pnames List[Text] = []
+        var pviews List[Bool] = []
+        var pinouts List[Bool] = []
+        var pi = 0
+        while pi < len(d.params) {
+            let pm = d.params[pi]
+            pnames.push(pm.name)
+            pinouts.push(pm.is_inout)
+            let is_v = if pm.name == "self" && !owner_type.is_empty() && !pm.ty.is_some() {
+                self.is_view_record_name(owner_type)
+            } else {
+                self.ast_type_contains_view(arena, pm.ty, 0)
+            }
+            pviews.push(is_v)
+            self.check_type_no_forbidden_view_container(
+                arena,
+                pm.ty,
+                "parameter `" ++ pm.name ++ "` of `" ++ d.name ++ "`",
+                pm.span,
+                0
+            )
+            pi = v_inc(pi)
+        }
+        self.check_type_no_forbidden_view_container(
+            arena,
+            d.ret_ty,
+            "return type of `" ++ d.name ++ "`",
+            d.span,
+            0
+        )
+        let ret_is_view = self.ast_type_contains_view(arena, d.ret_ty, 0)
+        let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+        let is_test = attrs_has(d.attrs, "test")
+
+        // Scan `@mem.borrows(...)` / `@borrows(...)` attributes (single-origin ONLY in v1!)
+        var borrows_count = 0
+        var borrows_param = ""
+        var borrows_idx = -1
+        var borrows_valid = true
+        var ai = 0
+        while ai < len(d.attrs) {
+            let at = d.attrs[ai]
+            if bv_is_borrows_attr(at.path) {
+                borrows_count = v_inc(borrows_count)
+                if borrows_count > 1 {
+                    borrows_valid = false
+                    self.add_diag(
+                        DiagCode.E0884,
+                        "multi-origin `@mem.borrows` on `" ++ d.name ++ "` is not supported in v1",
+                        "v1 supports at most one `@mem.borrows(param)` origin per function",
+                        at.span
+                    )
+                } else if len(at.args) == 0 {
+                    borrows_valid = false
+                    self.add_diag(
+                        DiagCode.E0884,
+                        "`@" ++ at.path ++ "` on `" ++ d.name ++ "` requires exactly one parameter name",
+                        "write `@mem.borrows(buf)` or `@mem.borrows(self)`",
+                        at.span
+                    )
+                } else if len(at.args) > 1 {
+                    borrows_valid = false
+                    self.add_diag(
+                        DiagCode.E0884,
+                        "multi-origin `@" ++ at.path ++ "(...)` with " ++ text.from_int(len(at.args))
+                        ++ " origins is not supported in v1",
+                        "use single-origin `@mem.borrows(param)` in v1",
+                        at.span
+                    )
+                } else {
+                    match arena_get_expr(arena, at.args[0]) {
+                        Some(ae) => {
+                            if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                let pname = ae.text
+                                var found_idx = -1
+                                var k = 0
+                                while k < len(pnames) {
+                                    if pnames[k] == pname {
+                                        found_idx = k
+                                        break
+                                    }
+                                    k = v_inc(k)
+                                }
+                                if found_idx < 0 {
+                                    borrows_valid = false
+                                    self.add_diag(
+                                        DiagCode.E0884,
+                                        "`@" ++ at.path ++ "(" ++ pname ++ ")` references unknown parameter `"
+                                        ++ pname ++ "` on `" ++ d.name ++ "`",
+                                        "pass a declared parameter name or `self`",
+                                        at.span
+                                    )
+                                } else {
+                                    borrows_param = pname
+                                    borrows_idx = found_idx
+                                }
+                            } else {
+                                borrows_valid = false
+                                self.add_diag(
+                                    DiagCode.E0884,
+                                    "`@" ++ at.path ++ "(...)` argument must be a parameter identifier in v1",
+                                    "use `@mem.borrows(param)` or `@mem.borrows(self)`",
+                                    at.span
+                                )
+                            }
+                        }
+                        None => {
+                            borrows_valid = false
+                            self.add_diag(
+                                DiagCode.E0884,
+                                "malformed `@" ++ at.path ++ "` attribute on `" ++ d.name ++ "`",
+                                "use `@mem.borrows(param)`",
+                                at.span
+                            )
+                        }
+                    }
+                }
+                if !ret_is_view {
+                    borrows_valid = false
+                    self.add_diag(
+                        DiagCode.E0884,
+                        "`@" ++ at.path ++ "` on `" ++ d.name ++ "` requires a `@mem.view` return type",
+                        "remove `@mem.borrows` or return a `@mem.view` (or `Option`/`Result` wrapping one)",
+                        at.span
+                    )
+                }
+            }
+            ai = v_inc(ai)
+        }
+
+        // Enforce `E0883`: public non-unsafe function taking >= 1 param and returning a view MUST declare `@mem.borrows(param)`!
+        var okind = OriginKind.StaticOrEmpty
+        if ret_is_view {
+            if borrows_count == 1 && borrows_valid && borrows_idx >= 0 {
+                okind = OriginKind.Borrowed
+            } else if borrows_count > 0 && !borrows_valid {
+                okind = OriginKind.Unknown
+            } else if d.is_unsafe {
+                okind = OriginKind.Unknown
+            } else if len(pnames) == 0 {
+                okind = OriginKind.StaticOrEmpty
+            } else {
+                if is_pub && !d.is_ghost && !is_test {
+                    self.add_diag(
+                        DiagCode.E0883,
+                        "public function `" ++ (if !owner_type.is_empty() { owner_type ++ "." ++ d.name } else { d.name })
+                        ++ "` returns `@mem.view` without `@mem.borrows(param)`",
+                        "annotate with `@mem.borrows(<param>)` declaring the single borrowed origin",
+                        d.span
+                    )
+                }
+                okind = OriginKind.Unknown
+            }
+        }
+
+        self.upsert_fn_meta(ViewFnMeta {
+                name = d.name
+                owner_type = owner_type
+                param_names = pnames
+                param_is_view = pviews
+                param_is_inout = pinouts
+                ret_ty = BorrowViewChecker.ast_type_name(arena, d.ret_ty)
+                ret_is_view = ret_is_view
+                origin_kind = okind
+                borrows_param = borrows_param
+                borrows_param_idx = borrows_idx
+                is_pub = is_pub
+                is_unsafe = d.is_unsafe
+                from_verified_if = false
+        })
+    }
+
+    pure fn upsert_fn_meta(inout self, fm ViewFnMeta) {
+        var i = 0
+        while i < len(self.fns) {
+            if self.fns[i].name == fm.name && self.fns[i].owner_type == fm.owner_type {
+                self.fns[i] = fm
+                return
+            }
+            i = v_inc(i)
+        }
+        self.fns.push(fm)
+    }
+
+    pub pure fn find_fn_meta(self, owner_type Text, fn_name Text) Option[ViewFnMeta] {
+        let bare_owner = bv_type_head(owner_type)
+        var i = 0
+        while i < len(self.fns) {
+            let f = self.fns[i]
+            if f.name == fn_name && f.owner_type == bare_owner {
+                return Some(f)
+            }
+            i = v_inc(i)
+        }
+        if !bare_owner.is_empty() {
+            // Fall back to unique free/interface fn when owner was a module qualifier (e.g. `lib.first_byte_view`)
+            var j = 0
+            while j < len(self.fns) {
+                let f = self.fns[j]
+                if f.name == fn_name && f.owner_type.is_empty() {
+                    return Some(f)
+                }
+                j = v_inc(j)
+            }
+        }
+        None
+    }
+
+    /// Main entry point: runs all Milestone 1 `@mem.view` / `@mem.borrows` checks across `prog`.
+    pub pure fn check_program(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        hir VerifiedHir
+    ) {
+        discard hir
+        self.seed_builtin_view_sigs()
+        self.ingest_verified_interfaces(prog.span)
+        self.collect_records_and_check_transitive(arena, prog)
+
+        // Pass 2: validate & register all fn/method `@mem.borrows` signatures
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.register_fn_decl_meta(arena, d, "")
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.register_fn_decl_meta(arena, md, owner)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+
+        // Pass 3: body flow check (origin propagation, escape checks, backward liveness & overlap checks)
+        i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.check_fn_body_views(arena, d, "")
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.check_fn_body_views(arena, md, owner)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}

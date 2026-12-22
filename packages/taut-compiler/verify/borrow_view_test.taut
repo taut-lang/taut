@@ -1,0 +1,528 @@
+// packages/taut-compiler/verify/borrow_view_test.taut
+// Milestone 1 Comprehensive Test Suite — Cross-Module Compiler-Checked Read-Only Byte Views:
+//   - Pinned Lean 4 decision kernels (`VerifyMetatheory.lean`) & 3-state fail-closed origin lattice
+//   - Canonical `first_byte_view` + `read_then_clear` (ASAP reuse positive & conflict negative)
+//   - Stdlib `Span.from_bytes -> subspan -> Cursor.as_span -> SpanCursor` roundtrip (`cur.reset()` allowed!)
+//   - `parse_http(buf) -> Result[Header, ParseErr]` (`?` and `match` origin propagation)
+//   - ALL 8 fail-closed negative controls (`E0880`–`E0886`, including offset > 0 snapshot checks!)
+
+import std.testing
+
+const STD_SPAN_HEADER Text = """
+    pub record Span[T] {
+        pub ptr Int
+        pub len Int
+    }
+    impl[T] Span[T] {
+        pub pure fn empty() Span[T]
+            ensures result.len == 0
+        {
+            Span { ptr = 0, len = 0 }
+        }
+        @mem.borrows(b)
+        pub pure fn from_bytes(b Bytes) Span[UInt8]
+            ensures result.len == len(b)
+        {
+            Span { ptr = 0, len = len(b) }
+        }
+        @mem.borrows(self)
+        pub pure fn subspan(self, start Int, count Int) Span[T]
+            requires start >= 0 && count >= 0 && start + count <= self.len
+            ensures result.len == count
+        {
+            Span { ptr = self.ptr, len = count }
+        }
+        pub pure fn get_byte(self, idx Int) UInt8
+            requires idx >= 0 && idx < self.len
+        {
+            0u8
+        }
+        pub pure fn len(self) Int
+            ensures result == self.len
+        {
+            self.len
+        }
+    }
+    pub record Cursor {
+        pub data Bytes
+        pub pos  Int
+    }
+    impl Cursor {
+        pub pure fn new(data Bytes) Cursor
+            ensures result.pos == 0
+        {
+            Cursor { data = data, pos = 0 }
+        }
+        @mem.borrows(self)
+        pub pure fn as_span(self) Span[UInt8]
+            requires self.pos >= 0
+        {
+            let full = Span[UInt8].from_bytes(self.data)
+            if self.pos >= full.len {
+                return Span[UInt8].empty()
+            }
+            Span { ptr = full.ptr, len = full.len - self.pos }
+        }
+        pub pure fn reset(inout self)
+            ensures self.pos == 0
+        {
+            self.pos = 0
+        }
+    }
+    @mem.view
+    pub record SpanCursor {
+        pub data Span[UInt8]
+        pub pos  Int
+    }
+    impl SpanCursor {
+        @mem.borrows(data)
+        pub pure fn new(data Span[UInt8]) SpanCursor {
+            SpanCursor { data = data, pos = 0 }
+        }
+        pub pure fn reset(inout self)
+            ensures self.pos == 0
+        {
+            self.pos = 0
+        }
+        pub pure fn read_byte(inout self) UInt8
+            requires self.pos >= 0 && self.pos < self.data.len
+        {
+            let b = self.data.get_byte(self.pos)
+            self.pos = self.pos + 1
+            b
+        }
+    }
+"""
+
+@test
+pub fn test_m1_pinned_lean_kernels_and_origin_lattice() {
+    // 1. 3-state origin lattice: Unknown (2) is absorbing top & ALWAYS fails closed!
+    testing.assert_eq(view_origin_join_tag(0, -1, 0, -1), 0, "StaticOrEmpty U StaticOrEmpty == StaticOrEmpty")
+    testing.assert_eq(view_origin_join_tag(0, -1, 1, 7), 1, "StaticOrEmpty U Borrowed(7) == Borrowed(7)")
+    testing.assert_eq(view_origin_join_root(0, -1, 1, 7), 7, "StaticOrEmpty U Borrowed(7) keeps root 7")
+    testing.assert_eq(view_origin_join_tag(1, 7, 1, 7), 1, "Borrowed(7) U Borrowed(7) == Borrowed(7)")
+    testing.assert_eq(view_origin_join_tag(1, 7, 1, 9), 2, "distinct Borrowed roots degrade fail-closed to Unknown")
+    testing.assert_eq(view_origin_join_tag(2, -1, 0, -1), 2, "Unknown U StaticOrEmpty == Unknown")
+    testing.assert_eq(view_origin_join_tag(1, 7, 2, -1), 2, "Borrowed U Unknown == Unknown")
+
+    // 2. Origin satisfaction: StaticOrEmpty passes; Borrowed requires exact match; Unknown ALWAYS false!
+    testing.assert_true(view_origin_satisfies_borrows(0, -1, 3), "StaticOrEmpty satisfies any borrow")
+    testing.assert_true(view_origin_satisfies_borrows(1, 3, 3), "matching Borrowed satisfies borrow")
+    testing.assert_true(!view_origin_satisfies_borrows(1, 4, 3), "mismatched Borrowed fails closed")
+    testing.assert_true(!view_origin_satisfies_borrows(2, -1, 3), "Unknown MUST fail closed")
+
+    let st = OriginState.static_or_empty()
+    let b_buf = OriginState.borrowed("buf")
+    let b_other = OriginState.borrowed("other")
+    let unk = OriginState.unknown("stale iface")
+    testing.assert_true(st.satisfies_borrows("buf"), "StaticOrEmpty satisfies @mem.borrows(buf)")
+    testing.assert_true(b_buf.satisfies_borrows("buf"), "Borrowed(buf) satisfies @mem.borrows(buf)")
+    testing.assert_true(!b_other.satisfies_borrows("buf"), "Borrowed(other) fails @mem.borrows(buf)")
+    testing.assert_true(!unk.satisfies_borrows("buf"), "Unknown NEVER satisfies @mem.borrows(buf)")
+    testing.assert_true(b_buf.join(b_other).is_unknown(), "join of distinct roots degrades to Unknown")
+    testing.assert_true(st.join(unk).is_unknown(), "Unknown absorbs StaticOrEmpty")
+
+    // 3. Operation-spanning overlap + ASAP reuse + own non-view field mutation
+    testing.assert_true(view_mutation_allowed(false, false, false), "ASAP reuse after last view read allowed")
+    testing.assert_true(!view_mutation_allowed(true, false, false), "same-op overlap rejected")
+    testing.assert_true(!view_mutation_allowed(false, true, false), "live-after conflict rejected")
+    testing.assert_true(view_mutation_allowed(true, true, true), "own non-view field on @mem.view allowed")
+
+    // 4. Byte-interval offset composition & bounds + interface gate
+    testing.assert_eq(span_subspan_offset(2, 3), 5, "nested subspan offset adds")
+    testing.assert_true(span_snapshot_index_safe(10, 5, 3, 2), "5 + 2 < 8 <= 10 safe")
+    testing.assert_true(!span_snapshot_index_safe(10, 5, 3, 3), "idx == sub_len rejected")
+    testing.assert_true(view_iface_gate_ok(true, true, 1), "present + verified + Borrowed passes")
+    testing.assert_true(!view_iface_gate_ok(false, true, 1), "missing interface fails closed")
+    testing.assert_true(!view_iface_gate_ok(true, false, 1), "tampered digest fails closed")
+    testing.assert_true(!view_iface_gate_ok(true, true, 2), "Unknown interface origin fails closed")
+}
+
+@test
+pub fn test_m1_canonical_first_byte_view_and_asap_reuse() {
+    // Positive: `let s = first_byte_view(buf); let first = s.get_byte(0); buf.set(0, 0u8); first`
+    let pos_src = STD_SPAN_HEADER ++ """
+@mem.borrows(buf)
+pub pure fn first_byte_view(buf Bytes) Span[UInt8]
+    requires len(buf) >= 1
+    ensures result.len == 1
+{
+    let full = Span[UInt8].from_bytes(buf)
+    full.subspan(0, 1)
+}
+pub fn read_then_clear(inout buf Bytes) UInt8
+    requires len(buf) >= 1
+{
+    let s = first_byte_view(buf)
+    let first = s.get_byte(0)
+    buf.set(0, 0u8)
+    first
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "ASAP reuse after last view read MUST PASS: " ++ PureVerifier.format_human(r_pos))
+
+    // Negative Control 1: moving `buf.set(0, 0u8)` BEFORE `s.get_byte(0)` -> E0880!
+    let neg_src = STD_SPAN_HEADER ++ """
+@mem.borrows(buf)
+pub pure fn first_byte_view(buf Bytes) Span[UInt8]
+    requires len(buf) >= 1
+    ensures result.len == 1
+{
+    let full = Span[UInt8].from_bytes(buf)
+    full.subspan(0, 1)
+}
+pub fn bad_mutate_before_read(inout buf Bytes) UInt8
+    requires len(buf) >= 1
+{
+    let s = first_byte_view(buf)
+    buf.set(0, 0u8)
+    let first = s.get_byte(0)
+    first
+}
+"""
+    let r_neg = PureVerifier.check_source(neg_src, false)
+    testing.assert_true(!r_neg.ok && r_neg.has_code(DiagCode.E0880), "NEG-1: mutate buf before last view read MUST fail with E0880")
+}
+
+@test
+pub fn test_m1_stdlib_roundtrip_span_cursor_and_http_header() {
+    // Positive: Span.from_bytes -> subspan -> SpanCursor (`sc.reset()` & `sc.pos = 0` ALLOWED!) -> ASAP reuse!
+    // Plus Cursor.as_span -> SpanCursor AND `parse_http(buf) -> Result[Header, ParseErr]`!
+    let pos_src = STD_SPAN_HEADER ++ """
+pub enum ParseErr {
+    Empty
+    BadHeader
+}
+@mem.view
+pub record Header {
+    pub method Span[UInt8]
+    pub path   Span[UInt8]
+}
+@mem.borrows(buf)
+pub pure fn parse_http(buf Bytes) Result[Header, ParseErr] {
+    if len(buf) < 4 {
+        return Err(ParseErr.Empty)
+    }
+    let full = Span[UInt8].from_bytes(buf)
+    let m = full.subspan(0, 2)
+    let p = full.subspan(2, 2)
+    Ok(Header { method = m, path = p })
+}
+pub fn roundtrip_span_cursor_ok(inout buf Bytes) UInt8
+    requires len(buf) >= 8
+{
+    let full = Span[UInt8].from_bytes(buf)
+    let sub = full.subspan(2, 4)
+    var sc = SpanCursor.new(sub)
+    let b0 = sc.read_byte()
+    sc.reset()
+    sc.pos = 0
+    let b1 = if sc.pos >= 0 && sc.pos < sc.data.len { sc.read_byte() } else { 0u8 }
+    buf.set(0, b0)
+    b1
+}
+pub fn roundtrip_cursor_as_span_ok(buf Bytes) UInt8
+    requires len(buf) >= 4
+{
+    var cur = Cursor.new(buf)
+    let sp = cur.as_span()
+    var sc = SpanCursor.new(sp)
+    sc.reset()
+    let b = if sc.pos >= 0 && sc.pos < sc.data.len { sc.read_byte() } else { 0u8 }
+    cur.reset()
+    b
+}
+pub fn use_http_header_ok(inout buf Bytes) UInt8 {
+    match parse_http(buf) {
+        Ok(hdr) => {
+            let b = if hdr.method.len > 0 { hdr.method.get_byte(0) } else { 0u8 }
+            buf.set(0, 0u8)
+            b
+        }
+        Err(_) => 0u8
+    }
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "stdlib Span/Cursor/SpanCursor/Header roundtrip MUST PASS: " ++ PureVerifier.format_human(r_pos))
+
+    // Negative: mutate `buf` while `SpanCursor` is still live -> E0880!
+    let neg_sc = STD_SPAN_HEADER ++ """
+pub fn roundtrip_span_cursor_bad(inout buf Bytes) UInt8
+    requires len(buf) >= 8
+{
+    let full = Span[UInt8].from_bytes(buf)
+    let sub = full.subspan(2, 4)
+    var sc = SpanCursor.new(sub)
+    buf.set(0, 99u8)
+    sc.read_byte()
+}
+"""
+    let r_nsc = PureVerifier.check_source(neg_sc, false)
+    testing.assert_true(!r_nsc.ok && r_nsc.has_code(DiagCode.E0880), "mutate buf while SpanCursor live MUST fail with E0880")
+
+    // Negative: mutate `buf` while `Header` unwrapped from `Result[Header, ParseErr]` is live -> E0880!
+    let neg_hdr = STD_SPAN_HEADER ++ """
+pub enum ParseErr { Empty }
+@mem.view
+pub record Header {
+    pub method Span[UInt8]
+    pub path   Span[UInt8]
+}
+@mem.borrows(buf)
+pub pure fn parse_http(buf Bytes) Result[Header, ParseErr] {
+    if len(buf) < 4 { return Err(ParseErr.Empty) }
+    let full = Span[UInt8].from_bytes(buf)
+    Ok(Header { method = full.subspan(0, 2), path = full.subspan(2, 2) })
+}
+pub fn use_http_header_bad(inout buf Bytes) UInt8 {
+    match parse_http(buf) {
+        Ok(hdr) => {
+            buf.set(0, 0u8)
+            hdr.path.get_byte(0)
+        }
+        Err(_) => 0u8
+    }
+}
+"""
+    let r_nhdr = PureVerifier.check_source(neg_hdr, false)
+    testing.assert_true(!r_nhdr.ok && r_nhdr.has_code(DiagCode.E0880), "mutate buf while Header live MUST fail with E0880")
+}
+
+@test
+pub fn test_m1_neg2_same_call_overlap_and_neg3_dangling_return() {
+    // NEG-2a: same-call overlap `use_and_mutate(s, buf)` where param 1 is `inout buf` -> E0880!
+    let neg2a = STD_SPAN_HEADER ++ """
+pub fn use_and_mutate(s Span[UInt8], inout buf Bytes) UInt8
+    requires s.len >= 1 && len(buf) >= 1
+{
+    buf.set(0, 0u8)
+    s.get_byte(0)
+}
+pub fn caller_overlap(inout buf Bytes) UInt8
+    requires len(buf) >= 1
+{
+    let s = Span[UInt8].from_bytes(buf)
+    use_and_mutate(s, buf)
+}
+"""
+    let r2a = PureVerifier.check_source(neg2a, false)
+    testing.assert_true(!r2a.ok && r2a.has_code(DiagCode.E0880), "NEG-2a: same-call overlap use_and_mutate(s, buf) MUST fail with E0880")
+
+    // NEG-2b: anonymous inline view argument overlapping `inout buf` in the same call -> E0880!
+    let neg2b = STD_SPAN_HEADER ++ """
+pub fn use_and_mutate(s Span[UInt8], inout buf Bytes) UInt8 {
+    buf.set(0, 0u8)
+    0u8
+}
+pub fn caller_inline_overlap(inout buf Bytes) UInt8 {
+    use_and_mutate(Span[UInt8].from_bytes(buf), buf)
+}
+"""
+    let r2b = PureVerifier.check_source(neg2b, false)
+    testing.assert_true(!r2b.ok && r2b.has_code(DiagCode.E0880), "NEG-2b: inline view overlap MUST fail with E0880")
+
+    // NEG-3a: return view borrowed from local temporary `Bytes` -> E0881!
+    let neg3a = STD_SPAN_HEADER ++ """
+@mem.borrows(buf)
+pub pure fn dangling_local(buf Bytes) Span[UInt8] {
+    let tmp = Bytes.new()
+    Span[UInt8].from_bytes(tmp)
+}
+"""
+    let r3a = PureVerifier.check_source(neg3a, false)
+    testing.assert_true(!r3a.ok && r3a.has_code(DiagCode.E0881), "NEG-3a: returning view of local tmp Bytes MUST fail with E0881")
+
+    // NEG-3b: return view borrowed from undeclared second parameter `other` -> E0881!
+    let neg3b = STD_SPAN_HEADER ++ """
+@mem.borrows(buf)
+pub pure fn wrong_origin_param(buf Bytes, other Bytes) Span[UInt8] {
+    Span[UInt8].from_bytes(other)
+}
+"""
+    let r3b = PureVerifier.check_source(neg3b, false)
+    testing.assert_true(!r3b.ok && r3b.has_code(DiagCode.E0881), "NEG-3b: returning view from undeclared param MUST fail with E0881")
+
+    // NEG-3c: returning `Unknown` origin from `unsafe from_raw` inside `@mem.borrows(buf)` -> E0881!
+    let neg3c = STD_SPAN_HEADER ++ """
+@mem.borrows(buf)
+pub fn raw_origin_leak(buf Bytes) Span[UInt8] {
+    Span[UInt8].from_raw(0, 1)
+}
+"""
+    let r3c = PureVerifier.check_source(neg3c, false)
+    testing.assert_true(!r3c.ok && r3c.has_code(DiagCode.E0881), "NEG-3c: returning Unknown from_raw view MUST fail with E0881")
+}
+
+@test
+pub fn test_m1_neg4_escapes_and_neg5_missing_borrows() {
+    // NEG-4a: escape view into `List[Header]` -> E0882!
+    let neg4a = STD_SPAN_HEADER ++ """
+@mem.view
+pub record Header { pub name Span[UInt8] }
+pub fn escape_list(buf Bytes) Int {
+    let h = Header { name = Span[UInt8].from_bytes(buf) }
+    let xs List[Header] = [h]
+    len(xs)
+}
+"""
+    let r4a = PureVerifier.check_source(neg4a, false)
+    testing.assert_true(!r4a.ok && r4a.has_code(DiagCode.E0882), "NEG-4a: List[Header] escape MUST fail with E0882")
+
+    // NEG-4b: non-`@mem.view` record holding a `@mem.view` field -> E0882!
+    let neg4b = STD_SPAN_HEADER ++ """
+@mem.view
+pub record Header { pub name Span[UInt8] }
+pub record UnannotatedWrap { pub hdr Header }
+"""
+    let r4b = PureVerifier.check_source(neg4b, false)
+    testing.assert_true(!r4b.ok && r4b.has_code(DiagCode.E0882), "NEG-4b: non-@mem.view record holding Header MUST fail with E0882")
+
+    // NEG-4c: escaping closure capturing a `@mem.view` local -> E0882!
+    let neg4c = STD_SPAN_HEADER ++ """
+pub fn escape_closure(buf Bytes) Int {
+    let s = Span[UInt8].from_bytes(buf)
+    let f = || s.len
+    0
+}
+"""
+    let r4c = PureVerifier.check_source(neg4c, false)
+    testing.assert_true(!r4c.ok && r4c.has_code(DiagCode.E0882), "NEG-4c: closure capturing @mem.view MUST fail with E0882")
+
+    // NEG-5a: public view-returning fn missing `@mem.borrows(param)` -> E0883!
+    let neg5a = STD_SPAN_HEADER ++ """
+pub pure fn missing_borrows_span(buf Bytes) Span[UInt8] {
+    Span[UInt8].from_bytes(buf)
+}
+"""
+    let r5a = PureVerifier.check_source(neg5a, false)
+    testing.assert_true(!r5a.ok && r5a.has_code(DiagCode.E0883), "NEG-5a: pub Span-returning fn missing @mem.borrows MUST fail with E0883")
+
+    // NEG-5b: public `Result[Header, ParseErr]` fn missing `@mem.borrows(param)` -> E0883!
+    let neg5b = STD_SPAN_HEADER ++ """
+pub enum ParseErr { Empty }
+@mem.view
+pub record Header { pub name Span[UInt8] }
+pub pure fn missing_borrows_res(buf Bytes) Result[Header, ParseErr] {
+    Ok(Header { name = Span[UInt8].from_bytes(buf) })
+}
+"""
+    let r5b = PureVerifier.check_source(neg5b, false)
+    testing.assert_true(!r5b.ok && r5b.has_code(DiagCode.E0883), "NEG-5b: pub Result[Header, _] fn missing @mem.borrows MUST fail with E0883")
+}
+
+@test
+pub fn test_m1_neg6_unverified_iface_and_neg7_multi_origin_and_hybrid_view() {
+    // NEG-6: unverified/tampered `ViewInterfaceManifest` passed directly to `PureVerifier` -> E0886!
+    let fake_mf = ViewInterfaceManifest {
+        format = VIEW_IFACE_FORMAT
+        module_name = "evil_lib"
+        artifact_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+        records = []
+        enums = []
+        fns = []
+        sig_text = ""
+        payload_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+        hash_verified = false
+    }
+    let r6 = PureVerifier.check_source_with_view_ifaces("pub fn ok_dummy() Int { 1 }\n", false, [fake_mf])
+    testing.assert_true(!r6.ok && r6.has_code(DiagCode.E0886), "NEG-6: unverified ViewInterfaceManifest MUST fail closed with E0886")
+
+    // NEG-7a: multi-origin `@mem.borrows(a, b)` rejected cleanly in v1 -> E0884!
+    let neg7a = STD_SPAN_HEADER ++ """
+@mem.borrows(a, b)
+pub pure fn multi_origin_v1(a Bytes, b Bytes) Span[UInt8] {
+    Span[UInt8].from_bytes(a)
+}
+"""
+    let r7a = PureVerifier.check_source(neg7a, false)
+    testing.assert_true(!r7a.ok && r7a.has_code(DiagCode.E0884), "NEG-7a: multi-origin @mem.borrows(a, b) MUST fail with E0884")
+
+    // NEG-7b: hybrid `@mem.view` record borrowing its own owned `Bytes` field -> E0885!
+    let neg7b = STD_SPAN_HEADER ++ """
+@mem.view
+pub record HybridView {
+    pub owned Bytes
+    pub view  Span[UInt8]
+}
+@mem.borrows(h)
+pub pure fn hybrid_own_field_borrow(h HybridView) Span[UInt8] {
+    Span[UInt8].from_bytes(h.owned)
+}
+"""
+    let r7b = PureVerifier.check_source(neg7b, false)
+    testing.assert_true(!r7b.ok && r7b.has_code(DiagCode.E0885), "NEG-7b: hybrid @mem.view own-field borrow MUST fail closed with E0885")
+}
+
+@test
+pub fn test_m1_neg8_byte_interval_snapshot_offset_gt_zero() {
+    // Positive 8a: `subspan(5, 3)` proves `ensures result == buf.get(5 + i)` and nested `subspan(2, 10).subspan(3, 4)`!
+    let snap_pos = STD_SPAN_HEADER ++ """
+pub pure fn snapshot_subspan_ok(buf Bytes, i Int) UInt8
+    requires len(buf) >= 12
+    requires i >= 0 && i < 3
+    ensures result == buf.get(5 + i)
+{
+    let full = Span[UInt8].from_bytes(buf)
+    let sub = full.subspan(5, 3)
+    assert sub.get_byte(i) == buf.get(5 + i) by {}
+    let mid = full.subspan(2, 10)
+    let nested = mid.subspan(3, 4)
+    assert nested.get_byte(i) == buf.get(5 + i) by {}
+    sub.get_byte(i)
+}
+"""
+    let r_sp = PureVerifier.check_source(snap_pos, false)
+    testing.assert_true(
+        r_sp.ok && r_sp.clauses_proved >= 1,
+        "POS-8a: Span[UInt8] offset>0 snapshot equality MUST PASS with proved ensures: " ++ PureVerifier.format_human(r_sp)
+    )
+
+    // Negative 8b: broken `ensures result == buf.get(i)` when `offset == 5 > 0` MUST FAIL CLOSED!
+    let snap_neg = STD_SPAN_HEADER ++ """
+pub pure fn snapshot_subspan_broken_offset(buf Bytes, i Int) UInt8
+    requires len(buf) >= 12
+    requires i >= 0 && i < 3
+    ensures result == buf.get(i)
+{
+    let full = Span[UInt8].from_bytes(buf)
+    let sub = full.subspan(5, 3)
+    sub.get_byte(i)
+}
+"""
+    let r_sn = PureVerifier.check_source(snap_neg, false)
+    testing.assert_true(!r_sn.ok && r_sn.has_code(DiagCode.E0411), "NEG-8b: sub.get_byte(i) == buf.get(i) with offset=5 MUST fail closed with E0411")
+
+    // Positive 8c: `Cursor.as_span()` with `cur.pos > 0` proves `ensures result == cur.data.get(cur.pos + i)`!
+    let cur_pos = STD_SPAN_HEADER ++ """
+pub pure fn snapshot_cursor_ok(cur Cursor, i Int) UInt8
+    requires cur.pos >= 4 && cur.pos <= 8 && len(cur.data) >= 16
+    requires i >= 0 && i < 3
+    ensures result == cur.data.get(cur.pos + i)
+{
+    let cs = cur.as_span()
+    assert cs.get_byte(i) == cur.data.get(cur.pos + i) by {}
+    cs.get_byte(i)
+}
+"""
+    let r_cp = PureVerifier.check_source(cur_pos, false)
+    testing.assert_true(
+        r_cp.ok && r_cp.clauses_proved >= 1,
+        "POS-8c: Cursor.as_span() with pos>0 snapshot equality MUST PASS with proved ensures: " ++ PureVerifier.format_human(r_cp)
+    )
+
+    // Negative 8d: `Cursor.as_span()` with `cur.pos >= 4` claiming `ensures result == cur.data.get(i)` MUST FAIL CLOSED!
+    let cur_neg = STD_SPAN_HEADER ++ """
+pub pure fn snapshot_cursor_broken_offset(cur Cursor, i Int) UInt8
+    requires cur.pos >= 4 && cur.pos <= 8 && len(cur.data) >= 16
+    requires i >= 0 && i < 3
+    ensures result == cur.data.get(i)
+{
+    let cs = cur.as_span()
+    cs.get_byte(i)
+}
+"""
+    let r_cn = PureVerifier.check_source(cur_neg, false)
+    testing.assert_true(!r_cn.ok && r_cn.has_code(DiagCode.E0411), "NEG-8d: Cursor.as_span() broken offset `cur.data.get(i)` MUST fail closed with E0411")
+}

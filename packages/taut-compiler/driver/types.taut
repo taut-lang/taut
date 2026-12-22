@@ -188,6 +188,8 @@ pub record CompileOptions {
     pub spec_mutate_cache_dir Text
     pub write_spec_lock_path  Text
     pub lock_specs_path       Text
+    pub emit_view_iface_path  Text
+    pub view_iface_path       Text
     pub diff_oracle           Bool
     pub diff_oracle_fn        Text
     pub emit_cex_test         Bool
@@ -236,6 +238,8 @@ impl CompileOptions {
             spec_mutate_cache_dir = ""
             write_spec_lock_path = ""
             lock_specs_path = ""
+            emit_view_iface_path = ""
+            view_iface_path = ""
             diff_oracle = false
             diff_oracle_fn = ""
             emit_cex_test = false

@@ -153,6 +153,9 @@ impl Resolver {
                                 fields = []
                                 is_linear = attrs_has(d.attrs, "linear")
                                 is_ghost = d.is_ghost
+                                is_view = attrs_has(d.attrs, "mem.view")
+                                || attrs_has(d.attrs, "view")
+                                || ((d.name == "Span" || d.name == "MutSpan") && len(d.type_params) > 0)
                                 is_external = attrs_has(d.attrs, "external_pkg") || attrs_has(d.attrs, "foreign_pkg")
                                 where_exprs = d.clauses
                         })
@@ -434,6 +437,7 @@ impl Resolver {
                     fields = fs
                     is_linear = r.is_linear
                     is_ghost = r.is_ghost
+                    is_view = r.is_view
                     is_external = r.is_external
                     where_exprs = r.where_exprs
                 }

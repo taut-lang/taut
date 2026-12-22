@@ -9,6 +9,7 @@
 //   - Zero external dependencies; Perceus RC leak-free (`live_objects == 0`); `--strict-overflow` verified.
 
 import std.core as ops
+import std.mem
 import std.mem.{Span, MutSpan}
 
 /// Structured stream I/O failure type for `std.io` readers, writers, and buffered adapters.
@@ -277,7 +278,8 @@ impl Cursor {
         self.pos = 0
     }
 
-    /// Returns a zero-copy borrowed `Span[UInt8]` covering the unread portion of this cursor.
+    /// Returns a compiler-checked zero-copy borrowed `Span[UInt8]` covering the unread portion of this cursor.
+    @mem.borrows(self)
     pub fn as_span(self) Span[UInt8] {
         let full = Span[UInt8].from_bytes(self.data)
         if self.pos >= full.len() {
@@ -311,6 +313,8 @@ impl Reader for Cursor {
 }
 
 /// Zero-RC, `@mem.no_heap`-compatible in-memory `Reader` over a borrowed `Span[UInt8]`.
+/// Own value field `pos` remains mutable via `inout self` while the borrowed buffer stays frozen.
+@mem.view
 pub record SpanCursor {
     data Span[UInt8]
     pos  Int
@@ -318,7 +322,8 @@ pub record SpanCursor {
 }
 
 impl SpanCursor {
-    /// Creates a new `SpanCursor` positioned at byte offset `0`.
+    /// Creates a new `SpanCursor` positioned at byte offset `0`, inheriting `data`'s borrow origin.
+    @mem.borrows(data)
     pub pure fn new(data Span[UInt8]) SpanCursor {
         SpanCursor { data = data, pos = 0 }
     }

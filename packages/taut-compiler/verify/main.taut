@@ -14,9 +14,20 @@ import taut_compiler.syntax
 pub record PureVerifier {}
 
 impl PureVerifier {
-    /// Runs the complete Pure-Taut resolve -> L0/kernel verify -> safety rules pipeline
+    /// Runs the complete Pure-Taut resolve -> L0/kernel verify -> safety rules -> borrow-view pipeline
     /// on an already-parsed `syntax.ParseOutput` (avoiding re-parsing and preserving exact `ExprId`s for MIR!).
     pub pure fn check_parsed(parsed syntax.ParseOutput, src Text, strict_overflow Bool) VerifyReport {
+        PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, [])
+    }
+
+    /// Same as `check_parsed`, supplying SHA-256-verified separate-compilation `ViewInterfaceManifest`s
+    /// for cross-module `@mem.view` / `@mem.borrows` enforcement without library source bodies.
+    pub pure fn check_parsed_with_view_ifaces(
+        parsed syntax.ParseOutput,
+        src Text,
+        strict_overflow Bool,
+        view_ifaces List[ViewInterfaceManifest]
+    ) VerifyReport {
         var diags List[Diag] = []
         var pe = 0
         while pe < len(parsed.errors) {
@@ -48,6 +59,23 @@ impl PureVerifier {
         var l0 = L0Verifier.with_source(strict_overflow, src)
         l0.with_frames(frames)
         l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+        // Pre-seed verified callee `ensures` ONLY from cryptographically verified separate-compilation interfaces!
+        var vi_l0 = 0
+        while vi_l0 < len(view_ifaces) {
+            let vmf = view_ifaces[vi_l0]
+            if vmf.hash_verified && vmf.format == VIEW_IFACE_FORMAT {
+                var vfi = 0
+                while vfi < len(vmf.fns) {
+                    let vf = vmf.fns[vfi]
+                    let vqn = if vf.owner_type.is_empty() { vf.name } else { vf.owner_type ++ "." ++ vf.name }
+                    if !vqn.is_empty() && !list_has_text(l0.verified_ensures_fns, vqn) {
+                        l0.verified_ensures_fns.push(vqn)
+                    }
+                    vfi = v_inc(vfi)
+                }
+            }
+            vi_l0 = v_inc(vi_l0)
+        }
         l0.verify_program(parsed.arena, parsed.program, hir.types)
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -65,6 +93,15 @@ impl PureVerifier {
         while si < len(safety.diagnostics) {
             diags.push(safety.diagnostics[si])
             si = v_inc(si)
+        }
+
+        // Pass 4b: Milestone 1 Cross-Module Compiler-Checked Borrow Views (`@mem.view` + `@mem.borrows`, `E0880`–`E0886`)
+        var bv = BorrowViewChecker.with_verified_ifaces(view_ifaces)
+        bv.check_program(parsed.arena, parsed.program, hir)
+        var bvi = 0
+        while bvi < len(bv.diagnostics) {
+            diags.push(bv.diagnostics[bvi])
+            bvi = v_inc(bvi)
         }
 
         // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
@@ -90,6 +127,39 @@ impl PureVerifier {
             clauses_refuted = l0.clauses_refuted
             clauses_unsupported = l0.clauses_unsupported
             hir = hir
+        }
+    }
+
+    /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with verified view interfaces.
+    pub pure fn check_source_with_view_ifaces(
+        src Text,
+        strict_overflow Bool,
+        view_ifaces List[ViewInterfaceManifest]
+    ) VerifyReport {
+        match syntax.Parser.parse_source(src) {
+            Err(se) => {
+                let d = Diag {
+                    code = DiagCode.E0001
+                    message = "syntax error: " ++ se.message
+                    hint = "fix syntax error before verification"
+                    line = se.span.line
+                    col = se.span.col
+                }
+                VerifyReport {
+                    ok = false
+                    diagnostics = [d]
+                    proofs = []
+                    clause_outcomes = []
+                    l0_proofs = 0
+                    farkas_certified = 0
+                    bv_certified = 0
+                    clauses_proved = 0
+                    clauses_refuted = 0
+                    clauses_unsupported = 0
+                    hir = VerifiedHir.new(TypeTable.new())
+                }
+            }
+            Ok(parsed) => PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, view_ifaces)
         }
     }
 

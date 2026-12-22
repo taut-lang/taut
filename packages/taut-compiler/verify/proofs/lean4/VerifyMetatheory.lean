@@ -253,6 +253,120 @@ theorem thm_ghost_flow_allowed_sound (in_ghost_ctx expr_is_ghost : Bool) :
   unfold ghost_flow_allowed
   cases in_ghost_ctx <;> cases expr_is_ghost <;> decide
 
+-- ============================================================================
+-- 3. Milestone 1: 3-State Borrow-View Origin Lattice, Overlap/ASAP Reuse,
+--    Byte-Interval Snapshot Algebra & Verified Separate-Compilation Gate
+-- ============================================================================
+
+/-- Fail-closed top element (`Unknown = 2`):
+    `Unknown` NEVER satisfies `@mem.borrows(p)` for ANY `expected_root` and is an
+    absorbing top under lattice join on both left and right operands! -/
+theorem thm_view_origin_unknown_fails_closed (o_root expected_root b_tag b_root : Int) :
+    view_origin_satisfies_borrows 2 o_root expected_root = false ∧
+      view_origin_join_tag 2 o_root b_tag b_root = 2 ∧
+      view_origin_join_tag b_tag b_root 2 o_root = 2 := by
+  unfold view_origin_satisfies_borrows view_origin_join_tag
+  simp
+
+/-- 3-state origin lattice monotonicity & single-origin soundness:
+    - `StaticOrEmpty (0)` is identity for join and legally satisfies any `@mem.borrows(p)`;
+    - Joining identical `Borrowed(r)` preserves `Borrowed(r)`;
+    - Joining distinct `Borrowed(r1)` and `Borrowed(r2)` (`r1 ≠ r2`) degrades fail-closed to `Unknown (2)`;
+    - Lattice join is monotone w.r.t. `@mem.borrows(p)`: if `join(a, b)` satisfies `p`, then BOTH `a` and `b` satisfy `p`! -/
+theorem thm_view_origin_lattice_monotone
+    (a_tag a_root b_tag b_root p : Int)
+    (ha_dom : a_tag = 0 ∨ a_tag = 1 ∨ a_tag = 2)
+    (hb_dom : b_tag = 0 ∨ b_tag = 1 ∨ b_tag = 2) :
+    (view_origin_satisfies_borrows 0 a_root p = true) ∧
+      (a_root ≠ b_root → view_origin_join_tag 1 a_root 1 b_root = 2) ∧
+      (view_origin_join_tag 1 a_root 1 a_root = 1 ∧ view_origin_join_root 1 a_root 1 a_root = a_root) ∧
+      (view_origin_satisfies_borrows
+        (view_origin_join_tag a_tag a_root b_tag b_root)
+        (view_origin_join_root a_tag a_root b_tag b_root) p = true →
+        view_origin_satisfies_borrows a_tag a_root p = true ∧
+          view_origin_satisfies_borrows b_tag b_root p = true) := by
+  refine ⟨by simp [view_origin_satisfies_borrows], ?_, ?_, ?_⟩
+  · intro hne
+    have hneq : (a_root == b_root) = false := beq_eq_false_iff_ne.mpr hne
+    simp [view_origin_join_tag, hneq]
+  · simp [view_origin_join_tag, view_origin_join_root]
+  · intro hsat
+    rcases ha_dom with rfl | rfl | rfl <;> rcases hb_dom with rfl | rfl | rfl
+    · simp [view_origin_satisfies_borrows]
+    · simp [view_origin_join_tag, view_origin_join_root, view_origin_satisfies_borrows] at hsat ⊢
+      exact hsat
+    · simp [view_origin_join_tag, view_origin_satisfies_borrows] at hsat
+    · simp [view_origin_join_tag, view_origin_join_root, view_origin_satisfies_borrows] at hsat ⊢
+      exact hsat
+    · by_cases heq : a_root = b_root
+      · subst heq
+        simp [view_origin_join_tag, view_origin_join_root, view_origin_satisfies_borrows] at hsat ⊢
+        exact hsat
+      · have hneq : (a_root == b_root) = false := beq_eq_false_iff_ne.mpr heq
+        simp [view_origin_join_tag, hneq, view_origin_satisfies_borrows] at hsat
+    · simp [view_origin_join_tag, view_origin_satisfies_borrows] at hsat
+    · simp [view_origin_join_tag, view_origin_satisfies_borrows] at hsat
+    · simp [view_origin_join_tag, view_origin_satisfies_borrows] at hsat
+    · simp [view_origin_join_tag, view_origin_satisfies_borrows] at hsat
+
+/-- Operation-spanning overlap & ASAP reuse soundness (`ActiveViewsDuring(op) = ReadViewsIn(op) ∪ LiveViewsAfter(op)`):
+    - Same-call overlap (`in_read_views = true`) and premature mutation (`in_live_after = true`) are strictly rejected;
+    - Immediately after last use (`false, false`), owner reuse is accepted;
+    - Own non-view field mutation (`SpanCursor.reset` / `cur.pos = 0`) is permitted while owner stays frozen. -/
+theorem thm_view_mutation_overlap_and_asap (in_read in_live : Bool) :
+    view_mutation_allowed true in_live false = false ∧
+      view_mutation_allowed in_read true false = false ∧
+      view_mutation_allowed false false false = true ∧
+      view_mutation_allowed in_read in_live true = true := by
+  unfold view_mutation_allowed
+  cases in_read <;> cases in_live <;> decide
+
+/-- Verifier-only byte-interval snapshot offset composition (`Span[UInt8]`):
+    nested `subspan` offsets compose associatively (`(off1 + off2) + i = off1 + (off2 + i)`)
+    and any index in a valid sub-interval maps strictly within `[0, owner_len)`. -/
+theorem thm_span_subspan_offset_assoc (off1 off2 i : Int) :
+    span_subspan_offset (span_subspan_offset off1 off2) i =
+      span_subspan_offset off1 (span_subspan_offset off2 i) := by
+  unfold span_subspan_offset
+  omega
+
+theorem thm_span_snapshot_index_safe_sound
+    (owner_len base_off sub_len idx : Int)
+    (hsafe : span_snapshot_index_safe owner_len base_off sub_len idx = true) :
+    0 ≤ span_subspan_offset base_off idx ∧
+      span_subspan_offset base_off idx < owner_len := by
+  unfold span_snapshot_index_safe span_subspan_offset at *
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hsafe
+  omega
+
+/-- Nested subspan composition safety: `s.subspan(lo2, len2)` inside `s = (owner, off1, len1)`
+    yields a strictly in-bounds owner byte offset `off1 + lo2 + i < owner_len`. -/
+theorem thm_span_nested_subspan_safe
+    (owner_len off1 len1 lo2 len2 idx : Int)
+    (h1 : 0 ≤ off1 ∧ 0 ≤ len1 ∧ off1 + len1 ≤ owner_len)
+    (h2 : 0 ≤ lo2 ∧ 0 ≤ len2 ∧ lo2 + len2 ≤ len1)
+    (hi : 0 ≤ idx ∧ idx < len2) :
+    span_snapshot_index_safe owner_len (span_subspan_offset off1 lo2) len2 idx = true ∧
+      0 ≤ span_subspan_offset (span_subspan_offset off1 lo2) idx ∧
+      span_subspan_offset (span_subspan_offset off1 lo2) idx < owner_len := by
+  unfold span_snapshot_index_safe span_subspan_offset
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+/-- Separate-compilation verified view interface gate fail-closed theorem:
+    missing interface (`false`), unverified/tampered hash (`false`), or `Unknown (2)` origin
+    ALWAYS fails closed (`view_iface_gate_ok = false`). -/
+theorem thm_view_iface_gate_fail_closed (p h : Bool) (tag : Int) :
+    view_iface_gate_ok false h tag = false ∧
+      view_iface_gate_ok p false tag = false ∧
+      view_iface_gate_ok p h 2 = false ∧
+      (view_iface_gate_ok p h tag = true → p = true ∧ h = true ∧ (tag = 0 ∨ tag = 1)) := by
+  unfold view_iface_gate_ok
+  refine ⟨by simp, by simp, by simp, ?_⟩
+  intro hok
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hok
+  exact ⟨hok.1.1, hok.1.2, hok.2⟩
+
 -- Verify zero custom axioms / zero sorry on core metatheorems
 #print axioms thm_iv_mul_corners_sound
 #print axioms thm_iv_add_sound
@@ -260,3 +374,10 @@ theorem thm_ghost_flow_allowed_sound (in_ghost_ctx expr_is_ghost : Bool) :
 #print axioms thm_lin_consume_next_sound
 #print axioms thm_gate_negate_polarity_sound
 #print axioms thm_ghost_flow_allowed_sound
+#print axioms thm_view_origin_unknown_fails_closed
+#print axioms thm_view_origin_lattice_monotone
+#print axioms thm_view_mutation_overlap_and_asap
+#print axioms thm_span_subspan_offset_assoc
+#print axioms thm_span_snapshot_index_safe_sound
+#print axioms thm_span_nested_subspan_safe
+#print axioms thm_view_iface_gate_fail_closed

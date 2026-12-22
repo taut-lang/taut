@@ -221,6 +221,39 @@ theorem thm_mirop_tag_injective (a b : MirOpKind)
   rw [ha] at hb
   exact Option.some.inj hb
 
+-- ============================================================================
+-- Section 6: Milestone 1 `@mem.view` / `@mem.borrows` Perceus `BorrowEdge` Liveness
+-- ============================================================================
+
+/-- Branch-merge `BorrowEdge` liveness preservation (`TermJump`/`TermBranch` block params):
+    When two CFG branches derive views from `owner` and merge into a block-param view `phi_last`,
+    extending `owner`'s liveness through BOTH branch edges covers `phi_last` and both branches. -/
+theorem thm_view_borrow_edge_branch_merge_preserves_liveness
+    (owner_direct b1_last b2_last phi_last drop_owner : Int)
+    (hdrop : perceus_drop_after_last_use drop_owner
+      (perceus_extend_liveness
+        (perceus_extend_liveness owner_direct (perceus_extend_liveness b1_last phi_last))
+        (perceus_extend_liveness b2_last phi_last)) = true) :
+    drop_owner ≥ owner_direct ∧ drop_owner ≥ b1_last ∧ drop_owner ≥ b2_last ∧ drop_owner ≥ phi_last := by
+  simp only [perceus_drop_after_last_use, decide_eq_true_eq] at hdrop
+  unfold perceus_extend_liveness at hdrop
+  repeat (first | omega | split at hdrop)
+
+/-- Full multi-hop `@mem.view` pipeline (`buf -> call(@mem.borrows) -> Ok(Header) -> unwrap -> h.host -> get_byte`):
+    Any scheduled owner drop satisfying `perceus_drop_after_last_use` against `chainExtend`
+    strictly dominates the leaf view read, preventing premature owner drop/reuse while views are live. -/
+theorem thm_view_borrow_edge_pipeline_zero_uaf
+    (ancestors : List Int) (leaf_view_last drop_owner : Int)
+    (hdrop : perceus_drop_after_last_use drop_owner (chainExtend ancestors leaf_view_last) = true) :
+    drop_owner ≥ leaf_view_last := by
+  have hcov := thm_def134_arbitrary_depth_chain_covers_leaf ancestors leaf_view_last
+  rw [thm_def134_parent_dominates_child] at hcov
+  rw [thm_perceus_rc_drop_safe] at hdrop
+  omega
+
+#print axioms thm_view_borrow_edge_branch_merge_preserves_liveness
+#print axioms thm_view_borrow_edge_pipeline_zero_uaf
+
 end MirMetatheory
 
 open MirMetatheory

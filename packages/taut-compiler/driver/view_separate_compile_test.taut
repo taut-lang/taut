@@ -1,0 +1,507 @@
+// packages/taut-compiler/driver/view_separate_compile_test.taut
+// Milestone 1 End-to-End Separate-Compilation & Perceus RC `BorrowEdge` Verification Suite:
+//   1. TRUE separate-compilation boundary:
+//      - Library (`first_byte_view`, `parse_http -> Result[Header, ParseErr]`) compiles & emits
+//        SHA-256-sealed `ViewInterfaceManifest` JSON with ZERO library implementation bodies!
+//      - Caller verifies strictly from the serialized JSON (ZERO library source bodies!).
+//      - Positive `read_then_clear` & `parse_http` callers PASS.
+//      - Conflicting mutation before last view read REJECTED (`E0880`).
+//      - Tampered `payload_sha256`, stale `artifact_sha256`, missing interface -> REJECTED (`E0886`).
+//      - Library with dangling view return refused fail-closed by `ViewInterfaceEmitter`.
+//   2. Full-path Perceus RC `BorrowEdge` MIR verification:
+//      - Cross-module `@mem.borrows` call (`first_byte_view`), local slots, aggregate `@mem.view`
+//        records (`Header`, `SpanCursor`), `Option`/`Result` payloads, and CFG `if`/`else` branch merges.
+//      - Inspects `RcPlan.borrow_edges`, `RcPlan.effective_last_use`, `RcPlan.rc_decs`, AND
+//        post-`materialize_rc` MIR instructions to PROVE owner `buf` stays alive across all derived
+//        views (`effective_last_use[owner] >= last_use(all derived views)`) while views incur 0 RC ops!
+
+import std.testing
+import std.text
+import taut_compiler.mir
+import taut_verify_pure as tv
+
+const CALLER_STD_SPAN_PRELUDE Text = """
+    pub record Span[T] {
+        pub ptr Int
+        pub len Int
+    }
+    impl[T] Span[T] {
+        pub pure fn empty() Span[T]
+            ensures result.len == 0
+        {
+            Span { ptr = 0, len = 0 }
+        }
+        @mem.borrows(b)
+        pub pure fn from_bytes(b Bytes) Span[UInt8]
+            ensures result.len == len(b)
+        {
+            Span { ptr = 0, len = len(b) }
+        }
+        @mem.borrows(self)
+        pub pure fn subspan(self, start Int, count Int) Span[T]
+            requires start >= 0 && count >= 0 && start + count <= self.len
+            ensures result.len == count
+        {
+            Span { ptr = self.ptr, len = count }
+        }
+        pub pure fn get_byte(self, idx Int) UInt8
+            requires idx >= 0 && idx < self.len
+        {
+            0u8
+        }
+    }
+"""
+
+const LIB_BYTE_VIEW_SRC Text = """
+    pub record Span[T] {
+        pub ptr Int
+        pub len Int
+    }
+    impl[T] Span[T] {
+        pub pure fn empty() Span[T]
+            ensures result.len == 0
+        {
+            Span { ptr = 0, len = 0 }
+        }
+        @mem.borrows(b)
+        pub pure fn from_bytes(b Bytes) Span[UInt8]
+            ensures result.len == len(b)
+        {
+            Span { ptr = 0, len = len(b) }
+        }
+        @mem.borrows(self)
+        pub pure fn subspan(self, start Int, count Int) Span[T]
+            requires start >= 0 && count >= 0 && start + count <= self.len
+            ensures result.len == count
+        {
+            Span { ptr = self.ptr, len = count }
+        }
+        pub pure fn get_byte(self, idx Int) UInt8
+            requires idx >= 0 && idx < self.len
+        {
+            0u8
+        }
+    }
+    pub enum ParseErr {
+        Empty
+        BadHeader
+    }
+    @mem.view
+    pub record Header {
+        pub method Span[UInt8]
+        pub path   Span[UInt8]
+    }
+    @mem.borrows(buf)
+    pub pure fn first_byte_view(buf Bytes) Span[UInt8]
+        requires len(buf) >= 1
+        ensures result.len == 1
+    {
+        let secret_lib_full_var = Span[UInt8].from_bytes(buf)
+        secret_lib_full_var.subspan(0, 1)
+    }
+    @mem.borrows(buf)
+    pub pure fn parse_http(buf Bytes) Result[Header, ParseErr] {
+        if len(buf) < 4 {
+            return Err(ParseErr.Empty)
+        }
+        let secret_http_full = Span[UInt8].from_bytes(buf)
+        Ok(Header { method = secret_http_full.subspan(0, 2), path = secret_http_full.subspan(2, 2) })
+    }
+"""
+
+@test
+pub fn test_m1_true_separate_compilation_canonical_and_http() {
+    let lib_artifact = "lib_byte_view_v1_artifact_bytes".to_bytes()
+    let lib_sha = CompilerPipeline.sha256_hex_bytes(lib_artifact)
+    let mf = match ViewInterfaceEmitter.emit_from_source("byte_view_lib", LIB_BYTE_VIEW_SRC, lib_artifact) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "library view interface emit MUST succeed: " ++ e)
+            return
+        }
+    }
+    let iface_json = mf.to_json()
+    // Prove ZERO library implementation bodies leak into the serialized interface!
+    testing.assert_true(!iface_json.contains("secret_lib_full_var"), "interface JSON must contain 0 library body tokens")
+    testing.assert_true(!iface_json.contains("secret_http_full"), "interface JSON must contain 0 parse_http body tokens")
+    testing.assert_true(iface_json.contains("taut-view-iface-v1"), "interface JSON has format header")
+    testing.assert_eq(mf.artifact_sha256, lib_sha, "interface binds exact library artifact_sha256")
+
+    // 1. Canonical home-page POSITIVE caller (`read_then_clear`), verified STRICTLY from JSON!
+    let pos_caller = CALLER_STD_SPAN_PRELUDE ++ """
+pub fn read_then_clear(inout buf Bytes) UInt8
+    requires len(buf) >= 1
+{
+    let s = first_byte_view(buf)
+    let first = s.get_byte(0)
+    buf.set(0, 0u8)
+    first
+}
+pub fn handle_http_ok(inout buf Bytes) UInt8 {
+    match parse_http(buf) {
+        Ok(hdr) => {
+            let b = if hdr.method.len > 0 { hdr.method.get_byte(0) } else { 0u8 }
+            buf.set(0, 0u8)
+            b
+        }
+        Err(_) => 0u8
+    }
+}
+"""
+    let r_pos = ViewInterfaceLoader.check_caller_against_interfaces(pos_caller, [iface_json], [lib_sha], false)
+    testing.assert_true(r_pos.ok, "SEPARATE-COMPILE POS caller MUST PASS: " ++ tv.PureVerifier.format_human(r_pos))
+
+    // 2. Canonical home-page NEGATIVE caller: move `buf.set(0, 0u8)` BEFORE `s.get_byte(0)` -> E0880!
+    let neg_caller = CALLER_STD_SPAN_PRELUDE ++ """
+pub fn bad_clear_before_read(inout buf Bytes) UInt8
+    requires len(buf) >= 1
+{
+    let s = first_byte_view(buf)
+    buf.set(0, 0u8)
+    let first = s.get_byte(0)
+    first
+}
+"""
+    let r_neg = ViewInterfaceLoader.check_caller_against_interfaces(neg_caller, [iface_json], [lib_sha], false)
+    testing.assert_true(!r_neg.ok && r_neg.has_code(tv.DiagCode.E0880), "SEPARATE-COMPILE NEG clear-before-read MUST fail with E0880")
+
+    // 3. Cross-module `parse_http` NEGATIVE caller: mutate `buf` before reading `hdr.path` -> E0880!
+    let neg_http = CALLER_STD_SPAN_PRELUDE ++ """
+pub fn handle_http_bad(inout buf Bytes) UInt8 {
+    match parse_http(buf) {
+        Ok(hdr) => {
+            buf.set(0, 0u8)
+            if hdr.path.len > 0 { hdr.path.get_byte(0) } else { 0u8 }
+        }
+        Err(_) => 0u8
+    }
+}
+"""
+    let r_nhttp = ViewInterfaceLoader.check_caller_against_interfaces(neg_http, [iface_json], [lib_sha], false)
+    testing.assert_true(!r_nhttp.ok && r_nhttp.has_code(tv.DiagCode.E0880), "SEPARATE-COMPILE NEG parse_http MUST fail with E0880")
+
+    // 4. Cross-module length contract check: caller omitting `requires len(buf) >= 1` -> E0411!
+    let neg_req = CALLER_STD_SPAN_PRELUDE ++ """
+pub fn bad_unproven_len(buf Bytes) UInt8 {
+    let s = first_byte_view(buf)
+    s.get_byte(0)
+}
+"""
+    let r_nreq = ViewInterfaceLoader.check_caller_against_interfaces(neg_req, [iface_json], [lib_sha], false)
+    testing.assert_true(!r_nreq.ok && r_nreq.has_code(tv.DiagCode.E0411), "SEPARATE-COMPILE caller missing requires MUST fail with E0411")
+
+    // 5. Cross-module `ensures result.len == 1` check: caller indexing `s.get_byte(1)` -> E0411!
+    let neg_oob = CALLER_STD_SPAN_PRELUDE ++ """
+pub fn bad_oob_view(buf Bytes) UInt8
+    requires len(buf) >= 4
+{
+    let s = first_byte_view(buf)
+    s.get_byte(1)
+}
+"""
+    let r_noob = ViewInterfaceLoader.check_caller_against_interfaces(neg_oob, [iface_json], [lib_sha], false)
+    testing.assert_true(!r_noob.ok && r_noob.has_code(tv.DiagCode.E0411), "SEPARATE-COMPILE OOB s.get_byte(1) MUST fail with E0411")
+}
+
+@test
+pub fn test_m1_separate_compilation_fail_closed_controls() {
+    let lib_artifact = "lib_v1".to_bytes()
+    let lib_sha = CompilerPipeline.sha256_hex_bytes(lib_artifact)
+    let mf = match ViewInterfaceEmitter.emit_from_source("byte_view_lib", LIB_BYTE_VIEW_SRC, lib_artifact) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "emit failed: " ++ e)
+            return
+        }
+    }
+    let iface_json = mf.to_json()
+    let caller_ok = CALLER_STD_SPAN_PRELUDE ++ """
+pub fn read_only(buf Bytes) UInt8
+    requires len(buf) >= 1
+{
+    let s = first_byte_view(buf)
+    s.get_byte(0)
+}
+"""
+
+    // Control A: Tampered interface JSON (`payload_sha256` mismatch) -> E0886!
+    let needle = "\"borrows_param\":\"buf\""
+    let tampered = match iface_json.find(needle) {
+        Some(p) => {
+            let n = iface_json.len()
+            let nl = needle.len()
+            if p >= 0 && p + nl <= n {
+                iface_json.slice(0, p) ++ "\"borrows_param\":\"xxx\"" ++ iface_json.slice(p + nl, n)
+            } else {
+                "{}"
+            }
+        }
+        None => "{}"
+    }
+    let r_tamp = ViewInterfaceLoader.check_caller_against_interfaces(caller_ok, [tampered], [lib_sha], false)
+    testing.assert_true(!r_tamp.ok && r_tamp.has_code(tv.DiagCode.E0886), "CTRL-A: tampered payload_sha256 MUST fail closed with E0886")
+
+    // Control B: Stale library artifact (`expected_artifact_sha256` mismatch) -> E0886!
+    let stale_sha = CompilerPipeline.sha256_hex_bytes("lib_v2_rebuilt_artifact".to_bytes())
+    let r_stale = ViewInterfaceLoader.check_caller_against_interfaces(caller_ok, [iface_json], [stale_sha], false)
+    testing.assert_true(!r_stale.ok && r_stale.has_code(tv.DiagCode.E0886), "CTRL-B: stale artifact_sha256 MUST fail closed with E0886")
+
+    // Control C: Missing interface (empty `raw_iface_jsons`) -> E0886!
+    let r_miss = ViewInterfaceLoader.check_caller_against_interfaces(caller_ok, [], [], false)
+    testing.assert_true(!r_miss.ok && r_miss.has_code(tv.DiagCode.E0886), "CTRL-C: missing interface MUST fail closed with E0886")
+
+    // Control D: Library emitter refuses to emit interface if library has dangling view return!
+    let bad_lib = CALLER_STD_SPAN_PRELUDE ++ """
+@mem.borrows(buf)
+pub pure fn broken_lib_fn(buf Bytes) Span[UInt8] {
+    let local_tmp = Bytes.new()
+    Span[UInt8].from_bytes(local_tmp)
+}
+"""
+    let r_bad_lib = ViewInterfaceEmitter.emit_from_source("broken_lib", bad_lib, lib_artifact)
+    testing.assert_true(r_bad_lib.is_err(), "CTRL-D: library with dangling view return MUST fail closed during interface emit")
+}
+
+pure fn find_func_in_mod(m mir.MirModule, name Text) Option[mir.MirFunc] {
+    var i = 0
+    while i < len(m.funcs) {
+        if m.funcs[i].name == name {
+            return Some(m.funcs[i])
+        }
+        i = d_inc(i)
+    }
+    None
+}
+
+pure fn find_plan_by_name(plans List[mir.RcPlan], name Text) Option[mir.RcPlan] {
+    var i = 0
+    while i < len(plans) {
+        if plans[i].func_name == name {
+            return Some(plans[i])
+        }
+        i = d_inc(i)
+    }
+    None
+}
+
+/// Checks post-`materialize_rc` MIR to verify ZERO `OpRcInc`/`OpRcDec`/`OpRcDropLocal`
+/// operate on any `@mem.view` value or `@mem.view` local slot!
+fn assert_zero_rc_on_views(m mir.MirModule, f mir.MirFunc) {
+    let cap = if f.next_val >= 0 { d_inc(f.next_val) } else { 1 }
+    var is_v = List.filled(cap, false)
+    var pi = 0
+    while pi < len(f.params) {
+        let pv = f.params[pi].val.raw()
+        if pv >= 0 && pv < cap && m.is_view_type(f.params[pi].ty) {
+            is_v[pv] = true
+        }
+        pi = d_inc(pi)
+    }
+    var bi = 0
+    while bi < len(f.blocks) {
+        let blk = f.blocks[bi]
+        var bpi = 0
+        while bpi < len(blk.params) {
+            let pv = blk.params[bpi].val.raw()
+            if pv >= 0 && pv < cap && m.is_view_type(blk.params[bpi].ty) {
+                is_v[pv] = true
+            }
+            bpi = d_inc(bpi)
+        }
+        var ii = 0
+        while ii < len(blk.insts) {
+            let ins = blk.insts[ii]
+            if ins.dst.is_some() {
+                let dv = ins.dst.raw()
+                if dv >= 0 && dv < cap && m.is_view_type(ins.ty) {
+                    is_v[dv] = true
+                }
+            }
+            ii = d_inc(ii)
+        }
+        bi = d_inc(bi)
+    }
+    // Now inspect ALL materialized RC ops in every block!
+    bi = 0
+    while bi < len(f.blocks) {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < len(blk.insts) {
+            let ins = blk.insts[ii]
+            if ins.op.tag() == mir.MirOpKind.OpRcInc.tag() || ins.op.tag() == mir.MirOpKind.OpRcDec.tag() {
+                let av = ins.a0.raw()
+                if av >= 0 && av < cap {
+                    testing.assert_true(!is_v[av], "MIR RC invariant: @mem.view value must NEVER receive OpRcInc/OpRcDec in `" ++ f.name ++ "`")
+                }
+            } else if ins.op.tag() == mir.MirOpKind.OpRcDropLocal.tag() {
+                let lid = ins.local_id.raw()
+                if lid >= 0 && lid < len(f.locals) {
+                    testing.assert_true(!m.is_view_type(f.locals[lid].ty), "MIR RC invariant: @mem.view local must NEVER receive OpRcDropLocal in `" ++ f.name ++ "`")
+                }
+            }
+            ii = d_inc(ii)
+        }
+        bi = d_inc(bi)
+    }
+}
+
+@test
+pub fn test_m1_perceus_rc_borrow_edge_full_path_mir_verification() {
+    let lib_artifact = "lib_mir_v1".to_bytes()
+    let mf = match ViewInterfaceEmitter.emit_from_source("byte_view_lib", LIB_BYTE_VIEW_SRC, lib_artifact) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "emit failed: " ++ e)
+            return
+        }
+    }
+    // Caller exercises ALL 5 BorrowEdge paths in MIR:
+    //   1. Cross-module `@mem.borrows` call (`first_byte_view(buf)`) from verified interface ONLY
+    //   2. Local slot chain (`let s = ...; ... s.len`)
+    //   3. Aggregate `@mem.view` struct (`Header { method, path }`) & field load (`h.path`)
+    //   4. `Option[Span[UInt8]]` (`Some(s)` / `match`)
+    //   5. CFG `if`/`else` branch merge returning a view across block args
+    let mir_caller = CALLER_STD_SPAN_PRELUDE ++ """
+pub fn mir_cross_mod_and_struct_and_branch(flag Bool) Int {
+    let buf = Bytes.new()
+    let s1 = first_byte_view(buf)
+    let s2 = first_byte_view(buf)
+    let h = Header { method = s1, path = s2 }
+    let chosen = if flag { h.method } else { h.path }
+    let wrapped = Some(chosen)
+    let res = match wrapped {
+        Some(v) => v.len
+        None => 0
+    }
+    res
+}
+"""
+    let (m, plans) = match ViewInterfaceLoader.lower_and_plan_caller_mir("mir_caller", mir_caller, [mf]) {
+        Ok(pair) => pair
+        Err(e) => {
+            testing.assert_true(false, "MIR lower+Perceus plan MUST succeed: " ++ e)
+            return
+        }
+    }
+    let f = match find_func_in_mod(m, "mir_cross_mod_and_struct_and_branch") {
+        Some(fn_m) => fn_m
+        None => {
+            testing.assert_true(false, "expected lowered MIR func `mir_cross_mod_and_struct_and_branch`")
+            return
+        }
+    }
+    let plan = match find_plan_by_name(plans, "mir_cross_mod_and_struct_and_branch") {
+        Some(pl) => pl
+        None => {
+            testing.assert_true(false, "expected RcPlan for `mir_cross_mod_and_struct_and_branch`")
+            return
+        }
+    }
+
+    // 1. Prove `BorrowEdge`s were wired from cross-module call / local / struct / enum / branch merge!
+    testing.assert_true(len(plan.borrow_edges) >= 4, "expected full-path BorrowEdges across call/local/struct/enum/branch")
+
+    // 2. Prove EVERY BorrowEdge satisfies DEF-134 `effective_last_use[parent] >= effective_last_use[child]`
+    //    AND at least one owner value had its `effective_last_use` strictly extended beyond `direct_last_use`!
+    var extended_count = 0
+    var ei = 0
+    while ei < len(plan.borrow_edges) {
+        let ed = plan.borrow_edges[ei]
+        let c = ed.child.raw()
+        let p = ed.parent.raw()
+        if c >= 0 && c < len(plan.effective_last_use) && p >= 0 && p < len(plan.effective_last_use) {
+            testing.assert_true(
+                plan.effective_last_use[p] >= plan.effective_last_use[c],
+                "DEF-134: effective_last_use[parent] MUST cover derived view child"
+            )
+            if p < len(plan.direct_last_use) && plan.effective_last_use[p] > plan.direct_last_use[p] {
+                extended_count = d_inc(extended_count)
+            }
+        }
+        ei = d_inc(ei)
+    }
+    testing.assert_true(extended_count >= 1, "owner buffer effective_last_use MUST be strictly extended to cover derived views")
+
+    // 3. Prove EVERY scheduled `RcDec` occurs strictly at/after `effective_last_use` (no premature drop!)
+    var di = 0
+    while di < len(plan.rc_decs) {
+        let act = plan.rc_decs[di]
+        let vr = act.val.raw()
+        if vr >= 0 && vr < len(plan.effective_last_use) {
+            testing.assert_true(
+                act.inst_pos >= plan.effective_last_use[vr],
+                "owner MUST NOT be prematurely RcDec'd before derived views finish"
+            )
+        }
+        di = d_inc(di)
+    }
+
+    // 4. Prove ZERO `OpRcInc`/`OpRcDec`/`OpRcDropLocal` on any `@mem.view` value or local in post-opt MIR!
+    assert_zero_rc_on_views(m, f)
+
+    // 5. Also verify `Result[Header, ParseErr]` (`parse_http(buf)`) + `SpanCursor` wrapper in MIR!
+    let mir_http_caller = CALLER_STD_SPAN_PRELUDE ++ """
+@mem.view
+pub record SpanCursor {
+    pub data Span[UInt8]
+    pub pos  Int
+}
+impl SpanCursor {
+    @mem.borrows(data)
+    pub pure fn new(data Span[UInt8]) SpanCursor {
+        SpanCursor { data = data, pos = 0 }
+    }
+    pub pure fn reset(inout self) {
+        self.pos = 0
+    }
+}
+pub fn mir_http_result_and_span_cursor() Int {
+    let buf = Bytes.new()
+    let parsed = parse_http(buf)
+    match parsed {
+        Ok(hdr) => {
+            var sc = SpanCursor.new(hdr.method)
+            sc.reset()
+            sc.data.len + hdr.path.len
+        }
+        Err(_) => 0
+    }
+}
+"""
+    let (m2, plans2) = match ViewInterfaceLoader.lower_and_plan_caller_mir("mir_http_caller", mir_http_caller, [mf]) {
+        Ok(pair) => pair
+        Err(e) => {
+            testing.assert_true(false, "MIR lower+Perceus plan for Result[Header]+SpanCursor MUST succeed: " ++ e)
+            return
+        }
+    }
+    let f2 = match find_func_in_mod(m2, "mir_http_result_and_span_cursor") {
+        Some(fn_m) => fn_m
+        None => {
+            testing.assert_true(false, "expected lowered MIR func `mir_http_result_and_span_cursor`")
+            return
+        }
+    }
+    let plan2 = match find_plan_by_name(plans2, "mir_http_result_and_span_cursor") {
+        Some(pl) => pl
+        None => {
+            testing.assert_true(false, "expected RcPlan for `mir_http_result_and_span_cursor`")
+            return
+        }
+    }
+    testing.assert_true(len(plan2.borrow_edges) >= 3, "expected Result[Header]+SpanCursor BorrowEdges")
+    var ei2 = 0
+    while ei2 < len(plan2.borrow_edges) {
+        let ed = plan2.borrow_edges[ei2]
+        let c = ed.child.raw()
+        let p = ed.parent.raw()
+        if c >= 0 && c < len(plan2.effective_last_use) && p >= 0 && p < len(plan2.effective_last_use) {
+            testing.assert_true(
+                plan2.effective_last_use[p] >= plan2.effective_last_use[c],
+                "DEF-134: Result[Header]+SpanCursor owner effective_last_use MUST cover derived view child"
+            )
+        }
+        ei2 = d_inc(ei2)
+    }
+    assert_zero_rc_on_views(m2, f2)
+}

@@ -183,6 +183,13 @@ impl AiDiagEmitter {
             tv.DiagCode.E0205 | tv.DiagCode.E0206 | tv.DiagCode.E0207 => ("type", "align expression and expected type")
             tv.DiagCode.E0235 => ("visibility", "use pub accessor instead of private field")
             tv.DiagCode.E0301 => ("match", "cover missing match variants")
+            tv.DiagCode.E0880 => ("borrow_view", "finish reading active @mem.view before mutating or dropping owner")
+            tv.DiagCode.E0881 => ("borrow_view", "return @mem.view derived from declared @mem.borrows(param) or Span.empty()")
+            tv.DiagCode.E0882 => ("borrow_view", "keep @mem.view values in scoped locals or @mem.view records")
+            tv.DiagCode.E0883 => ("borrow_view", "annotate public view-returning fn with @mem.borrows(param)")
+            tv.DiagCode.E0884 => ("borrow_view", "use single-origin @mem.borrows(param) in v1")
+            tv.DiagCode.E0885 => ("borrow_view", "avoid borrowing owned storage field from hybrid @mem.view in v1")
+            tv.DiagCode.E0886 => ("borrow_view", "re-emit SHA-256-sealed view interface with --emit-view-iface")
             tv.DiagCode.E0001 | tv.DiagCode.E0501 => ("error", "fix semantic error")
         }
     }

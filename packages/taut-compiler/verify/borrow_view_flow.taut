@@ -1,0 +1,1373 @@
+// packages/taut-compiler/verify/borrow_view_flow.taut
+// Milestone 1: 3-State Origin Evaluation, Escape Checks (`E0881`/`E0882`/`E0885`/`E0886`),
+// Backward CFG Liveness, and Operation-Spanning Overlap + ASAP Reuse Checking (`E0880`).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+pure fn bv_live_add(inout xs List[LiveUseEntry], name Text, line Int) {
+    if name.is_empty() {
+        return
+    }
+    var i = 0
+    while i < len(xs) {
+        if xs[i].name == name {
+            if line > 0 && (xs[i].line <= 0 || line < xs[i].line) {
+                xs[i] = LiveUseEntry { name = name, line = line }
+            }
+            return
+        }
+        i = v_inc(i)
+    }
+    xs.push(LiveUseEntry { name = name, line = line })
+}
+
+pure fn bv_live_union(a List[LiveUseEntry], b List[LiveUseEntry]) List[LiveUseEntry] {
+    var out List[LiveUseEntry] = []
+    var i = 0
+    while i < len(a) {
+        bv_live_add(out, a[i].name, a[i].line)
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < len(b) {
+        bv_live_add(out, b[j].name, b[j].line)
+        j = v_inc(j)
+    }
+    out
+}
+
+pure fn bv_live_remove(xs List[LiveUseEntry], name Text) List[LiveUseEntry] {
+    var out List[LiveUseEntry] = []
+    var i = 0
+    while i < len(xs) {
+        if xs[i].name != name {
+            out.push(xs[i])
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn bv_live_eq(a List[LiveUseEntry], b List[LiveUseEntry]) Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i = 0
+    while i < len(a) {
+        var found = false
+        var j = 0
+        while j < len(b) {
+            if b[j].name == a[i].name {
+                found = true
+                break
+            }
+            j = v_inc(j)
+        }
+        if !found {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+/// Extracts root identifier of an expression (`x.a.b[i]` -> `"x"`).
+pure fn bv_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    if depth > 12 || !eid.is_some() {
+        return ""
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExIdent => en.text
+            syntax.ExprKind.ExField | syntax.ExprKind.ExIndex | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExCast | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait => {
+                bv_expr_root_ident(arena, en.lhs, v_inc(depth))
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall
+                | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExSlice | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => ""
+        }
+        None => ""
+    }
+}
+
+/// Returns true for built-in mutating container/handle method names.
+pure fn bv_is_builtin_mutating_method(mname Text) Bool {
+    mname.match(
+        "set" | "push" | "pop" | "clear" | "append" | "append_range" | "extend"
+        | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain"
+        | "retain" | "split_off" | "push_byte" | "push_u16_le" | "push_u32_le"
+        | "push_u64_le" | "push_text" | "set_byte" | "write_u8" | "write_u32_le"
+        | "write_u64_le" | "release" | "close" | "reset"
+    )
+}
+
+/// Returns true for built-in mutating/consuming free functions operating on arg 0.
+pure fn bv_is_builtin_mutating_free_fn(fname Text) Bool {
+    fname.match("bytes_set" | "bytes_push" | "bytes_clear" | "bytes_append" | "push" | "drop")
+}
+
+/// Returns true ONLY for view-exclusive consumer methods (`get_byte`, `subspan`, `as_span`, `read_byte`).
+/// (Never includes universal container methods like `.len()`/`.get()`/`.is_empty()` to prevent false `E0886`!)
+pure fn bv_is_view_read_method(mname Text) Bool {
+    mname.match("get_byte" | "subspan" | "as_span" | "read_byte")
+}
+
+impl BorrowViewChecker {
+    /// Checks whether `rec_name.field_name` is a non-view field of a `@mem.view` record.
+    pure fn is_view_rec_nonview_field(self, rec_name Text, field_name Text) Bool {
+        match self.find_record_meta(rec_name) {
+            Some(rm) => rm.is_view && !list_has_text(rm.view_fields, field_name)
+            None => false
+        }
+    }
+
+    /// Checks whether `rec_name.field_name` is a view-typed field of a `@mem.view` record.
+    pure fn is_view_rec_view_field(self, rec_name Text, field_name Text) Bool {
+        match self.find_record_meta(rec_name) {
+            Some(rm) => list_has_text(rm.view_fields, field_name)
+            None => false
+        }
+    }
+
+    /// Collects all identifiers referenced inside `eid` (used for backward liveness & closure capture).
+    pure fn collect_expr_reads(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout out List[LiveUseEntry],
+        depth Int
+    ) {
+        if depth > 16 || !eid.is_some() {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return }
+        }
+        match en.kind {
+            syntax.ExprKind.ExIdent => {
+                bv_live_add(out, en.text, en.span.line)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => {}
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+                self.collect_expr_reads(arena, en.lhs, out, v_inc(depth))
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
+                self.collect_expr_reads(arena, en.lhs, out, v_inc(depth))
+                self.collect_expr_reads(arena, en.rhs, out, v_inc(depth))
+            }
+            syntax.ExprKind.ExSlice => {
+                self.collect_expr_reads(arena, en.lhs, out, v_inc(depth))
+                self.collect_expr_reads(arena, en.rhs, out, v_inc(depth))
+                self.collect_expr_reads(arena, en.cond, out, v_inc(depth))
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                self.collect_expr_reads(arena, en.lhs, out, v_inc(depth))
+                self.collect_expr_reads(arena, en.rhs, out, v_inc(depth))
+                var ai = 0
+                while ai < len(en.args) {
+                    self.collect_expr_reads(arena, en.args[ai], out, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExIf => {
+                self.collect_expr_reads(arena, en.cond, out, v_inc(depth))
+                let then_live = self.live_before_stmts(arena, en.stmts, [], v_inc(depth))
+                var ti = 0
+                while ti < len(then_live) {
+                    bv_live_add(out, then_live[ti].name, then_live[ti].line)
+                    ti = v_inc(ti)
+                }
+                self.collect_expr_reads(arena, en.rhs, out, v_inc(depth))
+            }
+            syntax.ExprKind.ExMatch => {
+                self.collect_expr_reads(arena, en.lhs, out, v_inc(depth))
+                var ai = 0
+                while ai < len(en.arms) {
+                    self.collect_expr_reads(arena, en.arms[ai].guard, out, v_inc(depth))
+                    self.collect_expr_reads(arena, en.arms[ai].body, out, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExLambda => {
+                let bl = self.live_before_stmts(arena, en.stmts, [], v_inc(depth))
+                var bi = 0
+                while bi < len(bl) {
+                    bv_live_add(out, bl[bi].name, bl[bi].line)
+                    bi = v_inc(bi)
+                }
+                self.collect_expr_reads(arena, en.lhs, out, v_inc(depth))
+                self.collect_expr_reads(arena, en.rhs, out, v_inc(depth))
+            }
+        }
+    }
+
+    /// Computes backward live variable set BEFORE a single statement `sid` given `live_after`.
+    pure fn live_before_stmt(
+        self,
+        arena syntax.AstArena,
+        sid syntax.StmtId,
+        live_after List[LiveUseEntry],
+        depth Int
+    ) List[LiveUseEntry] {
+        if depth > 16 || !sid.is_some() {
+            return live_after
+        }
+        let st = match arena_get_stmt(arena, sid) {
+            Some(s) => s
+            None => { return live_after }
+        }
+        match st.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                var cur = bv_live_remove(live_after, st.name)
+                if len(st.else_body) > 0 {
+                    let el = self.live_before_stmts(arena, st.else_body, live_after, v_inc(depth))
+                    cur = bv_live_union(cur, el)
+                }
+                self.collect_expr_reads(arena, st.expr, cur, v_inc(depth))
+                cur
+            }
+            syntax.StmtKind.StAssign => {
+                var cur = live_after
+                if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                    match arena_get_expr(arena, st.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                cur = bv_live_remove(cur, ln.text)
+                            }
+                        }
+                        None => {}
+                    }
+                } else {
+                    self.collect_expr_reads(arena, st.lhs, cur, v_inc(depth))
+                }
+                self.collect_expr_reads(arena, st.expr, cur, v_inc(depth))
+                cur
+            }
+            syntax.StmtKind.StReturn => {
+                var cur List[LiveUseEntry] = []
+                self.collect_expr_reads(arena, st.expr, cur, v_inc(depth))
+                cur
+            }
+            syntax.StmtKind.StExpr | syntax.StmtKind.StAssert | syntax.StmtKind.StDiscard | syntax.StmtKind.StDefer => {
+                var cur = live_after
+                self.collect_expr_reads(arena, st.expr, cur, v_inc(depth))
+                cur
+            }
+            syntax.StmtKind.StWhile => {
+                // Backward fixpoint over loop body so end-of-iteration mutations see next-iteration view reads!
+                var loop_live = live_after
+                self.collect_expr_reads(arena, st.expr, loop_live, v_inc(depth))
+                var iter = 0
+                while iter < 8 {
+                    let body_in = self.live_before_stmts(arena, st.body, loop_live, v_inc(depth))
+                    var next = bv_live_union(loop_live, body_in)
+                    self.collect_expr_reads(arena, st.expr, next, v_inc(depth))
+                    if bv_live_eq(next, loop_live) {
+                        break
+                    }
+                    loop_live = next
+                    iter = v_inc(iter)
+                }
+                loop_live
+            }
+            syntax.StmtKind.StFor => {
+                var loop_live = live_after
+                var iter = 0
+                while iter < 8 {
+                    let body_in = bv_live_remove(
+                        self.live_before_stmts(arena, st.body, loop_live, v_inc(depth)),
+                        st.name
+                    )
+                    let next = bv_live_union(loop_live, body_in)
+                    if bv_live_eq(next, loop_live) {
+                        break
+                    }
+                    loop_live = next
+                    iter = v_inc(iter)
+                }
+                self.collect_expr_reads(arena, st.expr, loop_live, v_inc(depth))
+                loop_live
+            }
+            syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => live_after
+        }
+    }
+
+    pure fn live_before_stmts(
+        self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        live_after List[LiveUseEntry],
+        depth Int
+    ) List[LiveUseEntry] {
+        var cur = live_after
+        var i = len(stmts)
+        while i > 0 {
+            let idx = v_dec(i)
+            cur = self.live_before_stmt(arena, stmts[idx], cur, depth)
+            i = idx
+        }
+        cur
+    }
+
+    /// Checks whether `owner_root` is currently frozen by any view in `reads_in_op` or `live_after`
+    /// (`ActiveViewsDuring(op) = ReadViewsIn(op) U LiveViewsAfter(op)`), emitting `E0880` if violated.
+    pure fn check_owner_mutation_allowed(
+        inout self,
+        owner_root Text,
+        ctx ViewFlowCtx,
+        reads_in_op List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        is_own_nonview_field Bool,
+        mut_desc Text,
+        sp syntax.Span
+    ) {
+        if owner_root.is_empty() {
+            return
+        }
+        // Mutating own non-view cursor state on a `@mem.view` wrapper (e.g. `SpanCursor.reset(inout self)`
+        // or `cur.pos = 0`) is permitted while its borrowed backing owner remains frozen!
+        if is_own_nonview_field || ctx.is_view_var(owner_root) {
+            discard view_mutation_allowed(false, false, true)
+            return
+        }
+        var in_read = false
+        var read_vname = ""
+        var read_line = 0
+        var ri = 0
+        while ri < len(reads_in_op) {
+            let rv = reads_in_op[ri]
+            match ctx.lookup_var(rv.name) {
+                Some(ve) => {
+                    if ve.is_view && ve.origin.is_borrowed() && ve.origin.root_var == owner_root {
+                        in_read = true
+                        read_vname = ve.name
+                        read_line = rv.line
+                        break
+                    }
+                }
+                None => {}
+            }
+            ri = v_inc(ri)
+        }
+        var in_live = false
+        var live_vname = ""
+        var live_line = 0
+        var li = 0
+        while li < len(live_after) {
+            let lv = live_after[li]
+            match ctx.lookup_var(lv.name) {
+                Some(ve) => {
+                    if ve.is_view && ve.origin.is_borrowed() && ve.origin.root_var == owner_root {
+                        in_live = true
+                        live_vname = ve.name
+                        live_line = lv.line
+                        break
+                    }
+                }
+                None => {}
+            }
+            li = v_inc(li)
+        }
+        if !view_mutation_allowed(in_read, in_live, false) {
+            let vname = if in_read { read_vname } else { live_vname }
+            let vline = if in_read { read_line } else { live_line }
+            let detail = if in_read {
+                "same-operation overlap with live `@mem.view` `" ++ vname ++ "`"
+            } else {
+                "conflicting later use of `@mem.view` `" ++ vname ++ "` at line " ++ text.from_int(vline)
+            }
+            self.add_diag(
+                DiagCode.E0880,
+                "cannot " ++ mut_desc ++ " `" ++ owner_root ++ "` while borrowed `@mem.view` `" ++ vname
+                ++ "` is active (" ++ detail ++ ")",
+                "finish reading `" ++ vname ++ "` before mutating or dropping `" ++ owner_root ++ "`",
+                sp
+            )
+        }
+    }
+
+    /// Evaluates `(is_view, ty_name, OriginState)` for `eid` AND enforces:
+    ///   - hybrid `@mem.view` own-field borrow rejection (`E0885`)
+    ///   - escape into non-view record, `List`/`Map`/`Channel`, or closure (`E0882`)
+    ///   - missing/unverified cross-module view interface rejection (`E0886`)
+    ///   - operation-spanning overlap (`E0880`) on mutations inside `eid`.
+    pure fn eval_expr_view(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout ctx ViewFlowCtx,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        expect_view Bool,
+        depth Int
+    ) (Bool, Text, OriginState) {
+        if depth > 16 || !eid.is_some() {
+            return (false, "", OriginState.static_or_empty())
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return (false, "", OriginState.static_or_empty()) }
+        }
+        match en.kind {
+            syntax.ExprKind.ExByteStr => (false, "Bytes", OriginState.static_or_empty())
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+                (false, "", OriginState.static_or_empty())
+            }
+            syntax.ExprKind.ExIdent => {
+                if en.text == "None" {
+                    return (expect_view, if expect_view { "Option" } else { "" }, OriginState.static_or_empty())
+                }
+                match ctx.lookup_var(en.text) {
+                    Some(v) => (v.is_view, v.ty_name, v.origin)
+                    None => (false, "", OriginState.static_or_empty())
+                }
+            }
+            syntax.ExprKind.ExField => {
+                let (bv, bty, borg) = self.eval_expr_view(
+                    arena, en.lhs, ctx, stmt_reads, live_after, false, v_inc(depth)
+                )
+                if bv && self.is_view_rec_view_field(bty, en.text) {
+                    return (true, "Span[UInt8]", borg)
+                }
+                (false, "", OriginState.static_or_empty())
+            }
+            syntax.ExprKind.ExTry => {
+                let (iv, ity, iorg) = self.eval_expr_view(
+                    arena, en.lhs, ctx, stmt_reads, live_after, expect_view, v_inc(depth)
+                )
+                let unwrapped = BorrowViewChecker.unwrap_wrapper_view_ty_name(ity)
+                (iv, unwrapped, iorg)
+            }
+            syntax.ExprKind.ExCast | syntax.ExprKind.ExUnary | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+                let (iv, ity, iorg) = self.eval_expr_view(
+                    arena, en.lhs, ctx, stmt_reads, live_after, false, v_inc(depth)
+                )
+                if en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
+                    (iv, ity, iorg)
+                } else {
+                    (false, "", OriginState.static_or_empty())
+                }
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExArrayRepeat => {
+                discard self.eval_expr_view(arena, en.lhs, ctx, stmt_reads, live_after, false, v_inc(depth))
+                discard self.eval_expr_view(arena, en.rhs, ctx, stmt_reads, live_after, false, v_inc(depth))
+                (false, "", OriginState.static_or_empty())
+            }
+            syntax.ExprKind.ExCoalesce => {
+                let (lv, lty, lo) = self.eval_expr_view(
+                    arena, en.lhs, ctx, stmt_reads, live_after, expect_view, v_inc(depth)
+                )
+                let (rv, rty, ro) = self.eval_expr_view(
+                    arena, en.rhs, ctx, stmt_reads, live_after, expect_view || lv, v_inc(depth)
+                )
+                if lv || rv {
+                    (true, if !lty.is_empty() { lty } else { rty }, lo.join(ro))
+                } else {
+                    (false, "", OriginState.static_or_empty())
+                }
+            }
+            syntax.ExprKind.ExSlice => {
+                discard self.eval_expr_view(arena, en.lhs, ctx, stmt_reads, live_after, false, v_inc(depth))
+                discard self.eval_expr_view(arena, en.rhs, ctx, stmt_reads, live_after, false, v_inc(depth))
+                discard self.eval_expr_view(arena, en.cond, ctx, stmt_reads, live_after, false, v_inc(depth))
+                (false, "", OriginState.static_or_empty())
+            }
+            syntax.ExprKind.ExList => {
+                var ai = 0
+                while ai < len(en.args) {
+                    let (av, _, _) = self.eval_expr_view(
+                        arena, en.args[ai], ctx, stmt_reads, live_after, false, v_inc(depth)
+                    )
+                    if av {
+                        self.add_diag(
+                            DiagCode.E0882,
+                            "cannot store `@mem.view` value inside a `List` literal",
+                            "borrowed views cannot escape into heap collections",
+                            en.span
+                        )
+                    }
+                    ai = v_inc(ai)
+                }
+                (false, "List", OriginState.static_or_empty())
+            }
+            syntax.ExprKind.ExTuple => {
+                var any_v = false
+                var joined = OriginState.static_or_empty()
+                var ai = 0
+                while ai < len(en.args) {
+                    let (av, _, ao) = self.eval_expr_view(
+                        arena, en.args[ai], ctx, stmt_reads, live_after, false, v_inc(depth)
+                    )
+                    if av {
+                        any_v = true
+                        joined = joined.join(ao)
+                    }
+                    ai = v_inc(ai)
+                }
+                (any_v, if any_v { "Tuple" } else { "" }, joined)
+            }
+            syntax.ExprKind.ExRecordLit => {
+                let rname = bv_strip_mod_prefix(en.text)
+                let rec_is_view = self.is_view_record_name(rname)
+                var any_view_arg = false
+                var joined = OriginState.static_or_empty()
+                var ai = 0
+                while ai < len(en.args) {
+                    let (av, _, ao) = self.eval_expr_view(
+                        arena, en.args[ai], ctx, stmt_reads, live_after, false, v_inc(depth)
+                    )
+                    if av {
+                        any_view_arg = true
+                        joined = joined.join(ao)
+                        if !rec_is_view {
+                            self.add_diag(
+                                DiagCode.E0882,
+                                "cannot store `@mem.view` value into non-`@mem.view` record `" ++ rname ++ "`",
+                                "mark `record " ++ rname ++ "` with `@mem.view`",
+                                en.span
+                            )
+                        }
+                    }
+                    ai = v_inc(ai)
+                }
+                if rec_is_view || any_view_arg {
+                    (true, rname, joined)
+                } else {
+                    (false, rname, OriginState.static_or_empty())
+                }
+            }
+            syntax.ExprKind.ExLambda => {
+                // Reject capturing any outer `@mem.view` variable inside an escaping closure (`E0882`)!
+                var lam_reads List[LiveUseEntry] = []
+                let bl = self.live_before_stmts(arena, en.stmts, [], v_inc(depth))
+                var bi = 0
+                while bi < len(bl) {
+                    bv_live_add(lam_reads, bl[bi].name, bl[bi].line)
+                    bi = v_inc(bi)
+                }
+                self.collect_expr_reads(arena, en.lhs, lam_reads, v_inc(depth))
+                self.collect_expr_reads(arena, en.rhs, lam_reads, v_inc(depth))
+                var ri = 0
+                while ri < len(lam_reads) {
+                    let rn = lam_reads[ri].name
+                    if ctx.is_view_var(rn) && !list_has_text(en.arg_names, rn) {
+                        self.add_diag(
+                            DiagCode.E0882,
+                            "cannot capture `@mem.view` variable `" ++ rn ++ "` inside closure",
+                            "pass views as parameters or materialize owned bytes before capturing in a closure",
+                            en.span
+                        )
+                    }
+                    ri = v_inc(ri)
+                }
+                (false, "Fn", OriginState.static_or_empty())
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+                var sub_ctx = ctx.clone_ctx()
+                let tail = self.check_stmt_list_views(
+                    arena, en.stmts, sub_ctx, live_after, expect_view, v_inc(depth)
+                )
+                ctx.temp_counter = sub_ctx.temp_counter
+                tail
+            }
+            syntax.ExprKind.ExIf => {
+                discard self.eval_expr_view(arena, en.cond, ctx, stmt_reads, live_after, false, v_inc(depth))
+                var then_ctx = ctx.clone_ctx()
+                let (tv, tty, to) = self.check_stmt_list_views(
+                    arena, en.stmts, then_ctx, live_after, expect_view, v_inc(depth)
+                )
+                var else_ctx = ctx.clone_ctx()
+                let (ev, ety, eo) = if en.rhs.is_some() {
+                    self.eval_expr_view(arena, en.rhs, else_ctx, stmt_reads, live_after, expect_view, v_inc(depth))
+                } else {
+                    (false, "", OriginState.static_or_empty())
+                }
+                ctx.join_from(then_ctx)
+                ctx.join_from(else_ctx)
+                if tv || ev {
+                    let jo = if tv && ev { to.join(eo) } else if tv { to } else { eo }
+                    (true, if !tty.is_empty() { tty } else { ety }, jo)
+                } else {
+                    (false, "", OriginState.static_or_empty())
+                }
+            }
+            syntax.ExprKind.ExMatch => {
+                let (sv, sty, sorg) = self.eval_expr_view(
+                    arena, en.lhs, ctx, stmt_reads, live_after, false, v_inc(depth)
+                )
+                var any_v = false
+                var res_ty = ""
+                var joined = OriginState.static_or_empty()
+                var ai = 0
+                while ai < len(en.arms) {
+                    let arm = en.arms[ai]
+                    var arm_ctx = ctx.clone_ctx()
+                    self.bind_match_pat_views(arena, arm.pat, sv, sty, sorg, arm_ctx)
+                    if arm.guard.is_some() {
+                        discard self.eval_expr_view(
+                            arena,
+                            arm.guard,
+                            arm_ctx,
+                            stmt_reads,
+                            live_after,
+                            false,
+                            v_inc(depth)
+                        )
+                    }
+                    let (av, aty, ao) = self.eval_expr_view(
+                        arena, arm.body, arm_ctx, stmt_reads, live_after, expect_view, v_inc(depth)
+                    )
+                    if av {
+                        any_v = true
+                        if res_ty.is_empty() { res_ty = aty }
+                        joined = joined.join(ao)
+                    }
+                    ai = v_inc(ai)
+                }
+                (any_v, res_ty, joined)
+            }
+            syntax.ExprKind.ExCall => {
+                self.eval_call_view(arena, en, ctx, stmt_reads, live_after, expect_view, depth)
+            }
+            syntax.ExprKind.ExMethodCall => {
+                self.eval_method_call_view(arena, en, ctx, stmt_reads, live_after, expect_view, depth)
+            }
+            syntax.ExprKind.ExFStr | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                var ai = 0
+                while ai < len(en.args) {
+                    discard self.eval_expr_view(arena, en.args[ai], ctx, stmt_reads, live_after, false, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+                (false, "", OriginState.static_or_empty())
+            }
+        }
+    }
+
+    /// Binds pattern variables (e.g. `Ok(hdr)`, `Some(sp)`, `Pair(a, b)`) with inherited view origin.
+    pure fn bind_match_pat_views(
+        self,
+        arena syntax.AstArena,
+        pid syntax.PatId,
+        scrut_is_view Bool,
+        scrut_ty Text,
+        scrut_origin OriginState,
+        inout ctx ViewFlowCtx
+    ) {
+        if !pid.is_some() || !scrut_is_view {
+            return
+        }
+        let pn = match arena_get_pat(arena, pid) {
+            Some(p) => p
+            None => { return }
+        }
+        match pn.kind {
+            syntax.PatKind.PatIdent => {
+                ctx.set_var(pn.name, scrut_ty, true, scrut_origin)
+            }
+            syntax.PatKind.PatVariant => {
+                let inner_ty = BorrowViewChecker.unwrap_wrapper_view_ty_name(scrut_ty)
+                if (pn.name == "Ok" || pn.name == "Some") && len(pn.sub_pats) >= 1 {
+                    self.bind_match_pat_views(arena, pn.sub_pats[0], true, inner_ty, scrut_origin, ctx)
+                }
+            }
+            syntax.PatKind.PatTuple => {
+                var i = 0
+                while i < len(pn.sub_pats) {
+                    self.bind_match_pat_views(arena, pn.sub_pats[i], scrut_is_view, scrut_ty, scrut_origin, ctx)
+                    i = v_inc(i)
+                }
+            }
+            syntax.PatKind.PatRecord => {
+                var i = 0
+                while i < len(pn.sub_pats) {
+                    self.bind_match_pat_views(arena, pn.sub_pats[i], scrut_is_view, scrut_ty, scrut_origin, ctx)
+                    i = v_inc(i)
+                }
+            }
+            syntax.PatKind.PatBind => {
+                ctx.set_var(pn.name, scrut_ty, true, scrut_origin)
+            }
+            syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
+                | syntax.PatKind.PatRange | syntax.PatKind.PatOr | syntax.PatKind.PatUnquote => {}
+        }
+    }
+
+    /// Derives an owner-borrow `OriginState` from an owning argument expression, enforcing the
+    /// v1 hybrid `@mem.view` own-field guard (`E0885`) and temporary-owner tracking.
+    pure fn derive_owner_borrow_origin(
+        inout self,
+        arena syntax.AstArena,
+        arg_eid syntax.ExprId,
+        inout ctx ViewFlowCtx,
+        sp syntax.Span
+    ) OriginState {
+        // Hybrid `@mem.view` fail-closed check: borrowing a non-view owned field of a `@mem.view` variable!
+        match arena_get_expr(arena, arg_eid) {
+            Some(an) => {
+                if an.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    let base_root = bv_expr_root_ident(arena, an.lhs, 0)
+                    match ctx.lookup_var(base_root) {
+                        Some(bv) => {
+                            if bv.is_view && !self.is_view_rec_view_field(bv.ty_name, an.text) {
+                                self.add_diag(
+                                    DiagCode.E0885,
+                                    "hybrid `@mem.view` `" ++ base_root
+                                    ++ "` cannot derive an owner borrow from owned field `"
+                                    ++ base_root ++ "." ++ an.text ++ "` in v1",
+                                    "borrow from a non-view owning record (like `Cursor`) or pass the `Bytes` owner separately",
+                                    sp
+                                )
+                                return OriginState.unknown("hybrid @mem.view own-field borrow")
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+        let root = bv_expr_root_ident(arena, arg_eid, 0)
+        if !root.is_empty() {
+            if list_has_text(ctx.shadowed_param, root) {
+                return OriginState.borrowed("#shadowed_" ++ root)
+            }
+            return OriginState.borrowed(root)
+        }
+        // Unnamed temporary rvalue (e.g. `Span.from_bytes(bytes_new(4))`): temporary local root!
+        ctx.temp_counter = v_inc(ctx.temp_counter)
+        OriginState.borrowed("#temp_" ++ text.from_int(ctx.temp_counter))
+    }
+
+    /// Computes call-result `(is_view, ty_name, OriginState)` for `callee` with owner-vs-view distinction.
+    pure fn apply_callee_borrow_sig(
+        inout self,
+        arena syntax.AstArena,
+        fm ViewFnMeta,
+        arg_exprs List[syntax.ExprId],
+        arg_views List[Bool],
+        arg_origins List[OriginState],
+        inout ctx ViewFlowCtx,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        sp syntax.Span
+    ) (Bool, Text, OriginState) {
+        // Check `inout` parameter mutations against `ActiveViewsDuring(op)` (`E0880`)!
+        var pi = 0
+        while pi < len(fm.param_is_inout) && pi < len(arg_exprs) {
+            if fm.param_is_inout[pi] {
+                let mroot = bv_expr_root_ident(arena, arg_exprs[pi], 0)
+                self.check_owner_mutation_allowed(mroot, ctx, stmt_reads, live_after, false, "pass `inout`", sp)
+                // Also reject same-call overlap with anonymous inline view args (e.g. `f(Span.from_bytes(buf), buf)`)
+                var aj = 0
+                while aj < len(arg_views) && aj < len(arg_origins) {
+                    if aj != pi && arg_views[aj] && arg_origins[aj].is_borrowed()
+                        && !mroot.is_empty() && arg_origins[aj].root_var == mroot {
+                        self.add_diag(
+                            DiagCode.E0880,
+                            "cannot pass `inout` `" ++ mroot ++ "` in the same call as borrowed `@mem.view` argument",
+                            "finish reading the view before mutating `" ++ mroot ++ "`",
+                            sp
+                        )
+                    }
+                    aj = v_inc(aj)
+                }
+            }
+            pi = v_inc(pi)
+        }
+        if !fm.ret_is_view {
+            return (false, "", OriginState.static_or_empty())
+        }
+        let rty_out = if !fm.ret_ty.is_empty() { fm.ret_ty } else { "Span[UInt8]" }
+        if fm.origin_kind.tag() == OriginKind.StaticOrEmpty.tag() {
+            return (true, rty_out, OriginState.static_or_empty())
+        }
+        if fm.origin_kind.tag() == OriginKind.Unknown.tag() {
+            if fm.from_verified_if && !fm.is_unsafe {
+                self.add_diag(
+                    DiagCode.E0886,
+                    "cross-module call `" ++ fm.name ++ "` has `Unknown` view borrow origin",
+                    "ensure the upstream library declares `@mem.borrows(param)` and exports a verified interface",
+                    sp
+                )
+            }
+            return (true, rty_out, OriginState.unknown("callee `" ++ fm.name ++ "` has Unknown origin"))
+        }
+        let bidx = fm.borrows_param_idx
+        if bidx < 0 || bidx >= len(arg_exprs) {
+            return (true, rty_out, OriginState.unknown("borrow parameter index out of range for `" ++ fm.name ++ "`"))
+        }
+        let param_is_view = bidx < len(fm.param_is_view) && fm.param_is_view[bidx]
+        let arg_is_view = bidx < len(arg_views) && arg_views[bidx]
+        // CRITICAL OWNER-VS-VIEW DISTINCTION:
+        //   - Propagating from a `@mem.view` parameter (`subspan(self)`, `SpanCursor.new(data)`):
+        //     inherit the argument's underlying `OriginState` directly!
+        //   - Borrowing from an owning parameter (`from_bytes(b)`, `Cursor.as_span(self)`):
+        //     originate `Borrowed(arg_root)` (with hybrid-view guard)!
+        if param_is_view || arg_is_view {
+            let inherited = if bidx < len(arg_origins) {
+                arg_origins[bidx]
+            } else {
+                OriginState.unknown("missing argument origin")
+            }
+            return (true, rty_out, inherited)
+        }
+        let derived = self.derive_owner_borrow_origin(arena, arg_exprs[bidx], ctx, sp)
+        (true, rty_out, derived)
+    }
+
+    pure fn eval_call_view(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout ctx ViewFlowCtx,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        expect_view Bool,
+        depth Int
+    ) (Bool, Text, OriginState) {
+        var arg_views List[Bool] = []
+        var arg_tys List[Text] = []
+        var arg_origins List[OriginState] = []
+        var ai = 0
+        while ai < len(en.args) {
+            let (av, aty, ao) = self.eval_expr_view(
+                arena, en.args[ai], ctx, stmt_reads, live_after, false, v_inc(depth)
+            )
+            arg_views.push(av)
+            arg_tys.push(aty)
+            arg_origins.push(ao)
+            ai = v_inc(ai)
+        }
+        let cname = match arena_get_expr(arena, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
+            None => ""
+        }
+        if cname == "Some" || cname == "Ok" {
+            if len(arg_views) >= 1 && len(arg_tys) >= 1 && len(arg_origins) >= 1 && arg_views[0] {
+                return (true, cname ++ "[" ++ arg_tys[0] ++ "]", arg_origins[0])
+            }
+            return (false, cname, OriginState.static_or_empty())
+        }
+        if cname == "Err" {
+            return (expect_view, "Result", OriginState.static_or_empty())
+        }
+        if cname == "list_filled" && len(arg_views) >= 2 && arg_views[1] {
+            self.add_diag(
+                DiagCode.E0882,
+                "cannot store `@mem.view` value inside `list_filled`",
+                "borrowed views cannot escape into heap collections",
+                en.span
+            )
+        }
+        if cname == "push" && len(arg_views) >= 2 && arg_views[1] {
+            self.add_diag(
+                DiagCode.E0882,
+                "cannot push `@mem.view` value into a `List`",
+                "borrowed views cannot escape into heap collections",
+                en.span
+            )
+        }
+        if bv_is_builtin_mutating_free_fn(cname) && len(en.args) >= 1 {
+            let mroot = bv_expr_root_ident(arena, en.args[0], 0)
+            self.check_owner_mutation_allowed(
+                mroot,
+                ctx,
+                stmt_reads,
+                live_after,
+                false,
+                "mutate/drop via `" ++ cname ++ "`",
+                en.span
+            )
+        }
+        match self.find_fn_meta("", cname) {
+            Some(fm) => {
+                return self.apply_callee_borrow_sig(
+                    arena, fm, en.args, arg_views, arg_origins, ctx, stmt_reads, live_after, en.span
+                )
+            }
+            None => {}
+        }
+        // Fail-closed: if caller expects a view OR calls an unresolved external fn whose result is later used as a view!
+        if !cname.is_empty() && !cname.match(
+            "len" | "bytes_get" | "bytes_len" | "bytes_new" | "bytes_filled" | "bytes_ptr"
+            | "text_to_bytes" | "print" | "println" | "panic" | "unreachable"
+            | "raw_alloc" | "raw_free" | "raw_memcpy" | "raw_memset" | "raw_memcmp"
+            | "ptr_read" | "ptr_write" | "ptr_add" | "buf_new" | "buf_push_str" | "buf_finish"
+        ) {
+            if expect_view {
+                discard view_iface_gate_ok(false, false, 2)
+                self.add_diag(
+                    DiagCode.E0886,
+                    "missing verified view interface for external/unknown call `" ++ cname ++ "`",
+                    "compile the upstream library with `--emit-view-iface` and supply `--view-iface`",
+                    en.span
+                )
+                return (
+                    true,
+                    "Span[UInt8]",
+                    OriginState.unknown("missing verified view interface for `" ++ cname ++ "`")
+                )
+            }
+            return (
+                false,
+                "#unresolved_call:" ++ cname,
+                OriginState.unknown("missing verified view interface for `" ++ cname ++ "`")
+            )
+        }
+        (false, "", OriginState.static_or_empty())
+    }
+
+    pure fn eval_method_call_view(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout ctx ViewFlowCtx,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        expect_view Bool,
+        depth Int
+    ) (Bool, Text, OriginState) {
+        let (rv, rty, ro) = self.eval_expr_view(
+            arena, en.lhs, ctx, stmt_reads, live_after, false, v_inc(depth)
+        )
+        var arg_views List[Bool] = []
+        var arg_origins List[OriginState] = []
+        var ai = 0
+        while ai < len(en.args) {
+            let (av, _, ao) = self.eval_expr_view(
+                arena, en.args[ai], ctx, stmt_reads, live_after, false, v_inc(depth)
+            )
+            arg_views.push(av)
+            arg_origins.push(ao)
+            ai = v_inc(ai)
+        }
+        // Reject storing a `@mem.view` into `List.push` / `Map.set` / `Channel.send` (`E0882`)!
+        if en.text.match("push" | "set" | "insert" | "send" | "try_send") {
+            var k = 0
+            while k < len(arg_views) {
+                if arg_views[k] {
+                    self.add_diag(
+                        DiagCode.E0882,
+                        "cannot store `@mem.view` value via `." ++ en.text ++ "(...)`",
+                        "borrowed views cannot escape into `List`, `Map`, or `Channel`",
+                        en.span
+                    )
+                }
+                k = v_inc(k)
+            }
+        }
+        // Identify static type/module receiver (`Span[UInt8].from_bytes`, `lib.first_byte_view`, `SpanCursor.new`)
+        var static_recv = ""
+        var is_mod_call = false
+        match arena_get_expr(arena, en.lhs) {
+            Some(ln) => {
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ctx.lookup_var(ln.text).is_none() {
+                    static_recv = ln.text
+                    is_mod_call = list_has_text(self.imported_mods, ln.text)
+                } else if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    static_recv = bv_expr_root_ident(arena, ln.lhs, 0)
+                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag()
+                    && ctx.lookup_var(bv_expr_root_ident(arena, ln.lhs, 0)).is_none() {
+                    static_recv = ln.text
+                }
+            }
+            None => {}
+        }
+        if !static_recv.is_empty() {
+            // Module-qualified call (`lib.first_byte_view(buf)`) or static associated method (`Span[UInt8].from_bytes(buf)`)
+            let lookup_owner = if is_mod_call { "" } else { static_recv }
+            match self.find_fn_meta(lookup_owner, en.text) {
+                Some(fm) => {
+                    return self.apply_callee_borrow_sig(
+                        arena, fm, en.args, arg_views, arg_origins, ctx, stmt_reads, live_after, en.span
+                    )
+                }
+                None => {}
+            }
+            // Also check `Span.from_bytes` / `Span.empty` / `MutSpan.from_raw` when written `mem.Span[UInt8].from_bytes`
+            let bare_sr = bv_type_head(static_recv)
+            match self.find_fn_meta(bare_sr, en.text) {
+                Some(fm) => {
+                    return self.apply_callee_borrow_sig(
+                        arena, fm, en.args, arg_views, arg_origins, ctx, stmt_reads, live_after, en.span
+                    )
+                }
+                None => {}
+            }
+            if is_mod_call {
+                let qn = static_recv ++ "." ++ en.text
+                if expect_view {
+                    discard view_iface_gate_ok(false, false, 2)
+                    self.add_diag(
+                        DiagCode.E0886,
+                        "missing verified view interface for cross-module call `" ++ qn ++ "`",
+                        "export a SHA-256-sealed interface from `" ++ static_recv ++ "` via `--emit-view-iface`",
+                        en.span
+                    )
+                    return (true, "Span[UInt8]", OriginState.unknown("missing verified interface for `" ++ qn ++ "`"))
+                }
+                return (
+                    false,
+                    "#unresolved_call:" ++ qn,
+                    OriginState.unknown("missing verified interface for `" ++ qn ++ "`")
+                )
+            }
+            return (false, "", OriginState.static_or_empty())
+        }
+        // Fail-closed: calling a view method (`.get_byte`, `.subspan`) on an unresolved external call result!
+        if rty.starts_with("#unresolved_call:") && bv_is_view_read_method(en.text) {
+            let miss_fn = text_tail_from(rty, 17)
+            discard view_iface_gate_ok(false, false, 2)
+            self.add_diag(
+                DiagCode.E0886,
+                "missing verified view interface for external call `" ++ miss_fn
+                ++ "` whose return value is used as a `@mem.view` via `." ++ en.text ++ "(...)`",
+                "export a SHA-256-sealed interface via `--emit-view-iface` and pass `--view-iface`",
+                en.span
+            )
+            return (
+                en.text.match("subspan" | "as_span"),
+                "Span[UInt8]",
+                OriginState.unknown("missing verified interface for `" ++ miss_fn ++ "`")
+            )
+        }
+        // Instance method call: check builtin mutating methods (`buf.set(...)`, `buf.push(...)`, `cur.reset()`)
+        let recv_root = bv_expr_root_ident(arena, en.lhs, 0)
+        if bv_is_builtin_mutating_method(en.text) {
+            self.check_owner_mutation_allowed(
+                recv_root,
+                ctx,
+                stmt_reads,
+                live_after,
+                false,
+                "mutate via `." ++ en.text ++ "(...)`",
+                en.span
+            )
+        }
+        // Instance method signature lookup (`self` is param 0!)
+        let owner_lookup = if !rty.is_empty() {
+            bv_type_head(rty)
+        } else if rv {
+            "Span"
+        } else {
+            ""
+        }
+        var full_exprs List[syntax.ExprId] = [en.lhs]
+        var full_views List[Bool] = [rv]
+        var full_origins List[OriginState] = [ro]
+        var fi = 0
+        while fi < len(en.args) && fi < len(arg_views) && fi < len(arg_origins) {
+            full_exprs.push(en.args[fi])
+            full_views.push(arg_views[fi])
+            full_origins.push(arg_origins[fi])
+            fi = v_inc(fi)
+        }
+        match self.find_fn_meta(owner_lookup, en.text) {
+            Some(fm) => {
+                return self.apply_callee_borrow_sig(
+                    arena, fm, full_exprs, full_views, full_origins, ctx, stmt_reads, live_after, en.span
+                )
+            }
+            None => {}
+        }
+        // Fallback for `subspan` / `as_span` when receiver type wasn't explicitly annotated
+        if en.text == "subspan" && len(en.args) == 2 && rv {
+            return (true, rty, ro)
+        }
+        if en.text == "as_span" && len(en.args) == 0 {
+            if rv {
+                return (true, "Span[UInt8]", ro)
+            }
+            let derived = self.derive_owner_borrow_origin(arena, en.lhs, ctx, en.span)
+            return (true, "Span[UInt8]", derived)
+        }
+        (false, "", OriginState.static_or_empty())
+    }
+
+    /// Verifies a return expression against the enclosing function's `@mem.borrows(param)` contract (`E0881`).
+    pure fn check_return_view_origin(
+        inout self,
+        ctx ViewFlowCtx,
+        ret_is_view Bool,
+        ret_origin OriginState,
+        sp syntax.Span
+    ) {
+        if !ctx.ret_is_view && !ret_is_view {
+            return
+        }
+        if ctx.has_borrows {
+            if !ret_origin.satisfies_borrows(ctx.borrows_param) {
+                self.add_diag(
+                    DiagCode.E0881,
+                    "cannot return `@mem.view` with origin `" ++ ret_origin.format()
+                    ++ "` from `" ++ ctx.fn_name ++ "` declaring `@mem.borrows(" ++ ctx.borrows_param ++ ")`",
+                    "return a view derived strictly from `" ++ ctx.borrows_param ++ "` or `Span.empty()`",
+                    sp
+                )
+            }
+        } else if !ret_origin.is_static_or_empty() {
+            self.add_diag(
+                DiagCode.E0881,
+                "dangling `@mem.view` return with origin `" ++ ret_origin.format()
+                ++ "` from `" ++ ctx.fn_name ++ "` (no matching `@mem.borrows(param)`)",
+                "declare `@mem.borrows(param)` borrowing a caller parameter, or return an owned value",
+                sp
+            )
+        }
+    }
+
+    /// Walks a statement list forward with exact backward `live_after` sets at every statement!
+    pure fn check_stmt_list_views(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout ctx ViewFlowCtx,
+        outer_live_after List[LiveUseEntry],
+        expect_tail_view Bool,
+        depth Int
+    ) (Bool, Text, OriginState) {
+        let n = len(stmts)
+        if n == 0 {
+            return (false, "", OriginState.static_or_empty())
+        }
+        // Precompute exact backward `live_after[i]` for every statement `0..n`
+        var live_afters List[List[LiveUseEntry]] = List.filled(n, [])
+        var cur_live = outer_live_after
+        var bi = n
+        while bi > 0 {
+            let idx = v_dec(bi)
+            live_afters[idx] = cur_live
+            cur_live = self.live_before_stmt(arena, stmts[idx], cur_live, 0)
+            bi = idx
+        }
+
+        var last_res = (false, "", OriginState.static_or_empty())
+        var i = 0
+        while i < n {
+            let sid = stmts[i]
+            let is_last = v_inc(i) == n
+            let la = live_afters[i]
+            match arena_get_stmt(arena, sid) {
+                Some(st) => {
+                    var st_reads List[LiveUseEntry] = []
+                    self.collect_expr_reads(arena, st.expr, st_reads, 0)
+                    match st.kind {
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            self.check_type_no_forbidden_view_container(
+                                arena, st.ty, "binding `" ++ st.name ++ "`", st.span, 0
+                            )
+                            let ann_view = self.ast_type_contains_view(arena, st.ty, 0)
+                            let ann_ty = BorrowViewChecker.ast_type_name(arena, st.ty)
+                            let la_init = bv_live_remove(la, st.name)
+                            let (iv, ity, io) = self.eval_expr_view(
+                                arena, st.expr, ctx, st_reads, la_init, ann_view, v_inc(depth)
+                            )
+                            let is_v = ann_view || iv
+                            let vty = if !ann_ty.is_empty() { ann_ty } else { ity }
+                            if list_has_text(ctx.param_names, st.name) && !list_has_text(ctx.shadowed_param, st.name) {
+                                ctx.shadowed_param.push(st.name)
+                            }
+                            ctx.set_var(st.name, vty, is_v, if is_v { io } else { OriginState.static_or_empty() })
+                            if len(st.else_body) > 0 {
+                                var e_ctx = ctx.clone_ctx()
+                                discard self.check_stmt_list_views(arena, st.else_body, e_ctx, la, false, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StAssign => {
+                            let rhs_info = self.eval_expr_view(
+                                arena, st.expr, ctx, st_reads, la, false, v_inc(depth)
+                            )
+                            let lroot = bv_expr_root_ident(arena, st.lhs, 0)
+                            match arena_get_expr(arena, st.lhs) {
+                                Some(ln) => {
+                                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        if ctx.is_view_var(ln.text) {
+                                            // Rebinding a view local (`s = s2`) updates its origin (does not mutate owner!)
+                                            ctx.set_var(ln.text, rhs_info.1, true, rhs_info.2)
+                                        } else {
+                                            self.check_owner_mutation_allowed(
+                                                ln.text, ctx, st_reads, la, false, "reassign", st.span
+                                            )
+                                        }
+                                    } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                        // Check own non-view field mutation on a `@mem.view` record (`cur.pos = 0` ALLOWED!)
+                                        let is_own_nv = match ctx.lookup_var(lroot) {
+                                            Some(lv) => lv.is_view
+                                                && self.is_view_rec_nonview_field(lv.ty_name, ln.text)
+                                            None => false
+                                        }
+                                        if rhs_info.0 {
+                                            // Assigning a view into a field of a non-view record -> `E0882`!
+                                            match ctx.lookup_var(lroot) {
+                                                Some(lv) => {
+                                                    if !lv.is_view {
+                                                        self.add_diag(
+                                                            DiagCode.E0882,
+                                                            "cannot store `@mem.view` into non-`@mem.view` field `"
+                                                            ++ lroot ++ "." ++ ln.text ++ "`",
+                                                            "mark the containing record with `@mem.view`",
+                                                            st.span
+                                                        )
+                                                    } else {
+                                                        ctx.set_var(lroot, lv.ty_name, true, lv.origin.join(rhs_info.2))
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                        } else {
+                                            self.check_owner_mutation_allowed(
+                                                lroot, ctx, st_reads, la, is_own_nv, "mutate field of", st.span
+                                            )
+                                        }
+                                    } else if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                                        if rhs_info.0 {
+                                            self.add_diag(
+                                                DiagCode.E0882,
+                                                "cannot store `@mem.view` into indexed container `" ++ lroot ++ "[...]`",
+                                                "borrowed views cannot escape into heap collections",
+                                                st.span
+                                            )
+                                        }
+                                        self.check_owner_mutation_allowed(
+                                            lroot, ctx, st_reads, la, false, "mutate element of", st.span
+                                        )
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        syntax.StmtKind.StReturn => {
+                            let (rv, rty, ro) = self.eval_expr_view(
+                                arena, st.expr, ctx, st_reads, [], ctx.ret_is_view, v_inc(depth)
+                            )
+                            self.check_return_view_origin(ctx, rv, ro, st.span)
+                            last_res = (rv, rty, ro)
+                        }
+                        syntax.StmtKind.StExpr => {
+                            let res = self.eval_expr_view(
+                                arena, st.expr, ctx, st_reads, la, is_last && expect_tail_view, v_inc(depth)
+                            )
+                            if is_last {
+                                last_res = res
+                            }
+                        }
+                        syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                            let loop_live = self.live_before_stmt(arena, sid, la, 0)
+                            discard self.eval_expr_view(arena, st.expr, ctx, st_reads, loop_live, false, v_inc(depth))
+                            var body_ctx = ctx.clone_ctx()
+                            if st.kind.tag() == syntax.StmtKind.StFor.tag() && !st.name.is_empty() {
+                                body_ctx.set_var(st.name, "", false, OriginState.static_or_empty())
+                            }
+                            discard self.check_stmt_list_views(arena, st.body, body_ctx, loop_live, false, v_inc(depth))
+                            ctx.join_from(body_ctx)
+                        }
+                        syntax.StmtKind.StAssert | syntax.StmtKind.StDiscard | syntax.StmtKind.StDefer => {
+                            discard self.eval_expr_view(arena, st.expr, ctx, st_reads, la, false, v_inc(depth))
+                        }
+                        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost
+                            | syntax.StmtKind.StProof | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {}
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        last_res
+    }
+
+    /// Checks a single function or method body for all Milestone 1 `@mem.view` / `@mem.borrows` rules.
+    pub pure fn check_fn_body_views(inout self, arena syntax.AstArena, d syntax.DeclNode, owner_type Text) {
+        if len(d.body) == 0 {
+            return
+        }
+        let fm_opt = self.find_fn_meta(owner_type, d.name)
+        let (ret_is_view, has_borrows, borrows_param) = match fm_opt {
+            Some(fm) => (fm.ret_is_view, !fm.borrows_param.is_empty(), fm.borrows_param)
+            None => (self.ast_type_contains_view(arena, d.ret_ty, 0), false, "")
+        }
+        var pnames List[Text] = []
+        var vars List[ViewVarEntry] = []
+        var pi = 0
+        while pi < len(d.params) {
+            let pm = d.params[pi]
+            pnames.push(pm.name)
+            let pty_name = if pm.name == "self" && !owner_type.is_empty() && !pm.ty.is_some() {
+                owner_type
+            } else {
+                BorrowViewChecker.ast_type_name(arena, pm.ty)
+            }
+            let pis_v = if pm.name == "self" && !owner_type.is_empty() && !pm.ty.is_some() {
+                self.is_view_record_name(owner_type)
+            } else {
+                self.ast_type_contains_view(arena, pm.ty, 0)
+            }
+            let init_orig = if pis_v {
+                OriginState.borrowed(pm.name)
+            } else {
+                OriginState.static_or_empty()
+            }
+            vars.push(ViewVarEntry {
+                    name = pm.name
+                    ty_name = pty_name
+                    is_view = pis_v
+                    origin = init_orig
+            })
+            pi = v_inc(pi)
+        }
+        var ctx = ViewFlowCtx {
+            fn_name = if !owner_type.is_empty() { owner_type ++ "." ++ d.name } else { d.name }
+            owner_type = owner_type
+            param_names = pnames
+            ret_is_view = ret_is_view
+            has_borrows = has_borrows
+            borrows_param = borrows_param
+            vars = vars
+            shadowed_param = []
+            temp_counter = 0
+        }
+        let (tail_v, _, tail_org) = self.check_stmt_list_views(arena, d.body, ctx, [], ret_is_view, 0)
+        // Check implicit tail return expression (when last statement is `StExpr`, not `StReturn`)
+        let body_n = len(d.body)
+        if ret_is_view && body_n > 0 {
+            let last_idx = body_n - 1
+            if last_idx >= 0 && last_idx < len(d.body) {
+                let last_sid = d.body[last_idx]
+                match arena_get_stmt(arena, last_sid) {
+                    Some(lst) => {
+                        if lst.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            self.check_return_view_origin(ctx, tail_v, tail_org, lst.span)
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+}

@@ -934,18 +934,19 @@ impl MirType {
 }
 
 pub record MirInst {
-    pub dst         MirValId
-    pub op          MirOpKind
-    pub ty          MirType
-    pub int_meta    MirIntMeta
-    pub cow_guard   MirCowGuard
-    pub proved_safe Bool
-    pub imm_int     Int
-    pub imm_str     Text
-    pub local_id    MirLocalId
-    pub a0          MirValId
-    pub a1          MirValId
-    pub args        List[MirValId]
+    pub dst            MirValId
+    pub op             MirOpKind
+    pub ty             MirType
+    pub int_meta       MirIntMeta
+    pub cow_guard      MirCowGuard
+    pub proved_safe    Bool
+    pub imm_int        Int
+    pub imm_str        Text
+    pub local_id       MirLocalId
+    pub a0             MirValId
+    pub a1             MirValId
+    pub args           List[MirValId]
+    pub borrow_arg_idx Int
 }
 
 impl MirInst {
@@ -963,6 +964,7 @@ impl MirInst {
             a0 = MirValId.none()
             a1 = MirValId.none()
             args = []
+            borrow_arg_idx = -1
         }
     }
 
@@ -980,6 +982,7 @@ impl MirInst {
             a0 = MirValId.none()
             a1 = MirValId.none()
             args = []
+            borrow_arg_idx = -1
         }
     }
 
@@ -997,6 +1000,7 @@ impl MirInst {
             a0 = MirValId.none()
             a1 = MirValId.none()
             args = []
+            borrow_arg_idx = -1
         }
     }
 }
@@ -1173,19 +1177,20 @@ pub record MirDistinctDef {
 }
 
 pub record MirFunc {
-    pub id           MirFuncId
-    pub name         Text
-    pub params       List[MirParam]
-    pub ret_ty       MirType
-    pub locals       List[MirLocal]
-    pub blocks       List[MirBlock]
-    pub next_val     Int
-    pub is_extern    Bool
-    pub is_readonly  Bool
-    pub is_readnone  Bool
-    pub is_nounwind  Bool
-    pub frame_digest UInt64
-    pub prov         MirHighProvenance
+    pub id                MirFuncId
+    pub name              Text
+    pub params            List[MirParam]
+    pub ret_ty            MirType
+    pub locals            List[MirLocal]
+    pub blocks            List[MirBlock]
+    pub next_val          Int
+    pub is_extern         Bool
+    pub is_readonly       Bool
+    pub is_readnone       Bool
+    pub is_nounwind       Bool
+    pub frame_digest      UInt64
+    pub prov              MirHighProvenance
+    pub borrows_param_idx Int
 }
 
 impl MirFunc {
@@ -1204,6 +1209,7 @@ impl MirFunc {
             is_nounwind = false
             frame_digest = 0u64
             prov = MirHighProvenance.empty()
+            borrows_param_idx = -1
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))
@@ -1288,15 +1294,22 @@ impl MirFunc {
     }
 }
 
+pub record MirExternalBorrow {
+    pub fn_name   Text
+    pub param_idx Int
+}
+
 pub record MirModule {
-    pub name       Text
-    pub ptr_bits   Int
-    pub records    List[MirRecordDef]
-    pub enums      List[MirEnumDef]
-    pub distincts  List[MirDistinctDef]
-    pub strings    List[Text]
-    pub funcs      List[MirFunc]
-    pub coro_plans List[CoroLowerPlan]
+    pub name             Text
+    pub ptr_bits         Int
+    pub records          List[MirRecordDef]
+    pub enums            List[MirEnumDef]
+    pub distincts        List[MirDistinctDef]
+    pub strings          List[Text]
+    pub funcs            List[MirFunc]
+    pub coro_plans       List[CoroLowerPlan]
+    pub view_records     List[Text]
+    pub external_borrows List[MirExternalBorrow]
 }
 
 impl MirModule {
@@ -1314,6 +1327,8 @@ impl MirModule {
             strings = []
             funcs = []
             coro_plans = []
+            view_records = []
+            external_borrows = []
         }
     }
 

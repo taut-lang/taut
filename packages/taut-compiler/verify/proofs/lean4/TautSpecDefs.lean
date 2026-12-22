@@ -2762,4 +2762,40 @@ def GatePolarity_from_tag (v : Int) : (Option GatePolarity) :=
 def GatePolarity_name (self : GatePolarity) : String :=
   (match self with | GatePolarity.GateNone => "GateNone" | GatePolarity.GatePositive => "GatePositive" | GatePolarity.GateNegative => "GateNegative")
 
+-- Milestone 1: 3-State Borrow-View Origin Lattice, Overlap/ASAP Reuse, Byte-Interval Snapshot
+-- & Separate-Compilation Interface Gate Decision Kernels (`borrow_view_iface.taut`)
+def view_origin_join_tag (a_tag : Int) (a_root : Int) (b_tag : Int) (b_root : Int) : Int :=
+  if a_tag == 2 || b_tag == 2 then 2
+  else if a_tag == 0 then
+    if b_tag == 0 || b_tag == 1 then b_tag else 2
+  else if b_tag == 0 then
+    if a_tag == 1 then 1 else 2
+  else if a_tag == 1 && b_tag == 1 && a_root == b_root then 1
+  else 2
+
+def view_origin_join_root (a_tag : Int) (a_root : Int) (b_tag : Int) (b_root : Int) : Int :=
+  if a_tag == 2 || b_tag == 2 then -1
+  else if a_tag == 0 && b_tag == 1 then b_root
+  else if b_tag == 0 && a_tag == 1 then a_root
+  else if a_tag == 1 && b_tag == 1 && a_root == b_root then a_root
+  else -1
+
+def view_origin_satisfies_borrows (o_tag : Int) (o_root : Int) (expected_root : Int) : Bool :=
+  if o_tag == 0 then true
+  else if o_tag == 1 then (o_root == expected_root) && (expected_root >= 0)
+  else false
+
+def view_mutation_allowed (in_read_views : Bool) (in_live_after : Bool) (is_own_nonview_field : Bool) : Bool :=
+  if is_own_nonview_field then true
+  else (!in_read_views) && (!in_live_after)
+
+def span_subspan_offset (base_off : Int) (sub_lo : Int) : Int :=
+  base_off + sub_lo
+
+def span_snapshot_index_safe (owner_len : Int) (base_off : Int) (sub_len : Int) (idx : Int) : Bool :=
+  (base_off >= 0) && (sub_len >= 0) && (base_off + sub_len <= owner_len) && (idx >= 0) && (idx < sub_len)
+
+def view_iface_gate_ok (iface_present : Bool) (hash_verified : Bool) (sig_origin_tag : Int) : Bool :=
+  iface_present && hash_verified && ((sig_origin_tag == 0) || (sig_origin_tag == 1))
+
 end main

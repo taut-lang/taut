@@ -647,6 +647,7 @@ pure fn base_view_entry(pre ContainerViewState, env L0Env, key Text, im Bool) Co
 
 impl L0Verifier {
     pub pure fn seed_container_view_binding(self, a syntax.AstArena, nm Text, eid syntax.ExprId, inout env L0Env) {
+        self.seed_span_snapshot_binding(a, nm, eid, env)
         let en = arena_get_expr(a, eid) ?? return
         if en.kind.tag() == syntax.ExprKind.ExList.tag() && len(en.args) > MAX_CONTAINER_VIEW_OPS {
             env.ext.views.invalidate(nm)
@@ -719,6 +720,7 @@ impl L0Verifier {
     }
     pub pure fn snapshot_ret_container_view(self, a syntax.AstArena, ret syntax.ExprId, src L0Env, inout dst L0Env) {
         if !ret.is_some() { return }
+        self.snapshot_ret_span_snapshot(a, ret, src, dst)
         match resolve_view_expr(a, ret, src, false, 0) { Some(sv) => { dst.ext.views.set_e(sv.rebind("result")); dst.set_sym_len_lin("result", sv.cur_len_lin) }, None => {} }
         match resolve_view_expr(a, ret, src, true, 0) { Some(mv) => dst.ext.views.set_e(mv.rebind("result")), None => {} }
     }
@@ -735,6 +737,7 @@ impl L0Verifier {
         env L0Env
     ) Option[AtomicCheckRes] {
         if op != syntax.BinOpKind.BinEq.tag() && op != syntax.BinOpKind.BinNe.tag() { return None }
+        match self.verify_span_snapshot_pred(a, l, r, op, env) { Some(res) => { return Some(res) }, None => {} }
         let eq = op == syntax.BinOpKind.BinEq.tag()
         match cmp_lookup(eval_lookup_expr(a, l, env, env, true), eval_lookup_expr(a, r, env, env, true), env, eq, "Map view") { Some(res) => { return Some(res) }, None => {} }
         if expr_has_seq_elem(a, l) || expr_has_seq_elem(a, r) {
