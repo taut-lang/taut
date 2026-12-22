@@ -37,7 +37,7 @@ record BoundLinRow {
 
 pure fn join_lean_toks(toks List[LeanLexTok], lo Int, hi Int) Text {
     let b = text.TextBuilder.new()
-    var i = lo
+    var i = if lo < 0 { 0 } else { lo }
     while i < hi && i < len(toks) {
         if i > lo {
             b.push(" ")
@@ -50,7 +50,7 @@ pure fn join_lean_toks(toks List[LeanLexTok], lo Int, hi Int) Text {
 
 pure fn slice_lean_toks(toks List[LeanLexTok], lo Int, hi Int) List[LeanLexTok] {
     var out List[LeanLexTok] = []
-    var i = lo
+    var i = if lo < 0 { 0 } else { lo }
     while i < hi && i < len(toks) {
         out.push(toks[i])
         i = d_inc(i)
@@ -95,15 +95,17 @@ pure fn extract_audited_lean_defs(toks List[LeanLexTok]) List[AuditedLeanDef] {
     var out List[AuditedLeanDef] = []
     var i = 0
     while i < len(toks) {
-        if toks[i].is_ident && toks[i].text == "def" && d_inc(i) < len(toks) && toks[d_inc(i)].is_ident {
-            let dname = toks[d_inc(i)].text
+        let ni = d_inc(i)
+        if toks[i].is_ident && toks[i].text == "def" && ni < len(toks) && toks[ni].is_ident {
+            let dname = toks[ni].text
             var pnames List[Text] = []
             var j = d_add(i, 2)
             while j < len(toks) && !toks[j].is_ident && toks[j].text == "(" {
                 match find_matching_close(toks, j) {
                     Some(cidx) => {
-                        if d_inc(j) < cidx && toks[d_inc(j)].is_ident {
-                            pnames.push(toks[d_inc(j)].text)
+                        let nj = d_inc(j)
+                        if nj < cidx && nj < len(toks) && toks[nj].is_ident {
+                            pnames.push(toks[nj].text)
                         }
                         j = d_inc(cidx)
                     }
@@ -178,8 +180,9 @@ pure fn extract_audited_lean_thm(
 ) Result[AuditedLeanThm, Text] {
     var i = 0
     while i < len(toks) {
+        let ni = d_inc(i)
         if toks[i].is_ident && (toks[i].text == "theorem" || toks[i].text == "lemma")
-            && d_inc(i) < len(toks) && toks[d_inc(i)].is_ident && toks[d_inc(i)].text == thm_name {
+            && ni < len(toks) && toks[ni].is_ident && toks[ni].text == thm_name {
             var req_hyps List[Text] = []
             var j = d_add(i, 2)
             while j < len(toks) && !toks[j].is_ident && toks[j].text == "(" {
@@ -191,7 +194,7 @@ pure fn extract_audited_lean_thm(
                 var ci = d_inc(j)
                 var colon_pos = -1
                 var bdepth = 0
-                while ci < cidx {
+                while ci < cidx && ci < len(toks) {
                     if is_open_delim(toks[ci]) { bdepth = d_inc(bdepth) }
                     else if is_close_delim(toks[ci]) { if bdepth > 0 { bdepth = d_dec(bdepth) } }
                     else if bdepth == 0 && !toks[ci].is_ident && toks[ci].text == ":" {
@@ -295,7 +298,7 @@ pure fn resolve_matching_def_call(
 ) Option[AuditedLeanDef] {
     var lo = 0
     var hi = len(rhs_toks)
-    if hi - lo >= 2 && !rhs_toks[lo].is_ident && rhs_toks[lo].text == "(" {
+    if lo < len(rhs_toks) && hi - lo >= 2 && !rhs_toks[lo].is_ident && rhs_toks[lo].text == "(" {
         match find_matching_close(rhs_toks, lo) {
             Some(c) => {
                 if c == hi - 1 {
@@ -306,7 +309,7 @@ pure fn resolve_matching_def_call(
             None => {}
         }
     }
-    if lo >= hi || !rhs_toks[lo].is_ident {
+    if lo < 0 || lo >= hi || lo >= len(rhs_toks) || !rhs_toks[lo].is_ident {
         return None
     }
     let fn_nm = rhs_toks[lo].text
@@ -320,7 +323,9 @@ pure fn resolve_matching_def_call(
     }
     var ai = 0
     while ai < arg_cnt {
-        let at = rhs_toks[d_add(d_inc(lo), ai)]
+        let tidx = d_add(d_inc(lo), ai)
+        if tidx < 0 || tidx >= len(rhs_toks) { return None }
+        let at = rhs_toks[tidx]
         if !at.is_ident || at.text != fd.param_names[ai] {
             return None
         }
@@ -390,15 +395,17 @@ pure fn record_update_field_equals_rhs(
     }
     var pos = d_inc(wi)
     let end_p = len(btoks) - 1
-    while pos < end_p {
-        if !btoks[pos].is_ident || d_inc(pos) >= end_p || btoks[d_inc(pos)].is_ident || btoks[d_inc(pos)].text != ":=" {
+    while pos < end_p && pos < len(btoks) {
+        let npos = d_inc(pos)
+        if !btoks[pos].is_ident || npos >= end_p || npos >= len(btoks) || btoks[npos].is_ident
+            || btoks[npos].text != ":=" {
             return false
         }
         let upd_f = btoks[pos].text
         let val_lo = d_add(pos, 2)
         var val_hi = val_lo
         var vd = 0
-        while val_hi < end_p {
+        while val_hi < end_p && val_hi < len(btoks) {
             if is_open_delim(btoks[val_hi]) { vd = d_inc(vd) }
             else if is_close_delim(btoks[val_hi]) { if vd > 0 { vd = d_dec(vd) } }
             else if vd == 0 && !btoks[val_hi].is_ident && btoks[val_hi].text == "," {

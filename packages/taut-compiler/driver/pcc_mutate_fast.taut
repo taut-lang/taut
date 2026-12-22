@@ -149,7 +149,7 @@ impl PccMutateFast {
             changed = false
             hops = d_inc(hops)
             var i = 0
-            while i < len(fn_decls) {
+            while i < len(fn_decls) && i < len(fn_spans) {
                 let fd = fn_decls[i]
                 if PccMutateFast.list_has_text(keep_names, fd.name) {
                     let (st, en) = fn_spans[i]
@@ -170,7 +170,7 @@ impl PccMutateFast {
         // Build ByteCuts covering excluded sibling functions (including any leading `@attr` lines on them).
         var cuts List[ByteCut] = []
         var fi = 0
-        while fi < len(fn_decls) {
+        while fi < len(fn_decls) && fi < len(fn_spans) {
             if !PccMutateFast.list_has_text(keep_names, fn_decls[fi].name) {
                 let (st0, en0) = fn_spans[fi]
                 var st = st0
@@ -816,7 +816,7 @@ impl PccMutateFast {
             }
             pi = d_inc(pi)
         }
-        if all_scalar {
+        if all_scalar && len(f.params) >= 1 {
             let c0 = PccCexFinder.candidates_for_param(f, f.params[0].ty)
             let c1 = if len(f.params) >= 2 { PccCexFinder.candidates_for_param(f, f.params[1].ty) } else { [0] }
             let c2 = if len(f.params) >= 3 { PccCexFinder.candidates_for_param(f, f.params[2].ty) } else { [0] }
@@ -945,7 +945,7 @@ impl PccMutateFast {
             }
             pi = d_inc(pi)
         }
-        if all_scalar {
+        if all_scalar && len(ofn.params) >= 1 {
             let c0 = PccCexFinder.candidates_for_param(ofn, ofn.params[0].ty)
             let c1 = if len(ofn.params) >= 2 { PccCexFinder.candidates_for_param(ofn, ofn.params[1].ty) } else { [0] }
             let c2 = if len(ofn.params) >= 3 { PccCexFinder.candidates_for_param(ofn, ofn.params[2].ty) } else { [0] }

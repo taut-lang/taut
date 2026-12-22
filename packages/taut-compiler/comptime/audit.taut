@@ -808,6 +808,9 @@ pure fn check_pat_closed(arena syntax.AstArena, pid syntax.PatId, depth Int) Res
     if p.kind.tag() == syntax.PatKind.PatUnquote.tag() {
         return Err(ComptimeError.closure_err("unexpanded `PatUnquote` remained after expansion", p.span))
     }
+    if p.name.contains("__unquote_ident__(") {
+        return Err(ComptimeError.closure_err("unexpanded `unquote_ident(...)` remained in pattern after expansion", p.span))
+    }
     var i = 0
     while i < len(p.sub_pats) {
         check_pat_closed(arena, p.sub_pats[i], ct_step_inc(depth))?
@@ -1038,7 +1041,9 @@ pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
             syntax.PatKind.PatUnquote => true
             syntax.PatKind.PatWild | syntax.PatKind.PatIdent | syntax.PatKind.PatInt | syntax.PatKind.PatBool
                 | syntax.PatKind.PatStr | syntax.PatKind.PatRange | syntax.PatKind.PatTuple | syntax.PatKind.PatVariant
-                | syntax.PatKind.PatRecord | syntax.PatKind.PatOr | syntax.PatKind.PatBind => p.name.starts_with("__unquote")
+                | syntax.PatKind.PatRecord | syntax.PatKind.PatOr | syntax.PatKind.PatBind => {
+                p.name.starts_with("__unquote") || p.name.contains("__unquote_ident__(")
+            }
         }
         if p_needs {
             return true

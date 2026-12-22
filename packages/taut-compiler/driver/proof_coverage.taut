@@ -42,15 +42,40 @@ impl CoverageGapReason {
     }
 }
 
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ProofStrength {
+    ExactAutoContract = 0
+    TransparentDef = 1
+    ExternalLeanExact = 2
+    ExternalLeanWeakened = 3
+    Unproved = 4
+}
+
+impl ProofStrength {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            ProofStrength.ExactAutoContract => "ExactAutoContract"
+            ProofStrength.TransparentDef => "TransparentDef"
+            ProofStrength.ExternalLeanExact => "ExternalLeanExact"
+            ProofStrength.ExternalLeanWeakened => "ExternalLeanWeakened"
+            ProofStrength.Unproved => "Unproved"
+        }
+    }
+}
+
 pub record ProofCoverageEntry {
     pub root_id Text, pub fn_name Text, pub file Text, pub line Int
-    pub bucket ProofCoverageBucket, pub endpoint Text, pub gap_reason CoverageGapReason, pub solvers Text
+    pub bucket ProofCoverageBucket, pub is_transparent_pure Bool, pub proof_strength ProofStrength
+    pub endpoint Text, pub gap_reason CoverageGapReason, pub solvers Text
     pub lean_pin_file Text, pub lean_pin_thm Text, pub lean_pin_sha256 Text, pub detail Text
 }
 
 pub record ProofCoverageReport {
-    pub target Text, pub total_fns Int, pub auto_proved Int, pub transparent_pure_defs Int
-    pub external_lean Int, pub needs_proof Int, pub entries List[ProofCoverageEntry]
+    pub target Text, pub total_fns Int, pub auto_proved Int, pub exact_auto_contracts Int
+    pub transparent_pure_defs Int, pub external_lean Int, pub external_lean_exact Int
+    pub external_lean_weakened Int, pub needs_proof Int, pub entries List[ProofCoverageEntry]
     pub full_coverage_ok Bool, pub gate_detail Text
 }
 
@@ -63,15 +88,25 @@ impl ProofCoverageReport {
     pub pure fn render_markdown(self) Text {
         let b = text.TextBuilder.new(); let d = if self.total_fns > 0 { self.total_fns } else { 1 }
         b.push_line("### Proof Coverage Report — `" ++ self.target ++ "`")
-        b.push_line("- Total functions: **" ++ text.from_int(self.total_fns) ++ "** | `AutoProvedByKernel`: **" ++ text.from_int(self.auto_proved) ++ "** (" ++ text.from_int((self.auto_proved * 100) / d) ++ "%, incl. " ++ text.from_int(self.transparent_pure_defs) ++ " `transparent_pure_def`) | `ExternalLeanProved`: **" ++ text.from_int(self.external_lean) ++ "** (" ++ text.from_int((self.external_lean * 100) / d) ++ "%) | `NeedsProofOrSpec`: **" ++ text.from_int(self.needs_proof) ++ "** (" ++ text.from_int((self.needs_proof * 100) / d) ++ "%)")
+        b.push_line(
+            "- Total functions: **" ++ text.from_int(self.total_fns)
+            ++ "** | `AutoProvedByKernel`: **" ++ text.from_int(self.auto_proved) ++ "** ("
+            ++ text.from_int((self.auto_proved * 100) / d) ++ "%, exact="
+            ++ text.from_int(self.exact_auto_contracts) ++ ", incl. "
+            ++ text.from_int(self.transparent_pure_defs) ++ " `transparent_pure_def`) | `ExternalLeanProved`: **"
+            ++ text.from_int(self.external_lean) ++ "** (" ++ text.from_int((self.external_lean * 100) / d)
+            ++ "%, exact=" ++ text.from_int(self.external_lean_exact) ++ ", weakened="
+            ++ text.from_int(self.external_lean_weakened) ++ ") | `NeedsProofOrSpec`: **"
+            ++ text.from_int(self.needs_proof) ++ "** (" ++ text.from_int((self.needs_proof * 100) / d) ++ "%)"
+        )
         b.push_line("- `--require-full-coverage`: " ++ self.gate_detail ++ "\n")
-        b.push_line("| Root | Bucket | Function | Line | Endpoint / Gap | Solvers / Detail |\n|---|---|---|---|---|---|")
+        b.push_line("| Root | Bucket | Strength | Function | Line | Endpoint / Gap | Solvers / Detail |\n|---|---|---|---|---|---|---|")
         var i = 0
         while i < len(self.entries) {
             let e = self.entries[i]
             let ep = if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() { e.gap_reason.slug() } else { e.endpoint }
             let pre = if e.bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag() { e.solvers ++ " — " } else { "" }
-            b.push_line("| " ++ e.root_id ++ " | " ++ e.bucket.label() ++ " | `" ++ e.fn_name ++ "` | " ++ text.from_int(e.line) ++ " | " ++ ep ++ " | " ++ pre ++ e.detail ++ " |")
+            b.push_line("| " ++ e.root_id ++ " | " ++ e.bucket.label() ++ " | " ++ e.proof_strength.label() ++ " | `" ++ e.fn_name ++ "` | " ++ text.from_int(e.line) ++ " | " ++ ep ++ " | " ++ pre ++ e.detail ++ " |")
             i = d_inc(i)
         }
         b.finish()
@@ -81,10 +116,39 @@ impl ProofCoverageReport {
         var items List[json.JsonValue] = []; var i = 0
         while i < len(self.entries) {
             let e = self.entries[i]
-            items.push(json.JsonValue.object().set("root_id", json.JStr(e.root_id)).set("fn_name", json.JStr(e.fn_name)).set("file", json.JStr(e.file)).set("line", json.JInt(e.line)).set("bucket", json.JStr(e.bucket.label())).set("endpoint", json.JStr(e.endpoint)).set("gap_reason", json.JStr(e.gap_reason.slug())).set("solvers", json.JStr(e.solvers)).set("lean_pin_file", json.JStr(e.lean_pin_file)).set("lean_pin_thm", json.JStr(e.lean_pin_thm)).set("lean_pin_sha256", json.JStr(e.lean_pin_sha256)).set("detail", json.JStr(e.detail)))
+            items.push(
+                json.JsonValue.object()
+                .set("root_id", json.JStr(e.root_id))
+                .set("fn_name", json.JStr(e.fn_name))
+                .set("file", json.JStr(e.file))
+                .set("line", json.JInt(e.line))
+                .set("bucket", json.JStr(e.bucket.label()))
+                .set("is_transparent_pure", json.JBool(e.is_transparent_pure))
+                .set("proof_strength", json.JStr(e.proof_strength.label()))
+                .set("endpoint", json.JStr(e.endpoint))
+                .set("gap_reason", json.JStr(e.gap_reason.slug()))
+                .set("solvers", json.JStr(e.solvers))
+                .set("lean_pin_file", json.JStr(e.lean_pin_file))
+                .set("lean_pin_thm", json.JStr(e.lean_pin_thm))
+                .set("lean_pin_sha256", json.JStr(e.lean_pin_sha256))
+                .set("detail", json.JStr(e.detail))
+            )
             i = d_inc(i)
         }
-        json.JsonValue.object().set("format", json.JStr("taut-proof-coverage-v1")).set("target", json.JStr(self.target)).set("total_fns", json.JInt(self.total_fns)).set("auto_proved", json.JInt(self.auto_proved)).set("transparent_pure_defs", json.JInt(self.transparent_pure_defs)).set("external_lean", json.JInt(self.external_lean)).set("needs_proof", json.JInt(self.needs_proof)).set("full_coverage_ok", json.JBool(self.full_coverage_ok)).set("gate_detail", json.JStr(self.gate_detail)).set("entries", json.JArr(items))
+        json.JsonValue.object()
+        .set("format", json.JStr("taut-proof-coverage-v1"))
+        .set("target", json.JStr(self.target))
+        .set("total_fns", json.JInt(self.total_fns))
+        .set("auto_proved", json.JInt(self.auto_proved))
+        .set("exact_auto_contracts", json.JInt(self.exact_auto_contracts))
+        .set("transparent_pure_defs", json.JInt(self.transparent_pure_defs))
+        .set("external_lean", json.JInt(self.external_lean))
+        .set("external_lean_exact", json.JInt(self.external_lean_exact))
+        .set("external_lean_weakened", json.JInt(self.external_lean_weakened))
+        .set("needs_proof", json.JInt(self.needs_proof))
+        .set("full_coverage_ok", json.JBool(self.full_coverage_ok))
+        .set("gate_detail", json.JStr(self.gate_detail))
+        .set("entries", json.JArr(items))
     }
 
     pub pure fn to_json(self) Text { self.to_json_value().stringify() }
@@ -153,14 +217,15 @@ record CovCtx {
 }
 
 impl CovMeta {
-    pure fn auto(self, ep Text, slv Text, det Text) ProofCoverageEntry {
-        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.AutoProvedByKernel, endpoint = ep, gap_reason = CoverageGapReason.GapNone, solvers = slv, lean_pin_file = "", lean_pin_thm = "", lean_pin_sha256 = "", detail = det }
+    pure fn auto(self, ep Text, slv Text, is_tr Bool, det Text) ProofCoverageEntry {
+        let strength = if is_tr { ProofStrength.TransparentDef } else { ProofStrength.ExactAutoContract }
+        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.AutoProvedByKernel, is_transparent_pure = is_tr, proof_strength = strength, endpoint = ep, gap_reason = CoverageGapReason.GapNone, solvers = slv, lean_pin_file = "", lean_pin_thm = "", lean_pin_sha256 = "", detail = det }
     }
-    pure fn ext(self, pf Text, th Text, sha Text, det Text) ProofCoverageEntry {
-        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.ExternalLeanProved, endpoint = "Lean4Pin", gap_reason = CoverageGapReason.GapNone, solvers = "LeanStaticAuditor(0-sorry)+SHA256", lean_pin_file = pf, lean_pin_thm = th, lean_pin_sha256 = sha, detail = det }
+    pure fn ext(self, pf Text, th Text, sha Text, strength ProofStrength, det Text) ProofCoverageEntry {
+        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.ExternalLeanProved, is_transparent_pure = false, proof_strength = strength, endpoint = "Lean4Pin", gap_reason = CoverageGapReason.GapNone, solvers = "LeanStaticAuditor(0-sorry)+SHA256", lean_pin_file = pf, lean_pin_thm = th, lean_pin_sha256 = sha, detail = det }
     }
     pure fn gap(self, r CoverageGapReason, det Text) ProofCoverageEntry {
-        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.NeedsProofOrSpec, endpoint = "none", gap_reason = r, solvers = "none", lean_pin_file = "", lean_pin_thm = "", lean_pin_sha256 = "", detail = det }
+        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.NeedsProofOrSpec, is_transparent_pure = false, proof_strength = ProofStrength.Unproved, endpoint = "none", gap_reason = r, solvers = "none", lean_pin_file = "", lean_pin_thm = "", lean_pin_sha256 = "", detail = det }
     }
 }
 
@@ -229,7 +294,13 @@ pure fn cov_one(a sx.AstArena, stmts List[sx.StmtId]) Option[sx.ExprId] {
     match tv.arena_get_stmt(a, stmts[0]) { Some(st) => if st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) && st.expr.is_some() { Some(st.expr) } else { None }, None => None }
 }
 pure fn cov_unw(a sx.AstArena, eid sx.ExprId) sx.ExprId {
-    match tv.arena_get_expr(a, eid) { Some(en) => if cov_ek(en, sx.ExprKind.ExBlock) { cov_one(a, en.stmts) ?? eid } else { eid }, None => eid }
+    match tv.arena_get_expr(a, eid) {
+        Some(en) => if cov_ek(en, sx.ExprKind.ExBlock) {
+            let r = cov_one(a, en.stmts) ?? eid
+            sx.ExprId.from(if r.raw() >= 0 { r.raw() } else { 0 })
+        } else { eid }
+        None => eid
+    }
 }
 pure fn cov_path(a sx.AstArena, eid sx.ExprId, d Int) Bool {
     if !eid.is_some() || d > 6 { return false }
@@ -786,8 +857,19 @@ fn cov_walk_up(start Text, rel Text, max_up Int) Option[Text] {
 
 pub record ProofCoverageReporter {}
 
+fn cov_target_dir(target Text) Text {
+    let norm = loader.PathUtil.normalize(target)
+    if fs.is_dir(norm) { norm } else { loader.PathUtil.parent_dir(norm) }
+}
+
 impl ProofCoverageReporter {
-    pub fn audit_external_lean_pin(root Text, fdir Text, pin Text, thm Text) Result[(Text, Text), Text] {
+    pub fn audit_external_lean_pin_with_strength(
+        root Text,
+        fdir Text,
+        pin Text,
+        thm Text,
+        fn_name Text
+    ) Result[(Text, Text, ProofStrength), Text] {
         if pin.is_empty() || thm.is_empty() || pin.contains("..") || pin.contains("\\") {
             return Err("invalid external Lean pin `" ++ pin ++ "`")
         }
@@ -797,14 +879,21 @@ impl ProofCoverageReporter {
         let lsrc = match fs.read(cand) { Ok(s) => s, Err(e) => { return Err("failed to read `" ++ cand ++ "`: " ++ e.message()) } }
         let sha = CompilerPipeline.sha256_hex_bytes(lsrc.to_bytes()); let toks = LeanStaticAuditor.tokenize(lsrc)?
         match LeanStaticAuditor.scan_forbidden_tokens(toks) { Some(bad) => { return Err("external Lean pin rejected: " ++ bad) }, None => {} }
-        discard LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, thm)?; Ok((cand, sha))
+        let prop_text = LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, thm)?
+        let strength = LeanStaticAuditor.classify_external_lean_strength(toks, prop_text, fn_name, thm)
+        Ok((cand, sha, strength))
+    }
+
+    pub fn audit_external_lean_pin(root Text, fdir Text, pin Text, thm Text) Result[(Text, Text), Text] {
+        let (cand, sha, _) = ProofCoverageReporter.audit_external_lean_pin_with_strength(root, fdir, pin, thm, "")?
+        Ok((cand, sha))
     }
 
     pub fn analyze_file(path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
         let raw = CompilerPipeline.bundle_source_with_local_imports(path)?
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw)?
         var rep = tv.PureVerifier.check_parsed(parsed, src, opts.strict_overflow); var off = 0
-        let fdir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(path))
+        let fdir = cov_target_dir(path)
         let has_pkg = fs.is_file(loader.PathUtil.join(fdir, "taut.toml"))
         var sib_srcs List[Text] = []
         if has_pkg {
@@ -928,7 +1017,7 @@ impl ProofCoverageReporter {
         rep tv.VerifyReport,
         off Int
     ) ProofCoverageReport {
-        let fdir = loader.PathUtil.parent_dir(target)
+        let fdir = cov_target_dir(target)
         let root = match cov_walk_up(fdir, "AGENTS.md", 10) {
             Some(p) => loader.PathUtil.parent_dir(p)
             None => match cov_walk_up(env.Env.cwd(), "AGENTS.md", 10) {
@@ -986,7 +1075,7 @@ impl ProofCoverageReporter {
     pub fn analyze_source(target Text, src Text, root Text, strict_ov Bool) Result[ProofCoverageReport, Text] {
         let (exp, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
         let rep = tv.PureVerifier.check_parsed(parsed, exp, strict_ov)
-        let fdir = loader.PathUtil.parent_dir(target)
+        let fdir = cov_target_dir(target)
         let eps = ReceiptPropertyBuilder.collect_property_endpoints(rep, false, false, false)
         let pfns = ProofCoverageReporter.collect_proved_fns(
             parsed.arena, parsed.program.decls, eps, root, fdir, rep.ok,
@@ -1125,9 +1214,10 @@ impl ProofCoverageReporter {
     }
 
     fn analyze_ctx(ctx CovCtx, ds List[sx.DeclId]) ProofCoverageReport {
-        var entries List[ProofCoverageEntry] = []; var ac = 0; var tc = 0; var ec = 0; var nc = 0; var di = 0
+        var entries List[ProofCoverageEntry] = []; var ac = 0; var eac = 0; var tc = 0; var ec = 0; var elex = 0; var elwk = 0; var nc = 0; var di = 0
         while di < len(ds) {
-            let nxt = if d_inc(di) < len(ds) { match tv.arena_get_decl(ctx.arena, ds[d_inc(di)]) { Some(x) => x.span.line, None => 0 } } else { 0 }
+            let ndi = d_inc(di)
+            let nxt = if ndi < len(ds) { match tv.arena_get_decl(ctx.arena, ds[ndi]) { Some(x) => x.span.line, None => 0 } } else { 0 }
             let d = match tv.arena_get_decl(ctx.arena, ds[di]) { Some(v) => v, None => { di = d_inc(di); continue } }
             if cov_is_fn(d) {
                 if d.name == "main" {
@@ -1141,7 +1231,8 @@ impl ProofCoverageReporter {
             } else if d.kind.tag() == sx.DeclKind.DkImpl.tag() {
                 var mi = 0
                 while mi < len(d.methods) {
-                    let mn = if d_inc(mi) < len(d.methods) { match tv.arena_get_decl(ctx.arena, d.methods[d_inc(mi)]) { Some(x) => x.span.line, None => nxt } } else { nxt }
+                    let nmi = d_inc(mi)
+                    let mn = if nmi < len(d.methods) { match tv.arena_get_decl(ctx.arena, d.methods[nmi]) { Some(x) => x.span.line, None => nxt } } else { nxt }
                     let md = match tv.arena_get_decl(ctx.arena, d.methods[mi]) { Some(v) => v, None => { mi = d_inc(mi); continue } }
                     if cov_is_fn(md) {
                         let qn = if !d.target_name.is_empty()
@@ -1160,12 +1251,25 @@ impl ProofCoverageReporter {
             di = d_inc(di)
         }
         var k = 0; while k < len(entries) {
-            match entries[k].bucket { ProofCoverageBucket.AutoProvedByKernel => { ac = d_inc(ac); if entries[k].detail.contains("transparent_pure_def") { tc = d_inc(tc) } }, ProofCoverageBucket.ExternalLeanProved => { ec = d_inc(ec) }, ProofCoverageBucket.NeedsProofOrSpec => { nc = d_inc(nc) } }
+            let e = entries[k]
+            if e.is_transparent_pure { tc = d_inc(tc) }
+            match e.bucket {
+                ProofCoverageBucket.AutoProvedByKernel => { ac = d_inc(ac) }
+                ProofCoverageBucket.ExternalLeanProved => { ec = d_inc(ec) }
+                ProofCoverageBucket.NeedsProofOrSpec => { nc = d_inc(nc) }
+            }
+            match e.proof_strength {
+                ProofStrength.ExactAutoContract => { eac = d_inc(eac) }
+                ProofStrength.TransparentDef => {}
+                ProofStrength.ExternalLeanExact => { elex = d_inc(elex) }
+                ProofStrength.ExternalLeanWeakened => { elwk = d_inc(elwk) }
+                ProofStrength.Unproved => {}
+            }
             k = d_inc(k)
         }
         let tot = len(entries); let ok = tot > 0 && nc == 0 && d_add(ac, ec) == tot
         let msg = if tot == 0 { "FAIL-CLOSED: vacuous 0/0 module rejected by `--require-full-coverage`" } else if nc > 0 { "FAIL-CLOSED: " ++ text.from_int(nc) ++ "/" ++ text.from_int(tot) ++ " function(s) in `NeedsProofOrSpec` rejected by `--require-full-coverage`" } else { "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + " ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)" }
-        ProofCoverageReport { target = ctx.target, total_fns = tot, auto_proved = ac, transparent_pure_defs = tc, external_lean = ec, needs_proof = nc, entries, full_coverage_ok = ok, gate_detail = msg }
+        ProofCoverageReport { target = ctx.target, total_fns = tot, auto_proved = ac, exact_auto_contracts = eac, transparent_pure_defs = tc, external_lean = ec, external_lean_exact = elex, external_lean_weakened = elwk, needs_proof = nc, entries, full_coverage_ok = ok, gate_detail = msg }
     }
 
     /// Sound audit of `fn main()`:
@@ -1256,8 +1360,14 @@ impl ProofCoverageReporter {
         match cov_lean_pin(ctx.arena, d.attrs) {
             Some(Err(e)) => { return m.gap(CoverageGapReason.BrokenExternalLeanPin, e) }
             Some(Ok((pr, th))) => {
-                return match ProofCoverageReporter.audit_external_lean_pin(ctx.root, ctx.fdir, pr, th) {
-                    Ok((_, sha)) => if vs.bad_cl > 0 { m.gap(CoverageGapReason.UnprovedObligation, "Taut contract refuted/unproved despite external Lean pin") } else { m.ext(pr, th, sha, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "...)") }
+                return match ProofCoverageReporter.audit_external_lean_pin_with_strength(
+                    ctx.root,
+                    ctx.fdir,
+                    pr,
+                    th,
+                    d.name
+                ) {
+                    Ok((_, sha, strength)) => if vs.bad_cl > 0 { m.gap(CoverageGapReason.UnprovedObligation, "Taut contract refuted/unproved despite external Lean pin") } else { m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")") }
                     Err(e) => m.gap(CoverageGapReason.BrokenExternalLeanPin, e)
                 }
             }
@@ -1273,31 +1383,32 @@ impl ProofCoverageReporter {
             }
             let det = "explicit `ensures` proved (" ++ text.from_int(vs.ok_cl) ++ " clause(s))"
             return match ReceiptPropertyBuilder.fn_best_spec_endpoint(ctx.eps, qn, d.name) {
-                Some(pe) => (CovMeta { rid = pe.root_id, qn, file = ctx.target, line = d.span.line }).auto(match pe.endpoint_option() { Some(ep) => ep.label(), None => "hir" }, pe.solver_kind.label(), det)
-                None => m.auto("hir", "l0_interval", det)
+                Some(pe) => (CovMeta { rid = pe.root_id, qn, file = ctx.target, line = d.span.line }).auto(match pe.endpoint_option() { Some(ep) => ep.label(), None => "hir" }, pe.solver_kind.label(), false, det)
+                None => m.auto("hir", "l0_interval", false, det)
             }
         }
         let is_priv = d.vis.tag() == sx.VisKind.VisPrivate.tag()
         if is_priv && !vs.has_diag && vs.bad_cl == 0 && !sc.has_loop && vs.synth_priv {
             let sd = "synthesized private-helper spec (transparent_pure_def)"
-            return m.auto("CompositionalSpec", "FnSummaryAnalyzer+L0", sd)
+            return m.auto("CompositionalSpec", "FnSummaryAnalyzer+L0", true, sd)
         }
         let tp = "TransparentPureDef"; let ts = "TransparentPure+L0"
         if !vs.has_diag && vs.bad_cl == 0 && !tv.attrs_has(d.attrs, "verify.opaque") && !has_inout && !sc.has_loop
             && !sc.has_mut_io_rec && !vs.has_io {
-            if is_priv { return m.auto(tp, ts, "transparent_pure_def: private helper") }
-            match cov_pub_transparent(ctx.arena, d, ctx.proved_fns) { Some(k) => { return m.auto(tp, ts, "transparent_pure_def: " ++ k) }, None => {} }
+            if is_priv { return m.auto(tp, ts, true, "transparent_pure_def: private helper") }
+            match cov_pub_transparent(ctx.arena, d, ctx.proved_fns) { Some(k) => { return m.auto(tp, ts, true, "transparent_pure_def: " ++ k) }, None => {} }
         }
         if !is_priv && d.is_pure && !vs.has_diag && vs.bad_cl == 0 && !tv.attrs_has(d.attrs, "verify.opaque")
             && !has_inout && !sc.has_unproved_loop && !sc.has_io_or_rec && !vs.has_io
             && cov_ret_is_text_or_json(ctx.arena, d.ret_ty) && cov_fmt_stmts(ctx.arena, d.body, ctx.proved_fns, 0) {
-            return m.auto(tp, ts, "transparent_pure_def: pure formatter")
+            return m.auto(tp, ts, true, "transparent_pure_def: pure formatter")
         }
         if is_priv && d.is_pure && !vs.has_diag && vs.bad_cl == 0 && !tv.attrs_has(d.attrs, "verify.opaque")
             && !has_inout && sc.has_loop && !sc.has_unproved_loop && !sc.has_io_or_rec && !vs.has_io {
             return m.auto(
                 "AutoCountedLoop",
                 "L0CountedLoop+Farkas",
+                true,
                 "transparent_pure_def: private counted-scan helper"
             )
         }
@@ -1307,6 +1418,7 @@ impl ProofCoverageReporter {
             return m.auto(
                 "AutoBoundedRec",
                 "L0BoundedRec+Farkas",
+                true,
                 "transparent_pure_def: private bounded-recursion helper"
             )
         }

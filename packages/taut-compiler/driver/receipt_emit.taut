@@ -17,6 +17,12 @@ import taut_verify_pure
 
 const RECEIPT_MAX_DEPTH Int = 256
 
+pure fn receipt_clamp_nonneg(v Int) Int
+    ensures result >= 0
+{
+    if v < 0 { 0 } else { v }
+}
+
 pub record DriverReceiptResult {
     pub receipt_json             Text
     pub verdict                  taut_kernel.ReceiptVerdict
@@ -649,14 +655,15 @@ impl ReceiptEmitter {
         } else {
             0
         }
-        let expected_obl = if skip_verify { 0 } else {
-            cov_stamp.adjust_zero_obl(d_add(d_add(total_clauses, extra_safety), if c_refuted == 0 { raw_failed } else { 0 }), rep.ok)
-        }
+        let expected_obl = receipt_clamp_nonneg(if skip_verify { 0 } else {
+                cov_stamp.adjust_zero_obl(d_add(d_add(total_clauses, extra_safety), if c_refuted == 0 { raw_failed } else { 0 }), rep.ok)
+        })
         let generated_obl = expected_obl
-        let verified_obl = if skip_verify { 0 } else {
+        let verified_raw = if skip_verify { 0 } else {
             let v_eff = cov_stamp.adjust_zero_obl(d_add(c_proved, extra_safety), rep.ok)
             if v_eff > generated_obl { generated_obl } else { v_eff }
         }
+        let verified_obl = receipt_clamp_nonneg(if verified_raw > expected_obl { expected_obl } else { verified_raw })
         unspec_pub_fns = cov_stamp.filter_unspec_pub_fns(unspec_pub_fns)
 
         let front_layer = taut_kernel.CanonicalLayer.FrontendSmt

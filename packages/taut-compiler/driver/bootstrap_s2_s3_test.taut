@@ -170,6 +170,49 @@ fn test_genuine_s2_to_s3_bootstrap_fixed_point_witness() {
         }
     }
 
+    // 5b. Canonical file-entry (`cli.taut`) vs package-entry (`driver`) parity on real production CLI
+    let bp_file = match CompilerPipeline.bundle_entry_path(cli_path, "", false) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("bundle cli.taut error: " ++ e)
+            remove_temp_dir_best_effort(s2_dir)
+            assert false
+            return
+        }
+    }
+    let bp_pkg = match CompilerPipeline.bundle_entry_path(ddir, "", false) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("bundle driver pkg error: " ++ e)
+            remove_temp_dir_best_effort(s2_dir)
+            assert false
+            return
+        }
+    }
+    assert bp_file.pkg_name == "taut_compiler_driver"
+    assert bp_pkg.pkg_name == bp_file.pkg_name
+    assert bp_pkg.files_bundled == bp_file.files_bundled
+    assert bp_pkg.modules_loaded == bp_file.modules_loaded
+    assert bp_pkg.source == bp_file.source
+
+    let kdir = loader.PathUtil.join(loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(ddir)), "taut-kernel")
+    let kmain = loader.PathUtil.join(kdir, "main.taut")
+    if fs.is_file(kmain) {
+        let chk_file = process.Process.spawn_capture(s2_bin, ["check", "--allow-partial-coverage", kmain])
+        let chk_pkg = process.Process.spawn_capture(s2_bin, ["check", "--allow-partial-coverage", kdir])
+        if !chk_file.is_ok() || !chk_pkg.is_ok() {
+            io.println("S2 check taut-kernel file/pkg failed:\nfile: " ++ chk_file.stderr ++ chk_file.stdout ++ "\npkg: " ++ chk_pkg.stderr ++ chk_pkg.stdout)
+            remove_temp_dir_best_effort(s2_dir)
+            assert false
+            return
+        }
+        let fl = chk_file.stdout.lines()
+        let pl = chk_pkg.stdout.lines()
+        assert len(fl) > 0 && len(pl) > 0
+        assert fl[0].starts_with("PASS (")
+        assert pl[0] == fl[0]
+    }
+
     // 6. CLI `--s2-compiler` subcommand integration
     assert TautcDriver.run_argv(["bootstrap-check", kernel_path, "--s2-compiler", s2_bin, "--allow-partial-coverage", "--opt", "O2"]) == 0
 

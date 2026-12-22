@@ -436,7 +436,7 @@ impl PccCexFinder {
                 var oi = 0
                 while oi < len(order) {
                     let k = order[oi]
-                    if PccCexFinder.eval_contract_bool(a, enss[k], bds, 0) == Some(false) {
+                    if k >= 0 && k < len(enss) && PccCexFinder.eval_contract_bool(a, enss[k], bds, 0) == Some(false) {
                         let eb = text.TextBuilder.new()
                         PccCexFinder.format_assert_expr(a, enss[k], eb, 0)
                         return Some(eb.finish())
@@ -475,9 +475,10 @@ impl PccCexFinder {
         let (reqs, enss) = PccCexFinder.split_clauses(src, a, d)
         let t_ens = if tm.vc.kind.tag() == mir.VcOriginKind.VcEnsures.tag() { Some(tm.vc.index) } else { None }
 
+        if len(ptys) == 0 { return None }
         let c0 = PccCexFinder.candidates_for_param(f, ptys[0])
-        let c1 = if len(f.params) >= 2 { PccCexFinder.candidates_for_param(f, ptys[1]) } else { [0] }
-        let c2 = if len(f.params) >= 3 { PccCexFinder.candidates_for_param(f, ptys[2]) } else { [0] }
+        let c1 = if len(f.params) >= 2 && len(ptys) >= 2 { PccCexFinder.candidates_for_param(f, ptys[1]) } else { [0] }
+        let c2 = if len(f.params) >= 3 && len(ptys) >= 3 { PccCexFinder.candidates_for_param(f, ptys[2]) } else { [0] }
         var found_vals List[Int] = []; var found_assert = ""; var evals = 0
         var i = 0
         while i < len(c0) && found_assert.is_empty() && evals < 512 {
@@ -828,7 +829,7 @@ impl PccCliRunner {
             let row = probes[pi]
             var bds List[(Text, Int)] = []; var in_rng = true
             var ai = 0
-            while ai < len(row) && ai < len(ptys) {
+            while ai < len(row) && ai < len(ptys) && ai < len(f.params) {
                 let v = row[ai]
                 if ptys[ai].kind.is_narrow_int()
                     && (v < ptys[ai].kind.int_min_i64() || v > ptys[ai].kind.int_max_i64()) {
@@ -896,7 +897,7 @@ impl PccCliRunner {
                 taut_calls.push("    io.println(\"OUT:\" ++ text.from_int(" ++ fm.fn_name ++ "(")
                 lean_calls.push("#eval IO.println s!\"OUT:{" ++ fm.lean_fn_name)
                 var ai = 0
-                while ai < len(row) {
+                while ai < len(row) && ai < len(fm.param_tys) {
                     if ai > 0 { taut_calls.push(", ") }
                     taut_calls.push(PccCexTestSynth.literal_for_mir_type(row[ai], fm.param_tys[ai]))
                     lean_calls.push(if row[ai] < 0 { " (" ++ text.from_int(row[ai]) ++ ")" } else { " " ++ text.from_int(row[ai]) })

@@ -282,9 +282,9 @@ impl CompilerPipeline {
         if fs.is_dir(path) {
             return CompilerPipeline.check_workspace_or_package(path, strict_overflow, std_override)
         }
-        match CompilerPipeline.bundle_source_with_local_imports(path) {
+        match CompilerPipeline.bundle_entry_path(path, std_override, false) {
             Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
-            Ok(bundled) => CompilerPipeline.check_source(bundled, strict_overflow)
+            Ok(bp) => CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
         }
     }
 
@@ -294,12 +294,8 @@ impl CompilerPipeline {
         path Text,
         opts CompileOptions
     ) Result[(CheckSummary, LeanExportResult), Text] {
-        let bundled = if fs.is_dir(path) {
-            let bp = CompilerPipeline.bundle_package_dir(path, opts.std_override, false)?
-            bp.source
-        } else {
-            CompilerPipeline.bundle_source_with_local_imports(path)?
-        }
+        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
+        let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
         let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, opts.strict_overflow)
         let summary = CompilerPipeline.summary_from_report(rep)
@@ -402,7 +398,7 @@ impl CompilerPipeline {
             topo_nodes.push(loader.TopoNode.new(cur, deps))
         }
         // Single-file fast path (preserves exact source text verbatim)
-        if len(visited_paths) == 1 {
+        if len(visited_paths) == 1 && len(visited_srcs) > 0 {
             return Ok(visited_srcs[0])
         }
         // Verify acyclicity across local file imports via pinned `loader.TopoSorter`
@@ -418,7 +414,7 @@ impl CompilerPipeline {
         while oi < len(sorted.order) {
             let target = sorted.order[oi]
             var idx = 0
-            while idx < len(visited_paths) {
+            while idx < len(visited_paths) && idx < len(visited_srcs) {
                 if visited_paths[idx] == target {
                     let lines = visited_srcs[idx].lines()
                     var li = 0
@@ -450,7 +446,7 @@ impl CompilerPipeline {
         while oi < len(sorted.order) {
             let target = sorted.order[oi]
             var idx = 0
-            while idx < len(visited_paths) {
+            while idx < len(visited_paths) && idx < len(visited_srcs) {
                 if visited_paths[idx] == target {
                     let lines = visited_srcs[idx].lines()
                     var li = 0
@@ -765,7 +761,7 @@ impl CompilerPipeline {
         }
         // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed
         let emitter = mir.KbcEmitter.new()
-        let kbc = match emitter.emit_module(m) {
+        let kbc = match emitter.emit_module_for_target(m, target_triple) {
             Ok(bs) => bs
             Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
         }
@@ -789,13 +785,13 @@ impl CompilerPipeline {
     /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + `cc <obj> -o <exe>` to produce
     /// a standalone native executable with ZERO LLVM and ZERO Rust! Supports both `.taut` files and package directories.
     pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
-        let bundled = if fs.is_dir(in_path) {
-            let bp = CompilerPipeline.bundle_package_dir(in_path, opts.std_override, false)?
-            bp.source
+        let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+        let bundled = bp.source
+        let mod_name = if !bp.pkg_name.is_empty() {
+            bp.pkg_name.replace_all("-", "_")
         } else {
-            CompilerPipeline.bundle_source_with_local_imports(in_path)?
+            CompilerPipeline.module_name_from_path(in_path)
         }
-        let mod_name = CompilerPipeline.module_name_from_path(in_path)
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
         let compiled = match CompilerPipeline.compile_source_to_kbc_full(
             mod_name,
@@ -1026,7 +1022,8 @@ impl CompilerPipeline {
     /// Checks a source file (after `comptime` expansion) and emits a canonical fail-closed
     /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--strict-coverage`).
     pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
-        let raw_src = CompilerPipeline.bundle_source_with_local_imports(path)?
+        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
+        let raw_src = bp.source
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw_src)?
         let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, opts.strict_overflow)
         var summary = CompilerPipeline.summary_from_report(rep)

@@ -1537,3 +1537,92 @@ fn test_s8_expr_density_mir_perceus_and_live_kova_native_exec() {
     let bad_enum_int = "@ffi.repr(UInt8)\npub enum A { X = 0 }\npub fn main() Int { if A.X == 0 { 1 } else { 0 } }\n"
     assert mir.AstLowerer.lower_source("bad_enum_int", bad_enum_int).is_err()
 }
+
+@test
+fn test_wave0_text_ordered_cmp_zero_alloc_search_and_std_shims_native_exec() {
+    let src = """
+import std.text
+import std.crypto
+import std.encoding.json
+
+pub const GREETING Text = "hello_taut"
+pub const FLAG_OK Bool = true
+
+pure fn bsearch_text(xs List[Text], key Text) Bool {
+    var lo = 0
+    var hi = len(xs) - 1
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] == key { return true }
+        if xs[mid] < key { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    false
+}
+
+pub fn main() Int {
+    // 1. Lexicographic Text comparisons on freshly allocated heap strings (strcmp, NOT pointer order!)
+    let a = "al" ++ "pha"
+    let b = "be" ++ "ta"
+    let c = "ga" ++ "mma"
+    let d = "st" ++ "ep_dec"
+    let xs = [a, b, c, d]
+    let cmp_ok = (a < b) && (b < c) && (c < d) && !(d < a) && (a <= ("al" ++ "pha")) && (d >= c) && (d > b)
+    let bs_ok = bsearch_text(xs, "st" ++ "ep_dec") && bsearch_text(xs, "al" ++ "pha") && !bsearch_text(xs, "de" ++ "lta")
+
+    // 2. Zero-allocation Text search/prefix/suffix/replace_all/trim/case/parse_int
+    let s = "  Hello, Taut World!  "
+    let t = s.trim()
+    let search_ok = t.starts_with("Hello") && !t.starts_with("World")
+        && t.ends_with("World!") && !t.ends_with("Hello")
+        && t.contains("Taut") && !t.contains("Rust")
+        && (t.find("Taut") ?? -1) == 7
+        && (t.rfind("l") ?? -1) == 15
+        && t.replace_all("World", "Pure") == "Hello, Taut Pure!"
+        && t.replace_all("Missing", "X") == t
+        && t.to_ascii_lower().starts_with("hello")
+        && t.to_ascii_upper().ends_with("WORLD!")
+        && (" -42 ".parse_int() ?? 0) == -42
+        && len("a,bb,ccc".split(",")) == 3
+
+    // 3. Top-level Text/Bool consts + pure SHA-256 + JSON shim round-trip
+    let digest = crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(Bytes.from_text("abc")))
+    let sha_ok = digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let j = json.JsonValue.object().set("k", json.JStr(GREETING)).set("ok", json.JBool(FLAG_OK))
+    let js = j.stringify()
+    let json_ok = match json.JsonValue.parse(js) {
+        Ok(v) => (v.get_str("k") ?? "") == GREETING && (v.get_bool("ok") ?? false)
+        Err(_) => false
+    }
+
+    if cmp_ok && bs_ok && search_ok && sha_ok && json_ok {
+        println("WAVE0_MIR_E2E_OK")
+        return 7
+    }
+    println("WAVE0_MIR_E2E_FAIL")
+    1
+}
+"""
+    var m = match mir.AstLowerer.lower_source("wave0_mir_e2e", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("wave0 MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("wave0 KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("wave0_mir_e2e", kbc)
+    assert rc == 7 && out.contains("WAVE0_MIR_E2E_OK")
+}

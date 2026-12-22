@@ -222,7 +222,22 @@ jobs:
           ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
           "$RUNNER_TEMP/tautc-pure" --self-test
           ./target/release/taut test --backend kova packages/taut-compiler/driver/driver_test.taut
-      - name: Enforce 100% Default-ON Full Proof Coverage Across All 18 `packages/taut-kernel/` Modules
+      - name: True Production CLI (`cli.taut`) S1->S2->S3 Bit-Exact Self-Rebuild & File/Package Parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/tautc-pure" build --allow-partial-coverage --opt O2 \
+            --emit-kbc "$RUNNER_TEMP/cli_s2.kbc" --emit-obj "$RUNNER_TEMP/cli_s2.o" \
+            packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure-s2"
+          "$RUNNER_TEMP/tautc-pure-s2" --self-test
+          "$RUNNER_TEMP/tautc-pure-s2" build --allow-partial-coverage --opt O2 \
+            --emit-kbc "$RUNNER_TEMP/cli_s3.kbc" --emit-obj "$RUNNER_TEMP/cli_s3.o" \
+            packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure-s3"
+          "$RUNNER_TEMP/tautc-pure-s3" --self-test
+          cmp "$RUNNER_TEMP/cli_s2.kbc" "$RUNNER_TEMP/cli_s3.kbc"
+          cmp "$RUNNER_TEMP/cli_s2.o" "$RUNNER_TEMP/cli_s3.o"
+          "$RUNNER_TEMP/tautc-pure-s3" check --allow-partial-coverage packages/taut-compiler/driver
+      - name: Enforce 100% Default-ON Full Proof Coverage Across All 18 `packages/taut-kernel/` Modules (via S3)
         shell: bash
         run: |
           set -euo pipefail
@@ -231,7 +246,7 @@ jobs:
             dep_kernel dep_level euf farkas main receipt \
             receipt_canon receipt_coverage receipt_seal receipt_types \
             spec_mutate trust_report types; do
-            "$RUNNER_TEMP/tautc-pure" check --proof-coverage "packages/taut-kernel/${f}.taut"
+            "$RUNNER_TEMP/tautc-pure-s3" check --proof-coverage "packages/taut-kernel/${f}.taut"
           done
       - name: Verify Pure-Taut Compiler & Kernel Lean 4 Metatheory Workspaces (0 sorry)
         shell: bash

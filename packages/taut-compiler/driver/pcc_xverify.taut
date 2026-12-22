@@ -633,21 +633,23 @@ impl PccMutationAuditor {
         while bi < len(batch_items) && bi < len(outcomes) {
             let orig_i = batch_items[bi].mut_idx
             let oc = outcomes[bi]
-            if !oc.survived {
-                verdicts[orig_i] = MutVerdict.MutKilled
-                details[orig_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
-                witnesses[orig_i] = ""
-            } else if oc.is_equiv {
-                verdicts[orig_i] = MutVerdict.MutEquivalent
-                details[orig_i] = "proved equivalent by batched Lean `omega`"
-                witnesses[orig_i] = ""
-            } else {
-                verdicts[orig_i] = MutVerdict.MutSurvivedWeakSpec
-                if !witnesses[orig_i].is_empty() {
-                    concrete_wits = d_inc(concrete_wits)
-                    details[orig_i] = "SURVIVED & non-equivalent (" ++ witnesses[orig_i] ++ "): weak spec!"
+            if orig_i >= 0 && orig_i < len(verdicts) && orig_i < len(details) && orig_i < len(witnesses) {
+                if !oc.survived {
+                    verdicts[orig_i] = MutVerdict.MutKilled
+                    details[orig_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
+                    witnesses[orig_i] = ""
+                } else if oc.is_equiv {
+                    verdicts[orig_i] = MutVerdict.MutEquivalent
+                    details[orig_i] = "proved equivalent by batched Lean `omega`"
+                    witnesses[orig_i] = ""
                 } else {
-                    details[orig_i] = "SURVIVED & non-equivalent: weak `ensures` spec!"
+                    verdicts[orig_i] = MutVerdict.MutSurvivedWeakSpec
+                    if !witnesses[orig_i].is_empty() {
+                        concrete_wits = d_inc(concrete_wits)
+                        details[orig_i] = "SURVIVED & non-equivalent (" ++ witnesses[orig_i] ++ "): weak spec!"
+                    } else {
+                        details[orig_i] = "SURVIVED & non-equivalent: weak `ensures` spec!"
+                    }
                 }
             }
             bi = d_inc(bi)
@@ -937,7 +939,9 @@ impl PccMutationAuditor {
 
         var all_batch List[BatchMutItem] = []
         ti = 0
-        while ti < n_fns {
+        while ti < n_fns && ti < len(is_cached) && ti < len(target_fns)
+            && ti < len(fn_mut_ids) && ti < len(fn_mut_descs)
+            && ti < len(fn_verdicts) && ti < len(fn_details) && ti < len(fn_witnesses) && ti < len(fn_ckills) {
             if !is_cached[ti] {
                 let tfn = target_fns[ti]
                 let scoped = PccMutateFast.extract_scoped_source(src, tfn)
@@ -964,26 +968,31 @@ impl PccMutationAuditor {
                     let (mid, mdesc, msrc) = muts[mi]
                     ids.push(mid); descs.push(mdesc)
                     vds.push(MutVerdict.MutKilled); dets.push(""); wits.push("")
+                    let cur_m = len(dets) - 1
                     match syntax.Parser.parse_source(msrc) {
-                        Err(pe) => { dets[mi] = "rejected at parse: " ++ pe.message }
+                        Err(pe) => { if cur_m >= 0 && cur_m < len(dets) { dets[cur_m] = "rejected at parse: " ++ pe.message } }
                         Ok(mp) => match mir.AstLowerer.lower_program_with_config(
                             tfn ++ "_" ++ mid, mp.arena, mp.program, mir.MirLowerConfig.default()
                         ) {
-                            Err(le) => { dets[mi] = "rejected at MIR lowering: " ++ le }
+                            Err(le) => { if cur_m >= 0 && cur_m < len(dets) { dets[cur_m] = "rejected at MIR lowering: " ++ le } }
                             Ok(mmir) => match PccMutateFast.falsify_mutant_contract(mmir, tfn, mp.arena, mp.program, msrc) {
                                 Some(cex_r) => {
-                                    dets[mi] = "killed by fast concrete probe (" ++ cex_r ++ ")"
+                                    if cur_m >= 0 && cur_m < len(dets) {
+                                        dets[cur_m] = "killed by fast concrete probe (" ++ cex_r ++ ")"
+                                    }
                                     ckills = d_inc(ckills)
                                 }
                                 None => match mir.HighMirPccExporter.export_pre_rc_module(mmir, mp.arena, mp.program, msrc) {
-                                    Err(pe) => { dets[mi] = "rejected at PCC export: " ++ pe.message }
+                                    Err(pe) => { if cur_m >= 0 && cur_m < len(dets) { dets[cur_m] = "rejected at PCC export: " ++ pe.message } }
                                     Ok(mbundle) => {
                                         var needs_eq = true
                                         match PccMutateFast.find_distinguishing_witness(
                                             scoped_mir, mmir, tfn, orig_parsed.arena, orig_parsed.program, scoped
                                         ) {
                                             Some(wit) => {
-                                                wits[mi] = wit.format_compact()
+                                                if cur_m >= 0 && cur_m < len(wits) {
+                                                    wits[cur_m] = wit.format_compact()
+                                                }
                                                 needs_eq = false
                                             }
                                             None => {}
@@ -1025,21 +1034,24 @@ impl PccMutationAuditor {
             let oc = outcomes[bi]
             let f_i = it.fn_idx
             let m_i = it.mut_idx
-            if !oc.survived {
-                fn_verdicts[f_i][m_i] = MutVerdict.MutKilled
-                fn_details[f_i][m_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
-                fn_witnesses[f_i][m_i] = ""
-            } else if oc.is_equiv {
-                fn_verdicts[f_i][m_i] = MutVerdict.MutEquivalent
-                fn_details[f_i][m_i] = "proved equivalent by batched Lean `omega`"
-                fn_witnesses[f_i][m_i] = ""
-            } else {
-                fn_verdicts[f_i][m_i] = MutVerdict.MutSurvivedWeakSpec
-                let w = fn_witnesses[f_i][m_i]
-                fn_details[f_i][m_i] = if !w.is_empty() {
-                    "SURVIVED & non-equivalent (" ++ w ++ "): weak spec!"
+            if f_i >= 0 && f_i < len(fn_verdicts) && f_i < len(fn_details) && f_i < len(fn_witnesses)
+                && m_i >= 0 && m_i < len(fn_verdicts[f_i]) && m_i < len(fn_details[f_i]) && m_i < len(fn_witnesses[f_i]) {
+                if !oc.survived {
+                    fn_verdicts[f_i][m_i] = MutVerdict.MutKilled
+                    fn_details[f_i][m_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
+                    fn_witnesses[f_i][m_i] = ""
+                } else if oc.is_equiv {
+                    fn_verdicts[f_i][m_i] = MutVerdict.MutEquivalent
+                    fn_details[f_i][m_i] = "proved equivalent by batched Lean `omega`"
+                    fn_witnesses[f_i][m_i] = ""
                 } else {
-                    "SURVIVED & non-equivalent: weak `ensures` spec!"
+                    fn_verdicts[f_i][m_i] = MutVerdict.MutSurvivedWeakSpec
+                    let w = fn_witnesses[f_i][m_i]
+                    fn_details[f_i][m_i] = if !w.is_empty() {
+                        "SURVIVED & non-equivalent (" ++ w ++ "): weak spec!"
+                    } else {
+                        "SURVIVED & non-equivalent: weak `ensures` spec!"
+                    }
                 }
             }
             bi = d_inc(bi)
@@ -1048,13 +1060,16 @@ impl PccMutationAuditor {
         let tot_ms = t_all.elapsed_ms()
         var first_miss = true
         ti = 0
-        while ti < n_fns {
+        while ti < n_fns && ti < len(is_cached) && ti < len(fn_mut_ids) && ti < len(fn_mut_descs)
+            && ti < len(fn_verdicts) && ti < len(fn_details) && ti < len(fn_witnesses)
+            && ti < len(target_fns) && ti < len(fn_ckills) && ti < len(reports) && ti < len(fn_ckeys) {
             if !is_cached[ti] {
                 let n_m = len(fn_mut_ids[ti])
                 var ents List[MutantEntry] = []
                 var k_cnt = 0; var e_cnt = 0; var w_cnt = 0; var cw_cnt = 0
                 var mi = 0
-                while mi < n_m {
+                while mi < n_m && mi < len(fn_mut_descs[ti]) && mi < len(fn_verdicts[ti])
+                    && mi < len(fn_details[ti]) && mi < len(fn_witnesses[ti]) {
                     let vd = fn_verdicts[ti][mi]
                     match vd {
                         MutVerdict.MutKilled => { k_cnt = d_inc(k_cnt) }

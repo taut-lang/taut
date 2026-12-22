@@ -430,7 +430,7 @@ impl PccMutateBatch {
             guard_iters = d_inc(guard_iters)
             var any_active = false
             var ai = 0
-            while ai < n {
+            while ai < n && ai < len(active_v) && ai < len(active_eq) {
                 if active_v[ai] || active_eq[ai] {
                     any_active = true
                     break
@@ -443,7 +443,7 @@ impl PccMutateBatch {
             let fb = text.TextBuilder.new()
             var any_need_tdiv = false
             var tdi = 0
-            while tdi < n {
+            while tdi < n && tdi < len(active_v) && tdi < len(active_eq) && tdi < len(items) {
                 if (active_v[tdi] || active_eq[tdi]) && items[tdi].mut_bundle.has_tdiv {
                     any_need_tdiv = true
                     break
@@ -454,7 +454,7 @@ impl PccMutateBatch {
             fb.push(PccMutateBatch.strip_unused_tdiv_preamble(orig_bundle.eval_lean_source, any_need_tdiv))
             fb.push_line("")
             var ki = 0
-            while ki < n {
+            while ki < n && ki < len(active_v) && ki < len(active_eq) && ki < len(renamed_blocks) && ki < len(items) {
                 if active_v[ki] || active_eq[ki] {
                     let tag = "pm" ++ text.from_int(ki)
                     if active_v[ki] {
@@ -480,62 +480,64 @@ impl PccMutateBatch {
             match PccKernelGate.run_lean_temp(
                 "tautc_pcc_comb", "mut_combined.lean", fb.finish(), find_taut_lean_bin(), ["verify-file", "--strict"]
             ) {
-                Ok((true, _, _)) => {
-                    var si = 0
-                    while si < n {
-                        if active_v[si] {
-                            out[si].survived = true
+                Ok((passed, _, raw_out)) => {
+                    if passed {
+                        var si = 0
+                        while si < n && si < len(active_v) && si < len(active_eq) && si < len(out) {
+                            if active_v[si] {
+                                out[si].survived = true
+                            }
+                            if active_eq[si] {
+                                out[si].survived = true
+                                out[si].is_equiv = true
+                            }
+                            si = d_inc(si)
                         }
-                        if active_eq[si] {
-                            out[si].survived = true
-                            out[si].is_equiv = true
-                        }
-                        si = d_inc(si)
-                    }
-                    break
-                }
-                Ok((false, _, raw_out)) => {
-                    var handled = false
-                    var ci = 0
-                    while ci < n {
-                        if active_v[ci] {
-                            let pfx = "pm" ++ text.from_int(ci) ++ "_" ++ items[ci].lean_fn ++ "_"
-                            if raw_out.contains(pfx) {
-                                out[ci] = BatchMutOutcome {
-                                    survived = false
-                                    is_equiv = false
-                                    fail_thm = items[ci].lean_fn ++ "_ensures"
+                        break
+                    } else {
+                        var handled = false
+                        var ci = 0
+                        while ci < n && ci < len(active_v) && ci < len(active_eq) && ci < len(items) && ci < len(out) {
+                            if active_v[ci] {
+                                let pfx = "pm" ++ text.from_int(ci) ++ "_" ++ items[ci].lean_fn ++ "_"
+                                if raw_out.contains(pfx) {
+                                    out[ci] = BatchMutOutcome {
+                                        survived = false
+                                        is_equiv = false
+                                        fail_thm = items[ci].lean_fn ++ "_ensures"
+                                    }
+                                    active_v[ci] = false
+                                    active_eq[ci] = false
+                                    handled = true
+                                    break
                                 }
+                            }
+                            if active_eq[ci] && raw_out.contains("pcc_mut_equiv_" ++ text.from_int(ci)) {
+                                out[ci].survived = true
+                                out[ci].is_equiv = false
                                 active_v[ci] = false
                                 active_eq[ci] = false
                                 handled = true
                                 break
                             }
+                            ci = d_inc(ci)
                         }
-                        if active_eq[ci] && raw_out.contains("pcc_mut_equiv_" ++ text.from_int(ci)) {
-                            out[ci].survived = true
-                            out[ci].is_equiv = false
-                            active_v[ci] = false
-                            active_eq[ci] = false
-                            handled = true
+                        if !handled {
+                            // Conservative per-item fallback if error message lacked theorem tag
+                            var fi = 0
+                            while fi < n && fi < len(active_v) && fi < len(active_eq) && fi < len(items)
+                                && fi < len(out) {
+                                if active_v[fi] {
+                                    let v = PccKernelGate.verify_bundle_taut_lean(items[fi].mut_bundle, false)
+                                    calls = d_inc(calls)
+                                    out[fi] = BatchMutOutcome { survived = v.ok, is_equiv = false, fail_thm = v.failed_theorem }
+                                    active_v[fi] = false
+                                    active_eq[fi] = false
+                                }
+                                fi = d_inc(fi)
+                            }
                             break
                         }
-                        ci = d_inc(ci)
-                    }
-                    if !handled {
-                        // Conservative per-item fallback if error message lacked theorem tag
-                        var fi = 0
-                        while fi < n {
-                            if active_v[fi] {
-                                let v = PccKernelGate.verify_bundle_taut_lean(items[fi].mut_bundle, false)
-                                calls = d_inc(calls)
-                                out[fi] = BatchMutOutcome { survived = v.ok, is_equiv = false, fail_thm = v.failed_theorem }
-                                active_v[fi] = false
-                                active_eq[fi] = false
-                            }
-                            fi = d_inc(fi)
-                        }
-                        break
                     }
                 }
                 Err(_) => { break }

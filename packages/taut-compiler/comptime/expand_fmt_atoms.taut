@@ -286,7 +286,7 @@ impl ExpandFmt {
                 b.push(")")
             }
             PatVariant => {
-                b.push(p.name)
+                b.push(p.name.replace_all("__unquote_ident__(", "unquote_ident("))
                 if len(p.sub_pats) > 0 {
                     b.push("(")
                     var i = 0
@@ -301,7 +301,7 @@ impl ExpandFmt {
                 }
             }
             PatRecord => {
-                b.push(p.name)
+                b.push(p.name.replace_all("__unquote_ident__(", "unquote_ident("))
                 b.push(" { ")
                 var i = 0
                 while i < len(p.sub_pats) {

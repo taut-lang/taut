@@ -453,6 +453,24 @@ impl SyntaxFmt {
                 }
             }
             ExMatch => {
+                if e.text == "__match_arms_splice" && !e.lhs.is_some() {
+                    var mi = 0
+                    while mi < len(e.arms) {
+                        if mi > 0 { b.push(", ") }
+                        let arm = e.arms[mi]
+                        if arm.pat.is_some() {
+                            SyntaxFmt.fmt_pat(arena, arm.pat, b, step_inc(depth))
+                            if arm.guard.is_some() {
+                                b.push(" if ")
+                                SyntaxFmt.fmt_expr(arena, arm.guard, b, step_inc(depth))
+                            }
+                            b.push(" => ")
+                        }
+                        SyntaxFmt.fmt_expr(arena, arm.body, b, step_inc(depth))
+                        mi = step_inc(mi)
+                    }
+                    return
+                }
                 b.push("match ")
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 b.push(" { ")
@@ -664,7 +682,7 @@ impl SyntaxFmt {
                 b.push(")")
             }
             PatVariant => {
-                b.push(p.name)
+                b.push(p.name.replace_all("__unquote_ident__(", "unquote_ident("))
                 if len(p.sub_pats) > 0 {
                     b.push("(")
                     var i = 0
@@ -677,7 +695,7 @@ impl SyntaxFmt {
                 }
             }
             PatRecord => {
-                b.push(p.name)
+                b.push(p.name.replace_all("__unquote_ident__(", "unquote_ident("))
                 b.push(" { ")
                 var i = 0
                 while i < len(p.sub_pats) {

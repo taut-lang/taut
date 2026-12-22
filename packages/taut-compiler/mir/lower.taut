@@ -12,9 +12,10 @@ pub record LoopTargets {
 }
 
 pub record ConstBinding {
-    pub name Text
-    pub val  Int
-    pub ty   MirType
+    pub name    Text
+    pub val     Int
+    pub str_val Text
+    pub ty      MirType
 }
 
 pub record LocalScopeEntry {
@@ -205,18 +206,11 @@ impl AstLowerer {
             coro_xor_local = MirLocalId.zero()
         }
         lo.register_builtin_enums()
-        match lo.register_decls(prog.decls) {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
-        match lo.maybe_lower_builtin_text_helpers() {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
-        match lo.lower_decls(prog.decls) {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        let std_shim_opt = lo.parse_and_register_std_shims(prog.decls)?
+        discard lo.register_decls(prog.decls)?
+        discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
+        discard lo.lower_registered_std_shims(std_shim_opt)?
+        discard lo.lower_decls(prog.decls)?
         match lo.module.validate_ssa() {
             Ok(_) => Ok(lo.module)
             Err(e) => Err(e)
@@ -239,10 +233,10 @@ impl AstLowerer {
         }
     }
 
-    /// Returns an optional `VerifiedHir` expression type hint for `eid` (`MtUnit` when unset or `ExprId(0)`).
+    /// Returns an optional `VerifiedHir` expression type hint for `eid` (`MtUnit` when unset, disabled, or `ExprId(0)`).
     pub pure fn hint_expr_type(self, eid syntax.ExprId) MirType {
         let raw = eid.raw()
-        if raw > 0 && raw < len(self.expr_hints) {
+        if self.has_hir && raw > 0 && raw < len(self.expr_hints) {
             self.expr_hints[raw]
         } else {
             MirType.unit()
@@ -1048,27 +1042,7 @@ impl AstLowerer {
                             }
                         }
                         syntax.DeclKind.DkConst => {
-                            if d.expr.is_some() {
-                                let eidx = d.expr.raw() - 1
-                                if eidx >= 0 && eidx < len(self.arena.exprs) {
-                                    let en = self.arena.exprs[eidx]
-                                    let cty = if d.ret_ty.is_some() {
-                                        self.resolve_type_id(d.ret_ty)
-                                    } else if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-                                        match self.int_literal_type(en.text, d.expr) {
-                                            Ok(t) => t
-                                            Err(_) => MirType.int64()
-                                        }
-                                    } else {
-                                        MirType.int64()
-                                    }
-                                    self.consts.push(ConstBinding {
-                                            name = d.name
-                                            val = self.try_const_int_expr(en)
-                                            ty = cty
-                                    })
-                                }
-                            }
+                            self.register_const_decl(d)
                         }
                         syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkUnion
                             | syntax.DeclKind.DkTrait | syntax.DeclKind.DkImpl | syntax.DeclKind.DkTypeAlias

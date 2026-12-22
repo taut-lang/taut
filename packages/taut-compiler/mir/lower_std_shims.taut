@@ -1,0 +1,1062 @@
+// packages/taut-compiler/mir/lower_std_shims.taut
+// On-demand Pure-Taut stdlib & POSIX OS shims lazily lowered by `AstLowerer` ONLY when the
+// compiled program imports `std.os.{io,args,env,fs,process}`, `std.crypto`, `std.encoding.json`,
+// or `std.time`. Pure modules that do not import these pay zero compilation or binary overhead.
+
+import std.text
+import taut_compiler.syntax
+
+pub record StdShimNeeds {
+    pub io      Bool
+    pub args    Bool
+    pub env     Bool
+    pub fs      Bool
+    pub process Bool
+    pub crypto  Bool
+    pub json    Bool
+    pub time    Bool
+}
+
+impl StdShimNeeds {
+    pub pure fn any(self) Bool {
+        self.io || self.args || self.env || self.fs || self.process || self.crypto || self.json || self.time
+    }
+}
+
+impl AstLowerer {
+    /// Registers a top-level scalar, boolean, or string `const` declaration.
+    pub pure fn register_const_decl(inout self, d syntax.DeclNode) {
+        if !d.expr.is_some() { return }
+        let eidx = d.expr.raw() - 1
+        if eidx < 0 || eidx >= len(self.arena.exprs) { return }
+        let en = self.arena.exprs[eidx]
+        let is_str = en.kind.tag() == syntax.ExprKind.ExStr.tag() || en.kind.tag() == syntax.ExprKind.ExCStr.tag()
+        let cty = if d.ret_ty.is_some() {
+            self.resolve_type_id(d.ret_ty)
+        } else if is_str {
+            MirType.text_ty()
+        } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            MirType.bool_ty()
+        } else if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            match self.int_literal_type(en.text, d.expr) {
+                Ok(t) => t
+                Err(_) => MirType.int64()
+            }
+        } else {
+            MirType.int64()
+        }
+        let cval = if is_str {
+            0
+        } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            if en.text == "true" { 1 } else { 0 }
+        } else {
+            self.try_const_int_expr(en)
+        }
+        self.consts.push(ConstBinding {
+                name = d.name
+                val = cval
+                str_val = if is_str { en.text } else { "" }
+                ty = cty
+        })
+    }
+
+    /// Scans top-level `DkImport` declarations to detect which `std.*` runtime shims are required.
+    pub pure fn detect_std_shim_needs(self, decls List[syntax.DeclId]) StdShimNeeds {
+        var n_io = false
+        var n_args = false
+        var n_env = false
+        var n_fs = false
+        var n_proc = false
+        var n_cryp = false
+        var n_json = false
+        var n_time = false
+        var i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(self.arena.decls) {
+                    let d = self.arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        if d.name == "std.os.io" { n_io = true }
+                        else if d.name == "std.os.args" { n_args = true }
+                        else if d.name == "std.os.env" { n_env = true }
+                        else if d.name == "std.os.fs" { n_fs = true }
+                        else if d.name == "std.os.process" { n_proc = true }
+                        else if d.name == "std.crypto" { n_cryp = true }
+                        else if d.name == "std.encoding.json" { n_json = true }
+                        else if d.name == "std.time" { n_time = true }
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        StdShimNeeds {
+            io = n_io
+            args = n_args
+            env = n_env
+            fs = n_fs
+            process = n_proc
+            crypto = n_cryp
+            json = n_json
+            time = n_time
+        }
+    }
+
+    /// Builds the combined Pure-Taut shim source for all requested `std.*` modules.
+    pub pure fn build_std_shim_source(needs StdShimNeeds) Text {
+        let b = text.TextBuilder.new()
+        if needs.io || needs.fs {
+            b.push("extern \"C\" { fn __mir_os_write_fd(fd Int, s Text) Int }\n")
+        }
+        if needs.io {
+            b.push(std_shim_io_src())
+        }
+        if needs.args {
+            b.push(std_shim_args_src())
+        }
+        if needs.env {
+            b.push(std_shim_env_src())
+        }
+        if needs.fs {
+            b.push(std_shim_fs_src())
+        }
+        if needs.process {
+            b.push(std_shim_process_src())
+        }
+        if needs.time {
+            b.push(std_shim_time_src())
+        }
+        if needs.crypto {
+            b.push(std_shim_crypto_src())
+        }
+        if needs.json {
+            b.push(std_shim_json_src())
+        }
+        b.finish()
+    }
+
+    /// Parses requested `std.*` shims and registers their types/signatures BEFORE user `register_decls`
+    /// so user records and signatures resolve `JsonValue`, `FsError`, `CommandOutput`, `Instant`, etc.
+    pub pure fn parse_and_register_std_shims(
+        inout self,
+        decls List[syntax.DeclId]
+    ) Result[Option[syntax.ParseOutput], Text] {
+        let needs = self.detect_std_shim_needs(decls)
+        if !needs.any() {
+            return Ok(None)
+        }
+        let shim_src = AstLowerer.build_std_shim_source(needs)
+        if shim_src.is_empty() {
+            return Ok(None)
+        }
+        match syntax.Parser.parse_source(shim_src) {
+            Err(e) => Err("builtin std shim parse failed: " ++ e.message)
+            Ok(shim) => {
+                let saved_arena = self.arena
+                let saved_hir = self.has_hir
+                self.arena = shim.arena
+                self.has_hir = false
+                match self.register_decls(shim.program.decls) {
+                    Err(e) => {
+                        self.arena = saved_arena
+                        self.has_hir = saved_hir
+                        return Err(e)
+                    }
+                    Ok(_) => {}
+                }
+                self.arena = saved_arena
+                self.has_hir = saved_hir
+                Ok(Some(shim))
+            }
+        }
+    }
+
+    /// Lowers previously registered `std.*` shim function bodies into `self.module`.
+    pub pure fn lower_registered_std_shims(
+        inout self,
+        shim_opt Option[syntax.ParseOutput]
+    ) Result[Bool, Text] {
+        match shim_opt {
+            None => Ok(false)
+            Some(shim) => {
+                let saved_arena = self.arena
+                let saved_hir = self.has_hir
+                self.arena = shim.arena
+                self.has_hir = false
+                match self.lower_decls(shim.program.decls) {
+                    Err(e) => {
+                        self.arena = saved_arena
+                        self.has_hir = saved_hir
+                        return Err(e)
+                    }
+                    Ok(_) => {}
+                }
+                self.arena = saved_arena
+                self.has_hir = saved_hir
+                Ok(true)
+            }
+        }
+    }
+}
+
+pure fn builtin_text_helpers_src() Text {
+    "pure fn __text_eq_at(s Text, off Int, needle Text, nlen Int) Bool {\n"
+        ++ "    var k = 0\n"
+        ++ "    while k < nlen {\n"
+        ++ "        if s.byte_at(off + k) != needle.byte_at(k) { return false }\n"
+        ++ "        k = k + 1\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+        ++ "impl Text {\n"
+        ++ "    pub pure fn trim(self) Text {\n"
+        ++ "        let n = self.len()\n"
+        ++ "        var lo = 0\n"
+        ++ "        while lo < n {\n"
+        ++ "            let c = self.byte_at(lo)\n"
+        ++ "            if c == 32 || c == 9 || c == 10 || c == 13 { lo = lo + 1 } else { break }\n"
+        ++ "        }\n"
+        ++ "        var hi = n\n"
+        ++ "        while hi > lo {\n"
+        ++ "            let c = self.byte_at(hi - 1)\n"
+        ++ "            if c == 32 || c == 9 || c == 10 || c == 13 { hi = hi - 1 } else { break }\n"
+        ++ "        }\n"
+        ++ "        if lo == 0 && hi == n { self } else if lo >= hi { \"\" } else { self.slice(lo, hi) }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn to_ascii_lower(self) Text {\n"
+        ++ "        let n = self.len()\n"
+        ++ "        let tb = TextBuilder.new()\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            let c = self.byte_at(i)\n"
+        ++ "            tb.push_byte(if c >= 65 && c <= 90 { c + 32 } else { c })\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        tb.finish()\n"
+        ++ "    }\n"
+        ++ "    pub pure fn to_ascii_upper(self) Text {\n"
+        ++ "        let n = self.len()\n"
+        ++ "        let tb = TextBuilder.new()\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            let c = self.byte_at(i)\n"
+        ++ "            tb.push_byte(if c >= 97 && c <= 122 { c - 32 } else { c })\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        tb.finish()\n"
+        ++ "    }\n"
+        ++ "    pub pure fn trim_end(self) Text {\n"
+        ++ "        let n = self.len()\n"
+        ++ "        var hi = n\n"
+        ++ "        while hi > 0 {\n"
+        ++ "            let c = self.byte_at(hi - 1)\n"
+        ++ "            if c == 32 || c == 9 || c == 10 || c == 13 { hi = hi - 1 } else { break }\n"
+        ++ "        }\n"
+        ++ "        if hi == n { self } else if hi <= 0 { \"\" } else { self.slice(0, hi) }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn parse_int(self) Option[Int] {\n"
+        ++ "        let s = self.trim()\n"
+        ++ "        let n = s.len()\n"
+        ++ "        if n == 0 { return None }\n"
+        ++ "        var i = 0\n"
+        ++ "        var neg = false\n"
+        ++ "        if s.byte_at(0) == 45 { neg = true; i = 1 }\n"
+        ++ "        else if s.byte_at(0) == 43 { i = 1 }\n"
+        ++ "        if i >= n { return None }\n"
+        ++ "        var acc = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            let c = s.byte_at(i)\n"
+        ++ "            if c < 48 || c > 57 { return None }\n"
+        ++ "            acc = wrapping { acc * 10 + (c - 48) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        Some(if neg { wrapping { 0 - acc } } else { acc })\n"
+        ++ "    }\n"
+        ++ "    pub pure fn find(self, needle Text) Option[Int] {\n"
+        ++ "        let nlen = needle.len()\n"
+        ++ "        if nlen == 0 { return Some(0) }\n"
+        ++ "        let slen = self.len()\n"
+        ++ "        if nlen > slen { return None }\n"
+        ++ "        let first = needle.byte_at(0)\n"
+        ++ "        let lim = slen - nlen\n"
+        ++ "        var i = 0\n"
+        ++ "        while i <= lim {\n"
+        ++ "            if self.byte_at(i) == first && __text_eq_at(self, i, needle, nlen) { return Some(i) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        None\n"
+        ++ "    }\n"
+        ++ "    pub pure fn rfind(self, needle Text) Option[Int] {\n"
+        ++ "        let slen = self.len()\n"
+        ++ "        let nlen = needle.len()\n"
+        ++ "        if nlen == 0 { return Some(slen) }\n"
+        ++ "        if nlen > slen { return None }\n"
+        ++ "        let first = needle.byte_at(0)\n"
+        ++ "        var i = slen - nlen\n"
+        ++ "        while i >= 0 {\n"
+        ++ "            if self.byte_at(i) == first && __text_eq_at(self, i, needle, nlen) { return Some(i) }\n"
+        ++ "            if i == 0 { break }\n"
+        ++ "            i = i - 1\n"
+        ++ "        }\n"
+        ++ "        None\n"
+        ++ "    }\n"
+        ++ "    pub pure fn contains(self, needle Text) Bool {\n"
+        ++ "        match self.find(needle) { Some(_) => true, None => false }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn strip_prefix(self, pfx Text) Option[Text] {\n"
+        ++ "        if self.starts_with(pfx) { Some(self.slice(pfx.len(), self.len())) } else { None }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn strip_suffix(self, sfx Text) Option[Text] {\n"
+        ++ "        if self.ends_with(sfx) { Some(self.slice(0, self.len() - sfx.len())) } else { None }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn split(self, sep Text) List[Text] {\n"
+        ++ "        let slen = self.len()\n"
+        ++ "        let dlen = sep.len()\n"
+        ++ "        if dlen == 0 { return [self] }\n"
+        ++ "        var out List[Text] = []\n"
+        ++ "        let first = sep.byte_at(0)\n"
+        ++ "        var start = 0\n"
+        ++ "        var i = 0\n"
+        ++ "        while i + dlen <= slen {\n"
+        ++ "            if self.byte_at(i) == first && __text_eq_at(self, i, sep, dlen) {\n"
+        ++ "                out.push(self.slice(start, i))\n"
+        ++ "                i = i + dlen\n"
+        ++ "                start = i\n"
+        ++ "            } else {\n"
+        ++ "                i = i + 1\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "        out.push(self.slice(start, slen))\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn lines(self) List[Text] {\n"
+        ++ "        let slen = self.len()\n"
+        ++ "        var out List[Text] = []\n"
+        ++ "        if slen == 0 { return out }\n"
+        ++ "        var start = 0\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < slen {\n"
+        ++ "            if self.byte_at(i) == 10 {\n"
+        ++ "                let end = if i > start && self.byte_at(i - 1) == 13 { i - 1 } else { i }\n"
+        ++ "                out.push(self.slice(start, end))\n"
+        ++ "                start = i + 1\n"
+        ++ "            }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        if start < slen {\n"
+        ++ "            let end = if self.byte_at(slen - 1) == 13 { slen - 1 } else { slen }\n"
+        ++ "            out.push(self.slice(start, end))\n"
+        ++ "        }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn replace_all(self, from Text, to Text) Text {\n"
+        ++ "        let flen = from.len()\n"
+        ++ "        if flen == 0 { return self }\n"
+        ++ "        let hit = match self.find(from) { Some(p) => p, None => -1 }\n"
+        ++ "        if hit < 0 { return self }\n"
+        ++ "        let slen = self.len()\n"
+        ++ "        let first = from.byte_at(0)\n"
+        ++ "        let b = text.TextBuilder.new()\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < slen {\n"
+        ++ "            if i + flen <= slen && self.byte_at(i) == first && __text_eq_at(self, i, from, flen) {\n"
+        ++ "                b.push(to)\n"
+        ++ "                i = i + flen\n"
+        ++ "            } else {\n"
+        ++ "                b.push_byte(self.byte_at(i))\n"
+        ++ "                i = i + 1\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "        b.finish()\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_io_src() Text {
+    "impl io {\n"
+        ++ "    pub fn print(s Text) { discard __mir_os_write_fd(1, s) }\n"
+        ++ "    pub fn println(s Text) { discard __mir_os_write_fd(1, s); discard __mir_os_write_fd(1, \"\\n\") }\n"
+        ++ "    pub fn eprint(s Text) { discard __mir_os_write_fd(2, s) }\n"
+        ++ "    pub fn eprintln(s Text) { discard __mir_os_write_fd(2, s); discard __mir_os_write_fd(2, \"\\n\") }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_args_src() Text {
+    "extern \"C\" {\n"
+        ++ "    fn __mir_os_argc() Int\n"
+        ++ "    fn __mir_os_argv_at(idx Int) Text\n"
+        ++ "}\n"
+        ++ "pub record CliArgs {\n"
+        ++ "    flags       List[Text]\n"
+        ++ "    opt_keys    List[Text]\n"
+        ++ "    opt_vals    List[Text]\n"
+        ++ "    pos         List[Text]\n"
+        ++ "}\n"
+        ++ "impl CliArgs {\n"
+        ++ "    pub pure fn has_flag(self, name Text) Bool {\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.flags) { if self.flags[i] == name { return true }; i = i + 1 }\n"
+        ++ "        false\n"
+        ++ "    }\n"
+        ++ "    pub pure fn positionals(self) List[Text] { self.pos }\n"
+        ++ "    pub pure fn get_opt(self, name Text) Option[Text] {\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.opt_keys) && i < len(self.opt_vals) {\n"
+        ++ "            if self.opt_keys[i] == name { return Some(self.opt_vals[i]) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        None\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get_opt_or(self, name Text, def Text) Text { self.get_opt(name) ?? def }\n"
+        ++ "    pub pure fn get_int_opt(self, name Text, def Int) Result[Int, Text] {\n"
+        ++ "        match self.get_opt(name) {\n"
+        ++ "            None => Ok(def)\n"
+        ++ "            Some(s) => match s.parse_int() {\n"
+        ++ "                Some(v) => Ok(v)\n"
+        ++ "                None => Err(\"invalid int option: \" ++ s)\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn __args_wants(name Text, vfs List[Text]) Bool {\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < len(vfs) { if vfs[i] == name { return true }; i = i + 1 }\n"
+        ++ "    false\n"
+        ++ "}\n"
+        ++ "impl args {\n"
+        ++ "    pub fn raw_args() List[Text] {\n"
+        ++ "        let n = __mir_os_argc()\n"
+        ++ "        var out List[Text] = []\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < n { out.push(__mir_os_argv_at(i)); i = i + 1 }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub fn program_args() List[Text] {\n"
+        ++ "        let n = __mir_os_argc()\n"
+        ++ "        var out List[Text] = []\n"
+        ++ "        var i = 1\n"
+        ++ "        while i < n { out.push(__mir_os_argv_at(i)); i = i + 1 }\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {\n"
+        ++ "        var flags List[Text] = []\n"
+        ++ "        var okeys List[Text] = []\n"
+        ++ "        var ovals List[Text] = []\n"
+        ++ "        var pos List[Text] = []\n"
+        ++ "        var only_pos = false\n"
+        ++ "        var i = 0\n"
+        ++ "        let n = len(argv)\n"
+        ++ "        while i < n {\n"
+        ++ "            let tok = argv[i]\n"
+        ++ "            if only_pos { pos.push(tok); i = i + 1; continue }\n"
+        ++ "            if tok == \"--\" { only_pos = true; i = i + 1; continue }\n"
+        ++ "            if tok.starts_with(\"--\") && tok.len() > 2 {\n"
+        ++ "                let body = tok.slice(2, tok.len())\n"
+        ++ "                match body.find(\"=\") {\n"
+        ++ "                    Some(eq) => {\n"
+        ++ "                        let k = body.slice(0, eq)\n"
+        ++ "                        let v = if eq + 1 < body.len() { body.slice(eq + 1, body.len()) } else { \"\" }\n"
+        ++ "                        flags.push(k); okeys.push(k); ovals.push(v)\n"
+        ++ "                    }\n"
+        ++ "                    None => {\n"
+        ++ "                        flags.push(body)\n"
+        ++ "                        if __args_wants(body, value_flags) && i + 1 < n {\n"
+        ++ "                            okeys.push(body); ovals.push(argv[i + 1]); i = i + 2; continue\n"
+        ++ "                        }\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "            } else if tok.starts_with(\"-\") && tok.len() > 1 {\n"
+        ++ "                let body = tok.slice(1, tok.len())\n"
+        ++ "                flags.push(body)\n"
+        ++ "                if __args_wants(body, value_flags) && i + 1 < n {\n"
+        ++ "                    okeys.push(body); ovals.push(argv[i + 1]); i = i + 2; continue\n"
+        ++ "                }\n"
+        ++ "            } else {\n"
+        ++ "                pos.push(tok)\n"
+        ++ "            }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        CliArgs { flags = flags, opt_keys = okeys, opt_vals = ovals, pos = pos }\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_env_src() Text {
+    "extern \"C\" {\n"
+        ++ "    fn __mir_os_getenv_has(name Text) Bool\n"
+        ++ "    fn __mir_os_getenv_val(name Text) Text\n"
+        ++ "    fn __mir_os_getcwd() Text\n"
+        ++ "}\n"
+        ++ "pub record Env { dummy Int }\n"
+        ++ "impl Env {\n"
+        ++ "    pub fn get(name Text) Option[Text] {\n"
+        ++ "        if __mir_os_getenv_has(name) { Some(__mir_os_getenv_val(name)) } else { None }\n"
+        ++ "    }\n"
+        ++ "    pub fn cwd() Text { __mir_os_getcwd() }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_fs_src() Text {
+    "extern \"C\" {\n"
+        ++ "    fn __mir_os_read_fd(fd Int, max_len Int) Text\n"
+        ++ "    fn __mir_os_is_dir(path Text) Bool\n"
+        ++ "    fn __mir_os_is_file(path Text) Bool\n"
+        ++ "    fn __mir_os_mkdir(path Text) Bool\n"
+        ++ "    fn __mir_os_unlink(path Text) Bool\n"
+        ++ "    fn __mir_os_read_file_bytes(path Text, inout ok Bool) Bytes\n"
+        ++ "    fn __mir_os_write_file_text(path Text, content Text) Bool\n"
+        ++ "    fn __mir_os_write_file_bytes(path Text, data Bytes) Bool\n"
+        ++ "    fn __mir_os_read_dir(path Text) List[Text]\n"
+        ++ "}\n"
+        ++ "pub enum FsError {\n"
+        ++ "    NotFound(Text)\n"
+        ++ "    IoFailure(Text)\n"
+        ++ "}\n"
+        ++ "impl FsError {\n"
+        ++ "    pub pure fn message(self) Text {\n"
+        ++ "        match self {\n"
+        ++ "            FsError.NotFound(p) => \"not found: \" ++ p\n"
+        ++ "            FsError.IoFailure(m) => m\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "impl fs {\n"
+        ++ "    pub fn is_dir(path Text) Bool { __mir_os_is_dir(path) }\n"
+        ++ "    pub fn is_file(path Text) Bool { __mir_os_is_file(path) }\n"
+        ++ "    pub fn remove_file(path Text) Bool { __mir_os_unlink(path) }\n"
+        ++ "    pub fn read_dir(path Text) List[Text] { __mir_os_read_dir(path) }\n"
+        ++ "    pub fn read_fd(fd Int, max_len Int) Result[Bytes, FsError] {\n"
+        ++ "        Ok(__mir_os_read_fd(fd, max_len).to_bytes())\n"
+        ++ "    }\n"
+        ++ "    pub fn write_fd(fd Int, data Bytes) Result[Int, FsError] {\n"
+        ++ "        let n = __mir_os_write_fd(fd, data.to_text())\n"
+        ++ "        if n < 0 { Err(FsError.IoFailure(\"write_fd failed\")) } else { Ok(n) }\n"
+        ++ "    }\n"
+        ++ "    pub fn mkdir_all(path Text) Bool {\n"
+        ++ "        if path.is_empty() { return false }\n"
+        ++ "        if __mir_os_is_dir(path) { return true }\n"
+        ++ "        var i = 1\n"
+        ++ "        let n = path.len()\n"
+        ++ "        while i <= n {\n"
+        ++ "            if i == n || path.byte_at(i) == 47 {\n"
+        ++ "                let sub = path.slice(0, i)\n"
+        ++ "                if !sub.is_empty() && !__mir_os_is_dir(sub) { discard __mir_os_mkdir(sub) }\n"
+        ++ "            }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        __mir_os_is_dir(path)\n"
+        ++ "    }\n"
+        ++ "    pub fn read_bytes(path Text) Result[Bytes, FsError] {\n"
+        ++ "        var ok = false\n"
+        ++ "        let data = __mir_os_read_file_bytes(path, ok)\n"
+        ++ "        if !ok { return Err(FsError.NotFound(path)) }\n"
+        ++ "        Ok(data)\n"
+        ++ "    }\n"
+        ++ "    pub fn read(path Text) Result[Text, FsError] {\n"
+        ++ "        var ok = false\n"
+        ++ "        let data = __mir_os_read_file_bytes(path, ok)\n"
+        ++ "        if !ok { return Err(FsError.NotFound(path)) }\n"
+        ++ "        Ok(data.to_text())\n"
+        ++ "    }\n"
+        ++ "    pub fn write(path Text, content Text) Result[Int, FsError] {\n"
+        ++ "        if !__mir_os_write_file_text(path, content) {\n"
+        ++ "            return Err(FsError.IoFailure(\"failed to write `\" ++ path ++ \"`\"))\n"
+        ++ "        }\n"
+        ++ "        Ok(content.len())\n"
+        ++ "    }\n"
+        ++ "    pub fn write_bytes(path Text, data Bytes) Result[Int, FsError] {\n"
+        ++ "        if !__mir_os_write_file_bytes(path, data) {\n"
+        ++ "            return Err(FsError.IoFailure(\"failed to write `\" ++ path ++ \"`\"))\n"
+        ++ "        }\n"
+        ++ "        Ok(data.len())\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_process_src() Text {
+    "extern \"C\" {\n"
+        ++ "    fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int\n"
+        ++ "}\n"
+        ++ "pub record CommandOutput {\n"
+        ++ "    pub exit_code Int\n"
+        ++ "    pub stdout    Text\n"
+        ++ "    pub stderr    Text\n"
+        ++ "}\n"
+        ++ "impl CommandOutput {\n"
+        ++ "    pub pure fn is_ok(self) Bool { self.exit_code == 0 }\n"
+        ++ "}\n"
+        ++ "pub record Process { dummy Int }\n"
+        ++ "impl Process {\n"
+        ++ "    pub fn spawn_capture(prog Text, args List[Text]) CommandOutput {\n"
+        ++ "        var out_s = \"\"\n"
+        ++ "        var err_s = \"\"\n"
+        ++ "        let code = __mir_os_spawn_capture(prog, args, out_s, err_s)\n"
+        ++ "        CommandOutput { exit_code = code, stdout = out_s, stderr = err_s }\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_time_src() Text {
+    "extern \"C\" { fn __mir_os_now_ms() Int }\n"
+        ++ "pub record Instant { pub start_ms Int }\n"
+        ++ "impl Instant {\n"
+        ++ "    pub fn now() Instant { Instant { start_ms = __mir_os_now_ms() } }\n"
+        ++ "    pub fn elapsed_ms(self) Int {\n"
+        ++ "        let now = __mir_os_now_ms()\n"
+        ++ "        if now >= self.start_ms { now - self.start_ms } else { 0 }\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_crypto_src() Text {
+    "extern \"C\" { fn __mir_os_random_bytes(n Int) Bytes }\n"
+        ++ "pure fn __cr_rotr32(x Int, n Int) Int {\n"
+        ++ "    let v = x & 4294967295\n"
+        ++ "    ((v >> n) | (v << (32 - n))) & 4294967295\n"
+        ++ "}\n"
+        ++ "pure fn __cr_hex_ch(n Int) Int { if n < 10 { 48 + n } else { 87 + n } }\n"
+        ++ "pure fn __cr_push_u32_be(inout buf Bytes, v Int) {\n"
+        ++ "    buf.push(((v >> 24) & 255).wrapping_as(UInt8))\n"
+        ++ "    buf.push(((v >> 16) & 255).wrapping_as(UInt8))\n"
+        ++ "    buf.push(((v >> 8) & 255).wrapping_as(UInt8))\n"
+        ++ "    buf.push((v & 255).wrapping_as(UInt8))\n"
+        ++ "}\n"
+        ++ "pure fn __cr_is_prime(n Int) Bool {\n"
+        ++ "    if n < 2 { return false }\n"
+        ++ "    var d = 2\n"
+        ++ "    while d * d <= n {\n"
+        ++ "        if n % d == 0 { return false }\n"
+        ++ "        d = d + 1\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+        ++ "pure fn __cr_frac32(v Float) Int {\n"
+        ++ "    let iv = v.as(Int)\n"
+        ++ "    ((v - Float.from_int(iv)) * 4294967296.0).as(Int) & 4294967295\n"
+        ++ "}\n"
+        ++ "pure fn __cr_sqrt_frac32(p Int) Int {\n"
+        ++ "    let x = Float.from_int(p)\n"
+        ++ "    var g = x * 0.5\n"
+        ++ "    var it = 0\n"
+        ++ "    while it < 30 { g = 0.5 * (g + x / g); it = it + 1 }\n"
+        ++ "    __cr_frac32(g)\n"
+        ++ "}\n"
+        ++ "pure fn __cr_cbrt_frac32(p Int) Int {\n"
+        ++ "    let x = Float.from_int(p)\n"
+        ++ "    var g = x * 0.5\n"
+        ++ "    var it = 0\n"
+        ++ "    while it < 40 { g = (2.0 * g + x / (g * g)) / 3.0; it = it + 1 }\n"
+        ++ "    __cr_frac32(g)\n"
+        ++ "}\n"
+        ++ "impl crypto {\n"
+        ++ "    pub fn random_bytes(n Int) Bytes { __mir_os_random_bytes(n) }\n"
+        ++ "    pub pure fn crypto_bytes_to_hex(data Bytes) Text {\n"
+        ++ "        let n = data.len()\n"
+        ++ "        let tb = TextBuilder.new()\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            let b = data.get(i).as(Int)\n"
+        ++ "            tb.push_byte(__cr_hex_ch((b >> 4) & 15))\n"
+        ++ "            tb.push_byte(__cr_hex_ch(b & 15))\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        tb.finish()\n"
+        ++ "    }\n"
+        ++ "    pub pure fn ct_eq(a Text, b Text) Bool {\n"
+        ++ "        let la = a.len()\n"
+        ++ "        let lb = b.len()\n"
+        ++ "        var diff = la ^ lb\n"
+        ++ "        let n = if la > lb { la } else { lb }\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            let ba = if i < la { a.byte_at(i) } else { 0 }\n"
+        ++ "            let bb = if i < lb { b.byte_at(i) } else { 0 }\n"
+        ++ "            diff = diff | (ba ^ bb)\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        diff == 0\n"
+        ++ "    }\n"
+        ++ "    pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {\n"
+        ++ "        var primes List[Int] = []\n"
+        ++ "        var cand = 2\n"
+        ++ "        while len(primes) < 64 {\n"
+        ++ "            if __cr_is_prime(cand) { primes.push(cand) }\n"
+        ++ "            cand = cand + 1\n"
+        ++ "        }\n"
+        ++ "        var k List[Int] = []\n"
+        ++ "        var ki = 0\n"
+        ++ "        while ki < 64 {\n"
+        ++ "            k.push(__cr_cbrt_frac32(primes[ki]))\n"
+        ++ "            ki = ki + 1\n"
+        ++ "        }\n"
+        ++ "        let orig_len = msg.len()\n"
+        ++ "        let bit_len = wrapping { orig_len * 8 }\n"
+        ++ "        var padded = Bytes.new()\n"
+        ++ "        padded.append(msg)\n"
+        ++ "        padded.push(128u8)\n"
+        ++ "        while (padded.len() % 64) != 56 { padded.push(0u8) }\n"
+        ++ "        __cr_push_u32_be(padded, (bit_len >> 32) & 4294967295)\n"
+        ++ "        __cr_push_u32_be(padded, bit_len & 4294967295)\n"
+        ++ "        var h0 = __cr_sqrt_frac32(primes[0])\n"
+        ++ "        var h1 = __cr_sqrt_frac32(primes[1])\n"
+        ++ "        var h2 = __cr_sqrt_frac32(primes[2])\n"
+        ++ "        var h3 = __cr_sqrt_frac32(primes[3])\n"
+        ++ "        var h4 = __cr_sqrt_frac32(primes[4])\n"
+        ++ "        var h5 = __cr_sqrt_frac32(primes[5])\n"
+        ++ "        var h6 = __cr_sqrt_frac32(primes[6])\n"
+        ++ "        var h7 = __cr_sqrt_frac32(primes[7])\n"
+        ++ "        var w = List.filled(64, 0)\n"
+        ++ "        var off = 0\n"
+        ++ "        let plen = padded.len()\n"
+        ++ "        while off < plen {\n"
+        ++ "            var i = 0\n"
+        ++ "            while i < 16 {\n"
+        ++ "                let p = off + i * 4\n"
+        ++ "                w[i] = ((padded.get(p).as(Int) << 24) | (padded.get(p + 1).as(Int) << 16) | (padded.get(p + 2).as(Int) << 8) | padded.get(p + 3).as(Int)) & 4294967295\n"
+        ++ "                i = i + 1\n"
+        ++ "            }\n"
+        ++ "            i = 16\n"
+        ++ "            while i < 64 {\n"
+        ++ "                let w15 = w[i - 15]\n"
+        ++ "                let w2 = w[i - 2]\n"
+        ++ "                let s0 = (__cr_rotr32(w15, 7) ^ __cr_rotr32(w15, 18) ^ (w15 >> 3)) & 4294967295\n"
+        ++ "                let s1 = (__cr_rotr32(w2, 17) ^ __cr_rotr32(w2, 19) ^ (w2 >> 10)) & 4294967295\n"
+        ++ "                w[i] = wrapping { w[i - 16] + s0 + w[i - 7] + s1 } & 4294967295\n"
+        ++ "                i = i + 1\n"
+        ++ "            }\n"
+        ++ "            var a = h0; var b = h1; var c = h2; var d = h3\n"
+        ++ "            var e = h4; var f = h5; var g = h6; var h = h7\n"
+        ++ "            i = 0\n"
+        ++ "            while i < 64 {\n"
+        ++ "                let S1 = (__cr_rotr32(e, 6) ^ __cr_rotr32(e, 11) ^ __cr_rotr32(e, 25)) & 4294967295\n"
+        ++ "                let ch = ((e & f) ^ ((e ^ 4294967295) & g)) & 4294967295\n"
+        ++ "                let t1 = wrapping { h + S1 + ch + k[i] + w[i] } & 4294967295\n"
+        ++ "                let S0 = (__cr_rotr32(a, 2) ^ __cr_rotr32(a, 13) ^ __cr_rotr32(a, 22)) & 4294967295\n"
+        ++ "                let maj = ((a & b) ^ (a & c) ^ (b & c)) & 4294967295\n"
+        ++ "                let t2 = wrapping { S0 + maj } & 4294967295\n"
+        ++ "                h = g; g = f; f = e; e = wrapping { d + t1 } & 4294967295\n"
+        ++ "                d = c; c = b; b = a; a = wrapping { t1 + t2 } & 4294967295\n"
+        ++ "                i = i + 1\n"
+        ++ "            }\n"
+        ++ "            h0 = wrapping { h0 + a } & 4294967295\n"
+        ++ "            h1 = wrapping { h1 + b } & 4294967295\n"
+        ++ "            h2 = wrapping { h2 + c } & 4294967295\n"
+        ++ "            h3 = wrapping { h3 + d } & 4294967295\n"
+        ++ "            h4 = wrapping { h4 + e } & 4294967295\n"
+        ++ "            h5 = wrapping { h5 + f } & 4294967295\n"
+        ++ "            h6 = wrapping { h6 + g } & 4294967295\n"
+        ++ "            h7 = wrapping { h7 + h } & 4294967295\n"
+        ++ "            off = off + 64\n"
+        ++ "        }\n"
+        ++ "        var out = Bytes.new()\n"
+        ++ "        __cr_push_u32_be(out, h0); __cr_push_u32_be(out, h1)\n"
+        ++ "        __cr_push_u32_be(out, h2); __cr_push_u32_be(out, h3)\n"
+        ++ "        __cr_push_u32_be(out, h4); __cr_push_u32_be(out, h5)\n"
+        ++ "        __cr_push_u32_be(out, h6); __cr_push_u32_be(out, h7)\n"
+        ++ "        out\n"
+        ++ "    }\n"
+        ++ "    pub pure fn crypto_sha256_hex(msg Text) Text {\n"
+        ++ "        crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(msg.to_bytes()))\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_json_src() Text {
+    "pub record JsonEntry {\n"
+        ++ "    pub key Text\n"
+        ++ "    pub val JsonValue\n"
+        ++ "}\n"
+        ++ "pub record JsonError {\n"
+        ++ "    pub pos     Int\n"
+        ++ "    pub message Text\n"
+        ++ "}\n"
+        ++ "pub enum JsonValue {\n"
+        ++ "    JNull\n"
+        ++ "    JBool(Bool)\n"
+        ++ "    JInt(Int)\n"
+        ++ "    JFloat(Float)\n"
+        ++ "    JStr(Text)\n"
+        ++ "    JArr(List[JsonValue])\n"
+        ++ "    JObj(List[JsonEntry])\n"
+        ++ "}\n"
+        ++ "pure fn __j_hex_val(c Int) Int {\n"
+        ++ "    if c >= 48 && c <= 57 { c - 48 }\n"
+        ++ "    else if c >= 97 && c <= 102 { 10 + (c - 97) }\n"
+        ++ "    else if c >= 65 && c <= 70 { 10 + (c - 65) }\n"
+        ++ "    else { -1 }\n"
+        ++ "}\n"
+        ++ "pure fn __j_hex_ch(n Int) Int { if n < 10 { 48 + n } else { 87 + n } }\n"
+        ++ "pure fn __j_skip_ws(s Text, n Int, inout pos Int) {\n"
+        ++ "    while pos < n {\n"
+        ++ "        let c = s.byte_at(pos)\n"
+        ++ "        if c == 32 || c == 9 || c == 10 || c == 13 { pos = pos + 1 } else { break }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn __j_parse_str(s Text, n Int, inout pos Int, inout epos Int, inout emsg Text) Text {\n"
+        ++ "    if pos >= n || s.byte_at(pos) != 34 { epos = pos; emsg = \"expected string\"; return \"\" }\n"
+        ++ "    pos = pos + 1\n"
+        ++ "    let tb = TextBuilder.new()\n"
+        ++ "    while pos < n {\n"
+        ++ "        let c = s.byte_at(pos)\n"
+        ++ "        if c == 34 { pos = pos + 1; return tb.finish() }\n"
+        ++ "        if c == 92 {\n"
+        ++ "            pos = pos + 1\n"
+        ++ "            if pos >= n { epos = pos; emsg = \"unterminated escape\"; return \"\" }\n"
+        ++ "            let e = s.byte_at(pos)\n"
+        ++ "            pos = pos + 1\n"
+        ++ "            if e == 34 || e == 92 || e == 47 { tb.push_byte(e) }\n"
+        ++ "            else if e == 110 { tb.push_byte(10) }\n"
+        ++ "            else if e == 114 { tb.push_byte(13) }\n"
+        ++ "            else if e == 116 { tb.push_byte(9) }\n"
+        ++ "            else if e == 98 { tb.push_byte(8) }\n"
+        ++ "            else if e == 102 { tb.push_byte(12) }\n"
+        ++ "            else if e == 117 && pos + 4 <= n {\n"
+        ++ "                let d0 = __j_hex_val(s.byte_at(pos))\n"
+        ++ "                let d1 = __j_hex_val(s.byte_at(pos + 1))\n"
+        ++ "                let d2 = __j_hex_val(s.byte_at(pos + 2))\n"
+        ++ "                let d3 = __j_hex_val(s.byte_at(pos + 3))\n"
+        ++ "                if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { epos = pos; emsg = \"bad unicode escape\"; return \"\" }\n"
+        ++ "                let cp = (d0 << 12) | (d1 << 8) | (d2 << 4) | d3\n"
+        ++ "                pos = pos + 4\n"
+        ++ "                if cp < 128 { tb.push_byte(cp) }\n"
+        ++ "                else if cp < 2048 { tb.push_byte(192 | (cp >> 6)); tb.push_byte(128 | (cp & 63)) }\n"
+        ++ "                else { tb.push_byte(224 | (cp >> 12)); tb.push_byte(128 | ((cp >> 6) & 63)); tb.push_byte(128 | (cp & 63)) }\n"
+        ++ "            } else { epos = pos; emsg = \"invalid escape\"; return \"\" }\n"
+        ++ "        } else if c < 32 { epos = pos; emsg = \"unescaped control char\"; return \"\" } else {\n"
+        ++ "            tb.push_byte(c)\n"
+        ++ "            pos = pos + 1\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    epos = pos; emsg = \"unterminated string\"; \"\"\n"
+        ++ "}\n"
+        ++ "pure fn __j_parse_val(s Text, n Int, inout pos Int, inout epos Int, inout emsg Text, depth Int) JsonValue {\n"
+        ++ "    if depth > 128 { epos = pos; emsg = \"nesting depth exceeded\"; return JsonValue.JNull }\n"
+        ++ "    __j_skip_ws(s, n, pos)\n"
+        ++ "    if pos >= n { epos = pos; emsg = \"unexpected EOF\"; return JsonValue.JNull }\n"
+        ++ "    let c = s.byte_at(pos)\n"
+        ++ "    if c == 34 { return JsonValue.JStr(__j_parse_str(s, n, pos, epos, emsg)) }\n"
+        ++ "    if c == 123 {\n"
+        ++ "        pos = pos + 1\n"
+        ++ "        __j_skip_ws(s, n, pos)\n"
+        ++ "        var ents List[JsonEntry] = []\n"
+        ++ "        if pos < n && s.byte_at(pos) == 125 { pos = pos + 1; return JsonValue.JObj(ents) }\n"
+        ++ "        while true {\n"
+        ++ "            __j_skip_ws(s, n, pos)\n"
+        ++ "            let k = __j_parse_str(s, n, pos, epos, emsg)\n"
+        ++ "            if epos >= 0 { return JsonValue.JNull }\n"
+        ++ "            __j_skip_ws(s, n, pos)\n"
+        ++ "            if pos >= n || s.byte_at(pos) != 58 { epos = pos; emsg = \"expected ':'\"; return JsonValue.JNull }\n"
+        ++ "            pos = pos + 1\n"
+        ++ "            let v = __j_parse_val(s, n, pos, epos, emsg, depth + 1)\n"
+        ++ "            if epos >= 0 { return JsonValue.JNull }\n"
+        ++ "            ents.push(JsonEntry { key = k, val = v })\n"
+        ++ "            __j_skip_ws(s, n, pos)\n"
+        ++ "            if pos < n && s.byte_at(pos) == 44 { pos = pos + 1; continue }\n"
+        ++ "            if pos < n && s.byte_at(pos) == 125 { pos = pos + 1; return JsonValue.JObj(ents) }\n"
+        ++ "            epos = pos; emsg = \"expected ',' or '}'\"; return JsonValue.JNull\n"
+        ++ "        }\n"
+        ++ "        return JsonValue.JNull\n"
+        ++ "    }\n"
+        ++ "    if c == 91 {\n"
+        ++ "        pos = pos + 1\n"
+        ++ "        __j_skip_ws(s, n, pos)\n"
+        ++ "        var items List[JsonValue] = []\n"
+        ++ "        if pos < n && s.byte_at(pos) == 93 { pos = pos + 1; return JsonValue.JArr(items) }\n"
+        ++ "        while true {\n"
+        ++ "            let v = __j_parse_val(s, n, pos, epos, emsg, depth + 1)\n"
+        ++ "            if epos >= 0 { return JsonValue.JNull }\n"
+        ++ "            items.push(v)\n"
+        ++ "            __j_skip_ws(s, n, pos)\n"
+        ++ "            if pos < n && s.byte_at(pos) == 44 { pos = pos + 1; continue }\n"
+        ++ "            if pos < n && s.byte_at(pos) == 93 { pos = pos + 1; return JsonValue.JArr(items) }\n"
+        ++ "            epos = pos; emsg = \"expected ',' or ']' \"; return JsonValue.JNull\n"
+        ++ "        }\n"
+        ++ "        return JsonValue.JNull\n"
+        ++ "    }\n"
+        ++ "    if c == 116 && pos + 4 <= n && s.slice(pos, pos + 4) == \"true\" { pos = pos + 4; return JsonValue.JBool(true) }\n"
+        ++ "    if c == 102 && pos + 5 <= n && s.slice(pos, pos + 5) == \"false\" { pos = pos + 5; return JsonValue.JBool(false) }\n"
+        ++ "    if c == 110 && pos + 4 <= n && s.slice(pos, pos + 4) == \"null\" { pos = pos + 4; return JsonValue.JNull }\n"
+        ++ "    if c == 45 || (c >= 48 && c <= 57) {\n"
+        ++ "        let st = pos\n"
+        ++ "        var neg = false\n"
+        ++ "        if c == 45 { neg = true; pos = pos + 1 }\n"
+        ++ "        var acc = 0\n"
+        ++ "        var digs = 0\n"
+        ++ "        while pos < n {\n"
+        ++ "            let d = s.byte_at(pos)\n"
+        ++ "            if d >= 48 && d <= 57 { acc = wrapping { acc * 10 + (d - 48) }; pos = pos + 1; digs = digs + 1 } else { break }\n"
+        ++ "        }\n"
+        ++ "        if digs == 0 { epos = pos; emsg = \"expected digit\"; return JsonValue.JNull }\n"
+        ++ "        var is_flt = false\n"
+        ++ "        if pos < n && s.byte_at(pos) == 46 {\n"
+        ++ "            is_flt = true; pos = pos + 1\n"
+        ++ "            while pos < n && s.byte_at(pos) >= 48 && s.byte_at(pos) <= 57 { pos = pos + 1 }\n"
+        ++ "        }\n"
+        ++ "        if pos < n && (s.byte_at(pos) == 101 || s.byte_at(pos) == 69) {\n"
+        ++ "            is_flt = true; pos = pos + 1\n"
+        ++ "            if pos < n && (s.byte_at(pos) == 43 || s.byte_at(pos) == 45) { pos = pos + 1 }\n"
+        ++ "            while pos < n && s.byte_at(pos) >= 48 && s.byte_at(pos) <= 57 { pos = pos + 1 }\n"
+        ++ "        }\n"
+        ++ "        if is_flt { return JsonValue.JFloat(Float.parse_lossy(s.slice(st, pos))) }\n"
+        ++ "        return JsonValue.JInt(if neg { wrapping { 0 - acc } } else { acc })\n"
+        ++ "    }\n"
+        ++ "    epos = pos; emsg = \"unexpected token\"; JsonValue.JNull\n"
+        ++ "}\n"
+        ++ "pure fn __j_write_esc(tb TextBuilder, s Text) {\n"
+        ++ "    let n = s.len()\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < n {\n"
+        ++ "        let c = s.byte_at(i)\n"
+        ++ "        if c == 34 { tb.push(\"\\\\\\\"\") }\n"
+        ++ "        else if c == 92 { tb.push(\"\\\\\\\\\") }\n"
+        ++ "        else if c == 10 { tb.push(\"\\\\n\") }\n"
+        ++ "        else if c == 13 { tb.push(\"\\\\r\") }\n"
+        ++ "        else if c == 9 { tb.push(\"\\\\t\") }\n"
+        ++ "        else if c < 32 {\n"
+        ++ "            tb.push(\"\\\\u00\")\n"
+        ++ "            tb.push_byte(__j_hex_ch((c >> 4) & 15))\n"
+        ++ "            tb.push_byte(__j_hex_ch(c & 15))\n"
+        ++ "        } else { tb.push_byte(c) }\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn __j_write_val(tb TextBuilder, v JsonValue) {\n"
+        ++ "    match v {\n"
+        ++ "        JsonValue.JNull => { tb.push(\"null\") }\n"
+        ++ "        JsonValue.JBool(b) => { tb.push(if b { \"true\" } else { \"false\" }) }\n"
+        ++ "        JsonValue.JInt(n) => { tb.push_int(n) }\n"
+        ++ "        JsonValue.JFloat(f) => {\n"
+        ++ "            let s = Text.from_float(f)\n"
+        ++ "            tb.push(s)\n"
+        ++ "            if !s.contains(\".\") && !s.contains(\"e\") && !s.contains(\"E\") { tb.push(\".0\") }\n"
+        ++ "        }\n"
+        ++ "        JsonValue.JStr(s) => { tb.push_byte(34); __j_write_esc(tb, s); tb.push_byte(34) }\n"
+        ++ "        JsonValue.JArr(xs) => {\n"
+        ++ "            tb.push_byte(91)\n"
+        ++ "            var i = 0\n"
+        ++ "            while i < len(xs) {\n"
+        ++ "                if i > 0 { tb.push_byte(44) }\n"
+        ++ "                __j_write_val(tb, xs[i])\n"
+        ++ "                i = i + 1\n"
+        ++ "            }\n"
+        ++ "            tb.push_byte(93)\n"
+        ++ "        }\n"
+        ++ "        JsonValue.JObj(es) => {\n"
+        ++ "            tb.push_byte(123)\n"
+        ++ "            var i = 0\n"
+        ++ "            while i < len(es) {\n"
+        ++ "                if i > 0 { tb.push_byte(44) }\n"
+        ++ "                tb.push_byte(34); __j_write_esc(tb, es[i].key); tb.push(\"\\\":\")\n"
+        ++ "                __j_write_val(tb, es[i].val)\n"
+        ++ "                i = i + 1\n"
+        ++ "            }\n"
+        ++ "            tb.push_byte(125)\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "impl JsonValue {\n"
+        ++ "    pub pure fn null() JsonValue { JsonValue.JNull }\n"
+        ++ "    pub pure fn object() JsonValue { var es List[JsonEntry] = []; JsonValue.JObj(es) }\n"
+        ++ "    pub pure fn array() JsonValue { var xs List[JsonValue] = []; JsonValue.JArr(xs) }\n"
+        ++ "    pub pure fn parse(src Text) Result[JsonValue, JsonError] {\n"
+        ++ "        let n = src.len()\n"
+        ++ "        var pos = 0\n"
+        ++ "        var epos = -1\n"
+        ++ "        var emsg = \"\"\n"
+        ++ "        let v = __j_parse_val(src, n, pos, epos, emsg, 0)\n"
+        ++ "        if epos >= 0 { return Err(JsonError { pos = epos, message = emsg }) }\n"
+        ++ "        __j_skip_ws(src, n, pos)\n"
+        ++ "        if pos < n { return Err(JsonError { pos = pos, message = \"trailing chars\" }) }\n"
+        ++ "        Ok(v)\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get(self, key Text) Option[JsonValue] {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JObj(es) => {\n"
+        ++ "                var i = 0\n"
+        ++ "                while i < len(es) { if es[i].key == key { return Some(es[i].val) }; i = i + 1 }\n"
+        ++ "                None\n"
+        ++ "            }\n"
+        ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JInt(_) | JsonValue.JFloat(_) | JsonValue.JStr(_) | JsonValue.JArr(_) => None\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn at(self, idx Int) Option[JsonValue] {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JArr(xs) => if idx >= 0 && idx < len(xs) { Some(xs[idx]) } else { None }\n"
+        ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JInt(_) | JsonValue.JFloat(_) | JsonValue.JStr(_) | JsonValue.JObj(_) => None\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn len(self) Int {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JArr(xs) => len(xs)\n"
+        ++ "            JsonValue.JObj(es) => len(es)\n"
+        ++ "            JsonValue.JStr(s) => s.len()\n"
+        ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JInt(_) | JsonValue.JFloat(_) => 0\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn is_empty(self) Bool { self.len() == 0 }\n"
+        ++ "    pub pure fn as_str(self) Option[Text] {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JStr(s) => Some(s)\n"
+        ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JInt(_) | JsonValue.JFloat(_) | JsonValue.JArr(_) | JsonValue.JObj(_) => None\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn as_int(self) Option[Int] {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JInt(v) => Some(v)\n"
+        ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JFloat(_) | JsonValue.JStr(_) | JsonValue.JArr(_) | JsonValue.JObj(_) => None\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn as_float(self) Option[Float] {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JFloat(v) => Some(v)\n"
+        ++ "            JsonValue.JInt(v) => Some(Float.from_int(v))\n"
+        ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JStr(_) | JsonValue.JArr(_) | JsonValue.JObj(_) => None\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn as_bool(self) Option[Bool] {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JBool(b) => Some(b)\n"
+        ++ "            JsonValue.JNull | JsonValue.JInt(_) | JsonValue.JFloat(_) | JsonValue.JStr(_) | JsonValue.JArr(_) | JsonValue.JObj(_) => None\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get_str(self, key Text) Option[Text] { match self.get(key) { Some(v) => v.as_str(), None => None } }\n"
+        ++ "    pub pure fn get_int(self, key Text) Option[Int] { match self.get(key) { Some(v) => v.as_int(), None => None } }\n"
+        ++ "    pub pure fn get_float(self, key Text) Option[Float] { match self.get(key) { Some(v) => v.as_float(), None => None } }\n"
+        ++ "    pub pure fn get_bool(self, key Text) Option[Bool] { match self.get(key) { Some(v) => v.as_bool(), None => None } }\n"
+        ++ "    pub pure fn set(self, key Text, val JsonValue) JsonValue {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JObj(es) => {\n"
+        ++ "                var next = es\n"
+        ++ "                var i = 0\n"
+        ++ "                while i < len(next) {\n"
+        ++ "                    if next[i].key == key { next[i] = JsonEntry { key = key, val = val }; return JsonValue.JObj(next) }\n"
+        ++ "                    i = i + 1\n"
+        ++ "                }\n"
+        ++ "                next.push(JsonEntry { key = key, val = val })\n"
+        ++ "                JsonValue.JObj(next)\n"
+        ++ "            }\n"
+        ++ "            JsonValue.JNull => { var next List[JsonEntry] = []; next.push(JsonEntry { key = key, val = val }); JsonValue.JObj(next) }\n"
+        ++ "            JsonValue.JBool(_) | JsonValue.JInt(_) | JsonValue.JFloat(_) | JsonValue.JStr(_) | JsonValue.JArr(_) => self\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn put(inout self, key Text, val JsonValue) {\n"
+        ++ "        self = self.set(key, val)\n"
+        ++ "    }\n"
+        ++ "    pub pure fn push(self, item JsonValue) JsonValue {\n"
+        ++ "        match self {\n"
+        ++ "            JsonValue.JArr(xs) => { var next = xs; next.push(item); JsonValue.JArr(next) }\n"
+        ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JInt(_) | JsonValue.JFloat(_) | JsonValue.JStr(_) | JsonValue.JObj(_) => self\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn append(inout self, item JsonValue) {\n"
+        ++ "        self = self.push(item)\n"
+        ++ "    }\n"
+        ++ "    pub pure fn stringify(self) Text {\n"
+        ++ "        let tb = TextBuilder.new()\n"
+        ++ "        __j_write_val(tb, self)\n"
+        ++ "        tb.finish()\n"
+        ++ "    }\n"
+        ++ "    pub pure fn display(self) Text { self.stringify() }\n"
+        ++ "}\n"
+}

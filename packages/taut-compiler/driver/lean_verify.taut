@@ -575,7 +575,7 @@ impl CompilerPipeline {
         var obl_srcs List[Text] = []
         var obl_toks List[List[LeanLexTok]] = []
         oi = 0
-        while oi < len(obl_files) {
+        while oi < len(obl_files) && oi < len(obl_shas) && oi < len(obl_thms) && oi < len(obl_prop_shas) {
             let fsrc = match fs.read(loader.PathUtil.join(dir, obl_files[oi])) {
                 Ok(s) => s
                 Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing obligation file `" ++ obl_files[oi] ++ "`") }

@@ -169,13 +169,10 @@ impl Parser {
             let node = PatNode.make(nid, PatKind.PatWild, "_", tok.span)
             return Ok(self.arena.alloc_pat(node))
         }
-        // 5b. Target-typed enum variant pattern: `.Variant`, `.Variant(x, y)`, `.Variant { ... }`
+        // 5b. Target-typed enum variant pattern: `.Variant`, `.unquote_ident(expr)`, `.Variant(x, y)`, `.Variant { ... }`
         if tok.is_kind(TokKind.Dot) {
             discard self.bump()
-            let vtok = match self.expect_ident() {
-                Ok(t) => t
-                Err(e) => { return Err(e) }
-            }
+            let vtok = self.expect_name_or_unquote(false)?
             let dot_name = "." ++ vtok.text
             if self.eat(TokKind.LParen) {
                 self.paren_depth = step_inc(self.paren_depth)
@@ -265,7 +262,7 @@ impl Parser {
             var is_qualified = false
             while self.eat(TokKind.Dot) {
                 is_qualified = true
-                match self.expect_word_segment() {
+                match self.expect_name_or_unquote(true) {
                     Ok(seg) => {
                         b.push(".")
                         b.push(seg.text)

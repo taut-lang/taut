@@ -133,7 +133,7 @@ impl AstLowerer {
         let cidx = self.find_const(name)
         if cidx >= 0 && cidx < len(self.consts) {
             let cb = self.consts[cidx]
-            return Ok(self.emit_const_int_typed(cb.val, cb.ty))
+            return Ok(self.emit_const_binding(cb))
         }
         // Check unqualified unit enum variant (e.g. `Red`, `None`)
         let (ei, vi) = self.find_enum_variant("", name)
@@ -794,7 +794,12 @@ impl AstLowerer {
             if lidx >= 0 && lidx < len(self.arena.exprs) {
                 let ln = self.arena.exprs[lidx]
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                    let ev0 = self.find_enum_variant(ln.text, e.text)
+                    let (ei, vi) = if ev0.0 < 0 && self.find_local(ln.text) < 0 && self.module.find_enum(ln.text) < 0 {
+                        self.find_enum_variant("", e.text)
+                    } else {
+                        ev0
+                    }
                     if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                         let ed = self.module.enums[ei]
                         if vi < len(ed.variant_tags) {
@@ -810,7 +815,8 @@ impl AstLowerer {
                     if self.find_local(ln.text) < 0 {
                         let cidx = self.find_const(e.text)
                         if cidx >= 0 && cidx < len(self.consts) {
-                            return Ok(self.emit_const_int(self.consts[cidx].val))
+                            let cb = self.consts[cidx]
+                            return Ok(self.emit_const_binding(cb))
                         }
                     }
                 } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -1114,7 +1120,12 @@ impl AstLowerer {
                     if bv.is_some() {
                         return Ok(bv)
                     }
-                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                    let ev1 = self.find_enum_variant(ln.text, e.text)
+                    let (ei, vi) = if ev1.0 < 0 && self.module.find_enum(ln.text) < 0 {
+                        self.find_enum_variant("", e.text)
+                    } else {
+                        ev1
+                    }
                     if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                         let ed = self.module.enums[ei]
                         if vi < len(ed.variant_tags) {
@@ -1182,7 +1193,7 @@ impl AstLowerer {
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
             && (e.text == "push" || e.text == "pop"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
-            && e.text.match("push" | "set" | "append"))
+            && e.text.match("push" | "set" | "append" | "push_text"))
         if is_cow_container_place {
             let arg_vals = self.lower_expr_list(e.args)?
             let u_recv = self.ensure_place_unique(e.lhs)?
@@ -1213,7 +1224,7 @@ impl AstLowerer {
         let rty = self.val_type(recv)
         let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && (e.text == "push" || e.text == "pop"))
             || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
-            && e.text.match("push" | "set" | "append"))
+            && e.text.match("push" | "set" | "append" | "push_text"))
         if is_cow_rval {
             let arg_vals = self.lower_expr_list(e.args)?
             let tmp_lid = self.cur_fn.add_local_ext("__cow_mval_" ++ text.from_int(recv.raw()), rty, true, false)
