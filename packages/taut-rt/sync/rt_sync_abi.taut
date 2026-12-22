@@ -101,10 +101,11 @@ pub pure fn sync_select_slot(start Int, k Int, n Int) Int
 }
 
 @mem.no_heap
-pub pure fn sync_futex_bucket(addr Int) Int
+pure fn sync_futex_bucket(addr SyncAddr) Int
     ensures 0 <= result && result <= 63
 {
-    (((addr >> 2) ^ (addr >> 9) ^ (addr >> 16)) & 63)
+    let a = addr.raw()
+    (((a >> 2) ^ (a >> 9) ^ (a >> 16)) & 63)
 }
 
 @mem.no_heap
@@ -171,10 +172,10 @@ ensures (is_steal == 0 || avail >= 32) => (
 }
 
 @mem.no_heap
-pub pure fn sync_sched_join_shard(task_addr Int) Int
+pure fn sync_sched_join_shard(task_addr TaskPtr) Int
     ensures 0 <= result && result <= 15
 {
-    (task_addr >> 6) & 15
+    (task_addr.raw() >> 6) & 15
 }
 
 @mem.no_heap

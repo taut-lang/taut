@@ -10,10 +10,11 @@ import std.testing
 // Worker entrypoint for multi-threaded concurrent slab + RC stress (ZERO Perceus RC heap allocs!).
 // Arg (8 bytes): +0 = result_out (writes 1 on exact success, 0 on failure)
 fn mt_alloc_stress_worker(arg Int) Int {
+    let ap = VmRawPtr.from_raw(arg)
     let arena = arena_new()
     let heap = heap_new(AllocCap.from(16))
     if arena == NULL_ARENA || heap == NULL_HEAP {
-        vm_wr64(arg, 0)
+        vm_wr64(ap, 0)
         return 0
     }
     var ok = 1
@@ -45,7 +46,7 @@ fn mt_alloc_stress_worker(arg Int) Int {
     if heap_reuse_hits(heap) < 200 { ok = 0 }
     heap_destroy(heap)
     arena_destroy(arena)
-    vm_wr64(arg, ok)
+    vm_wr64(ap, ok)
     0
 }
 
@@ -55,8 +56,9 @@ fn test_os_vm_and_64b_aligned_slab_arena() {
     let page = os_vm_alloc_pages(SlabSize.from(65536))
     testing.assert_true(page != NULL_PAGE, "os_vm_alloc_pages succeeded")
     testing.assert_eq_int(page.raw() & 63, 0, "os page 64-byte aligned")
-    vm_wr64(page.raw(), 123456789)
-    testing.assert_eq_int(vm_rd64(page.raw()), 123456789, "os page read/write")
+    let pp = VmRawPtr.from_raw(page.raw())
+    vm_wr64(pp, 123456789)
+    testing.assert_eq_int(vm_rd64(pp), 123456789, "os page read/write")
     os_vm_free_pages(page, SlabSize.from(65536))
 
     // 64-byte aligned slab arena + nested scopes + multi-slab overflow + rewind
@@ -190,8 +192,9 @@ fn test_freeze_immortal_monotonic_and_def59_cstruct() {
     testing.assert_eq_int(obj_cstruct_data_ptr(c16) & 15, 0, "heap cstruct 16B aligned")
     testing.assert_eq_int(obj_cstruct_data_ptr(c32) & 31, 0, "heap cstruct 32B aligned")
     testing.assert_eq_int(obj_cstruct_data_ptr(c64) & 63, 0, "heap cstruct 64B aligned")
-    vm_wr64(obj_cstruct_data_ptr(c64), 424242)
-    testing.assert_eq_int(vm_rd64(obj_cstruct_data_ptr(c64)), 424242, "cstruct payload roundtrip")
+    let c64p = VmRawPtr.from_raw(obj_cstruct_data_ptr(c64))
+    vm_wr64(c64p, 424242)
+    testing.assert_eq_int(vm_rd64(c64p), 424242, "cstruct payload roundtrip")
     heap.rc_dec(c16)
     heap.rc_dec(c32)
     heap.rc_dec(c64)
@@ -202,20 +205,20 @@ fn test_freeze_immortal_monotonic_and_def59_cstruct() {
 @test
 fn test_multithreaded_concurrent_slab_and_rc_stress() {
     let res_buf = os_aligned_alloc_zero(32, 64)
-    let entry = unsafe { c_fn_ptr(mt_alloc_stress_worker).as(Int) }
+    let entry = VmEntryFnPtr.from(unsafe { c_fn_ptr(mt_alloc_stress_worker) })
     let t0 = os_worker_spawn(entry, res_buf)
-    let t1 = os_worker_spawn(entry, vm_ptr_add(res_buf, 8))
-    let t2 = os_worker_spawn(entry, vm_ptr_add(res_buf, 16))
-    let t3 = os_worker_spawn(entry, vm_ptr_add(res_buf, 24))
+    let t1 = os_worker_spawn(entry, res_buf.add(8))
+    let t2 = os_worker_spawn(entry, res_buf.add(16))
+    let t3 = os_worker_spawn(entry, res_buf.add(24))
     os_worker_join(t0)
     os_worker_join(t1)
     os_worker_join(t2)
     os_worker_join(t3)
 
     testing.assert_eq_int(vm_rd64(res_buf), 1, "worker 0 exact pass")
-    testing.assert_eq_int(vm_rd64(vm_ptr_add(res_buf, 8)), 1, "worker 1 exact pass")
-    testing.assert_eq_int(vm_rd64(vm_ptr_add(res_buf, 16)), 1, "worker 2 exact pass")
-    testing.assert_eq_int(vm_rd64(vm_ptr_add(res_buf, 24)), 1, "worker 3 exact pass")
+    testing.assert_eq_int(vm_rd64(res_buf.add(8)), 1, "worker 1 exact pass")
+    testing.assert_eq_int(vm_rd64(res_buf.add(16)), 1, "worker 2 exact pass")
+    testing.assert_eq_int(vm_rd64(res_buf.add(24)), 1, "worker 3 exact pass")
     os_aligned_free(res_buf)
 }
 
@@ -238,7 +241,7 @@ fn test_os_worker_hard_cap_enforced_and_reclaimed() {
     os_worker_set_limit_override(2)
     testing.assert_eq_int(os_worker_max_limit(), 2, "override worker limit == 2")
     let gate = os_aligned_alloc_zero(8, 8)
-    let entry = unsafe { c_fn_ptr(worker_cap_gate_fn).as(Int) }
+    let entry = VmEntryFnPtr.from(unsafe { c_fn_ptr(worker_cap_gate_fn) })
     let w0 = os_worker_spawn(entry, gate)
     let w1 = os_worker_spawn(entry, gate)
     testing.assert_true(w0 != NULL_WORKER, "worker 0 spawned")
@@ -249,7 +252,7 @@ fn test_os_worker_hard_cap_enforced_and_reclaimed() {
     testing.assert_true(w2_blocked == NULL_WORKER, "3rd worker fail-closed at hard cap")
     testing.assert_eq_int(os_worker_active_count(), 2, "active count unchanged on rejection")
 
-    unsafe { atomic_store_raw(gate.as(MutPtr[Int]), 1, 4) }
+    unsafe { atomic_store_raw(gate.as_mut_i64(), 1, 4) }
     os_worker_join(w0)
     os_worker_join(w1)
     testing.assert_eq_int(os_worker_active_count(), 0, "active workers == 0 after join")

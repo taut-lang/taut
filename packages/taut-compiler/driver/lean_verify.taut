@@ -30,9 +30,47 @@ import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure
 
-/// Atomically allocates a unique per-invocation temp directory under `/tmp/` using OS CSPRNG
-/// + POSIX `mkdir` (zero deterministic-path collisions across concurrent runs).
+@target(os = "windows")
+pure fn default_driver_temp_dir() Text {
+    "C:\\Windows\\Temp"
+}
+
+@target(os = "macos")
+pure fn default_driver_temp_dir() Text {
+    "/tmp"
+}
+
+@target(os = "linux")
+pure fn default_driver_temp_dir() Text {
+    "/tmp"
+}
+
+/// Resolves the cross-OS temporary directory (`TMPDIR` -> `TEMP` -> `TMP` -> OS fallback).
+pub fn driver_temp_base_dir() Text {
+    let keys = ["TMPDIR", "TEMP", "TMP"]
+    var ki = 0
+    while ki < len(keys) {
+        match env.Env.get(keys[ki]) {
+            Some(raw) => {
+                var cleaned = raw.trim()
+                while cleaned.len() > 1 && (cleaned.ends_with("/") || cleaned.ends_with("\\")) {
+                    cleaned = cleaned[0..cleaned.len() - 1]
+                }
+                if !cleaned.is_empty() && cleaned != "/" && cleaned != "\\" {
+                    return cleaned
+                }
+            }
+            None => {}
+        }
+        ki = d_inc(ki)
+    }
+    default_driver_temp_dir()
+}
+
+/// Atomically allocates a unique per-invocation temp directory under the OS temp dir using
+/// OS CSPRNG + atomic `mkdirat` (zero deterministic-path collisions across concurrent runs).
 pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
+    let base = driver_temp_base_dir()
     var attempt = 0
     while attempt < 32 {
         let nonce = match crypto.random_bytes(8) {
@@ -42,22 +80,23 @@ pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
                 h[0..16]
             }
         }
-        let cand = "/tmp/" ++ prefix ++ "_" ++ nonce
-        let mk = process.Process.spawn_capture("mkdir", [cand])
-        if mk.is_ok() {
-            return Ok(cand)
+        let cand = loader.PathUtil.join(base, prefix ++ "_" ++ nonce)
+        match fs.mkdirat(fs.AT_FDCWD, cand, 448) {
+            Ok(_) => { return Ok(cand) }
+            Err(_) => {}
         }
         attempt = d_inc(attempt)
     }
     Err("failed to allocate unique temp directory with prefix `" ++ prefix ++ "`")
 }
 
-/// Safely removes an isolated driver scratch directory created under `/tmp/tautc_`.
+/// Safely removes an isolated driver scratch directory created under `<temp_dir>/tautc_`.
 pub fn remove_temp_dir_best_effort(dir Text) {
-    if !dir.starts_with("/tmp/tautc_") || dir.contains("..") {
+    let expected_prefix = loader.PathUtil.join(driver_temp_base_dir(), "tautc_")
+    if dir.is_empty() || !dir.starts_with(expected_prefix) || dir.contains("..") {
         return
     }
-    discard process.Process.spawn_capture("rm", ["-rf", dir])
+    discard fs.remove_dir_all(dir)
 }
 
 pub record LeanExportResult {

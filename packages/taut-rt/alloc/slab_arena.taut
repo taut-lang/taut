@@ -45,25 +45,26 @@ const MK_OFF_SLAB Int = 0
 const MK_OFF_USED Int = 8
 const MK_STRIDE Int = 16
 
-fn slab_alloc_new(min_payload Int, prev_slab Int) Int
+fn slab_alloc_new(min_payload Int, prev_slab PagePtr) PagePtr
     requires 0 <= min_payload && min_payload <= 1006567424
 {
     let total = vm_page_round(SLAB_HDR_BYTES + min_payload)
     let p = os_vm_alloc_pages(SlabSize.from(total))
-    let raw = p.raw()
-    if raw == 0 { return 0 }
-    vm_wr64(vm_ptr_add(raw, SL_OFF_PREV), prev_slab)
-    vm_wr64(vm_ptr_add(raw, SL_OFF_TOTAL), total)
-    vm_wr64(vm_ptr_add(raw, SL_OFF_USED), SLAB_HDR_BYTES)
-    vm_wr64(vm_ptr_add(raw, SL_OFF_MAGIC), SLAB_MAGIC)
-    raw
+    let raw = VmRawPtr.from_raw(p.raw())
+    if raw.is_null() { return NULL_PAGE }
+    vm_wr64(raw.add(SL_OFF_PREV), prev_slab.raw())
+    vm_wr64(raw.add(SL_OFF_TOTAL), total)
+    vm_wr64(raw.add(SL_OFF_USED), SLAB_HDR_BYTES)
+    vm_wr64(raw.add(SL_OFF_MAGIC), SLAB_MAGIC)
+    p
 }
 
-fn slab_free_one(slab Int) {
-    if slab == 0 { return }
-    let tot = vm_rd64(vm_ptr_add(slab, SL_OFF_TOTAL))
+fn slab_free_one(slab PagePtr) {
+    if slab == NULL_PAGE { return }
+    let sp = VmRawPtr.from_raw(slab.raw())
+    let tot = vm_rd64(sp.add(SL_OFF_TOTAL))
     if tot > 0 && tot <= 1073741824 {
-        os_vm_free_pages(PagePtr.from(slab), SlabSize.from(tot))
+        os_vm_free_pages(slab, SlabSize.from(tot))
     }
 }
 
@@ -107,133 +108,136 @@ impl TautArena {
 
 pub fn arena_new() ArenaId {
     let st = os_aligned_alloc_zero(1088, 64)
-    if st == 0 { return NULL_ARENA }
-    let base_slab = slab_alloc_new(0, 0)
-    if base_slab == 0 {
+    if st.is_null() { return NULL_ARENA }
+    let base_slab = slab_alloc_new(0, NULL_PAGE)
+    if base_slab == NULL_PAGE {
         os_aligned_free(st)
         return NULL_ARENA
     }
-    vm_wr64(vm_ptr_add(st, AR_OFF_DEPTH), 0)
-    vm_wr64(vm_ptr_add(st, AR_OFF_CUR), base_slab)
-    vm_wr64(vm_ptr_add(st, AR_OFF_SLABS), 1)
-    vm_wr64(vm_ptr_add(st, AR_OFF_BUMPED), 0)
-    ArenaId.from(st)
+    vm_wr64(st.add(AR_OFF_DEPTH), 0)
+    vm_wr64(st.add(AR_OFF_CUR), base_slab.raw())
+    vm_wr64(st.add(AR_OFF_SLABS), 1)
+    vm_wr64(st.add(AR_OFF_BUMPED), 0)
+    ArenaId.from(st.to_raw())
 }
 
 pub fn arena_depth(id ArenaId) Int {
-    let st = id.raw()
-    if st == 0 { return 0 }
-    vm_rd64(vm_ptr_add(st, AR_OFF_DEPTH))
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() { return 0 }
+    vm_rd64(st.add(AR_OFF_DEPTH))
 }
 
 pub fn arena_slab_count(id ArenaId) Int {
-    let st = id.raw()
-    if st == 0 { return 0 }
-    vm_rd64(vm_ptr_add(st, AR_OFF_SLABS))
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() { return 0 }
+    vm_rd64(st.add(AR_OFF_SLABS))
 }
 
 pub fn arena_total_bumped(id ArenaId) Int {
-    let st = id.raw()
-    if st == 0 { return 0 }
-    vm_rd64(vm_ptr_add(st, AR_OFF_BUMPED))
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() { return 0 }
+    vm_rd64(st.add(AR_OFF_BUMPED))
 }
 
 pub fn arena_scope_enter(id ArenaId) Int {
-    let st = id.raw()
-    if st == 0 { return -1 }
-    let d = vm_rd64(vm_ptr_add(st, AR_OFF_DEPTH))
-    if d < 0 || d >= ARENA_MAX_DEPTH { return -1 }
-    let cur = vm_rd64(vm_ptr_add(st, AR_OFF_CUR))
-    let used = if cur != 0 { vm_rd64(vm_ptr_add(cur, SL_OFF_USED)) } else { SLAB_HDR_BYTES }
-    let mk = vm_ptr_add(st, AR_OFF_MARKS + d * MK_STRIDE)
-    vm_wr64(vm_ptr_add(mk, MK_OFF_SLAB), cur)
-    vm_wr64(vm_ptr_add(mk, MK_OFF_USED), used)
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() { return AllocStatus.Err.code() }
+    let d = vm_rd64(st.add(AR_OFF_DEPTH))
+    if d < 0 || d >= ARENA_MAX_DEPTH { return AllocStatus.Err.code() }
+    let cur = VmRawPtr.from_raw(vm_rd64(st.add(AR_OFF_CUR)))
+    let used = if !cur.is_null() { vm_rd64(cur.add(SL_OFF_USED)) } else { SLAB_HDR_BYTES }
+    let mk = st.add(AR_OFF_MARKS + d * MK_STRIDE)
+    vm_wr64(mk.add(MK_OFF_SLAB), cur.to_raw())
+    vm_wr64(mk.add(MK_OFF_USED), used)
     let nd = d + 1
-    vm_wr64(vm_ptr_add(st, AR_OFF_DEPTH), nd)
+    vm_wr64(st.add(AR_OFF_DEPTH), nd)
     nd
 }
 
 pub fn arena_scope_exit(id ArenaId) {
-    let st = id.raw()
-    if st == 0 { return }
-    let d = vm_rd64(vm_ptr_add(st, AR_OFF_DEPTH))
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() { return }
+    let d = vm_rd64(st.add(AR_OFF_DEPTH))
     if d <= 0 || d > ARENA_MAX_DEPTH { return }
     let nd = d - 1
-    vm_wr64(vm_ptr_add(st, AR_OFF_DEPTH), nd)
-    let mk = vm_ptr_add(st, AR_OFF_MARKS + nd * MK_STRIDE)
-    let target_slab = vm_rd64(vm_ptr_add(mk, MK_OFF_SLAB))
-    let target_used = vm_rd64(vm_ptr_add(mk, MK_OFF_USED))
+    vm_wr64(st.add(AR_OFF_DEPTH), nd)
+    let mk = st.add(AR_OFF_MARKS + nd * MK_STRIDE)
+    let target_slab = PagePtr.from(vm_rd64(mk.add(MK_OFF_SLAB)))
+    let target_used = vm_rd64(mk.add(MK_OFF_USED))
 
-    var cur = vm_rd64(vm_ptr_add(st, AR_OFF_CUR))
-    var slabs = vm_rd64(vm_ptr_add(st, AR_OFF_SLABS))
+    var cur = PagePtr.from(vm_rd64(st.add(AR_OFF_CUR)))
+    var slabs = vm_rd64(st.add(AR_OFF_SLABS))
     var steps = 0
-    while cur != 0 && cur != target_slab && steps < 4096
+    while cur != NULL_PAGE && cur != target_slab && steps < 4096
         invariant 0 <= steps && steps <= 4096
     {
-        let prev = vm_rd64(vm_ptr_add(cur, SL_OFF_PREV))
+        let prev = PagePtr.from(vm_rd64(VmRawPtr.from_raw(cur.raw()).add(SL_OFF_PREV)))
         slab_free_one(cur)
         cur = prev
         if slabs > 0 { slabs = slabs - 1 }
         steps = steps + 1
     }
-    vm_wr64(vm_ptr_add(st, AR_OFF_CUR), cur)
-    vm_wr64(vm_ptr_add(st, AR_OFF_SLABS), slabs)
-    if cur != 0 {
-        let tot = vm_rd64(vm_ptr_add(cur, SL_OFF_TOTAL))
+    vm_wr64(st.add(AR_OFF_CUR), cur.raw())
+    vm_wr64(st.add(AR_OFF_SLABS), slabs)
+    if cur != NULL_PAGE {
+        let cur_p = VmRawPtr.from_raw(cur.raw())
+        let tot = vm_rd64(cur_p.add(SL_OFF_TOTAL))
         let clamped_used = if target_used >= SLAB_HDR_BYTES
             && target_used <= tot { target_used } else { SLAB_HDR_BYTES }
-        vm_wr64(vm_ptr_add(cur, SL_OFF_USED), clamped_used)
+        vm_wr64(cur_p.add(SL_OFF_USED), clamped_used)
     }
 }
 
 pub fn arena_alloc_aligned(id ArenaId, req_bytes Int, req_align Int) PagePtr {
-    let st = id.raw()
-    if st == 0 || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
     let align = if req_align == 64 { 64 } else if req_align == 32 { 32 } else if req_align == 16 { 16 } else { 8 }
     let size = if req_bytes == 0 { align } else { vm_align_pow2(req_bytes, align) }
 
-    var cur = vm_rd64(vm_ptr_add(st, AR_OFF_CUR))
-    if cur == 0 {
-        cur = slab_alloc_new(size, 0)
-        if cur == 0 { return NULL_PAGE }
-        vm_wr64(vm_ptr_add(st, AR_OFF_CUR), cur)
-        vm_wr64(vm_ptr_add(st, AR_OFF_SLABS), 1)
+    var cur = PagePtr.from(vm_rd64(st.add(AR_OFF_CUR)))
+    if cur == NULL_PAGE {
+        cur = slab_alloc_new(size, NULL_PAGE)
+        if cur == NULL_PAGE { return NULL_PAGE }
+        vm_wr64(st.add(AR_OFF_CUR), cur.raw())
+        vm_wr64(st.add(AR_OFF_SLABS), 1)
     }
 
-    let tot = vm_rd64(vm_ptr_add(cur, SL_OFF_TOTAL))
-    let used_raw = vm_rd64(vm_ptr_add(cur, SL_OFF_USED))
+    let cur_p = VmRawPtr.from_raw(cur.raw())
+    let tot = vm_rd64(cur_p.add(SL_OFF_TOTAL))
+    let used_raw = vm_rd64(cur_p.add(SL_OFF_USED))
     let used = if used_raw >= SLAB_HDR_BYTES && used_raw <= 1073741824 { used_raw } else { SLAB_HDR_BYTES }
     let aligned_off = vm_align_pow2(used, align)
 
     if tot >= aligned_off && size <= tot - aligned_off {
         let next_used = aligned_off + size
-        vm_wr64(vm_ptr_add(cur, SL_OFF_USED), next_used)
-        let bumped = vm_rd64(vm_ptr_add(st, AR_OFF_BUMPED))
+        vm_wr64(cur_p.add(SL_OFF_USED), next_used)
+        let bumped = vm_rd64(st.add(AR_OFF_BUMPED))
         if bumped <= 1073741824 {
-            vm_wr64(vm_ptr_add(st, AR_OFF_BUMPED), bumped + size)
+            vm_wr64(st.add(AR_OFF_BUMPED), bumped + size)
         }
-        return PagePtr.from(vm_ptr_add(cur, aligned_off))
+        return PagePtr.from(cur_p.add(aligned_off).to_raw())
     }
 
     // Spill onto a fresh 64 KiB+ OS VM slab linked to `cur`
     let fresh = slab_alloc_new(size, cur)
-    if fresh == 0 { return NULL_PAGE }
-    let fresh_tot = vm_rd64(vm_ptr_add(fresh, SL_OFF_TOTAL))
+    if fresh == NULL_PAGE { return NULL_PAGE }
+    let fresh_p = VmRawPtr.from_raw(fresh.raw())
+    let fresh_tot = vm_rd64(fresh_p.add(SL_OFF_TOTAL))
     if fresh_tot < SLAB_HDR_BYTES + size {
         slab_free_one(fresh)
         return NULL_PAGE
     }
-    vm_wr64(vm_ptr_add(fresh, SL_OFF_USED), SLAB_HDR_BYTES + size)
-    vm_wr64(vm_ptr_add(st, AR_OFF_CUR), fresh)
-    let slabs = vm_rd64(vm_ptr_add(st, AR_OFF_SLABS))
+    vm_wr64(fresh_p.add(SL_OFF_USED), SLAB_HDR_BYTES + size)
+    vm_wr64(st.add(AR_OFF_CUR), fresh.raw())
+    let slabs = vm_rd64(st.add(AR_OFF_SLABS))
     if slabs < 1000000 {
-        vm_wr64(vm_ptr_add(st, AR_OFF_SLABS), slabs + 1)
+        vm_wr64(st.add(AR_OFF_SLABS), slabs + 1)
     }
-    let bumped = vm_rd64(vm_ptr_add(st, AR_OFF_BUMPED))
+    let bumped = vm_rd64(st.add(AR_OFF_BUMPED))
     if bumped <= 1073741824 {
-        vm_wr64(vm_ptr_add(st, AR_OFF_BUMPED), bumped + size)
+        vm_wr64(st.add(AR_OFF_BUMPED), bumped + size)
     }
-    PagePtr.from(vm_ptr_add(fresh, SLAB_HDR_BYTES))
+    PagePtr.from(fresh_p.add(SLAB_HDR_BYTES).to_raw())
 }
 
 pub fn arena_alloc_aligned64(id ArenaId, req_bytes Int) PagePtr {
@@ -252,38 +256,38 @@ pub fn arena_alloc_cstruct_aligned(id ArenaId, byte_size Int, req_align Int) Pag
 
 /// Resets the arena to empty while keeping the oldest 64 KiB base slab hot (zero re-mmap churn).
 pub fn arena_reset(id ArenaId) {
-    let st = id.raw()
-    if st == 0 { return }
-    var cur = vm_rd64(vm_ptr_add(st, AR_OFF_CUR))
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() { return }
+    var cur = PagePtr.from(vm_rd64(st.add(AR_OFF_CUR)))
     var steps = 0
-    while cur != 0 && vm_rd64(vm_ptr_add(cur, SL_OFF_PREV)) != 0 && steps < 4096
+    while cur != NULL_PAGE && vm_rd64(VmRawPtr.from_raw(cur.raw()).add(SL_OFF_PREV)) != 0 && steps < 4096
         invariant 0 <= steps && steps <= 4096
     {
-        let prev = vm_rd64(vm_ptr_add(cur, SL_OFF_PREV))
+        let prev = PagePtr.from(vm_rd64(VmRawPtr.from_raw(cur.raw()).add(SL_OFF_PREV)))
         slab_free_one(cur)
         cur = prev
         steps = steps + 1
     }
-    if cur != 0 {
-        vm_wr64(vm_ptr_add(cur, SL_OFF_USED), SLAB_HDR_BYTES)
-        vm_wr64(vm_ptr_add(st, AR_OFF_SLABS), 1)
+    if cur != NULL_PAGE {
+        vm_wr64(VmRawPtr.from_raw(cur.raw()).add(SL_OFF_USED), SLAB_HDR_BYTES)
+        vm_wr64(st.add(AR_OFF_SLABS), 1)
     } else {
-        vm_wr64(vm_ptr_add(st, AR_OFF_SLABS), 0)
+        vm_wr64(st.add(AR_OFF_SLABS), 0)
     }
-    vm_wr64(vm_ptr_add(st, AR_OFF_CUR), cur)
-    vm_wr64(vm_ptr_add(st, AR_OFF_DEPTH), 0)
-    vm_wr64(vm_ptr_add(st, AR_OFF_BUMPED), 0)
+    vm_wr64(st.add(AR_OFF_CUR), cur.raw())
+    vm_wr64(st.add(AR_OFF_DEPTH), 0)
+    vm_wr64(st.add(AR_OFF_BUMPED), 0)
 }
 
 pub fn arena_destroy(id ArenaId) {
-    let st = id.raw()
-    if st == 0 { return }
-    var cur = vm_rd64(vm_ptr_add(st, AR_OFF_CUR))
+    let st = VmRawPtr.from_raw(id.raw())
+    if st.is_null() { return }
+    var cur = PagePtr.from(vm_rd64(st.add(AR_OFF_CUR)))
     var steps = 0
-    while cur != 0 && steps < 4096
+    while cur != NULL_PAGE && steps < 4096
         invariant 0 <= steps && steps <= 4096
     {
-        let prev = vm_rd64(vm_ptr_add(cur, SL_OFF_PREV))
+        let prev = PagePtr.from(vm_rd64(VmRawPtr.from_raw(cur.raw()).add(SL_OFF_PREV)))
         slab_free_one(cur)
         cur = prev
         steps = steps + 1

@@ -19,6 +19,20 @@ pub type ReactorId = Int
 @derive(Eq, Ord, Hash)
 pub type ReactorFd = Int
 
+@derive(Eq, Ord, Hash)
+pub type OsPollerFd = Int
+
+@ffi.repr(Int32)
+pub enum ReactorSlotCode {
+    None = -1
+}
+
+impl ReactorSlotCode {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
 @ffi.repr(UInt8)
 pub enum ReactorFdState {
     Closed = 0
@@ -65,79 +79,79 @@ record KeventBuf64 {
 }
 
 @target(os = "macos")
-fn mac_kevent_put(base Int, idx Int, ident Int, filter Int16, flags UInt16, udata Int)
+fn mac_kevent_put(base SyncRawPtr, idx Int, ident Int, filter Int16, flags UInt16, udata Int)
     requires 0 <= idx && idx < 2
 {
-    let off = sync_ptr_add(base, idx * 32)
+    let off = base.add(idx * 32)
     unsafe {
-        ptr_write(off.as(MutPtr[Int]), ident)
-        ptr_write(sync_ptr_add(off, 8).as(MutPtr[Int16]), filter)
-        ptr_write(sync_ptr_add(off, 10).as(MutPtr[UInt16]), flags)
-        ptr_write(sync_ptr_add(off, 12).as(MutPtr[UInt32]), 0u32)
-        ptr_write(sync_ptr_add(off, 16).as(MutPtr[Int]), 0)
-        ptr_write(sync_ptr_add(off, 24).as(MutPtr[Int]), udata)
+        ptr_write(off.as_mut_i64(), ident)
+        ptr_write(off.add(8).raw().as(MutPtr[Int16]), filter)
+        ptr_write(off.add(10).raw().as(MutPtr[UInt16]), flags)
+        ptr_write(off.add(12).raw().as(MutPtr[UInt32]), 0u32)
+        ptr_write(off.add(16).as_mut_i64(), 0)
+        ptr_write(off.add(24).as_mut_i64(), udata)
     }
 }
 
 @target(os = "macos")
-fn os_poller_create() Int { unsafe { kqueue().as(Int) } }
+fn os_poller_create() OsPollerFd { OsPollerFd.from(unsafe { kqueue().as(Int) }) }
 
 @target(os = "macos")
-fn os_poller_destroy(os_fd Int) {
-    if os_fd >= 0 { unsafe { discard close(os_fd.as!(Int32)) } }
+fn os_poller_destroy(os_fd OsPollerFd) {
+    if os_fd.raw() >= 0 { unsafe { discard close(os_fd.raw().as!(Int32)) } }
 }
 
 @target(os = "macos")
-fn os_poller_add(os_fd Int, fd Int, mask Int, token Int) Bool {
-    if os_fd < 0 || fd < 0 { return false }
+fn os_poller_add(os_fd OsPollerFd, fd ReactorFd, mask Int, token Int) Bool {
+    if os_fd.raw() < 0 || fd.raw() < 0 { return false }
     var ch = KeventBuf64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
-    let base = mut_ptr_of(ch).as(Int)
+    let base = SyncRawPtr.from(mut_ptr_of(ch).as(MutPtr[CVoid]))
     // EVFILT_READ=-1, EVFILT_WRITE=-2, EV_ADD|EV_ENABLE=5, EV_DELETE=2
     let rfl = if (mask & 1) != 0 { 5u16 } else { 2u16 }
     let wfl = if (mask & 2) != 0 { 5u16 } else { 2u16 }
     var nchanges = 0
     if (mask & 1) != 0 {
-        mac_kevent_put(base, 0, fd, -1i16, rfl, token)
+        mac_kevent_put(base, 0, fd.raw(), -1i16, rfl, token)
         nchanges = 1
     }
     if (mask & 2) != 0 {
         let slot = if nchanges == 0 { 0 } else { 1 }
-        mac_kevent_put(base, slot, fd, -2i16, wfl, token)
+        mac_kevent_put(base, slot, fd.raw(), -2i16, wfl, token)
         nchanges = nchanges + 1
     }
     if nchanges == 0 { return true }
-    unsafe { kevent(os_fd.as!(Int32), base.as(Ptr[CVoid]), nchanges.as(Int32), 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[OsTimespec])) >= 0i32 }
+    unsafe { kevent(os_fd.raw().as!(Int32), base.raw().as(Ptr[CVoid]), nchanges.as(Int32), 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[OsTimespec])) >= 0i32 }
 }
 
 @target(os = "macos")
-fn os_poller_del(os_fd Int, fd Int) {
-    if os_fd < 0 || fd < 0 { return }
+fn os_poller_del(os_fd OsPollerFd, fd ReactorFd) {
+    if os_fd.raw() < 0 || fd.raw() < 0 { return }
     var ch = KeventBuf64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
-    let base = mut_ptr_of(ch).as(Int)
-    mac_kevent_put(base, 0, fd, -1i16, 2u16, 0)
-    mac_kevent_put(base, 1, fd, -2i16, 2u16, 0)
-    unsafe { discard kevent(os_fd.as!(Int32), base.as(Ptr[CVoid]), 2i32, 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[OsTimespec])) }
+    let base = SyncRawPtr.from(mut_ptr_of(ch).as(MutPtr[CVoid]))
+    mac_kevent_put(base, 0, fd.raw(), -1i16, 2u16, 0)
+    mac_kevent_put(base, 1, fd.raw(), -2i16, 2u16, 0)
+    unsafe { discard kevent(os_fd.raw().as!(Int32), base.raw().as(Ptr[CVoid]), 2i32, 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[OsTimespec])) }
 }
 
 @target(os = "macos")
-fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms Int) Int
+fn os_poller_wait(os_fd OsPollerFd, out_tokens MutPtr[Int], max_events Int, timeout_ms Int) Int
     requires 1 <= max_events && max_events <= 64
 {
-    if os_fd < 0 { return 0 }
+    if os_fd.raw() < 0 { return 0 }
     let ev_buf = os_alloc_zero(max_events * 32)
-    if ev_buf == 0 { return 0 }
+    if ev_buf.is_null() { return 0 }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
     var ts = OsTimespec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
     let ts_p = if timeout_ms < 0 { 0.as(Ptr[OsTimespec]) } else { mut_ptr_of(ts).as(Ptr[OsTimespec]) }
-    let n_raw = unsafe { kevent(os_fd.as!(Int32), 0.as(Ptr[CVoid]), 0i32, ev_buf.as(MutPtr[CVoid]), max_events.as(Int32), ts_p).as(Int) }
+    let n_raw = unsafe { kevent(os_fd.raw().as!(Int32), 0.as(Ptr[CVoid]), 0i32, ev_buf.raw(), max_events.as(Int32), ts_p).as(Int) }
     let n = if n_raw <= 0 { 0 } else if n_raw > max_events { max_events } else { n_raw }
-    let out_base = out_tokens.as(Int)
+    let out_base = SyncRawPtr.from(out_tokens.as(MutPtr[CVoid]))
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
     {
-        let udata = sync_rd64(sync_ptr_add(ev_buf, i * 32 + 24))
-        sync_wr64(sync_ptr_add(out_base, i * 8), udata)
+        let udata = sync_rd64(ev_buf.add(i * 32 + 24))
+        sync_wr64(out_base.add(i * 8), udata)
         i = i + 1
     }
     os_free(ev_buf)
@@ -197,61 +211,61 @@ record LinuxEpollBuf16 {
 }
 
 @target(os = "linux")
-fn os_poller_create() Int {
+fn os_poller_create() OsPollerFd {
     // EPOLL_CLOEXEC = 0x80000 (524288)
-    unsafe { syscall(linux_sys_epoll_create1_nr(), 524288, 0, 0, 0, 0, 0) }
+    OsPollerFd.from(unsafe { syscall(linux_sys_epoll_create1_nr(), 524288, 0, 0, 0, 0, 0) })
 }
 
 @target(os = "linux")
-fn os_poller_destroy(os_fd Int) {
-    if os_fd >= 0 { unsafe { discard close(os_fd.as!(Int32)) } }
+fn os_poller_destroy(os_fd OsPollerFd) {
+    if os_fd.raw() >= 0 { unsafe { discard close(os_fd.raw().as!(Int32)) } }
 }
 
 @target(os = "linux")
-fn os_poller_add(os_fd Int, fd Int, mask Int, token Int) Bool {
-    if os_fd < 0 || fd < 0 { return false }
+fn os_poller_add(os_fd OsPollerFd, fd ReactorFd, mask Int, token Int) Bool {
+    if os_fd.raw() < 0 || fd.raw() < 0 { return false }
     var ev = LinuxEpollBuf16 { w0 = 0, w1 = 0 }
-    let base = mut_ptr_of(ev).as(Int)
+    let base = SyncRawPtr.from(mut_ptr_of(ev).as(MutPtr[CVoid]))
     let doff = linux_epoll_data_off()
     var bits = 0
     if (mask & 1) != 0 { bits = bits | 1 }
     if (mask & 2) != 0 { bits = bits | 4 }
     unsafe {
-        ptr_write(base.as(MutPtr[UInt32]), bits.as(UInt32))
-        ptr_write(sync_ptr_add(base, doff).as(MutPtr[UInt32]), (token & 4294967295).as(UInt32))
-        ptr_write(sync_ptr_add(base, doff + 4).as(MutPtr[UInt32]), ((token >> 32) & 4294967295).as(UInt32))
-        if epoll_ctl(os_fd.as!(Int32), 1i32, fd.as!(Int32), base.as(MutPtr[CVoid])) == 0i32 { return true }
-        epoll_ctl(os_fd.as!(Int32), 3i32, fd.as!(Int32), base.as(MutPtr[CVoid])) == 0i32
+        ptr_write(base.raw().as(MutPtr[UInt32]), bits.as(UInt32))
+        ptr_write(base.add(doff).raw().as(MutPtr[UInt32]), (token & 4294967295).as(UInt32))
+        ptr_write(base.add(doff + 4).raw().as(MutPtr[UInt32]), ((token >> 32) & 4294967295).as(UInt32))
+        if epoll_ctl(os_fd.raw().as!(Int32), 1i32, fd.raw().as!(Int32), base.raw()) == 0i32 { return true }
+        epoll_ctl(os_fd.raw().as!(Int32), 3i32, fd.raw().as!(Int32), base.raw()) == 0i32
     }
 }
 
 @target(os = "linux")
-fn os_poller_del(os_fd Int, fd Int) {
-    if os_fd < 0 || fd < 0 { return }
-    unsafe { discard epoll_ctl(os_fd.as!(Int32), 2i32, fd.as!(Int32), 0.as(MutPtr[CVoid])) }
+fn os_poller_del(os_fd OsPollerFd, fd ReactorFd) {
+    if os_fd.raw() < 0 || fd.raw() < 0 { return }
+    unsafe { discard epoll_ctl(os_fd.raw().as!(Int32), 2i32, fd.raw().as!(Int32), 0.as(MutPtr[CVoid])) }
 }
 
 @target(os = "linux")
-fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms Int) Int
+fn os_poller_wait(os_fd OsPollerFd, out_tokens MutPtr[Int], max_events Int, timeout_ms Int) Int
     requires 1 <= max_events && max_events <= 64
 {
-    if os_fd < 0 { return 0 }
+    if os_fd.raw() < 0 { return 0 }
     let stride = linux_epoll_stride()
     let doff = linux_epoll_data_off()
     let ev_buf = os_alloc_zero(max_events * stride)
-    if ev_buf == 0 { return 0 }
-    let wms = if timeout_ms < 0 { -1 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    let n_raw = unsafe { epoll_wait(os_fd.as!(Int32), ev_buf.as(MutPtr[CVoid]), max_events.as(Int32), wms.as(Int32)).as(Int) }
+    if ev_buf.is_null() { return 0 }
+    let wms = if timeout_ms < 0 { ReactorSlotCode.None.code() } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
+    let n_raw = unsafe { epoll_wait(os_fd.raw().as!(Int32), ev_buf.raw(), max_events.as(Int32), wms.as!(Int32)).as(Int) }
     let n = if n_raw <= 0 { 0 } else if n_raw > max_events { max_events } else { n_raw }
-    let out_base = out_tokens.as(Int)
+    let out_base = SyncRawPtr.from(out_tokens.as(MutPtr[CVoid]))
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
     {
-        let e = sync_ptr_add(ev_buf, i * stride)
-        let lo = unsafe { ptr_read(sync_ptr_add(e, doff).as(Ptr[UInt32])).as(Int) }
-        let hi = unsafe { ptr_read(sync_ptr_add(e, doff + 4).as(Ptr[UInt32])).as(Int) }
-        sync_wr64(sync_ptr_add(out_base, i * 8), lo | (hi << 32))
+        let e = ev_buf.add(i * stride)
+        let lo = unsafe { ptr_read(e.add(doff).raw().as(Ptr[UInt32])).as(Int) }
+        let hi = unsafe { ptr_read(e.add(doff + 4).raw().as(Ptr[UInt32])).as(Int) }
+        sync_wr64(out_base.add(i * 8), lo | (hi << 32))
         i = i + 1
     }
     os_free(ev_buf)
@@ -266,21 +280,28 @@ fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms 
 extern "C" fn WSAPoll(fds MutPtr[CVoid], nfds UInt32, timeout CInt) CInt
 
 @target(os = "windows")
-fn os_poller_create() Int { 1 }
+fn os_poller_create() OsPollerFd { OsPollerFd.from(1) }
 
 @target(os = "windows")
-fn os_poller_destroy(os_fd Int) {}
+fn os_poller_destroy(os_fd OsPollerFd) { discard os_fd }
 
 @target(os = "windows")
-fn os_poller_add(os_fd Int, fd Int, mask Int, token Int) Bool { os_fd > 0 && fd >= 0 && mask >= 0 && token >= 0 }
+fn os_poller_add(os_fd OsPollerFd, fd ReactorFd, mask Int, token Int) Bool {
+    os_fd.raw() > 0 && fd.raw() >= 0 && mask >= 0 && token >= 0
+}
 
 @target(os = "windows")
-fn os_poller_del(os_fd Int, fd Int) {}
+fn os_poller_del(os_fd OsPollerFd, fd ReactorFd) {
+    discard os_fd
+    discard fd
+}
 
 @target(os = "windows")
-fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms Int) Int
+fn os_poller_wait(os_fd OsPollerFd, out_tokens MutPtr[Int], max_events Int, timeout_ms Int) Int
     requires 1 <= max_events && max_events <= 64
 {
+    discard os_fd
+    discard out_tokens
     if timeout_ms > 0 {
         let step = if timeout_ms > 50 { 50 } else { timeout_ms }
         os_sleep_ms(step)
@@ -307,36 +328,36 @@ pub record RtReactor {
     pub id ReactorId
 }
 
-fn rx_find_slot_locked(slots Int, fd Int) Int
+fn rx_find_slot_locked(slots SyncRawPtr, fd ReactorFd) Int
     ensures -1 <= result && result < 64
 {
     var i = 0
     while i < REACTOR_MAX_SLOTS
         invariant 0 <= i && i <= REACTOR_MAX_SLOTS
     {
-        let s = sync_ptr_add(slots, i * RS_STRIDE)
-        if sync_rd64(sync_ptr_add(s, RS_OFF_STATE)) != 0 && sync_rd64(sync_ptr_add(s, RS_OFF_FD)) == fd {
+        let s = slots.add(i * RS_STRIDE)
+        if sync_rd64(s.add(RS_OFF_STATE)) != 0 && sync_rd64(s.add(RS_OFF_FD)) == fd.raw() {
             return i
         }
         i = i + 1
     }
-    -1
+    ReactorSlotCode.None.code()
 }
 
-fn rx_find_free_slot_locked(slots Int) Int
+fn rx_find_free_slot_locked(slots SyncRawPtr) Int
     ensures -1 <= result && result < 64
 {
     var i = 0
     while i < REACTOR_MAX_SLOTS
         invariant 0 <= i && i <= REACTOR_MAX_SLOTS
     {
-        let s = sync_ptr_add(slots, i * RS_STRIDE)
-        if sync_rd64(sync_ptr_add(s, RS_OFF_STATE)) == 0 {
+        let s = slots.add(i * RS_STRIDE)
+        if sync_rd64(s.add(RS_OFF_STATE)) == 0 {
             return i
         }
         i = i + 1
     }
-    -1
+    ReactorSlotCode.None.code()
 }
 
 fn rx_decode_state(raw Int) ReactorFdState {
@@ -374,13 +395,13 @@ impl RtReactor {
     }
 
     pub fn fd_state(self, fd ReactorFd) ReactorFdState {
-        let p = self.id.raw()
-        if p == 0 { return ReactorFdState.Closed }
-        let mu = sync_rd64(sync_ptr_add(p, RX_OFF_MU))
-        let slots = sync_rd64(sync_ptr_add(p, RX_OFF_SLOTS))
+        let p = SyncRawPtr.from_raw(self.id.raw())
+        if p.is_null() { return ReactorFdState.Closed }
+        let mu = OsMuHandle.from_raw(sync_rd64(p.add(RX_OFF_MU)))
+        let slots = SyncRawPtr.from_raw(sync_rd64(p.add(RX_OFF_SLOTS)))
         os_mu_lock(mu)
-        let idx = rx_find_slot_locked(slots, fd.raw())
-        let raw = if idx >= 0 { sync_rd64(sync_ptr_add(sync_ptr_add(slots, idx * RS_STRIDE), RS_OFF_STATE)) } else { 0 }
+        let idx = rx_find_slot_locked(slots, fd)
+        let raw = if idx >= 0 { sync_rd64(slots.add(idx * RS_STRIDE).add(RS_OFF_STATE)) } else { 0 }
         os_mu_unlock(mu)
         rx_decode_state(raw)
     }
@@ -390,77 +411,77 @@ impl RtReactor {
 
 pub fn rt_reactor_new() ReactorId {
     let os_fd = os_poller_create()
-    if os_fd < 0 { return NULL_REACTOR }
+    if os_fd.raw() < 0 { return NULL_REACTOR }
     let p = os_alloc_zero(24)
     let mu = os_mu_alloc()
     let slots = os_alloc_zero(REACTOR_MAX_SLOTS * RS_STRIDE)
-    if p == 0 || mu == 0 || slots == 0 {
+    if p.is_null() || mu.is_null() || slots.is_null() {
         os_free(slots)
         os_mu_free(mu)
         os_free(p)
         os_poller_destroy(os_fd)
         return NULL_REACTOR
     }
-    sync_wr64(sync_ptr_add(p, RX_OFF_MU), mu)
-    sync_wr64(sync_ptr_add(p, RX_OFF_OSFD), os_fd)
-    sync_wr64(sync_ptr_add(p, RX_OFF_SLOTS), slots)
-    ReactorId.from(p)
+    sync_wr64(p.add(RX_OFF_MU), mu.to_raw())
+    sync_wr64(p.add(RX_OFF_OSFD), os_fd.raw())
+    sync_wr64(p.add(RX_OFF_SLOTS), slots.to_raw())
+    ReactorId.from(p.to_raw())
 }
 
 pub fn rt_reactor_register(id ReactorId, fd ReactorFd, interest ReactorInterest, token Int) Bool {
-    let p = id.raw()
-    if p == 0 || fd.raw() < 0 { return false }
-    let mu = sync_rd64(sync_ptr_add(p, RX_OFF_MU))
-    let os_fd = sync_rd64(sync_ptr_add(p, RX_OFF_OSFD))
-    let slots = sync_rd64(sync_ptr_add(p, RX_OFF_SLOTS))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() || fd.raw() < 0 { return false }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RX_OFF_MU)))
+    let os_fd = OsPollerFd.from(sync_rd64(p.add(RX_OFF_OSFD)))
+    let slots = SyncRawPtr.from_raw(sync_rd64(p.add(RX_OFF_SLOTS)))
     let mask = interest.tag().as(Int)
     os_mu_lock(mu)
-    let existing = rx_find_slot_locked(slots, fd.raw())
+    let existing = rx_find_slot_locked(slots, fd)
     let idx = if existing >= 0 { existing } else { rx_find_free_slot_locked(slots) }
     if idx < 0 || idx >= REACTOR_MAX_SLOTS {
         os_mu_unlock(mu)
         return false
     }
-    let s = sync_ptr_add(slots, idx * RS_STRIDE)
-    if sync_rd64(sync_ptr_add(s, RS_OFF_STATE)) == ReactorFdState.Dispatching.tag().as(Int) {
+    let s = slots.add(idx * RS_STRIDE)
+    if sync_rd64(s.add(RS_OFF_STATE)) == ReactorFdState.Dispatching.tag().as(Int) {
         os_mu_unlock(mu)
         return false
     }
-    let ok = os_poller_add(os_fd, fd.raw(), mask, token)
+    let ok = os_poller_add(os_fd, fd, mask, token)
     if ok {
-        sync_wr64(sync_ptr_add(s, RS_OFF_FD), fd.raw())
-        sync_wr64(sync_ptr_add(s, RS_OFF_TOK), token)
-        sync_wr64(sync_ptr_add(s, RS_OFF_MASK), mask)
-        sync_wr64(sync_ptr_add(s, RS_OFF_STATE), ReactorFdState.Registered.tag().as(Int))
+        sync_wr64(s.add(RS_OFF_FD), fd.raw())
+        sync_wr64(s.add(RS_OFF_TOK), token)
+        sync_wr64(s.add(RS_OFF_MASK), mask)
+        sync_wr64(s.add(RS_OFF_STATE), ReactorFdState.Registered.tag().as(Int))
     }
     os_mu_unlock(mu)
     ok
 }
 
 pub fn rt_reactor_poll(id ReactorId, out_tokens MutPtr[Int], max_events Int, timeout_ms Int) Int {
-    let p = id.raw()
-    if p == 0 || max_events < 1 { return 0 }
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() || max_events < 1 { return 0 }
     let cap = if max_events > 64 { 64 } else { max_events }
-    let os_fd = sync_rd64(sync_ptr_add(p, RX_OFF_OSFD))
+    let os_fd = OsPollerFd.from(sync_rd64(p.add(RX_OFF_OSFD)))
     os_poller_wait(os_fd, out_tokens, cap, timeout_ms)
 }
 
 pub fn rt_reactor_begin_dispatch(id ReactorId, fd ReactorFd) Bool {
-    let p = id.raw()
-    if p == 0 { return false }
-    let mu = sync_rd64(sync_ptr_add(p, RX_OFF_MU))
-    let slots = sync_rd64(sync_ptr_add(p, RX_OFF_SLOTS))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return false }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RX_OFF_MU)))
+    let slots = SyncRawPtr.from_raw(sync_rd64(p.add(RX_OFF_SLOTS)))
     os_mu_lock(mu)
-    let idx = rx_find_slot_locked(slots, fd.raw())
+    let idx = rx_find_slot_locked(slots, fd)
     if idx < 0 {
         os_mu_unlock(mu)
         return false
     }
-    let s = sync_ptr_add(slots, idx * RS_STRIDE)
-    let st = sync_rd64(sync_ptr_add(s, RS_OFF_STATE))
+    let s = slots.add(idx * RS_STRIDE)
+    let st = sync_rd64(s.add(RS_OFF_STATE))
     let ok = st == ReactorFdState.Registered.tag().as(Int)
     if ok {
-        sync_wr64(sync_ptr_add(s, RS_OFF_STATE), ReactorFdState.Dispatching.tag().as(Int))
+        sync_wr64(s.add(RS_OFF_STATE), ReactorFdState.Dispatching.tag().as(Int))
     }
     os_mu_unlock(mu)
     ok
@@ -470,28 +491,28 @@ pub fn rt_reactor_begin_dispatch(id ReactorId, fd ReactorFd) Bool {
 /// completes the deferred OS unregister + slot cleanup here (`ClosingDeferred -> Closed`)
 /// and returns `true` (deferred close finalized), otherwise returns `false`.
 pub fn rt_reactor_end_dispatch(id ReactorId, fd ReactorFd) Bool {
-    let p = id.raw()
-    if p == 0 { return false }
-    let mu = sync_rd64(sync_ptr_add(p, RX_OFF_MU))
-    let os_fd = sync_rd64(sync_ptr_add(p, RX_OFF_OSFD))
-    let slots = sync_rd64(sync_ptr_add(p, RX_OFF_SLOTS))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return false }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RX_OFF_MU)))
+    let os_fd = OsPollerFd.from(sync_rd64(p.add(RX_OFF_OSFD)))
+    let slots = SyncRawPtr.from_raw(sync_rd64(p.add(RX_OFF_SLOTS)))
     os_mu_lock(mu)
-    let idx = rx_find_slot_locked(slots, fd.raw())
+    let idx = rx_find_slot_locked(slots, fd)
     if idx < 0 {
         os_mu_unlock(mu)
         return false
     }
-    let s = sync_ptr_add(slots, idx * RS_STRIDE)
-    let st = sync_rd64(sync_ptr_add(s, RS_OFF_STATE))
+    let s = slots.add(idx * RS_STRIDE)
+    let st = sync_rd64(s.add(RS_OFF_STATE))
     if st == ReactorFdState.ClosingDeferred.tag().as(Int) {
-        os_poller_del(os_fd, fd.raw())
-        sync_wr64(sync_ptr_add(s, RS_OFF_STATE), ReactorFdState.Closed.tag().as(Int))
-        sync_wr64(sync_ptr_add(s, RS_OFF_FD), -1)
+        os_poller_del(os_fd, fd)
+        sync_wr64(s.add(RS_OFF_STATE), ReactorFdState.Closed.tag().as(Int))
+        sync_wr64(s.add(RS_OFF_FD), ReactorSlotCode.None.code())
         os_mu_unlock(mu)
         return true
     }
     if st == ReactorFdState.Dispatching.tag().as(Int) {
-        sync_wr64(sync_ptr_add(s, RS_OFF_STATE), ReactorFdState.Registered.tag().as(Int))
+        sync_wr64(s.add(RS_OFF_STATE), ReactorFdState.Registered.tag().as(Int))
     }
     os_mu_unlock(mu)
     false
@@ -500,37 +521,37 @@ pub fn rt_reactor_end_dispatch(id ReactorId, fd ReactorFd) Bool {
 /// Unregisters `fd` from the reactor. If `fd` is currently in `Dispatching`, defers
 /// actual unregister until `end_dispatch` (`ClosingDeferred`) to prevent callback UAF!
 pub fn rt_reactor_unregister_close(id ReactorId, fd ReactorFd) ReactorFdState {
-    let p = id.raw()
-    if p == 0 { return ReactorFdState.Closed }
-    let mu = sync_rd64(sync_ptr_add(p, RX_OFF_MU))
-    let os_fd = sync_rd64(sync_ptr_add(p, RX_OFF_OSFD))
-    let slots = sync_rd64(sync_ptr_add(p, RX_OFF_SLOTS))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return ReactorFdState.Closed }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RX_OFF_MU)))
+    let os_fd = OsPollerFd.from(sync_rd64(p.add(RX_OFF_OSFD)))
+    let slots = SyncRawPtr.from_raw(sync_rd64(p.add(RX_OFF_SLOTS)))
     os_mu_lock(mu)
-    let idx = rx_find_slot_locked(slots, fd.raw())
+    let idx = rx_find_slot_locked(slots, fd)
     if idx < 0 {
         os_mu_unlock(mu)
         return ReactorFdState.Closed
     }
-    let s = sync_ptr_add(slots, idx * RS_STRIDE)
-    let st = sync_rd64(sync_ptr_add(s, RS_OFF_STATE))
+    let s = slots.add(idx * RS_STRIDE)
+    let st = sync_rd64(s.add(RS_OFF_STATE))
     if st == ReactorFdState.Dispatching.tag().as(Int) || st == ReactorFdState.ClosingDeferred.tag().as(Int) {
-        sync_wr64(sync_ptr_add(s, RS_OFF_STATE), ReactorFdState.ClosingDeferred.tag().as(Int))
+        sync_wr64(s.add(RS_OFF_STATE), ReactorFdState.ClosingDeferred.tag().as(Int))
         os_mu_unlock(mu)
         return ReactorFdState.ClosingDeferred
     }
-    os_poller_del(os_fd, fd.raw())
-    sync_wr64(sync_ptr_add(s, RS_OFF_STATE), ReactorFdState.Closed.tag().as(Int))
-    sync_wr64(sync_ptr_add(s, RS_OFF_FD), -1)
+    os_poller_del(os_fd, fd)
+    sync_wr64(s.add(RS_OFF_STATE), ReactorFdState.Closed.tag().as(Int))
+    sync_wr64(s.add(RS_OFF_FD), ReactorSlotCode.None.code())
     os_mu_unlock(mu)
     ReactorFdState.Closed
 }
 
 pub fn rt_reactor_free(id ReactorId) {
-    let p = id.raw()
-    if p == 0 { return }
-    let mu = sync_rd64(sync_ptr_add(p, RX_OFF_MU))
-    let os_fd = sync_rd64(sync_ptr_add(p, RX_OFF_OSFD))
-    let slots = sync_rd64(sync_ptr_add(p, RX_OFF_SLOTS))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RX_OFF_MU)))
+    let os_fd = OsPollerFd.from(sync_rd64(p.add(RX_OFF_OSFD)))
+    let slots = SyncRawPtr.from_raw(sync_rd64(p.add(RX_OFF_SLOTS)))
     os_poller_destroy(os_fd)
     os_free(slots)
     os_mu_free(mu)

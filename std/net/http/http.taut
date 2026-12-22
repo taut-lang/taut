@@ -3,6 +3,7 @@
 // multi-worker OS thread pool, O(n) TextBuilder, Keep-Alive & Chunked encoding,
 // with zero Perceus memory leaks (`live_objects == 0`).
 
+import std.core as ops
 import std.core as types
 import std.text
 import std.text as builder
@@ -2448,23 +2449,44 @@ pub fn http_serve_multiplexed_hardened(
 // =========================================================================
 
 pub record HttpConn {
-    pub fd       Int
-    pub host     Text
-    pub buf      Text
-    pub rx_bytes Option[Bytes] = None
+    pub fd         Int
+    pub host       Text
+    pub buf        Text
+    pub rx_bytes   Option[Bytes] = None
+    pub open_state Option[AtomicInt] = None
 }
 
 pub fn http_connect(host_port Text) Result[HttpConn, Text] {
-    let fd = net_tcp_connect(host_port)
-    if fd < 0 {
-        Err("failed to connect to " ++ host_port)
-    } else {
-        net_set_nodelay(fd, true)
-        Ok(HttpConn { fd, host = host_port, buf = "", rx_bytes = None })
-    }
+    HttpConn.connect(host_port)
 }
 
 impl HttpConn {
+    /// Opens a persistent HTTP/1.1 TCP connection with deterministic RAII `ops.Drop`.
+    pub fn connect(host_port Text) Result[HttpConn, Text] {
+        let fd = net_tcp_connect(host_port)
+        if fd < 0 {
+            Err("failed to connect to " ++ host_port)
+        } else {
+            net_set_nodelay(fd, true)
+            Ok(HttpConn {
+                    fd,
+                    host = host_port,
+                    buf = "",
+                    rx_bytes = None,
+                    open_state = Some(atomic_new(1)),
+            })
+        }
+    }
+
+    pub fn is_open(self) Bool {
+        if self.fd < 0 {
+            return false
+        }
+        match self.open_state {
+            Some(st) => atomic_load(st, 2) != 0
+            None => true
+        }
+    }
     /// Binary-safe HTTP/1.1 request/response exchange preserving arbitrary `Bytes` (including NUL bytes).
     pub fn send_request_bytes(
         inout self,
@@ -2559,7 +2581,36 @@ impl HttpConn {
     }
 
     pub fn close(self) {
-        net_close(self.fd)
+        if self.fd < 0 {
+            return
+        }
+        match self.open_state {
+            Some(st) => {
+                if atomic_swap(st, 0, 3) != 0 {
+                    net_close(self.fd)
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+impl ops.Drop for HttpConn {
+    fn drop(inout self) {
+        if self.fd < 0 {
+            return
+        }
+        match self.open_state {
+            Some(st) => {
+                if atomic_swap(st, 0, 3) != 0 {
+                    net_close(self.fd)
+                }
+            }
+            None => {
+                net_close(self.fd)
+                self.fd = -1
+            }
+        }
     }
 }
 

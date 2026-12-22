@@ -2,6 +2,7 @@
 // Minimal host-transport HTTP/SSE streaming handle (`HttpStream.open` / `next_line` / `close`).
 // For the full pure-Taut HTTP/1.1 client/server protocol stack, import `std.net.http`.
 
+import std.core as ops
 import std.core as types
 import std.text
 
@@ -10,13 +11,16 @@ import std.text
 pub type HttpHandle = Int
 
 pub record HttpStream {
-    handle HttpHandle
+    handle     HttpHandle
+    open_state AtomicInt
 }
 
 impl HttpStream {
     pub fn open(method Text, url Text, headers Text, body Text) HttpStream {
+        let raw = sys_http_open(method, url, headers, body)
         HttpStream {
-            handle = HttpHandle.from(sys_http_open(method, url, headers, body))
+            handle = HttpHandle.from(raw),
+            open_state = atomic_new(if raw != 0 { 1 } else { 0 }),
         }
     }
 
@@ -28,7 +32,14 @@ impl HttpStream {
         self.handle.raw() != 0
     }
 
+    pub fn is_open(self) Bool {
+        self.handle.raw() != 0 && atomic_load(self.open_state, 2) != 0
+    }
+
     pub fn next_line(self) Option[Text] {
+        if !self.is_open() {
+            return None
+        }
         if sys_http_sse_eof(self.handle.raw()) {
             return None
         }
@@ -40,11 +51,22 @@ impl HttpStream {
     }
 
     pub fn close(self) Result[Int, Text] {
+        if self.handle.raw() == 0 || atomic_swap(self.open_state, 0, 3) == 0 {
+            return Ok(0)
+        }
         let err = sys_http_sse_error(self.handle.raw())
         sys_http_sse_close(self.handle.raw())
         if !err.is_empty() {
             return Err(err)
         }
         Ok(0)
+    }
+}
+
+impl ops.Drop for HttpStream {
+    fn drop(inout self) {
+        if self.handle.raw() != 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            sys_http_sse_close(self.handle.raw())
+        }
     }
 }

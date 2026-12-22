@@ -9,6 +9,7 @@
 //   - `@linear` typestate statically enforces that every opened `SseStreamWriter` is consumed
 //     exactly once by `.finish()` (emitting final `0\r\n\r\n` chunk) or `.abort()` (E0821).
 
+import std.core as ops
 import std.os.net as os_net
 import std.text as builder
 
@@ -35,10 +36,25 @@ pub record SseStreamSummary {
 pub record SseStreamWriter {
     fd          Int
     owns_fd     Bool
+    open_state  Option[AtomicInt]
     events_sent Int
     bytes_sent  Int
     buf         Bytes
     failed      Bool
+}
+
+fn sse_close_owned_fd(fd Int, owns_fd Bool, open_state Option[AtomicInt]) {
+    if !owns_fd || fd < 0 {
+        return
+    }
+    match open_state {
+        Some(st) => {
+            if atomic_swap(st, 0, 3) != 0 {
+                net_close(fd)
+            }
+        }
+        None => {}
+    }
 }
 
 pure fn sse_hex_digit(v Int) Int
@@ -245,6 +261,7 @@ impl SseStreamWriter {
         Ok(SseStreamWriter {
                 fd = fd.raw(),
                 owns_fd = false,
+                open_state = None,
                 events_sent = 0,
                 bytes_sent = written,
                 buf = bytes_new(0),
@@ -278,6 +295,7 @@ impl SseStreamWriter {
                                 let w = SseStreamWriter {
                                     fd = raw_fd,
                                     owns_fd = true,
+                                    open_state = Some(atomic_new(1)),
                                     events_sent = 0,
                                     bytes_sent = written,
                                     buf = bytes_new(0),
@@ -321,6 +339,7 @@ impl SseStreamWriter {
         SseStreamWriter {
             fd = -1,
             owns_fd = false,
+            open_state = None,
             events_sent = 0,
             bytes_sent = hdr.len(),
             buf = hdr,
@@ -386,18 +405,14 @@ impl SseStreamWriter {
     /// Closes the underlying socket if opened via `accept_conn`. Consumes `self` (`@linear` E0821).
     pub fn finish(self) Result[SseStreamSummary, Text] {
         if self.failed {
-            if self.owns_fd && self.fd >= 0 {
-                net_close(self.fd)
-            }
+            sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
             return Err("cannot finish failed SSE stream; call abort() instead")
         }
         let term = text_to_bytes("0\r\n\r\n")
         if self.fd >= 0 {
             match sse_write_all_fd(self.fd, term) {
                 Ok(n) => {
-                    if self.owns_fd {
-                        net_close(self.fd)
-                    }
+                    sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
                     Ok(SseStreamSummary {
                             events_sent = self.events_sent,
                             bytes_sent = wrapping_add(self.bytes_sent, n),
@@ -406,9 +421,7 @@ impl SseStreamWriter {
                     })
                 }
                 Err(e) => {
-                    if self.owns_fd {
-                        net_close(self.fd)
-                    }
+                    sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
                     Err(e)
                 }
             }
@@ -427,14 +440,18 @@ impl SseStreamWriter {
     /// abnormal termination to clients. Closes the underlying socket if opened via `accept_conn`.
     /// Consumes `self` (`@linear` E0821).
     pub fn abort(self) SseStreamSummary {
-        if self.owns_fd && self.fd >= 0 {
-            net_close(self.fd)
-        }
+        sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
         SseStreamSummary {
             events_sent = self.events_sent,
             bytes_sent = self.bytes_sent,
             wire = self.buf,
             aborted = true,
         }
+    }
+}
+
+impl ops.Drop for SseStreamWriter {
+    fn drop(inout self) {
+        sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
     }
 }

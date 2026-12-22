@@ -594,3 +594,61 @@ impl DropNodePtr {
         self.field_addr(24).wr_i64(nxt.raw())
     }
 }
+
+/// Zero-cost C-ABI custom drop callback function pointer (`Ptr[CVoid]`).
+@derive(Eq)
+pub type CoreFnPtr = Ptr[CVoid]
+
+/// Zero-cost Perceus reference-count special sentinels (`D-60`).
+@ffi.repr(Int32)
+pub enum RcSentinel {
+    Static = -1
+    Arena = -2
+    Immortal = -3
+}
+
+impl RcSentinel {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
+/// Zero-cost `taut_alloc_scope_prepare` error codes replacing raw `-1`/`-2`/`-3` (`D-60`).
+@ffi.repr(Int32)
+pub enum ScopePrepErr {
+    InvalidCap = -1
+    MaxDepth = -2
+    OutOfMemory = -3
+}
+
+impl ScopePrepErr {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
+/// Zero-cost lexicographic comparison & invalid-tag return codes (`D-60`).
+@ffi.repr(Int32)
+pub enum CoreOrder {
+    Less = -1
+    Equal = 0
+    Greater = 1
+}
+
+impl CoreOrder {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
+/// Zero-cost `taut_rt_stderr_abi` non-exiting write sentinel (`D-60`).
+@ffi.repr(Int32)
+pub enum StderrMode {
+    NoExit = -1
+}
+
+impl StderrMode {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}

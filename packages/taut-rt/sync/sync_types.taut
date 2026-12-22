@@ -56,6 +56,52 @@ pub const NULL_SYNC_OBJ SyncObjPtr = SyncObjPtr.from(0)
 pub const NULL_OS_MU OsMutexPtr = OsMutexPtr.from(0)
 pub const NULL_OS_CV OsCondvarPtr = OsCondvarPtr.from(0)
 pub const NULL_WAITER FutexWaiterPtr = FutexWaiterPtr.from(0)
+pub const NULL_TASK_PTR TaskPtr = TaskPtr.from(0)
+
+/// Zero-cost channel pop / select status codes replacing raw `-1`/`-2` sentinels (`D-60`).
+@ffi.repr(Int32)
+pub enum SyncChanStatus {
+    TimedOut = -2
+    Closed = -1
+    Empty = 0
+    Ready = 1
+}
+
+impl SyncChanStatus {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
+/// Zero-cost invalid scheduler worker index sentinel (`D-60`).
+@ffi.repr(Int32)
+pub enum SyncWorkerId {
+    None = -1
+}
+
+impl SyncWorkerId {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
+impl TaskPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool { self.raw() == 0 }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) SyncAddr {
+        SyncAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_cvoid(self) MutPtr[CVoid] {
+        self.raw().as(MutPtr[CVoid])
+    }
+}
 
 impl SyncAddr {
     @inline
@@ -68,6 +114,18 @@ impl SyncAddr {
     @mem.no_heap
     pub pure fn offset(self, delta Int) SyncAddr {
         SyncAddr.from(self.raw() + delta)
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_i64(self) MutPtr[Int] {
+        self.raw().as(MutPtr[Int])
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_cvoid(self) MutPtr[CVoid] {
+        self.raw().as(MutPtr[CVoid])
     }
 
     @inline

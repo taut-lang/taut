@@ -70,3 +70,21 @@ fn test_http_stream_loopback_post_and_sse_lines() {
     assert lines[0] == "data: ok"
     assert lines[1] == "data: line2"
 }
+
+@test
+fn test_http_stream_raii_drop_and_idempotent_close() {
+    // 1. Explicit close + implicit ops.Drop at scope exit must be idempotent (zero double-free!)
+    let st1 = HttpStream.open("GET", "", "", "")
+    assert st1.is_open()
+    match st1.close() {
+        Err(msg) => { assert !msg.is_empty() }
+        Ok(_) => { assert false }
+    }
+
+    // 2. Scope-exit Drop without calling `.close()` must free handle cleanly (`live = 0`)
+    if true {
+        let st2 = HttpStream.open("GET", "", "", "")
+        assert st2.is_open()
+        // Intentionally omit `st2.close()` — `impl ops.Drop for HttpStream` reclaims it here.
+    }
+}

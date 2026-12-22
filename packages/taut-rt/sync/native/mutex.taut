@@ -65,9 +65,9 @@ impl RtMutex {
     }
 
     pub fn state(self) MutexState {
-        let p = self.id.raw()
-        if p == 0 { return MutexState.Unlocked }
-        let tag = sync_rd64(sync_ptr_add(p, RMU_OFF_STATE))
+        let p = SyncRawPtr.from_raw(self.id.raw())
+        if p.is_null() { return MutexState.Unlocked }
+        let tag = sync_rd64(p.add(RMU_OFF_STATE))
         if tag == 2 { MutexState.Contended } else if tag == 1 { MutexState.Locked } else { MutexState.Unlocked }
     }
 
@@ -78,62 +78,62 @@ impl RtMutex {
 
 pub fn rt_mutex_new() MutexId {
     let p = os_alloc_zero(48)
-    if p == 0 { return NULL_MUTEX }
+    if p.is_null() { return NULL_MUTEX }
     let mu = os_mu_alloc()
     let cv = os_cv_alloc()
-    if mu == 0 || cv == 0 {
+    if mu.is_null() || cv.is_null() {
         os_mu_free(mu)
         os_cv_free(cv)
         os_free(p)
         return NULL_MUTEX
     }
-    sync_wr64(sync_ptr_add(p, RMU_OFF_MU), mu)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_CV), cv)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_LOCKED), 0)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_WAITERS), 0)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_HANDOFF), 0)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
-    MutexId.from(p)
+    sync_wr64(p.add(RMU_OFF_MU), mu.to_raw())
+    sync_wr64(p.add(RMU_OFF_CV), cv.to_raw())
+    sync_wr64(p.add(RMU_OFF_LOCKED), 0)
+    sync_wr64(p.add(RMU_OFF_WAITERS), 0)
+    sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
+    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
+    MutexId.from(p.to_raw())
 }
 
 pub fn rt_mutex_lock(id MutexId) {
-    let p = id.raw()
-    if p == 0 { return }
-    let mu = sync_rd64(sync_ptr_add(p, RMU_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, RMU_OFF_CV))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RMU_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(RMU_OFF_CV)))
     os_mu_lock(mu)
-    if sync_rd64(sync_ptr_add(p, RMU_OFF_LOCKED)) == 0 && sync_rd64(sync_ptr_add(p, RMU_OFF_HANDOFF)) == 0 {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_LOCKED), 1)
-        sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
+    if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && sync_rd64(p.add(RMU_OFF_HANDOFF)) == 0 {
+        sync_wr64(p.add(RMU_OFF_LOCKED), 1)
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
         os_mu_unlock(mu)
         return
     }
-    let w0 = sync_rd64(sync_ptr_add(p, RMU_OFF_WAITERS))
+    let w0 = sync_rd64(p.add(RMU_OFF_WAITERS))
     if w0 < 1000000 {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_WAITERS), w0 + 1)
+        sync_wr64(p.add(RMU_OFF_WAITERS), w0 + 1)
     }
-    sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
-    while sync_rd64(sync_ptr_add(p, RMU_OFF_LOCKED)) != 0 {
+    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
+    while sync_rd64(p.add(RMU_OFF_LOCKED)) != 0 {
         os_cv_wait(cv, mu)
     }
-    let w1 = sync_rd64(sync_ptr_add(p, RMU_OFF_WAITERS))
+    let w1 = sync_rd64(p.add(RMU_OFF_WAITERS))
     let wn = if w1 > 0 { w1 - 1 } else { 0 }
-    sync_wr64(sync_ptr_add(p, RMU_OFF_WAITERS), wn)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_HANDOFF), 0)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_LOCKED), 1)
+    sync_wr64(p.add(RMU_OFF_WAITERS), wn)
+    sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
+    sync_wr64(p.add(RMU_OFF_LOCKED), 1)
     let st = if wn > 0 { MutexState.Contended.tag().as(Int) } else { MutexState.Locked.tag().as(Int) }
-    sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), st)
+    sync_wr64(p.add(RMU_OFF_STATE), st)
     os_mu_unlock(mu)
 }
 
 pub fn rt_mutex_try_lock(id MutexId) Bool {
-    let p = id.raw()
-    if p == 0 { return false }
-    let mu = sync_rd64(sync_ptr_add(p, RMU_OFF_MU))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return false }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RMU_OFF_MU)))
     os_mu_lock(mu)
-    if sync_rd64(sync_ptr_add(p, RMU_OFF_LOCKED)) == 0 && sync_rd64(sync_ptr_add(p, RMU_OFF_HANDOFF)) == 0 {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_LOCKED), 1)
-        sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
+    if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && sync_rd64(p.add(RMU_OFF_HANDOFF)) == 0 {
+        sync_wr64(p.add(RMU_OFF_LOCKED), 1)
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
         os_mu_unlock(mu)
         return true
     }
@@ -142,29 +142,29 @@ pub fn rt_mutex_try_lock(id MutexId) Bool {
 }
 
 pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool {
-    let p = id.raw()
-    if p == 0 { return false }
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return false }
     if timeout_ms <= 0 { return rt_mutex_try_lock(id) }
     let clamped = if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    let mu = sync_rd64(sync_ptr_add(p, RMU_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, RMU_OFF_CV))
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RMU_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(RMU_OFF_CV)))
     let deadline = wrapping { os_mono_ms() + clamped }
     os_mu_lock(mu)
-    if sync_rd64(sync_ptr_add(p, RMU_OFF_LOCKED)) == 0 && sync_rd64(sync_ptr_add(p, RMU_OFF_HANDOFF)) == 0 {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_LOCKED), 1)
-        sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
+    if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && sync_rd64(p.add(RMU_OFF_HANDOFF)) == 0 {
+        sync_wr64(p.add(RMU_OFF_LOCKED), 1)
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
         os_mu_unlock(mu)
         return true
     }
-    let w0 = sync_rd64(sync_ptr_add(p, RMU_OFF_WAITERS))
+    let w0 = sync_rd64(p.add(RMU_OFF_WAITERS))
     if w0 < 1000000 {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_WAITERS), w0 + 1)
+        sync_wr64(p.add(RMU_OFF_WAITERS), w0 + 1)
     }
-    sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
+    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
     var acquired = false
     var timed_out = false
     while !acquired && !timed_out {
-        if sync_rd64(sync_ptr_add(p, RMU_OFF_LOCKED)) == 0 {
+        if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 {
             acquired = true
         } else {
             let rem = wrapping { deadline - os_mono_ms() }
@@ -176,48 +176,48 @@ pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool {
             }
         }
     }
-    let w1 = sync_rd64(sync_ptr_add(p, RMU_OFF_WAITERS))
+    let w1 = sync_rd64(p.add(RMU_OFF_WAITERS))
     let wn = if w1 > 0 { w1 - 1 } else { 0 }
-    sync_wr64(sync_ptr_add(p, RMU_OFF_WAITERS), wn)
+    sync_wr64(p.add(RMU_OFF_WAITERS), wn)
     if acquired {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_HANDOFF), 0)
-        sync_wr64(sync_ptr_add(p, RMU_OFF_LOCKED), 1)
+        sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
+        sync_wr64(p.add(RMU_OFF_LOCKED), 1)
         let st = if wn > 0 { MutexState.Contended.tag().as(Int) } else { MutexState.Locked.tag().as(Int) }
-        sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), st)
-    } else if sync_rd64(sync_ptr_add(p, RMU_OFF_LOCKED)) == 0 && wn > 0 {
+        sync_wr64(p.add(RMU_OFF_STATE), st)
+    } else if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && wn > 0 {
         os_cv_signal(cv)
-    } else if sync_rd64(sync_ptr_add(p, RMU_OFF_LOCKED)) == 0 && wn == 0 {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_HANDOFF), 0)
-        sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
+    } else if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && wn == 0 {
+        sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
     }
     os_mu_unlock(mu)
     acquired
 }
 
 pub fn rt_mutex_unlock(id MutexId) {
-    let p = id.raw()
-    if p == 0 { return }
-    let mu = sync_rd64(sync_ptr_add(p, RMU_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, RMU_OFF_CV))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RMU_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(RMU_OFF_CV)))
     os_mu_lock(mu)
-    sync_wr64(sync_ptr_add(p, RMU_OFF_LOCKED), 0)
-    let w = sync_rd64(sync_ptr_add(p, RMU_OFF_WAITERS))
+    sync_wr64(p.add(RMU_OFF_LOCKED), 0)
+    let w = sync_rd64(p.add(RMU_OFF_WAITERS))
     if w > 0 {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_HANDOFF), 1)
-        sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_HANDOFF), 1)
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
         os_cv_signal(cv)
     } else {
-        sync_wr64(sync_ptr_add(p, RMU_OFF_HANDOFF), 0)
-        sync_wr64(sync_ptr_add(p, RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
     }
     os_mu_unlock(mu)
 }
 
 pub fn rt_mutex_free(id MutexId) {
-    let p = id.raw()
-    if p == 0 { return }
-    let mu = sync_rd64(sync_ptr_add(p, RMU_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, RMU_OFF_CV))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(RMU_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(RMU_OFF_CV)))
     os_cv_free(cv)
     os_mu_free(mu)
     os_free(p)

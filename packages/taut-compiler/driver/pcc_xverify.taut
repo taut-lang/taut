@@ -66,42 +66,82 @@ impl MutationAuditReport {
 pub record PccMutationAuditor {}
 
 impl PccMutationAuditor {
-    /// Splits `src` into `(header_before_body_brace, body_inside_braces, trailer_after_brace)` for `fn_name`.
+    /// Locates `(start, end)` byte span of `fn_name`'s AST declaration (top-level `fn` or `impl` method).
+    pure fn find_fn_decl_span(src Text, fn_name Text) Option[(Int, Int)] {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(_) => { return None }
+        }
+        var di = 0
+        while di < len(parsed.arena.decls) {
+            let decl = parsed.arena.decls[di]
+            if decl.kind.tag() == syntax.DeclKind.DkFn.tag() && decl.name == fn_name {
+                return Some((decl.span.start.raw(), decl.span.end.raw()))
+            }
+            di = d_inc(di)
+        }
+        None
+    }
+
+    /// Splits `src` into `(header_before_body_brace, body_inside_braces, trailer_after_brace)` for `fn_name`
+    /// using AST declaration spans + `taut_compiler.syntax.Lexer` tokens (immune to `{`/`}` in strings & comments).
     pure fn split_fn_body(src Text, fn_name Text) Option[(Text, Text, Text)] {
-        let marker = "fn " ++ fn_name ++ "("
-        let pos = src.find(marker) ?? return None
-        var brace_open = -1
-        var i = pos
-        while i < src.len() {
-            if src.byte_at(i) == b'{' {
-                brace_open = i
-                break
-            }
-            i = d_inc(i)
+        let (fn_start, fn_end) = PccMutationAuditor.find_fn_decl_span(src, fn_name) ?? return None
+        let tokens = match syntax.Lexer.tokenize(src) {
+            Ok(ts) => ts
+            Err(_) => { return None }
         }
-        if brace_open < 0 {
+        let n = len(tokens)
+        var ti = 0
+        while ti < n && tokens[ti].span.start.raw() < fn_start { ti = d_inc(ti) }
+        while ti < n && !tokens[ti].is_kind(syntax.TokKind.KwFn) { ti = d_inc(ti) }
+        if ti + 1 >= n || !tokens[ti + 1].is_kind(syntax.TokKind.Ident) || tokens[ti + 1].text != fn_name {
             return None
         }
-        var depth = 0
-        var brace_close = -1
-        var j = brace_open
-        while j < src.len() {
-            let ch = src.byte_at(j)
-            if ch == b'{' {
-                depth = d_inc(depth)
-            } else if ch == b'}' {
-                depth = d_dec(depth)
-                if depth == 0 {
-                    brace_close = j
-                    break
+        ti = ti + 2
+        while ti < n && tokens[ti].is_kind(syntax.TokKind.Newline) { ti = d_inc(ti) }
+        if ti < n && tokens[ti].is_kind(syntax.TokKind.LBracket) {
+            var bdepth = 1
+            ti = d_inc(ti)
+            while ti < n && bdepth > 0 {
+                if tokens[ti].is_kind(syntax.TokKind.LBracket) { bdepth = d_inc(bdepth) }
+                else if tokens[ti].is_kind(syntax.TokKind.RBracket) { bdepth = d_dec(bdepth) }
+                ti = d_inc(ti)
+            }
+        }
+        while ti < n && tokens[ti].is_kind(syntax.TokKind.Newline) { ti = d_inc(ti) }
+        if ti >= n || !tokens[ti].is_kind(syntax.TokKind.LParen) { return None }
+        var pdepth = 1
+        ti = d_inc(ti)
+        while ti < n && pdepth > 0 {
+            if tokens[ti].is_kind(syntax.TokKind.LParen) { pdepth = d_inc(pdepth) }
+            else if tokens[ti].is_kind(syntax.TokKind.RParen) { pdepth = d_dec(pdepth) }
+            ti = d_inc(ti)
+        }
+        while ti < n {
+            if tokens[ti].is_kind(syntax.TokKind.LBrace) {
+                let open_pos = tokens[ti].span.start.raw()
+                var depth = 1
+                var j = d_inc(ti)
+                while j < n && depth > 0 {
+                    if tokens[j].is_kind(syntax.TokKind.LBrace) { depth = d_inc(depth) }
+                    else if tokens[j].is_kind(syntax.TokKind.RBrace) { depth = d_dec(depth) }
+                    if depth == 0 { break }
+                    j = d_inc(j)
                 }
+                if j >= n || depth != 0 { return None }
+                let close_pos = tokens[j].span.start.raw()
+                let next_end = if d_inc(j) < n { tokens[d_inc(j)].span.end.raw() } else { tokens[j].span.end.raw() }
+                if next_end >= fn_end || tokens[j].span.end.raw() >= fn_end {
+                    if close_pos <= open_pos || close_pos >= src.len() { return None }
+                    return Some((src[0..d_inc(open_pos)], src[d_inc(open_pos)..close_pos], src[close_pos..src.len()]))
+                }
+                ti = d_inc(j)
+            } else {
+                ti = d_inc(ti)
             }
-            j = d_inc(j)
         }
-        if brace_close <= brace_open {
-            return None
-        }
-        Some((src[0..d_inc(brace_open)], src[d_inc(brace_open)..brace_close], src[brace_close..src.len()]))
+        None
     }
 
     pure fn fn_header_returns_value(hdr Text, fn_name Text) Bool {

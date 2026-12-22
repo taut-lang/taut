@@ -143,7 +143,7 @@ pub fn pal_fseek_tell(fp FileStreamPtr, offset Int, whence CInt) Int {
         if fseeko(fp, offset.as!(ISize), whence) == 0i32 {
             ftello(fp).as(Int)
         } else {
-            -1
+            PalStatus.Err.code()
         }
     }
 }
@@ -188,9 +188,9 @@ pub pure fn pal_errno_kind(err Int) Int
 
 @target(os = "macos")
 @mem.no_heap
-fn darwin_decode_dirfd(dir_fd Int) Int32 {
+fn darwin_decode_dirfd(dir_fd PalDirFd) Int32 {
     // AT_FDCWD on macOS = -2
-    if dir_fd == -100 { -2i32 } else { dir_fd.as!(Int32) }
+    if dir_fd.is_at_fdcwd() { -2i32 } else { dir_fd.raw().as!(Int32) }
 }
 
 @target(os = "macos")
@@ -222,7 +222,7 @@ pub fn pal_ftruncate_fd(fd Int32, size Int, out_err MutPtr[Int]) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_symlinkat(target CStr, dir_fd Int, linkpath CStr, out_err MutPtr[Int]) Int {
+pub fn pal_symlinkat(target CStr, dir_fd PalDirFd, linkpath CStr, out_err MutPtr[Int]) Int {
     let rc = unsafe { symlinkat(target, darwin_decode_dirfd(dir_fd), linkpath) }
     unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno().as(Int) } else { 0 }) }
     rc.as(Int)
@@ -230,7 +230,7 @@ pub fn pal_symlinkat(target CStr, dir_fd Int, linkpath CStr, out_err MutPtr[Int]
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_readlinkat(dir_fd Int, path CStr, buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
+fn pal_readlinkat(dir_fd PalDirFd, path CStr, buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
     let n = unsafe { readlinkat(darwin_decode_dirfd(dir_fd), path, buf, cap.as!(USize)).as(Int) }
     unsafe { ptr_write(out_err, if n < 0 { pal_errno().as(Int) } else { 0 }) }
     n
@@ -238,10 +238,10 @@ pub fn pal_readlinkat(dir_fd Int, path CStr, buf MutPtr[UInt8], cap Int, out_err
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_linkat(
-    old_dir_fd Int,
+fn pal_linkat(
+    old_dir_fd PalDirFd,
     old_path CStr,
-    new_dir_fd Int,
+    new_dir_fd PalDirFd,
     new_path CStr,
     flags Int,
     out_err MutPtr[Int]
@@ -255,7 +255,7 @@ pub fn pal_linkat(
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_unlinkat(dir_fd Int, path CStr, flags Int, out_err MutPtr[Int]) Int {
+fn pal_unlinkat(dir_fd PalDirFd, path CStr, flags Int, out_err MutPtr[Int]) Int {
     // AT_REMOVEDIR = 0x80 (128) on macOS
     let at_flags = if (flags & 2) != 0 { 128i32 } else { 0i32 }
     let rc = unsafe { unlinkat(darwin_decode_dirfd(dir_fd), path, at_flags) }
@@ -265,7 +265,7 @@ pub fn pal_unlinkat(dir_fd Int, path CStr, flags Int, out_err MutPtr[Int]) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_mkdirat(dir_fd Int, path CStr, mode Int, out_err MutPtr[Int]) Int {
+fn pal_mkdirat(dir_fd PalDirFd, path CStr, mode Int, out_err MutPtr[Int]) Int {
     let m = if mode > 0 { mode } else { 493 }
     let rc = unsafe { mkdirat(darwin_decode_dirfd(dir_fd), path, m.as!(UInt32)) }
     unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno().as(Int) } else { 0 }) }
@@ -274,19 +274,21 @@ pub fn pal_mkdirat(dir_fd Int, path CStr, mode Int, out_err MutPtr[Int]) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_renameat(old_dir_fd Int, old_path CStr, new_dir_fd Int, new_path CStr, out_err MutPtr[Int]) Int {
+fn pal_renameat(old_dir_fd PalDirFd, old_path CStr, new_dir_fd PalDirFd, new_path CStr, out_err MutPtr[Int]) Int {
     let rc = unsafe { renameat(darwin_decode_dirfd(old_dir_fd), old_path, darwin_decode_dirfd(new_dir_fd), new_path) }
     unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno().as(Int) } else { 0 }) }
     rc.as(Int)
 }
 
 @target(os = "macos")
-pub fn pal_utimensat(dir_fd Int, path CStr, atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
-    // macOS: UTIME_NOW = -1, UTIME_OMIT = -2; Taut portable: -1 = OMIT, -2 = NOW.
-    let s0 = if atime_ns == -1 || atime_ns == -2 { 0 } else { atime_ns / 1000000000 }
-    let ns0 = if atime_ns == -1 { -2 } else if atime_ns == -2 { -1 } else { atime_ns % 1000000000 }
-    let s1 = if mtime_ns == -1 || mtime_ns == -2 { 0 } else { mtime_ns / 1000000000 }
-    let ns1 = if mtime_ns == -1 { -2 } else if mtime_ns == -2 { -1 } else { mtime_ns % 1000000000 }
+fn pal_utimensat(dir_fd PalDirFd, path CStr, atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
+    // macOS: UTIME_NOW = -1, UTIME_OMIT = -2; Taut portable: Omit = -1, Now = -2.
+    let ak = PalUtimeKind.classify(atime_ns)
+    let mk = PalUtimeKind.classify(mtime_ns)
+    let s0 = match ak { PalUtimeKind.Exact => atime_ns / 1000000000, PalUtimeKind.Omit | PalUtimeKind.Now => 0 }
+    let ns0 = match ak { PalUtimeKind.Omit => -2, PalUtimeKind.Now => -1, PalUtimeKind.Exact => atime_ns % 1000000000 }
+    let s1 = match mk { PalUtimeKind.Exact => mtime_ns / 1000000000, PalUtimeKind.Omit | PalUtimeKind.Now => 0 }
+    let ns1 = match mk { PalUtimeKind.Omit => -2, PalUtimeKind.Now => -1, PalUtimeKind.Exact => mtime_ns % 1000000000 }
     var ts = DarwinTimespec2 { s0 = s0, ns0 = ns0, s1 = s1, ns1 = ns1 }
     // AT_SYMLINK_NOFOLLOW = 0x20 (32) on macOS
     let at_flags = if (flags & 1) != 0 { 32i32 } else { 0i32 }
@@ -420,72 +422,72 @@ pub fn pal_net_socket(domain Int, stype Int) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_close(fd Int) {
-    if fd >= 0 { unsafe { discard close(fd.as!(Int32)) } }
+fn pal_net_close(fd PalSockFd) {
+    unsafe { discard close(fd.as_cint()) }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_set_reuse(fd Int) {
+fn pal_net_set_reuse(fd PalSockFd) {
     var one Int32 = 1i32
     unsafe {
         // SOL_SOCKET = 65535, SO_REUSEADDR = 4, SO_REUSEPORT = 512
-        discard setsockopt(fd.as!(Int32), 65535i32, 4i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
-        discard setsockopt(fd.as!(Int32), 65535i32, 512i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
+        discard setsockopt(fd.as_cint(), 65535i32, 4i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
+        discard setsockopt(fd.as_cint(), 65535i32, 512i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
     }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_set_reuseaddr(fd Int) {
+fn pal_net_set_reuseaddr(fd PalSockFd) {
     var one Int32 = 1i32
     unsafe {
-        discard setsockopt(fd.as!(Int32), 65535i32, 4i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
+        discard setsockopt(fd.as_cint(), 65535i32, 4i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
     }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_set_nodelay(fd Int, on Int) Int {
+fn pal_net_set_nodelay(fd PalSockFd, on Int) Int {
     var val Int32 = if on != 0 { 1i32 } else { 0i32 }
     unsafe {
         // IPPROTO_TCP = 6, TCP_NODELAY = 1
-        if setsockopt(fd.as!(Int32), 6i32, 1i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
+        if setsockopt(fd.as_cint(), 6i32, 1i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
     }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_set_nosigpipe(fd Int) {
+fn pal_net_set_nosigpipe(fd PalSockFd) {
     var one Int32 = 1i32
     unsafe {
         // SOL_SOCKET = 65535, SO_NOSIGPIPE = 4130
-        discard setsockopt(fd.as!(Int32), 65535i32, 4130i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
+        discard setsockopt(fd.as_cint(), 65535i32, 4130i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
     }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_bind(fd Int, sa Ptr[UInt8], slen Int) Int {
-    unsafe { bind(fd.as!(Int32), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
+fn pal_net_bind(fd PalSockFd, sa Ptr[UInt8], slen Int) Int {
+    unsafe { bind(fd.as_cint(), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_listen(fd Int, backlog Int) Int {
-    unsafe { listen(fd.as!(Int32), backlog.as!(Int32)).as(Int) }
+fn pal_net_listen(fd PalSockFd, backlog Int) Int {
+    unsafe { listen(fd.as_cint(), backlog.as!(Int32)).as(Int) }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_accept(fd Int, out_wb MutPtr[Int]) Int {
+fn pal_net_accept(fd PalSockFd, out_wb MutPtr[Int]) Int {
     unsafe {
         taut_sched_enter_blocking()
-        let cfd = accept(fd.as!(Int32), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
+        let cfd = accept(fd.as_cint(), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
         taut_sched_exit_blocking()
         if cfd < 0 {
             if pal_errno() == 35i32 { ptr_write(out_wb, 1) } // EAGAIN/EWOULDBLOCK = 35
-            return -1
+            return PalStatus.Err.code()
         }
         cfd
     }
@@ -493,10 +495,10 @@ pub fn pal_net_accept(fd Int, out_wb MutPtr[Int]) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_connect(fd Int, sa Ptr[UInt8], slen Int) Int {
+fn pal_net_connect(fd PalSockFd, sa Ptr[UInt8], slen Int) Int {
     unsafe {
         taut_sched_enter_blocking()
-        let rc = connect(fd.as!(Int32), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
+        let rc = connect(fd.as_cint(), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
         taut_sched_exit_blocking()
         rc
     }
@@ -504,10 +506,10 @@ pub fn pal_net_connect(fd Int, sa Ptr[UInt8], slen Int) Int {
 
 @target(os = "macos")
 @mem.no_heap
-fn darwin_getsockname_port_into(sa MutPtr[UInt8], fd Int) Int {
+fn darwin_getsockname_port_into(sa MutPtr[UInt8], fd PalSockFd) Int {
     var slen UInt32 = 16u32
     unsafe {
-        if getsockname(fd.as!(Int32), sa.as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 { return -1 }
+        if getsockname(fd.as_cint(), sa.as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 { return PalStatus.Err.code() }
         let hi = ptr_read(ptr_add(sa.as(Ptr[UInt8]), 2)).as(Int)
         let lo = ptr_read(ptr_add(sa.as(Ptr[UInt8]), 3)).as(Int)
         (hi << 8) | lo
@@ -515,20 +517,20 @@ fn darwin_getsockname_port_into(sa MutPtr[UInt8], fd Int) Int {
 }
 
 @target(os = "macos")
-pub fn pal_net_getsockname_port(fd Int) Int {
+fn pal_net_getsockname_port(fd PalSockFd) Int {
     var sa = DarwinSockAddr16 { w0 = 0, w1 = 0 }
     darwin_getsockname_port_into(mut_ptr_of(sa).as(MutPtr[UInt8]), fd)
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_socket_error(fd Int) Int {
+fn pal_net_socket_error(fd PalSockFd) Int {
     var err Int32 = 0i32
     var slen UInt32 = 4u32
     unsafe {
         // SOL_SOCKET = 65535, SO_ERROR = 4103
-        if getsockopt(fd.as!(Int32), 65535i32, 4103i32, mut_ptr_of(err).as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 {
-            return -1
+        if getsockopt(fd.as_cint(), 65535i32, 4103i32, mut_ptr_of(err).as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 {
+            return PalStatus.Err.code()
         }
     }
     err.as(Int)
@@ -536,10 +538,10 @@ pub fn pal_net_socket_error(fd Int) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_recv(fd Int, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int {
+fn pal_net_recv(fd PalSockFd, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int {
     unsafe {
         taut_sched_enter_blocking()
-        let n = recv(fd.as!(Int32), buf.as(MutPtr[CVoid]), cap.as!(USize), 0i32).as(Int)
+        let n = recv(fd.as_cint(), buf.as(MutPtr[CVoid]), cap.as!(USize), 0i32).as(Int)
         taut_sched_exit_blocking()
         if n < 0 && pal_errno() == 35i32 {
             ptr_write(out_wb, 1)
@@ -550,17 +552,17 @@ pub fn pal_net_recv(fd Int, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int 
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_send_all(fd Int, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int]) Int {
+fn pal_net_send_all(fd PalSockFd, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int]) Int {
     var total = 0
     var rem = total_n
     unsafe {
         while rem > 0 {
-            let n = send(fd.as!(Int32), ptr_add(buf, total).as(Ptr[CVoid]), rem.as(USize), 0i32).as(Int)
+            let n = send(fd.as_cint(), ptr_add(buf, total).as(Ptr[CVoid]), rem.as(USize), 0i32).as(Int)
             if n < 0 {
                 let e = pal_errno()
                 if e == 4i32 { continue } // EINTR
                 if e == 35i32 { ptr_write(out_wb, 1) } // EAGAIN/EWOULDBLOCK
-                return if total > 0 { total } else { -1 }
+                return if total > 0 { total } else { PalStatus.Err.code() }
             }
             if n == 0 { break }
             total += n
@@ -572,8 +574,8 @@ pub fn pal_net_send_all(fd Int, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int])
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_sendto(fd Int, buf Ptr[UInt8], n Int, sa Ptr[UInt8], slen Int) Int {
-    unsafe { sendto(fd.as!(Int32), buf.as(Ptr[CVoid]), n.as!(USize), 0i32, sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
+fn pal_net_sendto(fd PalSockFd, buf Ptr[UInt8], n Int, sa Ptr[UInt8], slen Int) Int {
+    unsafe { sendto(fd.as_cint(), buf.as(Ptr[CVoid]), n.as!(USize), 0i32, sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
 }
 
 @target(os = "macos")
@@ -587,10 +589,10 @@ fn darwin_unix_listen_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
         ptr_write(ptr_add(su, 2 + n), 0u8)
         discard unlink(ptr_add(su.as(Ptr[UInt8]), 2).as(CStr))
         let fd = socket(1i32, 1i32, 0i32).as(Int)
-        if fd < 0 { return -1 }
+        if fd < 0 { return PalStatus.Err.code() }
         if bind(fd.as!(Int32), su.as(Ptr[CVoid]), 106u32) != 0i32 || listen(fd.as!(Int32), 64i32) != 0i32 {
             discard close(fd.as!(Int32))
-            return -1
+            return PalStatus.Err.code()
         }
         fd
     }
@@ -607,9 +609,9 @@ pub fn pal_net_unix_listen(path Ptr[UInt8], plen Int) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_unix_accept(fd Int, out_wb MutPtr[Int]) Int {
+fn pal_net_unix_accept(fd PalSockFd, out_wb MutPtr[Int]) Int {
     unsafe {
-        let cfd = accept(fd.as!(Int32), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
+        let cfd = accept(fd.as_cint(), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
         if cfd < 0 && pal_errno() == 35i32 { ptr_write(out_wb, 1) }
         cfd
     }
@@ -625,10 +627,10 @@ fn darwin_unix_connect_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
         if n > 0 { discard memcpy(ptr_add(su, 2).as(MutPtr[CVoid]), path.as(Ptr[CVoid]), n.as(USize)) }
         ptr_write(ptr_add(su, 2 + n), 0u8)
         let fd = socket(1i32, 1i32, 0i32).as(Int)
-        if fd < 0 { return -1 }
+        if fd < 0 { return PalStatus.Err.code() }
         if connect(fd.as!(Int32), su.as(Ptr[CVoid]), 106u32) != 0i32 {
             discard close(fd.as!(Int32))
-            return -1
+            return PalStatus.Err.code()
         }
         fd
     }
@@ -686,7 +688,7 @@ pub fn pal_popen_read(cmd CStr) FileStreamPtr {
 @mem.no_heap
 pub fn pal_pclose_exit(fp FileStreamPtr) Int {
     let st = unsafe { pclose(fp).as(Int) }
-    if (st & 127) == 0 { (st >> 8) & 255 } else { -1 }
+    if (st & 127) == 0 { (st >> 8) & 255 } else { PalStatus.Err.code() }
 }
 
 @target(os = "macos")
@@ -718,12 +720,12 @@ pub pure fn pal_net_ai_addr_off() Int { 32 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8], out_wb MutPtr[Int]) Int {
+fn pal_net_recvfrom(fd PalSockFd, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8], out_wb MutPtr[Int]) Int {
     var plen UInt32 = 16u32
     unsafe {
         taut_sched_enter_blocking()
         let n = recvfrom(
-            fd.as!(Int32),
+            fd.as_cint(),
             buf.as(MutPtr[CVoid]),
             cap.as!(USize),
             0i32,
@@ -784,52 +786,49 @@ record DarwinTimeval16 {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_set_nonblocking(fd Int, nb Int) Int {
-    if fd < 0 { return 0 }
+fn pal_net_set_nonblocking(fd PalSockFd, nb Int) Int {
     unsafe {
         // F_GETFL = 3, F_SETFL = 4, O_NONBLOCK = 4
-        let flags = __fcntl(fd.as!(Int32), 3i32, 0i32).as(Int)
+        let flags = __fcntl(fd.as_cint(), 3i32, 0i32).as(Int)
         if flags < 0 { return 0 }
         let nflags = if nb != 0 { flags | 4 } else { flags & -5 }
-        if __fcntl(fd.as!(Int32), 4i32, nflags.as!(CInt)) == 0i32 { 1 } else { 0 }
+        if __fcntl(fd.as_cint(), 4i32, nflags.as!(CInt)) == 0i32 { 1 } else { 0 }
     }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_set_reuseport(fd Int, on Int) Int {
-    if fd < 0 { return 0 }
+fn pal_net_set_reuseport(fd PalSockFd, on Int) Int {
     var val Int32 = if on != 0 { 1i32 } else { 0i32 }
     unsafe {
         // SOL_SOCKET = 65535, SO_REUSEPORT = 512
-        if setsockopt(fd.as!(Int32), 65535i32, 512i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
+        if setsockopt(fd.as_cint(), 65535i32, 512i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
     }
 }
 
 @target(os = "macos")
 @mem.no_heap
-fn darwin_set_timeout_into(tv MutPtr[UInt8], fd Int, recv_ms Int, send_ms Int) Int {
-    if fd < 0 { return 0 }
+fn darwin_set_timeout_into(tv MutPtr[UInt8], fd PalSockFd, recv_ms Int, send_ms Int) Int {
     var ok = 1
     unsafe {
         if recv_ms >= 0 {
             ptr_write(tv.as(MutPtr[Int]), recv_ms / 1000)
             ptr_write((tv.as(Int) + 8).as(MutPtr[Int]), (recv_ms % 1000) * 1000)
             // SOL_SOCKET = 65535, SO_RCVTIMEO = 4102
-            if setsockopt(fd.as!(Int32), 65535i32, 4102i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
+            if setsockopt(fd.as_cint(), 65535i32, 4102i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
         }
         if send_ms >= 0 {
             ptr_write(tv.as(MutPtr[Int]), send_ms / 1000)
             ptr_write((tv.as(Int) + 8).as(MutPtr[Int]), (send_ms % 1000) * 1000)
             // SOL_SOCKET = 65535, SO_SNDTIMEO = 4101
-            if setsockopt(fd.as!(Int32), 65535i32, 4101i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
+            if setsockopt(fd.as_cint(), 65535i32, 4101i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
         }
     }
     ok
 }
 
 @target(os = "macos")
-pub fn pal_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int {
+fn pal_net_set_timeout(fd PalSockFd, recv_ms Int, send_ms Int) Int {
     var tv = DarwinTimeval16 { tv_sec = 0, tv_usec = 0 }
     darwin_set_timeout_into(mut_ptr_of(tv).as(MutPtr[UInt8]), fd, recv_ms, send_ms)
 }
@@ -839,13 +838,12 @@ pub fn pal_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int {
 pub fn pal_net_ignore_sigpipe() Int {
     // SIGPIPE = 13, SIG_IGN = 1
     let prev = unsafe { signal(13i32, SigHandlerPtr.from(1.as(Ptr[CVoid]))) }
-    if prev.raw().as(Int) == -1 { -1 } else { 0 }
+    if prev.raw().as(Int) == PalStatus.Err.code() { PalStatus.Err.code() } else { 0 }
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
-    if fd < 0 { return -1 }
+fn pal_net_poll_fd(fd PalSockFd, want_write Bool, timeout_ms Int) Int {
     let eff_ms = if timeout_ms > 2147483647 { 2147483647 } else { timeout_ms }
     let deadline_ns = if eff_ms > 0 { pal_time_now_ns() + eff_ms * 1000000 } else { 0 }
     var pfd Int = 0
@@ -859,9 +857,9 @@ pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
                 wait_ms = (rem_ns + 999999) / 1000000
                 if wait_ms > 2147483647 { wait_ms = 2147483647 }
             } else if eff_ms < 0 {
-                wait_ms = -1
+                wait_ms = PalStatus.Err.code()
             }
-            ptr_write(pp.as(MutPtr[Int32]), fd.as!(Int32))
+            ptr_write(pp.as(MutPtr[Int32]), fd.as_cint())
             ptr_write((pp.as(Int) + 4).as(MutPtr[Int16]), if want_write { 4i16 } else { 1i16 })
             ptr_write((pp.as(Int) + 6).as(MutPtr[Int16]), 0i16)
             taut_sched_enter_blocking()
@@ -869,17 +867,17 @@ pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
             taut_sched_exit_blocking()
             if rc < 0 {
                 if pal_errno() == 4i32 { continue } // EINTR
-                return -1
+                return PalStatus.Err.code()
             }
             if rc == 0 { return 0 }
             let rev = ptr_read((pp.as(Int) + 6).as(Ptr[Int16])).as(Int)
-            if (rev & 32) != 0 { return -1 } // POLLNVAL
+            if (rev & 32) != 0 { return PalStatus.Err.code() } // POLLNVAL
             if want_write {
                 if (rev & 28) != 0 { return 1 } // POLLOUT(4) | POLLERR(8) | POLLHUP(16)
                 return 0
             }
             if (rev & 17) != 0 { return 1 } // POLLIN(1) | POLLHUP(16)
-            if (rev & 8) != 0 { return -1 } // POLLERR(8)
+            if (rev & 8) != 0 { return PalStatus.Err.code() } // POLLERR(8)
             return 0
         }
     }
@@ -908,9 +906,9 @@ pub fn pal_net_sockaddr_in6_init(sa MutPtr[UInt8], port Int, ip16 Ptr[UInt8]) {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_net_connect_nb(fd Int, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int]) Int {
+fn pal_net_connect_nb(fd PalSockFd, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int]) Int {
     unsafe {
-        let rc = connect(fd.as!(Int32), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
+        let rc = connect(fd.as_cint(), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
         if rc < 0 {
             let e = pal_errno()
             // EINPROGRESS = 36, EWOULDBLOCK = 35
@@ -960,25 +958,33 @@ fn darwin_kevent_write(base MutPtr[UInt8], idx Int, ident Int, filter Int16, fla
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_reactor_new() Int {
-    unsafe { kqueue().as(Int) }
+pub fn pal_reactor_new() PalReactorId {
+    PalReactorId.from(unsafe { kqueue().as(Int) })
 }
 
 @target(os = "macos")
 @mem.no_heap
-fn darwin_reactor_add_into(ch_p MutPtr[UInt8], out_p MutPtr[UInt8], rfd Int, fd Int, mask Int, token Int) Int {
+fn darwin_reactor_add_into(
+    ch_p MutPtr[UInt8],
+    out_p MutPtr[UInt8],
+    rfd PalReactorId,
+    fd PalSockFd,
+    mask Int,
+    token Int
+) Int {
     // EVFILT_READ=-1, EVFILT_WRITE=-2, EV_ADD|EV_ENABLE|EV_RECEIPT=69, EV_DELETE|EV_RECEIPT=66
+    let fd_raw = fd.raw()
     if (mask & 1) != 0 {
-        darwin_kevent_write(ch_p, 0, fd, -1i16, 69u16, token)
+        darwin_kevent_write(ch_p, 0, fd_raw, -1i16, 69u16, token)
     } else {
-        darwin_kevent_write(ch_p, 0, fd, -1i16, 66u16, 0)
+        darwin_kevent_write(ch_p, 0, fd_raw, -1i16, 66u16, 0)
     }
     if (mask & 2) != 0 {
-        darwin_kevent_write(ch_p, 1, fd, -2i16, 69u16, token)
+        darwin_kevent_write(ch_p, 1, fd_raw, -2i16, 69u16, token)
     } else {
-        darwin_kevent_write(ch_p, 1, fd, -2i16, 66u16, 0)
+        darwin_kevent_write(ch_p, 1, fd_raw, -2i16, 66u16, 0)
     }
-    let r = unsafe { kevent(rfd.as!(Int32), ch_p.as(Ptr[CVoid]), 2i32, out_p.as(MutPtr[CVoid]), 2i32, 0.as(Ptr[CVoid])).as(Int) }
+    let r = unsafe { kevent(rfd.raw().as!(Int32), ch_p.as(Ptr[CVoid]), 2i32, out_p.as(MutPtr[CVoid]), 2i32, 0.as(Ptr[CVoid])).as(Int) }
     if r < 0 { return 0 }
     var i = 0
     while i < r {
@@ -996,7 +1002,7 @@ fn darwin_reactor_add_into(ch_p MutPtr[UInt8], out_p MutPtr[UInt8], rfd Int, fd 
 }
 
 @target(os = "macos")
-pub fn pal_reactor_add(rfd Int, fd Int, mask Int, token Int) Int {
+fn pal_reactor_add(rfd PalReactorId, fd PalSockFd, mask Int, token Int) Int {
     var ch = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
     var out_ev = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
     darwin_reactor_add_into(
@@ -1011,22 +1017,23 @@ pub fn pal_reactor_add(rfd Int, fd Int, mask Int, token Int) Int {
 
 @target(os = "macos")
 @mem.no_heap
-fn darwin_reactor_del_into(ch_p MutPtr[UInt8], rfd Int, fd Int) Int {
-    darwin_kevent_write(ch_p, 0, fd, -1i16, 2u16, 0)
-    darwin_kevent_write(ch_p, 1, fd, -2i16, 2u16, 0)
-    unsafe { discard kevent(rfd.as!(Int32), ch_p.as(Ptr[CVoid]), 2i32, 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[CVoid])) }
+fn darwin_reactor_del_into(ch_p MutPtr[UInt8], rfd PalReactorId, fd PalSockFd) Int {
+    let fd_raw = fd.raw()
+    darwin_kevent_write(ch_p, 0, fd_raw, -1i16, 2u16, 0)
+    darwin_kevent_write(ch_p, 1, fd_raw, -2i16, 2u16, 0)
+    unsafe { discard kevent(rfd.raw().as!(Int32), ch_p.as(Ptr[CVoid]), 2i32, 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[CVoid])) }
     1
 }
 
 @target(os = "macos")
-pub fn pal_reactor_del(rfd Int, fd Int) Int {
+fn pal_reactor_del(rfd PalReactorId, fd PalSockFd) Int {
     var ch = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
     darwin_reactor_del_into(mut_ptr_of(ch).as(MutPtr[UInt8]), rfd, fd)
 }
 
 @target(os = "macos")
 @mem.no_heap
-fn darwin_reactor_wait_into(ts_p MutPtr[UInt8], rfd Int, timeout_ms Int, cap Int) Int {
+fn darwin_reactor_wait_into(ts_p MutPtr[UInt8], rfd PalReactorId, timeout_ms Int, cap Int) Int {
     let evs = unsafe { malloc((cap * 32).as!(USize)) }
     if (evs.as(Int)) == 0 {
         return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
@@ -1053,7 +1060,7 @@ fn darwin_reactor_wait_into(ts_p MutPtr[UInt8], rfd Int, timeout_ms Int, cap Int
             }
             tsp = ts_p.as(Ptr[CVoid])
         }
-        n = unsafe { kevent(rfd.as!(Int32), 0.as(Ptr[CVoid]), 0i32, evs, cap.as!(Int32), tsp).as(Int) }
+        n = unsafe { kevent(rfd.raw().as!(Int32), 0.as(Ptr[CVoid]), 0i32, evs, cap.as!(Int32), tsp).as(Int) }
         if n < 0 && pal_errno() == 4i32 { continue }
         if n < 0 { n = 0 }
         break
@@ -1078,16 +1085,16 @@ fn darwin_reactor_wait_into(ts_p MutPtr[UInt8], rfd Int, timeout_ms Int, cap Int
 }
 
 @target(os = "macos")
-pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
+fn pal_reactor_wait(rfd PalReactorId, timeout_ms Int, cap Int) Int {
     var ts = DarwinTimespec2 { s0 = 0, ns0 = 0, s1 = 0, ns1 = 0 }
     darwin_reactor_wait_into(mut_ptr_of(ts).as(MutPtr[UInt8]), rfd, timeout_ms, cap)
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_reactor_close(rfd Int) Int {
-    if rfd >= 0 {
-        unsafe { discard close(rfd.as!(Int32)) }
+fn pal_reactor_close(rfd PalReactorId) Int {
+    if rfd.is_valid_posix() {
+        unsafe { discard close(rfd.raw().as!(Int32)) }
     }
     0
 }
@@ -1134,8 +1141,8 @@ record DarwinStat144 {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_openat(dir_fd Int, path CStr, oflags Int, mode Int, out_err MutPtr[Int]) Int {
-    let dfd = if dir_fd == -100 { -2i32 } else { dir_fd.as!(Int32) }
+fn pal_openat(dir_fd PalDirFd, path CStr, oflags Int, mode Int, out_err MutPtr[Int]) Int {
+    let dfd = darwin_decode_dirfd(dir_fd)
     let m = (if mode > 0 { mode } else { 420 }).as!(Int32)
     let fd = unsafe { __openat(dfd, path, oflags.as!(Int32), m).as(Int) }
     unsafe { ptr_write(out_err, if fd < 0 { pal_errno() } else { 0 }) }
@@ -1147,21 +1154,21 @@ pub fn pal_openat(dir_fd Int, path CStr, oflags Int, mode Int, out_err MutPtr[In
 fn pal_darwin_stat_into(
     st MutPtr[UInt8],
     is_fd Int,
-    dir_or_fd Int,
+    dir_or_fd PalDirFd,
     path CStr,
     flags Int,
     out9 MutPtr[Int],
     out_err MutPtr[Int],
 ) Int {
-    var rc = -1
+    var rc = PalStatus.Err.code()
     unsafe {
         if is_fd != 0 {
-            rc = fstat64(dir_or_fd.as!(Int32), st.as(MutPtr[CVoid])).as(Int)
-        } else if dir_or_fd == -100 {
+            rc = fstat64(dir_or_fd.raw().as!(Int32), st.as(MutPtr[CVoid])).as(Int)
+        } else if dir_or_fd.is_at_fdcwd() {
             rc = if (flags & 1) != 0 { lstat64(path, st.as(MutPtr[CVoid])).as(Int) } else { stat64(path, st.as(MutPtr[CVoid])).as(Int) }
         } else {
             let ofl = if (flags & 1) != 0 { 2097152i32 } else { 0i32 } // O_SYMLINK | O_RDONLY
-            let fd = __openat(dir_or_fd.as!(Int32), path, ofl, 0i32)
+            let fd = __openat(dir_or_fd.raw().as!(Int32), path, ofl, 0i32)
             if fd >= 0i32 {
                 rc = fstat64(fd, st.as(MutPtr[CVoid])).as(Int)
                 let saved = if rc < 0 { pal_errno() } else { 0 }
@@ -1170,7 +1177,7 @@ fn pal_darwin_stat_into(
                 if rc != 0 { return 0 }
             }
         }
-        if is_fd != 0 || dir_or_fd == -100 || rc < 0 {
+        if is_fd != 0 || dir_or_fd.is_at_fdcwd() || rc < 0 {
             ptr_write(out_err, if rc < 0 { pal_errno() } else { 0 })
         }
         if rc != 0 { return 0 }
@@ -1200,7 +1207,7 @@ fn pal_darwin_stat_into(
 }
 
 @target(os = "macos")
-pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path CStr, flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
+pub fn pal_stat_raw(is_fd Int, dir_or_fd PalDirFd, path CStr, flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
     var st = DarwinStat144 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0, w8 = 0,
         w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0, w16 = 0, w17 = 0,
@@ -1210,14 +1217,14 @@ pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path CStr, flags Int, out9 MutPtr[
 
 @target(os = "macos")
 @mem.no_heap
-fn pal_darwin_dir_alloc(fd Int, out_err MutPtr[Int]) Int {
+fn pal_darwin_dir_alloc(fd Int, out_err MutPtr[Int]) PalDirHandle {
     let st = unsafe { malloc(4128usize).as(Int) }
     if st == 0 {
         unsafe {
             discard close(fd.as!(Int32))
             ptr_write(out_err, 12)
         }
-        return 0
+        return PalDirHandle.null()
     }
     unsafe {
         ptr_write(st.as(MutPtr[Int]), fd)
@@ -1226,27 +1233,27 @@ fn pal_darwin_dir_alloc(fd Int, out_err MutPtr[Int]) Int {
         ptr_write((st + 24).as(MutPtr[Int]), 0)
         ptr_write(out_err, 0)
     }
-    st
+    PalDirHandle.from_raw(st)
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_dir_open(path CStr, out_err MutPtr[Int]) Int {
+pub fn pal_dir_open(path CStr, out_err MutPtr[Int]) PalDirHandle {
     let fd = unsafe { __openat(-2i32, path, 1048576i32, 0i32).as(Int) } // O_RDONLY | O_DIRECTORY
     if fd < 0 {
         unsafe { ptr_write(out_err, pal_errno()) }
-        return 0
+        return PalDirHandle.null()
     }
     pal_darwin_dir_alloc(fd, out_err)
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_dir_open_fd(dir_fd Int, out_err MutPtr[Int]) Int {
-    let fd = unsafe { dup(dir_fd.as!(Int32)).as(Int) }
+fn pal_dir_open_fd(dir_fd PalDirFd, out_err MutPtr[Int]) PalDirHandle {
+    let fd = unsafe { dup(dir_fd.raw().as!(Int32)).as(Int) }
     if fd < 0 {
         unsafe { ptr_write(out_err, pal_errno()) }
-        return 0
+        return PalDirHandle.null()
     }
     unsafe { discard lseek(fd.as!(Int32), 0isize, 0i32) }
     pal_darwin_dir_alloc(fd, out_err)
@@ -1254,22 +1261,23 @@ pub fn pal_dir_open_fd(dir_fd Int, out_err MutPtr[Int]) Int {
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_dir_next(dh Int) Int {
-    if dh == 0 { return 0 }
-    let fd = unsafe { ptr_read(dh.as(Ptr[Int])) }
-    var off = unsafe { ptr_read((dh + 8).as(Ptr[Int])) }
-    var filled = unsafe { ptr_read((dh + 16).as(Ptr[Int])) }
-    let basep_ptr = (dh + 24).as(MutPtr[Int])
-    let buf = dh + 32
+fn pal_dir_next(dh PalDirHandle) PalObjPtr {
+    if dh.is_null() { return PalObjPtr.from(0) }
+    let d_raw = dh.to_raw()
+    let fd = unsafe { ptr_read(d_raw.as(Ptr[Int])) }
+    var off = unsafe { ptr_read((d_raw + 8).as(Ptr[Int])) }
+    var filled = unsafe { ptr_read((d_raw + 16).as(Ptr[Int])) }
+    let basep_ptr = (d_raw + 24).as(MutPtr[Int])
+    let buf = d_raw + 32
     while true {
         if off >= filled {
             let n = unsafe { __getdirentries64(fd.as!(Int32), buf.as(MutPtr[CVoid]), 4096usize, basep_ptr).as(Int) }
             if n <= 0 {
                 unsafe {
-                    ptr_write((dh + 8).as(MutPtr[Int]), 0)
-                    ptr_write((dh + 16).as(MutPtr[Int]), 0)
+                    ptr_write((d_raw + 8).as(MutPtr[Int]), 0)
+                    ptr_write((d_raw + 16).as(MutPtr[Int]), 0)
                 }
-                return 0
+                return PalObjPtr.from(0)
             }
             off = 0
             filled = n
@@ -1279,10 +1287,10 @@ pub fn pal_dir_next(dh Int) Int {
         let namlen = unsafe { ptr_read((ent + 18).as(Ptr[UInt16])).as(Int) }
         if reclen <= 0 {
             unsafe {
-                ptr_write((dh + 8).as(MutPtr[Int]), filled)
-                ptr_write((dh + 16).as(MutPtr[Int]), filled)
+                ptr_write((d_raw + 8).as(MutPtr[Int]), filled)
+                ptr_write((d_raw + 16).as(MutPtr[Int]), filled)
             }
-            return 0
+            return PalObjPtr.from(0)
         }
         off += reclen
         let name_p = ent + 21
@@ -1292,23 +1300,23 @@ pub fn pal_dir_next(dh Int) Int {
             && unsafe { ptr_read((name_p + 1).as(Ptr[UInt8])) } == 46u8
         if !is_dot && !is_dotdot {
             unsafe {
-                ptr_write((dh + 8).as(MutPtr[Int]), off)
-                ptr_write((dh + 16).as(MutPtr[Int]), filled)
-                return taut_text_new(PalAddr.from(name_p), namlen.as!(ISize)).raw()
+                ptr_write((d_raw + 8).as(MutPtr[Int]), off)
+                ptr_write((d_raw + 16).as(MutPtr[Int]), filled)
+                return taut_text_new(PalAddr.from(name_p), namlen.as!(ISize))
             }
         }
     }
-    0
+    PalObjPtr.from(0)
 }
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_dir_close(dh Int) {
-    if dh == 0 { return }
-    let fd = unsafe { ptr_read(dh.as(Ptr[Int])) }
+fn pal_dir_close(dh PalDirHandle) {
+    if dh.is_null() { return }
+    let fd = unsafe { ptr_read(dh.to_raw().as(Ptr[Int])) }
     unsafe {
         if fd >= 0 { discard close(fd.as!(Int32)) }
-        free(dh.as(MutPtr[CVoid]))
+        free(dh.raw())
     }
 }
 

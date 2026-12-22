@@ -91,61 +91,61 @@ record StealBatch32 {
 
 @inline
 @mem.no_heap
-fn mn_worker_ptr(desc Int, idx Int) Int {
-    s_rd(desc + DESC_WORKERS_BASE) + idx * s_rd(desc + DESC_WORKER_STRIDE)
+fn mn_worker_ptr(desc SyncAddr, idx Int) SyncAddr {
+    SyncAddr.from(desc.offset(DESC_WORKERS_BASE).rd() + idx * desc.offset(DESC_WORKER_STRIDE).rd())
 }
 
 @inline
 @mem.no_heap
-fn mn_sched_is_inited(desc Int) Bool {
-    desc != 0 && unsafe { atomic_load_raw(desc.as(MutPtr[Int]), 1) != 0 }
+fn mn_sched_is_inited(desc SyncAddr) Bool {
+    !desc.is_null() && unsafe { atomic_load_raw(desc.as_mut_i64(), 1) != 0 }
 }
 
 // --- Lock-Free 64K `TautTask` Slab Pool ---
 
 @mem.no_heap
-fn mn_task_alloc_main(desc Int) Int {
-    let cur_ptr = s_rd(desc + DESC_MAIN_TASK_CUR_PTR)
-    let cur = s_rd(cur_ptr)
-    s_wr(cur_ptr, cur + 1)
+fn mn_task_alloc_main(desc SyncAddr) TaskPtr {
+    let cur_ptr = SyncAddr.from(desc.offset(DESC_MAIN_TASK_CUR_PTR).rd())
+    let cur = cur_ptr.rd()
+    cur_ptr.wr(cur + 1)
     let idx = sync_sched_task_slot_main(cur)
-    let slot = s_rd(desc + DESC_TASK_POOL_BASE) + idx * TASK_SIZE
-    let rc_ptr = (slot + TASK_OFF_REFCOUNT).as(MutPtr[Int])
+    let slot = TaskPtr.from(desc.offset(DESC_TASK_POOL_BASE).rd() + idx * TASK_SIZE)
+    let rc_ptr = slot.field_addr(TASK_OFF_REFCOUNT).as_mut_i64()
     if unsafe { atomic_load_raw(rc_ptr, 1) } == 0 {
-        s_wr(slot + TASK_OFF_DONE, 0)
-        s_wr(slot + TASK_OFF_RESULT, 0)
-        s_wr(slot + TASK_OFF_KIND, TN_TASK_SYNC_CLOSURE)
-        s_wr(slot + TASK_OFF_WAIT_DL, 0)
-        s_wr(slot + TASK_OFF_NEXT_WAIT, 0)
+        slot.field_addr(TASK_OFF_DONE).wr(0)
+        slot.field_addr(TASK_OFF_RESULT).wr(0)
+        slot.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
+        slot.field_addr(TASK_OFF_WAIT_DL).wr(0)
+        slot.field_addr(TASK_OFF_NEXT_WAIT).wr(0)
         unsafe { discard atomic_store_raw(rc_ptr, 2, 2) }
         return slot
     }
-    let heap_t = unsafe { calloc(1usize, TASK_SIZE.as(USize)).as(Int) }
-    if heap_t == 0 { return 0 }
-    s_wr(heap_t + TASK_OFF_KIND, TN_TASK_SYNC_CLOSURE)
-    s_wr(heap_t + TASK_OFF_REFCOUNT, 2)
+    let heap_t = TaskPtr.from(unsafe { calloc(1usize, TASK_SIZE.as(USize)).as(Int) })
+    if heap_t.is_null() { return NULL_TASK_PTR }
+    heap_t.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
+    heap_t.field_addr(TASK_OFF_REFCOUNT).wr(2)
     heap_t
 }
 
 @mem.no_heap
-fn mn_task_alloc(desc Int) Int {
-    let cur_ptr = s_rd(desc + DESC_TASK_POOL_CUR_PTR).as(MutPtr[Int])
+fn mn_task_alloc(desc SyncAddr) TaskPtr {
+    let cur_ptr = SyncAddr.from(desc.offset(DESC_TASK_POOL_CUR_PTR).rd()).as_mut_i64()
     let c = unsafe { atomic_fetch_add_raw(cur_ptr, 1, 0) }
     let idx = sync_sched_task_slot_worker(c)
-    let slot = s_rd(desc + DESC_TASK_POOL_BASE) + idx * TASK_SIZE
-    let rc_ptr = (slot + TASK_OFF_REFCOUNT).as(MutPtr[Int])
+    let slot = TaskPtr.from(desc.offset(DESC_TASK_POOL_BASE).rd() + idx * TASK_SIZE)
+    let rc_ptr = slot.field_addr(TASK_OFF_REFCOUNT).as_mut_i64()
     if unsafe { atomic_cas_val_raw(rc_ptr, 0, 2, 3, 0) } == 0 {
-        s_wr(slot + TASK_OFF_DONE, 0)
-        s_wr(slot + TASK_OFF_RESULT, 0)
-        s_wr(slot + TASK_OFF_KIND, TN_TASK_SYNC_CLOSURE)
-        s_wr(slot + TASK_OFF_WAIT_DL, 0)
-        s_wr(slot + TASK_OFF_NEXT_WAIT, 0)
+        slot.field_addr(TASK_OFF_DONE).wr(0)
+        slot.field_addr(TASK_OFF_RESULT).wr(0)
+        slot.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
+        slot.field_addr(TASK_OFF_WAIT_DL).wr(0)
+        slot.field_addr(TASK_OFF_NEXT_WAIT).wr(0)
         return slot
     }
-    let heap_t = unsafe { calloc(1usize, TASK_SIZE.as(USize)).as(Int) }
-    if heap_t == 0 { return 0 }
-    s_wr(heap_t + TASK_OFF_KIND, TN_TASK_SYNC_CLOSURE)
-    s_wr(heap_t + TASK_OFF_REFCOUNT, 2)
+    let heap_t = TaskPtr.from(unsafe { calloc(1usize, TASK_SIZE.as(USize)).as(Int) })
+    if heap_t.is_null() { return NULL_TASK_PTR }
+    heap_t.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
+    heap_t.field_addr(TASK_OFF_REFCOUNT).wr(2)
     heap_t
 }
 
@@ -154,8 +154,8 @@ fn mn_task_alloc(desc Int) Int {
 pub fn rt_sched_task_release_abi(t Int) {
     if t == 0 { return }
     let desc = mn_sched_desc()
-    let pool_base = s_rd(desc + DESC_TASK_POOL_BASE)
-    let pool_end = s_rd(desc + DESC_TASK_POOL_END)
+    let pool_base = desc.offset(DESC_TASK_POOL_BASE).rd()
+    let pool_end = desc.offset(DESC_TASK_POOL_END).rd()
     let rc_ptr = (t + TASK_OFF_REFCOUNT).as(MutPtr[Int])
     if unsafe { atomic_load_raw(rc_ptr, 1) } == 1 {
         unsafe { discard atomic_store_raw(rc_ptr, 0, 2) }
@@ -192,16 +192,16 @@ pub fn rt_sched_deque_push_owner_abi(w Int, t Int) Int {
 }
 
 @mem.no_heap
-fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc Int, src Int, dst Int, is_steal Int) Int {
-    let buf_base = buf_ptr.as(Int)
+fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal Int) TaskPtr {
+    let buf_base = SyncAddr.from(buf_ptr.as(Int))
     while true {
-        let top = unsafe { atomic_load_raw((src + P_OFF_HEAD).as(MutPtr[Int]), 1) }
-        let bot = unsafe { atomic_load_raw((src + P_OFF_TAIL).as(MutPtr[Int]), 1) }
+        let top = unsafe { atomic_load_raw(src.offset(P_OFF_HEAD).as_mut_i64(), 1) }
+        let bot = unsafe { atomic_load_raw(src.offset(P_OFF_TAIL).as_mut_i64(), 1) }
         let avail = bot - top
-        if avail <= 0 { return 0 }
+        if avail <= 0 { return NULL_TASK_PTR }
         var take = 1
-        if dst != 0 && avail > 1 {
-            let pc = s_rd(dst + P_OFF_PRIV_COUNT)
+        if !dst.is_null() && avail > 1 {
+            let pc = dst.offset(P_OFF_PRIV_COUNT).rd()
             let clamped_avail = if avail > 65536 { 65536 } else { avail }
             let clamped_pc = if pc < 0 { 0 } else if pc > TN_STEAL_BATCH { TN_STEAL_BATCH } else { pc }
             take = sync_sched_batch_take(clamped_avail, is_steal, TN_STEAL_BATCH, clamped_pc)
@@ -209,37 +209,37 @@ fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc Int, src Int, dst Int, is
         var i = 0
         while i < take {
             let slot = sync_sched_ring_slot(top + i)
-            let item = unsafe { atomic_load_raw((src + P_OFF_RING + slot * 8).as(MutPtr[Int]), 0) }
-            s_wr(buf_base + i * 8, item)
+            let item = unsafe { atomic_load_raw(src.offset(P_OFF_RING + slot * 8).as_mut_i64(), 0) }
+            buf_base.offset(i * 8).wr(item)
             i += 1
         }
-        if unsafe { atomic_cas_val_raw((src + P_OFF_HEAD).as(MutPtr[Int]), top, top + take, 3, 0) } == top {
-            if dst != 0 && take > 1 {
-                var pc = s_rd(dst + P_OFF_PRIV_COUNT)
+        if unsafe { atomic_cas_val_raw(src.offset(P_OFF_HEAD).as_mut_i64(), top, top + take, 3, 0) } == top {
+            if !dst.is_null() && take > 1 {
+                var pc = dst.offset(P_OFF_PRIV_COUNT).rd()
                 var j = 1
                 while j < take {
-                    s_wr(dst + P_OFF_PRIV + pc * 8, s_rd(buf_base + j * 8))
+                    dst.offset(P_OFF_PRIV + pc * 8).wr(buf_base.offset(j * 8).rd())
                     pc += 1
                     j += 1
                 }
-                s_wr(dst + P_OFF_PRIV_COUNT, pc)
+                dst.offset(P_OFF_PRIV_COUNT).wr(pc)
             }
             if is_steal != 0 {
-                if dst != 0 {
-                    unsafe { discard atomic_fetch_add_raw((dst + P_OFF_LOCAL_STEALS).as(MutPtr[Int]), take, 0) }
+                if !dst.is_null() {
+                    unsafe { discard atomic_fetch_add_raw(dst.offset(P_OFF_LOCAL_STEALS).as_mut_i64(), take, 0) }
                 } else {
-                    let ext_q = mn_worker_ptr(desc, s_rd(desc + DESC_NUM_WORKERS) + TN_INJ_SHARDS)
-                    unsafe { discard atomic_fetch_add_raw((ext_q + P_OFF_LOCAL_STEALS).as(MutPtr[Int]), take, 0) }
+                    let ext_q = mn_worker_ptr(desc, desc.offset(DESC_NUM_WORKERS).rd() + TN_INJ_SHARDS)
+                    unsafe { discard atomic_fetch_add_raw(ext_q.offset(P_OFF_LOCAL_STEALS).as_mut_i64(), take, 0) }
                 }
             }
-            return s_rd(buf_base)
+            return TaskPtr.from(buf_base.rd())
         }
-        if is_steal != 0 { return 0 }
+        if is_steal != 0 { return NULL_TASK_PTR }
     }
-    0
+    NULL_TASK_PTR
 }
 
-fn mn_ring_take_batch(desc Int, src Int, dst Int, is_steal Int) Int {
+fn mn_ring_take_batch(desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal Int) TaskPtr {
     var buf = StealBatch32 {
         w0 = 0,  w1 = 0,  w2 = 0,  w3 = 0,  w4 = 0,  w5 = 0,  w6 = 0,  w7 = 0,
         w8 = 0,  w9 = 0,  w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
@@ -251,38 +251,40 @@ fn mn_ring_take_batch(desc Int, src Int, dst Int, is_steal Int) Int {
 
 @ffi.export("taut_sched_deque_pop_owner_abi")
 pub fn rt_sched_deque_pop_owner_abi(w Int) Int {
-    let pc = s_rd(w + P_OFF_PRIV_COUNT)
+    let wp = SyncAddr.from(w)
+    let pc = wp.offset(P_OFF_PRIV_COUNT).rd()
     if pc > 0 {
         let npc = pc - 1
-        s_wr(w + P_OFF_PRIV_COUNT, npc)
-        return s_rd(w + P_OFF_PRIV + npc * 8)
+        wp.offset(P_OFF_PRIV_COUNT).wr(npc)
+        return wp.offset(P_OFF_PRIV + npc * 8).rd()
     }
-    let hd = unsafe { atomic_load_raw((w + P_OFF_HEAD).as(MutPtr[Int]), 0) }
-    let tl = unsafe { atomic_load_raw((w + P_OFF_TAIL).as(MutPtr[Int]), 0) }
+    let hd = unsafe { atomic_load_raw(wp.offset(P_OFF_HEAD).as_mut_i64(), 0) }
+    let tl = unsafe { atomic_load_raw(wp.offset(P_OFF_TAIL).as_mut_i64(), 0) }
     if hd >= tl { return 0 }
     let desc = mn_sched_desc()
-    mn_ring_take_batch(desc, w, w, 0)
+    mn_ring_take_batch(desc, wp, wp, 0).raw()
 }
 
 @ffi.export("taut_sched_deque_steal_batch_abi")
 pub fn rt_sched_deque_steal_batch_abi(victim Int, thief Int) Int {
-    let hd = unsafe { atomic_load_raw((victim + P_OFF_HEAD).as(MutPtr[Int]), 0) }
-    let tl = unsafe { atomic_load_raw((victim + P_OFF_TAIL).as(MutPtr[Int]), 0) }
+    let vp = SyncAddr.from(victim)
+    let hd = unsafe { atomic_load_raw(vp.offset(P_OFF_HEAD).as_mut_i64(), 0) }
+    let tl = unsafe { atomic_load_raw(vp.offset(P_OFF_TAIL).as_mut_i64(), 0) }
     if hd >= tl { return 0 }
     let desc = mn_sched_desc()
-    mn_ring_take_batch(desc, victim, thief, 1)
+    mn_ring_take_batch(desc, vp, SyncAddr.from(thief), 1).raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_any_work_abi")
 pub fn rt_sched_any_work_abi() Int {
     let desc = mn_sched_desc()
-    let nq = s_rd(desc + DESC_NUM_QUEUES)
+    let nq = desc.offset(DESC_NUM_QUEUES).rd()
     var i = 0
     while i < nq {
         let q = mn_worker_ptr(desc, i)
-        let hd = unsafe { atomic_load_raw((q + P_OFF_HEAD).as(MutPtr[Int]), 1) }
-        let tl = unsafe { atomic_load_raw((q + P_OFF_TAIL).as(MutPtr[Int]), 1) }
+        let hd = unsafe { atomic_load_raw(q.offset(P_OFF_HEAD).as_mut_i64(), 1) }
+        let tl = unsafe { atomic_load_raw(q.offset(P_OFF_TAIL).as_mut_i64(), 1) }
         if hd < tl { return 1 }
         i += 1
     }
@@ -292,21 +294,21 @@ pub fn rt_sched_any_work_abi() Int {
 @ffi.export("taut_sched_find_work_abi")
 pub fn rt_sched_find_work_abi(self_p Int) Int {
     let desc = mn_sched_desc()
-    let my_id = if self_p != 0 { s_rd(self_p + P_OFF_ID) } else { -1 }
+    let my_id = if self_p != 0 { s_rd(self_p + P_OFF_ID) } else { SyncWorkerId.None.code() }
     if self_p != 0 {
         let local = rt_sched_deque_pop_owner_abi(self_p)
         if local != 0 { return local }
     }
-    let nw = s_rd(desc + DESC_NUM_WORKERS)
+    let nw = desc.offset(DESC_NUM_WORKERS).rd()
     let shard_base = if my_id >= 0 { my_id & 7 } else { 0 }
     var k = 0
     while k < TN_INJ_SHARDS {
         let vid = nw + sync_sched_probe_shard(shard_base, k)
-        let stolen = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, vid), self_p)
+        let stolen = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, vid).raw(), self_p)
         if stolen != 0 { return stolen }
         k += 1
     }
-    let ext_t = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, nw + TN_INJ_SHARDS), self_p)
+    let ext_t = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, nw + TN_INJ_SHARDS).raw(), self_p)
     if ext_t != 0 { return ext_t }
     if nw > 0 && nw <= 64 {
         let start = if my_id >= 0 && my_id < nw { my_id + 1 } else { 0 }
@@ -314,7 +316,7 @@ pub fn rt_sched_find_work_abi(self_p Int) Int {
         while i < nw {
             let vid = sync_sched_peer_victim(start, i, nw)
             if vid != my_id {
-                let stolen = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, vid), self_p)
+                let stolen = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, vid).raw(), self_p)
                 if stolen != 0 { return stolen }
             }
             i += 1
@@ -327,13 +329,13 @@ pub fn rt_sched_find_work_abi(self_p Int) Int {
 @ffi.export("taut_sched_wake_one_sleeper_abi")
 pub fn rt_sched_wake_one_sleeper_abi() {
     let desc = mn_sched_desc()
-    let slp_ptr = s_rd(desc + DESC_SLEEPING_PTR).as(MutPtr[Int])
+    let slp_ptr = desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[Int])
     if unsafe { atomic_load_raw(slp_ptr, 1) } > 0 {
-        let nw = s_rd(desc + DESC_NUM_WORKERS)
+        let nw = desc.offset(DESC_NUM_WORKERS).rd()
         var i = 0
         while i < nw {
             let q = mn_worker_ptr(desc, i)
-            let p_slp = (q + P_OFF_SLEEPING).as(MutPtr[Int])
+            let p_slp = q.offset(P_OFF_SLEEPING).as_mut_i64()
             if unsafe { atomic_load_raw(p_slp, 0) } != 0 {
                 if unsafe { atomic_xchg_raw(p_slp, 0, 3) } != 0 {
                     unsafe { discard atomic_fetch_sub_raw(slp_ptr, 1, 2) }
@@ -351,8 +353,8 @@ pub fn rt_sched_wake_one_sleeper_abi() {
 pub fn rt_sched_wake_async_task_abi(t Int) {
     if t == 0 { return }
     let desc = mn_sched_desc()
-    let ext_mu = OsMutexPtr.from(s_rd(desc + DESC_EXT_MU_PTR))
-    let ext_q = mn_worker_ptr(desc, s_rd(desc + DESC_NUM_WORKERS) + TN_INJ_SHARDS)
+    let ext_mu = OsMutexPtr.from(desc.offset(DESC_EXT_MU_PTR).rd())
+    let ext_q = mn_worker_ptr(desc, desc.offset(DESC_NUM_WORKERS).rd() + TN_INJ_SHARDS).raw()
     unsafe { taut_os_mu_lock(ext_mu) }
     var pushed = rt_sched_deque_push_owner_abi(ext_q, t)
     unsafe { taut_os_mu_unlock(ext_mu) }
@@ -375,16 +377,16 @@ pub fn rt_sched_enter_blocking() {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return }
     let m = mn_tls_get_m()
-    if m == 0 { return }
-    let p = s_rd(m + M_OFF_P)
-    if p == 0 { return }
-    let bd = s_rd(m + M_OFF_BLOCKING_DEPTH)
-    s_wr(m + M_OFF_BLOCKING_DEPTH, bd + 1)
+    if m.is_null() { return }
+    let p = SyncAddr.from(m.offset(M_OFF_P).rd())
+    if p.is_null() { return }
+    let bd = m.offset(M_OFF_BLOCKING_DEPTH).rd()
+    m.offset(M_OFF_BLOCKING_DEPTH).wr(bd + 1)
     if bd > 0 { return }
     let now = unsafe { taut_time_now_ns() }
-    unsafe { discard atomic_store_raw((p + P_OFF_SYSCALL_NS).as(MutPtr[Int]), now, 0) }
-    if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, TN_P_SYSCALL, 3, 0) } != TN_P_USER {
-        s_wr(m + M_OFF_P, 0)
+    unsafe { discard atomic_store_raw(p.offset(P_OFF_SYSCALL_NS).as_mut_i64(), now, 0) }
+    if unsafe { atomic_cas_val_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_USER, TN_P_SYSCALL, 3, 0) } != TN_P_USER {
+        m.offset(M_OFF_P).wr(0)
     }
 }
 
@@ -394,18 +396,18 @@ pub fn rt_sched_exit_blocking() {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return }
     let m = mn_tls_get_m()
-    if m == 0 { return }
-    let bd = s_rd(m + M_OFF_BLOCKING_DEPTH)
+    if m.is_null() { return }
+    let bd = m.offset(M_OFF_BLOCKING_DEPTH).rd()
     if bd <= 0 { return }
     let nbd = bd - 1
-    s_wr(m + M_OFF_BLOCKING_DEPTH, nbd)
+    m.offset(M_OFF_BLOCKING_DEPTH).wr(nbd)
     if nbd > 0 { return }
-    let p = s_rd(m + M_OFF_P)
-    if p == 0 { return }
-    if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_SYSCALL, TN_P_USER, 3, 0) } == TN_P_SYSCALL {
-        unsafe { discard atomic_store_raw((p + P_OFF_SYSCALL_NS).as(MutPtr[Int]), 0, 0) }
+    let p = SyncAddr.from(m.offset(M_OFF_P).rd())
+    if p.is_null() { return }
+    if unsafe { atomic_cas_val_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_SYSCALL, TN_P_USER, 3, 0) } == TN_P_SYSCALL {
+        unsafe { discard atomic_store_raw(p.offset(P_OFF_SYSCALL_NS).as_mut_i64(), 0, 0) }
     } else {
-        s_wr(m + M_OFF_P, 0)
+        m.offset(M_OFF_P).wr(0)
     }
 }
 
@@ -415,15 +417,15 @@ pub fn rt_sched_consume_poll_budget() {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return }
     let m = mn_tls_get_m()
-    if m != 0 && s_rd(m + M_OFF_IN_ASYNC_TASK) != 0 {
-        let b = s_rd(m + M_OFF_POLL_BUDGET)
+    if !m.is_null() && m.offset(M_OFF_IN_ASYNC_TASK).rd() != 0 {
+        let b = m.offset(M_OFF_POLL_BUDGET).rd()
         if b > 0 {
             let nb = sync_sched_poll_budget_next(b)
-            s_wr(m + M_OFF_POLL_BUDGET, nb)
+            m.offset(M_OFF_POLL_BUDGET).wr(nb)
             if nb == 0 {
-                let p = s_rd(m + M_OFF_P)
-                if p != 0 {
-                    unsafe { discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 1, 0) }
+                let p = SyncAddr.from(m.offset(M_OFF_P).rd())
+                if !p.is_null() {
+                    unsafe { discard atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 1, 0) }
                 }
                 unsafe { taut_sched_set_preempt_flag_abi(1) }
             }
@@ -435,14 +437,14 @@ pub fn rt_sched_consume_poll_budget() {
 @ffi.export("__pure_taut_async_should_preempt")
 pub fn rt_async_should_preempt() Int {
     let m = mn_tls_get_m()
-    if m != 0 && s_rd(m + M_OFF_IN_ASYNC_TASK) != 0 {
-        if s_rd(m + M_OFF_POLL_BUDGET) <= 0 { return 1 }
-        let p = s_rd(m + M_OFF_P)
-        if p != 0 {
-            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } != 0 { return 1 }
+    if !m.is_null() && m.offset(M_OFF_IN_ASYNC_TASK).rd() != 0 {
+        if m.offset(M_OFF_POLL_BUDGET).rd() <= 0 { return 1 }
+        let p = SyncAddr.from(m.offset(M_OFF_P).rd())
+        if !p.is_null() {
+            if unsafe { atomic_load_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0) } != 0 { return 1 }
             return 0
         }
-        if s_rd(m + M_OFF_IS_MAIN) != 0 { return 0 }
+        if m.offset(M_OFF_IS_MAIN).rd() != 0 { return 0 }
         return 1
     }
     0
@@ -452,10 +454,10 @@ pub fn rt_async_should_preempt() Int {
 @ffi.export("taut_sched_should_preempt")
 pub fn rt_sched_should_preempt() Int {
     let m = mn_tls_get_m()
-    if m != 0 {
-        let p = s_rd(m + M_OFF_P)
-        if p != 0 {
-            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } != 0 { return 1 }
+    if !m.is_null() {
+        let p = SyncAddr.from(m.offset(M_OFF_P).rd())
+        if !p.is_null() {
+            if unsafe { atomic_load_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0) } != 0 { return 1 }
         }
     }
     0
@@ -466,30 +468,30 @@ pub fn rt_sched_preempt_point() {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return }
     let m = mn_tls_get_m()
-    if m != 0 {
-        let p = s_rd(m + M_OFF_P)
-        if p != 0 {
-            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } == 0 {
+    if !m.is_null() {
+        let p = SyncAddr.from(m.offset(M_OFF_P).rd())
+        if !p.is_null() {
+            if unsafe { atomic_load_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0) } == 0 {
                 return
             }
-            unsafe { discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0) }
+            unsafe { discard atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0) }
         }
     }
     unsafe {
         taut_sched_set_preempt_flag_abi(0)
-        discard atomic_fetch_add_raw(s_rd(desc + DESC_PREEMPTIONS_PTR).as(MutPtr[Int]), 1, 0)
+        discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 1, 0)
     }
-    if m != 0 {
-        let pd = s_rd(m + M_OFF_PREEMPT_DEPTH)
+    if !m.is_null() {
+        let pd = m.offset(M_OFF_PREEMPT_DEPTH).rd()
         if pd < 4 {
-            s_wr(m + M_OFF_PREEMPT_DEPTH, pd + 1)
+            m.offset(M_OFF_PREEMPT_DEPTH).wr(pd + 1)
             let next_t = rt_sched_find_work_abi(0)
             if next_t != 0 {
                 rt_sched_run_task_abi(next_t, 0)
             } else {
                 unsafe { taut_os_yield_abi() }
             }
-            s_wr(m + M_OFF_PREEMPT_DEPTH, pd)
+            m.offset(M_OFF_PREEMPT_DEPTH).wr(pd)
             return
         }
     }
@@ -498,40 +500,40 @@ pub fn rt_sched_preempt_point() {
 
 // --- Public Spawn, Join & Statistics ---
 
-fn mn_sched_enqueue_task(desc Int, t Int, m Int) Int {
+fn mn_sched_enqueue_task(desc SyncAddr, t TaskPtr, m SyncAddr) TaskPtr {
     var pushed = 0
     var seq = 0
-    let nw = s_rd(desc + DESC_NUM_WORKERS)
-    if m != 0 && s_rd(m + M_OFF_IS_MAIN) != 0 {
-        let sp = s_rd(desc + DESC_MAIN_STRIPE_PTR)
-        seq = s_rd(sp)
-        s_wr(sp, seq + 1)
+    let nw = desc.offset(DESC_NUM_WORKERS).rd()
+    if !m.is_null() && m.offset(M_OFF_IS_MAIN).rd() != 0 {
+        let sp = SyncAddr.from(desc.offset(DESC_MAIN_STRIPE_PTR).rd())
+        seq = sp.rd()
+        sp.wr(seq + 1)
         let shard = sync_sched_inj_shard(seq)
-        pushed = rt_sched_deque_push_owner_abi(mn_worker_ptr(desc, nw + shard), t)
-    } else if m != 0 && s_rd(m + M_OFF_P) != 0 {
-        let p = s_rd(m + M_OFF_P)
-        if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
-            pushed = rt_sched_deque_push_owner_abi(p, t)
-            unsafe { discard atomic_store_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, 2) }
+        pushed = rt_sched_deque_push_owner_abi(mn_worker_ptr(desc, nw + shard).raw(), t.raw())
+    } else if !m.is_null() && m.offset(M_OFF_P).rd() != 0 {
+        let p = SyncAddr.from(m.offset(M_OFF_P).rd())
+        if unsafe { atomic_cas_val_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
+            pushed = rt_sched_deque_push_owner_abi(p.raw(), t.raw())
+            unsafe { discard atomic_store_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_USER, 2) }
         } else {
-            s_wr(m + M_OFF_P, 0)
-            let ext_mu = OsMutexPtr.from(s_rd(desc + DESC_EXT_MU_PTR))
+            m.offset(M_OFF_P).wr(0)
+            let ext_mu = OsMutexPtr.from(desc.offset(DESC_EXT_MU_PTR).rd())
             unsafe { taut_os_mu_lock(ext_mu) }
-            pushed = rt_sched_deque_push_owner_abi(mn_worker_ptr(desc, nw + TN_INJ_SHARDS), t)
+            pushed = rt_sched_deque_push_owner_abi(mn_worker_ptr(desc, nw + TN_INJ_SHARDS).raw(), t.raw())
             unsafe { taut_os_mu_unlock(ext_mu) }
         }
     } else {
-        let ext_mu = OsMutexPtr.from(s_rd(desc + DESC_EXT_MU_PTR))
+        let ext_mu = OsMutexPtr.from(desc.offset(DESC_EXT_MU_PTR).rd())
         unsafe { taut_os_mu_lock(ext_mu) }
-        pushed = rt_sched_deque_push_owner_abi(mn_worker_ptr(desc, nw + TN_INJ_SHARDS), t)
+        pushed = rt_sched_deque_push_owner_abi(mn_worker_ptr(desc, nw + TN_INJ_SHARDS).raw(), t.raw())
         unsafe { taut_os_mu_unlock(ext_mu) }
     }
     if pushed == 0 {
-        rt_sched_run_task_abi(t, 0)
+        rt_sched_run_task_abi(t.raw(), 0)
     } else {
-        let slp = unsafe { atomic_load_raw(s_rd(desc + DESC_SLEEPING_PTR).as(MutPtr[Int]), 1) }
+        let slp = unsafe { atomic_load_raw(desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[Int]), 1) }
         if slp >= nw
-            || (slp > 0 && ((seq & 63) == 0) && unsafe { atomic_load_raw(s_rd(desc + DESC_SPINNING_PTR).as(MutPtr[Int]), 1) } == 0) {
+            || (slp > 0 && ((seq & 63) == 0) && unsafe { atomic_load_raw(desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[Int]), 1) } == 0) {
             rt_sched_wake_one_sleeper_abi()
         }
     }
@@ -544,15 +546,15 @@ pub fn rt_sched_spawn_owned(closure_ptr Int) Int {
     unsafe { taut_rc_mark_shared(SyncObjPtr.from(closure_ptr)) }
     let desc = mn_sched_ensure_init()
     let m = mn_sched_get_or_claim_m()
-    let t = if m != 0 && s_rd(m + M_OFF_IS_MAIN) != 0 {
+    let t = if !m.is_null() && m.offset(M_OFF_IS_MAIN).rd() != 0 {
         mn_task_alloc_main(desc)
     } else {
         mn_task_alloc(desc)
     }
-    if t == 0 { return 0 }
-    s_wr(t + TASK_OFF_CLOSURE, closure_ptr)
-    s_wr(t + TASK_OFF_KIND, TN_TASK_SYNC_CLOSURE)
-    mn_sched_enqueue_task(desc, t, m)
+    if t.is_null() { return 0 }
+    t.field_addr(TASK_OFF_CLOSURE).wr(closure_ptr)
+    t.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
+    mn_sched_enqueue_task(desc, t, m).raw()
 }
 
 @ffi.export("taut_sched_spawn_async_owned")
@@ -561,27 +563,28 @@ pub fn rt_sched_spawn_async_owned(frame_ptr Int) Int {
     unsafe { taut_rc_mark_shared(SyncObjPtr.from(frame_ptr)) }
     let desc = mn_sched_ensure_init()
     let m = mn_sched_get_or_claim_m()
-    let t = if m != 0 && s_rd(m + M_OFF_IS_MAIN) != 0 {
+    let t = if !m.is_null() && m.offset(M_OFF_IS_MAIN).rd() != 0 {
         mn_task_alloc_main(desc)
     } else {
         mn_task_alloc(desc)
     }
-    if t == 0 { return 0 }
-    s_wr(t + TASK_OFF_CLOSURE, frame_ptr)
-    s_wr(t + TASK_OFF_KIND, TN_TASK_ASYNC_FRAME)
-    mn_sched_enqueue_task(desc, t, m)
+    if t.is_null() { return 0 }
+    t.field_addr(TASK_OFF_CLOSURE).wr(frame_ptr)
+    t.field_addr(TASK_OFF_KIND).wr(TN_TASK_ASYNC_FRAME)
+    mn_sched_enqueue_task(desc, t, m).raw()
 }
 
 @ffi.export("taut_sched_join")
 pub fn rt_sched_join(handle Int) Int {
-    if handle == 0 { return 0 }
-    let done_ptr = (handle + TASK_OFF_DONE).as(MutPtr[Int])
+    let task = TaskPtr.from(handle)
+    if task.is_null() { return 0 }
+    let done_ptr = task.field_addr(TASK_OFF_DONE).as_mut_i64()
     if unsafe { atomic_load_raw(done_ptr, 1) } != 0 {
-        let res = s_rd(handle + TASK_OFF_RESULT)
+        let res = task.field_addr(TASK_OFF_RESULT).rd()
         rt_sched_task_release_abi(handle)
         return res
     }
-    let shard = sync_sched_join_shard(handle)
+    let shard = sync_sched_join_shard(task)
     var idle_spins = 0
     while unsafe { atomic_load_raw(done_ptr, 1) } == 0 {
         let help = rt_sched_find_work_abi(0)
@@ -592,12 +595,12 @@ pub fn rt_sched_join(handle Int) Int {
             idle_spins += 1
         } else {
             rt_sched_enter_blocking()
-            mn_join_park(handle, shard)
+            mn_join_park(task, shard)
             rt_sched_exit_blocking()
             idle_spins = 0
         }
     }
-    let res = s_rd(handle + TASK_OFF_RESULT)
+    let res = task.field_addr(TASK_OFF_RESULT).rd()
     rt_sched_task_release_abi(handle)
     res
 }
@@ -605,7 +608,7 @@ pub fn rt_sched_join(handle Int) Int {
 @ffi.export("taut_sched_workers")
 pub fn rt_sched_workers() Int {
     let desc = mn_sched_ensure_init()
-    s_rd(desc + DESC_NUM_WORKERS)
+    desc.offset(DESC_NUM_WORKERS).rd()
 }
 
 @mem.no_heap
@@ -613,7 +616,7 @@ pub fn rt_sched_workers() Int {
 pub fn rt_sched_preemptions() Int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(s_rd(desc + DESC_PREEMPTIONS_PTR).as(MutPtr[Int]), 0) }
+    unsafe { atomic_load_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 0) }
 }
 
 @mem.no_heap
@@ -621,7 +624,7 @@ pub fn rt_sched_preemptions() Int {
 pub fn rt_sched_detaches() Int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(s_rd(desc + DESC_DETACHES_PTR).as(MutPtr[Int]), 0) }
+    unsafe { atomic_load_raw(desc.offset(DESC_DETACHES_PTR).rd().as(MutPtr[Int]), 0) }
 }
 
 @mem.no_heap
@@ -629,12 +632,12 @@ pub fn rt_sched_detaches() Int {
 pub fn rt_sched_steals() Int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    let nq = s_rd(desc + DESC_NUM_QUEUES)
+    let nq = desc.offset(DESC_NUM_QUEUES).rd()
     var sum = 0
     var i = 0
     while i < nq {
         let q = mn_worker_ptr(desc, i)
-        sum += unsafe { atomic_load_raw((q + P_OFF_LOCAL_STEALS).as(MutPtr[Int]), 0) }
+        sum += unsafe { atomic_load_raw(q.offset(P_OFF_LOCAL_STEALS).as_mut_i64(), 0) }
         i += 1
     }
     sum
@@ -645,12 +648,12 @@ pub fn rt_sched_steals() Int {
 pub fn rt_sched_tasks_completed() Int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    let nq = s_rd(desc + DESC_NUM_QUEUES)
+    let nq = desc.offset(DESC_NUM_QUEUES).rd()
     var sum = 0
     var i = 0
     while i < nq {
         let q = mn_worker_ptr(desc, i)
-        sum += unsafe { atomic_load_raw((q + P_OFF_LOCAL_COMPLETED).as(MutPtr[Int]), 0) }
+        sum += unsafe { atomic_load_raw(q.offset(P_OFF_LOCAL_COMPLETED).as_mut_i64(), 0) }
         i += 1
     }
     sum
@@ -660,7 +663,8 @@ pub fn rt_sched_tasks_completed() Int {
 
 @ffi.export("taut_sched_run_task_abi")
 pub fn rt_sched_run_task_abi(t Int, m Int) {
-    if t == 0 { return }
+    let task = TaskPtr.from(t)
+    if task.is_null() { return }
     let desc = mn_sched_desc()
     let p = if m != 0 { s_rd(m + M_OFF_P) } else { 0 }
     if p != 0 {
@@ -678,8 +682,8 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
     var wait_hint = 0
     var was_preempted = 0
 
-    if s_rd(t + TASK_OFF_KIND) == TN_TASK_SYNC_CLOSURE {
-        let cl = s_rd(t + TASK_OFF_CLOSURE)
+    if task.field_addr(TASK_OFF_KIND).rd() == TN_TASK_SYNC_CLOSURE {
+        let cl = task.field_addr(TASK_OFF_CLOSURE).rd()
         if cl != 0 {
             let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
             if fn_addr != 0 {
@@ -688,22 +692,22 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
             unsafe { taut_rc_dec(SyncObjPtr.from(cl)) }
         }
     } else {
-        let frame = s_rd(t + TASK_OFF_CLOSURE)
+        let frame = task.field_addr(TASK_OFF_CLOSURE).rd()
         let fr = SyncObjPtr.from(frame)
-        let budget_m = if m != 0 { m } else { mn_sched_get_or_claim_m() }
+        let budget_m = if m != 0 { SyncAddr.from(m) } else { mn_sched_get_or_claim_m() }
         var prev_in_async = 0
         var prev_budget = TN_ASYNC_POLL_BUDGET
-        if budget_m != 0 {
-            prev_in_async = s_rd(budget_m + M_OFF_IN_ASYNC_TASK)
-            prev_budget = s_rd(budget_m + M_OFF_POLL_BUDGET)
-            s_wr(budget_m + M_OFF_IN_ASYNC_TASK, 1)
-            s_wr(budget_m + M_OFF_POLL_BUDGET, TN_ASYNC_POLL_BUDGET)
+        if !budget_m.is_null() {
+            prev_in_async = budget_m.offset(M_OFF_IN_ASYNC_TASK).rd()
+            prev_budget = budget_m.offset(M_OFF_POLL_BUDGET).rd()
+            budget_m.offset(M_OFF_IN_ASYNC_TASK).wr(1)
+            budget_m.offset(M_OFF_POLL_BUDGET).wr(TN_ASYNC_POLL_BUDGET)
         }
         let ready = unsafe { taut_async_poll_frame(fr) }
-        let budget_exhausted = budget_m != 0 && s_rd(budget_m + M_OFF_POLL_BUDGET) <= 0
-        if budget_m != 0 {
-            s_wr(budget_m + M_OFF_IN_ASYNC_TASK, prev_in_async)
-            s_wr(budget_m + M_OFF_POLL_BUDGET, prev_budget)
+        let budget_exhausted = !budget_m.is_null() && budget_m.offset(M_OFF_POLL_BUDGET).rd() <= 0
+        if !budget_m.is_null() {
+            budget_m.offset(M_OFF_IN_ASYNC_TASK).wr(prev_in_async)
+            budget_m.offset(M_OFF_POLL_BUDGET).wr(prev_budget)
         }
         if ready != 0 {
             res = unsafe { taut_async_take_result(fr) }
@@ -740,19 +744,19 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
             if task_completed == 0 { was_preempted = 1 }
         }
     } else if task_completed != 0 {
-        let ext_q = mn_worker_ptr(desc, s_rd(desc + DESC_NUM_WORKERS) + TN_INJ_SHARDS)
-        unsafe { discard atomic_fetch_add_raw((ext_q + P_OFF_LOCAL_COMPLETED).as(MutPtr[Int]), 1, 0) }
+        let ext_q = mn_worker_ptr(desc, desc.offset(DESC_NUM_WORKERS).rd() + TN_INJ_SHARDS)
+        unsafe { discard atomic_fetch_add_raw(ext_q.offset(P_OFF_LOCAL_COMPLETED).as_mut_i64(), 1, 0) }
     }
 
     if task_completed != 0 {
-        s_wr(t + TASK_OFF_RESULT, res)
-        unsafe { discard atomic_store_raw((t + TASK_OFF_DONE).as(MutPtr[Int]), 1, 4) }
-        let shard = sync_sched_join_shard(t)
+        task.field_addr(TASK_OFF_RESULT).wr(res)
+        unsafe { discard atomic_store_raw(task.field_addr(TASK_OFF_DONE).as_mut_i64(), 1, 4) }
+        let shard = sync_sched_join_shard(task)
         mn_join_wake(shard)
         rt_sched_task_release_abi(t)
     } else {
         if was_preempted != 0 {
-            unsafe { discard atomic_fetch_add_raw(s_rd(desc + DESC_PREEMPTIONS_PTR).as(MutPtr[Int]), 1, 0) }
+            unsafe { discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 1, 0) }
         }
         let kind = (wait_hint >> 56) & 7
         let payload = wait_hint & TN_WAIT_PAYLOAD_MASK
@@ -770,9 +774,9 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
         } else if kind == 4 {
             rt_sched_blocking_park_abi(payload, t)
         } else if kind == 3 {
-            rt_poller_park_timer(t, payload)
+            rt_poller_park_timer(task, payload)
         } else if kind == 1 || kind == 2 {
-            rt_poller_park_fd(t, payload, if kind == 2 { 1 } else { 0 })
+            rt_poller_park_fd(task, payload.as!(Int32), if kind == 2 { 1 } else { 0 })
         } else {
             rt_sched_wake_async_task_abi(t)
         }
@@ -783,17 +787,17 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
 @ffi.export("taut_sched_try_claim_idle_p_abi")
 pub fn rt_sched_try_claim_idle_p_abi() Int {
     let desc = mn_sched_desc()
-    let nw = s_rd(desc + DESC_NUM_WORKERS)
+    let nw = desc.offset(DESC_NUM_WORKERS).rd()
     var i = 0
     while i < nw {
         let p = mn_worker_ptr(desc, i)
-        if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_IDLE, TN_P_SCHED, 3, 0) } == TN_P_IDLE {
+        if unsafe { atomic_cas_val_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_IDLE, TN_P_SCHED, 3, 0) } == TN_P_IDLE {
             unsafe {
-                discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0)
-                discard atomic_store_raw((p + P_OFF_RUN_START_NS).as(MutPtr[Int]), 0, 0)
-                discard atomic_store_raw((p + P_OFF_SYSCALL_NS).as(MutPtr[Int]), 0, 0)
+                discard atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0)
+                discard atomic_store_raw(p.offset(P_OFF_RUN_START_NS).as_mut_i64(), 0, 0)
+                discard atomic_store_raw(p.offset(P_OFF_SYSCALL_NS).as_mut_i64(), 0, 0)
             }
-            return p
+            return p.raw()
         }
         i += 1
     }
