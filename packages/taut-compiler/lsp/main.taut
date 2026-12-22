@@ -215,14 +215,16 @@ impl LspCli {
                 include_tests = true
             } else if a == "--check-graph" {
                 mode = "check-graph"
-                if loader.sat_inc(i) < len(argv) {
-                    i = loader.sat_inc(i)
-                    target_dir = argv[i]
+                let ni = loader.sat_inc(i)
+                if ni >= 0 && ni < len(argv) {
+                    i = ni
+                    target_dir = argv[ni]
                 }
             } else if a == "--std" {
-                if loader.sat_inc(i) < len(argv) {
-                    i = loader.sat_inc(i)
-                    std_override = argv[i]
+                let ni = loader.sat_inc(i)
+                if ni >= 0 && ni < len(argv) {
+                    i = ni
+                    std_override = argv[ni]
                 }
             } else if target_dir.is_empty() && !a.starts_with("-") {
                 target_dir = a

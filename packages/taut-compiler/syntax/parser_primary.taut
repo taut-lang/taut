@@ -8,8 +8,49 @@ impl Parser {
     pub pure fn parse_primary(inout self) Result[ExprId, SyntaxError] {
         let tok = self.peek()
         let sp = tok.span
+        if tok.is_kind(TokKind.IntLit) || tok.is_kind(TokKind.FloatLit)
+            || tok.is_kind(TokKind.KwTrue) || tok.is_kind(TokKind.KwFalse)
+            || tok.is_kind(TokKind.StrLit) || tok.is_kind(TokKind.CStrLit)
+            || tok.is_kind(TokKind.ByteStrLit) || tok.is_kind(TokKind.FStrLit) {
+            return self.parse_primary_literal(tok)
+        }
+        if tok.is_kind(TokKind.PipePipe) || tok.is_kind(TokKind.Pipe) {
+            return self.parse_lambda(sp)
+        }
+        if (tok.is_kind(TokKind.KwPure) || tok.is_kind(TokKind.KwAsync))
+            && (self.peek_offset(1).is_kind(TokKind.Pipe) || self.peek_offset(1).is_kind(TokKind.PipePipe)) {
+            discard self.bump()
+            return self.parse_lambda(sp)
+        }
+        if tok.is_kind(TokKind.KwIf) {
+            return self.parse_if_expr()
+        }
+        if tok.is_kind(TokKind.KwMatch) {
+            return self.parse_match_expr()
+        }
+        if tok.is_kind(TokKind.LParen) {
+            return self.parse_primary_paren(sp)
+        }
+        if tok.is_kind(TokKind.LBracket) {
+            return self.parse_primary_list(sp)
+        }
+        if tok.is_kind(TokKind.KwComptime) {
+            discard self.bump()
+            return self.parse_comptime_after_kw(sp)
+        }
+        if tok.is_kind(TokKind.KwUnsafe) || tok.is_kind(TokKind.LBrace)
+            || tok.is_kind(TokKind.KwReturn) || tok.is_kind(TokKind.KwBreak)
+            || tok.is_kind(TokKind.KwContinue) || tok.is_kind(TokKind.Dot) {
+            return self.parse_primary_ctrl_or_block(tok)
+        }
+        if tok.is_kind(TokKind.Ident) {
+            return self.parse_primary_ident(tok)
+        }
+        Err(SyntaxError.new("E0021", "expected expression, found `" ++ tok.text ++ "`", sp))
+    }
 
-        // 1. Numeric literals (with immediately adjacent type/unit suffix)
+    pure fn parse_primary_literal(inout self, tok Token) Result[ExprId, SyntaxError] {
+        let sp = tok.span
         if tok.is_kind(TokKind.IntLit) || tok.is_kind(TokKind.FloatLit) {
             discard self.bump()
             var txt = tok.text
@@ -20,180 +61,55 @@ impl Parser {
             }
             let kind = if tok.is_kind(TokKind.FloatLit) { ExprKind.ExFloat } else { ExprKind.ExInt }
             let nid = self.arena.alloc_node_id()
-            let node = ExprNode.make(nid, kind, txt, sp)
-            return Ok(self.arena.alloc_expr(node))
-        }
-
-        // 2. Boolean & string/byte/cstr/fstr literals
-        if tok.is_kind(TokKind.KwTrue) || tok.is_kind(TokKind.KwFalse) {
-            discard self.bump()
-            let nid = self.arena.alloc_node_id()
-            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExBool, tok.text, sp)))
-        }
-        if tok.is_kind(TokKind.StrLit) {
-            discard self.bump()
-            let nid = self.arena.alloc_node_id()
-            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExStr, tok.text, sp)))
-        }
-        if tok.is_kind(TokKind.CStrLit) {
-            discard self.bump()
-            let nid = self.arena.alloc_node_id()
-            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExCStr, tok.text, sp)))
-        }
-        if tok.is_kind(TokKind.ByteStrLit) {
-            discard self.bump()
-            let nid = self.arena.alloc_node_id()
-            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExByteStr, tok.text, sp)))
+            return Ok(self.arena.alloc_expr(ExprNode.make(nid, kind, txt, sp)))
         }
         if tok.is_kind(TokKind.FStrLit) {
             discard self.bump()
-            let parts = match self.parse_fstr_parts(tok.text, sp) {
-                Ok(ps) => ps
-                Err(e) => { return Err(e) }
-            }
+            let parts = self.parse_fstr_parts(tok.text, sp)?
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExFStr, tok.text, sp)
             node.args = parts
             return Ok(self.arena.alloc_expr(node))
         }
+        discard self.bump()
+        let kind = if tok.is_kind(TokKind.KwTrue) || tok.is_kind(TokKind.KwFalse) {
+            ExprKind.ExBool
+        } else if tok.is_kind(TokKind.StrLit) {
+            ExprKind.ExStr
+        } else if tok.is_kind(TokKind.CStrLit) {
+            ExprKind.ExCStr
+        } else {
+            ExprKind.ExByteStr
+        }
+        let nid = self.arena.alloc_node_id()
+        Ok(self.arena.alloc_expr(ExprNode.make(nid, kind, tok.text, sp)))
+    }
 
-        // 3. Lambdas: `|| expr`, `|x, y T| expr`, `pure |...|`, `async |...|`
-        if tok.is_kind(TokKind.PipePipe) || tok.is_kind(TokKind.Pipe) {
-            return self.parse_lambda(sp)
-        }
-        if (tok.is_kind(TokKind.KwPure) || tok.is_kind(TokKind.KwAsync))
-            && (self.peek_offset(1).is_kind(TokKind.Pipe) || self.peek_offset(1).is_kind(TokKind.PipePipe)) {
-            discard self.bump()
-            return self.parse_lambda(sp)
-        }
-
-        // 4. `if` / `if let`, `match`
-        if tok.is_kind(TokKind.KwIf) {
-            return self.parse_if_expr()
-        }
-        if tok.is_kind(TokKind.KwMatch) {
-            return self.parse_match_expr()
-        }
-
-        // 5. Parenthesized expression or Tuple `(a, b)` or Unit `()`
-        if tok.is_kind(TokKind.LParen) {
-            discard self.bump()
-            self.paren_depth = step_inc(self.paren_depth)
-            let prev_nsl = self.no_struct_lit
-            self.no_struct_lit = false
-            self.skip_newlines()
-            if self.eat(TokKind.RParen) {
-                self.paren_depth = step_dec(self.paren_depth)
-                self.no_struct_lit = prev_nsl
-                let nid = self.arena.alloc_node_id()
-                return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExTuple, "()", sp)))
-            }
-            let first = match self.parse_expr() {
-                Ok(e) => e
-                Err(e) => {
-                    self.paren_depth = step_dec(self.paren_depth)
-                    self.no_struct_lit = prev_nsl
-                    return Err(e)
-                }
-            }
-            self.skip_newlines()
-            if self.eat(TokKind.Comma) {
-                var elems List[ExprId] = [first]
-                self.skip_newlines()
-                while !self.at(TokKind.RParen) && !self.at_eof() {
-                    match self.parse_expr() {
-                        Ok(e) => { elems.push(e) }
-                        Err(e) => {
-                            self.paren_depth = step_dec(self.paren_depth)
-                            self.no_struct_lit = prev_nsl
-                            return Err(e)
-                        }
-                    }
-                    self.skip_newlines()
-                    if !self.eat(TokKind.Comma) {
-                        break
-                    }
-                    self.skip_newlines()
-                }
-                let close = match self.expect(TokKind.RParen, "`)`") {
-                    Ok(t) => t
-                    Err(e) => {
-                        self.paren_depth = step_dec(self.paren_depth)
-                        self.no_struct_lit = prev_nsl
-                        return Err(e)
-                    }
-                }
-                self.paren_depth = step_dec(self.paren_depth)
-                self.no_struct_lit = prev_nsl
-                let nid = self.arena.alloc_node_id()
-                var node = ExprNode.make(nid, ExprKind.ExTuple, "()", sp.merge(close.span))
-                node.args = elems
-                return Ok(self.arena.alloc_expr(node))
-            }
-            let close_res = self.expect(TokKind.RParen, "`)`")
+    pure fn parse_primary_paren(inout self, sp Span) Result[ExprId, SyntaxError] {
+        discard self.bump()
+        self.paren_depth = step_inc(self.paren_depth)
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = false
+        self.skip_newlines()
+        if self.eat(TokKind.RParen) {
             self.paren_depth = step_dec(self.paren_depth)
             self.no_struct_lit = prev_nsl
-            match close_res {
-                Ok(_) => { return Ok(first) }
-                Err(e) => { return Err(e) }
+            let nid = self.arena.alloc_node_id()
+            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExTuple, "()", sp)))
+        }
+        let first = match self.parse_expr() {
+            Ok(e) => e
+            Err(e) => {
+                self.paren_depth = step_dec(self.paren_depth)
+                self.no_struct_lit = prev_nsl
+                return Err(e)
             }
         }
-
-        // 6. List literal `[a, b]` or Fixed-array repeat `[val; N]`
-        if tok.is_kind(TokKind.LBracket) {
-            discard self.bump()
-            self.paren_depth = step_inc(self.paren_depth)
-            let prev_nsl = self.no_struct_lit
-            self.no_struct_lit = false
-            self.skip_newlines()
-            if self.eat(TokKind.RBracket) {
-                self.paren_depth = step_dec(self.paren_depth)
-                self.no_struct_lit = prev_nsl
-                let nid = self.arena.alloc_node_id()
-                return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExList, "[]", sp)))
-            }
-            let first = match self.parse_expr() {
-                Ok(e) => e
-                Err(e) => {
-                    self.paren_depth = step_dec(self.paren_depth)
-                    self.no_struct_lit = prev_nsl
-                    return Err(e)
-                }
-            }
-            self.skip_newlines()
-            if self.eat(TokKind.Semi) {
-                self.skip_newlines()
-                let count = match self.parse_expr() {
-                    Ok(e) => e
-                    Err(e) => {
-                        self.paren_depth = step_dec(self.paren_depth)
-                        self.no_struct_lit = prev_nsl
-                        return Err(e)
-                    }
-                }
-                self.skip_newlines()
-                let close = match self.expect(TokKind.RBracket, "`]`") {
-                    Ok(t) => t
-                    Err(e) => {
-                        self.paren_depth = step_dec(self.paren_depth)
-                        self.no_struct_lit = prev_nsl
-                        return Err(e)
-                    }
-                }
-                self.paren_depth = step_dec(self.paren_depth)
-                self.no_struct_lit = prev_nsl
-                let nid = self.arena.alloc_node_id()
-                var node = ExprNode.make(nid, ExprKind.ExArrayRepeat, "[;]", sp.merge(close.span))
-                node.lhs = first
-                node.rhs = count
-                return Ok(self.arena.alloc_expr(node))
-            }
+        self.skip_newlines()
+        if self.eat(TokKind.Comma) {
             var elems List[ExprId] = [first]
-            while self.eat(TokKind.Comma) {
-                self.skip_newlines()
-                if self.at(TokKind.RBracket) {
-                    break
-                }
+            self.skip_newlines()
+            while !self.at(TokKind.RParen) && !self.at_eof() {
                 match self.parse_expr() {
                     Ok(e) => { elems.push(e) }
                     Err(e) => {
@@ -203,7 +119,67 @@ impl Parser {
                     }
                 }
                 self.skip_newlines()
+                if !self.eat(TokKind.Comma) {
+                    break
+                }
+                self.skip_newlines()
             }
+            let close = match self.expect(TokKind.RParen, "`)`") {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    self.no_struct_lit = prev_nsl
+                    return Err(e)
+                }
+            }
+            self.paren_depth = step_dec(self.paren_depth)
+            self.no_struct_lit = prev_nsl
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExTuple, "()", sp.merge(close.span))
+            node.args = elems
+            return Ok(self.arena.alloc_expr(node))
+        }
+        let close_res = self.expect(TokKind.RParen, "`)`")
+        self.paren_depth = step_dec(self.paren_depth)
+        self.no_struct_lit = prev_nsl
+        match close_res {
+            Ok(_) => Ok(first)
+            Err(e) => Err(e)
+        }
+    }
+
+    pure fn parse_primary_list(inout self, sp Span) Result[ExprId, SyntaxError] {
+        discard self.bump()
+        self.paren_depth = step_inc(self.paren_depth)
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = false
+        self.skip_newlines()
+        if self.eat(TokKind.RBracket) {
+            self.paren_depth = step_dec(self.paren_depth)
+            self.no_struct_lit = prev_nsl
+            let nid = self.arena.alloc_node_id()
+            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExList, "[]", sp)))
+        }
+        let first = match self.parse_expr() {
+            Ok(e) => e
+            Err(e) => {
+                self.paren_depth = step_dec(self.paren_depth)
+                self.no_struct_lit = prev_nsl
+                return Err(e)
+            }
+        }
+        self.skip_newlines()
+        if self.eat(TokKind.Semi) {
+            self.skip_newlines()
+            let count = match self.parse_expr() {
+                Ok(e) => e
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    self.no_struct_lit = prev_nsl
+                    return Err(e)
+                }
+            }
+            self.skip_newlines()
             let close = match self.expect(TokKind.RBracket, "`]`") {
                 Ok(t) => t
                 Err(e) => {
@@ -215,43 +191,63 @@ impl Parser {
             self.paren_depth = step_dec(self.paren_depth)
             self.no_struct_lit = prev_nsl
             let nid = self.arena.alloc_node_id()
-            var node = ExprNode.make(nid, ExprKind.ExList, "[]", sp.merge(close.span))
-            node.args = elems
+            var node = ExprNode.make(nid, ExprKind.ExArrayRepeat, "[;]", sp.merge(close.span))
+            node.lhs = first
+            node.rhs = count
             return Ok(self.arena.alloc_expr(node))
         }
-
-        // 7. `comptime ...`, `unsafe { ... }`, `{ block }`, `break`/`continue` as exprs
-        if tok.is_kind(TokKind.KwComptime) {
-            discard self.bump()
-            return self.parse_comptime_after_kw(sp)
+        var elems List[ExprId] = [first]
+        while self.eat(TokKind.Comma) {
+            self.skip_newlines()
+            if self.at(TokKind.RBracket) {
+                break
+            }
+            match self.parse_expr() {
+                Ok(e) => { elems.push(e) }
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    self.no_struct_lit = prev_nsl
+                    return Err(e)
+                }
+            }
+            self.skip_newlines()
         }
+        let close = match self.expect(TokKind.RBracket, "`]`") {
+            Ok(t) => t
+            Err(e) => {
+                self.paren_depth = step_dec(self.paren_depth)
+                self.no_struct_lit = prev_nsl
+                return Err(e)
+            }
+        }
+        self.paren_depth = step_dec(self.paren_depth)
+        self.no_struct_lit = prev_nsl
+        let nid = self.arena.alloc_node_id()
+        var node = ExprNode.make(nid, ExprKind.ExList, "[]", sp.merge(close.span))
+        node.args = elems
+        Ok(self.arena.alloc_expr(node))
+    }
+
+    pure fn parse_primary_ctrl_or_block(inout self, tok Token) Result[ExprId, SyntaxError] {
+        let sp = tok.span
         if tok.is_kind(TokKind.KwUnsafe) {
             discard self.bump()
             self.skip_newlines()
-            let body = match self.parse_block_stmts() {
-                Ok(s) => s
-                Err(e) => { return Err(e) }
-            }
+            let body = self.parse_block_stmts()?
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExUnsafe, "unsafe", sp)
             node.stmts = body
             return Ok(self.arena.alloc_expr(node))
         }
         if tok.is_kind(TokKind.LBrace) {
-            let body = match self.parse_block_stmts() {
-                Ok(s) => s
-                Err(e) => { return Err(e) }
-            }
+            let body = self.parse_block_stmts()?
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExBlock, "{}", sp)
             node.stmts = body
             return Ok(self.arena.alloc_expr(node))
         }
         if tok.is_kind(TokKind.KwReturn) {
-            let rs = match self.parse_return_stmt() {
-                Ok(s) => s
-                Err(e) => { return Err(e) }
-            }
+            let rs = self.parse_return_stmt()?
             let bnid = self.arena.alloc_node_id()
             var bnode = ExprNode.make(bnid, ExprKind.ExBlock, "return", sp)
             bnode.stmts = [rs]
@@ -265,10 +261,7 @@ impl Parser {
             }
             var val = ExprId.none()
             if self.can_start_expr_after_kw() {
-                match self.parse_expr() {
-                    Ok(e) => { val = e }
-                    Err(e) => { return Err(e) }
-                }
+                val = self.parse_expr()?
             }
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExBreak, lbl, sp)
@@ -284,90 +277,70 @@ impl Parser {
             let nid = self.arena.alloc_node_id()
             return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExContinue, lbl, sp)))
         }
-
-        // 7b. Target-typed enum variant shorthand: `.Variant`, `.Variant(args)`, `.Variant { ... }`
-        if tok.is_kind(TokKind.Dot) {
-            discard self.bump()
-            let vtok = match self.expect_ident() {
-                Ok(t) => t
-                Err(e) => { return Err(e) }
-            }
-            let dot_name = "." ++ vtok.text
-            if !self.no_struct_lit && self.at(TokKind.LBrace) {
-                return self.parse_record_lit(dot_name, ExprId.none(), sp)
-            }
-            let nid = self.arena.alloc_node_id()
-            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExIdent, dot_name, sp.merge(vtok.span))))
+        discard self.bump()
+        let vtok = self.expect_ident()?
+        let dot_name = "." ++ vtok.text
+        if !self.no_struct_lit && self.at(TokKind.LBrace) {
+            return self.parse_record_lit(dot_name, ExprId.none(), sp)
         }
+        let nid = self.arena.alloc_node_id()
+        Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExIdent, dot_name, sp.merge(vtok.span))))
+    }
 
-        // 8. Contextual expression forms: `wrapping { ... }`, `old(...)`, `pack_bits[...]`, `quote ...`, `forall`/`exists`, `Ident`
-        if tok.is_kind(TokKind.Ident) {
-            if tok.text == "wrapping" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
-                discard self.bump()
-                self.skip_newlines()
-                let body = match self.parse_block_stmts() {
-                    Ok(s) => s
-                    Err(e) => { return Err(e) }
-                }
-                let nid = self.arena.alloc_node_id()
-                var node = ExprNode.make(nid, ExprKind.ExWrapping, "wrapping", sp)
-                node.stmts = body
-                return Ok(self.arena.alloc_expr(node))
-            }
-            if tok.text == "old" && self.peek_offset(1).is_kind(TokKind.LParen) {
-                discard self.bump()
-                let args = match self.parse_call_args() {
-                    Ok(a) => a
-                    Err(e) => { return Err(e) }
-                }
-                let nid = self.arena.alloc_node_id()
-                var node = ExprNode.make(nid, ExprKind.ExOld, "old", sp)
-                node.args = args
-                return Ok(self.arena.alloc_expr(node))
-            }
-            if tok.text == "pack_bits" && self.peek_offset(1).is_kind(TokKind.LBracket) {
-                return self.parse_pack_bits_expr()
-            }
-            if tok.text == "quote" && self.is_quote_start() {
-                return self.parse_quote_expr()
-            }
-            if (tok.text == "forall" || tok.text == "exists") && self.is_quantifier_start() {
-                return self.parse_quantifier_expr()
-            }
-            if tok.text.match("unquote" | "unquote_ident" | "unquote_args" | "unquote_path")
-                && self.peek_offset(1).is_kind(TokKind.LParen) {
-                discard self.bump()
-                let args = match self.parse_call_args() {
-                    Ok(a) => a
-                    Err(e) => { return Err(e) }
-                }
-                let nid = self.arena.alloc_node_id()
-                var node = ExprNode.make(nid, ExprKind.ExUnquote, tok.text, sp)
-                node.args = args
-                let uq_id = self.arena.alloc_expr(node)
-                // Allow record literal construction on dynamic ident/path: `unquote_ident(name) { ... }` / `unquote_path("pkg.Args") { ... }`
-                if (tok.text == "unquote_path" || tok.text == "unquote_ident") && !self.no_struct_lit
-                    && self.at(TokKind.LBrace) {
-                    return self.parse_record_lit("__" ++ tok.text, uq_id, sp)
-                }
-                return Ok(uq_id)
-            }
+    pure fn parse_primary_ident(inout self, tok Token) Result[ExprId, SyntaxError] {
+        let sp = tok.span
+        if tok.text == "wrapping" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
             discard self.bump()
-            // Versioned record literal `Rec@v1 { ... }`
-            var rec_name = tok.text
-            if !self.no_struct_lit && is_upper_ident(rec_name) && self.at(TokKind.At)
-                && self.peek_offset(1).is_kind(TokKind.Ident) && self.peek_offset(2).is_kind(TokKind.LBrace) {
-                discard self.bump()
-                rec_name = rec_name ++ "@" ++ self.bump().text
-            }
-            if !self.no_struct_lit && is_upper_ident(rec_name) && self.at(TokKind.LBrace) {
-                return self.parse_record_lit(rec_name, ExprId.none(), sp)
-            }
+            self.skip_newlines()
+            let body = self.parse_block_stmts()?
             let nid = self.arena.alloc_node_id()
-            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExIdent, rec_name, sp)))
+            var node = ExprNode.make(nid, ExprKind.ExWrapping, "wrapping", sp)
+            node.stmts = body
+            return Ok(self.arena.alloc_expr(node))
         }
-
-        Err(SyntaxError.new("E0021", "expected expression, found `" ++ tok.text ++ "`", sp))
+        if tok.text == "old" && self.peek_offset(1).is_kind(TokKind.LParen) {
+            discard self.bump()
+            let args = self.parse_call_args()?
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExOld, "old", sp)
+            node.args = args
+            return Ok(self.arena.alloc_expr(node))
+        }
+        if tok.text == "pack_bits" && self.peek_offset(1).is_kind(TokKind.LBracket) {
+            return self.parse_pack_bits_expr()
+        }
+        if tok.text == "quote" && self.is_quote_start() {
+            return self.parse_quote_expr()
+        }
+        if (tok.text == "forall" || tok.text == "exists") && self.is_quantifier_start() {
+            return self.parse_quantifier_expr()
+        }
+        if tok.text.match("unquote" | "unquote_ident" | "unquote_args" | "unquote_path")
+            && self.peek_offset(1).is_kind(TokKind.LParen) {
+            discard self.bump()
+            let args = self.parse_call_args()?
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExUnquote, tok.text, sp)
+            node.args = args
+            let uq_id = self.arena.alloc_expr(node)
+            if (tok.text == "unquote_path" || tok.text == "unquote_ident") && !self.no_struct_lit
+                && self.at(TokKind.LBrace) {
+                return self.parse_record_lit("__" ++ tok.text, uq_id, sp)
+            }
+            return Ok(uq_id)
+        }
+        discard self.bump()
+        var rec_name = tok.text
+        if !self.no_struct_lit && is_upper_ident(rec_name) && self.at(TokKind.At)
+            && self.peek_offset(1).is_kind(TokKind.Ident) && self.peek_offset(2).is_kind(TokKind.LBrace) {
+            discard self.bump()
+            rec_name = rec_name ++ "@" ++ self.bump().text
+        }
+        if !self.no_struct_lit && is_upper_ident(rec_name) && self.at(TokKind.LBrace) {
+            return self.parse_record_lit(rec_name, ExprId.none(), sp)
+        }
+        let nid = self.arena.alloc_node_id()
+        Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExIdent, rec_name, sp)))
     }
 
     pure fn parse_lambda(inout self, start_sp Span) Result[ExprId, SyntaxError] {
@@ -431,34 +404,81 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_if_expr(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_if_head(inout self) Result[(Span, PatId, ExprId, List[StmtId]), SyntaxError] {
         let kw = self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
-            match self.parse_pattern() {
-                Ok(p) => { pat = p }
-                Err(e) => { return Err(e) }
-            }
-            match self.expect(TokKind.Eq, "`=`") {
-                Ok(_) => {}
-                Err(e) => { return Err(e) }
-            }
+            pat = self.parse_pattern()?
+            discard self.expect(TokKind.Eq, "`=`")?
         }
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
         let cond_res = self.parse_expr()
         self.no_struct_lit = prev_nsl
-        let cond = match cond_res {
-            Ok(e) => e
-            Err(e) => { return Err(e) }
+        let cond = cond_res?
+        self.skip_newlines()
+        let then_stmts = self.parse_block_stmts()?
+        Ok((kw.span, pat, cond, then_stmts))
+    }
+
+    pure fn parse_if_expr(inout self) Result[ExprId, SyntaxError] {
+        // Fast path for single `if` / `if ... else { ... }` (zero extra List allocations),
+        // falling back to an iterative chain for `else if` so long chains stay O(1) stack depth.
+        let (sp0, pat0, cond0, then0) = self.parse_if_head()?
+        if !self.peek_non_nl().is_kind(TokKind.KwElse) {
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0)
+            node.pat = pat0
+            node.cond = cond0
+            node.stmts = then0
+            return Ok(self.arena.alloc_expr(node))
         }
         self.skip_newlines()
-        let then_stmts = match self.parse_block_stmts() {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
+        discard self.bump()
+        self.skip_newlines()
+        if self.at(TokKind.KwComptime) && self.peek_ahead_non_nl(1).is_kind(TokKind.KwIf) {
+            discard self.bump()
+            self.skip_newlines()
         }
-        var else_expr = ExprId.none()
-        if self.peek_non_nl().is_kind(TokKind.KwElse) {
+        if !self.at(TokKind.KwIf) {
+            let esp = self.peek().span
+            let estmts = self.parse_block_stmts()?
+            let enid = self.arena.alloc_node_id()
+            var enode = ExprNode.make(enid, ExprKind.ExBlock, "else", esp)
+            enode.stmts = estmts
+            let else_id = self.arena.alloc_expr(enode)
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0)
+            node.pat = pat0
+            node.cond = cond0
+            node.stmts = then0
+            node.rhs = else_id
+            return Ok(self.arena.alloc_expr(node))
+        }
+        self.parse_if_else_chain(sp0, pat0, cond0, then0)
+    }
+
+    pure fn parse_if_else_chain(
+        inout self,
+        sp0 Span,
+        pat0 PatId,
+        cond0 ExprId,
+        then0 List[StmtId]
+    ) Result[ExprId, SyntaxError] {
+        var spans List[Span] = [sp0]
+        var pats List[PatId] = [pat0]
+        var conds List[ExprId] = [cond0]
+        var thens List[List[StmtId]] = [then0]
+        var final_else = ExprId.none()
+        while self.at(TokKind.KwIf) {
+            let (sp, pat, cond, then_stmts) = self.parse_if_head()?
+            spans.push(sp)
+            pats.push(pat)
+            conds.push(cond)
+            thens.push(then_stmts)
+            if !self.peek_non_nl().is_kind(TokKind.KwElse) {
+                break
+            }
             self.skip_newlines()
             discard self.bump()
             self.skip_newlines()
@@ -466,30 +486,29 @@ impl Parser {
                 discard self.bump()
                 self.skip_newlines()
             }
-            if self.at(TokKind.KwIf) {
-                match self.parse_if_expr() {
-                    Ok(e) => { else_expr = e }
-                    Err(e) => { return Err(e) }
-                }
-            } else {
+            if !self.at(TokKind.KwIf) {
                 let esp = self.peek().span
-                let estmts = match self.parse_block_stmts() {
-                    Ok(s) => s
-                    Err(e) => { return Err(e) }
-                }
+                let estmts = self.parse_block_stmts()?
                 let enid = self.arena.alloc_node_id()
                 var enode = ExprNode.make(enid, ExprKind.ExBlock, "else", esp)
                 enode.stmts = estmts
-                else_expr = self.arena.alloc_expr(enode)
+                final_else = self.arena.alloc_expr(enode)
+                break
             }
         }
-        let nid = self.arena.alloc_node_id()
-        var node = ExprNode.make(nid, ExprKind.ExIf, "if", kw.span)
-        node.pat = pat
-        node.cond = cond
-        node.stmts = then_stmts
-        node.rhs = else_expr
-        Ok(self.arena.alloc_expr(node))
+        var acc = final_else
+        var idx = len(conds) - 1
+        while idx >= 0 && idx < len(spans) && idx < len(pats) && idx < len(conds) && idx < len(thens) {
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExIf, "if", spans[idx])
+            node.pat = pats[idx]
+            node.cond = conds[idx]
+            node.stmts = thens[idx]
+            node.rhs = acc
+            acc = self.arena.alloc_expr(node)
+            idx = idx - 1
+        }
+        Ok(acc)
     }
 
     pure fn parse_match_expr(inout self) Result[ExprId, SyntaxError] {

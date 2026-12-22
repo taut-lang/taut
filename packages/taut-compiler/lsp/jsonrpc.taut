@@ -267,7 +267,7 @@ impl PosMapper {
                 let next_cur = cur + step
                 if next_cur <= clamped {
                     cur = next_cur
-                    if col <= MAX_LSP_INT - 2 {
+                    if col >= 0 && col <= MAX_LSP_INT - 2 && units >= 1 && units <= 2 {
                         col = utf16_pos_step_monotone(col, units)
                     }
                 } else {
@@ -278,7 +278,7 @@ impl PosMapper {
                 let rem = (MAX_LSP_INT - cur) - step
                 if rem >= 0 && MAX_LSP_INT - rem <= clamped {
                     cur = MAX_LSP_INT - rem
-                    if col <= MAX_LSP_INT - 2 {
+                    if col >= 0 && col <= MAX_LSP_INT - 2 && units >= 1 && units <= 2 {
                         col = utf16_pos_step_monotone(col, units)
                     }
                 } else {
@@ -303,8 +303,9 @@ impl PosMapper {
         }
         let raw_start = self.line_starts[line]
         let line_start = if raw_start < 0 { 0 } else { raw_start }
-        let line_end = if loader.sat_inc(line) < total_lines {
-            let next_start = self.line_starts[loader.sat_inc(line)]
+        let next_line = loader.sat_inc(line)
+        let line_end = if next_line >= 0 && next_line < len(self.line_starts) {
+            let next_start = self.line_starts[next_line]
             let before_nl = loader.sat_dec(next_start)
             if before_nl > line_start && before_nl <= n && self.source.byte_at(loader.sat_dec(before_nl)) == 13 {
                 loader.sat_dec(before_nl)
@@ -337,7 +338,7 @@ impl PosMapper {
                     cur = n
                 }
             }
-            if col <= MAX_LSP_INT - 2 {
+            if col >= 0 && col <= MAX_LSP_INT - 2 && units >= 1 && units <= 2 {
                 col = utf16_pos_step_monotone(col, units)
             }
         }

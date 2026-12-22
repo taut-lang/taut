@@ -1089,3 +1089,49 @@ fn test_s8_expr_density_comptime_quote_multiline_opt_try_enum_eq() {
     let bad_try = "comptime fn f() Int { 42? }\ncomptime { let v = f(); quote items { pub const K Int = unquote(v) } }\n"
     testing.assert_true(ComptimeExpander.expand_source(bad_try).is_err(), "comptime MUST reject 42?")
 }
+
+@test
+fn test_qualified_unquote_ident_pattern_comptime_expansion() {
+    let src = """
+pub enum AbiType {
+    Void
+    Int32
+    Struct(Text)
+}
+const ABI_ROWS List[(Text, Text)] = [
+    ("Void", "void"),
+    ("Int32", "int32_t"),
+]
+pub pure fn c99_name(ty AbiType) Text {
+    match ty {
+        comptime for row in ABI_ROWS {
+            AbiType.unquote_ident(row.0) => unquote(row.1)
+        }
+        AbiType.Struct(s) => s
+    }
+}
+"""
+    match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(exp) => {
+            testing.assert_true(exp.contains("AbiType.Void => \"void\""), "expected expanded AbiType.Void arm: " ++ exp)
+            testing.assert_true(exp.contains("AbiType.Int32 => \"int32_t\""), "expected expanded AbiType.Int32 arm: " ++ exp)
+            testing.assert_true(!exp.contains("__unquote_ident__"), "no residual __unquote_ident__ marker: " ++ exp)
+            testing.assert_true(syntax.Parser.parse_source(exp).is_ok(), "expanded output reparses cleanly")
+        }
+        Err(e) => {
+            testing.assert_true(false, "qualified unquote_ident pattern expansion failed: " ++ e.format("bindgen_pat.taut"))
+        }
+    }
+
+    // Negative control: post-expansion closure rejects unexpanded `AbiType.__unquote_ident__(...)`
+    let unexp_src = "pub pure fn f(x AbiType) Int { match x { AbiType.unquote_ident(row.0) => 1 } }\n"
+    match syntax.Parser.parse_source(unexp_src) {
+        Ok(p) => {
+            testing.assert_true(arena_needs_comptime_expansion(p.arena), "arena_needs_comptime_expansion must detect qualified pattern unquote_ident")
+            testing.assert_true(assert_post_expansion_closed(p.arena, p.program.decls).is_err(), "closure audit must fail closed on unexpanded qualified pattern unquote_ident")
+        }
+        Err(_) => {
+            testing.assert_true(false, "expected qualified pattern unquote_ident to parse")
+        }
+    }
+}

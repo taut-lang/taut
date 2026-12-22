@@ -7,6 +7,9 @@
 //   - Error recovery, canonical formatter, and VerifiedHir JSON output
 //   - Negative controls (unterminated literals/comments, interior NUL in c-str, retired syntax gates)
 
+import std.os.env
+import std.os.fs
+import std.os.io
 import std.text
 import taut_compiler.syntax
 
@@ -1196,4 +1199,175 @@ fn test_s8_expr_density_multiline_let_else_and_fmt_roundtrip() {
     assert syntax.keyword_kind("let").tag() == syntax.TokKind.KwLet.tag()
     assert syntax.keyword_kind("else").tag() == syntax.TokKind.KwElse.tag()
     assert syntax.keyword_kind("dedent").tag() == syntax.TokKind.Ident.tag()
+}
+
+@test
+fn test_qualified_unquote_ident_patterns_and_fmt_roundtrip() {
+    let src = """
+pub pure fn c99_type_name(ty AbiType) Text {
+    match ty {
+        comptime for row in ABI_SCALAR_TABLE {
+            AbiType.unquote_ident(row.0) => unquote(row.1)
+        }
+        AbiType.unquote_ident(row.0)(payload) => payload
+        AbiType.unquote_ident(row.0) { f = v } => v,
+        .unquote_ident(row.0) => "dot"
+        AbiType.Struct(sname) => sname
+    }
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(e) => {
+            discard e
+            assert false
+        }
+        Ok(p1) => {
+            assert len(p1.program.decls) == 1
+            var found_qual_uq = false
+            var found_dot_uq = false
+            var found_rec_uq = false
+            var pi = 0
+            while pi < len(p1.arena.pats) {
+                let pt = p1.arena.pats[pi]
+                if pt.kind.tag() == syntax.PatKind.PatVariant.tag() && pt.name == "AbiType.__unquote_ident__(row.0)" {
+                    found_qual_uq = true
+                }
+                if pt.kind.tag() == syntax.PatKind.PatVariant.tag() && pt.name == ".__unquote_ident__(row.0)" {
+                    found_dot_uq = true
+                }
+                if pt.kind.tag() == syntax.PatKind.PatRecord.tag() && pt.name == "AbiType.__unquote_ident__(row.0)" {
+                    found_rec_uq = true
+                }
+                pi = syntax.step_inc(pi)
+            }
+            assert found_qual_uq && found_dot_uq && found_rec_uq
+        }
+    }
+
+    // Format -> reparse -> format idempotence via `const` expr (emits `AbiType.unquote_ident(row.0)` cleanly!)
+    let fmt_src = """
+pub const C99_FMT Text = match ty {
+    comptime for row in ABI_SCALAR_TABLE {
+        AbiType.unquote_ident(row.0) => unquote(row.1)
+    }
+    AbiType.unquote_ident(row.0)(payload) => payload
+    AbiType.unquote_ident(row.0) { f = v } => v,
+    .unquote_ident(row.0) => "dot"
+    AbiType.Struct(sname) => sname
+}
+"""
+    match syntax.Parser.parse_source(fmt_src) {
+        Err(_) => { assert false }
+        Ok(p1) => {
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("AbiType.unquote_ident(row.0)")
+            assert f1.contains(".unquote_ident(row.0)")
+            assert !f1.contains("__unquote_ident__")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2 == f1
+                }
+            }
+        }
+    }
+}
+
+fn corpus_find_repo_root() Text {
+    var cur = env.Env.cwd().replace_all("\\", "/")
+    var step = 0
+    while step < 8 {
+        if fs.is_dir(cur ++ "/std") && fs.is_dir(cur ++ "/packages") && fs.is_file(cur ++ "/AGENTS.md") {
+            return cur
+        }
+        match cur.rfind("/") {
+            Some(slash) => {
+                if slash <= 0 { break }
+                cur = cur[0..slash]
+            }
+            None => { break }
+        }
+        step = syntax.step_inc(step)
+    }
+    "."
+}
+
+fn corpus_collect_taut_files(root_dir Text, inout out List[Text]) {
+    if !fs.is_dir(root_dir) {
+        return
+    }
+    var stack List[Text] = [root_dir]
+    var depths List[Int] = [0]
+    var head = 0
+    while head < len(stack) && head < len(depths) {
+        let dir = stack[head]
+        let depth = depths[head]
+        head = syntax.step_inc(head)
+        if depth > 16 || !fs.is_dir(dir) {
+            continue
+        }
+        let ents = fs.read_dir(dir)
+        var i = 0
+        while i < len(ents) {
+            let name = ents[i]
+            if name != "." && name != ".." && name != ".git" && name != ".lake"
+                && name != "target" && name != "build" && name != ".taut-cache" {
+                let full = dir ++ "/" ++ name
+                if name.ends_with(".taut") && fs.is_file(full) {
+                    out.push(full)
+                } else if fs.is_dir(full) {
+                    stack.push(full)
+                    depths.push(syntax.step_inc(depth))
+                }
+            }
+            i = syntax.step_inc(i)
+        }
+    }
+}
+
+@test
+fn test_pure_parser_corpus_100pct_std_and_packages() {
+    let root = corpus_find_repo_root()
+    var files List[Text] = []
+    corpus_collect_taut_files(root ++ "/std", files)
+    let std_count = len(files)
+    corpus_collect_taut_files(root ++ "/packages", files)
+    let total = len(files)
+    assert std_count >= 120
+    assert total >= 550
+
+    var ok_count = 0
+    var fail_count = 0
+    var first_err = ""
+    var i = 0
+    while i < total {
+        let path = files[i]
+        match fs.read(path) {
+            Err(e) => {
+                fail_count = syntax.step_inc(fail_count)
+                if first_err.is_empty() { first_err = path ++ ": read error: " ++ e.message() }
+            }
+            Ok(src) => {
+                match syntax.Parser.parse_source(src) {
+                    Ok(_) => { ok_count = syntax.step_inc(ok_count) }
+                    Err(se) => {
+                        fail_count = syntax.step_inc(fail_count)
+                        if first_err.is_empty() { first_err = se.format(path) }
+                        io.println("CORPUS_PARSE_FAIL: " ++ se.format(path))
+                    }
+                }
+            }
+        }
+        i = syntax.step_inc(i)
+    }
+    io.println(
+        "PURE_PARSER_CORPUS: " ++ text.from_int(ok_count) ++ "/" ++ text.from_int(total)
+        ++ " (std=" ++ text.from_int(std_count) ++ ", failed=" ++ text.from_int(fail_count) ++ ")"
+    )
+    if fail_count != 0 {
+        io.println("FIRST_FAIL: " ++ first_err)
+    }
+    assert fail_count == 0
+    assert ok_count == total
 }

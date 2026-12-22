@@ -639,8 +639,8 @@ impl TautcDriver {
                     if summary.ok { 0 } else { 1 }
                 } else {
                     if opts.ai_json {
-                        let raw_s = match CompilerPipeline.bundle_source_with_local_imports(target) {
-                            Ok(s) => s
+                        let raw_s = match CompilerPipeline.bundle_entry_path(target, opts.std_override, false) {
+                            Ok(bp) => bp.source
                             Err(msg) => {
                                 io.println(AiDiagEmitter.render_single_error(target, 1, 1, "E0101", "", "load", msg, [], "check target path"))
                                 return 1

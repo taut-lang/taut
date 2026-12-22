@@ -778,3 +778,88 @@ pub pure fn bad_json_assign(x Int) json.JsonValue {
     assert cov_neg.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
     assert cov_neg.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
 }
+
+@test
+fn test_wave0_proof_strength_and_explicit_is_transparent_pure_classification() {
+    let root = cov_test_repo_root()
+    // 1. Exact vs Weakened external Lean pin distinction on real `taut-kernel` modules!
+    //    `farkas.taut`: `farkas_weight_nonneg` pins `thm_farkas_weight_nonneg` (`↔` exact!)
+    let fk = match ProofCoverageReporter.analyze_file(
+        loader.PathUtil.join(root, "packages/taut-kernel/farkas.taut"),
+        CompileOptions.default()
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert fk.full_coverage_ok && fk.external_lean_exact >= 3
+    var saw_fk_exact = false
+    var fi = 0
+    while fi < len(fk.entries) {
+        if fk.entries[fi].fn_name == "farkas_weight_nonneg" {
+            assert fk.entries[fi].proof_strength.tag() == ProofStrength.ExternalLeanExact.tag()
+            assert !fk.entries[fi].is_transparent_pure
+            saw_fk_exact = true
+        }
+        fi = d_inc(fi)
+    }
+    assert saw_fk_exact
+
+    //    `bv_bounds.taut`: `bv_valid_width` pins `thm_bv_valid_width_pos` (`h : bv_valid_width bits = true : 8 <= bits /\ bits <= 64`, weakened!)
+    let bv = match ProofCoverageReporter.analyze_file(
+        loader.PathUtil.join(root, "packages/taut-kernel/bv_bounds.taut"),
+        CompileOptions.default()
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert bv.full_coverage_ok && bv.external_lean_weakened >= 1
+    var saw_bv_weak = false
+    var bi = 0
+    while bi < len(bv.entries) {
+        if bv.entries[bi].fn_name == "bv_valid_width" {
+            assert bv.entries[bi].proof_strength.tag() == ProofStrength.ExternalLeanWeakened.tag()
+            assert !bv.entries[bi].is_transparent_pure
+            saw_bv_weak = true
+        }
+        bi = d_inc(bi)
+    }
+    assert saw_bv_weak
+
+    // 2. Explicit `is_transparent_pure` + `proof_strength` across all 5 strengths in JSON & Markdown!
+    let mix_src = """
+pub record Wrap { pub v Int }
+impl Wrap {
+    pub pure fn new(v Int) Wrap { Wrap { v } }
+}
+pub pure fn exact_auto(x Int) Int ensures result >= 0 { if x < 0 { 0 } else { x } }
+pub pure fn unproved_pub(x Int) Int requires x >= 0 && x <= 100 { x + 1 }
+"""
+    let cov = match ProofCoverageReporter.analyze_source("strength_mix.taut", mix_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov.total_fns == 3 && cov.exact_auto_contracts == 1 && cov.transparent_pure_defs == 1 && cov.needs_proof == 1
+    assert cov.entries[0].is_transparent_pure
+        && cov.entries[0].proof_strength.tag() == ProofStrength.TransparentDef.tag()
+    assert !cov.entries[1].is_transparent_pure
+        && cov.entries[1].proof_strength.tag() == ProofStrength.ExactAutoContract.tag()
+    assert !cov.entries[2].is_transparent_pure && cov.entries[2].proof_strength.tag() == ProofStrength.Unproved.tag()
+    let js = cov.to_json()
+    assert js.contains("\"is_transparent_pure\":true")
+    assert js.contains("\"is_transparent_pure\":false")
+    assert js.contains("\"proof_strength\":\"TransparentDef\"")
+    assert js.contains("\"proof_strength\":\"ExactAutoContract\"")
+    assert js.contains("\"proof_strength\":\"Unproved\"")
+    assert js.contains("\"exact_auto_contracts\":1")
+    let md = cov.render_markdown()
+    assert md.contains("TransparentDef") && md.contains("ExactAutoContract") && md.contains("Unproved")
+}

@@ -37,22 +37,36 @@ impl KbcEmitter {
 
     /// Directly compiles a validated `MirModule` into Kova `.kbc` v1 binary bytes.
     pub pure fn emit_module(self, m MirModule) Result[Bytes, Text] {
+        self.emit_module_for_target(m, "")
+    }
+
+    /// Compiles a validated `MirModule` into Kova `.kbc` v1 bytes tailored to `target_triple`.
+    pub pure fn emit_module_for_target(self, m MirModule, target_triple Text) Result[Bytes, Text] {
         match m.validate_ssa() {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
         let user_nf = len(m.funcs)
         let rt = KbcRtSyms.allocate(user_nf)
+        let has_os = m.uses_os_abi()
+        let os_rt = KbcOsSyms.allocate(user_nf + KBC_RT_HELPER_COUNT, len(m.strings), target_triple)
 
         var fbs List[KbcFnBuf] = []
         var fi = 0
         while fi < user_nf {
             let mf = m.funcs[fi]
-            let fbuf = self.emit_func(m, mf, rt)?
+            let fbuf = if has_os && mf.is_extern && mf.name.starts_with("__mir_os_") {
+                kbc_emit_os_helper(mf.name, rt, os_rt)?
+            } else {
+                self.emit_func(m, mf, rt, os_rt, has_os)?
+            }
             fbs.push(fbuf)
             fi = mir_inc(fi)
         }
         rt.append_helpers(fbs)
+        if has_os {
+            os_rt.append_helpers(rt, fbs)
+        }
 
         let total_nf = len(fbs)
         var kbc = Bytes.with_capacity(256)
@@ -75,8 +89,9 @@ impl KbcEmitter {
             fi = mir_inc(fi)
         }
 
-        // Data blobs: NUL-terminated .rodata string literals
-        discard kbc_push_u32_le_checked(kbc, len(m.strings), "kbc string count")?
+        // Data blobs: NUL-terminated .rodata string literals (+ optional OS data blobs)
+        let total_blobs = if has_os { len(m.strings) + KBC_OS_DATA_BLOB_COUNT } else { len(m.strings) }
+        discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc string count")?
         var si = 0
         while si < len(m.strings) {
             let sname = ".str." ++ text.from_int(si)
@@ -88,23 +103,10 @@ impl KbcEmitter {
             kbc.push(0u8)
             si = mir_inc(si)
         }
-
-        // Extended metadata block (`KBC_FLAG_EXT_META`)
-        discard kbc_push_u32_le_checked(kbc, 0, "ext meta hdr")?
-        fi = 0
-        while fi < total_nf {
-            discard kbc_push_u32_le_checked(kbc, 0, "ext fn0")?
-            discard kbc_push_u32_le_checked(kbc, -1, "ext fn1")?
-            discard kbc_push_u32_le_checked(kbc, 0, "ext fn2")?
-            discard kbc_push_u32_le_checked(kbc, 0, "ext fn3")?
-            fi = mir_inc(fi)
+        if has_os {
+            discard kbc_append_os_data_blobs(kbc)?
         }
-        si = 0
-        while si < len(m.strings) {
-            discard kbc_push_u32_le_checked(kbc, 0, "ext str")?
-            si = mir_inc(si)
-        }
-        discard kbc_push_u32_le_checked(kbc, 0, "ext end")?
+        discard kbc_append_ext_meta_trailer(kbc, total_nf, total_blobs)?
 
         match KbcEmitter.validate_header(kbc) {
             Ok(_) => Ok(kbc)
@@ -112,7 +114,14 @@ impl KbcEmitter {
         }
     }
 
-    pure fn emit_func(self, m MirModule, mf MirFunc, rt KbcRtSyms) Result[KbcFnBuf, Text] {
+    pure fn emit_func(
+        self,
+        m MirModule,
+        mf MirFunc,
+        rt KbcRtSyms,
+        os_rt KbcOsSyms,
+        has_os Bool
+    ) Result[KbcFnBuf, Text] {
         var ptys List[Int] = []
         var pi = 0
         while pi < len(mf.params) {
@@ -120,6 +129,9 @@ impl KbcEmitter {
             pi = mir_inc(pi)
         }
         let is_c_main = self.target_c_main && mf.name == "main"
+        if is_c_main && has_os && len(ptys) == 0 {
+            ptys = [K_TY_I32, K_TY_PTR]
+        }
         let raw_rty = kbc_type_of_mir(mf.ret_ty)
         var rtys List[Int] = []
         if is_c_main {
@@ -170,6 +182,9 @@ impl KbcEmitter {
             bi = mir_inc(bi)
         }
         fb.switch_to(0)
+        if is_c_main && has_os && len(mf.params) == 0 {
+            fb.emit_main_cli_args_store(os_rt)
+        }
         var loc_slots List[Int] = []
         var li = 0
         while li < len(mf.locals) {
@@ -431,6 +446,7 @@ impl KbcEmitter {
     pure fn emit_ordered_cmp(
         inout fb KbcFnBuf,
         ins MirInst,
+        rt KbcRtSyms,
         a0 Int,
         a0_ty Int,
         a0_mty MirType,
@@ -441,6 +457,13 @@ impl KbcEmitter {
         u_pred Int,
         ctx Text
     ) Result[Int, Text] {
+        if a0_mty.kind.tag() == MirTypeKind.MtText.tag() || a1_mty.kind.tag() == MirTypeKind.MtText.tag() {
+            let t0 = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            let t1 = KbcEmitter.coerce_val_mir(fb, a1, a1_ty, a1_mty, K_TY_PTR)
+            let cmp32 = fb.emit_call(rt.strcmp_idx, K_TY_I32, [t0, t1])
+            let z32 = fb.const_int(K_TY_I32, 0)
+            return Ok(fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, s_pred, cmp32, z32, MK_A0_A1_VID))
+        }
         let v0 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
         let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
         let is_flt = a0_mty.kind.tag() == MirTypeKind.MtFloat.tag() || a1_mty.kind.tag() == MirTypeKind.MtFloat.tag()
@@ -996,10 +1019,10 @@ impl KbcEmitter {
                 let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
                 fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, v0, v1, MK_A0_A1_VID)
             }
-            MirOpKind.OpLt => KbcEmitter.emit_ordered_cmp(fb, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SLT, K_ICMP_ULT, "OpLt")?
-            MirOpKind.OpLe => KbcEmitter.emit_ordered_cmp(fb, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SLE, K_ICMP_ULE, "OpLe")?
-            MirOpKind.OpGt => KbcEmitter.emit_ordered_cmp(fb, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SGT, K_ICMP_UGT, "OpGt")?
-            MirOpKind.OpGe => KbcEmitter.emit_ordered_cmp(fb, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SGE, K_ICMP_UGE, "OpGe")?
+            MirOpKind.OpLt => KbcEmitter.emit_ordered_cmp(fb, ins, rt, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SLT, K_ICMP_ULT, "OpLt")?
+            MirOpKind.OpLe => KbcEmitter.emit_ordered_cmp(fb, ins, rt, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SLE, K_ICMP_ULE, "OpLe")?
+            MirOpKind.OpGt => KbcEmitter.emit_ordered_cmp(fb, ins, rt, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SGT, K_ICMP_UGT, "OpGt")?
+            MirOpKind.OpGe => KbcEmitter.emit_ordered_cmp(fb, ins, rt, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, K_ICMP_SGE, K_ICMP_UGE, "OpGe")?
             MirOpKind.OpLocalLoad => {
                 let slot = kbc_map_v(loc_slots, ins.local_id.raw())
                 let ld_ty = if kty == K_TY_VOID { K_TY_I64 } else { kty }

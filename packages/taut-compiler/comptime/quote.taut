@@ -288,6 +288,73 @@ impl ComptimeEvaluator {
         validate_ident_strict(vn.text_val, sp)
     }
 
+    /// Evaluates one or more embedded `__unquote_ident__(<expr>)` segments inside a qualified
+    /// pattern or path name (e.g. `AbiType.__unquote_ident__(row.0)` -> `AbiType.Int32`).
+    pub pure fn resolve_qualified_unquote_name(
+        inout self,
+        raw_name Text,
+        inout env CtEnv,
+        sp syntax.Span
+    ) Result[Text, ComptimeError] {
+        let marker = "__unquote_ident__("
+        if !raw_name.contains(marker) {
+            return Ok(raw_name)
+        }
+        let b = text.TextBuilder.new()
+        let n = raw_name.len()
+        let mlen = marker.len()
+        var pos = 0
+        while pos < n {
+            let tail = raw_name[pos..n]
+            match tail.find(marker) {
+                None => {
+                    b.push(tail)
+                    break
+                }
+                Some(rel) => {
+                    let start = pos + rel
+                    if start > pos {
+                        b.push(raw_name[pos..start])
+                    }
+                    var j = start + mlen
+                    var depth = 1
+                    var in_str = false
+                    var esc = false
+                    while j < n && depth > 0 {
+                        let ch = raw_name.byte_at(j)
+                        if in_str {
+                            if esc {
+                                esc = false
+                            } else if ch == b'\\' {
+                                esc = true
+                            } else if ch == b'"' {
+                                in_str = false
+                            }
+                        } else if ch == b'"' {
+                            in_str = true
+                        } else if ch == b'(' {
+                            depth = ct_step_inc(depth)
+                        } else if ch == b')' {
+                            depth = ct_step_dec(depth)
+                            if depth == 0 {
+                                break
+                            }
+                        }
+                        j = ct_step_inc(j)
+                    }
+                    if depth != 0 || j >= n {
+                        return Err(ComptimeError.invalid_ident("unclosed `unquote_ident(...)` in pattern path", sp))
+                    }
+                    let seg_raw = raw_name[start..(j + 1)]
+                    let resolved = self.resolve_unquote_name(seg_raw, env, sp)?
+                    b.push(resolved)
+                    pos = j + 1
+                }
+            }
+        }
+        Ok(b.finish())
+    }
+
     /// Evaluates an `ExQuote` AST node (`quote expr`, `quote items`, `quote match_arms`, `quote args`).
     pub pure fn eval_quote_expr_node(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
         let prev_q = self.in_quote
@@ -667,9 +734,15 @@ impl ComptimeEvaluator {
             subs.push(self.instantiate_pat(p.sub_pats[i], env, ct_step_inc(depth))?)
             i = ct_step_inc(i)
         }
+        let resolved_name = if p.name.contains("__unquote_ident__(") {
+            self.resolve_qualified_unquote_name(p.name, env, p.span)?
+        } else {
+            p.name
+        }
         let idx = pid.raw() - 1
         if idx >= 0 && idx < len(self.ctx.arena.pats) {
             var np = self.ctx.arena.pats[idx]
+            np.name = resolved_name
             np.sub_pats = subs
             self.ctx.arena.pats[idx] = np
         }

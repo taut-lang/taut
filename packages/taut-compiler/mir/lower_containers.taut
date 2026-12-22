@@ -57,8 +57,8 @@ impl AstLowerer {
             let en = self.arena.exprs[i]
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
                 let m = en.text
-                if m.match("trim" | "find" | "rfind" | "contains" | "split" | "lines" | "replace_all" | "strip_prefix" |
-                    "strip_suffix")
+                if m.match("trim" | "trim_end" | "parse_int" | "to_ascii_lower" | "to_ascii_upper" | "find" | "rfind"
+                    | "contains" | "split" | "lines" | "replace_all" | "strip_prefix" | "strip_suffix")
                     && self.module.find_func("Text__" ++ m) < 0 {
                     return true
                 }
@@ -72,122 +72,25 @@ impl AstLowerer {
     /// self-hosted programs (`loader/toml`, `loader/topo`, `driver`, etc.) compile standalone
     /// without bloating small programs that do not call them.
     pub pure fn maybe_lower_builtin_text_helpers(inout self) Result[Bool, Text] {
-        if !self.needs_builtin_text_helpers() {
+        self.maybe_lower_builtin_text_helpers_force(false)
+    }
+
+    pub pure fn maybe_lower_builtin_text_helpers_force(inout self, force Bool) Result[Bool, Text] {
+        if !force && !self.needs_builtin_text_helpers() {
             return Ok(false)
         }
-        let shim_src = "impl Text {\n"
-            ++ "    pub pure fn trim(self) Text {\n"
-            ++ "        let n = self.len()\n"
-            ++ "        var lo = 0\n"
-            ++ "        while lo < n {\n"
-            ++ "            let c = self.byte_at(lo)\n"
-            ++ "            if c == 32 || c == 9 || c == 10 || c == 13 { lo = lo + 1 } else { break }\n"
-            ++ "        }\n"
-            ++ "        var hi = n\n"
-            ++ "        while hi > lo {\n"
-            ++ "            let c = self.byte_at(hi - 1)\n"
-            ++ "            if c == 32 || c == 9 || c == 10 || c == 13 { hi = hi - 1 } else { break }\n"
-            ++ "        }\n"
-            ++ "        if lo >= hi { \"\" } else { self.slice(lo, hi) }\n"
-            ++ "    }\n"
-            ++ "    pub pure fn find(self, needle Text) Option[Int] {\n"
-            ++ "        let nlen = needle.len()\n"
-            ++ "        if nlen == 0 { return Some(0) }\n"
-            ++ "        let slen = self.len()\n"
-            ++ "        var i = 0\n"
-            ++ "        while i + nlen <= slen {\n"
-            ++ "            if self.slice(i, i + nlen) == needle { return Some(i) }\n"
-            ++ "            i = i + 1\n"
-            ++ "        }\n"
-            ++ "        None\n"
-            ++ "    }\n"
-            ++ "    pub pure fn rfind(self, needle Text) Option[Int] {\n"
-            ++ "        let slen = self.len()\n"
-            ++ "        let nlen = needle.len()\n"
-            ++ "        if nlen == 0 { return Some(slen) }\n"
-            ++ "        if nlen > slen { return None }\n"
-            ++ "        var i = slen - nlen\n"
-            ++ "        while i >= 0 {\n"
-            ++ "            if self.slice(i, i + nlen) == needle { return Some(i) }\n"
-            ++ "            if i == 0 { break }\n"
-            ++ "            i = i - 1\n"
-            ++ "        }\n"
-            ++ "        None\n"
-            ++ "    }\n"
-            ++ "    pub pure fn contains(self, needle Text) Bool {\n"
-            ++ "        match self.find(needle) { Some(_) => true, None => false }\n"
-            ++ "    }\n"
-            ++ "    pub pure fn strip_prefix(self, pfx Text) Option[Text] {\n"
-            ++ "        if self.starts_with(pfx) { Some(self.slice(pfx.len(), self.len())) } else { None }\n"
-            ++ "    }\n"
-            ++ "    pub pure fn strip_suffix(self, sfx Text) Option[Text] {\n"
-            ++ "        if self.ends_with(sfx) { Some(self.slice(0, self.len() - sfx.len())) } else { None }\n"
-            ++ "    }\n"
-            ++ "    pub pure fn split(self, sep Text) List[Text] {\n"
-            ++ "        let slen = self.len()\n"
-            ++ "        let dlen = sep.len()\n"
-            ++ "        if dlen == 0 { return [self] }\n"
-            ++ "        var out List[Text] = []\n"
-            ++ "        var start = 0\n"
-            ++ "        var i = 0\n"
-            ++ "        while i + dlen <= slen {\n"
-            ++ "            if self.slice(i, i + dlen) == sep {\n"
-            ++ "                out.push(self.slice(start, i))\n"
-            ++ "                i = i + dlen\n"
-            ++ "                start = i\n"
-            ++ "            } else {\n"
-            ++ "                i = i + 1\n"
-            ++ "            }\n"
-            ++ "        }\n"
-            ++ "        out.push(self.slice(start, slen))\n"
-            ++ "        out\n"
-            ++ "    }\n"
-            ++ "    pub pure fn lines(self) List[Text] {\n"
-            ++ "        let slen = self.len()\n"
-            ++ "        var out List[Text] = []\n"
-            ++ "        if slen == 0 { return out }\n"
-            ++ "        var start = 0\n"
-            ++ "        var i = 0\n"
-            ++ "        while i < slen {\n"
-            ++ "            if self.byte_at(i) == 10 {\n"
-            ++ "                let end = if i > start && self.byte_at(i - 1) == 13 { i - 1 } else { i }\n"
-            ++ "                out.push(self.slice(start, end))\n"
-            ++ "                start = i + 1\n"
-            ++ "            }\n"
-            ++ "            i = i + 1\n"
-            ++ "        }\n"
-            ++ "        if start < slen {\n"
-            ++ "            let end = if self.byte_at(slen - 1) == 13 { slen - 1 } else { slen }\n"
-            ++ "            out.push(self.slice(start, end))\n"
-            ++ "        }\n"
-            ++ "        out\n"
-            ++ "    }\n"
-            ++ "    pub pure fn replace_all(self, from Text, to Text) Text {\n"
-            ++ "        let flen = from.len()\n"
-            ++ "        if flen == 0 { return self }\n"
-            ++ "        let slen = self.len()\n"
-            ++ "        let b = text.TextBuilder.new()\n"
-            ++ "        var i = 0\n"
-            ++ "        while i < slen {\n"
-            ++ "            if i + flen <= slen && self.slice(i, i + flen) == from {\n"
-            ++ "                b.push(to)\n"
-            ++ "                i = i + flen\n"
-            ++ "            } else {\n"
-            ++ "                b.push(self.slice(i, i + 1))\n"
-            ++ "                i = i + 1\n"
-            ++ "            }\n"
-            ++ "        }\n"
-            ++ "        b.finish()\n"
-            ++ "    }\n"
-            ++ "}\n"
+        let shim_src = builtin_text_helpers_src()
         match syntax.Parser.parse_source(shim_src) {
             Err(e) => Err("builtin text shim parse failed: " ++ e.message)
             Ok(shim) => {
                 let saved_arena = self.arena
+                let saved_hir = self.has_hir
                 self.arena = shim.arena
+                self.has_hir = false
                 match self.register_decls(shim.program.decls) {
                     Err(e) => {
                         self.arena = saved_arena
+                        self.has_hir = saved_hir
                         return Err(e)
                     }
                     Ok(_) => {}
@@ -195,11 +98,13 @@ impl AstLowerer {
                 match self.lower_decls(shim.program.decls) {
                     Err(e) => {
                         self.arena = saved_arena
+                        self.has_hir = saved_hir
                         return Err(e)
                     }
                     Ok(_) => {}
                 }
                 self.arena = saved_arena
+                self.has_hir = saved_hir
                 Ok(true)
             }
         }
@@ -652,6 +557,21 @@ impl AstLowerer {
             let dst = self.fresh_val(bty)
             let ins = MirInst.make(dst, MirOpKind.OpBytesNew, bty)
             self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if type_name == "Bytes" && method_name == "from_text" && len(arg_vals) == 1 {
+            let bty = MirType.bytes_ty()
+            let dst = self.fresh_val(bty)
+            self.emit_inst(MirInst.make(dst, MirOpKind.OpBytesNew, bty))
+            var push_ins = MirInst.make_guarded(
+                MirValId.none(),
+                MirOpKind.OpTbPushStr,
+                MirType.unit(),
+                MirCowGuard.CgUnique
+            )
+            push_ins.a0 = dst
+            push_ins.a1 = arg_vals[0]
+            self.emit_inst(push_ins)
             return Ok(dst)
         }
         if type_name == "TextBuilder" && (method_name == "new" || method_name == "with_capacity") {
@@ -1135,11 +1055,25 @@ impl AstLowerer {
                 self.emit_inst(ins)
                 return Ok(dst)
             }
+            if method_name == "to_text" && len(arg_vals) == 0 {
+                let dst = self.fresh_val(MirType.text_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpTbFinish, MirType.text_ty())
+                ins.a0 = recv
+                self.emit_inst(ins)
+                return Ok(dst)
+            }
             if method_name == "set" && len(arg_vals) == 2 {
                 var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesSet, MirType.unit(), cow_guard)
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 ins.args = [arg_vals[1]]
+                self.emit_inst(ins)
+                return Ok(self.emit_const_unit())
+            }
+            if method_name == "push_text" && len(arg_vals) == 1 {
+                var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit(), cow_guard)
+                ins.a0 = recv
+                ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
                 return Ok(self.emit_const_unit())
             }
@@ -1261,40 +1195,75 @@ impl AstLowerer {
                 cmp.a1 = nlen
                 self.emit_inst(cmp)
 
-                let chk_bb = self.fresh_block("txt_pfx_chk")
+                let init_bb = self.fresh_block("txt_pfx_init")
+                let loop_bb = self.fresh_block("txt_pfx_loop")
+                let body_bb = self.fresh_block("txt_pfx_body")
                 let merge_bb = self.fresh_block("txt_pfx_merge")
+                let iv = self.cur_fn.add_block_param(loop_bb, MirType.int64())
+                while len(self.val_tys) <= iv.raw() {
+                    self.val_tys.push(MirType.int64())
+                }
+                self.val_tys[iv.raw()] = MirType.int64()
                 let res_p = self.cur_fn.add_block_param(merge_bb, MirType.bool_ty())
                 while len(self.val_tys) <= res_p.raw() {
                     self.val_tys.push(MirType.bool_ty())
                 }
                 self.val_tys[res_p.raw()] = MirType.bool_ty()
                 let fval = self.emit_const_bool(false)
-                self.emit_term(MirTerm.branch(ge, chk_bb, [], merge_bb, [fval]))
+                self.emit_term(MirTerm.branch(ge, init_bb, [], merge_bb, [fval]))
 
-                self.cur_bb = chk_bb
-                var lo_v = self.emit_const_int(0)
-                var hi_v = nlen
-                if method_name == "ends_with" {
-                    let start_v = self.fresh_val(MirType.int64())
-                    var sub_i = MirInst.make(start_v, MirOpKind.OpSub, MirType.int64())
+                self.cur_bb = init_bb
+                let base_v = if method_name == "ends_with" {
+                    let sv = self.fresh_val(MirType.int64())
+                    var sub_i = MirInst.make(sv, MirOpKind.OpSub, MirType.int64())
                     sub_i.a0 = slen
                     sub_i.a1 = nlen
                     self.emit_inst(sub_i)
-                    lo_v = start_v
-                    hi_v = slen
+                    sv
+                } else {
+                    self.emit_const_int(0)
                 }
-                let sub = self.fresh_val(MirType.text_ty())
-                var sins = MirInst.make(sub, MirOpKind.OpTextSlice, MirType.text_ty())
-                sins.a0 = recv
-                sins.a1 = lo_v
-                sins.args = [hi_v]
-                self.emit_inst(sins)
-                let eq = self.fresh_val(MirType.bool_ty())
-                var eq_i = MirInst.make(eq, MirOpKind.OpTextEq, MirType.bool_ty())
-                eq_i.a0 = sub
-                eq_i.a1 = needle
-                self.emit_inst(eq_i)
-                self.emit_term(MirTerm.jump(merge_bb, [eq]))
+                let z0 = self.emit_const_int(0)
+                self.emit_term(MirTerm.jump(loop_bb, [z0]))
+
+                self.cur_bb = loop_bb
+                let more = self.fresh_val(MirType.bool_ty())
+                var lcmp = MirInst.make_int_cmp(more, MirOpKind.OpLt, MirType.int64())
+                lcmp.a0 = iv
+                lcmp.a1 = nlen
+                self.emit_inst(lcmp)
+                let tval = self.emit_const_bool(true)
+                self.emit_term(MirTerm.branch(more, body_bb, [], merge_bb, [tval]))
+
+                self.cur_bb = body_bb
+                let pos_v = self.fresh_val(MirType.int64())
+                var padd = MirInst.make(pos_v, MirOpKind.OpAdd, MirType.int64())
+                padd.a0 = base_v
+                padd.a1 = iv
+                self.emit_inst(padd)
+                let b0 = self.fresh_val(MirType.int64())
+                var g0 = MirInst.make(b0, MirOpKind.OpTextByteAt, MirType.int64())
+                g0.a0 = recv
+                g0.a1 = pos_v
+                self.emit_inst(g0)
+                let b1 = self.fresh_val(MirType.int64())
+                var g1 = MirInst.make(b1, MirOpKind.OpTextByteAt, MirType.int64())
+                g1.a0 = needle
+                g1.a1 = iv
+                self.emit_inst(g1)
+                let beq = self.fresh_val(MirType.bool_ty())
+                var bcmp = MirInst.make_int_cmp(beq, MirOpKind.OpEq, MirType.int64())
+                bcmp.a0 = b0
+                bcmp.a1 = b1
+                self.emit_inst(bcmp)
+                let one = self.emit_const_int(1)
+                let nxt = self.fresh_val(MirType.int64())
+                var inc = MirInst.make(nxt, MirOpKind.OpAdd, MirType.int64())
+                inc.a0 = iv
+                inc.a1 = one
+                self.emit_inst(inc)
+                let fval2 = self.emit_const_bool(false)
+                self.emit_term(MirTerm.branch(beq, loop_bb, [nxt], merge_bb, [fval2]))
 
                 self.cur_bb = merge_bb
                 return Ok(res_p)
@@ -1325,6 +1294,16 @@ impl AstLowerer {
             i = mir_inc(i)
         }
         false
+    }
+
+    pub pure fn emit_const_binding(inout self, cb ConstBinding) MirValId {
+        if cb.ty.kind.tag() == MirTypeKind.MtText.tag() {
+            return self.emit_const_str(cb.str_val)
+        }
+        if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
+            return self.emit_const_bool(cb.val != 0)
+        }
+        self.emit_const_int_typed(cb.val, cb.ty)
     }
 
     pub pure fn emit_const_str(inout self, s Text) MirValId {

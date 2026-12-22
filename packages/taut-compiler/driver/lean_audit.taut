@@ -699,7 +699,7 @@ pure fn validate_manifest_files_table(
         return Err("manifest.json `files` array length mismatch")
     }
     var ei = 0
-    while ei < len(exp_paths) {
+    while ei < len(exp_paths) && ei < len(exp_shas) {
         var matched = false
         var fi = 0
         while fi < len(file_paths) && fi < len(file_shas) {
@@ -828,4 +828,105 @@ pure fn check_taut_lean_json_output(
         )
     }
     Ok(true)
+}
+
+impl LeanStaticAuditor {
+    /// Classifies an audited 0-sorry external Lean pin as `ExternalLeanExact` (binds `TautSpecDefs`
+    /// and proves an exact biconditional / direct non-specialized characterization of `fn_name`)
+    /// vs `ExternalLeanWeakened` (one-way implication, specialized constant-arg lemma, or standalone helper).
+    pub pure fn classify_external_lean_strength(
+        toks List[LeanLexTok],
+        prop_text Text,
+        fn_name Text,
+        thm_name Text
+    ) ProofStrength {
+        var binds_spec = false
+        var i = 0
+        while i < len(toks) {
+            let ni = d_inc(i)
+            if toks[i].is_ident && toks[i].text == "import" && ni < len(toks)
+                && toks[ni].text == "TautSpecDefs" {
+                binds_spec = true
+                break
+            }
+            if toks[i].is_ident && toks[i].text == "def" && ni < len(toks)
+                && toks[ni].text == fn_name {
+                binds_spec = true
+                break
+            }
+            i = d_inc(i)
+        }
+        if !binds_spec || fn_name.is_empty() {
+            return ProofStrength.ExternalLeanWeakened
+        }
+        if thm_name == fn_name ++ "_contract" || thm_name.ends_with("_" ++ fn_name ++ "_contract") {
+            return ProofStrength.ExternalLeanExact
+        }
+        let ptoks = match LeanStaticAuditor.tokenize(prop_text) {
+            Ok(ts) => ts
+            Err(_) => { return ProofStrength.ExternalLeanWeakened }
+        }
+        var depth = 0
+        var colon_idx = -1
+        var ti = 0
+        while ti < len(ptoks) {
+            let tx = ptoks[ti].text
+            if tx.match("(" | "[" | "{") {
+                depth = d_inc(depth)
+            } else if tx.match(")" | "]" | "}") && depth > 0 {
+                depth = d_dec(depth)
+            } else if depth == 0 && tx == ":" {
+                colon_idx = ti
+                break
+            }
+            ti = d_inc(ti)
+        }
+        if colon_idx < 0 || d_inc(colon_idx) >= len(ptoks) {
+            return ProofStrength.ExternalLeanWeakened
+        }
+        var fn_in_concl = false
+        var has_iff = false
+        var has_specialized_arg = false
+        var ci = d_inc(colon_idx)
+        while ci < len(ptoks) {
+            let tk = ptoks[ci]
+            if tk.text == "↔" || (tk.is_ident && tk.text == "Iff") {
+                has_iff = true
+            }
+            if tk.is_ident && tk.text == fn_name {
+                fn_in_concl = true
+                var ai = d_inc(ci)
+                while ai < len(ptoks) {
+                    let at = ptoks[ai]
+                    if at.text.match("=" | "↔" | "→" | "->" | "∧" | "∨" | "≤" | "≥" | "<" | ">" | "<=" |
+                        ">=" | ")" | "]" | "}") {
+                        break
+                    }
+                    let is_lit_num = !at.is_ident && at.text.len() > 0 && at.text.byte_at(0) >= b'0'
+                        && at.text.byte_at(0) <= b'9'
+                    if is_lit_num || (at.is_ident && at.text.match("true" | "false")) {
+                        has_specialized_arg = true
+                    }
+                    ai = d_inc(ai)
+                }
+            }
+            ci = d_inc(ci)
+        }
+        if !fn_in_concl || has_specialized_arg {
+            return ProofStrength.ExternalLeanWeakened
+        }
+        if has_iff {
+            return ProofStrength.ExternalLeanExact
+        }
+        var fn_in_hyp = false
+        var hi = 0
+        while hi < colon_idx && hi < len(ptoks) {
+            if ptoks[hi].is_ident && ptoks[hi].text == fn_name {
+                fn_in_hyp = true
+                break
+            }
+            hi = d_inc(hi)
+        }
+        if fn_in_hyp { ProofStrength.ExternalLeanWeakened } else { ProofStrength.ExternalLeanExact }
+    }
 }

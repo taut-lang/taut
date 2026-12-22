@@ -436,76 +436,9 @@ fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
     }
 }
 
-pure fn driver_fnv1a_bytes(bs Bytes) Int {
-    var h = 1469598103934665603
-    var i = 0
-    while i < len(bs) {
-        h = wrapping { (h ^ bs[i].as(Int)) * 1099511628211 }
-        i = d_inc(i)
-    }
-    h
-}
-
-@test
-fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
-    let kova = CompilerPipeline.find_kova_bin()
-    assert kova == "kova" || fs.is_file(kova)
-    let ddir = find_driver_dir_for_tests()
-    let comp_path = loader.PathUtil.join(ddir, "fixtures/compiler_selfhost_main.taut")
-    assert fs.is_file(comp_path)
-    // Dynamically count imported pure-Taut compiler modules (no hardcoded module count!)
-    let comp_src = match fs.read(comp_path) { Ok(s) => s, Err(_) => { assert false; "" } }
-    let comp_parsed = match syntax.Parser.parse_source(comp_src) {
-        Ok(p) => p
-        Err(_) => {
-            assert false
-            return
-        }
-    }
-    let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
-    assert len(comp_imps) == 99
-
-    // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc-pure` built by Stage-0)
-    let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
-    let s1 = match CompilerPipeline.compile_source_to_kbc("stage2_demo", sample, false, false) {
-        Ok(v) => v
-        Err(_) => {
-            assert false
-            return
-        }
-    }
-    let s1_kbc_len = len(s1.0)
-    let s1_fnv = driver_fnv1a_bytes(s1.0)
-    assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
-
-    // 2. Self-compile ALL imported pure production compiler+comptime+verifier+loader+driver modules
-    //    with FULL FAIL-CLOSED `GatePassed` (`skip_verify = false`), verify Stage-2 == Stage-3
-    //    bit-exact DDC (`S2A == S2B` `.kbc` & `.o`), AND assert Stage-2 pipes its ACTUAL
-    //    `ComptimeExpander` output through `verify -> MIR -> KBC` producing bit-exact `.kbc` == Stage-1!
-    var opts = CompileOptions.default()
-    opts.opt_level = spec.OptLevel.OptO2
-    // 91-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
-    opts.coverage_policy = CoveragePolicy.PartialAllowed
-    match CompilerPipeline.bootstrap_check_target(comp_path, opts) {
-        Err(_) => { assert false }
-        Ok(rep) => {
-            assert !rep.is_bit_exact()
-            assert rep.is_deterministic_same_driver()
-            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.SameDriverDoubleBuild.tag()
-            assert rep.stage_reached.raw() == 3
-            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
-            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
-            assert rep.exec_exit_code == 0
-            let expected_banner = "SELFHOST_COMPILER_OK fns="
-                ++ text.from_int(3 + mir.KBC_RT_HELPER_COUNT)
-                ++ " rc_plans=3 kbc_bytes="
-                ++ text.from_int(s1_kbc_len)
-                ++ " fnv64="
-                ++ text.from_int(s1_fnv)
-            assert rep.exec_stdout.contains(expected_banner)
-        }
-    }
-}
+// Note: `test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc` lives in
+// `packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut` so CI executes
+// the heavy 101-module compiler self-hosting suite in parallel with `driver_test.taut`.
 
 @test
 fn test_d82_slice4_mir_frame_metadata_and_kbc_compat() {
@@ -1447,16 +1380,22 @@ fn test_prd_pcc_cli_standalone_and_argv_dispatch() {
             return
         }
     }
-    let bin_path = loader.PathUtil.join(tmp_dir, "tautc-pure-prd")
-    let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
-    let bres = process.Process.spawn_capture(
-        taut_bin, ["build", "--backend", "kova", "--opt", "O0", cli_path, "-o", bin_path]
-    )
-    if !bres.is_ok() {
-        io.println("failed to build standalone tautc-pure: " ++ bres.stderr ++ bres.stdout)
-        remove_temp_dir_best_effort(tmp_dir)
-        assert false
-        return
+    let prebuilt = env.Env.get("TAUT_PREBUILT_S2_BIN") ?? ""
+    let bin_path = if !prebuilt.is_empty() && fs.is_file(prebuilt) {
+        prebuilt
+    } else {
+        let built = loader.PathUtil.join(tmp_dir, "tautc-pure-prd")
+        let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
+        let bres = process.Process.spawn_capture(
+            taut_bin, ["build", "--backend", "kova", "--opt", "O0", cli_path, "-o", built]
+        )
+        if !bres.is_ok() {
+            io.println("failed to build standalone tautc-pure: " ++ bres.stderr ++ bres.stdout)
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+        built
     }
     let ok_file = loader.PathUtil.join(tmp_dir, "ok_abs.taut")
     assert fs.write(

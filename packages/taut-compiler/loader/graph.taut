@@ -193,12 +193,14 @@ impl ProjectLoader {
     }
 
     /// Recursively discovers all local subdirectories of `root_dir` containing `.taut` files,
-    /// failing closed if directory nesting exceeds the traversal depth budget (`16`).
+    /// skipping nested independent sub-packages (dirs with their own `taut.toml`) and `fixtures`
+    /// when `!include_tests`, failing closed if directory nesting exceeds the traversal depth budget (`16`).
     fn discover_local_submodules(
         pkg_name Text,
         root_dir Text,
         cur_dir Text,
         rel_key Text,
+        include_tests Bool,
         inout out_keys List[Text],
         inout out_dirs List[Text],
         inout errors List[LoaderError],
@@ -237,15 +239,17 @@ impl ProjectLoader {
         while j < len(ents) {
             let name = ents[j]
             if name != ".git" && name != ".lake" && name != "target" && name != "build"
-                && name != ".taut-cache" && name != "proofs" {
+                && name != ".taut-cache" && name != "proofs"
+                && (include_tests || name != "fixtures") {
                 let child = PathUtil.join(cur_dir, name)
-                if fs.is_dir(child) {
+                if fs.is_dir(child) && !fs.is_file(PathUtil.join(child, "taut.toml")) {
                     let sub_key = if rel_key.is_empty() { name } else { rel_key ++ "." ++ name }
                     ProjectLoader.discover_local_submodules(
                         pkg_name,
                         root_dir,
                         child,
                         sub_key,
+                        include_tests,
                         out_keys,
                         out_dirs,
                         errors,
@@ -276,7 +280,28 @@ impl ProjectLoader {
             }
             i = sat_inc(i)
         }
+        if norm_dir.ends_with(".taut") {
+            let pdir = PathUtil.parent_dir(norm_dir)
+            var j = 0
+            while j < len(modules) {
+                if modules[j].dir_path == pdir {
+                    return j
+                }
+                j = sat_inc(j)
+            }
+        }
         -1
+    }
+
+    pure fn path_matches_dir_or_member(queued_path Text, norm_res_path Text) Bool {
+        let qn = PathUtil.normalize(queued_path)
+        if qn == norm_res_path {
+            return true
+        }
+        if norm_res_path.ends_with(".taut") && qn == PathUtil.parent_dir(norm_res_path) {
+            return true
+        }
+        false
     }
 
     /// Fail-closed expansion of `[workspace] members = [...]` entries (supporting trailing `/*` globs):
@@ -620,6 +645,7 @@ impl ProjectLoader {
                     wm.root_dir,
                     wm.root_dir,
                     "",
+                    include_tests,
                     seed_keys,
                     seed_dirs,
                     errors,
@@ -639,6 +665,7 @@ impl ProjectLoader {
                 norm_root,
                 norm_root,
                 "",
+                include_tests,
                 seed_keys,
                 seed_dirs,
                 errors,
@@ -653,7 +680,7 @@ impl ProjectLoader {
         var queue_origins List[DepOrigin] = []
 
         var si = 0
-        while si < len(seed_keys) {
+        while si < len(seed_keys) && si < len(seed_dirs) {
             queue_keys.push(seed_keys[si])
             queue_dirs.push(seed_dirs[si])
             queue_origins.push(DepOrigin.OriginLocal)
@@ -661,7 +688,7 @@ impl ProjectLoader {
         }
 
         var head = 0
-        while head < len(queue_keys) && len(modules) < 512 {
+        while head < len(queue_keys) && head < len(queue_dirs) && head < len(queue_origins) && len(modules) < 512 {
             var mkey = queue_keys[head]
             let mdir = PathUtil.normalize(queue_dirs[head])
             let morigin = queue_origins[head]
@@ -674,7 +701,7 @@ impl ProjectLoader {
             }
             // Disambiguate distinct directories claiming the same module key
             let by_key = ProjectLoader.find_module_by_key(modules, mkey)
-            let resolved_key = if by_key >= 0 && modules[by_key].dir_path != mdir {
+            let resolved_key = if by_key >= 0 && by_key < len(modules) && modules[by_key].dir_path != mdir {
                 errors.push(
                     LoaderError.make(
                         "E0104",
@@ -738,14 +765,14 @@ impl ProjectLoader {
                                     if existing_dir_idx < 0 {
                                         var qi = 0
                                         while qi < len(queue_dirs) {
-                                            if PathUtil.normalize(queue_dirs[qi]) == norm_res_path {
+                                            if ProjectLoader.path_matches_dir_or_member(queue_dirs[qi], norm_res_path) {
                                                 queued_dir_idx = qi
                                                 break
                                             }
                                             qi = sat_inc(qi)
                                         }
                                     }
-                                    let dep_key = if existing_dir_idx >= 0 {
+                                    let dep_key = if existing_dir_idx >= 0 && existing_dir_idx < len(modules) {
                                         modules[existing_dir_idx].key
                                     } else if queued_dir_idx >= 0 && queued_dir_idx < len(queue_keys) {
                                         queue_keys[queued_dir_idx]
