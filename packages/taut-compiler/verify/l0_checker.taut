@@ -61,9 +61,11 @@ pub record L0Verifier {
     pub active_ret_bounds   Interval
     pub active_ret_ty_name  Text
     pub active_ret_elem_name Text
+    pub active_ret_ast_ty   syntax.TypeId
     pub active_entry_env    L0Env
     pub active_non_refl     List[Text]
     pub active_finite_vars  List[Text]
+    pub active_bool_implies List[(Text, syntax.ExprId)]
     pub has_loop_break      Bool
     pub has_loop_break_lbl  Bool
     pub loop_break_env      L0Env
@@ -136,9 +138,11 @@ impl L0Verifier {
             active_ret_bounds = Interval.top()
             active_ret_ty_name = ""
             active_ret_elem_name = ""
+            active_ret_ast_ty = syntax.TypeId.none()
             active_entry_env = L0Env.new()
             active_non_refl = []
             active_finite_vars = []
+            active_bool_implies = []
             has_loop_break = false
             has_loop_break_lbl = false
             loop_break_env = L0Env.new()
@@ -305,6 +309,32 @@ impl L0Verifier {
         }
     }
 
+    pure fn invalidate_arg_or_root(
+        self,
+        arena syntax.AstArena,
+        arg_eid syntax.ExprId,
+        preserve_len Bool,
+        inout env L0Env
+    ) {
+        match expr_arr_key_in_env(arena, arg_eid, env) {
+            Some(key) => {
+                if preserve_len {
+                    env.invalidate_elements_preserve_len(key)
+                } else if key == key_root_ident(key) {
+                    env.invalidate_whole_var(key)
+                } else {
+                    env.invalidate_field_path(key)
+                }
+            }
+            None => {
+                let root = scope_expr_root_ident(arena, arg_eid, 0)
+                if !root.is_empty() {
+                    env.invalidate_whole_var(root)
+                }
+            }
+        }
+    }
+
     pure fn apply_param_frame_to_arg(
         self,
         arena syntax.AstArena,
@@ -316,11 +346,11 @@ impl L0Verifier {
         if !pf.is_inout {
             return
         }
+        let arg_is_index = match arena_get_expr(arena, arg_eid) {
+            Some(an) => an.kind.tag() == syntax.ExprKind.ExIndex.tag()
+            None => false
+        }
         if is_public || pf.pub_boundary_writes.is_all {
-            let arg_is_index = match arena_get_expr(arena, arg_eid) {
-                Some(an) => an.kind.tag() == syntax.ExprKind.ExIndex.tag()
-                None => false
-            }
             if arg_is_index && expr_has_nonconst_index(arena, arg_eid, env, 0) {
                 match expr_first_nonconst_index_base(arena, arg_eid, env, 0) {
                     Some(base) => {
@@ -331,21 +361,7 @@ impl L0Verifier {
                 }
                 return
             }
-            match expr_arr_key_in_env(arena, arg_eid, env) {
-                Some(key) => {
-                    if key == key_root_ident(key) {
-                        env.invalidate_whole_var(key)
-                    } else {
-                        env.invalidate_field_path(key)
-                    }
-                }
-                None => {
-                    let root = scope_expr_root_ident(arena, arg_eid, 0)
-                    if !root.is_empty() {
-                        env.invalidate_whole_var(root)
-                    }
-                }
-            }
+            self.invalidate_arg_or_root(arena, arg_eid, false, env)
             return
         }
         if !pf.pub_boundary_writes.is_empty() {
@@ -363,10 +379,6 @@ impl L0Verifier {
         if !pf.has_writes() {
             return
         }
-        let arg_is_index = match arena_get_expr(arena, arg_eid) {
-            Some(an) => an.kind.tag() == syntax.ExprKind.ExIndex.tag()
-            None => false
-        }
         if arg_is_index && expr_has_nonconst_index(arena, arg_eid, env, 0) {
             if pf.len_writes.is_all || !pf.len_writes.is_empty() {
                 match expr_first_nonconst_index_base(arena, arg_eid, env, 0) {
@@ -380,23 +392,8 @@ impl L0Verifier {
             return
         }
         if pf.writes.is_all {
-            match expr_arr_key_in_env(arena, arg_eid, env) {
-                Some(key) => {
-                    if !pf.len_writes.is_all && pf.len_writes.is_empty() {
-                        env.invalidate_elements_preserve_len(key)
-                    } else if key == key_root_ident(key) {
-                        env.invalidate_whole_var(key)
-                    } else {
-                        env.invalidate_field_path(key)
-                    }
-                }
-                None => {
-                    let root = scope_expr_root_ident(arena, arg_eid, 0)
-                    if !root.is_empty() {
-                        env.invalidate_whole_var(root)
-                    }
-                }
-            }
+            let keep_len = !pf.len_writes.is_all && pf.len_writes.is_empty()
+            self.invalidate_arg_or_root(arena, arg_eid, keep_len, env)
             return
         }
         match expr_arr_key_in_env(arena, arg_eid, env) {
@@ -634,6 +631,8 @@ impl L0Verifier {
                 piv = piv.intersect(Interval.non_neg())
             } else if raw_ty_name == "Positive" {
                 piv = piv.intersect(Interval.range(1, VERIFY_I64_MAX))
+            } else if raw_ty_name == "NonZero" {
+                env.add_ne_const(p.name, 0)
             } else if raw_ty_name == "Finite" || raw_ty_name == "UnitInterval" {
                 self.active_finite_vars.push(p.name)
                 env.add_finite(p.name)
@@ -650,6 +649,7 @@ impl L0Verifier {
                 }
             }
             env.set(p.name, piv)
+            self.seed_param_ag_where(arena, p.name, p.ty, types, env)
             let p_direct_list = raw_ty_name == "List"
                 && types.find_distinct("List").is_none()
                 && types.find_record("List").is_none()
@@ -810,6 +810,7 @@ impl L0Verifier {
         self.active_ret_bounds = ret_bounds
         self.active_ret_ty_name = ret_ty.display_name()
         self.active_ret_elem_name = ast_wrapped_elem_name(arena, d.ret_ty)
+        self.active_ret_ast_ty = d.ret_ty
         self.active_entry_env = env.clone_env()
         self.has_last_call_lin = false
         self.last_call_eid = syntax.ExprId.none()
@@ -874,18 +875,17 @@ impl L0Verifier {
                 && self.last_call_eid.raw() == eff_tail_eid.raw() {
                 exit_env.set_sym_lin("$result", self.last_call_lin)
             }
-            if !ret_bounds.is_top() {
-                self.check_return_refinement(
-                    arena,
-                    d.name,
-                    ret_ty.display_name(),
-                    ret_bounds,
-                    res_iv,
-                    eff_tail_eid,
-                    exit_env,
-                    d.span
-                )
-            }
+            self.check_return_ag_boundary(
+                arena,
+                d.name,
+                ret_ty.display_name(),
+                ret_bounds,
+                res_iv,
+                eff_tail_eid,
+                exit_env,
+                types,
+                d.span
+            )
             let ens_env = if tail_is_branching { pre_tail_env } else { exit_env }
             var ei = 0
             while ei < len(ens_clauses) {
@@ -944,9 +944,11 @@ impl L0Verifier {
         self.active_ret_bounds = Interval.top()
         self.active_ret_ty_name = ""
         self.active_ret_elem_name = ""
+        self.active_ret_ast_ty = syntax.TypeId.none()
         self.active_entry_env = L0Env.new()
         self.active_non_refl = []
         self.active_finite_vars = []
+        self.active_bool_implies = []
         self.active_fn_inouts = []
         self.active_tparam_names = []
         self.active_tparam_bounds = []
@@ -1204,6 +1206,40 @@ impl L0Verifier {
         self.eval_binop_with_nz(op, a, b, false, sp)
     }
 
+    pure fn record_binop_ovf(
+        inout self,
+        bv_op L0BvOp,
+        sym Text,
+        a Interval,
+        b Interval,
+        ovf_ok Bool,
+        sp syntax.Span
+    ) {
+        if ovf_ok {
+            if KernelProofBridge.certify_bv_no_overflow(bv_op, a.lo, a.hi, b.lo, b.hi) {
+                self.add_proof(
+                    ProofTier.TierKernelBvBounds,
+                    "overflow-free `" ++ sym ++ "` certified via taut-kernel BvBounds",
+                    sp
+                )
+            } else {
+                self.add_proof(ProofTier.TierL0Interval, "overflow-free `" ++ sym ++ "` proved via L0 interval", sp)
+            }
+        } else if !self.in_wrapping {
+            if !self.in_ghost {
+                self.active_may_trap = true
+            }
+            if self.strict_overflow && !self.defer_helper_ovf {
+                self.add_diag(
+                    DiagCode.E0412,
+                    "potential 64-bit signed overflow in `" ++ sym ++ "` (" ++ a.format() ++ " " ++ sym ++ " " ++ b.format() ++ ")",
+                    "bound operands or wrap in `wrapping { ... }`",
+                    sp
+                )
+            }
+        }
+    }
+
     pure fn eval_binop_with_nz(
         inout self,
         op syntax.BinOpKind,
@@ -1214,29 +1250,7 @@ impl L0Verifier {
     ) Interval {
         if op.tag() == syntax.BinOpKind.BinAdd.tag() {
             let r = a.add(b)
-            if r.overflow_ok {
-                if KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvAdd, a.lo, a.hi, b.lo, b.hi) {
-                    self.add_proof(
-                        ProofTier.TierKernelBvBounds,
-                        "overflow-free `+` certified via taut-kernel BvBounds",
-                        sp
-                    )
-                } else {
-                    self.add_proof(ProofTier.TierL0Interval, "overflow-free `+` proved via L0 interval", sp)
-                }
-            } else if !self.in_wrapping {
-                if !self.in_ghost {
-                    self.active_may_trap = true
-                }
-                if self.strict_overflow && !self.defer_helper_ovf {
-                    self.add_diag(
-                        DiagCode.E0412,
-                        "potential 64-bit signed overflow in `+` (" ++ a.format() ++ " + " ++ b.format() ++ ")",
-                        "bound operands or wrap in `wrapping { ... }`",
-                        sp
-                    )
-                }
-            }
+            self.record_binop_ovf(L0BvOp.BvAdd, "+", a, b, r.overflow_ok, sp)
             if !self.in_wrapping && !r.overflow_ok && !a.empty && !b.empty && a.lo >= 0 && b.lo >= 0 {
                 let sat_lo = v_checked_add(a.lo, b.lo) ?? a.lo
                 return Interval.range(sat_lo, VERIFY_I64_MAX)
@@ -1245,56 +1259,12 @@ impl L0Verifier {
         }
         if op.tag() == syntax.BinOpKind.BinSub.tag() {
             let r = a.sub(b)
-            if r.overflow_ok {
-                if KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvSub, a.lo, a.hi, b.lo, b.hi) {
-                    self.add_proof(
-                        ProofTier.TierKernelBvBounds,
-                        "overflow-free `-` certified via taut-kernel BvBounds",
-                        sp
-                    )
-                } else {
-                    self.add_proof(ProofTier.TierL0Interval, "overflow-free `-` proved via L0 interval", sp)
-                }
-            } else if !self.in_wrapping {
-                if !self.in_ghost {
-                    self.active_may_trap = true
-                }
-                if self.strict_overflow && !self.defer_helper_ovf {
-                    self.add_diag(
-                        DiagCode.E0412,
-                        "potential 64-bit signed overflow in `-` (" ++ a.format() ++ " - " ++ b.format() ++ ")",
-                        "bound operands or wrap in `wrapping { ... }`",
-                        sp
-                    )
-                }
-            }
+            self.record_binop_ovf(L0BvOp.BvSub, "-", a, b, r.overflow_ok, sp)
             return r.iv
         }
         if op.tag() == syntax.BinOpKind.BinMul.tag() {
             let r = a.mul(b)
-            if r.overflow_ok {
-                if KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvMul, a.lo, a.hi, b.lo, b.hi) {
-                    self.add_proof(
-                        ProofTier.TierKernelBvBounds,
-                        "overflow-free `*` certified via taut-kernel BvBounds",
-                        sp
-                    )
-                } else {
-                    self.add_proof(ProofTier.TierL0Interval, "overflow-free `*` proved via L0 interval", sp)
-                }
-            } else if !self.in_wrapping {
-                if !self.in_ghost {
-                    self.active_may_trap = true
-                }
-                if self.strict_overflow && !self.defer_helper_ovf {
-                    self.add_diag(
-                        DiagCode.E0412,
-                        "potential 64-bit signed overflow in `*` (" ++ a.format() ++ " * " ++ b.format() ++ ")",
-                        "bound operands or wrap in `wrapping { ... }`",
-                        sp
-                    )
-                }
-            }
+            self.record_binop_ovf(L0BvOp.BvMul, "*", a, b, r.overflow_ok, sp)
             if !self.in_wrapping && !r.overflow_ok && !a.empty && !b.empty && a.lo >= 0 && b.lo >= 0 {
                 let sat_lo = v_checked_mul(a.lo, b.lo) ?? a.lo
                 return Interval.range(sat_lo, VERIFY_I64_MAX)
@@ -1312,9 +1282,8 @@ impl L0Verifier {
                 } else {
                     self.add_proof(ProofTier.TierL0Interval, "non-zero divisor proved via L0 interval", sp)
                 }
-                if !self.in_wrapping && !self.in_ghost
-                    && (a.empty || a.lo <= VERIFY_I64_MIN) && b.lo <= -1 && b.hi >= -1 {
-                    self.active_may_trap = true
+                if !self.in_wrapping && (a.empty || a.lo <= VERIFY_I64_MIN) && b.lo <= -1 && b.hi >= -1 {
+                    self.check_i64_div_overflow(a, b, sp)
                 }
             } else {
                 if !self.in_ghost {
@@ -1356,8 +1325,8 @@ impl L0Verifier {
             return r.iv
         }
         if op.tag() == syntax.BinOpKind.BinShr.tag() {
-            if !self.in_wrapping && !self.in_ghost && (b.empty || b.lo < 0 || b.hi >= 64) {
-                self.active_may_trap = true
+            if !self.in_wrapping && (b.empty || b.lo < 0 || b.hi >= 64) {
+                self.check_i64_shr_overflow(b, sp)
             }
             return a.shr(b).iv
         }

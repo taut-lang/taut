@@ -675,3 +675,638 @@ pub pure fn expr_mentions_place_or_root(
     }
     false
 }
+
+// ============================================================================
+// Assume-Guarantee Obligation Enforcement, Container Element Checks & Match-Bool Propagation
+// ============================================================================
+
+impl L0Env {
+    pub pure fn has_subfield_mutation(self, pfx Text) Bool {
+        let dot = pfx ++ "."
+        var i = 0
+        while i < len(self.mutated_vars) {
+            if self.mutated_vars[i].starts_with(dot) { return true }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
+impl LinExpr {
+    pub pure fn with_prefixed_terms(self, pfx Text) LinExpr {
+        var out List[LinTerm] = []
+        var i = 0
+        while i < len(self.terms) {
+            out.push(LinTerm { name = pfx ++ self.terms[i].name, coeff = self.terms[i].coeff })
+            i = v_inc(i)
+        }
+        LinExpr { const_val = self.const_val, terms = out }
+    }
+}
+
+impl L0Verifier {
+    pub pure fn check_ag_value_against_oblig(
+        inout self,
+        arena syntax.AstArena,
+        var_name Text,
+        val_eid syntax.ExprId,
+        val_iv Interval,
+        oblig AgTypeOblig,
+        env L0Env,
+        types TypeTable,
+        label Text,
+        sp syntax.Span
+    ) Bool {
+        if !oblig.has_any() || self.suppress_diags || self.defer_helper_ovf || env.is_unreachable() || val_iv.empty {
+            return true
+        }
+        if self.in_wrapping && oblig.is_narrow_only { return true }
+        if oblig.has_bounds && oblig.bounds.empty {
+            self.add_diag(
+                DiagCode.E0414,
+                "unsatisfiable refinement on " ++ label,
+                "fix contradictory `where` bounds",
+                sp
+            )
+            return false
+        }
+        if oblig.is_distinct { return true }
+        if oblig.is_narrow_only && oblig.display_name.match("UInt64" | "USize") && val_eid.is_some() {
+            if expr_is_nonneg_u64_lit(arena, val_eid)
+                || self.infer_l0_ty_name(arena, val_eid, types, 0).match("UInt64" | "USize" | "UInt32" | "UInt16" |
+                "UInt8") {
+                return true
+            }
+        }
+        var ok = true
+        if oblig.has_bounds {
+            if iv_subset(val_iv.lo, val_iv.hi, oblig.bounds.lo, oblig.bounds.hi) {
+                let fk = KernelProofBridge.certify_range_farkas(
+                    var_name,
+                    val_iv.lo,
+                    val_iv.hi,
+                    oblig.bounds.lo,
+                    oblig.bounds.hi
+                )
+                self.add_proof(
+                    if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval },
+                    label ++ " bounds proved",
+                    sp
+                )
+            } else {
+                ok = false
+                self.check_interval_contract(
+                    arena,
+                    var_name,
+                    val_iv,
+                    oblig.bounds.lo,
+                    oblig.bounds.hi,
+                    syntax.ExprId.none(),
+                    "",
+                    Interval.top(),
+                    label,
+                    sp
+                )
+            }
+        }
+        if oblig.need_nonzero {
+            let nz_iv = iv_div_nonzero(val_iv.lo, val_iv.hi)
+            let nz_env = if !nz_iv && val_eid.is_some() {
+                match extract_ident_or_raw_in_env(arena, val_eid, env) { Some(k) => env.excludes_const(k, 0), None => false }
+            } else { false }
+            if nz_iv || nz_env {
+                self.add_proof(ProofTier.TierL0Interval, label ++ " non-zero proved", sp)
+            } else if val_iv.is_point() && val_iv.lo == 0 {
+                ok = false
+                self.add_diag(DiagCode.E0414, "concrete value `0` violates " ++ label, "supply a non-zero value", sp)
+            } else {
+                ok = false
+                self.add_diag(
+                    DiagCode.E0411,
+                    label ++ " unproved: inferred " ++ val_iv.format() ++ " may be 0",
+                    "guard value with `!= 0`",
+                    sp
+                )
+            }
+        }
+        if ok && oblig.where_expr.is_some() {
+            var w_env = env.empty_preserving_raw_flags()
+            var cni = 0
+            while cni < len(env.const_names) {
+                let cn = env.const_names[cni]
+                w_env.add_const_name(cn)
+                w_env.set(cn, env.get(cn))
+                w_env.record_var_type_tags(cn, true, true, false, false)
+                cni = v_inc(cni)
+            }
+            w_env.set("self", val_iv)
+            w_env.record_var_type_tags("self", true, true, false, false)
+            if val_eid.is_some() {
+                match extract_ident_or_raw_in_env(arena, val_eid, env) {
+                    Some(vk) => {
+                        var ni = 0
+                        while ni < len(env.ne_consts) {
+                            if env.ne_consts[ni].name == vk { w_env.add_ne_const("self", env.ne_consts[ni].val) }
+                            ni = v_inc(ni)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            let wres = self.verify_pred_expr(
+                arena,
+                oblig.where_expr,
+                true,
+                w_env,
+                syntax.ExprId.none(),
+                Interval.top(),
+                false,
+                types,
+                0
+            )
+            if wres.status.tag() == ClauseStatus.Proved.tag() {
+                self.add_proof(wres.tier, label ++ " `where` proved", sp)
+            } else {
+                ok = false
+                let code = if wres.status.tag() == ClauseStatus.Refuted.tag() { DiagCode.E0414 } else { DiagCode.E0411 }
+                self.add_diag(code, label ++ " `where` failed: " ++ wres.detail, "satisfy type `where` invariant", sp)
+            }
+        }
+        ok
+    }
+
+    pub pure fn check_assign_ovf(
+        inout self,
+        arena syntax.AstArena,
+        lhs syntax.ExprId,
+        op_desc Text,
+        ovf_ok Bool,
+        next_iv Interval,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.in_wrapping { return }
+        if !ovf_ok {
+            if !self.in_ghost { self.active_may_trap = true }
+            if self.strict_overflow && !self.defer_helper_ovf {
+                self.add_diag(
+                    DiagCode.E0412,
+                    "potential 64-bit signed overflow in " ++ op_desc,
+                    "bound operands or use `wrapping { ... }`",
+                    sp
+                )
+            }
+        }
+        if !self.defer_helper_ovf {
+            let nh = self.infer_narrow_int_head(arena, lhs, types, 0)
+            if is_narrow_int_type_head(nh) {
+                let nb = int_width_bounds_for_head(nh)
+                if next_iv.empty || next_iv.lo < nb.lo || next_iv.hi > nb.hi {
+                    self.add_diag(
+                        DiagCode.E0412,
+                        "potential narrow integer `" ++ nh ++ "` overflow in " ++ op_desc,
+                        "bound operands or use `wrapping { ... }`",
+                        sp
+                    )
+                }
+            }
+        }
+    }
+
+    pub pure fn check_ident_assign_ag(
+        inout self,
+        arena syntax.AstArena,
+        vname Text,
+        assign_op syntax.AssignOpKind,
+        rhs_eid syntax.ExprId,
+        next_iv Interval,
+        pre_env L0Env,
+        inout env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() && rhs_eid.is_some() {
+            self.check_escaped_record_wheres(arena, rhs_eid, pre_env, types, sp)
+        }
+        let oblig = ag_oblig_for_name_elem(
+            arena,
+            self.lookup_active_var_ty(vname),
+            self.lookup_active_var_elem(vname),
+            types,
+            self.ptr_width_bits,
+            0
+        )
+        if !oblig.has_any() { return }
+        let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
+        let lbl = "assignment to `" ++ vname ++ "` (`" ++ oblig.display_name ++ "`)"
+        if self.check_ag_value_against_oblig(arena, vname, val_e, next_iv, oblig, pre_env, types, lbl, sp)
+            && oblig.need_nonzero {
+            env.add_ne_const(vname, 0)
+        }
+    }
+
+    pub pure fn check_escaped_record_wheres(
+        inout self,
+        arena syntax.AstArena,
+        val_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if !self.any_record_where || self.suppress_diags || self.defer_helper_ovf || env.is_unreachable()
+            || !val_eid.is_some() {
+            return
+        }
+        let ak = match expr_arr_key_in_env(arena, val_eid, env) { Some(k) => k, None => { return } }
+        if !env.has_subfield_mutation(ak) { return }
+        let rty = unwrap_underlying_int_head_name(arena, types, self.infer_l0_ty_name(arena, val_eid, types, 0), 0)
+        if rty.is_empty() || types.find_record(rty).is_none() { return }
+        var w_recs List[Text] = []
+        var w_pfxs List[Text] = []
+        var w_exprs List[syntax.ExprId] = []
+        collect_record_where_obligations(arena, types, rty, ak, w_recs, w_pfxs, w_exprs, 0)
+        var wi = 0
+        while wi < len(w_recs) && wi < len(w_pfxs) && wi < len(w_exprs) {
+            let pfx = w_pfxs[wi]
+            let rec_nm = w_recs[wi]
+            if env.has_subfield_mutation(pfx) && !env.is_where_preserved(pfx, rec_nm) {
+                let res = self.verify_record_where_in_env(arena, rec_nm, pfx, w_exprs[wi], env, types)
+                if res.status.tag() != ClauseStatus.Proved.tag() {
+                    let code = if res.status.tag() == ClauseStatus.Refuted.tag() { DiagCode.E0414 } else { DiagCode.E0411 }
+                    self.add_diag(
+                        code,
+                        "record `" ++ rec_nm ++ "` `where` invariant on `" ++ pfx ++ "` not preserved before escape: " ++ res.detail,
+                        "restore `" ++ rec_nm ++ "` `where` invariant before passing or returning `" ++ pfx ++ "`",
+                        sp
+                    )
+                }
+            }
+            wi = v_inc(wi)
+        }
+    }
+
+    pub pure fn check_call_params_ag(
+        inout self,
+        arena syntax.AstArena,
+        callee_name Text,
+        decl_id syntax.DeclId,
+        param_names List[Text],
+        param_tys List[SemTypeId],
+        off Int,
+        ord_args List[syntax.ExprId],
+        ord_ivs List[Interval],
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        let decl_opt = arena_get_decl(arena, decl_id)
+        var pi = 0
+        while pi < len(ord_ivs) {
+            let p_idx = wrapping { off + pi }
+            if p_idx < 0 || p_idx >= len(param_tys) { break }
+            let pname = if p_idx < len(param_names) { param_names[p_idx] } else { "arg" }
+            let aeid = if pi < len(ord_args) { ord_args[pi] } else { syntax.ExprId.none() }
+            let oblig = match decl_opt {
+                Some(fd) => if p_idx < len(fd.params) && fd.params[p_idx].ty.is_some() {
+                    ag_oblig_for_ast_type(arena, fd.params[p_idx].ty, types, self.ptr_width_bits, 0)
+                } else {
+                    ag_oblig_for_name_elem(arena, types.get(param_tys[p_idx]).name, "", types, self.ptr_width_bits, 0)
+                }
+                None => ag_oblig_for_name_elem(arena, types.get(param_tys[p_idx]).name, "", types, self.ptr_width_bits, 0)
+            }
+            if oblig.has_any() {
+                let lbl = "argument `" ++ pname ++ "` of `" ++ callee_name ++ "` (`" ++ oblig.display_name ++ "`)"
+                discard self.check_ag_value_against_oblig(arena, pname, aeid, ord_ivs[pi], oblig, env, types, lbl, sp)
+            }
+            if aeid.is_some() { self.check_escaped_record_wheres(arena, aeid, env, types, sp) }
+            pi = v_inc(pi)
+        }
+    }
+
+    pub pure fn check_nominal_from_ag(
+        inout self,
+        arena syntax.AstArena,
+        from_tname Text,
+        arg_eid syntax.ExprId,
+        arg_iv Interval,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        var oblig = ag_oblig_for_name_elem(arena, from_tname, "", types, self.ptr_width_bits, 0)
+        oblig.is_distinct = false
+        if oblig.has_any() {
+            let lbl = "`" ++ from_tname ++ ".from(...)` refinement"
+            discard self.check_ag_value_against_oblig(arena, "arg", arg_eid, arg_iv, oblig, env, types, lbl, sp)
+        }
+    }
+
+    pub pure fn check_proved_as_cast(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inner Interval,
+        env L0Env,
+        types TypeTable
+    ) {
+        if self.suppress_diags || self.defer_helper_ovf || env.is_unreachable() || inner.empty { return }
+        let oblig = ag_oblig_for_ast_type(arena, en.ty, types, self.ptr_width_bits, 0)
+        if !oblig.has_bounds || oblig.bounds.empty { return }
+        if oblig.display_name.match("UInt64" | "USize") && expr_is_nonneg_u64_lit(arena, en.lhs) { return }
+        if !iv_subset(inner.lo, inner.hi, oblig.bounds.lo, oblig.bounds.hi) {
+            self.add_diag(
+                DiagCode.E0413,
+                "unproved narrowing/sign-changing `.as(" ++ oblig.display_name ++ ")`: inferred " ++ inner.format() ++ " not within " ++ oblig.bounds.format(),
+                "bound operand within target range, use `.as!(" ++ oblig.display_name ++ ")` / `.as?(" ++ oblig.display_name ++ ")`, or use `.wrapping_as(" ++ oblig.display_name ++ ")`",
+                en.span
+            )
+        }
+    }
+
+    pub pure fn check_list_elem_ag(
+        inout self,
+        arena syntax.AstArena,
+        list_eid syntax.ExprId,
+        val_eid syntax.ExprId,
+        val_iv Interval,
+        env L0Env,
+        types TypeTable,
+        label Text,
+        sp syntax.Span
+    ) {
+        let lty = types.get(self.infer_l0_ty_id(arena, list_eid, types, 0))
+        var elem_nm = if lty.kind.tag() == TyKind.TyList.tag()
+            && lty.elem.raw() > 0 { types.get(lty.elem).name } else { "" }
+        if elem_nm.is_empty() {
+            match arena_get_expr(arena, list_eid) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { elem_nm = self.lookup_active_var_elem(ln.text) }
+                None => {}
+            }
+        }
+        if elem_nm.is_empty() { return }
+        let oblig = ag_oblig_for_name_elem(arena, elem_nm, "", types, self.ptr_width_bits, 0)
+        if oblig.has_any() {
+            let lbl = label ++ " (`" ++ oblig.display_name ++ "`)"
+            discard self.check_ag_value_against_oblig(arena, "elem", val_eid, val_iv, oblig, env, types, lbl, sp)
+        }
+    }
+
+    pub pure fn check_list_init_ag(
+        inout self,
+        arena syntax.AstArena,
+        list_tid syntax.TypeId,
+        init_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        let tidx = list_tid.raw() - 1
+        if tidx < 0 || tidx >= len(arena.types) || len(arena.types[tidx].args) < 1 { return }
+        let oblig = ag_oblig_for_ast_type(arena, arena.types[tidx].args[0], types, self.ptr_width_bits, 0)
+        if !oblig.has_any() { return }
+        let lbl = "list element (`" ++ oblig.display_name ++ "`)"
+        match arena_get_expr(arena, init_eid) {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExList.tag() {
+                var i = 0
+                while i < len(en.args) {
+                    let eiv = self.eval_expr_silent(arena, en.args[i], env, types)
+                    discard self.check_ag_value_against_oblig(
+                        arena,
+                        "elem",
+                        en.args[i],
+                        eiv,
+                        oblig,
+                        env,
+                        types,
+                        lbl,
+                        sp
+                    )
+                    i = v_inc(i)
+                }
+            } else if en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() && en.lhs.is_some() {
+                let eiv = self.eval_expr_silent(arena, en.lhs, env, types)
+                discard self.check_ag_value_against_oblig(arena, "elem", en.lhs, eiv, oblig, env, types, lbl, sp)
+            } else if len(en.args) == 2
+                && ((en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "filled" && expr_is_ident_named(arena, en.lhs, "List"))
+                || (en.kind.tag() == syntax.ExprKind.ExCall.tag() && expr_is_ident_named(arena, en.lhs, "list_filled"))) {
+                let eiv = self.eval_expr_silent(arena, en.args[1], env, types)
+                discard self.check_ag_value_against_oblig(arena, "elem", en.args[1], eiv, oblig, env, types, lbl, sp)
+            }
+            None => {}
+        }
+    }
+
+    pub pure fn propagate_match_arm_narrow_facts(
+        self,
+        arena syntax.AstArena,
+        scrut_eid syntax.ExprId,
+        inout arm_env L0Env
+    ) {
+        let skey = match extract_ident_or_raw_in_env(arena, scrut_eid, arm_env) { Some(k) => k, None => { return } }
+        let siv = arm_env.get(skey)
+        var target_k = skey
+        match arm_env.get_sym_lin(skey) {
+            Some(sl) => match sl.single_term() {
+                Some(t) => if t.coeff == 1 && sl.const_val == 0 {
+                    target_k = t.name
+                    arm_env.set(target_k, arm_env.get(target_k).intersect(siv))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        let tiv = arm_env.get(target_k)
+        if tiv.empty {
+            arm_env.unreachable = true
+            return
+        }
+        var derived List[(Text, Bool)] = []
+        if tiv.hi <= 0 {
+            var ri = 0
+            while ri < len(arm_env.rel_le) {
+                let r = arm_env.rel_le[ri]
+                if r.rhs == target_k && r.max_diff <= 0 && arm_env.get(r.lhs).lo >= 0 { derived.push((r.lhs, false)) }
+                ri = v_inc(ri)
+            }
+        }
+        var li = 0
+        while li < len(arm_env.ext.lin_le_facts) {
+            let f = arm_env.ext.lin_le_facts[li].lin
+            if len(f.terms) == 2 {
+                let t0 = f.terms[0]; let t1 = f.terms[1]
+                if f.const_val == 0 && t0.name == target_k && t0.coeff == 1 && t1.coeff < 0 && tiv.lo >= 1 {
+                    derived.push((t1.name, true))
+                }
+                else if f.const_val == 0 && t1.name == target_k && t1.coeff == 1 && t0.coeff < 0 && tiv.lo >= 1 {
+                    derived.push((t0.name, true))
+                }
+                else if f.const_val == 1 && t0.coeff == -1 && t1.coeff == -1 && tiv.hi <= 0 {
+                    if t0.name == target_k { derived.push((t1.name, true)) }
+                    else if t1.name == target_k { derived.push((t0.name, true)) }
+                }
+            }
+            li = v_inc(li)
+        }
+        var di = 0
+        while di < len(derived) {
+            let (dk, bv) = derived[di]
+            arm_env.set_bool_fact(dk, bv)
+            arm_env.set(dk, Interval.point(if bv { 1 } else { 0 }))
+            var si = 0
+            while si < len(arm_env.sym_lin) {
+                let sname = arm_env.sym_lin[si].name
+                let slin = arm_env.sym_lin[si].lin
+                match slin.single_term() {
+                    Some(st) => if st.coeff == 1 && slin.const_val == 0 && st.name == dk {
+                        arm_env.set_bool_fact(sname, bv)
+                        arm_env.set(sname, Interval.point(if bv { 1 } else { 0 }))
+                    }
+                    None => {}
+                }
+                si = v_inc(si)
+            }
+            di = v_inc(di)
+        }
+    }
+
+    pub pure fn seed_let_bool_match_and_callee_facts(
+        inout self,
+        arena syntax.AstArena,
+        vname Text,
+        init_eid syntax.ExprId,
+        pre_env L0Env,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        let en = match arena_get_expr(arena, init_eid) { Some(n) => n, None => { return } }
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(en.arms) == 2 {
+            let a0 = en.arms[0]; let a1 = en.arms[1]
+            let b0 = match arena_get_expr(arena, a0.body) { Some(n) => if n.kind.tag() == syntax.ExprKind.ExBool.tag() { if n.text == "true" { 1 } else { 0 } } else { -1 }, None => -1 }
+            let b1 = match arena_get_expr(arena, a1.body) { Some(n) => if n.kind.tag() == syntax.ExprKind.ExBool.tag() { if n.text == "true" { 1 } else { 0 } } else { -1 }, None => -1 }
+            if b0 == 0 && b1 == 1 {
+                match extract_ident_or_raw_in_env(arena, en.lhs, pre_env) {
+                    Some(ek) => {
+                        var e0 = ""; var d0 List[Int] = []; var e1 = ""; var d1 List[Int] = []
+                        if collect_repr_enum_pat_discrs(arena, a0.pat, e0, d0, 0) && len(d0) == 1 && d0[0] == 0
+                            && collect_repr_enum_pat_discrs(arena, a1.pat, e1, d1, 0) && len(d1) >= 1 {
+                            var min1 = d1[0]; var max1 = d1[0]; var k = 1
+                            while k < len(d1) {
+                                if d1[k] < min1 { min1 = d1[k] }
+                                if d1[k] > max1 { max1 = d1[k] }
+                                k = v_inc(k)
+                            }
+                            if min1 >= 1 && max1 >= 1 {
+                                env.set(vname, Interval.range(0, 1))
+                                env.add_rel_le(vname, ek, 0)
+                                env.ext.lin_le_facts.push(LinLeFact {
+                                        lin = LinExpr { const_val = 0, terms = [LinTerm { name = ek, coeff = 1 }, LinTerm { name = vname, coeff = 0 - max1 }] }
+                                })
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            } else if b1 == 0 && b0 == -1 && a0.body.is_some() {
+                self.active_bool_implies.push((vname, a0.body))
+            } else if b0 == 0 && b1 == -1 && a1.body.is_some() {
+                self.active_bool_implies.push((vname, a1.body))
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && !self.is_shadowed_callee(cn.text, pre_env)
+                    && !list_has_text(self.failed_ensures_fns, cn.text) && cn.text != self.active_fn_name {
+                    match types.find_fn(cn.text) {
+                        Some(fs) => if env.get(vname).lo >= 0 {
+                            var ci = 0
+                            while ci < len(fs.clauses) {
+                                let cid = fs.clauses[ci]
+                                if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                                    self.try_seed_callee_neg_flag_tag_fact(
+                                        arena,
+                                        vname,
+                                        en.args,
+                                        fs.param_names,
+                                        cid,
+                                        pre_env,
+                                        env
+                                    )
+                                }
+                                ci = v_inc(ci)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    pure fn try_seed_callee_neg_flag_tag_fact(
+        self,
+        arena syntax.AstArena,
+        vname Text,
+        call_args List[syntax.ExprId],
+        pnames List[Text],
+        cid syntax.ExprId,
+        pre_env L0Env,
+        inout env L0Env
+    ) {
+        let ce = match arena_get_expr(arena, cid) { Some(n) => n, None => { return } }
+        if ce.kind.tag() != syntax.ExprKind.ExImplies.tag() { return }
+        let un = match arena_get_expr(arena, ce.lhs) { Some(n) => n, None => { return } }
+        if un.kind.tag() != syntax.ExprKind.ExUnary.tag() || un.un_op.tag() != syntax.UnOpKind.UnNot.tag() { return }
+        let pn = match arena_get_expr(arena, un.lhs) { Some(n) => n, None => { return } }
+        if pn.kind.tag() != syntax.ExprKind.ExIdent.tag() { return }
+        let pidx = param_index_by_name(pnames, pn.text)
+        if pidx < 0 || pidx >= len(call_args) { return }
+        let fk = match extract_ident_or_raw_in_env(arena, call_args[pidx], pre_env) { Some(k) => k, None => { return } }
+        let be = match arena_get_expr(arena, ce.rhs) { Some(n) => n, None => { return } }
+        if be.kind.tag() != syntax.ExprKind.ExBinary.tag() || be.bin_op.tag() != syntax.BinOpKind.BinNe.tag() { return }
+        let lhs_res = match arena_get_expr(arena, be.lhs) {
+            Some(m) => m.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && m.text == "tag"
+                && expr_is_ident_named(arena, m.lhs, "result")
+            None => false
+        }
+        if !lhs_res { return }
+        let rm = match arena_get_expr(arena, be.rhs) { Some(n) => n, None => { return } }
+        if rm.kind.tag() != syntax.ExprKind.ExMethodCall.tag() || rm.text != "tag" { return }
+        match resolve_repr_enum_variant_discr(arena, rm.lhs, pre_env) {
+            Some((_, dv)) => if dv == 0 {
+                env.ext.lin_le_facts.push(LinLeFact {
+                        lin = LinExpr { const_val = 1, terms = [LinTerm { name = fk, coeff = -1 }, LinTerm { name = vname, coeff = -1 }] }
+                })
+            }
+            None => {}
+        }
+    }
+
+    pub pure fn apply_active_bool_implies(self, arena syntax.AstArena, inout env L0Env) {
+        var i = 0
+        while i < len(self.active_bool_implies) {
+            let (bn, peid) = self.active_bool_implies[i]
+            if env.get_bool_fact(bn) == Some(true) {
+                refine_env_from_cond_subst(arena, peid, true, [], [], self.active_var_names, [], env, 0)
+            }
+            i = v_inc(i)
+        }
+        var bfi = 0
+        while bfi < len(env.ext.bool_facts) {
+            let bf = env.ext.bool_facts[bfi]
+            if bf.val {
+                env.set(bf.name, Interval.point(1))
+                var ri = 0
+                while ri < len(env.rel_le) {
+                    let r = env.rel_le[ri]
+                    if r.lhs == bf.name && r.max_diff <= 0 {
+                        let next_iv = env.get(r.rhs).refine_ge(1)
+                        env.set(r.rhs, next_iv)
+                    }
+                    ri = v_inc(ri)
+                }
+            }
+            bfi = v_inc(bfi)
+        }
+    }
+}

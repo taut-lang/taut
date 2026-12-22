@@ -670,6 +670,28 @@ impl L0Verifier {
         }
     }
 
+    pure fn eval_branch_block_for_split(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        base_env L0Env,
+        types TypeTable
+    ) (Bool, L0Env) {
+        let locals = collect_block_local_decls(arena, stmts)
+        let writes = collect_outer_writes_stmts(arena, stmts, [], 0)
+        var child = base_env.clone_env()
+        let prev = self.suppress_diags
+        self.suppress_diags = true
+        discard self.eval_stmt_list(arena, stmts, child, types, 0)
+        self.suppress_diags = prev
+        if stmt_list_diverges_all_paths(arena, stmts, 0) || child.is_unreachable() {
+            return (true, base_env)
+        }
+        var out = base_env.clone_env()
+        out.commit_block_scope(child, locals, writes)
+        (false, out)
+    }
+
     pure fn verify_ensures_on_if_stmt(
         inout self,
         arena syntax.AstArena,
@@ -695,18 +717,10 @@ impl L0Verifier {
         } else if summarize_stmts_effects(arena, if_ex.stmts, self.frame_summaries).has_return {
             AtomicCheckRes.unsupported("partial early return inside if branch")
         } else {
-            let then_locals = collect_block_local_decls(arena, if_ex.stmts)
-            let then_writes = collect_outer_writes_stmts(arena, if_ex.stmts, [], 0)
-            var then_child = then_env.clone_env()
-            let prev = self.suppress_diags
-            self.suppress_diags = true
-            discard self.eval_stmt_list(arena, if_ex.stmts, then_child, types, 0)
-            self.suppress_diags = prev
-            if stmt_list_diverges_all_paths(arena, if_ex.stmts, 0) || then_child.is_unreachable() {
+            let (div, then_out) = self.eval_branch_block_for_split(arena, if_ex.stmts, then_env, types)
+            if div {
                 AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path diverged", false)
             } else {
-                var then_out = then_env.clone_env()
-                then_out.commit_block_scope(then_child, then_locals, then_writes)
                 self.verify_ensures_on_stmt_list(arena, ecid, rest, then_out, types, v_inc(split_depth))
             }
         }
@@ -728,18 +742,10 @@ impl L0Verifier {
                         } else if summarize_stmts_effects(arena, er.stmts, self.frame_summaries).has_return {
                             AtomicCheckRes.unsupported("partial early return inside else branch")
                         } else {
-                            let el_locals = collect_block_local_decls(arena, er.stmts)
-                            let el_writes = collect_outer_writes_stmts(arena, er.stmts, [], 0)
-                            var el_child = else_env.clone_env()
-                            let prev = self.suppress_diags
-                            self.suppress_diags = true
-                            discard self.eval_stmt_list(arena, er.stmts, el_child, types, 0)
-                            self.suppress_diags = prev
-                            if stmt_list_diverges_all_paths(arena, er.stmts, 0) || el_child.is_unreachable() {
+                            let (div, el_out) = self.eval_branch_block_for_split(arena, er.stmts, else_env, types)
+                            if div {
                                 AtomicCheckRes.proved(ProofTier.TierL0Interval, "else path diverged", false)
                             } else {
-                                var el_out = else_env.clone_env()
-                                el_out.commit_block_scope(el_child, el_locals, el_writes)
                                 self.verify_ensures_on_stmt_list(arena, ecid, rest, el_out, types, v_inc(split_depth))
                             }
                         }
@@ -1244,6 +1250,20 @@ impl L0Verifier {
         self.verify_record_where_with_defers(arena, rec_nm, pfx, wexpr, cur_env, types)
     }
 
+    pure fn check_rw_list(
+        inout self,
+        a syntax.AstArena,
+        rn Text,
+        pfx Text,
+        w syntax.ExprId,
+        ss List[syntax.StmtId],
+        e L0Env,
+        ts TypeTable,
+        d Int
+    ) AtomicCheckRes {
+        self.verify_record_where_on_stmt_list(a, rn, pfx, w, ss, e, ts, d)
+    }
+
     pure fn verify_record_where_on_if_stmt(
         inout self,
         arena syntax.AstArena,
@@ -1259,6 +1279,7 @@ impl L0Verifier {
         if split_depth >= 6 {
             return AtomicCheckRes.unsupported("record where if-split depth exceeded")
         }
+        let nd = v_inc(split_depth)
         var cond_env = cur_env.clone_env()
         discard self.eval_expr_silent_mut(arena, if_ex.cond, cond_env, types)
 
@@ -1269,26 +1290,11 @@ impl L0Verifier {
         } else if stmt_list_returns_all_paths(arena, if_ex.stmts, 0) {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path checked at explicit return", false)
         } else if len(rest) == 0 {
-            self.verify_record_where_on_stmt_list(
-                arena, rec_nm, pfx, wexpr, if_ex.stmts, then_env, types, v_inc(split_depth)
-            )
+            self.check_rw_list(arena, rec_nm, pfx, wexpr, if_ex.stmts, then_env, types, nd)
         } else {
-            let then_locals = collect_block_local_decls(arena, if_ex.stmts)
-            let then_writes = collect_outer_writes_stmts(arena, if_ex.stmts, [], 0)
-            var then_child = then_env.clone_env()
-            let prev = self.suppress_diags
-            self.suppress_diags = true
-            discard self.eval_stmt_list(arena, if_ex.stmts, then_child, types, 0)
-            self.suppress_diags = prev
-            if stmt_list_diverges_all_paths(arena, if_ex.stmts, 0) || then_child.is_unreachable() {
-                AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path diverged", false)
-            } else {
-                var then_out = then_env.clone_env()
-                then_out.commit_block_scope(then_child, then_locals, then_writes)
-                self.verify_record_where_on_stmt_list(
-                    arena, rec_nm, pfx, wexpr, rest, then_out, types, v_inc(split_depth)
-                )
-            }
+            let (div, then_out) = self.eval_branch_block_for_split(arena, if_ex.stmts, then_env, types)
+            if div { AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path diverged", false) }
+            else { self.check_rw_list(arena, rec_nm, pfx, wexpr, rest, then_out, types, nd) }
         }
 
         var else_env = cond_env.clone_env()
@@ -1296,55 +1302,26 @@ impl L0Verifier {
         let s_else = if else_env.is_unreachable() {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable else path", false)
         } else if !if_ex.rhs.is_some() {
-            self.verify_record_where_on_stmt_list(
-                arena, rec_nm, pfx, wexpr, rest, else_env, types, v_inc(split_depth)
-            )
+            self.check_rw_list(arena, rec_nm, pfx, wexpr, rest, else_env, types, nd)
         } else {
             match arena_get_expr(arena, if_ex.rhs) {
-                Some(er) => {
-                    if er.kind.tag() == syntax.ExprKind.ExIf.tag() {
-                        self.verify_record_where_on_if_stmt(
-                            arena, rec_nm, pfx, wexpr, er, rest, else_env, types, v_inc(split_depth)
-                        )
-                    } else if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
-                        if stmt_list_returns_all_paths(arena, er.stmts, 0) {
-                            AtomicCheckRes.proved(
-                                ProofTier.TierL0Interval,
-                                "else path checked at explicit return",
-                                false
-                            )
-                        } else if len(rest) == 0 {
-                            self.verify_record_where_on_stmt_list(
-                                arena, rec_nm, pfx, wexpr, er.stmts, else_env, types, v_inc(split_depth)
-                            )
-                        } else {
-                            let el_locals = collect_block_local_decls(arena, er.stmts)
-                            let el_writes = collect_outer_writes_stmts(arena, er.stmts, [], 0)
-                            var el_child = else_env.clone_env()
-                            let prev = self.suppress_diags
-                            self.suppress_diags = true
-                            discard self.eval_stmt_list(arena, er.stmts, el_child, types, 0)
-                            self.suppress_diags = prev
-                            if stmt_list_diverges_all_paths(arena, er.stmts, 0) || el_child.is_unreachable() {
-                                AtomicCheckRes.proved(ProofTier.TierL0Interval, "else path diverged", false)
-                            } else {
-                                var el_out = else_env.clone_env()
-                                el_out.commit_block_scope(el_child, el_locals, el_writes)
-                                self.verify_record_where_on_stmt_list(
-                                    arena, rec_nm, pfx, wexpr, rest, el_out, types, v_inc(split_depth)
-                                )
-                            }
-                        }
+                Some(er) => if er.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                    self.verify_record_where_on_if_stmt(arena, rec_nm, pfx, wexpr, er, rest, else_env, types, nd)
+                } else if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                    if stmt_list_returns_all_paths(arena, er.stmts, 0) {
+                        AtomicCheckRes.proved(ProofTier.TierL0Interval, "else path checked at explicit return", false)
+                    } else if len(rest) == 0 {
+                        self.check_rw_list(arena, rec_nm, pfx, wexpr, er.stmts, else_env, types, nd)
                     } else {
-                        discard self.eval_expr_silent_mut(arena, if_ex.rhs, else_env, types)
-                        self.verify_record_where_on_stmt_list(
-                            arena, rec_nm, pfx, wexpr, rest, else_env, types, v_inc(split_depth)
-                        )
+                        let (div, el_out) = self.eval_branch_block_for_split(arena, er.stmts, else_env, types)
+                        if div { AtomicCheckRes.proved(ProofTier.TierL0Interval, "else path diverged", false) }
+                        else { self.check_rw_list(arena, rec_nm, pfx, wexpr, rest, el_out, types, nd) }
                     }
+                } else {
+                    discard self.eval_expr_silent_mut(arena, if_ex.rhs, else_env, types)
+                    self.check_rw_list(arena, rec_nm, pfx, wexpr, rest, else_env, types, nd)
                 }
-                None => self.verify_record_where_on_stmt_list(
-                    arena, rec_nm, pfx, wexpr, rest, else_env, types, v_inc(split_depth)
-                )
+                None => self.check_rw_list(arena, rec_nm, pfx, wexpr, rest, else_env, types, nd)
             }
         }
         combine_conj_status(s_then, s_else)

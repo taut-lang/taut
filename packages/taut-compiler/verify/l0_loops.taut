@@ -479,25 +479,9 @@ impl L0Verifier {
                     && len(in_e.stmts) == 1 && in_e.rhs.is_some() {
                     self.seed_if_binding_rels(arena, name, init_eid, env, 0)
                 } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && len(in_e.args) == 2 {
-                    // `list_filled(n, v)` builtin length tracking (`eq_len` + `sym_len_lin` + constant len)!
                     match arena_get_expr(arena, in_e.lhs) {
-                        Some(cn) => {
-                            if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "list_filled" {
-                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
-                                    Some(cap_v) => { env.add_eq_len(cap_v, name) }
-                                    None => {}
-                                }
-                                match expr_to_lin(arena, in_e.args[0], env, None, false, 0) {
-                                    Some(cap_lin) => {
-                                        let civ = cap_lin.eval_interval(env)
-                                        if !civ.empty && civ.lo >= 0 {
-                                            env.set_sym_len_lin(name, cap_lin)
-                                            env.set_len(name, civ.intersect(Interval.alloc_len()))
-                                        }
-                                    }
-                                    None => {}
-                                }
-                            }
+                        Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "list_filled" {
+                            seed_filled_list_len(arena, name, in_e.args[0], env)
                         }
                         None => {}
                     }
@@ -554,23 +538,8 @@ impl L0Verifier {
                 } else if in_e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && in_e.text == "filled"
                     && len(in_e.args) == 2 {
                     match arena_get_expr(arena, in_e.lhs) {
-                        Some(rn) => {
-                            if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "List" {
-                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
-                                    Some(cap_v) => { env.add_eq_len(cap_v, name) }
-                                    None => {}
-                                }
-                                match expr_to_lin(arena, in_e.args[0], env, None, false, 0) {
-                                    Some(cap_lin) => {
-                                        let civ = cap_lin.eval_interval(env)
-                                        if !civ.empty && civ.lo >= 0 {
-                                            env.set_sym_len_lin(name, cap_lin)
-                                            env.set_len(name, civ.intersect(Interval.alloc_len()))
-                                        }
-                                    }
-                                    None => {}
-                                }
-                            }
+                        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "List" {
+                            seed_filled_list_len(arena, name, in_e.args[0], env)
                         }
                         None => {}
                     }
@@ -1435,5 +1404,22 @@ impl L0Verifier {
         }
         let tid = self.infer_l0_ty_id(arena, eid, types, 0)
         types.get(tid).kind.tag() == TyKind.TyFloat.tag()
+    }
+}
+
+pure fn seed_filled_list_len(arena syntax.AstArena, name Text, cap_eid syntax.ExprId, inout env L0Env) {
+    match extract_ident_or_raw_in_env(arena, cap_eid, env) {
+        Some(cap_v) => { env.add_eq_len(cap_v, name) }
+        None => {}
+    }
+    match expr_to_lin(arena, cap_eid, env, None, false, 0) {
+        Some(cap_lin) => {
+            let civ = cap_lin.eval_interval(env)
+            if !civ.empty && civ.lo >= 0 {
+                env.set_sym_len_lin(name, cap_lin)
+                env.set_len(name, civ.intersect(Interval.alloc_len()))
+            }
+        }
+        None => {}
     }
 }

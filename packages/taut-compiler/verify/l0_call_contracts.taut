@@ -1098,31 +1098,22 @@ impl L0Verifier {
                         }
                     }
                 }
-                var pi = 0
-                while pi < len(ord_ivs) {
-                    let p_idx = wrapping { off + pi }
-                    if p_idx < 0 || p_idx >= len(mi.param_tys) {
-                        break
-                    }
-                    let pty = types.get(mi.param_tys[p_idx])
-                    let pb = self.refinement_bounds_for_ty(pty, types)
-                    if !pty.is_distinct() && !pb.is_top() && !pb.empty {
-                        let pname = if p_idx < len(mi.param_names) { mi.param_names[p_idx] } else { "arg" }
-                        self.check_interval_contract(
-                            arena,
-                            pname,
-                            ord_ivs[pi],
-                            pb.lo,
-                            pb.hi,
-                            syntax.ExprId.none(),
-                            "",
-                            Interval.top(),
-                            "argument `" ++ pname ++ "` refinement `" ++ pty.display_name() ++ "`",
-                            en.span
-                        )
-                    }
-                    pi = v_inc(pi)
+                if mi.has_self {
+                    self.check_escaped_record_wheres(arena, en.lhs, env, types, en.span)
                 }
+                self.check_call_params_ag(
+                    arena,
+                    owner_tn ++ "." ++ en.text,
+                    mi.decl_id,
+                    mi.param_names,
+                    mi.param_tys,
+                    off,
+                    ord_args,
+                    ord_ivs,
+                    env,
+                    types,
+                    en.span
+                )
                 match arena_get_decl(arena, mi.decl_id) {
                     Some(md) => {
                         if len(md.clauses) > 0 {
@@ -1207,23 +1198,7 @@ impl L0Verifier {
             match expr_arr_key_in_env(arena, self_eid, env) {
                 Some(sk) => {
                     self_key = sk
-                    let s_dot = sk ++ "."
-                    let s_len = sk.len()
-                    var bi = 0
-                    while bi < len(env.bindings) {
-                        if env.bindings[bi].name.starts_with(s_dot) {
-                            let fk = "self" ++ text_tail_from(env.bindings[bi].name, s_len)
-                            call_env.set(fk, env.bindings[bi].iv)
-                            call_env.record_var_type_tags(
-                                fk,
-                                list_has_text(env.ext.int_scalar_vars, env.bindings[bi].name),
-                                list_has_text(env.ext.i64_vars, env.bindings[bi].name),
-                                list_has_text(env.ext.int_elem_arrs, env.bindings[bi].name),
-                                list_has_text(env.ext.non_int_vars, env.bindings[bi].name)
-                            )
-                        }
-                        bi = v_inc(bi)
-                    }
+                    copy_dotted_fields_to_call_env(sk, "self", env, call_env)
                 }
                 None => {}
             }
@@ -1246,23 +1221,7 @@ impl L0Verifier {
                         if list_has_text(env.ext.int_elem_arrs, k) {
                             call_env.record_var_type_tags(pn, a_is_int, a_is_i64, true, a_is_flt)
                         }
-                        let k_dot = k ++ "."
-                        let k_len = k.len()
-                        var bi = 0
-                        while bi < len(env.bindings) {
-                            if env.bindings[bi].name.starts_with(k_dot) {
-                                let fk = pn ++ text_tail_from(env.bindings[bi].name, k_len)
-                                call_env.set(fk, env.bindings[bi].iv)
-                                call_env.record_var_type_tags(
-                                    fk,
-                                    list_has_text(env.ext.int_scalar_vars, env.bindings[bi].name),
-                                    list_has_text(env.ext.i64_vars, env.bindings[bi].name),
-                                    list_has_text(env.ext.int_elem_arrs, env.bindings[bi].name),
-                                    list_has_text(env.ext.non_int_vars, env.bindings[bi].name)
-                                )
-                            }
-                            bi = v_inc(bi)
-                        }
+                        copy_dotted_fields_to_call_env(k, pn, env, call_env)
                         var ni = 0
                         while ni < len(env.ne_consts) {
                             if env.ne_consts[ni].name == k {
@@ -1435,5 +1394,25 @@ impl L0Verifier {
         )
         self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
         false
+    }
+}
+
+pure fn copy_dotted_fields_to_call_env(src_key Text, dst_pfx Text, env L0Env, inout call_env L0Env) {
+    let dot = src_key ++ "."
+    let slen = src_key.len()
+    var bi = 0
+    while bi < len(env.bindings) {
+        if env.bindings[bi].name.starts_with(dot) {
+            let fk = dst_pfx ++ text_tail_from(env.bindings[bi].name, slen)
+            call_env.set(fk, env.bindings[bi].iv)
+            call_env.record_var_type_tags(
+                fk,
+                list_has_text(env.ext.int_scalar_vars, env.bindings[bi].name),
+                list_has_text(env.ext.i64_vars, env.bindings[bi].name),
+                list_has_text(env.ext.int_elem_arrs, env.bindings[bi].name),
+                list_has_text(env.ext.non_int_vars, env.bindings[bi].name)
+            )
+        }
+        bi = v_inc(bi)
     }
 }

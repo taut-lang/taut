@@ -638,13 +638,10 @@ pub pure fn resolve_call_opt_tuple_elem_types(
 }
 
 impl L0Env {
-    /// Sound monotone-increment relation preservation: when `v` increases by `+1` without overflow,
-    /// any prior difference bound `lhs - v <= diff` (`lhs != v`) remains valid (tightens by `-1`)
-    /// and `v - rhs <= diff` loosens by `+1` when representable.
-    pub pure fn preserve_rel_le_on_unit_inc(inout self, pre_env L0Env, var_name Text) {
+    pure fn preserve_rel_list_on_unit_inc(inout self, rels List[RelDiffBound], var_name Text) {
         var i = 0
-        while i < len(pre_env.rel_le) {
-            let r = pre_env.rel_le[i]
+        while i < len(rels) {
+            let r = rels[i]
             if r.rhs == var_name && !env_key_is_or_under(r.lhs, var_name) {
                 let nd = if r.max_diff > VERIFY_I64_MIN { wrapping { r.max_diff - 1 } } else { r.max_diff }
                 self.add_local_rel_le(r.lhs, r.rhs, nd)
@@ -656,20 +653,14 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        var j = 0
-        while j < len(pre_env.ext.local_rel_le) {
-            let r = pre_env.ext.local_rel_le[j]
-            if r.rhs == var_name && !env_key_is_or_under(r.lhs, var_name) {
-                let nd = if r.max_diff > VERIFY_I64_MIN { wrapping { r.max_diff - 1 } } else { r.max_diff }
-                self.add_local_rel_le(r.lhs, r.rhs, nd)
-            } else if r.lhs == var_name && !env_key_is_or_under(r.rhs, var_name) {
-                match v_checked_add(r.max_diff, 1) {
-                    Some(nd) => { self.add_local_rel_le(r.lhs, r.rhs, nd) }
-                    None => {}
-                }
-            }
-            j = v_inc(j)
-        }
+    }
+
+    /// Sound monotone-increment relation preservation: when `v` increases by `+1` without overflow,
+    /// any prior difference bound `lhs - v <= diff` (`lhs != v`) remains valid (tightens by `-1`)
+    /// and `v - rhs <= diff` loosens by `+1` when representable.
+    pub pure fn preserve_rel_le_on_unit_inc(inout self, pre_env L0Env, var_name Text) {
+        self.preserve_rel_list_on_unit_inc(pre_env.rel_le, var_name)
+        self.preserve_rel_list_on_unit_inc(pre_env.ext.local_rel_le, var_name)
     }
 }
 
@@ -1421,5 +1412,31 @@ pub pure fn match_unit_dec_with_pos_dec(
             }
         } else { false }
         None => false
+    }
+}
+
+impl L0Verifier {
+    pub pure fn seed_param_ag_where(
+        self,
+        arena syntax.AstArena,
+        pname Text,
+        ptid syntax.TypeId,
+        types TypeTable,
+        inout env L0Env
+    ) {
+        let oblig = ag_oblig_for_ast_type(arena, ptid, types, self.ptr_width_bits, 0)
+        if oblig.need_nonzero { env.add_ne_const(pname, 0) }
+        if oblig.where_expr.is_some() {
+            var w_env = env.empty_preserving_raw_flags()
+            w_env.set("self", env.get(pname))
+            refine_env_from_cond(arena, oblig.where_expr, true, w_env, 0)
+            let wiv = w_env.get("self")
+            if !wiv.is_top() && !wiv.empty { env.set(pname, env.get(pname).intersect(wiv)) }
+            var ni = 0
+            while ni < len(w_env.ne_consts) {
+                if w_env.ne_consts[ni].name == "self" { env.add_ne_const(pname, w_env.ne_consts[ni].val) }
+                ni = v_inc(ni)
+            }
+        }
     }
 }
