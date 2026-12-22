@@ -404,29 +404,75 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
+    pure fn parse_if_head(inout self) Result[(Span, PatId, ExprId, List[StmtId]), SyntaxError] {
+        let kw = self.bump()
+        var pat = PatId.none()
+        if self.eat(TokKind.KwLet) {
+            pat = self.parse_pattern()?
+            discard self.expect(TokKind.Eq, "`=`")?
+        }
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = true
+        let cond_res = self.parse_expr()
+        self.no_struct_lit = prev_nsl
+        let cond = cond_res?
+        self.skip_newlines()
+        let then_stmts = self.parse_block_stmts()?
+        Ok((kw.span, pat, cond, then_stmts))
+    }
+
     pure fn parse_if_expr(inout self) Result[ExprId, SyntaxError] {
-        // Parse `if ... else if ... else ...` chains iteratively (O(1) call-stack depth
-        // so long chains like `cli.taut` never overflow Windows MSVC's 1 MB default stack).
-        var spans List[Span] = []
-        var pats List[PatId] = []
-        var conds List[ExprId] = []
-        var thens List[List[StmtId]] = []
-        var final_else = ExprId.none()
-        while true {
-            let kw = self.bump()
-            var pat = PatId.none()
-            if self.eat(TokKind.KwLet) {
-                pat = self.parse_pattern()?
-                discard self.expect(TokKind.Eq, "`=`")?
-            }
-            let prev_nsl = self.no_struct_lit
-            self.no_struct_lit = true
-            let cond_res = self.parse_expr()
-            self.no_struct_lit = prev_nsl
-            let cond = cond_res?
+        // Fast path for single `if` / `if ... else { ... }` (zero extra List allocations),
+        // falling back to an iterative chain for `else if` so long chains stay O(1) stack depth.
+        let (sp0, pat0, cond0, then0) = self.parse_if_head()?
+        if !self.peek_non_nl().is_kind(TokKind.KwElse) {
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0)
+            node.pat = pat0
+            node.cond = cond0
+            node.stmts = then0
+            return Ok(self.arena.alloc_expr(node))
+        }
+        self.skip_newlines()
+        discard self.bump()
+        self.skip_newlines()
+        if self.at(TokKind.KwComptime) && self.peek_ahead_non_nl(1).is_kind(TokKind.KwIf) {
+            discard self.bump()
             self.skip_newlines()
-            let then_stmts = self.parse_block_stmts()?
-            spans.push(kw.span)
+        }
+        if !self.at(TokKind.KwIf) {
+            let esp = self.peek().span
+            let estmts = self.parse_block_stmts()?
+            let enid = self.arena.alloc_node_id()
+            var enode = ExprNode.make(enid, ExprKind.ExBlock, "else", esp)
+            enode.stmts = estmts
+            let else_id = self.arena.alloc_expr(enode)
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0)
+            node.pat = pat0
+            node.cond = cond0
+            node.stmts = then0
+            node.rhs = else_id
+            return Ok(self.arena.alloc_expr(node))
+        }
+        self.parse_if_else_chain(sp0, pat0, cond0, then0)
+    }
+
+    pure fn parse_if_else_chain(
+        inout self,
+        sp0 Span,
+        pat0 PatId,
+        cond0 ExprId,
+        then0 List[StmtId]
+    ) Result[ExprId, SyntaxError] {
+        var spans List[Span] = [sp0]
+        var pats List[PatId] = [pat0]
+        var conds List[ExprId] = [cond0]
+        var thens List[List[StmtId]] = [then0]
+        var final_else = ExprId.none()
+        while self.at(TokKind.KwIf) {
+            let (sp, pat, cond, then_stmts) = self.parse_if_head()?
+            spans.push(sp)
             pats.push(pat)
             conds.push(cond)
             thens.push(then_stmts)

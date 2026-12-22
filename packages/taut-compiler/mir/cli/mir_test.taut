@@ -1581,7 +1581,7 @@ pub fn main() Int {
         && t.replace_all("Missing", "X") == t
         && t.to_ascii_lower().starts_with("hello")
         && t.to_ascii_upper().ends_with("WORLD!")
-        && (" -42 ".parse_int() ?? 0) == -42
+        && (match " -42 ".parse_int() { Ok(v) => v, Err(_) => 0 }) == -42
         && len("a,bb,ccc".split(",")) == 3
 
     // 3. Top-level Text/Bool consts + pure SHA-256 + JSON shim round-trip

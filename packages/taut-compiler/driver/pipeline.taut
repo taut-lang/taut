@@ -845,6 +845,17 @@ impl CompilerPipeline {
         if !oflag.is_empty() {
             kova_args.push(oflag)
         }
+        let kj = env.Env.get("TAUT_KOVA_JOBS") ?? ""
+        if !kj.is_empty() {
+            match kj.parse_int() {
+                Ok(jn) => {
+                    if jn >= 1 && jn <= 64 {
+                        kova_args.push("-j" ++ text.from_int(jn))
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
         if !kova_res.is_ok() {
             if opts.emit_kbc_path.is_empty() {

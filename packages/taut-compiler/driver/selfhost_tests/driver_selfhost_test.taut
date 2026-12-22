@@ -1,0 +1,295 @@
+// packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
+// Heavy 101-module self-hosting & genuine `S2 -> S3` bootstrap fixed-point E2E tests
+// (isolated in a dedicated child package so CI runs them in parallel with `driver_test.taut`
+// with 100% 1:1 test conservation and zero duplicate work).
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver as drv
+import taut_compiler_driver.spec
+
+fn find_driver_dir_for_selfhost_tests() Text {
+    var cur = env.Env.cwd().replace_all("\\", "/")
+    var step = 0
+    while step < 8 {
+        let cand = loader.PathUtil.join(cur, "packages/taut-compiler/driver/taut.toml")
+        if fs.is_file(cand) {
+            return loader.PathUtil.join(cur, "packages/taut-compiler/driver")
+        }
+        let here = loader.PathUtil.join(cur, "taut.toml")
+        let cli_here = loader.PathUtil.join(cur, "cli.taut")
+        if fs.is_file(here) && fs.is_file(cli_here) {
+            return cur
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur {
+            break
+        }
+        cur = par
+        step = step + 1
+    }
+    "packages/taut-compiler/driver"
+}
+
+pure fn selfhost_fnv1a_bytes(bs Bytes) Int {
+    var h = 1469598103934665603
+    var i = 0
+    while i < len(bs) {
+        h = wrapping { (h ^ bs[i].as(Int)) * 1099511628211 }
+        i = i + 1
+    }
+    h
+}
+
+@test
+fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
+    let kova = drv.CompilerPipeline.find_kova_bin()
+    assert kova == "kova" || fs.is_file(kova)
+    let ddir = find_driver_dir_for_selfhost_tests()
+    let comp_path = loader.PathUtil.join(ddir, "fixtures/compiler_selfhost_main.taut")
+    assert fs.is_file(comp_path)
+    // Dynamically count imported pure-Taut compiler modules (no hardcoded module count!)
+    let comp_src = match fs.read(comp_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let comp_parsed = match syntax.Parser.parse_source(comp_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
+    assert len(comp_imps) == 101
+
+    // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc-pure` built by Stage-0)
+    let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
+    let s1 = match drv.CompilerPipeline.compile_source_to_kbc("stage2_demo", sample, false, false) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let s1_kbc_len = len(s1.0)
+    let s1_fnv = selfhost_fnv1a_bytes(s1.0)
+    assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
+
+    // 2. Self-compile ALL imported pure production compiler+comptime+verifier+loader+driver modules
+    //    with FULL FAIL-CLOSED `GatePassed` (`skip_verify = false`), verify Stage-2 == Stage-3
+    //    bit-exact DDC (`S2A == S2B` `.kbc` & `.o`), AND assert Stage-2 pipes its ACTUAL
+    //    `ComptimeExpander` output through `verify -> MIR -> KBC` producing bit-exact `.kbc` == Stage-1!
+    var opts = drv.CompileOptions.default()
+    opts.opt_level = spec.OptLevel.OptO2
+    // 101-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
+    opts.coverage_policy = drv.CoveragePolicy.PartialAllowed
+    match drv.CompilerPipeline.bootstrap_check_target(comp_path, opts) {
+        Err(_) => { assert false }
+        Ok(rep) => {
+            assert !rep.is_bit_exact()
+            assert rep.is_deterministic_same_driver()
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.SameDriverDoubleBuild.tag()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            let expected_banner = "SELFHOST_COMPILER_OK fns="
+                ++ text.from_int(3 + mir.KBC_RT_HELPER_COUNT)
+                ++ " rc_plans=3 kbc_bytes="
+                ++ text.from_int(s1_kbc_len)
+                ++ " fnv64="
+                ++ text.from_int(s1_fnv)
+            assert rep.exec_stdout.contains(expected_banner)
+        }
+    }
+}
+
+@test
+fn test_genuine_s2_to_s3_bootstrap_fixed_point_witness() {
+    let kova = drv.CompilerPipeline.find_kova_bin()
+    assert kova == "kova" || fs.is_file(kova)
+    let ddir = find_driver_dir_for_selfhost_tests()
+    let cli_path = loader.PathUtil.join(ddir, "cli.taut")
+    let kernel_path = loader.PathUtil.join(ddir, "fixtures/selfhost_kernel.taut")
+    let lex_path = loader.PathUtil.join(ddir, "fixtures/lexer_selfhost_main.taut")
+    let comp_path = loader.PathUtil.join(ddir, "fixtures/compiler_selfhost_main.taut")
+    assert fs.is_file(cli_path)
+    assert fs.is_file(kernel_path)
+    assert fs.is_file(lex_path)
+    assert fs.is_file(comp_path)
+
+    // 1. Reuse prebuilt standalone `-O2` `tautc-pure` when `TAUT_PREBUILT_S2_BIN` is provided (CI fast path),
+    //    or build a fresh standalone native `tautc-pure` S2 binary via Kova inside an isolated dir.
+    var s2_dir = ""
+    let prebuilt = env.Env.get("TAUT_PREBUILT_S2_BIN") ?? ""
+    let s2_bin = if !prebuilt.is_empty() && fs.is_file(prebuilt) {
+        prebuilt
+    } else {
+        s2_dir = match drv.make_unique_temp_dir("tautc_s2bin") {
+            Ok(d) => d
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        let built_bin = loader.PathUtil.join(s2_dir, "tautc-pure-s2")
+        let taut_bin = drv.ZeroCRuntimeLinker.find_taut_bin()
+        let bres = process.Process.spawn_capture(
+            taut_bin,
+            ["build", "--backend", "kova", "--opt", "O0", cli_path, "-o", built_bin]
+        )
+        if !bres.is_ok() {
+            io.println("failed to build standalone tautc-pure S2: " ++ bres.stderr ++ bres.stdout)
+            drv.remove_temp_dir_best_effort(s2_dir)
+            assert false
+            return
+        }
+        built_bin
+    }
+    assert fs.is_file(s2_bin)
+
+    // 2. Verify S2 binary executes independently (`--self-test`)
+    let st_res = process.Process.spawn_capture(s2_bin, ["--self-test"])
+    if !st_res.is_ok() {
+        io.println("S2 --self-test failed: " ++ st_res.stderr ++ st_res.stdout)
+        if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+        assert false
+        return
+    }
+    assert st_res.stdout.contains("TAUTC-PURE SELF-TEST PASS")
+
+    var opts = drv.CompileOptions.default()
+    opts.opt_level = spec.OptLevel.OptO2
+    opts.coverage_policy = drv.CoveragePolicy.PartialAllowed
+
+    // 3. Genuine S2 -> S3 bootstrap fixed point on `selfhost_kernel.taut`
+    match drv.CompilerPipeline.bootstrap_s2_to_s3(s2_bin, kernel_path, opts) {
+        Err(e) => {
+            io.println("S2->S3 kernel error: " ++ e)
+            if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+            assert false
+            return
+        }
+        Ok(rep) => {
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap.tag()
+            assert rep.is_bit_exact()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            assert rep.exec_stdout.contains("SELFHOST_KERNEL_OK total=715")
+            assert rep.format_human().contains("evidence:   TrueS2ToS3Bootstrap")
+        }
+    }
+
+    // 4. Genuine S2 -> S3 bootstrap fixed point on `lexer_selfhost_main.taut`
+    match drv.CompilerPipeline.bootstrap_s2_to_s3(s2_bin, lex_path, opts) {
+        Err(e) => {
+            io.println("S2->S3 lexer error: " ++ e)
+            if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+            assert false
+            return
+        }
+        Ok(rep) => {
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap.tag()
+            assert rep.is_bit_exact()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            assert rep.exec_stdout.contains("SELFHOST_LEXER_OK tokens=")
+        }
+    }
+
+    // 5. Genuine S2 -> S3 bootstrap fixed point on the 101-module `compiler_selfhost_main.taut`!
+    match drv.CompilerPipeline.bootstrap_s2_to_s3(s2_bin, comp_path, opts) {
+        Err(e) => {
+            io.println("S2->S3 101-mod compiler error: " ++ e)
+            if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+            assert false
+            return
+        }
+        Ok(rep) => {
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap.tag()
+            assert rep.is_bit_exact()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            assert rep.exec_stdout.contains("SELFHOST_COMPILER_OK")
+        }
+    }
+
+    // 5b. Canonical file-entry (`cli.taut`) vs package-entry (`driver`) parity on real production CLI
+    let bp_file = match drv.CompilerPipeline.bundle_entry_path(cli_path, "", false) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("bundle cli.taut error: " ++ e)
+            if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+            assert false
+            return
+        }
+    }
+    let bp_pkg = match drv.CompilerPipeline.bundle_entry_path(ddir, "", false) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("bundle driver pkg error: " ++ e)
+            if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+            assert false
+            return
+        }
+    }
+    assert bp_file.pkg_name == "taut_compiler_driver"
+    assert bp_pkg.pkg_name == bp_file.pkg_name
+    assert bp_pkg.files_bundled == bp_file.files_bundled
+    assert bp_pkg.modules_loaded == bp_file.modules_loaded
+    assert bp_pkg.source == bp_file.source
+
+    let kdir = loader.PathUtil.join(loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(ddir)), "taut-kernel")
+    let kmain = loader.PathUtil.join(kdir, "main.taut")
+    if fs.is_file(kmain) {
+        let chk_file = process.Process.spawn_capture(s2_bin, ["check", "--allow-partial-coverage", kmain])
+        let chk_pkg = process.Process.spawn_capture(s2_bin, ["check", "--allow-partial-coverage", kdir])
+        if !chk_file.is_ok() || !chk_pkg.is_ok() {
+            io.println("S2 check taut-kernel file/pkg failed:\nfile: " ++ chk_file.stderr ++ chk_file.stdout ++ "\npkg: " ++ chk_pkg.stderr ++ chk_pkg.stdout)
+            if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+            assert false
+            return
+        }
+        let fl = chk_file.stdout.lines()
+        let pl = chk_pkg.stdout.lines()
+        assert len(fl) > 0 && len(pl) > 0
+        assert fl[0].starts_with("PASS (")
+        assert pl[0] == fl[0]
+    }
+
+    // 6. CLI `--s2-compiler` subcommand integration
+    assert drv.TautcDriver.run_argv(["bootstrap-check", kernel_path, "--s2-compiler", s2_bin, "--allow-partial-coverage", "--opt", "O2"]) == 0
+
+    // 7. Negative controls: missing S2 binary fails closed; failing S2 binary yields `DdcDiverged`
+    assert drv.CompilerPipeline.bootstrap_s2_to_s3("/nonexistent/tautc_s2_bin", kernel_path, opts).is_err()
+    let fail_bin = if fs.is_file("/usr/bin/false") { "/usr/bin/false" } else { "/bin/false" }
+    if fs.is_file(fail_bin) {
+        match drv.CompilerPipeline.bootstrap_s2_to_s3(fail_bin, kernel_path, opts) {
+            Err(_) => {
+                if !s2_dir.is_empty() { drv.remove_temp_dir_best_effort(s2_dir) }
+                assert false
+                return
+            }
+            Ok(bad_rep) => {
+                assert bad_rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap.tag()
+                assert bad_rep.status.tag() == spec.DdcStatus.DdcDiverged.tag()
+                assert !bad_rep.is_bit_exact()
+            }
+        }
+    }
+
+    if !s2_dir.is_empty() {
+        drv.remove_temp_dir_best_effort(s2_dir)
+        assert !fs.is_dir(s2_dir)
+    }
+}

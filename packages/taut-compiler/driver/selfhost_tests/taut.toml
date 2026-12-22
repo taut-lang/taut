@@ -1,0 +1,9 @@
+[package]
+name = "taut_compiler_driver_selfhost_tests"
+version = "0.7.0"
+edition = "2026"
+description = "Heavy 98-module compiler self-hosting & S2->S3 bootstrap fixed-point E2E test suite (split from driver_test.taut for parallel CI execution)."
+
+[dependencies]
+taut_compiler = { path = "../.." }
+taut_compiler_driver = { path = ".." }
