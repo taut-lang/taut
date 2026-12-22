@@ -3,6 +3,7 @@
 // Embedded in `L0Env.ext.views`, atomically scrubbed via `L0Env.clear_facts_for_key`, fail-closed on `> 16` ops.
 
 import std.ffi
+import std.text
 import taut_compiler.syntax
 
 pub const MAX_CONTAINER_VIEW_OPS Int = 16
@@ -939,6 +940,9 @@ impl L0Verifier {
                                                 types,
                                                 0
                                             )
+                                            if short_v.match("Ok" | "Some") {
+                                                self.seed_wrapped_ret_payload(arena, sp.name, arm_env, types)
+                                            }
                                         }
                                         syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
                                             | syntax.PatKind.PatRange | syntax.PatKind.PatTuple
@@ -960,6 +964,81 @@ impl L0Verifier {
                             | syntax.PatKind.PatOr | syntax.PatKind.PatBind | syntax.PatKind.PatUnquote => { return None }
                     }
                     ai = v_inc(ai)
+                }
+            } else {
+                // Universal arm conjunction for `match result { Ok(v) => P, Err(_) => Q }` or
+                // `match result { Some(v) => P, None => Q }` when `ret_eid` is not a direct constructor:
+                // sound iff the match is exhaustive (no guards) and EVERY arm holds under a fresh
+                // unconstrained payload carrying only its statically verified type/record invariants.
+                var has_ok = false
+                var has_err = false
+                var has_some = false
+                var has_none = false
+                var has_wild = false
+                var all_valid = true
+                var acc = AtomicCheckRes.proved(ProofTier.TierL0Interval, "all match result arms proved", false)
+                var uai = 0
+                while uai < len(en.arms) {
+                    let arm = en.arms[uai]
+                    if arm.guard.is_some() {
+                        all_valid = false
+                        break
+                    }
+                    let pat = match arena_get_pat(arena, arm.pat) { Some(p) => p, None => { all_valid = false; break } }
+                    var arm_env = env.clone_env()
+                    match pat.kind {
+                        syntax.PatKind.PatWild => { has_wild = true }
+                        syntax.PatKind.PatVariant | syntax.PatKind.PatIdent => {
+                            let short_v = match pat.name.rfind(".") {
+                                Some(dp) => if v_inc(dp) < pat.name.len() { pat.name[v_inc(dp)..pat.name.len()] } else { pat.name }
+                                None => pat.name
+                            }
+                            if short_v == "Ok" { has_ok = true }
+                            else if short_v == "Err" { has_err = true }
+                            else if short_v == "Some" { has_some = true }
+                            else if short_v == "None" { has_none = true }
+                            else {
+                                all_valid = false
+                                break
+                            }
+                            if len(pat.sub_pats) == 1 {
+                                let sp = match arena_get_pat(arena, pat.sub_pats[0]) { Some(p) => p, None => { all_valid = false; break } }
+                                match sp.kind {
+                                    syntax.PatKind.PatWild => {}
+                                    syntax.PatKind.PatIdent => if !sp.name.is_empty() {
+                                        arm_env.set(sp.name, Interval.top())
+                                        if short_v.match("Ok" | "Some") {
+                                            self.seed_wrapped_ret_payload(arena, sp.name, arm_env, types)
+                                        }
+                                    }
+                                    syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
+                                        | syntax.PatKind.PatRange | syntax.PatKind.PatTuple
+                                        | syntax.PatKind.PatVariant | syntax.PatKind.PatRecord
+                                        | syntax.PatKind.PatOr | syntax.PatKind.PatBind
+                                        | syntax.PatKind.PatUnquote => {
+                                        all_valid = false
+                                        break
+                                    }
+                                }
+                            } else if len(pat.sub_pats) > 1 {
+                                all_valid = false; break
+                            }
+                        }
+                        syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
+                            | syntax.PatKind.PatRange | syntax.PatKind.PatTuple | syntax.PatKind.PatRecord
+                            | syntax.PatKind.PatOr | syntax.PatKind.PatBind | syntax.PatKind.PatUnquote => {
+                            all_valid = false; break
+                        }
+                    }
+                    let arm_res = self.verify_pred_expr(
+                        arena, arm.body, polarity, arm_env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                    )
+                    acc = combine_conj_status(acc, arm_res)
+                    uai = v_inc(uai)
+                }
+                let exh = has_wild || (has_ok && has_err) || (has_some && has_none)
+                if all_valid && exh {
+                    return Some(acc)
                 }
             }
         }
@@ -1035,13 +1114,24 @@ impl L0Verifier {
         if exit_assumed.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication on path", false)
         }
+        var eff_ret_iv = ret_iv
+        if allow_result && ret_eid.is_some() && depth < 6 {
+            if is_repr_unit_enum_name(self.active_ret_ty_name, types) {
+                exit_assumed.record_var_type_tags("result", true, false, false, false)
+            }
+            self.apply_ret_call_conditional_ensures(arena, ret_eid, exit_assumed, types)
+            let cr = exit_assumed.get("result")
+            if !cr.empty && !cr.is_top() {
+                eff_ret_iv = eff_ret_iv.intersect(cr)
+            }
+        }
         let fast = self.verify_pred_expr(
             arena,
             cons_eid,
             true,
             exit_assumed,
             ret_eid,
-            ret_iv,
+            eff_ret_iv,
             allow_result,
             types,
             v_inc(depth)
@@ -1086,5 +1176,140 @@ impl L0Verifier {
             }
         }
         fast
+    }
+
+    /// Seeds record field tags, nominal domains, and verified `where` invariants onto a fresh
+    /// `Ok(v)` / `Some(v)` binder from the enclosing function's resolved `Result`/`Option` inner type.
+    pub pure fn seed_wrapped_ret_payload(
+        self,
+        arena syntax.AstArena,
+        var_name Text,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        let enm = self.active_ret_elem_name
+        if enm.is_empty() { return }
+        if types.find_record(enm).is_some() {
+            self.seed_record_field_type_tags(arena, types, enm, var_name, env, 0)
+        }
+    }
+
+    /// Seeds `result.0`, `result.1`, ... element intervals/tags when returning a tuple literal `(e0, e1, ...)`.
+    pub pure fn seed_ret_tuple_elems(
+        inout self,
+        arena syntax.AstArena,
+        var_name Text,
+        rn syntax.ExprNode,
+        pre_env L0Env,
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) {
+        var ti = 0
+        while ti < len(rn.args) {
+            let ek = var_name ++ "." ++ text.from_int(ti)
+            let eiv = self.eval_expr_silent(arena, rn.args[ti], pre_env, types)
+            if !eiv.empty { env.set(ek, eiv) }
+            let is_int = expr_is_proven_int_in_env(arena, rn.args[ti], pre_env, 0)
+            let is_i64 = expr_is_proven_i64_in_env(arena, rn.args[ti], pre_env, 0)
+            if is_int || is_i64 { env.record_var_type_tags(ek, is_int, is_i64, false, false) }
+            match extract_ident_or_raw_in_env(arena, rn.args[ti], pre_env) {
+                Some(sk) => if list_has_text(pre_env.nominal_raw_vars, sk) { env.add_nominal_raw_var(ek) }
+                None => {}
+            }
+            self.seed_ret_record_fields(arena, ek, rn.args[ti], pre_env, env, types, v_inc(depth))
+            ti = v_inc(ti)
+        }
+    }
+
+    /// Instantiates verified conditional `ensures A => B` clauses on a returned method/fn call
+    /// inside an implication's `exit_assumed` environment iff substituted `A` is provably true.
+    pub pure fn apply_ret_call_conditional_ensures(
+        inout self,
+        arena syntax.AstArena,
+        ret_eid syntax.ExprId,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        let rn = match arena_get_expr(arena, ret_eid) { Some(n) => n, None => { return } }
+        if call_has_named_args(rn.arg_names) { return }
+        var qname = ""
+        var has_self = false
+        var decl_id = syntax.DeclId.none()
+        if rn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            let owner = match arena_get_expr(arena, rn.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let lt = self.lookup_active_var_ty(ln.text)
+                    if !lt.is_empty() { lt } else { ln.text }
+                } else { self.infer_l0_ty_name(arena, rn.lhs, types, 0) }
+                None => ""
+            }
+            if !owner.is_empty() {
+                match types.find_method(owner, rn.text) {
+                    Some(mi) => {
+                        qname = owner ++ "." ++ rn.text
+                        has_self = mi.has_self
+                        decl_id = mi.decl_id
+                    }
+                    None => {}
+                }
+            }
+        } else if rn.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            match arena_get_expr(arena, rn.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match types.find_fn(cn.text) {
+                        Some(fs) => {
+                            qname = cn.text
+                            decl_id = fs.decl_id
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        if qname.is_empty() || !list_has_text(self.verified_ensures_fns, qname)
+            || list_has_text(self.failed_ensures_fns, qname) { return }
+        let md = match arena_get_decl(arena, decl_id) { Some(d) => d, None => { return } }
+        var snames List[Text] = ["result"]
+        var sexprs List[syntax.ExprId] = [syntax.ExprId.none()]
+        var pi = 0
+        var ai = 0
+        while pi < len(md.params) {
+            let pnm = md.params[pi].name
+            if has_self && pi == 0 && pnm == "self" {
+                if expr_is_pure_subst_arg(arena, rn.lhs, env, 0) {
+                    snames.push("self")
+                    sexprs.push(rn.lhs)
+                }
+            } else if ai < len(rn.args) {
+                if expr_is_pure_subst_arg(arena, rn.args[ai], env, 0) {
+                    snames.push(pnm)
+                    sexprs.push(rn.args[ai])
+                }
+                ai = v_inc(ai)
+            }
+            pi = v_inc(pi)
+        }
+        if !helper_decl_requires_satisfied(arena, md, snames, sexprs, env) { return }
+        var ci = 0
+        while ci < len(md.clauses) {
+            let cid = md.clauses[ci]
+            let is_ens = if ci < len(md.clause_kinds) { md.clause_kinds[ci] == "ensures" }
+            else { classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() }
+            if is_ens {
+                match arena_get_expr(arena, cid) {
+                    Some(ce) => if ce.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+                        var neg_env = env.clone_env()
+                        refine_env_from_cond_subst(arena, ce.lhs, false, snames, sexprs, [], [], neg_env, 0)
+                        if neg_env.is_unreachable() {
+                            refine_env_from_cond_subst(arena, ce.rhs, true, snames, sexprs, [], [], env, 0)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ci = v_inc(ci)
+        }
     }
 }

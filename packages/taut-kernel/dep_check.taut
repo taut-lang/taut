@@ -118,15 +118,27 @@ impl LocalCtx {
         LocalCtx { entries = empty }
     }
 
-    pub pure fn push_var(inout self, fv FVarId, name Text, ty TermId) {
+    pub pure fn push_var(inout self, fv FVarId, name Text, ty TermId)
+        ensures self.entries.len() == old(self.entries.len()) + 1
+    {
         self.entries.push(LocalEntry { fv, name, ty, val = None })
     }
 
-    pub pure fn push_let(inout self, fv FVarId, name Text, ty TermId, val TermId) {
+    pub pure fn push_let(inout self, fv FVarId, name Text, ty TermId, val TermId)
+        ensures self.entries.len() == old(self.entries.len()) + 1
+    {
         self.entries.push(LocalEntry { fv, name, ty, val = Some(val) })
     }
 
-    pub pure fn lookup(self, fv FVarId) Option[LocalEntry] {
+    pub pure fn lookup(self, fv FVarId) Option[LocalEntry]
+        ensures match result {
+        Some(_) => self.entries.len() > 0
+        None => true
+    }
+    {
+        if self.entries.len() == 0 {
+            return None
+        }
         var i = self.entries.len()
         while i > 0 {
             i = step_dec(i)
@@ -136,6 +148,21 @@ impl LocalCtx {
         }
         None
     }
+}
+
+pure fn filter_dep_entries(xs List[DepEnvEntry], name Text) List[DepEnvEntry] {
+    var kept List[DepEnvEntry] = []
+    let n = xs.len()
+    var i = 0
+    while i < n
+        invariant kept.len() <= i && i >= 0 && i <= n && n == xs.len()
+    {
+        if xs[i].name != name {
+            kept.push(xs[i])
+        }
+        i = i + 1
+    }
+    kept
 }
 
 pure fn list_contains_int(xs List[Int], target Int) Bool {
@@ -190,14 +217,24 @@ impl DepKernel {
         }
     }
 
-    pub pure fn fresh_fvar(inout self) FVarId {
+    pub pure fn fresh_fvar(inout self) FVarId
+        ensures result.raw() >= 1 && self.next_fv >= 2
+    {
         let cur = if self.next_fv >= 1 { self.next_fv } else { 1 }
         let id = FVarId.from(cur)
-        self.next_fv = step_inc(cur)
+        self.next_fv = if cur < KERNEL_I64_MAX { cur + 1 } else { cur }
         id
     }
 
-    pub pure fn find_entry(self, name Text) Option[DepEnvEntry] {
+    pub pure fn find_entry(self, name Text) Option[DepEnvEntry]
+        ensures match result {
+        Some(_) => self.entries.len() > 0
+        None => true
+    }
+    {
+        if self.entries.len() == 0 {
+            return None
+        }
         let n = self.entries.len()
         var i = 0
         while i < n {
@@ -209,27 +246,27 @@ impl DepKernel {
         None
     }
 
-    pub pure fn has_entry(self, name Text) Bool {
+    pub pure fn has_entry(self, name Text) Bool
+        ensures self.entries.len() == 0 => !result
+    {
+        if self.entries.len() == 0 {
+            return false
+        }
         match self.find_entry(name) {
             Some(_) => true
             None => false
         }
     }
 
-    pub pure fn remove_entry(inout self, name Text) {
-        var kept List[DepEnvEntry] = []
-        let n = self.entries.len()
-        var i = 0
-        while i < n {
-            if self.entries[i].name != name {
-                kept.push(self.entries[i])
-            }
-            i = step_inc(i)
-        }
-        self.entries = kept
+    pub pure fn remove_entry(inout self, name Text)
+        ensures self.next_fv == old(self.next_fv) && self.max_fuel == old(self.max_fuel)
+    {
+        self.entries = filter_dep_entries(self.entries, name)
     }
 
-    pub pure fn set_entry_subsingleton(inout self, name Text, flag Bool) {
+    pub pure fn set_entry_subsingleton(inout self, name Text, flag Bool)
+        ensures self.entries.len() == old(self.entries.len())
+    {
         let n = self.entries.len()
         var i = 0
         while i < n {
@@ -257,12 +294,16 @@ impl DepKernel {
         }
     }
 
-    pub pure fn mk_type0(inout self) TermId {
+    pub pure fn mk_type0(inout self) TermId
+        ensures self.terms.nodes.len() >= 1 && self.levels.nodes.len() >= 1
+    {
         let one = self.levels.one()
         self.terms.mk_sort(one)
     }
 
-    pub pure fn mk_type_u(inout self, lv LevelId) TermId {
+    pub pure fn mk_type_u(inout self, lv LevelId) TermId
+        ensures self.terms.nodes.len() >= 1 && self.levels.nodes.len() >= 1
+    {
         let s = self.levels.succ(lv)
         self.terms.mk_sort(s)
     }
@@ -273,10 +314,19 @@ impl DepKernel {
 
     pub pure fn whnf(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[TermId, KernelErr]
         requires fuel >= 0
+        ensures match result {
+        Ok(_) => fuel > 0
+        Err(_) => true
+    }
     {
+        if fuel == 0 {
+            return Err(KernelErr.new(FuelExhausted, "WHNF reduction exceeded fuel limit"))
+        }
         var cur = tid
         var rem = fuel
-        while rem > 0 {
+        while rem > 0
+            invariant rem >= 0
+        {
             rem = step_dec(rem)
             let nd = self.terms.node(cur)
             if nd.tag == Let {
@@ -512,6 +562,10 @@ impl DepKernel {
 
     pub pure fn is_def_eq(inout self, ctx LocalCtx, a TermId, b TermId, fuel Int) Result[Bool, KernelErr]
         requires fuel >= 0
+        ensures match result {
+        Ok(_) => fuel > 0
+        Err(_) => true
+    }
     {
         if fuel == 0 {
             return Err(KernelErr.new(FuelExhausted, "is_def_eq exceeded fuel limit"))
@@ -591,7 +645,10 @@ impl DepKernel {
             if !eq_f {
                 return Ok(false)
             }
-            return self.is_def_eq(ctx, na.t1, nb.t1, next_fuel)
+            match self.is_def_eq(ctx, na.t1, nb.t1, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => { return Ok(v) }
+            }
         }
         if na.tag == Pi && nb.tag == Pi {
             let eq_dom = match self.is_def_eq(ctx, na.t0, nb.t0, next_fuel) {
@@ -607,7 +664,10 @@ impl DepKernel {
             let fv_t = self.terms.mk_fvar(fv)
             let ba = self.terms.subst(na.t1, 0, fv_t, 0)
             let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
-            return self.is_def_eq(ctx2, ba, bb, next_fuel)
+            match self.is_def_eq(ctx2, ba, bb, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => { return Ok(v) }
+            }
         }
         if na.tag == Lam && nb.tag == Lam {
             let eq_dom = match self.is_def_eq(ctx, na.t0, nb.t0, next_fuel) {
@@ -623,7 +683,10 @@ impl DepKernel {
             let fv_t = self.terms.mk_fvar(fv)
             let ba = self.terms.subst(na.t1, 0, fv_t, 0)
             let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
-            return self.is_def_eq(ctx2, ba, bb, next_fuel)
+            match self.is_def_eq(ctx2, ba, bb, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => { return Ok(v) }
+            }
         }
         // Eta expansion: `λ x:T. body ≡ f` iff `body[x] ≡ f x`
         if na.tag == Lam {
@@ -633,7 +696,10 @@ impl DepKernel {
             let fv_t = self.terms.mk_fvar(fv)
             let ba = self.terms.subst(na.t1, 0, fv_t, 0)
             let app_b = self.terms.mk_app(bw, fv_t)
-            return self.is_def_eq(ctx2, ba, app_b, next_fuel)
+            match self.is_def_eq(ctx2, ba, app_b, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => { return Ok(v) }
+            }
         }
         if nb.tag == Lam {
             let fv = self.fresh_fvar()
@@ -642,7 +708,10 @@ impl DepKernel {
             let fv_t = self.terms.mk_fvar(fv)
             let app_a = self.terms.mk_app(aw, fv_t)
             let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
-            return self.is_def_eq(ctx2, app_a, bb, next_fuel)
+            match self.is_def_eq(ctx2, app_a, bb, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => { return Ok(v) }
+            }
         }
         if na.tag == Fix && nb.tag == Fix {
             if na.idx != nb.idx {
@@ -661,7 +730,10 @@ impl DepKernel {
             let fv_t = self.terms.mk_fvar(fv)
             let ba = self.terms.subst(na.t1, 0, fv_t, 0)
             let bb = self.terms.subst(nb.t1, 0, fv_t, 0)
-            return self.is_def_eq(ctx2, ba, bb, next_fuel)
+            match self.is_def_eq(ctx2, ba, bb, next_fuel) {
+                Err(e) => { return Err(e) }
+                Ok(v) => { return Ok(v) }
+            }
         }
 
         Ok(false)
@@ -673,6 +745,10 @@ impl DepKernel {
 
     pub pure fn infer_sort(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[LevelId, KernelErr]
         requires fuel >= 0
+        ensures match result {
+        Ok(_) => fuel > 0
+        Err(_) => true
+    }
     {
         if fuel == 0 {
             return Err(KernelErr.new(FuelExhausted, "infer_sort exceeded fuel"))
@@ -696,6 +772,10 @@ impl DepKernel {
 
     pub pure fn infer_type(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[TermId, KernelErr]
         requires fuel >= 0
+        ensures match result {
+        Ok(_) => fuel > 0
+        Err(_) => true
+    }
     {
         if fuel == 0 {
             return Err(KernelErr.new(FuelExhausted, "infer_type exceeded fuel"))
@@ -719,10 +799,12 @@ impl DepKernel {
                     None => Err(KernelErr.new(UnboundBVar, "unknown free variable #" ++ text.from_int(nd.idx)))
                 }
             }
-            Const => self.infer_named_ref(nd.name, nd.levels)
-            Ind => self.infer_named_ref(nd.name, nd.levels)
-            Ctor => self.infer_named_ref(nd.name, nd.levels)
-            Rec => self.infer_named_ref(nd.name, nd.levels)
+            Const | Ind | Ctor | Rec => {
+                match self.infer_named_ref(nd.name, nd.levels) {
+                    Err(e) => Err(e)
+                    Ok(t) => Ok(t)
+                }
+            }
             App => {
                 let f_ty = match self.infer_type(ctx, nd.t0, next_fuel) {
                     Err(e) => { return Err(e) }
@@ -829,7 +911,15 @@ impl DepKernel {
         }
     }
 
-    pure fn infer_named_ref(inout self, name Text, args List[LevelId]) Result[TermId, KernelErr] {
+    pure fn infer_named_ref(inout self, name Text, args List[LevelId]) Result[TermId, KernelErr]
+        ensures match result {
+        Ok(_) => self.entries.len() > 0
+        Err(_) => true
+    }
+    {
+        if self.entries.len() == 0 {
+            return Err(KernelErr.new(UnknownConst, "unknown constant `" ++ name ++ "`"))
+        }
         match self.find_entry(name) {
             None => Err(KernelErr.new(UnknownConst, "unknown constant `" ++ name ++ "`"))
             Some(entry) => {
@@ -857,7 +947,14 @@ impl DepKernel {
         fuel Int
     ) Result[Bool, KernelErr]
         requires fuel >= 0
+        ensures match result {
+        Ok(_) => fuel > 0
+        Err(_) => true
+    }
     {
+        if fuel == 0 {
+            return Err(KernelErr.new(FuelExhausted, "check_type exceeded fuel"))
+        }
         let inferred = match self.infer_type(ctx, term, fuel) {
             Err(e) => { return Err(e) }
             Ok(t) => t
@@ -882,7 +979,12 @@ impl DepKernel {
         name Text,
         level_params List[Text],
         ty TermId
-    ) Result[Bool, KernelErr] {
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => self.entries.len() >= 1
+        Err(_) => true
+    }
+    {
         if self.has_entry(name) {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate declaration `" ++ name ++ "`"))
         }
@@ -912,7 +1014,12 @@ impl DepKernel {
         Ok(true)
     }
 
-    pub pure fn add_def(inout self, decl DepDefInput) Result[Bool, KernelErr] {
+    pub pure fn add_def(inout self, decl DepDefInput) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => self.entries.len() >= 1
+        Err(_) => true
+    }
+    {
         if self.has_entry(decl.name) {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate declaration `" ++ decl.name ++ "`"))
         }

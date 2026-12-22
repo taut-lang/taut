@@ -86,6 +86,11 @@ pure fn method_is_known_pure_observer(name Text, frames List[FnFrameSummary]) Bo
         | "to_int" | "to_text" | "abs" | "neg" | "add" | "sub" | "mul"
         | "pow" | "div_rem" | "zero" | "one" | "trim" | "to_bytes"
         | "push_int" | "push_line" | "finish"
+        | "as_str" | "as_int" | "as_bool" | "as_float" | "as_arr" | "as_obj"
+        | "get" | "get_str" | "get_int" | "get_bool" | "get_float" | "get_arr" | "get_obj"
+        | "is_null" | "is_str" | "is_int" | "is_bool" | "is_arr" | "is_obj"
+        | "keys" | "has" | "stringify" | "parse" | "object" | "array"
+        | "find" | "rfind" | "replace_all" | "lines" | "trim_start" | "trim_end" | "to_lower" | "to_upper"
     ) {
         return false
     }

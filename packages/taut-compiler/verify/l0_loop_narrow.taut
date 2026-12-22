@@ -53,6 +53,23 @@ impl L0Verifier {
             }
             ri = v_inc(ri)
         }
+        var lri = 0
+        while lri < len(body_env.ext.local_rel_le) {
+            let rb = body_env.ext.local_rel_le[lri]
+            let r_iv = body_env.get(rb.rhs)
+            if !r_iv.empty && r_iv.hi < VERIFY_I64_MAX {
+                match v_checked_add(r_iv.hi, rb.max_diff) {
+                    Some(lim) => {
+                        let l_iv = body_env.get(rb.lhs)
+                        if !l_iv.empty && lim < l_iv.hi {
+                            body_env.set(rb.lhs, l_iv.refine_le(lim))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            lri = v_inc(lri)
+        }
         discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
         var has_out = false
         var out_env = in_env.clone_env()

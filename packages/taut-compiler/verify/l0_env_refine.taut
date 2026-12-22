@@ -96,7 +96,7 @@ pub pure fn refine_env_from_cond(
     }
 
     // Form 0: `@ffi.repr(...)` unit enum equality/disequality (`c == Enum.Var`, `Enum.Var != c`)
-    if refine_repr_enum_cmp(arena, cn.lhs, cn.rhs, op_tag, env) {
+    if refine_repr_enum_cmp(arena, cn.lhs, cn.rhs, op_tag, env) || refine_old_len_cond(arena, cn, op_tag, env) {
         return
     }
 
@@ -293,27 +293,13 @@ pub pure fn refine_env_from_cond(
         None => {}
     }
 
-    // Form 1d: `len(a) == len(b)` (and negated `!(len(a) != len(b))`) -> share canonical eq_len witness!
-    if op_tag == syntax.BinOpKind.BinEq.tag() {
-        match extract_len_target_name(arena, cn.lhs) {
-            Some(a1) => {
-                match extract_len_target_name(arena, cn.rhs) {
-                    Some(a2) => {
-                        if a1 != a2 {
-                            let tok = if a1 < a2 { "#eqlen:" ++ a1 ++ ":" ++ a2 } else { "#eqlen:" ++ a2 ++ ":" ++ a1 }
-                            env.add_eq_len(tok, a1)
-                            env.add_eq_len(tok, a2)
-                            let both = env.get_len(a1).intersect(env.get_len(a2))
-                            env.set_len(a1, both)
-                            env.set_len(a2, both)
-                            return
-                        }
-                    }
-                    None => {}
-                }
-            }
+    // Form 1d: `len(a) == len(b)` / `len(a) != len(b)`
+    match extract_len_target_name(arena, cn.lhs) {
+        Some(a1) => match extract_len_target_name(arena, cn.rhs) {
+            Some(a2) => if refine_len_eq_ne_pair(a1, a2, op_tag, env) { return }
             None => {}
         }
+        None => {}
     }
 
     // Form 1c: `len(arr) op const_int` (e.g. `len(buf) >= 28`, `len(t.args) > 0`, `!(len(slots) < 1)`)
@@ -753,6 +739,7 @@ pub pure fn extract_ident_or_raw_in_env(
         return expr_arr_key_in_env(arena, en.lhs, env)
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+        if resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some() { return None }
         return expr_arr_key_in_env(arena, en.lhs, env)
     }
     None
@@ -806,6 +793,9 @@ pub pure fn eval_const_int_in_env(
             None => {}
         }
         return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+        return eval_enum_tag_const_in_env(arena, eid, env, depth)
     }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
         match eval_const_int_in_env(arena, en.lhs, env, v_inc(depth)) {
@@ -1140,6 +1130,10 @@ impl L0Verifier {
             self.seed_record_field_type_tags(arena, types, self.active_ret_ty_name, "result", env, 0)
         }
         let rn = match arena_get_expr(arena, ret_eid) { Some(n) => n, None => { return } }
+        if rn.kind.tag() == syntax.ExprKind.ExTuple.tag() {
+            self.seed_ret_tuple_elems(arena, var_name, rn, pre_env, env, types, depth)
+            return
+        }
         if rn.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
             self.seed_record_lit_fields(arena, var_name, ret_eid, pre_env, env, types, depth)
             var fi = 0
@@ -1156,6 +1150,10 @@ impl L0Verifier {
                     )
                 }
                 fi = v_inc(fi)
+            }
+            if depth == 0 && var_name == "result" && !self.active_ret_ty_name.is_empty()
+                && types.find_record(self.active_ret_ty_name).is_some() {
+                self.seed_record_field_type_tags(arena, types, self.active_ret_ty_name, "result", env, 0)
             }
             return
         }

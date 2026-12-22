@@ -41,16 +41,17 @@ pub enum AuditStatus {
 
 impl AuditStatus {
     @deny(wildcard_match)
-    pub pure fn from_result(res CheckResult) AuditStatus {
-        match VerdictTag.from_tag(res.verdict.raw()) {
-            Some(tag) => {
-                match tag {
-                    VerdictTag.Verified => AuditStatus.Verified
-                    VerdictTag.Rejected => AuditStatus.Rejected
-                    VerdictTag.Tampered => AuditStatus.Tampered
-                }
-            }
-            None => AuditStatus.Rejected
+    pub pure fn from_result(res CheckResult) AuditStatus
+        ensures res.verdict.raw() == VerdictTag.Verified.tag() => result.tag() == AuditStatus.Verified.tag()
+        ensures res.verdict.raw() == VerdictTag.Tampered.tag() => result.tag() == AuditStatus.Tampered.tag()
+        ensures (res.verdict.raw() != VerdictTag.Verified.tag() && res.verdict.raw() != VerdictTag.Tampered.tag()) => result.tag() == AuditStatus.Rejected.tag()
+    {
+        if res.verdict.raw() == VerdictTag.Verified.tag() {
+            AuditStatus.Verified
+        } else if res.verdict.raw() == VerdictTag.Tampered.tag() {
+            AuditStatus.Tampered
+        } else {
+            AuditStatus.Rejected
         }
     }
 
@@ -437,7 +438,12 @@ impl LayerRole {
         }
     }
 
-    pub pure fn from_layer_name(layer Text) LayerRole {
+    pub pure fn from_layer_name(layer Text) LayerRole
+        ensures layer.len() == 0 => result.tag() == LayerRole.Unknown.tag()
+    {
+        if layer.len() == 0 {
+            return LayerRole.Unknown
+        }
         match CanonicalLayer.parse(layer) {
             Some(canon) => canon.role()
             None => LayerRole.Unknown
@@ -785,16 +791,38 @@ pub record EndpointCoverageSummary {
 }
 
 impl EndpointCoverageSummary {
-    pub pure fn safety_lowering_endpoint(self) Option[ProofEndpoint] {
-        self.safety_lowering_ep.to_option()
+    pub pure fn safety_lowering_endpoint(self) Option[ProofEndpoint]
+        ensures match result {
+        Some(_) => self.safety_lowering_ep.tag() != OptionalEndpoint.None.tag()
+        None => true
+    }
+    {
+        if self.safety_lowering_ep.tag() == OptionalEndpoint.None.tag() {
+            return None
+        }
+        match self.safety_lowering_ep.to_option() {
+            Some(ep) => Some(ep)
+            None => None
+        }
     }
 
     pub pure fn safety_lowering_verdict(self) CoverageVerdict {
         self.safety_lowering_verdict
     }
 
-    pub pure fn functional_spec_endpoint(self) Option[ProofEndpoint] {
-        self.functional_spec_ep.to_option()
+    pub pure fn functional_spec_endpoint(self) Option[ProofEndpoint]
+        ensures match result {
+        Some(_) => self.functional_spec_ep.tag() != OptionalEndpoint.None.tag()
+        None => true
+    }
+    {
+        if self.functional_spec_ep.tag() == OptionalEndpoint.None.tag() {
+            return None
+        }
+        match self.functional_spec_ep.to_option() {
+            Some(ep) => Some(ep)
+            None => None
+        }
     }
 
     pub pure fn functional_spec_verdict(self) CoverageVerdict {
@@ -917,7 +945,12 @@ impl PropertyEndpoint {
         k PropertyKind,
         epo Option[ProofEndpoint],
         sk PropertySolverKind
-    ) Result[PropertyEndpoint, KernelErr] {
+    ) Result[PropertyEndpoint, KernelErr]
+        ensures match result {
+        Ok(pe) => pe.proved_endpoint.tag() != OptionalEndpoint.Process.tag()
+        Err(_) => true
+    }
+    {
         if is_blank_text(rid) || has_outer_whitespace(rid) || is_blank_text(fnm) || has_outer_whitespace(fnm) {
             return Err(KernelErr.new(InvalidFormat, "blank `root_id`/`fn_name`"))
         }
@@ -938,7 +971,20 @@ impl PropertyEndpoint {
     pub pure fn unproved(root_id Text, fn_name Text, kind PropertyKind) PropertyEndpoint {
         PropertyEndpoint { root_id, fn_name, kind, proved_endpoint = OptionalEndpoint.None, solver_kind = PropertySolverKind.Unproved }
     }
-    pub pure fn endpoint_option(self) Option[ProofEndpoint] { self.proved_endpoint.to_option() }
+    pub pure fn endpoint_option(self) Option[ProofEndpoint]
+        ensures match result {
+        Some(_) => self.proved_endpoint.tag() != OptionalEndpoint.None.tag()
+        None => true
+    }
+    {
+        if self.proved_endpoint.tag() == OptionalEndpoint.None.tag() {
+            return None
+        }
+        match self.proved_endpoint.to_option() {
+            Some(ep) => Some(ep)
+            None => None
+        }
+    }
     pub pure fn is_proved(self) Bool { self.solver_kind.is_proved() && self.proved_endpoint.is_some() }
     pub pure fn to_json_value(self) json.JsonValue {
         let ep_j = match self.proved_endpoint.to_option() { Some(ep) => json.JStr(ep.label()), None => json.JNull }
@@ -946,7 +992,12 @@ impl PropertyEndpoint {
         .set("kind", json.JStr(self.kind.label())).set("proved_endpoint", ep_j).set("solver_kind", json.JStr(self.solver_kind.label()))
     }
     @deny(wildcard_match)
-    pub pure fn from_json(obj json.JsonValue) Result[PropertyEndpoint, KernelErr] {
+    pub pure fn from_json(obj json.JsonValue) Result[PropertyEndpoint, KernelErr]
+        ensures match result {
+        Ok(pe) => pe.proved_endpoint.tag() != OptionalEndpoint.Process.tag()
+        Err(_) => true
+    }
+    {
         if !json_is_object(obj) { return Err(KernelErr.new(InvalidFormat, "`property_endpoints` entry not object")) }
         let rid = get_req_nonblank_str(obj, "root_id", "`property_endpoints`")?
         let fnm = get_req_nonblank_str(obj, "fn_name", "`property_endpoints`")?
@@ -960,9 +1011,17 @@ impl PropertyEndpoint {
             json.JStr(s) => Some(ProofEndpoint.parse(s) ?? return Err(KernelErr.new(InvalidFormat, "invalid `proved_endpoint` `" ++ s ++ "`")))
             json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => { return Err(KernelErr.new(InvalidFormat, "`proved_endpoint` must be string/null")) }
         }
-        PropertyEndpoint.try_new(rid, fnm, k, epo, sk)
+        match PropertyEndpoint.try_new(rid, fnm, k, epo, sk) {
+            Ok(pe) => Ok(pe)
+            Err(e) => Err(e)
+        }
     }
-    pub pure fn parse_list(val json.JsonValue) Result[List[PropertyEndpoint], KernelErr] {
+    pub pure fn parse_list(val json.JsonValue) Result[List[PropertyEndpoint], KernelErr]
+        ensures match result {
+        Ok(xs) => xs.len() >= 0
+        Err(_) => true
+    }
+    {
         let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints` not array"))
         var out List[PropertyEndpoint] = []; var seen List[Text] = []; var i = 0
         while i < arr.len() {
@@ -974,7 +1033,15 @@ impl PropertyEndpoint {
         }
         Ok(out)
     }
-    pub pure fn query_by_root_id(eps List[PropertyEndpoint], root_id Text) Option[PropertyEndpoint] {
+    pub pure fn query_by_root_id(eps List[PropertyEndpoint], root_id Text) Option[PropertyEndpoint]
+        ensures match result {
+        Some(_) => eps.len() > 0
+        None => true
+    }
+    {
+        if eps.len() == 0 {
+            return None
+        }
         var i = 0
         while i < eps.len() {
             if eps[i].root_id == root_id { return Some(eps[i]) }

@@ -199,7 +199,9 @@ pure fn skip_comment_or_string(s Text, pos Int) (Int, Int) {
     // Line comment `// ...`
     if b == 47 && b1 == 47 {
         var p = step_inc(step_inc(pos))
-        while p < n && s.byte_at(p) != 10 {
+        while p < n && s.byte_at(p) != 10
+            invariant p >= 0
+        {
             p = step_inc(p)
         }
         return (p, 0)
@@ -208,7 +210,9 @@ pure fn skip_comment_or_string(s Text, pos Int) (Int, Int) {
     if b == 47 && b1 == 42 {
         var p = step_inc(step_inc(pos))
         var nls = 0
-        while p < n {
+        while p < n
+            invariant p >= 0 && nls >= 0
+        {
             if s.byte_at(p) == 10 {
                 nls = step_inc(nls)
             }
@@ -224,7 +228,9 @@ pure fn skip_comment_or_string(s Text, pos Int) (Int, Int) {
         let quote = b
         var p = step_inc(pos)
         var nls = 0
-        while p < n {
+        while p < n
+            invariant p >= 0 && nls >= 0
+        {
             let c = s.byte_at(p)
             if c == 10 {
                 nls = step_inc(nls)
@@ -256,7 +262,9 @@ pure fn skip_balanced(s Text, pos Int, open_b Int, close_b Int) (Int, Int) {
     var p = step_inc(pos)
     var depth = 1
     var nls = 0
-    while p < n && depth > 0 {
+    while p < n && depth > 0
+        invariant p >= 0 && depth >= 0 && nls >= 0
+    {
         let (np, cnl) = skip_comment_or_string(s, p)
         if np > p {
             nls = sum2_capped(nls, cnl)
@@ -276,10 +284,14 @@ pure fn skip_balanced(s Text, pos Int, open_b Int, close_b Int) (Int, Int) {
     (p, nls)
 }
 
-pure fn read_word_end(s Text, pos Int) Int {
+pure fn read_word_end(s Text, pos Int) Int
+    ensures result >= 0
+{
     let n = s.len()
-    var p = pos
-    while p < n && is_ident_char(s.byte_at(p)) {
+    var p = if pos >= 0 { pos } else { 0 }
+    while p < n && is_ident_char(s.byte_at(p))
+        invariant p >= 0
+    {
         p = step_inc(p)
     }
     p
@@ -287,9 +299,11 @@ pure fn read_word_end(s Text, pos Int) Int {
 
 pure fn skip_ws_and_comments(s Text, pos Int) (Int, Int) {
     let n = s.len()
-    var p = pos
+    var p = if pos >= 0 { pos } else { 0 }
     var nls = 0
-    while p < n {
+    while p < n
+        invariant p >= 0 && nls >= 0
+    {
         let (np, cnl) = skip_comment_or_string(s, p)
         if np > p && (s.byte_at(p) == 47) {
             nls = sum2_capped(nls, cnl)
@@ -407,7 +421,9 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
     var pending_test = false
     var pending_skip_fn = false
 
-    while p < n {
+    while p < n
+        invariant p >= 0 && line >= 1
+    {
         let (np, cnl) = skip_comment_or_string(src, p)
         if np > p {
             line = sum2_capped(line, cnl)
@@ -484,7 +500,7 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                 // Scan header between `)` and the top-level function body `{` for return type & `ensures`.
                 // Skips balanced `{ ... }` belonging to contract expressions (`if c { a } else { b }`,
                 // `match x { ... }`, `forall i Int { ... }`, `exists`, record literals).
-                var h = after_params
+                var h = if after_params >= 0 { after_params } else { 0 }
                 var has_ensures = false
                 var in_clause = false
                 var prev_hdr_word = ""
@@ -492,7 +508,9 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                 var ret_is_bool = false
                 var saw_ret_word = false
                 var found_brace = -1
-                while h < n {
+                while h < n
+                    invariant h >= 0
+                {
                     let (nh, hcnl) = skip_comment_or_string(src, h)
                     if nh > h {
                         cur_line = sum2_capped(cur_line, hcnl)
@@ -511,7 +529,7 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                             || prev_hdr_word == "match")
                         {
                             cur_line = sum2_capped(cur_line, blk_nls)
-                            h = after_blk
+                            h = if after_blk >= 0 { after_blk } else { 0 }
                             prev_hdr_word = ""
                             continue
                         }
@@ -520,12 +538,12 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                     } else if hc == 40 {
                         let (nh2, bnl) = skip_balanced(src, h, 40, 41)
                         cur_line = sum2_capped(cur_line, bnl)
-                        h = nh2
+                        h = if nh2 >= 0 { nh2 } else { 0 }
                         prev_hdr_word = ""
                     } else if hc == 91 {
                         let (nh2, bnl) = skip_balanced(src, h, 91, 93)
                         cur_line = sum2_capped(cur_line, bnl)
-                        h = nh2
+                        h = if nh2 >= 0 { nh2 } else { 0 }
                         prev_hdr_word = ""
                     } else if is_ident_start(hc) {
                         let hw_end = read_word_end(src, h)
@@ -631,11 +649,15 @@ pure fn expr_can_precede_binary_op(prev_sig Int, prev_word Text) Bool {
     is_ident_char(prev_sig) || prev_sig == 41 || prev_sig == 93
 }
 
-pure fn find_line_end(s Text, pos Int, limit Int) Int {
+pure fn find_line_end(s Text, pos Int, limit Int) Int
+    ensures result >= 0
+{
     let n = s.len()
     let hi = if limit < n { limit } else { n }
-    var p = pos
-    while p < hi {
+    var p = if pos >= 0 { pos } else { 0 }
+    while p < hi
+        invariant p >= 0
+    {
         if s.byte_at(p) == 10 {
             break
         }
@@ -650,7 +672,9 @@ pure fn find_line_end(s Text, pos Int, limit Int) Int {
 pure fn text_contains_word(s Text, target Text) Bool {
     let n = s.len()
     var p = 0
-    while p < n {
+    while p < n
+        invariant p >= 0
+    {
         let (np, _) = skip_comment_or_string(s, p)
         if np > p {
             p = np
@@ -679,7 +703,9 @@ pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
     }
     // Trim trailing whitespace & comments backwards line by line
     var end = body_hi
-    while end > body_lo {
+    while end > body_lo
+        invariant end >= body_lo && end <= body_hi
+    {
         let prev = step_dec(end)
         if is_ws(src.byte_at(prev)) {
             end = prev
@@ -692,7 +718,9 @@ pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
     }
     // Find start of the last line inside the body
     var line_start = end
-    while line_start > body_lo {
+    while line_start > body_lo
+        invariant line_start >= body_lo && line_start <= end
+    {
         let prev = step_dec(line_start)
         if src.byte_at(prev) == 10 {
             break
@@ -722,10 +750,12 @@ pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
         }
     }
     // Ensure balanced parens/brackets on the single-line tail expression and no trailing `=` assignment
-    var k = ts
+    var k = if ts >= 0 { ts } else { 0 }
     var pdepth = 0
     var bdepth = 0
-    while k < te {
+    while k < te
+        invariant k >= 0 && pdepth >= 0 && bdepth >= 0
+    {
         let (nk, _) = skip_comment_or_string(src, k)
         if nk > k {
             k = nk
@@ -797,7 +827,7 @@ impl SpecMutator {
         var prev_word = ""
 
         while p < end && emitted < cap
-            invariant next_id >= 1 && emitted >= 0
+            invariant next_id >= 1 && emitted >= 0 && p >= 0
         {
             let (np, cnl) = skip_comment_or_string(src, p)
             if np > p {
@@ -836,7 +866,7 @@ impl SpecMutator {
                     if q < end && src.byte_at(q) == 123 {
                         let (after_blk, bnl) = skip_balanced(src, q, 123, 125)
                         line = sum2_capped(sum2_capped(line, qnl), bnl)
-                        p = after_blk
+                        p = if after_blk >= 0 { after_blk } else { 0 }
                     } else {
                         p = find_line_end(src, w_end, end)
                     }
@@ -848,11 +878,13 @@ impl SpecMutator {
                 // Operator 4: CondNegate (`if <cond> {` -> `if !(<cond>) {`)
                 if word == "if" && prev_sig != 46 && emitted < cap {
                     let (c_start, cnl0) = skip_ws_and_comments(src, w_end)
-                    var c_pos = c_start
+                    var c_pos = if c_start >= 0 { c_start } else { 0 }
                     var pdepth = 0
                     var bdepth = 0
                     var found_open = -1
-                    while c_pos < end {
+                    while c_pos < end
+                        invariant c_pos >= 0 && pdepth >= 0 && bdepth >= 0
+                    {
                         let (nc, _) = skip_comment_or_string(src, c_pos)
                         if nc > c_pos {
                             c_pos = nc
@@ -879,7 +911,8 @@ impl SpecMutator {
                         if cond_txt.len() > 0 && !text_contains_word(cond_txt, "let") {
                             let repl = "!(" ++ cond_txt ++ ")"
                             let msrc = splice_source(src, cs, ce, repl)
-                            let safe_ln = if sum2_capped(line, cnl0) >= 1 { sum2_capped(line, cnl0) } else { 1 }
+                            let cand_ln = sum2_capped(line, cnl0)
+                            let safe_ln = if cand_ln >= 1 { cand_ln } else { 1 }
                             out.push(SpecMutant {
                                     id = MutantId.from(next_id),
                                     file,
@@ -965,7 +998,9 @@ impl SpecMutator {
             // Operator 3: ConstPerturb (standalone decimal integer literals)
             if is_digit(b) && prev_sig != 46 {
                 var d_end = p
-                while d_end < end && is_digit(src.byte_at(d_end)) {
+                while d_end < end && is_digit(src.byte_at(d_end))
+                    invariant d_end >= 0
+                {
                     d_end = step_inc(d_end)
                 }
                 let next_b = safe_byte(src, d_end)
@@ -1226,13 +1261,18 @@ impl SpecMutator {
     }
 
     /// Generates deterministic mutants across all `ensures`-bearing functions in `src`.
-    pub pure fn generate(self, file Text, src Text) List[SpecMutant] {
+    pub pure fn generate(self, file Text, src Text) List[SpecMutant]
+        ensures src.len() == 0 => result.len() == 0
+    {
+        if src.len() == 0 {
+            return []
+        }
         let spans = find_ensures_fn_bodies(src)
         var all List[SpecMutant] = []
         var next_id = 1
         var i = 0
         while i < spans.len()
-            invariant next_id >= 1 && i >= 0
+            invariant next_id >= 1 && i >= 0 && src.len() > 0
         {
             let ms = self.mutate_body(file, src, spans[i], next_id)
             var j = 0
@@ -1324,7 +1364,23 @@ impl SpecMutateScorer {
         SpecMutateScorer { schema_version = 1 }
     }
 
-    pub pure fn score(self, target Text, outcomes List[MutantOutcome]) SpecMutateReport {
+    pub pure fn score(self, target Text, outcomes List[MutantOutcome]) SpecMutateReport
+        ensures outcomes.len() == 0 => result.killed == 0
+        ensures outcomes.len() == 0 => result.survived == 0
+        ensures outcomes.len() == 0 => result.skipped == 0
+    {
+        if outcomes.len() == 0 {
+            return SpecMutateReport {
+                target,
+                total_mutants = 0,
+                killed = 0,
+                survived = 0,
+                skipped = 0,
+                score_pct = PctTenths.from(1000),
+                functions = [],
+                outcomes = [],
+            }
+        }
         var fn_names List[Text] = []
         var fn_killed List[Int] = []
         var fn_survived List[Int] = []
@@ -1336,7 +1392,7 @@ impl SpecMutateScorer {
 
         var i = 0
         while i < outcomes.len()
-            invariant i >= 0 && total_killed >= 0 && total_survived >= 0 && total_skipped >= 0
+            invariant i >= 0 && total_killed >= 0 && total_survived >= 0 && total_skipped >= 0 && outcomes.len() > 0
         {
             let o = outcomes[i]
             var idx = find_fn_idx(fn_names, o.fn_name)
@@ -1372,7 +1428,9 @@ impl SpecMutateScorer {
 
         var fn_summaries List[FnMutateSummary] = []
         var k = 0
-        while k < fn_names.len() && k < fn_killed.len() && k < fn_survived.len() && k < fn_skipped.len() {
+        while k < fn_names.len() && k < fn_killed.len() && k < fn_survived.len() && k < fn_skipped.len()
+            invariant outcomes.len() > 0
+        {
             let fk = clamp_nonneg(fn_killed[k])
             let fs = clamp_nonneg(fn_survived[k])
             let fsk = clamp_nonneg(fn_skipped[k])
@@ -1412,7 +1470,15 @@ impl SpecMutateScorer {
         }
     }
 
-    pub pure fn score_json(self, raw_json Text) Result[SpecMutateReport, KernelErr] {
+    pub pure fn score_json(self, raw_json Text) Result[SpecMutateReport, KernelErr]
+        ensures match result {
+        Ok(rep) => rep.total_mutants >= 0 && raw_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if raw_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON is empty"))
+        }
         let root = match json.JsonValue.parse(raw_json) {
             Err(e) => {
                 return Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON parse error: " ++ e.message))
@@ -1435,7 +1501,7 @@ impl SpecMutateScorer {
         var outcomes List[MutantOutcome] = []
         var i = 0
         while i < arr.len()
-            invariant i >= 0
+            invariant i >= 0 && raw_json.len() > 0
         {
             let obj = arr[i]
             let raw_id = json_nonneg_int(obj, "id")
@@ -1455,20 +1521,33 @@ impl SpecMutateScorer {
             })
             i = step_inc(i)
         }
-        Ok(self.score(target, outcomes))
+        if raw_json.len() > 0 {
+            Ok(self.score(target, outcomes))
+        } else {
+            Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON is empty"))
+        }
     }
 }
 
 impl SpecMutateReport {
-    pub pure fn has_weak_specs(self) Bool {
+    pub pure fn has_weak_specs(self) Bool
+        ensures self.functions.len() == 0 => !result
+    {
+        if self.functions.len() == 0 {
+            return false
+        }
         var i = 0
-        while i < self.functions.len() {
+        var weak = false
+        while i < self.functions.len()
+            invariant self.functions.len() > 0
+        {
             if self.functions[i].strength == ContractStrength.Weak {
-                return true
+                weak = true
+                break
             }
             i = step_inc(i)
         }
-        false
+        weak
     }
 
     pub pure fn render_table(self) Text {

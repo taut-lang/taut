@@ -43,7 +43,9 @@ pub record TermArena {
 }
 
 impl TermArena {
-    pub pure fn new() TermArena {
+    pub pure fn new() TermArena
+        ensures result.nodes.len() == 1
+    {
         var nodes List[TermNode] = []
         let empty_lv List[LevelId] = []
         // Slot 0 is canonical `Sort(0)` (`Prop`).
@@ -60,7 +62,9 @@ impl TermArena {
         TermArena { nodes }
     }
 
-    pub pure fn node(self, id TermId) TermNode {
+    pub pure fn node(self, id TermId) TermNode
+        ensures result.t0.raw() >= 0 && result.t1.raw() >= 0 && result.t2.raw() >= 0
+    {
         let i = id.raw()
         if i >= 0 && i < self.nodes.len() {
             self.nodes[i]
@@ -69,7 +73,10 @@ impl TermArena {
         }
     }
 
-    pure fn alloc(inout self, n TermNode) TermId {
+    pure fn alloc(inout self, n TermNode) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let id = TermId.from(self.nodes.len())
         self.nodes.push(n)
         id
@@ -79,7 +86,10 @@ impl TermArena {
         TermId.from(0)
     }
 
-    pub pure fn mk_sort(inout self, level LevelId) TermId {
+    pub pure fn mk_sort(inout self, level LevelId) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
                 tag = Sort,
@@ -95,6 +105,8 @@ impl TermArena {
 
     pub pure fn mk_bvar(inout self, idx Int) TermId
         requires idx >= 0
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
     {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
@@ -109,7 +121,10 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_fvar(inout self, fv FVarId) TermId {
+    pub pure fn mk_fvar(inout self, fv FVarId) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
                 tag = FVar,
@@ -123,7 +138,10 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_const(inout self, name Text, levels List[LevelId]) TermId {
+    pub pure fn mk_const(inout self, name Text, levels List[LevelId]) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         self.alloc(TermNode {
                 tag = Const,
                 idx = 0,
@@ -136,12 +154,18 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_c(inout self, name Text) TermId {
+    pub pure fn mk_c(inout self, name Text) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let empty_lv List[LevelId] = []
         self.mk_const(name, empty_lv)
     }
 
-    pub pure fn mk_ind(inout self, name Text, levels List[LevelId]) TermId {
+    pub pure fn mk_ind(inout self, name Text, levels List[LevelId]) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         self.alloc(TermNode {
                 tag = Ind,
                 idx = 0,
@@ -154,7 +178,10 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_ctor(inout self, name Text, levels List[LevelId]) TermId {
+    pub pure fn mk_ctor(inout self, name Text, levels List[LevelId]) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         self.alloc(TermNode {
                 tag = Ctor,
                 idx = 0,
@@ -167,7 +194,10 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_rec(inout self, name Text, levels List[LevelId]) TermId {
+    pub pure fn mk_rec(inout self, name Text, levels List[LevelId]) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         self.alloc(TermNode {
                 tag = Rec,
                 idx = 0,
@@ -180,7 +210,10 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_app(inout self, func TermId, arg TermId) TermId {
+    pub pure fn mk_app(inout self, func TermId, arg TermId) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
                 tag = App,
@@ -194,7 +227,12 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_apps(inout self, func TermId, args List[TermId]) TermId {
+    pub pure fn mk_apps(inout self, func TermId, args List[TermId]) TermId
+        ensures args.len() == 0 => result.raw() == func.raw()
+    {
+        if args.len() == 0 {
+            return func
+        }
         var cur = func
         let n = args.len()
         var i = 0
@@ -205,7 +243,10 @@ impl TermArena {
         cur
     }
 
-    pub pure fn mk_lam(inout self, name Text, ty TermId, body TermId) TermId {
+    pub pure fn mk_lam(inout self, name Text, ty TermId, body TermId) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
                 tag = Lam,
@@ -219,7 +260,10 @@ impl TermArena {
         })
     }
 
-    pub pure fn mk_pi(inout self, name Text, ty TermId, body TermId) TermId {
+    pub pure fn mk_pi(inout self, name Text, ty TermId, body TermId) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
                 tag = Pi,
@@ -234,12 +278,17 @@ impl TermArena {
     }
 
     /// Non-dependent arrow `dom -> cod` (`Pi("_", dom, shift(cod, 0, 1))`).
-    pub pure fn mk_arrow(inout self, dom TermId, cod TermId) TermId {
+    pub pure fn mk_arrow(inout self, dom TermId, cod TermId) TermId
+        ensures result.raw() >= 0
+    {
         let shifted = self.shift(cod, 0, 1, 0)
         self.mk_pi("_", dom, shifted)
     }
 
-    pub pure fn mk_let(inout self, name Text, ty TermId, val TermId, body TermId) TermId {
+    pub pure fn mk_let(inout self, name Text, ty TermId, val TermId, body TermId) TermId
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
+    {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
                 tag = Let,
@@ -255,6 +304,8 @@ impl TermArena {
 
     pub pure fn mk_fix(inout self, name Text, rec_arg Int, ty TermId, body TermId) TermId
         requires rec_arg >= 0
+        ensures self.nodes.len() == old(self.nodes.len()) + 1
+        ensures result.raw() == old(self.nodes.len())
     {
         let empty_lv List[LevelId] = []
         self.alloc(TermNode {
@@ -273,6 +324,7 @@ impl TermArena {
     /// When `delta == 0`, returns `tid` identically (preserving identity `shift(0, d, t) == t`).
     pub pure fn shift(inout self, tid TermId, cutoff Int, delta Int, depth Int) TermId
         requires cutoff >= 0 && delta >= 0
+        ensures (delta == 0 || depth > 256) => result.raw() == tid.raw()
     {
         if delta == 0 || depth > 256 {
             return tid
@@ -326,6 +378,7 @@ impl TermArena {
     /// Capture-avoiding De Bruijn substitution (`instantiate_at`): replaces `BVar(target)` with `repl`.
     pub pure fn subst(inout self, tid TermId, target Int, repl TermId, depth Int) TermId
         requires target >= 0
+        ensures depth > 256 => result.raw() == tid.raw()
     {
         if depth > 256 {
             return tid
@@ -380,6 +433,7 @@ impl TermArena {
     /// Abstracts `FVar(fv)` back into `BVar(target)`.
     pub pure fn abstract_fvar(inout self, tid TermId, fv FVarId, target Int, depth Int) TermId
         requires target >= 0
+        ensures depth > 256 => result.raw() == tid.raw()
     {
         if depth > 256 {
             return tid
@@ -443,7 +497,9 @@ impl TermArena {
         params List[Text],
         args List[LevelId],
         depth Int
-    ) TermId {
+    ) TermId
+        ensures (depth > 256 || params.len() == 0) => result.raw() == tid.raw()
+    {
         if depth > 256 || params.len() == 0 {
             return tid
         }
@@ -502,7 +558,9 @@ impl TermArena {
     }
 
     /// Splits `App(...App(f, a0)..., an)` into `(f, [a0, ..., an])`.
-    pub pure fn split_app(self, tid TermId) (TermId, List[TermId]) {
+    pub pure fn split_app(self, tid TermId) (TermId, List[TermId])
+        ensures result.0.raw() >= 0
+    {
         var rev List[TermId] = []
         var cur = tid
         var guard = 0
@@ -535,7 +593,9 @@ impl TermArena {
         }
     }
 
-    pub pure fn contains_const(self, tid TermId, target Text, depth Int) Bool {
+    pub pure fn contains_const(self, tid TermId, target Text, depth Int) Bool
+        ensures depth > 256 => !result
+    {
         if depth > 256 {
             return false
         }
@@ -562,7 +622,9 @@ impl TermArena {
         }
     }
 
-    pub pure fn contains_fvar(self, tid TermId, fv FVarId, depth Int) Bool {
+    pub pure fn contains_fvar(self, tid TermId, fv FVarId, depth Int) Bool
+        ensures depth > 256 => !result
+    {
         if depth > 256 {
             return false
         }
@@ -584,49 +646,55 @@ impl TermArena {
         }
     }
 
-    pub pure fn struct_eq(self, inout levels LevelArena, a TermId, b TermId, depth Int) Bool {
-        if a.raw() == b.raw() {
-            return true
-        }
+    pub pure fn struct_eq(self, inout levels LevelArena, a TermId, b TermId, depth Int) Bool
+        ensures depth > 128 => !result
+    {
         if depth > 128 {
             return false
         }
-        let na = self.node(a)
-        let nb = self.node(b)
-        match self.as_named_ref(a) {
-            Some((name_a, lv_a)) => {
-                match self.as_named_ref(b) {
-                    Some((name_b, lv_b)) => {
-                        return name_a == name_b && levels.eq_list(lv_a, lv_b)
+        var ans = false
+        if a.raw() == b.raw() {
+            ans = true
+        } else {
+            let na = self.node(a)
+            let nb = self.node(b)
+            var handled = false
+            match self.as_named_ref(a) {
+                Some((name_a, lv_a)) => {
+                    handled = true
+                    match self.as_named_ref(b) {
+                        Some((name_b, lv_b)) => {
+                            ans = name_a == name_b && levels.eq_list(lv_a, lv_b)
+                        }
+                        None => { ans = false }
                     }
-                    None => { return false }
+                }
+                None => {}
+            }
+            if !handled && na.tag == nb.tag {
+                ans = match na.tag {
+                    Sort => levels.eq_norm(na.level, nb.level)
+                    BVar => na.idx == nb.idx
+                    FVar => na.idx == nb.idx
+                    Const => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+                    Ind => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+                    Ctor => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+                    Rec => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
+                    App => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                        && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+                    Lam => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                        && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+                    Pi => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                        && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+                    Let => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                        && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
+                        && self.struct_eq(levels, na.t2, nb.t2, step_inc(depth))
+                    Fix => na.idx == nb.idx && self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
+                        && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
                 }
             }
-            None => {}
         }
-        if na.tag != nb.tag {
-            return false
-        }
-        match na.tag {
-            Sort => levels.eq_norm(na.level, nb.level)
-            BVar => na.idx == nb.idx
-            FVar => na.idx == nb.idx
-            Const => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
-            Ind => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
-            Ctor => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
-            Rec => na.name == nb.name && levels.eq_list(na.levels, nb.levels)
-            App => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
-                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
-            Lam => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
-                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
-            Pi => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
-                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
-            Let => self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
-                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
-                && self.struct_eq(levels, na.t2, nb.t2, step_inc(depth))
-            Fix => na.idx == nb.idx && self.struct_eq(levels, na.t0, nb.t0, step_inc(depth))
-                && self.struct_eq(levels, na.t1, nb.t1, step_inc(depth))
-        }
+        ans
     }
 }
 
@@ -635,13 +703,17 @@ pure fn subst_level_list(
     xs List[LevelId],
     params List[Text],
     args List[LevelId]
-) List[LevelId] {
+) List[LevelId]
+    ensures result.len() == xs.len()
+{
     var out List[LevelId] = []
     let n = xs.len()
     var i = 0
-    while i < n {
+    while i < n
+        invariant out.len() == i && i >= 0 && i <= n
+    {
         out.push(levels.subst_params(xs[i], params, args, 0))
-        i = step_inc(i)
+        i = i + 1
     }
     out
 }

@@ -144,7 +144,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
     if op_tag == syntax.BinOpKind.BinLe.tag() {
         match v_checked_sub(0, dp.offset) {
             Some(req) => {
-                match env.best_diff_le(dp.lhs, dp.rhs) {
+                match env.best_local_or_rel_le(dp.lhs, dp.rhs) {
                     Some(act) => {
                         if act <= req {
                             let fk = KernelProofBridge.certify_diff_farkas(dp.lhs, dp.rhs, act, req)
@@ -156,7 +156,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
                 }
                 match v_checked_sub(dp.offset, 1) {
                     Some(contra_lim) => {
-                        match env.best_diff_le(dp.rhs, dp.lhs) {
+                        match env.best_local_or_rel_le(dp.rhs, dp.lhs) {
                             Some(rev) => {
                                 if rev <= contra_lim {
                                     return Some(AtomicCheckRes.refuted("relational invariant contradicts <= bound"))
@@ -173,7 +173,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
     } else if op_tag == syntax.BinOpKind.BinLt.tag() {
         match v_checked_sub(-1, dp.offset) {
             Some(req) => {
-                match env.best_diff_le(dp.lhs, dp.rhs) {
+                match env.best_local_or_rel_le(dp.lhs, dp.rhs) {
                     Some(act) => {
                         if act <= req {
                             let fk = KernelProofBridge.certify_diff_farkas(dp.lhs, dp.rhs, act, req)
@@ -183,7 +183,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
                     }
                     None => {}
                 }
-                match env.best_diff_le(dp.rhs, dp.lhs) {
+                match env.best_local_or_rel_le(dp.rhs, dp.lhs) {
                     Some(rev) => {
                         if rev <= dp.offset {
                             return Some(AtomicCheckRes.refuted("relational invariant contradicts < bound"))
@@ -195,7 +195,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
             None => {}
         }
     } else if op_tag == syntax.BinOpKind.BinGe.tag() {
-        match env.best_diff_le(dp.rhs, dp.lhs) {
+        match env.best_local_or_rel_le(dp.rhs, dp.lhs) {
             Some(act) => {
                 if act <= dp.offset {
                     let fk = KernelProofBridge.certify_diff_farkas(dp.rhs, dp.lhs, act, dp.offset)
@@ -207,7 +207,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
         }
         match v_checked_sub(-1, dp.offset) {
             Some(contra_lim) => {
-                match env.best_diff_le(dp.lhs, dp.rhs) {
+                match env.best_local_or_rel_le(dp.lhs, dp.rhs) {
                     Some(fwd) => {
                         if fwd <= contra_lim {
                             return Some(AtomicCheckRes.refuted("relational invariant contradicts >= bound"))
@@ -221,7 +221,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
     } else if op_tag == syntax.BinOpKind.BinGt.tag() {
         match v_checked_sub(dp.offset, 1) {
             Some(req) => {
-                match env.best_diff_le(dp.rhs, dp.lhs) {
+                match env.best_local_or_rel_le(dp.rhs, dp.lhs) {
                     Some(act) => {
                         if act <= req {
                             let fk = KernelProofBridge.certify_diff_farkas(dp.rhs, dp.lhs, act, req)
@@ -236,7 +236,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
         }
         match v_checked_sub(0, dp.offset) {
             Some(contra_lim) => {
-                match env.best_diff_le(dp.lhs, dp.rhs) {
+                match env.best_local_or_rel_le(dp.lhs, dp.rhs) {
                     Some(fwd) => {
                         if fwd <= contra_lim {
                             return Some(AtomicCheckRes.refuted("relational invariant contradicts > bound"))
@@ -250,11 +250,11 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
     } else if op_tag == syntax.BinOpKind.BinEq.tag() {
         match v_checked_sub(0, dp.offset) {
             Some(req_fwd) => {
-                let fwd_ok = match env.best_diff_le(dp.lhs, dp.rhs) {
+                let fwd_ok = match env.best_local_or_rel_le(dp.lhs, dp.rhs) {
                     Some(a) => a <= req_fwd
                     None => false
                 }
-                let rev_ok = match env.best_diff_le(dp.rhs, dp.lhs) {
+                let rev_ok = match env.best_local_or_rel_le(dp.rhs, dp.lhs) {
                     Some(b) => b <= dp.offset
                     None => false
                 }
@@ -333,8 +333,9 @@ pure fn is_definitely_reflexive_param_type(
             }
             false
         }
+        TyKind.TyEnum => st.is_repr_unit_enum(types)
         TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
-            | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => false
+            | TyKind.TyRecord | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => false
     }
 }
 
@@ -908,10 +909,11 @@ impl L0Verifier {
                         }
                         match diff.as_diff_pair() {
                             Some(dp) => {
+                                let dp_mut_param = (lin_env.is_mutated(dp.lhs) && self.is_active_param(key_root_ident(dp.lhs)))
+                                    || (lin_env.is_mutated(dp.rhs) && self.is_active_param(key_root_ident(dp.rhs)))
                                 let rel_env = if allow_result && (dp.lhs == "$result" || dp.rhs == "$result") {
                                     env_with_res
-                                } else if allow_result
-                                    && (lin_env.is_mutated(dp.lhs) || lin_env.is_mutated(dp.rhs)) {
+                                } else if allow_result && dp_mut_param {
                                     self.active_entry_env
                                 } else {
                                     lin_env
@@ -1048,6 +1050,14 @@ impl L0Verifier {
                 None => {}
             }
             None => {}
+        }
+
+        // 3b. Direct flow-sensitive `local_rel_le` fallback for mutated loop variables (`p >= pos`)
+        if lin_int_ok {
+            match self.check_direct_local_rel_pred(arena, en.lhs, en.rhs, op_tag, lin_env, ret_eid, allow_result) {
+                Some(lr_res) => { return lr_res }
+                None => {}
+            }
         }
 
         // 4. Symbolic length comparison (`idx < len(arr)` / `idx <= len(arr)` / `result < len(arr)`)

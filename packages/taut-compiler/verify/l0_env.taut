@@ -75,6 +75,14 @@ pub pure fn env_key_overlaps(a Text, b Text) Bool {
         let r = match a.find(".") { Some(p) => a[0..p], None => a }
         return b.contains("|" ++ r ++ "|") || b.contains("|" ++ r ++ ".")
     }
+    if a.starts_with("#len:") && !b.starts_with("#") && a.len() > 5 {
+        let inner = a[5..a.len()]
+        return env_key_is_or_under(inner, b) || env_key_is_or_under(b, inner)
+    }
+    if b.starts_with("#len:") && !a.starts_with("#") && b.len() > 5 {
+        let inner = b[5..b.len()]
+        return env_key_is_or_under(inner, a) || env_key_is_or_under(a, inner)
+    }
     env_key_is_or_under(a, b) || env_key_is_or_under(b, a)
 }
 
@@ -864,6 +872,15 @@ impl L0Env {
                     j = v_inc(j)
                 }
             }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn has_any_eq_len_idx(self, idx_var Text) Bool {
+        var i = 0
+        while i < len(self.eq_len) {
+            if self.eq_len[i].idx_var == idx_var { return true }
             i = v_inc(i)
         }
         false

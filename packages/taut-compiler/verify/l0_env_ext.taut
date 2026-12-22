@@ -1356,6 +1356,9 @@ pub pure fn expr_is_proven_int_in_env(
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" && len(en.args) == 0)
                     || (en.text == "byte_at" && len(en.args) == 1)
+                    || (en.text == "tag" && len(en.args) == 0
+                    && (resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
+                        || expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))))
                     || (en.text == "raw" && len(en.args) == 0
                     && env.allows_raw_identity(arena, en.lhs)
                     && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth)))

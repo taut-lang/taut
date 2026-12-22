@@ -110,10 +110,14 @@ record CanonPair {
     pub val_raw Text
 }
 
-pure fn canon_scan_string(s Text, start Int) Int {
+pure fn canon_scan_string(s Text, start Int) Int
+    ensures result >= 0
+{
     let n = s.len()
-    var p = step_inc(start)
-    while p < n {
+    var p = if start >= 0 { step_inc(start) } else { 0 }
+    while p < n
+        invariant p >= 0
+    {
         let b = s.byte_at(p)
         if b == 92 {
             p = step_inc(step_inc(p))
@@ -126,10 +130,14 @@ pure fn canon_scan_string(s Text, start Int) Int {
     n
 }
 
-pure fn canon_skip_ws(s Text, pos Int) Int {
+pure fn canon_skip_ws(s Text, pos Int) Int
+    ensures result >= 0
+{
     let n = s.len()
-    var p = pos
-    while p < n {
+    var p = if pos >= 0 { pos } else { 0 }
+    while p < n
+        invariant p >= 0
+    {
         let b = s.byte_at(p)
         if b == 32 || b == 9 || b == 10 || b == 13 {
             p = step_inc(p)
@@ -145,7 +153,7 @@ pure fn canon_skip_ws(s Text, pos Int) Int {
 pure fn canonical_json_at(s Text, pos Int, depth Int) (Text, Int) {
     let n = s.len()
     let p0 = canon_skip_ws(s, pos)
-    if p0 >= n || depth > 64 {
+    if p0 >= n || depth < 0 || depth > 64 {
         return ("", p0)
     }
     let ch = s.byte_at(p0)
@@ -163,7 +171,9 @@ pure fn canonical_json_at(s Text, pos Int, depth Int) (Text, Int) {
             tb.push_byte(93)
             return (tb.finish(), step_inc(p))
         }
-        while p < n {
+        while p < n
+            invariant p >= 0
+        {
             let (elem, np) = canonical_json_at(s, p, step_inc(depth))
             if !first {
                 tb.push_byte(44)
@@ -190,7 +200,9 @@ pure fn canonical_json_at(s Text, pos Int, depth Int) (Text, Int) {
             return ("{}", step_inc(p))
         }
         var pairs List[CanonPair] = []
-        while p < n {
+        while p < n
+            invariant p >= 0
+        {
             if s.byte_at(p) != 34 {
                 break
             }
@@ -205,10 +217,13 @@ pure fn canonical_json_at(s Text, pos Int, depth Int) (Text, Int) {
             let (v_raw, np) = canonical_json_at(s, p, step_inc(depth))
             pairs.push(CanonPair { key_raw = k_raw, val_raw = v_raw })
             var j = pairs.len()
-            while j > 1 {
+            while j > 1
+                invariant j >= 1
+            {
                 let prev_idx = wrapping { j - 2 }
                 let cur_idx = wrapping { j - 1 }
-                if prev_idx >= 0 && cur_idx < pairs.len() && pairs[prev_idx].key_raw > pairs[cur_idx].key_raw {
+                if prev_idx >= 0 && cur_idx >= 0 && prev_idx < pairs.len() && cur_idx < pairs.len()
+                    && pairs[prev_idx].key_raw > pairs[cur_idx].key_raw {
                     let tmp = pairs[prev_idx]
                     pairs[prev_idx] = pairs[cur_idx]
                     pairs[cur_idx] = tmp
@@ -244,7 +259,9 @@ pure fn canonical_json_at(s Text, pos Int, depth Int) (Text, Int) {
     }
     // Primitive (number, true, false, null)
     var end = p0
-    while end < n {
+    while end < n
+        invariant end >= 0
+    {
         let b = s.byte_at(end)
         if b == 44 || b == 93 || b == 125 || b == 32 || b == 9 || b == 10 || b == 13 {
             break
@@ -341,6 +358,7 @@ pub record AuditReport {
 impl AuditReport {
     pub pure fn ok(format Text, total Int, verified Int) AuditReport
         requires total >= 0 && verified >= 0
+        ensures result.total == total && result.verified == verified
     {
         AuditReport {
             format,
@@ -352,6 +370,7 @@ impl AuditReport {
 
     pub pure fn fail(format Text, total Int, verified Int, res CheckResult) AuditReport
         requires total >= 0 && verified >= 0
+        ensures result.total == total && result.verified == verified
     {
         AuditReport {
             format,
@@ -361,8 +380,18 @@ impl AuditReport {
         }
     }
 
-    pub pure fn status(self) AuditStatus {
-        AuditStatus.from_result(self.result)
+    pub pure fn status(self) AuditStatus
+        ensures self.result.verdict.raw() == VerdictTag.Verified.tag() => result.tag() == AuditStatus.Verified.tag()
+        ensures self.result.verdict.raw() == VerdictTag.Tampered.tag() => result.tag() == AuditStatus.Tampered.tag()
+        ensures (self.result.verdict.raw() != VerdictTag.Verified.tag() && self.result.verdict.raw() != VerdictTag.Tampered.tag()) => result.tag() == AuditStatus.Rejected.tag()
+    {
+        if self.result.verdict.raw() == VerdictTag.Verified.tag() {
+            AuditStatus.Verified
+        } else if self.result.verdict.raw() == VerdictTag.Tampered.tag() {
+            AuditStatus.Tampered
+        } else {
+            AuditStatus.Rejected
+        }
     }
 
     pub pure fn to_json(self) Text {
@@ -413,11 +442,9 @@ impl ReceiptAuditor {
     /// `SHA-256("taut-dep-kernel-cert-v1\x00" || compact_json(decls))`.
     pub pure fn compute_dep_bundle_sha256(decls json.JsonValue) Text {
         let decls_str = decls.stringify()
-        let raw_cap = wrapping { 32 + decls_str.len() }
-        let cap = if raw_cap >= 0 { raw_cap } else { 0 }
-        var buf = Bytes.new(cap)
+        var buf = Bytes.new(64)
         buf.push_text(DEP_KERNEL_CERT_FORMAT)
-        buf.push(0.as(UInt8))
+        buf.push(0u8)
         buf.push_text(decls_str)
         crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(buf))
     }
@@ -454,17 +481,13 @@ impl ReceiptAuditor {
         .stringify()
     }
 
-    /// Auto-detects bundle format and audits a JSON proof bundle fail-closed.
-    pub pure fn audit_json(self, raw_json Text) AuditReport {
-        self.audit_json_with_mode(raw_json, false)
-    }
-
-    /// Strict-gate fail-closed JSON audit (rejects `NO_OBLIGATIONS` / `unspec_pub_fns` on receipts).
-    pub pure fn audit_json_strict(self, raw_json Text) AuditReport {
-        self.audit_json_with_mode(raw_json, true)
-    }
-
-    pure fn audit_json_with_mode(self, raw_json Text, strict Bool) AuditReport {
+    pure fn audit_json_with_mode(self, raw_json Text, strict Bool) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+        ensures raw_json.len() == 0 => result.verified == 0
+    {
+        if raw_json.len() == 0 {
+            return AuditReport.fail("unknown", 0, 0, CheckResult.rejected(InvalidFormat, "empty JSON proof bundle"))
+        }
         match validate_strict_json_syntax(raw_json) {
             Err(e) => {
                 return AuditReport.fail("unknown", 0, 0, CheckResult.rejected(e.code, e.detail))
@@ -506,6 +529,22 @@ impl ReceiptAuditor {
             0,
             CheckResult.rejected(InvalidFormat, "unsupported proof bundle format `" ++ fmt ++ "`")
         )
+    }
+
+    /// Auto-detects bundle format and audits a JSON proof bundle fail-closed.
+    pub pure fn audit_json(self, raw_json Text) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+        ensures raw_json.len() == 0 => result.verified == 0
+    {
+        self.audit_json_with_mode(raw_json, false)
+    }
+
+    /// Strict-gate fail-closed JSON audit (rejects `NO_OBLIGATIONS` / `unspec_pub_fns` on receipts).
+    pub pure fn audit_json_strict(self, raw_json Text) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+        ensures raw_json.len() == 0 => result.verified == 0
+    {
+        self.audit_json_with_mode(raw_json, true)
     }
 
     // ---------------------------------------------------------------------
@@ -1146,12 +1185,16 @@ impl ReceiptAuditor {
     // ---------------------------------------------------------------------
 
     /// Audits a `taut-receipt-v1` JSON object fail-closed (`receipt_coverage.taut`).
-    pub pure fn audit_verification_receipt(self, root json.JsonValue) AuditReport {
+    pub pure fn audit_verification_receipt(self, root json.JsonValue) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
         ReceiptCoverageAuditor.audit_receipt(root)
     }
 
     /// Strict-gate fail-closed `taut-receipt-v1` audit (`blocks_strict_gate` enforced).
-    pub pure fn audit_verification_receipt_strict(self, root json.JsonValue) AuditReport {
+    pub pure fn audit_verification_receipt_strict(self, root json.JsonValue) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
         ReceiptCoverageAuditor.audit_receipt_strict(root)
     }
 }

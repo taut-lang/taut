@@ -192,7 +192,15 @@ pub record TrustConeInput {
 }
 
 impl TrustConeInput {
-    pub pure fn from_json(raw_json Text) Result[TrustConeInput, KernelErr] {
+    pub pure fn from_json(raw_json Text) Result[TrustConeInput, KernelErr]
+        ensures match result {
+        Ok(_) => raw_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if raw_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "trust-report JSON input is empty"))
+        }
         let root = match json.JsonValue.parse(raw_json) {
             Err(e) => {
                 return Err(KernelErr.new(InvalidFormat, "trust-report JSON parse error: " ++ e.message))
@@ -284,7 +292,10 @@ impl TrustReportAggregator {
         TrustReportAggregator { schema_version = 1 }
     }
 
-    pub pure fn aggregate(self, inp TrustConeInput) TrustConeReceipt {
+    pub pure fn aggregate(self, inp TrustConeInput) TrustConeReceipt
+        ensures result.total_traps.raw() >= 0 && result.elimination_pct.raw() <= 1000
+        ensures result.proved_fn_pct.raw() <= 1000 && result.trust_surface_pct.raw() <= 1000
+    {
         let elim_a = sum2_capped(inp.bounds_eliminated.raw(), inp.overflow_eliminated.raw())
         let elim_b = sum2_capped(inp.div_zero_eliminated.raw(), inp.cast_eliminated.raw())
         let total_elim = sum2_capped(sum2_capped(elim_a, elim_b), inp.unwrap_eliminated.raw())
@@ -337,7 +348,15 @@ impl TrustReportAggregator {
         }
     }
 
-    pub pure fn aggregate_json(self, raw_json Text) Result[TrustConeReceipt, KernelErr] {
+    pub pure fn aggregate_json(self, raw_json Text) Result[TrustConeReceipt, KernelErr]
+        ensures match result {
+        Ok(_) => raw_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if raw_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "trust-report JSON input is empty"))
+        }
         match TrustConeInput.from_json(raw_json) {
             Err(e) => Err(e)
             Ok(inp) => Ok(self.aggregate(inp))

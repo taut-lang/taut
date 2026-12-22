@@ -176,8 +176,18 @@ impl L0Verifier {
                                         Some(fp) => {
                                             env.add_rel_le(st.name, fp.key, 0)
                                             env.add_rel_le(fp.key, st.name, 0)
+                                            env.add_local_rel_le(st.name, fp.key, 0)
+                                            env.add_local_rel_le(fp.key, st.name, 0)
                                         }
-                                        None => {}
+                                        None => match extract_ident_or_raw_in_env(arena, st.expr, pre_bind_env) {
+                                            Some(src_k) => if src_k != st.name {
+                                                env.add_rel_le(st.name, src_k, 0)
+                                                env.add_rel_le(src_k, st.name, 0)
+                                                env.add_local_rel_le(st.name, src_k, 0)
+                                                env.add_local_rel_le(src_k, st.name, 0)
+                                            }
+                                            None => {}
+                                        }
                                     }
                                 }
                                 if !bound_ty_name.is_empty() && types.find_record(bound_ty_name).is_some() {
@@ -288,6 +298,10 @@ impl L0Verifier {
                                                                         sp.name,
                                                                         elem_tids[ti],
                                                                         types
+                                                                    )
+                                                                    env.set(
+                                                                        sp.name,
+                                                                        self.initial_interval_for_ty(ety, types)
                                                                     )
                                                                     let eu = unwrap_underlying_int_head_name(
                                                                         arena,
@@ -483,6 +497,7 @@ impl L0Verifier {
                                                     && (!self.in_wrapping || pre_iv.add(Interval.point(1)).overflow_ok)
                                                     && !pre_iv.empty && pre_iv.hi < VERIFY_I64_MAX {
                                                     env.demote_lt_to_le_on_inc(ln.text)
+                                                    env.preserve_rel_le_on_unit_inc(pre_assign_env, ln.text)
                                                 } else {
                                                     let assign_self_rebind = match arena_get_expr(arena, st.expr) {
                                                         Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag()
@@ -541,6 +556,9 @@ impl L0Verifier {
                                             if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
                                                 && rhs_iv.lo == 1 && rhs_iv.hi == 1 {
                                                 env.demote_lt_to_le_on_inc(ln.text)
+                                                if r.overflow_ok && !cur_iv.empty && cur_iv.hi < VERIFY_I64_MAX {
+                                                    env.preserve_rel_le_on_unit_inc(pre_assign_env, ln.text)
+                                                }
                                             } else if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
                                                 && rhs_iv.hi <= -1 {
                                                 env.promote_le_to_lt_on_dec(ln.text)

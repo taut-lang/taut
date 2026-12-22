@@ -65,7 +65,7 @@ pub pure fn subst_expr_is_closed_and_safe(
                     && subst_expr_is_closed_and_safe(arena, en.rhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExMethodCall => {
-                (en.text == "len" || en.text == "raw") && len(en.args) == 0
+                en.text.match("len" | "raw" | "tag") && len(en.args) == 0
                     && subst_expr_is_closed_and_safe(arena, en.lhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExCall => {
@@ -125,7 +125,12 @@ pub pure fn resolve_subst_arr_key(
         var i = 0
         while i < len(snames) && i < len(sexprs) {
             if snames[i] == en.text {
-                return if sexprs[i].is_some() { extract_ident_or_raw_in_env(arena, sexprs[i], env) } else { Some(en.text) }
+                return if sexprs[i].is_some() {
+                    match extract_ident_or_raw_in_env(arena, sexprs[i], env) {
+                        Some(k) => Some(k)
+                        None => match extract_field_path_key(arena, sexprs[i]) { Some(fp) => Some(fp.key), None => None }
+                    }
+                } else { Some(en.text) }
             }
             i = v_inc(i)
         }
@@ -146,6 +151,12 @@ pub pure fn resolve_subst_arr_key(
         }
         match resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, v_inc(depth)) {
             Some(bk) => if list_has_text(env.nominal_raw_vars, bk) { return Some(bk) }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+        match resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, v_inc(depth)) {
+            Some(bk) => if list_has_text(env.ext.int_scalar_vars, bk) { return Some(bk) }
             None => {}
         }
     }
@@ -217,6 +228,12 @@ pub pure fn eval_subst_const_int(
     }
     if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
         return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+        match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
+            Some((_, dv)) => { return Some(dv) }
+            None => {}
+        }
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         var i = 0
@@ -380,6 +397,19 @@ pub pure fn subst_expr_is_proven_int(
         return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
             && subst_expr_is_proven_int(arena, en.rhs, snames, sexprs, env, v_inc(depth))
     }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+        return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCast.tag() && !en.flag && en.text != ".as?" && en.ty.is_some() {
+        let tidx = en.ty.raw() - 1
+        if tidx >= 0 && tidx < len(arena.types)
+            && arena.types[tidx].name.match(
+            "Int" | "Int64" | "Int32" | "Int16" | "Int8"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "ISize"
+        ) {
+            return true
+        }
+    }
     false
 }
 
@@ -410,6 +440,10 @@ pub pure fn expr_is_pure_subst_arg(
                 }
                 if en.text == "raw" {
                     return env.allows_raw_identity(arena, en.lhs)
+                }
+                if en.text == "tag" {
+                    return resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
+                        || expr_is_proven_int_in_env(arena, en.lhs, env, 0)
                 }
                 if en.text == "len" {
                     return call_is_known_non_inout("len", env.ext.non_inout_fns, env.ext.has_inout_fns, [], true)
@@ -964,8 +998,11 @@ impl L0Verifier {
                         syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
                         | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
                     ) {
-                        return expr_is_pure_subst_arg(arena, en.lhs, env, 0)
-                            && expr_is_pure_subst_arg(arena, en.rhs, env, 0)
+                        let lhs_ok = expr_is_pure_subst_arg(arena, en.lhs, env, 0)
+                            || self.expr_is_pure_zero_arg_method(arena, en.lhs, env, types)
+                        let rhs_ok = expr_is_pure_subst_arg(arena, en.rhs, env, 0)
+                            || self.expr_is_pure_zero_arg_method(arena, en.rhs, env, types)
+                        return lhs_ok && rhs_ok
                     }
                     false
                 }
@@ -993,10 +1030,13 @@ impl L0Verifier {
                         None => false
                     }
                 }
+                syntax.ExprKind.ExMethodCall => {
+                    self.expr_is_pure_zero_arg_method(arena, eid, env, types)
+                }
                 syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
                     | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
                     | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
-                    | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                    | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
                     | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
                     | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
                     | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple

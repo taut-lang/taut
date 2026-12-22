@@ -25,7 +25,14 @@ impl DepFixGuard {
         fuel Int
     ) Result[Bool, KernelErr]
         requires rec_arg >= 0 && fuel >= 0
+        ensures match result {
+        Ok(_) => rec_arg <= 1024
+        Err(_) => true
+    }
     {
+        if rec_arg > 1024 {
+            return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` rec_arg exceeds maximum arity 1024"))
+        }
         var ctx2 = ctx
         let fix_fv = kernel.fresh_fvar()
         ctx2.push_var(fix_fv, name, fix_ty)
@@ -37,7 +44,9 @@ impl DepFixGuard {
         var found_target = false
 
         var idx = 0
-        while idx <= rec_arg {
+        while idx <= rec_arg
+            invariant idx >= 0
+        {
             let ty_w = match kernel.whnf(ctx2, cur_ty, fuel) {
                 Err(e) => { return Err(e) }
                 Ok(t) => t
@@ -90,7 +99,10 @@ impl DepFixGuard {
             return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` missing structural argument"))
         }
         let empty_smaller List[Int] = []
-        DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, empty_smaller, cur_body, 0)
+        match DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, empty_smaller, cur_body, 0) {
+            Ok(_) => Ok(true)
+            Err(e) => Err(e)
+        }
     }
 
     pure fn check_term(
@@ -105,6 +117,10 @@ impl DepFixGuard {
         depth Int
     ) Result[Bool, KernelErr]
         requires rec_arg >= 0
+        ensures match result {
+        Ok(_) => depth <= 256
+        Err(_) => true
+    }
     {
         if depth > 256 {
             return Err(KernelErr.new(FuelExhausted, "fix guardedness recursion depth exceeded"))
@@ -186,7 +202,9 @@ impl DepFixGuard {
                                                         var msmaller = smaller
                                                         var cur = args[idx]
                                                         var fpos = 0
-                                                        while fpos < rule.num_fields {
+                                                        while fpos < rule.num_fields
+                                                            invariant fpos >= 0
+                                                        {
                                                             let cnd = kernel.terms.node(cur)
                                                             if cnd.tag == Lam {
                                                                 let lfv = kernel.fresh_fvar()
@@ -300,7 +318,20 @@ impl DepFixGuard {
                 ctx2.push_var(fv, nd.name, nd.t0)
                 let fv_term = kernel.terms.mk_fvar(fv)
                 let bf = kernel.terms.subst(nd.t1, 0, fv_term, 0)
-                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx2,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    bf,
+                    step_inc(depth)
+                ) {
+                    Ok(_) => Ok(true)
+                    Err(e) => Err(e)
+                }
             }
             Pi => {
                 match DepFixGuard.check_term(
@@ -322,7 +353,20 @@ impl DepFixGuard {
                 ctx2.push_var(fv, nd.name, nd.t0)
                 let fv_term = kernel.terms.mk_fvar(fv)
                 let bf = kernel.terms.subst(nd.t1, 0, fv_term, 0)
-                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx2,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    bf,
+                    step_inc(depth)
+                ) {
+                    Ok(_) => Ok(true)
+                    Err(e) => Err(e)
+                }
             }
             Let => {
                 match DepFixGuard.check_term(
@@ -358,7 +402,20 @@ impl DepFixGuard {
                 ctx2.push_let(fv, nd.name, nd.t0, nd.t1)
                 let fv_term = kernel.terms.mk_fvar(fv)
                 let bf = kernel.terms.subst(nd.t2, 0, fv_term, 0)
-                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx2,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    bf,
+                    step_inc(depth)
+                ) {
+                    Ok(_) => Ok(true)
+                    Err(e) => Err(e)
+                }
             }
             Fix => {
                 match DepFixGuard.check_term(
@@ -380,7 +437,20 @@ impl DepFixGuard {
                 ctx2.push_var(fv, nd.name, nd.t0)
                 let fv_term = kernel.terms.mk_fvar(fv)
                 let bf = kernel.terms.subst(nd.t1, 0, fv_term, 0)
-                DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
+                match DepFixGuard.check_term(
+                    kernel,
+                    ctx2,
+                    fix_fv,
+                    rec_arg,
+                    target_fv,
+                    ind_name,
+                    smaller,
+                    bf,
+                    step_inc(depth)
+                ) {
+                    Ok(_) => Ok(true)
+                    Err(e) => Err(e)
+                }
             }
         }
     }

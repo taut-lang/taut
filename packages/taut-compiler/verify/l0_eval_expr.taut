@@ -30,7 +30,16 @@ impl L0Verifier {
             ExIdent => {
                 match resolve_repr_enum_variant_discr(arena, eid, env) {
                     Some((_, dv)) => Interval.point(dv)
-                    None => env.get(en.text)
+                    None => {
+                        let base_iv = env.get(en.text)
+                        match env.get_sym_lin(en.text) {
+                            Some(sl) => {
+                                let sl_iv = sl.eval_interval(env)
+                                if !sl_iv.empty { base_iv.intersect(sl_iv) } else { base_iv }
+                            }
+                            None => base_iv
+                        }
+                    }
                 }
             }
             ExUnary => {
@@ -535,12 +544,21 @@ impl L0Verifier {
                     return Interval.alloc_len()
                 }
                 if en.text == "raw" && len(en.args) == 0 && !has_user_method
-                    && is_unoverridden_nominal_raw(owner_tn, types, self.frame_summaries) {
+                    && (is_unoverridden_nominal_raw(owner_tn, types, self.frame_summaries)
+                    || match extract_field_path_key(arena, en.lhs) {
+                        Some(fp) => list_has_text(env.nominal_raw_vars, fp.key)
+                        None => false
+                }) {
                     return recv_iv
                 }
-                if en.text == "tag" && len(en.args) == 0 && !has_user_method
-                    && is_repr_unit_enum_name(owner_tn, types) {
-                    return recv_iv
+                if en.text == "tag" && len(en.args) == 0 && !has_user_method {
+                    match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
+                        Some((_, dv)) => { return Interval.point(dv) }
+                        None => {}
+                    }
+                    if is_repr_unit_enum_name(owner_tn, types) {
+                        return recv_iv
+                    }
                 }
                 if !has_user_method {
                     let pre_len_lo = match expr_arr_key_in_env(arena, en.lhs, env) {
@@ -621,7 +639,7 @@ impl L0Verifier {
                                     arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                 )
                                 self.apply_method_self_frame_with_ensured_lens(
-                                    arena, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
+                                    arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                                 self.mark_method_call_inout_wheres(
@@ -724,7 +742,7 @@ impl L0Verifier {
                                     )
                                 }
                                 self.apply_method_self_frame_with_ensured_lens(
-                                    arena, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
+                                    arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                             } else {
@@ -768,7 +786,9 @@ impl L0Verifier {
                 if !owner_tn.is_empty() {
                     match types.find_method(owner_tn, en.text) {
                         Some(mi) => {
-                            return self.initial_interval_for_ty(types.get(mi.ret_ty), types)
+                            return self.refine_method_call_ret_iv_and_lin(
+                                arena, eid, en, owner_tn, mi, recv_iv, arg_ivs, env, types
+                            )
                         }
                         None => {}
                     }
@@ -1054,7 +1074,16 @@ impl L0Verifier {
             }
             ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
             ExTry => self.eval_try_expr_l0(arena, eid, en, env, types, depth)
-            ExFStr | ExImplies | ExRange | ExTupleIdx | ExSlice | ExAwait | ExMacroCall | ExTuple
+            ExTupleIdx => {
+                if en.lhs.is_some() {
+                    discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                }
+                match extract_field_path_key(arena, eid) {
+                    Some(fp) => env.get(fp.key)
+                    None => Interval.top()
+                }
+            }
+            ExFStr | ExImplies | ExRange | ExSlice | ExAwait | ExMacroCall | ExTuple
                 | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExOld | ExQuote | ExForall
                 | ExExists => {
                 if en.lhs.is_some() {

@@ -136,7 +136,7 @@ pub pure fn lookup_repr_enum_variant_discr_by_name(
 }
 
 /// Resolves `(enum_name, discriminant)` when `eid` denotes a `@ffi.repr(...)` unit enum variant
-/// (`Enum.Variant`, `mod.Enum.Variant`, or unshadowed `Variant`).
+/// (`Enum.Variant`, `mod.Enum.Variant`, unshadowed `Variant`, or `.tag()` / lossless `.as(Int)` thereof).
 pub pure fn resolve_repr_enum_variant_discr(
     arena syntax.AstArena,
     eid syntax.ExprId,
@@ -148,6 +148,17 @@ pub pure fn resolve_repr_enum_variant_discr(
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+        return resolve_repr_enum_variant_discr(arena, en.lhs, env)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text.match(".as" | ".as!") && !en.flag {
+        let tidx = en.ty.raw() - 1
+        if tidx >= 0 && tidx < len(arena.types)
+            && arena.types[tidx].name.match("Int" | "Int64" | "UInt64" | "Int32" | "UInt32" | "Int16" | "UInt16" |
+            "UInt8") {
+            return resolve_repr_enum_variant_discr(arena, en.lhs, env)
+        }
     }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() {
         match arena_get_expr(arena, en.lhs) {
@@ -229,11 +240,21 @@ pub pure fn refine_repr_enum_cmp(
     if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
         return false
     }
-    match resolve_repr_enum_variant_discr(arena, rhs, env) {
+    let eff_lhs = match arena_get_expr(arena, lhs) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && ln.text == "tag"
+            && len(ln.args) == 0 { ln.lhs } else { lhs }
+        None => lhs
+    }
+    let eff_rhs = match arena_get_expr(arena, rhs) {
+        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && rn.text == "tag"
+            && len(rn.args) == 0 { rn.lhs } else { rhs }
+        None => rhs
+    }
+    match resolve_repr_enum_variant_discr(arena, eff_rhs, env) {
         Some((ename, dv)) => {
-            let lkey_opt = match extract_ident_or_raw_in_env(arena, lhs, env) {
+            let lkey_opt = match extract_ident_or_raw_in_env(arena, eff_lhs, env) {
                 Some(k) => Some(k)
-                None => match extract_field_path_key(arena, lhs) { Some(fp) => Some(fp.key), None => None }
+                None => match extract_field_path_key(arena, eff_lhs) { Some(fp) => Some(fp.key), None => None }
             }
             match lkey_opt {
                 Some(lname) => {
@@ -245,6 +266,9 @@ pub pure fn refine_repr_enum_cmp(
                         }
                     } else {
                         env.add_ne_const(lname, dv)
+                        let cur = env.get(lname)
+                        if cur.hi == dv && dv > VERIFY_I64_MIN { env.set(lname, cur.refine_lt(dv)) }
+                        else if cur.lo == dv && dv < VERIFY_I64_MAX { env.set(lname, cur.refine_gt(dv)) }
                         tighten_enum_interval_ne(arena, lname, ename, env)
                     }
                     return true
@@ -254,11 +278,11 @@ pub pure fn refine_repr_enum_cmp(
         }
         None => {}
     }
-    match resolve_repr_enum_variant_discr(arena, lhs, env) {
+    match resolve_repr_enum_variant_discr(arena, eff_lhs, env) {
         Some((ename, dv)) => {
-            let rkey_opt = match extract_ident_or_raw_in_env(arena, rhs, env) {
+            let rkey_opt = match extract_ident_or_raw_in_env(arena, eff_rhs, env) {
                 Some(k) => Some(k)
-                None => match extract_field_path_key(arena, rhs) { Some(fp) => Some(fp.key), None => None }
+                None => match extract_field_path_key(arena, eff_rhs) { Some(fp) => Some(fp.key), None => None }
             }
             match rkey_opt {
                 Some(rname) => {
@@ -270,6 +294,9 @@ pub pure fn refine_repr_enum_cmp(
                         }
                     } else {
                         env.add_ne_const(rname, dv)
+                        let cur = env.get(rname)
+                        if cur.hi == dv && dv > VERIFY_I64_MIN { env.set(rname, cur.refine_lt(dv)) }
+                        else if cur.lo == dv && dv < VERIFY_I64_MAX { env.set(rname, cur.refine_gt(dv)) }
                         tighten_enum_interval_ne(arena, rname, ename, env)
                     }
                     return true
@@ -282,8 +309,372 @@ pub pure fn refine_repr_enum_cmp(
     false
 }
 
-/// Narrows `arm_env` (matched variant) and `rem_env` (excluded variant for later arms)
-/// when matching a `@ffi.repr(...)` unit enum scrutinee in `match`.
+pure fn collect_repr_enum_pat_discrs(
+    arena syntax.AstArena,
+    pat_id syntax.PatId,
+    inout res_enum Text,
+    inout out List[Int],
+    depth Int
+) Bool {
+    if depth > 16 || !pat_id.is_some() { return false }
+    let pn = match arena_get_pat(arena, pat_id) { Some(p) => p, None => { return false } }
+    if pn.kind.tag() == syntax.PatKind.PatVariant.tag() && len(pn.sub_pats) == 0 {
+        let short_v = scope_pat_short_variant(pn.name)
+        let ename = match pn.name.rfind(".") {
+            Some(dot) => {
+                let pfx = pn.name[0..dot]
+                match pfx.rfind(".") {
+                    Some(d2) => pfx[v_inc(d2)..pfx.len()]
+                    None => pfx
+                }
+            }
+            None => ""
+        }
+        return match lookup_repr_enum_variant_discr_by_name(arena, ename, short_v) {
+            Some((re, dv)) => {
+                if !res_enum.is_empty() && res_enum != re { return false }
+                res_enum = re
+                out.push(dv)
+                true
+            }
+            None => false
+        }
+    }
+    if pn.kind.tag() == syntax.PatKind.PatOr.tag() && len(pn.sub_pats) > 0 {
+        var i = 0
+        while i < len(pn.sub_pats) {
+            if !collect_repr_enum_pat_discrs(arena, pn.sub_pats[i], res_enum, out, v_inc(depth)) {
+                return false
+            }
+            i = v_inc(i)
+        }
+        return true
+    }
+    false
+}
+
+pure fn int_list_has(xs List[Int], v Int) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == v { return true }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Evaluates `.tag()` or lossless `.as(Int)` constant integer expressions in `env`.
+pub pure fn eval_enum_tag_const_in_env(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[Int] {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+        match resolve_repr_enum_variant_discr(arena, eid, env) {
+            Some((_, dv)) => { return Some(dv) }
+            None => { return eval_const_int_in_env(arena, en.lhs, env, v_inc(depth)) }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text.match(".as" | ".as!") && !en.flag {
+        let tidx = en.ty.raw() - 1
+        if tidx >= 0 && tidx < len(arena.types) && arena.types[tidx].name.match("Int" | "Int64") {
+            return eval_const_int_in_env(arena, en.lhs, env, v_inc(depth))
+        }
+    }
+    None
+}
+
+/// Extracts `arr` from `old(len(arr))` / `old(arr.len())`.
+pub pure fn extract_old_len_target(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    match arena_get_expr(arena, eid) {
+        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExOld.tag() && len(rn.args) == 1 {
+            extract_len_target_name(arena, rn.args[0])
+        } else { None }
+        None => None
+    }
+}
+
+/// Extracts `arr` from `old(len(arr)) + 1` or `1 + old(len(arr))`.
+pub pure fn extract_old_len_plus_one_target(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    match arena_get_expr(arena, eid) {
+        Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+            match extract_old_len_target(arena, en.lhs) {
+                Some(k) => match eval_const_int_expr(arena, en.rhs, 0) { Some(c) => if c == 1 { Some(k) } else { None }, None => None }
+                None => match extract_old_len_target(arena, en.rhs) {
+                    Some(k) => match eval_const_int_expr(arena, en.lhs, 0) { Some(c) => if c == 1 { Some(k) } else { None }, None => None }
+                    None => None
+                }
+            }
+        } else { None }
+        None => None
+    }
+}
+
+/// True iff `eid` is `result` or `result.raw()`.
+pub pure fn expr_is_result_or_result_raw(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    if expr_is_ident_named(arena, eid, "result") { return true }
+    match arena_get_expr(arena, eid) {
+        Some(en) => en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw"
+            && len(en.args) == 0 && expr_is_ident_named(arena, en.lhs, "result")
+        None => false
+    }
+}
+
+/// Atomically snapshots pre-push `eq_len` vars, invalidates `arr_key`'s prior length facts
+/// (including any prior `#len:<arr_key>` in `local_rel_le`), and records exact `+1` delta iff
+/// `arr_key` still matched `#old_len:<arr_key>` right before this push.
+pub pure fn record_push_old_len_delta(arr_key Text, inout env L0Env) {
+    let old_k = "#old_len:" ++ arr_key
+    let was_eq_old = env.has_eq_len(old_k, arr_key)
+    var eq_vars List[Text] = []
+    if was_eq_old {
+        var ei = 0
+        while ei < len(env.eq_len) {
+            if env.eq_len[ei].arr_var == arr_key && env.eq_len[ei].idx_var != old_k {
+                eq_vars.push(env.eq_len[ei].idx_var)
+            }
+            ei = v_inc(ei)
+        }
+    }
+    env.invalidate_arr_eq_len(arr_key)
+    if !was_eq_old { return }
+    var vi = 0
+    while vi < len(eq_vars) {
+        env.add_local_rel_le(eq_vars[vi], old_k, 0)
+        env.add_local_rel_le(old_k, eq_vars[vi], 0)
+        vi = v_inc(vi)
+    }
+    env.add_local_rel_le("#len:" ++ arr_key, old_k, 1)
+    env.add_local_rel_le(old_k, "#len:" ++ arr_key, -1)
+    env.add_le_len(old_k, arr_key)
+}
+
+/// Refines `len(a) == len(b)` (sharing `#eqlen:` witness) and detects `len(a) != len(b)` contradiction.
+pub pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag UInt8, inout env L0Env) Bool {
+    if op_tag == syntax.BinOpKind.BinEq.tag() {
+        if a1 != a2 {
+            let tok = if a1 < a2 { "#eqlen:" ++ a1 ++ ":" ++ a2 } else { "#eqlen:" ++ a2 ++ ":" ++ a1 }
+            env.add_eq_len(tok, a1)
+            env.add_eq_len(tok, a2)
+            let both = env.get_len(a1).intersect(env.get_len(a2))
+            env.set_len(a1, both)
+            env.set_len(a2, both)
+            return true
+        }
+        return false
+    }
+    if op_tag == syntax.BinOpKind.BinNe.tag() {
+        if a1 == a2 {
+            env.unreachable = true
+            return true
+        }
+        let tok = if a1 < a2 { "#eqlen:" ++ a1 ++ ":" ++ a2 } else { "#eqlen:" ++ a2 ++ ":" ++ a1 }
+        if env.has_eq_len(tok, a1) && env.has_eq_len(tok, a2) {
+            env.unreachable = true
+            return true
+        }
+    }
+    false
+}
+
+/// Scans past up to 4 leading pure non-recursive `StLet` bindings to locate an entry depth-guard `if`.
+pub pure fn find_rec_depth_guard_if(a syntax.AstArena, d syntax.DeclNode) Option[syntax.ExprNode] {
+    var i = 0
+    while i < len(d.body) && i < 5 {
+        let st = match arena_get_stmt(a, d.body[i]) { Some(v) => v, None => { return None } }
+        if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+            match arena_get_expr(a, st.expr) {
+                Some(ife) => if ife.kind.tag() == syntax.ExprKind.ExIf.tag() && !ife.rhs.is_some()
+                    && stmt_list_diverges_all_paths(a, ife.stmts, 0) {
+                    return Some(ife)
+                }
+                None => {}
+            }
+            return None
+        }
+        if st.kind.tag() != syntax.StmtKind.StLet.tag() || expr_mentions_ident(a, st.expr, d.name, 0) {
+            return None
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+/// Checks `len(p) == old(len(p))`, `len(p) >= old(len(p))`, `len(p) == old(len(p)) + 1`,
+/// or `result[.raw()] == old(len(p))` frame relations.
+pub pure fn verify_old_len_rel(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    polarity Bool,
+    ret_eid syntax.ExprId,
+    env L0Env
+) Option[AtomicCheckRes] {
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || !polarity { return None }
+    let op = en.bin_op.tag()
+    if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinGe.tag() {
+        match extract_len_target_name(arena, en.lhs) {
+            Some(lk) => {
+                let lroot = key_root_ident(lk)
+                if !env.is_shadowed_inout(lroot) {
+                    match extract_old_len_target(arena, en.rhs) {
+                        Some(rk) => if lk == rk {
+                            if op == syntax.BinOpKind.BinEq.tag() && env.has_eq_len("#old_len:" ++ lk, lk) {
+                                return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "container length preserved across call", false))
+                            }
+                            if op == syntax.BinOpKind.BinGe.tag() && env.proves_le_len("#old_len:" ++ lk, lk) {
+                                return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "container length non-decreasing across call", false))
+                            }
+                        }
+                        None => if op == syntax.BinOpKind.BinEq.tag() {
+                            match extract_old_len_plus_one_target(arena, en.rhs) {
+                                Some(rk) => if lk == rk {
+                                    let d1 = env.best_local_or_rel_le("#len:" ++ lk, "#old_len:" ++ lk)
+                                    let d2 = env.best_local_or_rel_le("#old_len:" ++ lk, "#len:" ++ lk)
+                                    if d1 == Some(1) && d2 == Some(-1) {
+                                        return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "container length incremented by 1", false))
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+            }
+            None => if op == syntax.BinOpKind.BinEq.tag() && expr_is_result_or_result_raw(arena, en.lhs)
+                && ret_eid.is_some() {
+                match extract_old_len_target(arena, en.rhs) {
+                    Some(rk) => if !env.is_shadowed_inout(key_root_ident(rk)) {
+                        let old_k = "#old_len:" ++ rk
+                        if env.get_bool_fact("#ret_eq_old_len:" ++ text.from_int(ret_eid.raw()) ++ ":" ++ rk) == Some(true) {
+                            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "result equals pre-call container length", false))
+                        }
+                        match extract_ident_or_raw_in_env(arena, ret_eid, env) {
+                            Some(rv) => if env.best_local_or_rel_le(rv, old_k) == Some(0)
+                                && env.best_local_or_rel_le(old_k, rv) == Some(0) {
+                                return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "result equals pre-push container length", false))
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Refines `env` when assuming `len(arr) >= old(len(arr))` or `len(arr) == old(len(arr))` (e.g. loop invariant).
+pub pure fn refine_old_len_cond(
+    arena syntax.AstArena,
+    cn syntax.ExprNode,
+    op_tag UInt8,
+    inout env L0Env
+) Bool {
+    if op_tag != syntax.BinOpKind.BinGe.tag() && op_tag != syntax.BinOpKind.BinEq.tag() { return false }
+    match extract_len_target_name(arena, cn.lhs) {
+        Some(lk) => match arena_get_expr(arena, cn.rhs) {
+            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExOld.tag() && len(rn.args) == 1 {
+                match extract_len_target_name(arena, rn.args[0]) {
+                    Some(rk) => if lk == rk {
+                        env.add_le_len("#old_len:" ++ lk, lk)
+                        if op_tag == syntax.BinOpKind.BinEq.tag() { env.add_eq_len("#old_len:" ++ lk, lk) }
+                        return true
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        None => {}
+    }
+    false
+}
+
+/// Seeds N-tuple pattern bindings from a callee's AST return type `Option[(T0, T1, ...)]` / `Result[(T0, T1, ...), E]`.
+pub pure fn resolve_call_opt_tuple_elem_types(
+    arena syntax.AstArena,
+    scrut_eid syntax.ExprId,
+    types TypeTable
+) List[SemTypeId] {
+    var out List[SemTypeId] = []
+    let sn = match arena_get_expr(arena, scrut_eid) { Some(n) => n, None => { return out } }
+    let fname = if sn.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(arena, sn.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
+            None => ""
+        }
+    } else { "" }
+    if fname.is_empty() { return out }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fname && d.ret_ty.is_some() {
+            let rt_idx = d.ret_ty.raw() - 1
+            if rt_idx >= 0 && rt_idx < len(arena.types) {
+                let rt = arena.types[rt_idx]
+                if rt.name.match("Option" | "Result") && len(rt.args) >= 1 {
+                    let inner_idx = rt.args[0].raw() - 1
+                    if inner_idx >= 0 && inner_idx < len(arena.types) {
+                        let it = arena.types[inner_idx]
+                        if it.kind.tag() == syntax.TypeKind.TyTuple.tag() && len(it.args) >= 2 {
+                            var ei = 0
+                            while ei < len(it.args) {
+                                let t_id = types.lookup_ast_type(arena, it.args[ei], 0)
+                                out.push(t_id)
+                                ei = v_inc(ei)
+                            }
+                            return out
+                        }
+                    }
+                }
+            }
+        }
+        di = v_inc(di)
+    }
+    out
+}
+
+impl L0Env {
+    /// Sound monotone-increment relation preservation: when `v` increases by `+1` without overflow,
+    /// any prior difference bound `lhs - v <= diff` (`lhs != v`) remains valid (tightens by `-1`)
+    /// and `v - rhs <= diff` loosens by `+1` when representable.
+    pub pure fn preserve_rel_le_on_unit_inc(inout self, pre_env L0Env, var_name Text) {
+        var i = 0
+        while i < len(pre_env.rel_le) {
+            let r = pre_env.rel_le[i]
+            if r.rhs == var_name && !env_key_is_or_under(r.lhs, var_name) {
+                let nd = if r.max_diff > VERIFY_I64_MIN { wrapping { r.max_diff - 1 } } else { r.max_diff }
+                self.add_local_rel_le(r.lhs, r.rhs, nd)
+            } else if r.lhs == var_name && !env_key_is_or_under(r.rhs, var_name) {
+                match v_checked_add(r.max_diff, 1) {
+                    Some(nd) => { self.add_local_rel_le(r.lhs, r.rhs, nd) }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(pre_env.ext.local_rel_le) {
+            let r = pre_env.ext.local_rel_le[j]
+            if r.rhs == var_name && !env_key_is_or_under(r.lhs, var_name) {
+                let nd = if r.max_diff > VERIFY_I64_MIN { wrapping { r.max_diff - 1 } } else { r.max_diff }
+                self.add_local_rel_le(r.lhs, r.rhs, nd)
+            } else if r.lhs == var_name && !env_key_is_or_under(r.rhs, var_name) {
+                match v_checked_add(r.max_diff, 1) {
+                    Some(nd) => { self.add_local_rel_le(r.lhs, r.rhs, nd) }
+                    None => {}
+                }
+            }
+            j = v_inc(j)
+        }
+    }
+}
+
+/// Narrows `arm_env` (matched variant or `PatOr` variant set) and `rem_env` (excluded variants
+/// for later arms) when matching a `@ffi.repr(...)` unit enum scrutinee in `match`.
 pub pure fn narrow_match_repr_enum_arm(
     arena syntax.AstArena,
     scrut_eid syntax.ExprId,
@@ -300,40 +691,79 @@ pub pure fn narrow_match_repr_enum_arm(
         Some(k) => k
         None => { return }
     }
-    let pn = match arena_get_pat(arena, pat_id) {
-        Some(p) => p
-        None => { return }
+    var res_e = ""
+    var matched List[Int] = []
+    if !collect_repr_enum_pat_discrs(arena, pat_id, res_e, matched, 0) || len(matched) == 0 || res_e.is_empty() {
+        return
     }
-    if pn.kind.tag() == syntax.PatKind.PatVariant.tag() && len(pn.sub_pats) == 0 {
-        let short_v = scope_pat_short_variant(pn.name)
-        let ename = match pn.name.rfind(".") {
-            Some(dot) => {
-                let pfx = pn.name[0..dot]
-                match pfx.rfind(".") {
-                    Some(d2) => pfx[v_inc(d2)..pfx.len()]
-                    None => pfx
-                }
-            }
-            None => ""
+    // Narrow `arm_env` to the union of live matched discriminants and exclude all other variants of `res_e`.
+    var min_d = VERIFY_I64_MAX
+    var max_d = VERIFY_I64_MIN
+    var live_cnt = 0
+    var mi = 0
+    while mi < len(matched) {
+        let dv = matched[mi]
+        if !arm_env.excludes_const(skey, dv) && arm_env.get(skey).contains(dv) {
+            if dv < min_d { min_d = dv }
+            if dv > max_d { max_d = dv }
+            live_cnt = v_inc(live_cnt)
         }
-        match lookup_repr_enum_variant_discr_by_name(arena, ename, short_v) {
-            Some((res_e, dv)) => {
-                if arm_env.excludes_const(skey, dv) || !arm_env.get(skey).contains(dv) {
-                    arm_env.unreachable = true
-                } else {
-                    arm_env.set(skey, arm_env.get(skey).intersect(Interval.point(dv)))
+        mi = v_inc(mi)
+    }
+    if live_cnt == 0 {
+        arm_env.unreachable = true
+    } else {
+        arm_env.set(skey, arm_env.get(skey).intersect(Interval.range(min_d, max_d)))
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.name == res_e {
+                let all_ds = decl_repr_unit_enum_discrs(arena, d)
+                var ai = 0
+                while ai < len(all_ds) {
+                    if !int_list_has(matched, all_ds[ai]) {
+                        arm_env.add_ne_const(skey, all_ds[ai])
+                    }
+                    ai = v_inc(ai)
                 }
-                if !has_guard {
-                    rem_env.add_ne_const(skey, dv)
-                    tighten_enum_interval_ne(arena, skey, res_e, rem_env)
-                }
+                break
             }
-            None => {}
+            di = v_inc(di)
         }
+    }
+    if !has_guard {
+        var ri = 0
+        while ri < len(matched) {
+            rem_env.add_ne_const(skey, matched[ri])
+            ri = v_inc(ri)
+        }
+        tighten_enum_interval_ne(arena, skey, res_e, rem_env)
     }
 }
 
 impl L0Verifier {
+    /// Soundly admits a 0-arg pure non-`inout` method call on a pure receiver (e.g. `ProofEndpoint.Mir.rank()`).
+    pub pure fn expr_is_pure_zero_arg_method(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Bool {
+        let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+        if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() || len(en.args) != 0 { return false }
+        if !expr_is_pure_subst_arg(arena, en.lhs, env, 0) { return false }
+        let owner = match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
+            Some((enm, _)) => enm
+            None => self.infer_l0_ty_name(arena, en.lhs, types, 0)
+        }
+        if owner.is_empty() { return false }
+        match types.find_method(owner, en.text) {
+            Some(mi) => mi.is_pure && mi.has_self && !mi.is_inout_self && len(mi.param_names) == 1
+            None => false
+        }
+    }
+
     /// Resolves the payload `SemTypeId` of an `Option[T]` / `Result[T, E]` expression `init_eid`.
     /// When `want_err` is true, extracts `E` from `Result[T, E]`; otherwise extracts `T`.
     pure fn resolve_opt_res_payload_ty(
@@ -704,5 +1134,292 @@ impl L0Verifier {
                 | syntax.PatKind.PatTuple | syntax.PatKind.PatOr | syntax.PatKind.PatBind
                 | syntax.PatKind.PatUnquote => {}
         }
+    }
+
+    /// Soundly tightens a verified method call's return interval (and records `last_call_lin`
+    /// when a pure method verifies `ensures result == <affine expr>`) using its verified `ensures`.
+    pub pure fn refine_method_call_ret_iv_and_lin(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        owner_tn Text,
+        mi MethodInfo,
+        recv_iv Interval,
+        arg_ivs List[Interval],
+        env L0Env,
+        types TypeTable
+    ) Interval {
+        let rty = types.get(mi.ret_ty)
+        var ret_iv = self.initial_interval_for_ty(rty, types)
+        self.has_last_call_lin = false
+        self.last_call_eid = syntax.ExprId.none()
+        let qname = owner_tn ++ "." ++ en.text
+        if call_has_named_args(en.arg_names) || !list_has_text(self.verified_ensures_fns, qname)
+            || list_has_text(self.failed_ensures_fns, qname) {
+            return ret_iv
+        }
+        let md = match arena_get_decl(arena, mi.decl_id) {
+            Some(d) => d
+            None => { return ret_iv }
+        }
+        if len(md.clauses) == 0 {
+            return ret_iv
+        }
+        var snames List[Text] = []
+        var sexprs List[syntax.ExprId] = []
+        var any_inout = mi.is_inout_self
+        var pi = 0
+        var ai = 0
+        while pi < len(md.params) {
+            let p = md.params[pi]
+            if p.is_inout { any_inout = true }
+            if mi.has_self && pi == 0 && p.name == "self" {
+                if expr_is_pure_subst_arg(arena, en.lhs, env, 0) {
+                    snames.push("self")
+                    sexprs.push(en.lhs)
+                }
+            } else if ai < len(en.args) {
+                if expr_is_pure_subst_arg(arena, en.args[ai], env, 0) {
+                    snames.push(p.name)
+                    sexprs.push(en.args[ai])
+                }
+                ai = v_inc(ai)
+            }
+            pi = v_inc(pi)
+        }
+        if !helper_decl_requires_satisfied(arena, md, snames, sexprs, env) {
+            return ret_iv
+        }
+        var req_env = env.empty_preserving_raw_flags()
+        let ret_is_int = rty.is_int_scalar() || rty.is_repr_unit_enum(types)
+        req_env.set("result", ret_iv)
+        req_env.record_var_type_tags(
+            "result",
+            ret_is_int,
+            rty.kind.match(TyKind.TyInt | TyKind.TyInt64),
+            false,
+            rty.kind.is_float_scalar()
+        )
+        let off = if mi.has_self { 1 } else { 0 }
+        if mi.has_self {
+            let s_is_int = is_repr_unit_enum_name(owner_tn, types) || is_scalar_int_type_head(owner_tn, types)
+            req_env.set("self", recv_iv)
+            req_env.record_var_type_tags(
+                "self",
+                s_is_int,
+                owner_tn.match("Int" | "Int64"),
+                false,
+                owner_tn.match("Float" | "Float32" | "Float64")
+            )
+        }
+        var spi = 0
+        while spi < len(arg_ivs) {
+            let pidx = wrapping { off + spi }
+            if pidx >= 0 && pidx < len(mi.param_names) && pidx < len(mi.param_tys) {
+                let pty = types.get(mi.param_tys[pidx])
+                req_env.set(mi.param_names[pidx], arg_ivs[spi])
+                req_env.record_var_type_tags(
+                    mi.param_names[pidx],
+                    pty.is_int_scalar() || pty.is_repr_unit_enum(types),
+                    pty.kind.match(TyKind.TyInt | TyKind.TyInt64),
+                    false,
+                    pty.kind.is_float_scalar()
+                )
+            }
+            spi = v_inc(spi)
+        }
+        var from_keys List[Text] = []
+        var to_lins List[LinExpr] = []
+        if !any_inout && ret_is_int {
+            if mi.has_self {
+                match expr_to_lin(arena, en.lhs, env, None, false, 0) {
+                    Some(sl) => {
+                        from_keys.push("self")
+                        to_lins.push(sl)
+                    }
+                    None => {}
+                }
+            }
+            var li = 0
+            while li < len(en.args) {
+                let pidx = wrapping { off + li }
+                if pidx >= 0 && pidx < len(mi.param_names) {
+                    match expr_to_lin(arena, en.args[li], env, None, false, 0) {
+                        Some(al) => {
+                            from_keys.push(mi.param_names[pidx])
+                            to_lins.push(al)
+                        }
+                        None => {}
+                    }
+                }
+                li = v_inc(li)
+            }
+        }
+        var ci = 0
+        while ci < len(md.clauses) {
+            let cid = md.clauses[ci]
+            let is_ens = if ci < len(md.clause_kinds) {
+                md.clause_kinds[ci] == "ensures"
+            } else {
+                classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag()
+            }
+            if is_ens {
+                refine_env_from_cond(arena, cid, true, req_env, 0)
+                let cur_r = req_env.get("result")
+                if !cur_r.empty {
+                    ret_iv = ret_iv.intersect(cur_r)
+                }
+                if !any_inout && ret_is_int && !self.has_last_call_lin && len(from_keys) > 0 {
+                    match arena_get_expr(arena, cid) {
+                        Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && cn.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                            let rhs_cand = if expr_is_ident_named(arena, cn.lhs, "result") {
+                                cn.rhs
+                            } else if expr_is_ident_named(arena, cn.rhs, "result") {
+                                cn.lhs
+                            } else {
+                                syntax.ExprId.none()
+                            }
+                            if rhs_cand.is_some()
+                                && expr_is_proven_int_for_lin(arena, rhs_cand, req_env, false, 0) {
+                                match expr_to_lin(arena, rhs_cand, req_env, None, false, 0) {
+                                    Some(rlin) => match rlin.subst(from_keys, to_lins, true) {
+                                        Some(sub_lin) => {
+                                            let sl_iv = sub_lin.eval_interval(env)
+                                            if !sl_iv.empty { ret_iv = ret_iv.intersect(sl_iv) }
+                                            if eid.is_some() {
+                                                self.has_last_call_lin = true
+                                                self.last_call_eid = eid
+                                                self.last_call_lin = sub_lin
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            ci = v_inc(ci)
+        }
+        ret_iv
+    }
+
+    /// Extracts an identifier/nominal-`.raw()`/`.from(v)` variable key for direct `local_rel_le` lookup.
+    pure fn extract_local_rel_key(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        allow_result Bool
+    ) Option[(Text, Bool)] {
+        if !eid.is_some() { return None }
+        match extract_ident_or_raw_in_env(arena, eid, env) {
+            Some(nm) => {
+                if allow_result && nm == "result" {
+                    if !ret_eid.is_some() { return None }
+                    match arena_get_expr(arena, ret_eid) {
+                        Some(re) => {
+                            if re.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && re.text == "from" && len(re.args) == 1
+                                && env.allows_nominal_from_identity(arena, re.lhs) {
+                                match extract_ident_or_raw_in_env(arena, re.args[0], env) {
+                                    Some(rn) => Some((rn, true))
+                                    None => None
+                                }
+                            } else {
+                                match extract_ident_or_raw_in_env(arena, ret_eid, env) {
+                                    Some(rn) => Some((rn, true))
+                                    None => None
+                                }
+                            }
+                        }
+                        None => None
+                    }
+                } else {
+                    Some((nm, false))
+                }
+            }
+            None => None
+        }
+    }
+
+    /// Checks direct 2-variable relational inequalities using flow-sensitive `local_rel_le`
+    /// (for mutated locals like `while p < n invariant p >= pos { p = p + 1 }`) strictly on
+    /// proven integer domains, never aliasing mutated value parameters in `ensures`.
+    pub pure fn check_direct_local_rel_pred(
+        self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        op_tag UInt8,
+        lin_env L0Env,
+        ret_eid syntax.ExprId,
+        allow_result Bool
+    ) Option[AtomicCheckRes] {
+        let lk_pair = match self.extract_local_rel_key(arena, lhs_eid, lin_env, ret_eid, allow_result) {
+            Some(p) => p
+            None => { return None }
+        }
+        let rk_pair = match self.extract_local_rel_key(arena, rhs_eid, lin_env, ret_eid, allow_result) {
+            Some(p) => p
+            None => { return None }
+        }
+        if allow_result {
+            let lroot = key_root_ident(lk_pair.0)
+            let rroot = key_root_ident(rk_pair.0)
+            if !lk_pair.1 && self.is_active_param(lroot)
+                && (lin_env.is_mutated(lroot) || lin_env.is_shadowed_inout(lroot)) {
+                return None
+            }
+            if !rk_pair.1 && self.is_active_param(rroot)
+                && (lin_env.is_mutated(rroot) || lin_env.is_shadowed_inout(rroot)) {
+                return None
+            }
+        }
+        check_rel_diff_pair(lin_env, DiffPair { lhs = lk_pair.0, rhs = rk_pair.0, offset = 0 }, op_tag)
+    }
+}
+
+/// Extracts inner `T` name from an AST type `Option[T]` or `Result[T, E]`.
+pub pure fn ast_wrapped_elem_name(arena syntax.AstArena, tid syntax.TypeId) Text {
+    if !tid.is_some() { return "" }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) { return "" }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || !tn.name.match("Option" | "Result") || len(tn.args) == 0 {
+        return ""
+    }
+    let aidx = tn.args[0].raw() - 1
+    if aidx < 0 || aidx >= len(arena.types) { return "" }
+    arena.types[aidx].name
+}
+
+/// Matches exact `-1` decrement step on `ctr`: `ctr - 1` or unshadowed verified `pos_dec_fns` call `f(ctr)`.
+pub pure fn match_unit_dec_with_pos_dec(
+    a syntax.AstArena,
+    eid syntax.ExprId,
+    ctr Text,
+    av List[Text],
+    pdec List[Text]
+) Bool {
+    if match_unit_dec_expr(a, eid, ctr) {
+        return true
+    }
+    match arena_get_expr(a, eid) {
+        Some(en) => if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+            && expr_is_ident_named(a, en.args[0], ctr) {
+            match arena_get_expr(a, en.lhs) {
+                Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && !list_has_text(av, cn.text) && list_has_text(pdec, cn.text)
+                None => false
+            }
+        } else { false }
+        None => false
     }
 }

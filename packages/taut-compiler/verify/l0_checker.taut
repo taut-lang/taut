@@ -60,6 +60,7 @@ pub record L0Verifier {
     pub active_inout_params List[Text]
     pub active_ret_bounds   Interval
     pub active_ret_ty_name  Text
+    pub active_ret_elem_name Text
     pub active_entry_env    L0Env
     pub active_non_refl     List[Text]
     pub active_finite_vars  List[Text]
@@ -134,6 +135,7 @@ impl L0Verifier {
             active_inout_params = []
             active_ret_bounds = Interval.top()
             active_ret_ty_name = ""
+            active_ret_elem_name = ""
             active_entry_env = L0Env.new()
             active_non_refl = []
             active_finite_vars = []
@@ -580,10 +582,8 @@ impl L0Verifier {
                 let st_name = self.active_self_ty
                 self.set_active_var_ty("self", st_name)
                 if !p.ty.is_some() {
-                    match types.find_distinct(st_name) {
-                        Some(di) => { pty_id = di.ty_id }
-                        None => {}
-                    }
+                    let st_tid = self.lookup_ty_id_by_name(st_name, types)
+                    if st_tid.raw() > 0 { pty_id = st_tid }
                 }
             }
             let pty = types.get(pty_id)
@@ -710,6 +710,7 @@ impl L0Verifier {
                             if p.is_inout && fty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) {
                                 env.set_len(fk, Interval.alloc_len())
                                 env.add_eq_len("#old_len:" ++ fk, fk)
+                                env.add_le_len("#old_len:" ++ fk, fk)
                             }
                             rfi = v_inc(rfi)
                         }
@@ -746,6 +747,10 @@ impl L0Verifier {
                 let is_8b_32 = self.ptr_width_bits == 32 && p_is_list
                     && p_resolved_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64")
                 env.set_len(p.name, if is_8b_32 { Interval.range(0, 268435455) } else { Interval.alloc_len() })
+                if p.is_inout {
+                    env.add_eq_len("#old_len:" ++ p.name, p.name)
+                    env.add_le_len("#old_len:" ++ p.name, p.name)
+                }
             }
             if pty.is_int_scalar() || pty.is_distinct() {
                 int_params.push(p.name)
@@ -804,6 +809,7 @@ impl L0Verifier {
         self.active_inout_params = inout_params
         self.active_ret_bounds = ret_bounds
         self.active_ret_ty_name = ret_ty.display_name()
+        self.active_ret_elem_name = ast_wrapped_elem_name(arena, d.ret_ty)
         self.active_entry_env = env.clone_env()
         self.has_last_call_lin = false
         self.last_call_eid = syntax.ExprId.none()
@@ -937,6 +943,7 @@ impl L0Verifier {
         self.active_inout_params = []
         self.active_ret_bounds = Interval.top()
         self.active_ret_ty_name = ""
+        self.active_ret_elem_name = ""
         self.active_entry_env = L0Env.new()
         self.active_non_refl = []
         self.active_finite_vars = []

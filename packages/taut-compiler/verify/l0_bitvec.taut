@@ -635,6 +635,14 @@ impl L0Verifier {
                     if f_is_int || f_is_i64 || f_is_int_arr || f_is_float {
                         env.record_var_type_tags(fk, f_is_int, f_is_i64, f_is_int_arr, f_is_float)
                     }
+                    if f_is_int || fty.is_repr_unit_enum(types) {
+                        let f_iv = self.initial_interval_for_ty(fty, types)
+                        if !f_iv.is_top() && !f_iv.empty {
+                            let cur_iv = env.get(fk)
+                            let next_iv = cur_iv.intersect(f_iv)
+                            if !next_iv.empty { env.set(fk, next_iv) }
+                        }
+                    }
                     if !fty.name.is_empty() && is_unoverridden_nominal_raw(fty.name, types, self.frame_summaries) {
                         env.add_nominal_raw_var(fk)
                     }
@@ -642,6 +650,19 @@ impl L0Verifier {
                         self.seed_record_field_type_tags(arena, types, fty.name, fk, env, v_inc(depth))
                     }
                     rfi = v_inc(rfi)
+                }
+                if depth == 0 {
+                    var w_recs List[Text] = []
+                    var w_pfxs List[Text] = []
+                    var w_exprs List[syntax.ExprId] = []
+                    collect_record_where_obligations(arena, types, rec_tn, prefix, w_recs, w_pfxs, w_exprs, 0)
+                    var wi = 0
+                    while wi < len(w_recs) && wi < len(w_pfxs) && wi < len(w_exprs) {
+                        refine_env_from_record_where(
+                            arena, w_exprs[wi], w_pfxs[wi], types.record_field_names(w_recs[wi]), env, 0
+                        )
+                        wi = v_inc(wi)
+                    }
                 }
             }
             None => {}
@@ -1068,6 +1089,10 @@ impl L0Verifier {
                     if !lt.is_empty() { return lt }
                     if types.is_known_type_name(en.text) { return en.text }
                 }
+                match resolve_repr_enum_variant_discr(arena, eid, L0Env.new()) {
+                    Some((enm, _)) => { return enm }
+                    None => {}
+                }
             }
             None => {}
         }
@@ -1097,11 +1122,12 @@ impl L0Verifier {
             match arena_get_expr(arena, en.lhs) {
                 Some(ln) => {
                     if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                        && ln.text == "to_int" && len(ln.args) == 0 {
+                        && ((ln.text == "to_int" && len(ln.args) == 0)
+                        || ln.text.match("as_int" | "get_int" | "get_int_opt")) {
                         let rt = types.get(
                             self.infer_l0_ty_id_binds(arena, ln.lhs, types, bind_names, bind_tys, v_inc(depth))
                         ).name
-                        if types.find_method(rt, "to_int").is_none()
+                        if types.find_method(rt, ln.text).is_none()
                             && (rt.is_empty() || rt.match("Any" | "Text" | "BigInt") || rt.ends_with(".BigInt")) {
                             scrut_elem = types.ty_int()
                         }
@@ -1353,6 +1379,10 @@ pub pure fn expr_is_proven_int_for_lin(
             syntax.ExprKind.ExMethodCall => {
                 if en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs) {
                     return expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
+                }
+                if en.text == "tag" && len(en.args) == 0
+                    && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth)) {
+                    return true
                 }
                 if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
                     return expr_is_proven_int_for_lin(arena, en.args[0], env, ret_is_int_dom, v_inc(depth))

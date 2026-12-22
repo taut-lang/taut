@@ -83,6 +83,28 @@ impl L0Verifier {
                     }
                 } else if rn.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
                     dst_env.set_len("$result", Interval.point(rn.text.len()))
+                } else if rn.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+                    dst_env.set_len("$result", Interval.alloc_len())
+                    var rfi = 0
+                    while rfi < len(rn.args) && rfi < len(rn.arg_names) {
+                        if !rn.arg_names[rfi].is_empty() {
+                            let fk = "$result." ++ rn.arg_names[rfi]
+                            match expr_arr_key_in_env(arena, rn.args[rfi], src_env) {
+                                Some(src_fk) => {
+                                    L0Verifier.copy_prefixed_lengths(src_env, src_fk, fk, dst_env)
+                                }
+                                None => match arena_get_expr(arena, rn.args[rfi]) {
+                                    Some(fa) => if fa.kind.tag() == syntax.ExprKind.ExList.tag() {
+                                        dst_env.set_len(fk, Interval.point(len(fa.args)))
+                                    } else if fa.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
+                                        dst_env.set_len(fk, Interval.point(fa.text.len()))
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        rfi = v_inc(rfi)
+                    }
                 } else {
                     dst_env.set_len("$result", Interval.alloc_len())
                 }
@@ -254,6 +276,7 @@ impl L0Verifier {
                 return AtomicCheckRes.unsupported("comptime match arm in ensures")
             }
             var arm_env = rem_env.clone_env()
+            narrow_match_repr_enum_arm(arena, re.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
             match arena_get_pat(arena, arm.pat) {
                 Some(pn) => {
                     match pn.kind {

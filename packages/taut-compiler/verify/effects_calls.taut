@@ -385,7 +385,10 @@ impl EffectAnalyzer {
                     if recv.text == "BigInt" && effect_is_bigint_method(mname) {
                         res.mask.heap_alloc = true; res.mask.may_trap = true; return res
                     }
-                    if recv.text == "TextBuilder" && effect_is_allocating_static_call(mname) {
+                    if recv.text == "JsonValue" && effect_is_json_method(mname) {
+                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                    }
+                    if recv.text == "TextBuilder" && effect_is_text_builder_method(mname) {
                         res.mask.heap_alloc = true; return res
                     }
                 }
@@ -393,6 +396,15 @@ impl EffectAnalyzer {
                     && EffectAnalyzer.lookup_alias(env.aliases, recv.text).is_none() {
                     if recv.text == "BigInt" && effect_is_bigint_method(mname) {
                         res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                    }
+                    if recv.text == "JsonValue" && effect_is_json_method(mname) {
+                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                    }
+                    if recv.text == "TextBuilder" && effect_is_text_builder_method(mname) {
+                        res.mask.heap_alloc = true; return res
+                    }
+                    if effect_is_pure_crypto_mod_call(recv.text, mname) {
+                        res.mask.heap_alloc = true; return res
                     }
                     if recv.text.match("io" | "fs" | "net" | "os" | "process") {
                         self.propagate_arg_closure_mutations(
@@ -419,6 +431,10 @@ impl EffectAnalyzer {
                             res,
                             depth
                         )
+                        res.mask.heap_alloc = true; return res
+                    }
+                    if !mname.is_empty() && effect_is_upper_ascii(mname.byte_at(0)) {
+                        self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
                         res.mask.heap_alloc = true; return res
                     }
                     let cidx = self.find_idx(recv.text ++ "." ++ mname)
@@ -653,6 +669,12 @@ impl EffectAnalyzer {
             if effect_is_bigint_ty(recv_head) && effect_is_bigint_method(mname) {
                 res.mask.heap_alloc = true; res.mask.may_trap = true; return res
             }
+            if effect_is_json_ty(recv_head) && effect_is_json_method(mname) {
+                res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+            }
+            if effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname) {
+                res.mask.heap_alloc = true; return res
+            }
             if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
                 || (mname == "name" && len(en.args) == 0 && list_has_text(self.enum_name_types, short_head))
                 || (recv_head.starts_with("syntax.") && mname.match("is_some" | "is_none" | "is_valid" | "is_dummy")) {
@@ -756,6 +778,12 @@ impl EffectAnalyzer {
         if effect_is_bigint_method(mname) {
             res.mask.heap_alloc = true; res.mask.may_trap = true; return res
         }
+        if effect_is_json_method(mname) {
+            res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+        }
+        if effect_is_text_builder_method(mname) {
+            res.mask.heap_alloc = true; return res
+        }
         if mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
             && recv_ty.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" |
             "UInt64" | "USize") {
@@ -840,6 +868,15 @@ impl EffectAnalyzer {
                                 res,
                                 depth
                             )
+                            res.mask.heap_alloc = true
+                            return res
+                        }
+                        if effect_is_pure_crypto_mod_call(base.text, cal.text) {
+                            res.mask.heap_alloc = true
+                            return res
+                        }
+                        if !cal.text.is_empty() && effect_is_upper_ascii(cal.text.byte_at(0)) {
+                            self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
                             res.mask.heap_alloc = true
                             return res
                         }
@@ -1343,4 +1380,24 @@ pure fn effect_type_str_args(ty_str Text) List[Text] {
         out.push(ty_str[start..n - 1])
     }
     out
+}
+
+pure fn effect_is_json_ty(h Text) Bool { h == "JsonValue" || h.ends_with(".JsonValue") }
+pure fn effect_is_json_method(m Text) Bool {
+    m.match("object" | "array" | "null" | "parse" | "stringify" | "get" | "get_str" | "get_int"
+        | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
+        | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
+        | "is_arr" | "is_obj" | "set" | "push" | "len" | "keys" | "has")
+}
+pure fn effect_is_text_builder_ty(h Text) Bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
+pure fn effect_is_text_builder_method(m Text) Bool {
+    m.match("new" | "with_capacity" | "push" | "push_line" | "push_int" | "push_byte"
+        | "push_char" | "finish" | "len" | "is_empty")
+}
+pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
+    (mod_nm == "sha256" && fn_nm.match("sha256_hex" | "sha256_bytes" | "sha256_text" | "hash"))
+        || (mod_nm == "crypto" && fn_nm.match(
+            "crypto_sha256_hex" | "crypto_sha256_bytes" | "crypto_bytes_to_hex" | "ct_eq"
+            | "sha256_hex" | "sha256_bytes"
+    ))
 }
