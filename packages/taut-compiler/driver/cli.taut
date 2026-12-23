@@ -38,7 +38,7 @@ impl TautcDriver {
         b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
-        b.push_line("  tautc-pure check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path>")
+        b.push_line("  tautc-pure check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path>")
         b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
         b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--std <dir>] [--skip-verify]")
@@ -224,6 +224,8 @@ impl TautcDriver {
                 opts.verbose_pcc = true
             } else if a == "--spec-mutate" {
                 opts.spec_mutate = true
+            } else if a == "--three-surface-receipt" {
+                opts.three_surface_receipt = true
             } else if a == "--diff-oracle" {
                 opts.diff_oracle = true
             } else if a == "--emit-cex-test" {
@@ -473,7 +475,8 @@ impl TautcDriver {
                         PccCliRunner.print_cli_result(lr, opts.json_output || opts.ai_json)
                         return lr.exit_code
                     }
-                    if !opts.verify_pcc && !opts.spec_mutate && !opts.diff_oracle && !opts.emit_cex_test
+                    if !opts.three_surface_receipt && !opts.verify_pcc && !opts.spec_mutate && !opts.diff_oracle
+                        && !opts.emit_cex_test
                         && !opts.proof_coverage && !opts.proof_coverage_json && opts.proof_coverage_out.is_empty()
                         && opts.export_lean4_dir.is_empty() && opts.receipt_out_path.is_empty() && !opts.strict_coverage {
                         // Also run standard check after spec-lock passes so body edits are still verified!
@@ -508,6 +511,11 @@ impl TautcDriver {
                         }
                         return if summary.ok { 0 } else { 1 }
                     }
+                }
+                if opts.three_surface_receipt {
+                    let tsr = ThreeSurfaceReceiptEmitter.run_cli(target, opts)
+                    PccCliRunner.print_cli_result(tsr, opts.json_output || opts.ai_json)
+                    return tsr.exit_code
                 }
                 if opts.verify_pcc || opts.spec_mutate || opts.diff_oracle || opts.emit_cex_test {
                     return PccCliRunner.run_check_pcc_modes(target, opts)

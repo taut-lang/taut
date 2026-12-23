@@ -1,0 +1,1120 @@
+// packages/taut-kernel/receipt_surfaces.taut
+// Canonical Three-Surface Verification Receipt Schema (`taut-receipt-v2`),
+// Canonical Serializer (`ReceiptSurfacesCanon`), and Fail-Closed Auditor (`ThreeSurfaceAuditor`).
+// Strictly separates:
+//   - Surface A (`surface_a`): Verifier Acceptance (layers executed, accepted/failed/unproved counts, non-vacuous verdict)
+//   - Surface B (`surface_b`): Obligation-to-Spec Binding (per-obligation symbol/id/kind/spec_sha256/spec_cone_sha256/
+//     checker_layer/lock_verified, plus explicit `spec_unchanged_since_lock` vs `spec_adequacy_audited`)
+//   - Surface C (`surface_c`): Informal Requirement & Specification Adequacy (per-target independent requirements,
+//     positive witnesses, negative/bypass counterexamples, mutation audit, unknown gaps, tautology exemption)
+// Zero external dependencies, zero Z3, 100% proof coverage (`needs_proof == 0`).
+
+import std.encoding.json
+import std.ffi
+import std.text
+
+pub const THREE_SURFACE_SCHEMA Text = "taut-receipt-v2"
+
+// =========================================================================
+// 1. Closed `@ffi.repr(UInt8)` Three-Surface Enums (`@deny(wildcard_match)`)
+// =========================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ObligationKind {
+    Requires  = 0
+    Ensures   = 1
+    Invariant = 2
+    Safety    = 3
+    Theorem   = 4
+    Frame     = 5
+}
+
+impl ObligationKind {
+    pub pure fn parse(s Text) Option[ObligationKind] {
+        match s {
+            "requires" => Some(ObligationKind.Requires)
+            "ensures" => Some(ObligationKind.Ensures)
+            "invariant" => Some(ObligationKind.Invariant)
+            "safety" => Some(ObligationKind.Safety)
+            "theorem" => Some(ObligationKind.Theorem)
+            "frame" => Some(ObligationKind.Frame)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            ObligationKind.Requires => "requires"
+            ObligationKind.Ensures => "ensures"
+            ObligationKind.Invariant => "invariant"
+            ObligationKind.Safety => "safety"
+            ObligationKind.Theorem => "theorem"
+            ObligationKind.Frame => "frame"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CheckerLayerKind {
+    L0Fast         = 0
+    L1Z3           = 1
+    Lean4Replay    = 2
+    TautLeanReplay = 3
+    KernelFarkas   = 4
+    KernelBvBounds = 5
+    MirVerify      = 6
+    KovaMirKirTv   = 7
+    Unproved       = 8
+}
+
+impl CheckerLayerKind {
+    pub pure fn parse(s Text) Option[CheckerLayerKind] {
+        match s {
+            "l0_fast" => Some(CheckerLayerKind.L0Fast)
+            "l1_z3" => Some(CheckerLayerKind.L1Z3)
+            "lean4_replay" => Some(CheckerLayerKind.Lean4Replay)
+            "taut_lean_replay" => Some(CheckerLayerKind.TautLeanReplay)
+            "kernel_farkas" => Some(CheckerLayerKind.KernelFarkas)
+            "kernel_bv_bounds" => Some(CheckerLayerKind.KernelBvBounds)
+            "mir_verify" => Some(CheckerLayerKind.MirVerify)
+            "kova_mir_kir_tv" => Some(CheckerLayerKind.KovaMirKirTv)
+            "unproved" => Some(CheckerLayerKind.Unproved)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            CheckerLayerKind.L0Fast => "l0_fast"
+            CheckerLayerKind.L1Z3 => "l1_z3"
+            CheckerLayerKind.Lean4Replay => "lean4_replay"
+            CheckerLayerKind.TautLeanReplay => "taut_lean_replay"
+            CheckerLayerKind.KernelFarkas => "kernel_farkas"
+            CheckerLayerKind.KernelBvBounds => "kernel_bv_bounds"
+            CheckerLayerKind.MirVerify => "mir_verify"
+            CheckerLayerKind.KovaMirKirTv => "kova_mir_kir_tv"
+            CheckerLayerKind.Unproved => "unproved"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_proved_checker(self) Bool
+        ensures result == (self.tag() != CheckerLayerKind.Unproved.tag())
+    {
+        self.tag() != CheckerLayerKind.Unproved.tag()
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum RequirementStatus {
+    ProvenBySpec        = 0
+    MissingFromSpec     = 1
+    CounterexampleFound = 2
+    Unknown             = 3
+    TautologyExempt     = 4
+    NonApplicable       = 5
+}
+
+impl RequirementStatus {
+    pub pure fn parse(s Text) Option[RequirementStatus] {
+        match s {
+            "ProvenBySpec" => Some(RequirementStatus.ProvenBySpec)
+            "MissingFromSpec" => Some(RequirementStatus.MissingFromSpec)
+            "CounterexampleFound" => Some(RequirementStatus.CounterexampleFound)
+            "Unknown" => Some(RequirementStatus.Unknown)
+            "TautologyExempt" => Some(RequirementStatus.TautologyExempt)
+            "NonApplicable" => Some(RequirementStatus.NonApplicable)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            RequirementStatus.ProvenBySpec => "ProvenBySpec"
+            RequirementStatus.MissingFromSpec => "MissingFromSpec"
+            RequirementStatus.CounterexampleFound => "CounterexampleFound"
+            RequirementStatus.Unknown => "Unknown"
+            RequirementStatus.TautologyExempt => "TautologyExempt"
+            RequirementStatus.NonApplicable => "NonApplicable"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_gap(self) Bool
+        ensures result == (self.tag() == RequirementStatus.MissingFromSpec.tag()
+        || self.tag() == RequirementStatus.CounterexampleFound.tag())
+    {
+        self.tag() == RequirementStatus.MissingFromSpec.tag()
+            || self.tag() == RequirementStatus.CounterexampleFound.tag()
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum SurfaceAdequacyVerdict {
+    Adequate         = 0
+    SpecIncomplete   = 1
+    TautologyExempt  = 2
+    NonApplicable    = 3
+    Unknown          = 4
+    VerifierRejected = 5
+    BindingBroken    = 6
+}
+
+impl SurfaceAdequacyVerdict {
+    pub pure fn parse(s Text) Option[SurfaceAdequacyVerdict] {
+        match s {
+            "Adequate" => Some(SurfaceAdequacyVerdict.Adequate)
+            "SpecIncomplete" => Some(SurfaceAdequacyVerdict.SpecIncomplete)
+            "TautologyExempt" => Some(SurfaceAdequacyVerdict.TautologyExempt)
+            "NonApplicable" => Some(SurfaceAdequacyVerdict.NonApplicable)
+            "Unknown" => Some(SurfaceAdequacyVerdict.Unknown)
+            "VerifierRejected" => Some(SurfaceAdequacyVerdict.VerifierRejected)
+            "BindingBroken" => Some(SurfaceAdequacyVerdict.BindingBroken)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            SurfaceAdequacyVerdict.Adequate => "Adequate"
+            SurfaceAdequacyVerdict.SpecIncomplete => "SpecIncomplete"
+            SurfaceAdequacyVerdict.TautologyExempt => "TautologyExempt"
+            SurfaceAdequacyVerdict.NonApplicable => "NonApplicable"
+            SurfaceAdequacyVerdict.Unknown => "Unknown"
+            SurfaceAdequacyVerdict.VerifierRejected => "VerifierRejected"
+            SurfaceAdequacyVerdict.BindingBroken => "BindingBroken"
+        }
+    }
+}
+
+// =========================================================================
+// 2. Formally Proved Three-Surface Adequacy Verdict Classifier
+// =========================================================================
+
+/// Pure fail-closed three-surface adequacy verdict classifier proving:
+///   - `!surface_a_green` -> `VerifierRejected` (NEVER `Adequate`)
+///   - `surface_a_green && !surface_b_bound` -> `BindingBroken` (NEVER `Adequate`)
+///   - any missing/counterexample requirement, surviving mutant, or bypass counterexample
+///     -> `SpecIncomplete` (NEVER `Adequate`, even when Surface A & B are 100% green!)
+///   - legitimate tautology / unit-return exemption with 0 gaps -> `TautologyExempt` / `NonApplicable`
+///   - unaudited adequacy or remaining `unknown_gaps` / `unknown_reqs` -> `Unknown` (NEVER `Adequate`)
+pub pure fn classify_three_surface_verdict(
+    surface_a_green Bool,
+    surface_b_bound Bool,
+    adequacy_audited Bool,
+    tautology_exempt Bool,
+    non_applicable Bool,
+    missing_or_cex_reqs Int,
+    unknown_reqs Int,
+    survived_mutants Int,
+    bypass_cex_count Int,
+    unknown_gaps Int,
+    proven_reqs Int,
+    pos_witnesses Int
+) SurfaceAdequacyVerdict
+    requires missing_or_cex_reqs >= 0 && unknown_reqs >= 0 && survived_mutants >= 0
+    requires bypass_cex_count >= 0 && unknown_gaps >= 0 && proven_reqs >= 0 && pos_witnesses >= 0
+    ensures !surface_a_green => result.tag() == SurfaceAdequacyVerdict.VerifierRejected.tag()
+    ensures (surface_a_green && !surface_b_bound) => result.tag() == SurfaceAdequacyVerdict.BindingBroken.tag()
+    ensures (surface_a_green && surface_b_bound && !adequacy_audited) => result.tag() == SurfaceAdequacyVerdict.Unknown.tag()
+    ensures (surface_a_green && surface_b_bound && adequacy_audited && (missing_or_cex_reqs > 0 || survived_mutants > 0 || bypass_cex_count > 0)) => result.tag() == SurfaceAdequacyVerdict.SpecIncomplete.tag()
+    ensures (missing_or_cex_reqs > 0 || survived_mutants > 0 || bypass_cex_count > 0) => result.tag() != SurfaceAdequacyVerdict.Adequate.tag()
+    ensures (!adequacy_audited || unknown_gaps > 0 || unknown_reqs > 0) => result.tag() != SurfaceAdequacyVerdict.Adequate.tag()
+{
+    if !surface_a_green {
+        return SurfaceAdequacyVerdict.VerifierRejected
+    }
+    if !surface_b_bound {
+        return SurfaceAdequacyVerdict.BindingBroken
+    }
+    if !adequacy_audited {
+        return SurfaceAdequacyVerdict.Unknown
+    }
+    if missing_or_cex_reqs > 0 || survived_mutants > 0 || bypass_cex_count > 0 {
+        return SurfaceAdequacyVerdict.SpecIncomplete
+    }
+    if tautology_exempt {
+        if non_applicable {
+            return SurfaceAdequacyVerdict.NonApplicable
+        }
+        return SurfaceAdequacyVerdict.TautologyExempt
+    }
+    if non_applicable {
+        return SurfaceAdequacyVerdict.NonApplicable
+    }
+    if unknown_gaps > 0 || unknown_reqs > 0 {
+        return SurfaceAdequacyVerdict.Unknown
+    }
+    if proven_reqs == 0 && pos_witnesses == 0 {
+        return SurfaceAdequacyVerdict.Unknown
+    }
+    SurfaceAdequacyVerdict.Adequate
+}
+
+// =========================================================================
+// 3. Canonical Serializer (`ReceiptSurfacesCanon`)
+// =========================================================================
+
+pub record ReceiptSurfacesCanon {
+    pub strict Bool
+}
+
+impl ReceiptSurfacesCanon {
+    pure fn push_surface_a(b text.TextBuilder, sa json.JsonValue) Result[Bool, KernelErr] {
+        if !json_is_object(sa) {
+            return Err(KernelErr.new(InvalidFormat, "`surfaces.surface_a` must be an object"))
+        }
+        let verdict = canon_req_str(sa, "verdict")?
+        let all_green = canon_req_bool(sa, "all_green")?
+        let layers = canon_req_str_list(sa, "layers_executed")?
+        let exp = get_req_obligation_count(sa, "expected_obligations")?
+        let acc = get_req_obligation_count(sa, "accepted_obligations")?
+        let fail = get_req_obligation_count(sa, "failed_obligations")?
+        let unp = get_req_obligation_count(sa, "unproved_obligations")?
+
+        b.push_byte(123)
+        serde_push_key(b, "verdict", true)
+        serde_push_str(b, verdict)
+        serde_push_key(b, "all_green", false)
+        serde_push_bool(b, all_green)
+        serde_push_key(b, "layers_executed", false)
+        serde_push_str_list(b, layers)
+        serde_push_key(b, "expected_obligations", false)
+        b.push_int(exp.raw())
+        serde_push_key(b, "accepted_obligations", false)
+        b.push_int(acc.raw())
+        serde_push_key(b, "failed_obligations", false)
+        b.push_int(fail.raw())
+        serde_push_key(b, "unproved_obligations", false)
+        b.push_int(unp.raw())
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    pure fn push_surface_b(b text.TextBuilder, sb json.JsonValue) Result[Bool, KernelErr] {
+        if !json_is_object(sb) {
+            return Err(KernelErr.new(InvalidFormat, "`surfaces.surface_b` must be an object"))
+        }
+        let all_bound = canon_req_bool(sb, "all_bound")?
+        let spec_unchanged = canon_req_bool(sb, "spec_unchanged_since_lock")?
+        let spec_audited = canon_req_bool(sb, "spec_adequacy_audited")?
+        let lock_sha = canon_req_str(sb, "lock_sha256")?
+        let obls_v = sb.get("obligations") ?? return Err(KernelErr.new(InvalidFormat, "`surface_b` missing `obligations`"))
+        let obls = json_as_array_strict(obls_v) ?? return Err(KernelErr.new(InvalidFormat, "`surface_b.obligations` must be an array"))
+
+        b.push_byte(123)
+        serde_push_key(b, "all_bound", true)
+        serde_push_bool(b, all_bound)
+        serde_push_key(b, "spec_unchanged_since_lock", false)
+        serde_push_bool(b, spec_unchanged)
+        serde_push_key(b, "spec_adequacy_audited", false)
+        serde_push_bool(b, spec_audited)
+        serde_push_key(b, "lock_sha256", false)
+        serde_push_str(b, lock_sha)
+        serde_push_key(b, "obligations", false)
+        b.push_byte(91)
+        var i = 0
+        while i < obls.len() {
+            if i > 0 { b.push_byte(44) }
+            let o = obls[i]
+            if !json_is_object(o) {
+                return Err(KernelErr.new(InvalidFormat, "`surface_b.obligations` entry must be an object"))
+            }
+            let sym = canon_req_str(o, "program_symbol")?
+            let oid = canon_req_str(o, "obligation_id")?
+            let okind = canon_req_str(o, "obligation_kind")?
+            let tsha = canon_req_str(o, "target_spec_sha256")?
+            let csha = canon_req_str(o, "spec_cone_sha256")?
+            let clayer = canon_req_str(o, "checker_layer")?
+            let acc = canon_req_bool(o, "accepted")?
+            let lver = canon_req_bool(o, "lock_verified")?
+
+            b.push_byte(123)
+            serde_push_key(b, "program_symbol", true)
+            serde_push_str(b, sym)
+            serde_push_key(b, "obligation_id", false)
+            serde_push_str(b, oid)
+            serde_push_key(b, "obligation_kind", false)
+            serde_push_str(b, okind)
+            serde_push_key(b, "target_spec_sha256", false)
+            serde_push_str(b, tsha)
+            serde_push_key(b, "spec_cone_sha256", false)
+            serde_push_str(b, csha)
+            serde_push_key(b, "checker_layer", false)
+            serde_push_str(b, clayer)
+            serde_push_key(b, "accepted", false)
+            serde_push_bool(b, acc)
+            serde_push_key(b, "lock_verified", false)
+            serde_push_bool(b, lver)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    pure fn push_requirements(b text.TextBuilder, val json.JsonValue) Result[Bool, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`independent_requirements` must be an array"))
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`independent_requirements` entry must be an object"))
+            }
+            let nm = canon_req_str(e, "name")?
+            let cat = canon_req_str(e, "category")?
+            let st = canon_req_str(e, "status")?
+            let ev = canon_req_str(e, "evidence")?
+            let wit = canon_req_str(e, "witness")?
+            b.push_byte(123)
+            serde_push_key(b, "name", true)
+            serde_push_str(b, nm)
+            serde_push_key(b, "category", false)
+            serde_push_str(b, cat)
+            serde_push_key(b, "status", false)
+            serde_push_str(b, st)
+            serde_push_key(b, "evidence", false)
+            serde_push_str(b, ev)
+            serde_push_key(b, "witness", false)
+            serde_push_str(b, wit)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(true)
+    }
+
+    pure fn push_pos_witnesses(b text.TextBuilder, val json.JsonValue) Result[Bool, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`positive_witnesses` must be an array"))
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`positive_witnesses` entry must be an object"))
+            }
+            let inp = canon_req_str(e, "input")?
+            let out = canon_req_str(e, "output")?
+            let det = canon_req_str(e, "detail")?
+            b.push_byte(123)
+            serde_push_key(b, "input", true)
+            serde_push_str(b, inp)
+            serde_push_key(b, "output", false)
+            serde_push_str(b, out)
+            serde_push_key(b, "detail", false)
+            serde_push_str(b, det)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(true)
+    }
+
+    pure fn push_neg_witnesses(b text.TextBuilder, val json.JsonValue) Result[Bool, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`negative_witnesses` must be an array"))
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`negative_witnesses` entry must be an object"))
+            }
+            let kind = canon_req_str(e, "kind")?
+            let mid = canon_req_str(e, "mutant_id")?
+            let req = canon_req_str(e, "requirement")?
+            let inp = canon_req_str(e, "input")?
+            let exp_o = canon_req_str(e, "expected_output")?
+            let byp_o = canon_req_str(e, "bypass_output")?
+            let span = canon_req_str(e, "ast_span")?
+            let det = canon_req_str(e, "detail")?
+            b.push_byte(123)
+            serde_push_key(b, "kind", true)
+            serde_push_str(b, kind)
+            serde_push_key(b, "mutant_id", false)
+            serde_push_str(b, mid)
+            serde_push_key(b, "requirement", false)
+            serde_push_str(b, req)
+            serde_push_key(b, "input", false)
+            serde_push_str(b, inp)
+            serde_push_key(b, "expected_output", false)
+            serde_push_str(b, exp_o)
+            serde_push_key(b, "bypass_output", false)
+            serde_push_str(b, byp_o)
+            serde_push_key(b, "ast_span", false)
+            serde_push_str(b, span)
+            serde_push_key(b, "detail", false)
+            serde_push_str(b, det)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(true)
+    }
+
+    pure fn push_mutation_audit(b text.TextBuilder, ma json.JsonValue) Result[Bool, KernelErr] {
+        if !json_is_object(ma) {
+            return Err(KernelErr.new(InvalidFormat, "`mutation_audit` must be an object"))
+        }
+        let tot = get_req_obligation_count(ma, "total")?
+        let kil = get_req_obligation_count(ma, "killed")?
+        let sur = get_req_obligation_count(ma, "survived")?
+        let eqv = get_req_obligation_count(ma, "equivalent")?
+        let skp = get_req_obligation_count(ma, "skipped")?
+        let mv = ma.get("mutants") ?? return Err(KernelErr.new(InvalidFormat, "`mutation_audit` missing `mutants`"))
+        let marr = json_as_array_strict(mv) ?? return Err(KernelErr.new(InvalidFormat, "`mutation_audit.mutants` must be an array"))
+
+        b.push_byte(123)
+        serde_push_key(b, "total", true)
+        b.push_int(tot.raw())
+        serde_push_key(b, "killed", false)
+        b.push_int(kil.raw())
+        serde_push_key(b, "survived", false)
+        b.push_int(sur.raw())
+        serde_push_key(b, "equivalent", false)
+        b.push_int(eqv.raw())
+        serde_push_key(b, "skipped", false)
+        b.push_int(skp.raw())
+        serde_push_key(b, "mutants", false)
+        b.push_byte(91)
+        var i = 0
+        while i < marr.len() {
+            if i > 0 { b.push_byte(44) }
+            let m = marr[i]
+            if !json_is_object(m) {
+                return Err(KernelErr.new(InvalidFormat, "`mutation_audit.mutants` entry must be an object"))
+            }
+            let mid = canon_req_str(m, "id")?
+            let op = canon_req_str(m, "op")?
+            let vd = canon_req_str(m, "verdict")?
+            let span = canon_req_str(m, "ast_span")?
+            let wit = canon_req_str(m, "witness")?
+            b.push_byte(123)
+            serde_push_key(b, "id", true)
+            serde_push_str(b, mid)
+            serde_push_key(b, "op", false)
+            serde_push_str(b, op)
+            serde_push_key(b, "verdict", false)
+            serde_push_str(b, vd)
+            serde_push_key(b, "ast_span", false)
+            serde_push_str(b, span)
+            serde_push_key(b, "witness", false)
+            serde_push_str(b, wit)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    pure fn push_surface_c(b text.TextBuilder, sc json.JsonValue) Result[Bool, KernelErr] {
+        if !json_is_object(sc) {
+            return Err(KernelErr.new(InvalidFormat, "`surfaces.surface_c` must be an object"))
+        }
+        let audited = canon_req_bool(sc, "adequacy_audited")?
+        let verdict = canon_req_str(sc, "adequacy_verdict")?
+        let tv = sc.get("targets") ?? return Err(KernelErr.new(InvalidFormat, "`surface_c` missing `targets`"))
+        let tarr = json_as_array_strict(tv) ?? return Err(KernelErr.new(InvalidFormat, "`surface_c.targets` must be an array"))
+
+        b.push_byte(123)
+        serde_push_key(b, "adequacy_audited", true)
+        serde_push_bool(b, audited)
+        serde_push_key(b, "adequacy_verdict", false)
+        serde_push_str(b, verdict)
+        serde_push_key(b, "targets", false)
+        b.push_byte(91)
+        var i = 0
+        while i < tarr.len() {
+            if i > 0 { b.push_byte(44) }
+            let t = tarr[i]
+            if !json_is_object(t) {
+                return Err(KernelErr.new(InvalidFormat, "`surface_c.targets` entry must be an object"))
+            }
+            let sym = canon_req_str(t, "program_symbol")?
+            let tvd = canon_req_str(t, "adequacy_verdict")?
+            let tex = canon_req_bool(t, "tautology_exempt")?
+            let tre = canon_req_str(t, "tautology_reason")?
+            let reqs_v = t.get("independent_requirements") ?? return Err(KernelErr.new(InvalidFormat, "`surface_c.targets` missing `independent_requirements`"))
+            let pos_v = t.get("positive_witnesses") ?? return Err(KernelErr.new(InvalidFormat, "`surface_c.targets` missing `positive_witnesses`"))
+            let neg_v = t.get("negative_witnesses") ?? return Err(KernelErr.new(InvalidFormat, "`surface_c.targets` missing `negative_witnesses`"))
+            let ma_v = t.get("mutation_audit") ?? return Err(KernelErr.new(InvalidFormat, "`surface_c.targets` missing `mutation_audit`"))
+            let gaps = canon_req_str_list(t, "unknown_gaps")?
+
+            b.push_byte(123)
+            serde_push_key(b, "program_symbol", true)
+            serde_push_str(b, sym)
+            serde_push_key(b, "adequacy_verdict", false)
+            serde_push_str(b, tvd)
+            serde_push_key(b, "tautology_exempt", false)
+            serde_push_bool(b, tex)
+            serde_push_key(b, "tautology_reason", false)
+            serde_push_str(b, tre)
+            serde_push_key(b, "independent_requirements", false)
+            discard ReceiptSurfacesCanon.push_requirements(b, reqs_v)?
+            serde_push_key(b, "positive_witnesses", false)
+            discard ReceiptSurfacesCanon.push_pos_witnesses(b, pos_v)?
+            serde_push_key(b, "negative_witnesses", false)
+            discard ReceiptSurfacesCanon.push_neg_witnesses(b, neg_v)?
+            serde_push_key(b, "mutation_audit", false)
+            discard ReceiptSurfacesCanon.push_mutation_audit(b, ma_v)?
+            serde_push_key(b, "unknown_gaps", false)
+            serde_push_str_list(b, gaps)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    /// Canonicalizes the `surfaces` section (`taut-receipt-v2`) in exact declaration order.
+    pure fn canon_surfaces(val json.JsonValue) Result[Text, KernelErr] {
+        if !json_is_object(val) {
+            return Err(KernelErr.new(InvalidFormat, "`surfaces` must be a JSON object"))
+        }
+        let schema = canon_req_str(val, "schema")?
+        let overall = canon_req_str(val, "overall_adequacy_verdict")?
+        let sa = val.get("surface_a") ?? return Err(KernelErr.new(InvalidFormat, "`surfaces` missing `surface_a`"))
+        let sb = val.get("surface_b") ?? return Err(KernelErr.new(InvalidFormat, "`surfaces` missing `surface_b`"))
+        let sc = val.get("surface_c") ?? return Err(KernelErr.new(InvalidFormat, "`surfaces` missing `surface_c`"))
+
+        var b = text.TextBuilder.new()
+        b.push_byte(123)
+        serde_push_key(b, "schema", true)
+        serde_push_str(b, schema)
+        serde_push_key(b, "overall_adequacy_verdict", false)
+        serde_push_str(b, overall)
+        serde_push_key(b, "surface_a", false)
+        discard ReceiptSurfacesCanon.push_surface_a(b, sa)?
+        serde_push_key(b, "surface_b", false)
+        discard ReceiptSurfacesCanon.push_surface_b(b, sb)?
+        serde_push_key(b, "surface_c", false)
+        discard ReceiptSurfacesCanon.push_surface_c(b, sc)?
+        b.push_byte(125)
+        Ok(b.finish())
+    }
+}
+
+// =========================================================================
+// 4. Fail-Closed Three-Surface Semantic & Binding Auditor
+// =========================================================================
+
+pub record ThreeSurfaceAuditor {
+    pub strict Bool
+}
+
+pure fn find_spec_surface_digests(root json.JsonValue, sym Text) Option[(Text, Text)] {
+    let sv = root.get("spec_surface") ?? return None
+    let arr = json_as_array_strict(sv) ?? return None
+    var i = 0
+    while i < arr.len() {
+        let e = arr[i]
+        if e.get_str("symbol") == Some(sym) {
+            let ssha = e.get_str("spec_sha256") ?? return None
+            let csha = e.get_str("spec_cone_sha256") ?? return None
+            return Some((ssha, csha))
+        }
+        i = step_inc(i)
+    }
+    None
+}
+
+const THREE_SURFACE_COUNT_MAX Int = 4611686018427387903
+
+impl ThreeSurfaceAuditor {
+    /// Fail-closed semantic & cross-binding verification of the `surfaces` section:
+    ///   - Surface A: canonical layers, exact non-vacuous `verdict`/`all_green` vs counts
+    ///   - Surface B: non-empty per-obligation bindings, unique IDs, valid `obligation_kind`,
+    ///     valid non-empty `checker_layer` (never `unproved` when `accepted == true`),
+    ///     valid 64-hex `target_spec_sha256` & `spec_cone_sha256` cross-checked against
+    ///     `spec_surface[program_symbol]`, explicit `spec_unchanged_since_lock` vs `spec_adequacy_audited`
+    ///   - Surface C: valid `RequirementStatus`, `mutation_audit` tally invariant, tautology
+    ///     non-contradiction, `adequacy_verdict` & `overall_adequacy_verdict` cross-checked
+    ///     against `classify_three_surface_verdict` (forbidding forged `"Adequate"` claims!)
+    @deny(wildcard_match)
+    pure fn audit_surfaces_section(root json.JsonValue, sv json.JsonValue) CheckResult {
+        if !json_is_object(sv) {
+            return CheckResult.rejected(InvalidFormat, "`surfaces` must be a JSON object")
+        }
+        let schema = sv.get_str("schema") ?? return CheckResult.rejected(InvalidFormat, "`surfaces` missing `schema`")
+        if schema != THREE_SURFACE_SCHEMA {
+            return CheckResult.rejected(InvalidFormat, "unsupported `surfaces.schema` `" ++ schema ++ "`")
+        }
+        let overall_raw = sv.get_str("overall_adequacy_verdict") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surfaces` missing `overall_adequacy_verdict`"
+        )
+        let overall_verdict = SurfaceAdequacyVerdict.parse(overall_raw) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "invalid `overall_adequacy_verdict` `" ++ overall_raw ++ "`"
+        )
+
+        // --- Surface A: Verifier Acceptance ---
+        let sa = sv.get("surface_a") ?? return CheckResult.rejected(InvalidFormat, "`surfaces` missing `surface_a`")
+        if !json_is_object(sa) {
+            return CheckResult.rejected(InvalidFormat, "`surface_a` must be a JSON object")
+        }
+        let sa_v_raw = sa.get_str("verdict") ?? return CheckResult.rejected(InvalidFormat, "`surface_a` missing `verdict`")
+        let sa_verdict = CoverageVerdict.parse(sa_v_raw) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "invalid `surface_a.verdict` `" ++ sa_v_raw ++ "`"
+        )
+        let sa_all_green = sa.get_bool("all_green") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_a` missing bool `all_green`"
+        )
+        let layers_v = sa.get("layers_executed") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_a` missing `layers_executed`"
+        )
+        let layers = match parse_nonblank_text_list(layers_v, "surface_a.layers_executed", true) {
+            Ok(xs) => xs
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        var li = 0
+        while li < layers.len()
+            invariant li >= 0
+        {
+            if CanonicalLayer.parse(layers[li]).is_none() {
+                return CheckResult.rejected(InvalidFormat, "unknown canonical layer `" ++ layers[li] ++ "` in `surface_a`")
+            }
+            li = step_inc(li)
+        }
+        let sa_exp = match get_req_obligation_count(sa, "expected_obligations") {
+            Ok(c) => c.raw()
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        let sa_acc = match get_req_obligation_count(sa, "accepted_obligations") {
+            Ok(c) => c.raw()
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        let sa_fail = match get_req_obligation_count(sa, "failed_obligations") {
+            Ok(c) => c.raw()
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        let sa_unp = match get_req_obligation_count(sa, "unproved_obligations") {
+            Ok(c) => c.raw()
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        if sa_exp < 0 || sa_acc < 0 || sa_fail < 0 || sa_unp < 0 {
+            return CheckResult.tampered("negative `surface_a` obligation count")
+        }
+        if sa_acc > sa_exp {
+            return CheckResult.tampered("`surface_a.accepted_obligations` exceeds `expected_obligations`")
+        }
+        let expected_sa_verdict = if sa_fail > 0 {
+            CoverageVerdict.Failed
+        } else {
+            classify_coverage_verdict(sa_exp, sa_acc, sa_unp)
+        }
+        if sa_verdict != expected_sa_verdict {
+            return CheckResult.tampered("`surface_a.verdict` contradicts obligation counts")
+        }
+        let expected_green = sa_verdict == CoverageVerdict.Covered
+            && sa_exp > 0 && sa_acc >= sa_exp && sa_fail == 0 && sa_unp == 0 && layers.len() > 0
+        if sa_all_green != expected_green {
+            return CheckResult.tampered("`surface_a.all_green` contradicts verifier acceptance state")
+        }
+
+        // --- Surface B: Per-Obligation Spec Binding ---
+        let sb = sv.get("surface_b") ?? return CheckResult.rejected(InvalidFormat, "`surfaces` missing `surface_b`")
+        if !json_is_object(sb) {
+            return CheckResult.rejected(InvalidFormat, "`surface_b` must be a JSON object")
+        }
+        let sb_all_bound = sb.get_bool("all_bound") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_b` missing bool `all_bound`"
+        )
+        let sb_unchanged = sb.get_bool("spec_unchanged_since_lock") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_b` missing bool `spec_unchanged_since_lock`"
+        )
+        let sb_audited = sb.get_bool("spec_adequacy_audited") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_b` missing bool `spec_adequacy_audited`"
+        )
+        let lock_sha = sb.get_str("lock_sha256") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_b` missing string `lock_sha256`"
+        )
+        if sb_unchanged && !is_lower_hex_digest(lock_sha) {
+            return CheckResult.tampered("`surface_b.spec_unchanged_since_lock=true` requires valid 64-hex `lock_sha256`")
+        }
+        if lock_sha.len() > 0 && !is_lower_hex_digest(lock_sha) {
+            return CheckResult.tampered("malformed `surface_b.lock_sha256`")
+        }
+        let obls_v = sb.get("obligations") ?? return CheckResult.rejected(InvalidFormat, "`surface_b` missing `obligations`")
+        let obls = json_as_array_strict(obls_v) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_b.obligations` must be an array"
+        )
+        if sa_exp > 0 && obls.len() == 0 && sb_all_bound {
+            return CheckResult.tampered("`surface_b.all_bound=true` cannot have 0 obligations when `expected_obligations > 0`")
+        }
+
+        var seen_oids List[Text] = []
+        var all_obls_valid = obls.len() > 0 || sa_exp == 0
+        var oi = 0
+        while oi < obls.len()
+            invariant oi >= 0
+        {
+            let o = obls[oi]
+            if !json_is_object(o) {
+                return CheckResult.rejected(InvalidFormat, "`surface_b.obligations` entry must be an object")
+            }
+            let sym = match get_req_nonblank_str(o, "program_symbol", "`surface_b.obligations`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let oid = match get_req_nonblank_str(o, "obligation_id", "`surface_b.obligations`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            if text_list_contains(seen_oids, oid) {
+                return CheckResult.tampered("duplicate `surface_b` obligation_id `" ++ oid ++ "`")
+            }
+            seen_oids.push(oid)
+            let okind_raw = match get_req_nonblank_str(o, "obligation_kind", "`surface_b.obligations`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            if ObligationKind.parse(okind_raw).is_none() {
+                return CheckResult.rejected(InvalidFormat, "invalid `obligation_kind` `" ++ okind_raw ++ "`")
+            }
+            let tsha = match get_req_nonblank_str(o, "target_spec_sha256", "`surface_b.obligations`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let csha = match get_req_nonblank_str(o, "spec_cone_sha256", "`surface_b.obligations`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            if !is_lower_hex_digest(tsha) || !is_lower_hex_digest(csha) {
+                return CheckResult.tampered("malformed `target_spec_sha256` or `spec_cone_sha256` on `" ++ oid ++ "`")
+            }
+            let clayer_raw = match get_req_nonblank_str(o, "checker_layer", "`surface_b.obligations`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let clayer = CheckerLayerKind.parse(clayer_raw) ?? return CheckResult.rejected(
+                InvalidFormat,
+                "invalid `checker_layer` `" ++ clayer_raw ++ "` on `" ++ oid ++ "`"
+            )
+            let acc = o.get_bool("accepted") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_b.obligations` missing bool `accepted`"
+            )
+            let lver = o.get_bool("lock_verified") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_b.obligations` missing bool `lock_verified`"
+            )
+            if acc && !clayer.is_proved_checker() {
+                return CheckResult.tampered("accepted obligation `" ++ oid ++ "` cannot have `checker_layer=unproved`")
+            }
+            if lver && !sb_unchanged {
+                return CheckResult.tampered("obligation `" ++ oid ++ "` claims `lock_verified=true` without `spec_unchanged_since_lock`")
+            }
+            // Cross-check exact cryptographic binding against top-level `spec_surface`!
+            let (exp_spec_sha, exp_cone_sha) = find_spec_surface_digests(root, sym) ?? return CheckResult.tampered(
+                "unbound `surface_b` obligation `" ++ oid ++ "`: symbol `" ++ sym ++ "` absent from `spec_surface`"
+            )
+            if tsha != exp_spec_sha {
+                return CheckResult.tampered(
+                    "`surface_b` obligation `" ++ oid ++ "` `target_spec_sha256` does not match `spec_surface` for `" ++ sym ++ "`"
+                )
+            }
+            if csha != exp_cone_sha {
+                return CheckResult.tampered(
+                    "`surface_b` obligation `" ++ oid ++ "` `spec_cone_sha256` does not match `spec_surface` for `" ++ sym ++ "`"
+                )
+            }
+            oi = step_inc(oi)
+        }
+        if sb_all_bound != all_obls_valid {
+            return CheckResult.tampered("`surface_b.all_bound` contradicts obligation binding status")
+        }
+
+        // --- Surface C: Informal Requirement & Specification Adequacy ---
+        let sc = sv.get("surface_c") ?? return CheckResult.rejected(InvalidFormat, "`surfaces` missing `surface_c`")
+        if !json_is_object(sc) {
+            return CheckResult.rejected(InvalidFormat, "`surface_c` must be a JSON object")
+        }
+        let sc_audited = sc.get_bool("adequacy_audited") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_c` missing bool `adequacy_audited`"
+        )
+        if sc_audited != sb_audited {
+            return CheckResult.tampered("`surface_b.spec_adequacy_audited` contradicts `surface_c.adequacy_audited`")
+        }
+        let sc_v_raw = sc.get_str("adequacy_verdict") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_c` missing `adequacy_verdict`"
+        )
+        let sc_verdict = SurfaceAdequacyVerdict.parse(sc_v_raw) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "invalid `surface_c.adequacy_verdict` `" ++ sc_v_raw ++ "`"
+        )
+        let tv = sc.get("targets") ?? return CheckResult.rejected(InvalidFormat, "`surface_c` missing `targets`")
+        let tarr = json_as_array_strict(tv) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`surface_c.targets` must be an array"
+        )
+
+        var agg_missing_cex = 0
+        var agg_unknown_reqs = 0
+        var agg_survived = 0
+        var agg_bypass = 0
+        var agg_gaps = 0
+        var agg_proven = 0
+        var agg_pos = 0
+        var all_targets_taut = tarr.len() > 0
+        var all_targets_na = tarr.len() > 0
+
+        var ti = 0
+        while ti < tarr.len()
+            invariant ti >= 0 && agg_missing_cex >= 0 && agg_unknown_reqs >= 0 && agg_survived >= 0 && agg_bypass >= 0
+            && agg_gaps >= 0 && agg_proven >= 0 && agg_pos >= 0
+        {
+            let t = tarr[ti]
+            if !json_is_object(t) {
+                return CheckResult.rejected(InvalidFormat, "`surface_c.targets` entry must be an object")
+            }
+            let sym = match get_req_nonblank_str(t, "program_symbol", "`surface_c.targets`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let tv_raw = match get_req_nonblank_str(t, "adequacy_verdict", "`surface_c.targets`") {
+                Ok(s) => s
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let tv_parsed = SurfaceAdequacyVerdict.parse(tv_raw) ?? return CheckResult.rejected(
+                InvalidFormat,
+                "invalid target `adequacy_verdict` `" ++ tv_raw ++ "` on `" ++ sym ++ "`"
+            )
+            let taut_ex = t.get_bool("tautology_exempt") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_c.targets` missing bool `tautology_exempt`"
+            )
+            let reqs_v = t.get("independent_requirements") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_c.targets` missing `independent_requirements`"
+            )
+            let reqs = json_as_array_strict(reqs_v) ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`independent_requirements` must be an array"
+            )
+            var t_missing_cex = 0
+            var t_unknown_reqs = 0
+            var t_proven = 0
+            var t_has_na_req = false
+            var ri = 0
+            while ri < reqs.len()
+                invariant ri >= 0 && t_missing_cex >= 0 && t_unknown_reqs >= 0 && t_proven >= 0
+            {
+                let r = reqs[ri]
+                if !json_is_object(r) {
+                    return CheckResult.rejected(InvalidFormat, "`independent_requirements` entry must be an object")
+                }
+                let rname = match get_req_nonblank_str(r, "name", "`independent_requirements`") {
+                    Ok(s) => s
+                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                }
+                discard rname
+                let rs_raw = match get_req_nonblank_str(r, "status", "`independent_requirements`") {
+                    Ok(s) => s
+                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                }
+                let rs = RequirementStatus.parse(rs_raw) ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "invalid requirement `status` `" ++ rs_raw ++ "`"
+                )
+                match rs {
+                    RequirementStatus.ProvenBySpec => { t_proven = step_inc(t_proven) }
+                    RequirementStatus.MissingFromSpec | RequirementStatus.CounterexampleFound => {
+                        t_missing_cex = step_inc(t_missing_cex)
+                    }
+                    RequirementStatus.Unknown => { t_unknown_reqs = step_inc(t_unknown_reqs) }
+                    RequirementStatus.TautologyExempt => {}
+                    RequirementStatus.NonApplicable => { t_has_na_req = true }
+                }
+                ri = step_inc(ri)
+            }
+            let pos_v = t.get("positive_witnesses") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_c.targets` missing `positive_witnesses`"
+            )
+            let pos_arr = json_as_array_strict(pos_v) ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`positive_witnesses` must be an array"
+            )
+            let neg_v = t.get("negative_witnesses") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_c.targets` missing `negative_witnesses`"
+            )
+            let neg_arr = json_as_array_strict(neg_v) ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`negative_witnesses` must be an array"
+            )
+            let ma_v = t.get("mutation_audit") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_c.targets` missing `mutation_audit`"
+            )
+            if !json_is_object(ma_v) {
+                return CheckResult.rejected(InvalidFormat, "`mutation_audit` must be an object")
+            }
+            let ma_tot = match get_req_obligation_count(ma_v, "total") {
+                Ok(c) => c.raw()
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let ma_kil = match get_req_obligation_count(ma_v, "killed") {
+                Ok(c) => c.raw()
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let ma_sur = match get_req_obligation_count(ma_v, "survived") {
+                Ok(c) => c.raw()
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let ma_eqv = match get_req_obligation_count(ma_v, "equivalent") {
+                Ok(c) => c.raw()
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let ma_skp = match get_req_obligation_count(ma_v, "skipped") {
+                Ok(c) => c.raw()
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            if ma_tot < 0 || ma_kil < 0 || ma_sur < 0 || ma_eqv < 0 || ma_skp < 0 {
+                return CheckResult.tampered("negative `mutation_audit` count on `" ++ sym ++ "`")
+            }
+            if ma_kil > THREE_SURFACE_COUNT_MAX || ma_sur > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("`mutation_audit` count overflow")
+            }
+            let s01 = ma_kil + ma_sur
+            if ma_eqv > THREE_SURFACE_COUNT_MAX || ma_skp > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("`mutation_audit` count overflow")
+            }
+            let s23 = ma_eqv + ma_skp
+            if s01 > THREE_SURFACE_COUNT_MAX || s23 > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("`mutation_audit` count overflow")
+            }
+            let s_all = s01 + s23
+            if ma_tot != s_all {
+                return CheckResult.tampered("`mutation_audit.total` does not equal killed+survived+equivalent+skipped on `" ++ sym ++ "`")
+            }
+            let gaps_v = t.get("unknown_gaps") ?? return CheckResult.rejected(
+                InvalidFormat,
+                "`surface_c.targets` missing `unknown_gaps`"
+            )
+            let gaps = match parse_nonblank_text_list(gaps_v, "unknown_gaps", false) {
+                Ok(xs) => xs
+                Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            }
+            let neg_len = neg_arr.len()
+            let pos_len = pos_arr.len()
+            let gaps_len = gaps.len()
+            if neg_len < 0 || pos_len < 0 || gaps_len < 0 {
+                return CheckResult.tampered("negative witness or gap count")
+            }
+
+            let t_na = t_has_na_req && t_proven == 0 && t_missing_cex == 0 && t_unknown_reqs == 0
+            if taut_ex && (t_missing_cex > 0 || ma_sur > 0 || neg_len > 0) {
+                return CheckResult.tampered("`tautology_exempt=true` contradicts missing requirements or negative witnesses on `" ++ sym ++ "`")
+            }
+            let exp_tv = classify_three_surface_verdict(
+                sa_all_green,
+                sb_all_bound,
+                sc_audited,
+                taut_ex,
+                t_na,
+                t_missing_cex,
+                t_unknown_reqs,
+                ma_sur,
+                neg_len,
+                gaps_len,
+                t_proven,
+                pos_len
+            )
+            if tv_parsed != exp_tv {
+                return CheckResult.tampered(
+                    "target `" ++ sym ++ "` `adequacy_verdict` `" ++ tv_parsed.label()
+                    ++ "` contradicts expected `" ++ exp_tv.label() ++ "`"
+                )
+            }
+            if !taut_ex { all_targets_taut = false }
+            if !t_na { all_targets_na = false }
+            if agg_missing_cex > THREE_SURFACE_COUNT_MAX || t_missing_cex > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("count overflow")
+            }
+            agg_missing_cex = agg_missing_cex + t_missing_cex
+            if agg_unknown_reqs > THREE_SURFACE_COUNT_MAX || t_unknown_reqs > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("count overflow")
+            }
+            agg_unknown_reqs = agg_unknown_reqs + t_unknown_reqs
+            if agg_survived > THREE_SURFACE_COUNT_MAX || ma_sur > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("count overflow")
+            }
+            agg_survived = agg_survived + ma_sur
+            if agg_bypass > THREE_SURFACE_COUNT_MAX || neg_len > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("count overflow")
+            }
+            agg_bypass = agg_bypass + neg_len
+            if agg_gaps > THREE_SURFACE_COUNT_MAX || gaps_len > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("count overflow")
+            }
+            agg_gaps = agg_gaps + gaps_len
+            if agg_proven > THREE_SURFACE_COUNT_MAX || t_proven > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("count overflow")
+            }
+            agg_proven = agg_proven + t_proven
+            if agg_pos > THREE_SURFACE_COUNT_MAX || pos_len > THREE_SURFACE_COUNT_MAX {
+                return CheckResult.tampered("count overflow")
+            }
+            agg_pos = agg_pos + pos_len
+            ti = step_inc(ti)
+        }
+
+        let expected_overall = classify_three_surface_verdict(
+            sa_all_green,
+            sb_all_bound,
+            sc_audited,
+            all_targets_taut,
+            all_targets_na,
+            agg_missing_cex,
+            agg_unknown_reqs,
+            agg_survived,
+            agg_bypass,
+            agg_gaps,
+            agg_proven,
+            agg_pos
+        )
+        if sc_verdict != expected_overall {
+            return CheckResult.tampered(
+                "`surface_c.adequacy_verdict` `" ++ sc_verdict.label()
+                ++ "` contradicts expected `" ++ expected_overall.label() ++ "`"
+            )
+        }
+        if overall_verdict != expected_overall {
+            return CheckResult.tampered(
+                "`surfaces.overall_adequacy_verdict` `" ++ overall_verdict.label()
+                ++ "` contradicts expected `" ++ expected_overall.label() ++ "`"
+            )
+        }
+        let n_obls = obls.len()
+        if n_obls < 0 {
+            return CheckResult.tampered("negative obligation count")
+        }
+        CheckResult.verified(step_inc(n_obls))
+    }
+}

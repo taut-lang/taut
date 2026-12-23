@@ -1219,6 +1219,13 @@ impl ReceiptCoverageAuditor {
                     empty_v
                 )
                 if !r_fsv0.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_fsv0) }
+                match root.get("surfaces") {
+                    None => {}
+                    Some(sv0) => {
+                        let sr0 = ThreeSurfaceAuditor.audit_surfaces_section(root, sv0)
+                        if !sr0.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, sr0) }
+                    }
+                }
                 return AuditReport.ok(VERIFICATION_RECEIPT_FORMAT, 0, 0)
             }
             Some(v) => v
@@ -1407,6 +1414,14 @@ impl ReceiptCoverageAuditor {
                     strict
                 )
                 if !pe_res.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, pe_res) }
+            }
+        }
+
+        match root.get("surfaces") {
+            None => {}
+            Some(sv) => {
+                let surf_res = ThreeSurfaceAuditor.audit_surfaces_section(root, sv)
+                if !surf_res.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, surf_res) }
             }
         }
 

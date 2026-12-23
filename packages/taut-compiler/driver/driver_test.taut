@@ -1562,3 +1562,24 @@ fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
     }
     remove_temp_dir_best_effort(tmp_dir)
 }
+
+@test
+fn test_driver_three_surface_receipt_wiring_smoke() {
+    // Smoke wiring check linking `driver_test.taut` directly to `ThreeSurfaceReceiptEmitter`
+    // (full 4-scenario sorting/tautology/tamper suite runs in `three_surface_receipt_test.taut`).
+    let ok_src = "pub pure fn eq_refl_smoke(x Int)\n    ensures x == x\n{\n    assert x == x\n}\n"
+    let r = match ThreeSurfaceReceiptEmitter.emit_source(
+        "smoke.taut", ok_src, ThreeSurfaceOptions.default().with_pcc_lean(false)
+    ) {
+        Ok(v) => v
+        Err(e) => {
+            io.println("SMOKE_EMIT_ERR: " ++ e)
+            assert false
+            return
+        }
+    }
+    let vr = ThreeSurfaceReceiptEmitter.verify_receipt(r.receipt_json, true)
+    assert r.surface_a_all_green && r.surface_b_all_bound
+    assert r.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+    assert vr.status() == taut_kernel.AuditStatus.Verified
+}

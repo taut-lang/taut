@@ -1087,6 +1087,23 @@ impl ReceiptCanonicalizer {
             }
             None => {}
         }
+        match root.get("surfaces_sha256") {
+            Some(ssv) => {
+                let s = ssv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`surfaces_sha256` must be string"))
+                if s.len() > 0 {
+                    serde_push_key(b, "surfaces_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+            None => {}
+        }
+        match root.get("surfaces") {
+            Some(sv) => {
+                serde_push_key(b, "surfaces", false)
+                b.push(ReceiptSurfacesCanon.canon_surfaces(sv)?)
+            }
+            None => {}
+        }
         Ok(true)
     }
 

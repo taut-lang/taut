@@ -194,6 +194,7 @@ pub record CompileOptions {
     pub diff_oracle_fn        Text
     pub emit_cex_test         Bool
     pub emit_cex_test_path    Text
+    pub three_surface_receipt Bool
     pub strict_overflow                Bool
     pub strict_coverage                Bool
     pub proof_coverage                 Bool
@@ -244,6 +245,7 @@ impl CompileOptions {
             diff_oracle_fn = ""
             emit_cex_test = false
             emit_cex_test_path = ""
+            three_surface_receipt = false
             strict_overflow = false
             strict_coverage = false
             proof_coverage = false

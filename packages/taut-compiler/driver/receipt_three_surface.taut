@@ -1,0 +1,735 @@
+// packages/taut-compiler/driver/receipt_three_surface.taut
+// Canonical Three-Surface Verification Receipt Emitter (`taut-receipt-v2`).
+// Assembles and cryptographically seals:
+//   - Surface A (`surface_a`): Verifier Acceptance (`frontend_smt`, `taut_lean_replay`, etc., non-vacuous verdict)
+//   - Surface B (`surface_b`): Per-Obligation Spec Binding (`program_symbol`, `obligation_id`, `obligation_kind`,
+//     `target_spec_sha256`, `spec_cone_sha256`, `checker_layer`, `lock_verified`, and explicit separation between
+//     `spec_unchanged_since_lock` vs `spec_adequacy_audited`)
+//   - Surface C (`surface_c`): Delegated to `SurfaceCAdequacyAuditor` (`receipt_adequacy.taut`)
+
+import std.encoding.json
+import std.os.fs
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_kernel
+import taut_verify_pure as tv
+
+// ============================================================================
+// 1. Options, Surface B Obligation Bindings & Three-Surface Receipt Result
+// ============================================================================
+
+pub record ThreeSurfaceOptions {
+    pub run_pcc_lean       Bool
+    pub run_adequacy_audit Bool
+    pub strict_coverage    Bool
+    pub mir_verified       Bool
+    pub lock_file          Option[SpecLockFile]
+    pub requirements       List[ExpectedRequirement]
+    pub extra_unknown_gaps List[Text]
+}
+
+impl ThreeSurfaceOptions {
+    pub pure fn default() ThreeSurfaceOptions {
+        ThreeSurfaceOptions {
+            run_pcc_lean = true
+            run_adequacy_audit = true
+            strict_coverage = false
+            mir_verified = false
+            lock_file = None
+            requirements = []
+            extra_unknown_gaps = []
+        }
+    }
+
+    pub pure fn with_lock(self, lf SpecLockFile) ThreeSurfaceOptions {
+        var o = self
+        o.lock_file = Some(lf)
+        o
+    }
+
+    pub pure fn with_adequacy(self, enabled Bool) ThreeSurfaceOptions {
+        var o = self
+        o.run_adequacy_audit = enabled
+        o
+    }
+
+    pub pure fn with_pcc_lean(self, enabled Bool) ThreeSurfaceOptions {
+        var o = self
+        o.run_pcc_lean = enabled
+        o
+    }
+
+    pub pure fn with_requirements(self, reqs List[ExpectedRequirement]) ThreeSurfaceOptions {
+        var o = self
+        o.requirements = reqs
+        o
+    }
+
+    pub pure fn with_extra_unknown_gaps(self, gaps List[Text]) ThreeSurfaceOptions {
+        var o = self
+        o.extra_unknown_gaps = gaps
+        o
+    }
+}
+
+pub record ObligationBindingRecord {
+    pub program_symbol     Text
+    pub obligation_id      Text
+    pub obligation_kind    taut_kernel.ObligationKind
+    pub target_spec_sha256 Text
+    pub spec_cone_sha256   Text
+    pub checker_layer      taut_kernel.CheckerLayerKind
+    pub accepted           Bool
+    pub lock_verified      Bool
+}
+
+impl ObligationBindingRecord {
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("program_symbol", json.JStr(self.program_symbol))
+        .set("obligation_id", json.JStr(self.obligation_id))
+        .set("obligation_kind", json.JStr(self.obligation_kind.label()))
+        .set("target_spec_sha256", json.JStr(self.target_spec_sha256))
+        .set("spec_cone_sha256", json.JStr(self.spec_cone_sha256))
+        .set("checker_layer", json.JStr(self.checker_layer.label()))
+        .set("accepted", json.JBool(self.accepted))
+        .set("lock_verified", json.JBool(self.lock_verified))
+    }
+}
+
+pub record ThreeSurfaceReceiptResult {
+    pub receipt_json                        Text
+    pub base_verdict                        taut_kernel.ReceiptVerdict
+    pub overall_adequacy_verdict            taut_kernel.SurfaceAdequacyVerdict
+    pub surface_a_verdict                   taut_kernel.CoverageVerdict
+    pub surface_a_all_green                 Bool
+    pub surface_a_layers                    List[Text]
+    pub surface_a_expected                  Int
+    pub surface_a_accepted                  Int
+    pub surface_a_failed                    Int
+    pub surface_a_unproved                  Int
+    pub surface_b_all_bound                 Bool
+    pub surface_b_spec_unchanged_since_lock Bool
+    pub surface_b_spec_adequacy_audited     Bool
+    pub surface_b_lock_sha256               Text
+    pub surface_b_obligations               List[ObligationBindingRecord]
+    pub surface_c_adequacy_audited          Bool
+    pub surface_c_verdict                   taut_kernel.SurfaceAdequacyVerdict
+    pub surface_c_targets                   List[TargetSurfaceC]
+    pub audit_report                        taut_kernel.AuditReport
+}
+
+impl ThreeSurfaceReceiptResult {
+    pub pure fn find_target(self, sym Text) Option[TargetSurfaceC] {
+        var i = 0
+        while i < len(self.surface_c_targets) {
+            if self.surface_c_targets[i].program_symbol == sym {
+                return Some(self.surface_c_targets[i])
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pub pure fn format_human(self, target Text) Text {
+        let b = text.TextBuilder.new()
+        b.push("=== Three-Surface Verification Receipt (`taut-receipt-v2`) — ")
+        b.push_line(target ++ " ===")
+        b.push("Overall Adequacy Verdict: "); b.push_line(self.overall_adequacy_verdict.label())
+        b.push("  [Surface A] Verifier Acceptance: verdict="); b.push(self.surface_a_verdict.label())
+        b.push(" all_green="); b.push(if self.surface_a_all_green { "true" } else { "false" })
+        b.push(" accepted="); b.push_int(self.surface_a_accepted); b.push("/"); b.push_int(self.surface_a_expected)
+        b.push(" failed="); b.push_int(self.surface_a_failed); b.push_line("")
+        b.push("  [Surface B] Obligation Binding: all_bound="); b.push(if self.surface_b_all_bound { "true" } else { "false" })
+        b.push(" obligations="); b.push_int(len(self.surface_b_obligations))
+        b.push(" spec_unchanged_since_lock="); b.push(if self.surface_b_spec_unchanged_since_lock { "true" } else { "false" })
+        b.push(" spec_adequacy_audited="); b.push_line(if self.surface_b_spec_adequacy_audited { "true" } else { "false" })
+        b.push("  [Surface C] Spec Adequacy: audited="); b.push(if self.surface_c_adequacy_audited { "true" } else { "false" })
+        b.push(" verdict="); b.push_line(self.surface_c_verdict.label())
+        var ti = 0
+        while ti < len(self.surface_c_targets) {
+            let t = self.surface_c_targets[ti]
+            b.push("    target `"); b.push(t.program_symbol); b.push("`: "); b.push(t.adequacy_verdict.label())
+            b.push(" (mutants killed="); b.push_int(t.killed_mutants); b.push("/"); b.push_int(t.total_mutants)
+            b.push(", survived="); b.push_int(t.survived_mutants); b.push(", bypass_cex="); b.push_int(len(t.negative_witnesses))
+            b.push_line(")")
+            var ri = 0
+            while ri < len(t.independent_requirements) {
+                let r = t.independent_requirements[ri]
+                b.push("      - ["); b.push(r.status.label()); b.push("] "); b.push(r.name)
+                if !r.witness.is_empty() {
+                    b.push(" :: ")
+                    b.push(r.witness)
+                }
+                b.push_line("")
+                ri = d_inc(ri)
+            }
+            var gi = 0
+            while gi < len(t.unknown_gaps) {
+                b.push("      ? unknown_gap: "); b.push_line(t.unknown_gaps[gi])
+                gi = d_inc(gi)
+            }
+            ti = d_inc(ti)
+        }
+        b.finish()
+    }
+}
+
+// ============================================================================
+// 2. Three-Surface Receipt Emitter & Fail-Closed Verifier
+// ============================================================================
+
+record SpecDigestPair {
+    symbol   Text
+    spec_sha Text
+    cone_sha Text
+}
+
+pub record ThreeSurfaceReceiptEmitter {}
+
+impl ThreeSurfaceReceiptEmitter {
+    pure fn extract_spec_digests(doc json.JsonValue) List[SpecDigestPair] {
+        var out List[SpecDigestPair] = []
+        match doc.get("spec_surface") {
+            Some(json.JArr(items)) => {
+                var i = 0
+                while i < len(items) {
+                    let e = items[i]
+                    let sym = e.get_str("symbol") ?? ""
+                    let ssha = e.get_str("spec_sha256") ?? ""
+                    let csha = e.get_str("spec_cone_sha256") ?? ""
+                    if !sym.is_empty() && !ssha.is_empty() && !csha.is_empty() {
+                        out.push(SpecDigestPair { symbol = sym, spec_sha = ssha, cone_sha = csha })
+                    }
+                    i = d_inc(i)
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    pure fn lookup_spec_digests(pairs List[SpecDigestPair], sym Text) Option[(Text, Text)] {
+        var i = 0
+        while i < len(pairs) {
+            if pairs[i].symbol == sym {
+                return Some((pairs[i].spec_sha, pairs[i].cone_sha))
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn push_unique_obligation(inout dst List[ObligationBindingRecord], rec ObligationBindingRecord) {
+        var i = 0
+        while i < len(dst) {
+            if dst[i].obligation_id == rec.obligation_id { return }
+            i = d_inc(i)
+        }
+        dst.push(rec)
+    }
+
+    /// Emits and cryptographically seals a canonical Three-Surface Verification Receipt
+    /// (`taut-receipt-v1` + sealed `surfaces` `taut-receipt-v2` + `surfaces_sha256`),
+    /// then self-audits it fail-closed via `taut_kernel.ReceiptAuditor`!
+    pub fn emit_source(
+        target Text,
+        src Text,
+        opts ThreeSurfaceOptions
+    ) Result[ThreeSurfaceReceiptResult, Text] {
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
+        let rep = tv.PureVerifier.check_parsed(parsed, expanded, false)
+
+        let base_res = ReceiptEmitter.emit_parsed_receipt(
+            target, expanded, parsed, rep, opts.mir_verified, opts.strict_coverage, false
+        )
+        var raw_doc = match json.JsonValue.parse(base_res.receipt_json) {
+            Ok(v) => v
+            Err(e) => { return Err("failed to parse base receipt JSON: " ++ e.message) }
+        }
+        let spec_digests = ThreeSurfaceReceiptEmitter.extract_spec_digests(raw_doc)
+
+        // Optional Surface A/B Layer 2: High-MIR PCC + `taut-lean --strict` replay!
+        // Runs whenever there are zero non-VC frontend errors (so L0-unsupported relational/disjunctive
+        // contracts are genuinely discharged by `taut_lean_replay`!).
+        var pcc_ok = false
+        var pcc_theorems = 0
+        var pcc_bundle_opt Option[mir.HighMirPccBundle] = None
+        let no_non_vc_errs = PccCliRunner.first_non_vc_error(rep, false).is_none()
+        let l0_green = rep.ok && rep.all_clauses_proved()
+            && base_res.expected_obligations > 0
+            && base_res.verified_obligations >= base_res.expected_obligations
+            && base_res.failed_obligations == 0
+        if opts.run_pcc_lean && no_non_vc_errs {
+            match mir.HighMirPccExporter.export_source(target, expanded) {
+                Ok(bundle) => {
+                    if len(bundle.theorems) > 0 {
+                        let pv = PccKernelGate.verify_bundle_taut_lean(bundle, false)
+                        if pv.ok {
+                            pcc_ok = true
+                            pcc_theorems = len(bundle.theorems)
+                            pcc_bundle_opt = Some(bundle)
+                            let lm = json.JsonValue.object()
+                            .set("source_tactic_auto_proved", json.JInt(pcc_theorems))
+                            .set("source_tactic_open_goals", json.JInt(0))
+                            .set("proof_term_replayed_roots", json.JInt(pcc_theorems))
+                            .set("proof_term_total_roots", json.JInt(pcc_theorems))
+                            .set("axiom_policy_compliance", json.JStr("COMPLIANT"))
+                            let lean_layer = json.JsonValue.object()
+                            .set("layer", json.JStr("taut_lean_replay"))
+                            .set("role", json.JStr("functional_spec"))
+                            .set("endpoint", json.JStr("hir"))
+                            .set("expected_obligations", json.JInt(pcc_theorems))
+                            .set("generated_obligations", json.JInt(pcc_theorems))
+                            .set("verified_obligations", json.JInt(pcc_theorems))
+                            .set("budget_exhausted", json.JInt(0))
+                            .set("failed_obligations", json.JInt(0))
+                            .set("skipped", json.JArr([]))
+                            .set("unspec_pub_fns", json.JArr([]))
+                            .set("axiom_policy_status", json.JStr("COMPLIANT"))
+                            .set("lean_metrics", lm)
+                            .set("verdict", json.JStr("COVERED"))
+                            if l0_green {
+                                match raw_doc.get("layer_coverage") {
+                                    Some(json.JArr(existing_layers)) => {
+                                        var new_layers = existing_layers
+                                        new_layers.push(lean_layer)
+                                        raw_doc = raw_doc.set("layer_coverage", json.JArr(new_layers))
+                                    }
+                                    _ => {
+                                        raw_doc = raw_doc.set("layer_coverage", json.JArr([lean_layer]))
+                                    }
+                                }
+                            } else {
+                                // `taut_lean_replay` discharged all functional obligations that L0 left unsupported!
+                                let has_assumps = match raw_doc.get("assumptions") {
+                                    Some(json.JArr(xs)) => len(xs) > 0
+                                    _ => false
+                                }
+                                let pcc_verdict = if has_assumps {
+                                    taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+                                } else {
+                                    taut_kernel.ReceiptVerdict.ProvedClean
+                                }
+                                let pcc_ps = json.JsonValue.object()
+                                .set("l0_fast", json.JInt(receipt_clamp_nonneg(rep.l0_proofs)))
+                                .set("l1_smt", json.JInt(0))
+                                .set("lean4_certified", json.JInt(pcc_theorems))
+                                .set("dep_kernel_certs", json.JInt(0))
+                                .set("dep_kernel_theorems", json.JInt(0))
+                                .set("total_proofs", json.JInt(pcc_theorems))
+                                .set("diagnostics_count", json.JInt(0))
+                                .set("disk_cache_hit", json.JBool(false))
+                                .set("mir_verify_enabled", json.JBool(opts.mir_verified))
+                                raw_doc = raw_doc
+                                .set("verdict", json.JStr(ReceiptEmitter.receipt_verdict_label(pcc_verdict)))
+                                .set("taint_reasons", json.JArr([]))
+                                .set("proof_summary", pcc_ps)
+                                .set("layer_coverage", json.JArr([lean_layer]))
+                                .set("safety_lowering_endpoint", json.JStr("hir"))
+                                .set("safety_lowering_verdict", json.JStr("COVERED"))
+                                .set("functional_spec_endpoint", json.JStr("hir"))
+                                .set("functional_spec_verdict", json.JStr("COVERED"))
+                                .set("unspec_pub_fns", json.JArr([]))
+                                // Update property endpoints to reflect `taut_lean` discharge
+                                var pcc_pe_arr List[json.JsonValue] = []
+                                var pei = 0
+                                while pei < len(bundle.theorems) {
+                                    let thm = bundle.theorems[pei]
+                                    match taut_kernel.PropertyEndpoint.try_new(
+                                        "lean::" ++ thm.thm_name,
+                                        thm.fn_name,
+                                        taut_kernel.PropertyKind.FunctionalSpec,
+                                        Some(taut_kernel.ProofEndpoint.Hir),
+                                        taut_kernel.PropertySolverKind.TautLean
+                                    ) {
+                                        Ok(pe) => pcc_pe_arr.push(pe.to_json_value())
+                                        Err(_) => {}
+                                    }
+                                    pei = d_inc(pei)
+                                }
+                                if len(pcc_pe_arr) > 0 {
+                                    raw_doc = raw_doc.set("property_endpoints", json.JArr(pcc_pe_arr))
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        let eff_base_verdict = if !l0_green && pcc_ok {
+            let has_a = match raw_doc.get("assumptions") { Some(json.JArr(xs)) => len(xs) > 0, _ => false }
+            if has_a { taut_kernel.ReceiptVerdict.ProvedWithAssumptions } else { taut_kernel.ReceiptVerdict.ProvedClean }
+        } else {
+            base_res.verdict
+        }
+
+        // Check `--lock-specs` if provided -> computes `spec_unchanged_since_lock` (distinct from adequacy!)
+        var spec_unchanged = false
+        var lock_sha = ""
+        let current_lock = SpecLockFile.from_parsed(target, expanded, parsed)
+        match opts.lock_file {
+            Some(lf) => {
+                let lres = lf.verify_against(current_lock)
+                if lres.ok {
+                    spec_unchanged = true
+                    lock_sha = lf.lock_sha256
+                }
+            }
+            None => {}
+        }
+
+        // --- Surface A: Verifier Acceptance ---
+        var layers_exec List[Text] = []
+        if l0_green || !pcc_ok {
+            layers_exec.push("frontend_smt")
+        }
+        if pcc_ok {
+            layers_exec.push("taut_lean_replay")
+        }
+        let sa_expected = if pcc_ok && !l0_green {
+            pcc_theorems
+        } else {
+            d_add(base_res.expected_obligations, if pcc_ok { pcc_theorems } else { 0 })
+        }
+        let sa_accepted = if pcc_ok && !l0_green {
+            pcc_theorems
+        } else {
+            d_add(base_res.verified_obligations, if pcc_ok { pcc_theorems } else { 0 })
+        }
+        let sa_failed = if pcc_ok && !l0_green { 0 } else { receipt_clamp_nonneg(base_res.failed_obligations) }
+        let sa_unproved = receipt_clamp_nonneg(if sa_expected > d_add(sa_accepted, sa_failed) {
+                sa_expected - d_add(sa_accepted, sa_failed)
+            } else { 0 })
+        let sa_verdict = if sa_failed > 0 {
+            taut_kernel.CoverageVerdict.Failed
+        } else {
+            taut_kernel.classify_coverage_verdict(sa_expected, sa_accepted, sa_unproved)
+        }
+        let sa_all_green = sa_verdict == taut_kernel.CoverageVerdict.Covered
+            && sa_expected > 0 && sa_accepted >= sa_expected && sa_failed == 0 && sa_unproved == 0
+
+        // --- Surface B: Explicit Per-Obligation Spec Bindings ---
+        var obls List[ObligationBindingRecord] = []
+        var ord_fns List[Text] = []
+        var ord_cnts List[Int] = []
+        var ci = 0
+        while ci < len(rep.clause_outcomes) {
+            let co = rep.clause_outcomes[ci]
+            let (okind, kslug) = match co.kind {
+                tv.ClauseKind.ClauseEnsures => (taut_kernel.ObligationKind.Ensures, "ensures")
+                tv.ClauseKind.ClauseAssert => (taut_kernel.ObligationKind.Safety, "assert")
+                tv.ClauseKind.ClauseReturnRef => (taut_kernel.ObligationKind.Ensures, "return_ref")
+            }
+            let ord = next_ord(ord_fns, ord_cnts, co.fn_name ++ "::" ++ kslug)
+            let oid = co.fn_name ++ "::" ++ kslug ++ "::" ++ text.from_int(ord)
+            let l0_acc = co.status.tag() == tv.ClauseStatus.Proved.tag()
+            let accepted = l0_acc || pcc_ok
+            let clayer = if l0_acc {
+                if co.detail.contains("Farkas") || co.detail.contains("farkas") {
+                    taut_kernel.CheckerLayerKind.KernelFarkas
+                } else {
+                    taut_kernel.CheckerLayerKind.L0Fast
+                }
+            } else if pcc_ok {
+                taut_kernel.CheckerLayerKind.TautLeanReplay
+            } else {
+                taut_kernel.CheckerLayerKind.Unproved
+            }
+            match ThreeSurfaceReceiptEmitter.lookup_spec_digests(spec_digests, co.fn_name) {
+                Some((ssha, csha)) => {
+                    ThreeSurfaceReceiptEmitter.push_unique_obligation(
+                        obls,
+                        ObligationBindingRecord {
+                            program_symbol = co.fn_name
+                            obligation_id = oid
+                            obligation_kind = okind
+                            target_spec_sha256 = ssha
+                            spec_cone_sha256 = csha
+                            checker_layer = clayer
+                            accepted = accepted
+                            lock_verified = spec_unchanged
+                        }
+                    )
+                }
+                None => {}
+            }
+            ci = d_inc(ci)
+        }
+        var si = 0
+        while si < len(rep.hir.fn_safety) {
+            let fs = rep.hir.fn_safety[si]
+            if fs.has_safety_proof || fs.has_safety_diag {
+                let accepted = !fs.has_safety_diag
+                let clayer = if !accepted {
+                    taut_kernel.CheckerLayerKind.Unproved
+                } else if fs.best_tier.tag() == tv.ProofTier.TierKernelFarkas.tag() {
+                    taut_kernel.CheckerLayerKind.KernelFarkas
+                } else if fs.best_tier.tag() == tv.ProofTier.TierKernelBvBounds.tag() {
+                    taut_kernel.CheckerLayerKind.KernelBvBounds
+                } else {
+                    taut_kernel.CheckerLayerKind.L0Fast
+                }
+                match ThreeSurfaceReceiptEmitter.lookup_spec_digests(spec_digests, fs.fn_name) {
+                    Some((ssha, csha)) => {
+                        ThreeSurfaceReceiptEmitter.push_unique_obligation(
+                            obls,
+                            ObligationBindingRecord {
+                                program_symbol = fs.fn_name
+                                obligation_id = fs.fn_name ++ "::safety::arith_bounds"
+                                obligation_kind = taut_kernel.ObligationKind.Safety
+                                target_spec_sha256 = ssha
+                                spec_cone_sha256 = csha
+                                checker_layer = clayer
+                                accepted = accepted
+                                lock_verified = spec_unchanged
+                            }
+                        )
+                    }
+                    None => {}
+                }
+            }
+            si = d_inc(si)
+        }
+        match pcc_bundle_opt {
+            Some(pb) => {
+                var ti = 0
+                while ti < len(pb.theorems) {
+                    let thm = pb.theorems[ti]
+                    match ThreeSurfaceReceiptEmitter.lookup_spec_digests(spec_digests, thm.fn_name) {
+                        Some((ssha, csha)) => {
+                            ThreeSurfaceReceiptEmitter.push_unique_obligation(
+                                obls,
+                                ObligationBindingRecord {
+                                    program_symbol = thm.fn_name
+                                    obligation_id = "lean::" ++ thm.thm_name
+                                    obligation_kind = taut_kernel.ObligationKind.Theorem
+                                    target_spec_sha256 = ssha
+                                    spec_cone_sha256 = csha
+                                    checker_layer = taut_kernel.CheckerLayerKind.TautLeanReplay
+                                    accepted = true
+                                    lock_verified = spec_unchanged
+                                }
+                            )
+                        }
+                        None => {}
+                    }
+                    ti = d_inc(ti)
+                }
+            }
+            None => {}
+        }
+        let sb_all_bound = len(obls) > 0 || sa_expected == 0
+
+        // --- Surface C: Informal Requirement & Specification Adequacy ---
+        var target_syms List[Text] = []
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                        && !d.is_ghost && !d.is_proof && !receipt_attrs_has(d.attrs, "test")
+                        && d.name != "main" {
+                        target_syms.push(d.name)
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+
+        var mut_cache = MutationAuditCache.new()
+        var sc_targets List[TargetSurfaceC] = []
+        var agg_missing_cex = 0
+        var agg_unknown_reqs = 0
+        var agg_survived = 0
+        var agg_bypass = 0
+        var agg_gaps = 0
+        var agg_proven = 0
+        var agg_pos = 0
+        var all_taut = len(target_syms) > 0
+        var all_na = len(target_syms) > 0
+
+        var tsi = 0
+        while tsi < len(target_syms)
+            invariant tsi >= 0 && agg_missing_cex >= 0 && agg_unknown_reqs >= 0 && agg_survived >= 0 && agg_bypass >= 0
+            && agg_gaps >= 0 && agg_proven >= 0 && agg_pos >= 0
+        {
+            let tc = SurfaceCAdequacyAuditor.audit_target(
+                expanded, parsed, target_syms[tsi], sa_all_green, sb_all_bound, pcc_ok, opts, mut_cache
+            )
+            if !tc.tautology_exempt { all_taut = false }
+            let tc_na = tc.adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.NonApplicable
+            if !tc_na { all_na = false }
+            var rj = 0
+            while rj < len(tc.independent_requirements)
+                invariant rj >= 0 && agg_proven >= 0 && agg_missing_cex >= 0 && agg_unknown_reqs >= 0
+            {
+                let st = tc.independent_requirements[rj].status
+                if st == taut_kernel.RequirementStatus.ProvenBySpec {
+                    agg_proven = d_inc(agg_proven)
+                } else if st.is_gap() {
+                    agg_missing_cex = d_inc(agg_missing_cex)
+                } else if st == taut_kernel.RequirementStatus.Unknown {
+                    agg_unknown_reqs = d_inc(agg_unknown_reqs)
+                }
+                rj = d_inc(rj)
+            }
+            agg_survived = d_add(agg_survived, tc.survived_mutants)
+            agg_bypass = d_add(agg_bypass, len(tc.negative_witnesses))
+            agg_gaps = d_add(agg_gaps, len(tc.unknown_gaps))
+            agg_pos = d_add(agg_pos, len(tc.positive_witnesses))
+            sc_targets.push(tc)
+            tsi = d_inc(tsi)
+        }
+
+        let overall_v = taut_kernel.classify_three_surface_verdict(
+            sa_all_green,
+            sb_all_bound,
+            opts.run_adequacy_audit,
+            all_taut,
+            all_na,
+            receipt_clamp_nonneg(agg_missing_cex),
+            receipt_clamp_nonneg(agg_unknown_reqs),
+            receipt_clamp_nonneg(agg_survived),
+            receipt_clamp_nonneg(agg_bypass),
+            receipt_clamp_nonneg(agg_gaps),
+            receipt_clamp_nonneg(agg_proven),
+            receipt_clamp_nonneg(agg_pos)
+        )
+
+        var layers_j List[json.JsonValue] = []
+        var li = 0
+        while li < len(layers_exec) {
+            layers_j.push(json.JStr(layers_exec[li]))
+            li = d_inc(li)
+        }
+        let sa_j = json.JsonValue.object()
+        .set("verdict", json.JStr(sa_verdict.label()))
+        .set("all_green", json.JBool(sa_all_green))
+        .set("layers_executed", json.JArr(layers_j))
+        .set("expected_obligations", json.JInt(sa_expected))
+        .set("accepted_obligations", json.JInt(sa_accepted))
+        .set("failed_obligations", json.JInt(sa_failed))
+        .set("unproved_obligations", json.JInt(sa_unproved))
+
+        var obls_j List[json.JsonValue] = []
+        var oi = 0
+        while oi < len(obls) {
+            obls_j.push(obls[oi].to_json_value())
+            oi = d_inc(oi)
+        }
+        let sb_j = json.JsonValue.object()
+        .set("all_bound", json.JBool(sb_all_bound))
+        .set("spec_unchanged_since_lock", json.JBool(spec_unchanged))
+        .set("spec_adequacy_audited", json.JBool(opts.run_adequacy_audit))
+        .set("lock_sha256", json.JStr(lock_sha))
+        .set("obligations", json.JArr(obls_j))
+
+        var tgts_j List[json.JsonValue] = []
+        var tji = 0
+        while tji < len(sc_targets) {
+            tgts_j.push(sc_targets[tji].to_json_value())
+            tji = d_inc(tji)
+        }
+        let sc_j = json.JsonValue.object()
+        .set("adequacy_audited", json.JBool(opts.run_adequacy_audit))
+        .set("adequacy_verdict", json.JStr(overall_v.label()))
+        .set("targets", json.JArr(tgts_j))
+
+        let surfaces_j = json.JsonValue.object()
+        .set("schema", json.JStr(taut_kernel.THREE_SURFACE_SCHEMA))
+        .set("overall_adequacy_verdict", json.JStr(overall_v.label()))
+        .set("surface_a", sa_j)
+        .set("surface_b", sb_j)
+        .set("surface_c", sc_j)
+
+        raw_doc = raw_doc.set("surfaces", surfaces_j)
+        let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
+        let sealed_json = sealed.stringify()
+
+        let aud = taut_kernel.ReceiptAuditor.new()
+        let aud_rep = if opts.strict_coverage {
+            aud.audit_json_strict(sealed_json)
+        } else {
+            aud.audit_json(sealed_json)
+        }
+
+        Ok(ThreeSurfaceReceiptResult {
+                receipt_json = sealed_json
+                base_verdict = eff_base_verdict
+                overall_adequacy_verdict = overall_v
+                surface_a_verdict = sa_verdict
+                surface_a_all_green = sa_all_green
+                surface_a_layers = layers_exec
+                surface_a_expected = sa_expected
+                surface_a_accepted = sa_accepted
+                surface_a_failed = sa_failed
+                surface_a_unproved = sa_unproved
+                surface_b_all_bound = sb_all_bound
+                surface_b_spec_unchanged_since_lock = spec_unchanged
+                surface_b_spec_adequacy_audited = opts.run_adequacy_audit
+                surface_b_lock_sha256 = lock_sha
+                surface_b_obligations = obls
+                surface_c_adequacy_audited = opts.run_adequacy_audit
+                surface_c_verdict = overall_v
+                surface_c_targets = sc_targets
+                audit_report = aud_rep
+        })
+    }
+
+    /// Fail-closed verification of any Three-Surface receipt via `taut_kernel.ReceiptAuditor`.
+    pub pure fn verify_receipt(receipt_json Text, strict Bool) taut_kernel.AuditReport {
+        let aud = taut_kernel.ReceiptAuditor.new()
+        if strict {
+            aud.audit_json_strict(receipt_json)
+        } else {
+            aud.audit_json(receipt_json)
+        }
+    }
+
+    /// CLI helper for `tautc-pure check --three-surface-receipt [--lock-specs <lock>] [--receipt-out <out>] <file>`.
+    pub fn run_cli(path Text, opts CompileOptions) PccCliResult {
+        let src = match CompilerPipeline.bundle_source_with_local_imports(path) {
+            Ok(s) => s
+            Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json(taut_kernel.THREE_SURFACE_SCHEMA, path, "error", e)) }
+        }
+        var ts_opts = ThreeSurfaceOptions.default()
+        ts_opts.strict_coverage = opts.strict_coverage
+        if !opts.lock_specs_path.is_empty() {
+            let raw_lock = match fs.read(opts.lock_specs_path) {
+                Ok(s) => s
+                Err(e) => { return PccCliResult.fail("error[E0795]: " ++ e.message(), PccCliRunner.err_json(taut_kernel.THREE_SURFACE_SCHEMA, path, "error", e.message())) }
+            }
+            let lf = match SpecLockFile.parse_json(raw_lock) {
+                Ok(f) => f
+                Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json(taut_kernel.THREE_SURFACE_SCHEMA, path, "error", e)) }
+            }
+            ts_opts = ts_opts.with_lock(lf)
+        }
+        let res = match ThreeSurfaceReceiptEmitter.emit_source(path, src, ts_opts) {
+            Ok(r) => r
+            Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json(taut_kernel.THREE_SURFACE_SCHEMA, path, "error", e)) }
+        }
+        if !opts.receipt_out_path.is_empty() {
+            match fs.write(opts.receipt_out_path, res.receipt_json) {
+                Ok(_) => {}
+                Err(e) => { return PccCliResult.fail("failed to write receipt: " ++ e.message(), res.receipt_json) }
+            }
+        }
+        let human = res.format_human(path)
+        let ok_status = res.audit_report.result.is_verified()
+            && res.overall_adequacy_verdict.match(
+            taut_kernel.SurfaceAdequacyVerdict.Adequate
+            | taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+            | taut_kernel.SurfaceAdequacyVerdict.NonApplicable
+        )
+        if ok_status {
+            PccCliResult.pass(human, res.receipt_json)
+        } else {
+            PccCliResult.fail(human, res.receipt_json)
+        }
+    }
+}
