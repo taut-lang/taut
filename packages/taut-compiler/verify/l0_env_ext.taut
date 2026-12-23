@@ -303,6 +303,10 @@ impl L0EnvExt {
         self
     }
 
+    pub pure fn clear_floats_nested(inout self, target Text) {
+        self.floats.clear_for_key(target, false, true)
+    }
+
     /// Atomically scrubs EVERY extended fact mentioning `target` (or nested under `target`).
     pub pure fn clear_for_key(
         inout self,

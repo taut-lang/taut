@@ -395,6 +395,51 @@ impl L0Env {
             }
             nni = v_inc(nni)
         }
+        var f32i = 0
+        while f32i < len(self.ext.floats.finite_f32_vars) {
+            let fv = self.ext.floats.finite_f32_vars[f32i]
+            out.add_finite_f32(fv)
+            if fv == prefix { out.add_finite_f32("self") }
+            else if fv.starts_with(dot_pfx) {
+                let tail = text_tail_from(fv, pfx_len)
+                out.add_finite_f32("self" ++ tail)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) { out.add_finite_f32(bare) }
+                }
+            }
+            f32i = v_inc(f32i)
+        }
+        var fbi = 0
+        while fbi < len(self.ext.floats.bounds) {
+            let fb = self.ext.floats.bounds[fbi]
+            out.ext.floats.set_bound(fb.name, fb.iv)
+            if fb.name == prefix { out.ext.floats.set_bound("self", fb.iv) }
+            else if fb.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(fb.name, pfx_len)
+                out.ext.floats.set_bound("self" ++ tail, fb.iv)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) { out.ext.floats.set_bound(bare, fb.iv) }
+                }
+            }
+            fbi = v_inc(fbi)
+        }
+        var fmi = 0
+        while fmi < len(self.ext.floats.fmts) {
+            let fm = self.ext.floats.fmts[fmi]
+            out.ext.floats.set_fmt(fm.name, fm.fmt)
+            if fm.name == prefix { out.ext.floats.set_fmt("self", fm.fmt) }
+            else if fm.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(fm.name, pfx_len)
+                out.ext.floats.set_fmt("self" ++ tail, fm.fmt)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) { out.ext.floats.set_fmt(bare, fm.fmt) }
+                }
+            }
+            fmi = v_inc(fmi)
+        }
         out
     }
 
@@ -1013,6 +1058,24 @@ impl L0Env {
             j = v_inc(j)
         }
         self.invalidate_arr_len_bounds(root)
+        if len(self.finite_vars) > 0 {
+            var w = 0
+            var fi = 0
+            while fi < len(self.finite_vars) {
+                let nm = self.finite_vars[fi]
+                if !nm.starts_with(dot_pfx) && !nm.starts_with(brk_pfx) {
+                    self.finite_vars[w] = nm
+                    w = v_inc(w)
+                }
+                fi = v_inc(fi)
+            }
+            while len(self.finite_vars) > w {
+                discard self.finite_vars.pop()
+            }
+        }
+        if self.ext.floats.has_any() {
+            self.ext.clear_floats_nested(root)
+        }
     }
 
     /// Soundly invalidates a single dotted field path (`"acc.balance"`, `"s.inner.pos"`) and any

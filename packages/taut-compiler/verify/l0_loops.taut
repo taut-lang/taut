@@ -1078,6 +1078,7 @@ impl L0Verifier {
                         rem_env = rem_env.join(rem_after_guard)
                     }
                     refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
+                    refine_env_float_cond(arena, arm.guard, true, [], [], arm_env)
                 }
                 let a_iv = self.eval_expr(arena, arm.body, arm_env, types, v_inc(depth))
                 self.active_var_names = saved_vn_arm

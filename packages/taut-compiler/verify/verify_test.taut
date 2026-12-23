@@ -392,10 +392,10 @@ pub fn test_def228_positive_relational_and_bounded_contracts() {
     let r_clamp = PureVerifier.check_source(ok_clamp, false)
     testing.assert_true(r_clamp.ok && r_clamp.all_clauses_proved() && r_clamp.clauses_proved == 1, "symbolic clamp must be Proved")
 
-    // 4. Boolean structural equivalence (`ensures result == (lo <= hi)`), static `ghost`/`assert { ... }`, and runtime `assert` in `main`
-    let ok_bool_assert = "pub pure fn ordered(lo Int, hi Int) Bool\n    ensures result == (lo <= hi)\n{\n    lo <= hi\n}\npub pure fn checked_assert(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    ghost { assert x >= 0 && x <= 10 }\n    assert { x >= 0 }\n    x + 1\n}\npub fn main() Int {\n    let a = checked_assert(4)\n    assert a == 5\n    a\n}\n"
+    // 4. Boolean structural equivalence (`ensures result == (lo <= hi)`), canonical D-85 `ghost { assert ... }`, and runtime `assert` in `main`
+    let ok_bool_assert = "pub pure fn ordered(lo Int, hi Int) Bool\n    ensures result == (lo <= hi)\n{\n    lo <= hi\n}\npub pure fn checked_assert(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    ghost { assert x >= 0 && x <= 10 }\n    ghost { assert x >= 0 }\n    x + 1\n}\npub fn main() Int {\n    let a = checked_assert(4)\n    assert a == 5\n    a\n}\n"
     let r_ba = PureVerifier.check_source(ok_bool_assert, true)
-    testing.assert_true(r_ba.ok && r_ba.all_clauses_proved() && r_ba.clauses_proved == 4, "structural bool ensures, ghost/scoped assert, and runtime main assert must pass")
+    testing.assert_true(r_ba.ok && r_ba.all_clauses_proved() && r_ba.clauses_proved == 4, "structural bool ensures, canonical ghost assert, and runtime main assert must pass")
 
     // 5. `D-27` `pack_bits[UInt32]` mutual-inverse proofs (`Imm12`, `Reg5`, `Bool`, `@ffi.repr` enum)
     let ok_pb = "@ffi.repr(UInt8)\npub enum RvOp { Load = 3 OpImm = 19 Op = 51 }\npub alias Reg5 = Int where 0 <= self && self <= 31\npub alias Imm12 = Int where -2048 <= self && self <= 2047\npub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32\n    ensures ((result.as(Int) >> 20) & 4095) == (imm & 4095)\n    ensures ((result.as(Int) >> 15) & 31) == rs1\n    ensures ((result.as(Int) >> 12) & 1) == flag.as(Int)\n    ensures ((result.as(Int) >> 7) & 31) == rd\n    ensures (result.as(Int) & 127) == op.as(Int)\n{\n    pack_bits[UInt32](\n        31..20: imm,\n        19..15: rs1,\n        12: flag,\n        11..7: rd,\n        6..0: op,\n    )\n}\n"
@@ -482,18 +482,23 @@ pub fn test_def228_negative_fail_closed_bounded_and_relational_contracts() {
     let r11 = PureVerifier.check_source(bug11, false)
     testing.assert_true(!r11.ok && !r11.all_clauses_proved(), "DEF-228 bug 11: while true { break } must NOT mark post-loop unreachable")
 
-    // 12. 0-byte erased `ghost { assert x == 0 }` and `assert { x == 0 }` must fail closed
+    // 12. 0-byte erased canonical D-85 `ghost { assert ... }` + v0.7.0 transitional `assert_block` compat regressions must fail closed
     let bug12a = "pub pure fn bad_ghost_assert(x Int) Int\n    requires x >= 0 && x <= 10\n{\n    ghost { assert x == 0 }\n    x\n}\n"
     let r12a = PureVerifier.check_source(bug12a, false)
     testing.assert_true(!r12a.ok && !r12a.all_clauses_proved(), "DEF-228 bug 12a: unproved ghost assert must fail closed")
 
+    let bug12a2 = "pub pure fn ghost_shadow_bypass(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    ghost {\n        let x = 0\n        assert x == 0\n    }\n    0\n}\n"
+    let r12a2 = PureVerifier.check_source(bug12a2, false)
+    testing.assert_true(!r12a2.ok && !r12a2.all_clauses_proved(), "D-85 bug 12a2: ghost { let x = 0; assert x == 0 } must NOT poison outer x")
+
+    // Intentional D-85 v0.7.0 transitional `assert_block` compatibility regression (until v0.8.0 retirement)
     let bug12b = "pub pure fn bad_scoped_assert(x Int) Int\n    requires x >= 0 && x <= 10\n{\n    assert { x == 0 }\n    x\n}\n"
     let r12b = PureVerifier.check_source(bug12b, false)
-    testing.assert_true(!r12b.ok && !r12b.all_clauses_proved(), "DEF-228 bug 12b: unproved scoped assert { ... } must fail closed")
+    testing.assert_true(!r12b.ok && !r12b.all_clauses_proved(), "DEF-228 bug 12b (transitional assert_block): unproved scoped assert { ... } must fail closed")
 
     let bug12c = "pub pure fn scoped_assert_shadow_bypass(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    assert {\n        let x = 0\n        x == 0\n    }\n    0\n}\n"
     let r12c = PureVerifier.check_source(bug12c, false)
-    testing.assert_true(!r12c.ok && !r12c.all_clauses_proved(), "DEF-228 bug 12c: assert { let x = 0; x == 0 } must NOT poison outer x")
+    testing.assert_true(!r12c.ok && !r12c.all_clauses_proved(), "DEF-228 bug 12c (transitional assert_block): assert { let x = 0; x == 0 } must NOT poison outer x")
 
     // 13. `pack_bits` negative controls: swapped field, unmasked signed Imm12, overlapping ranges -> ALL fail closed!
     let bug13a = "pub alias Reg5 = Int where 0 <= self && self <= 31\npub pure fn bad_pb_swap(rs1 Reg5, rd Reg5) UInt32\n    ensures ((result.as(Int) >> 15) & 31) == rd\n{\n    pack_bits[UInt32](19..15: rs1, 11..7: rd)\n}\n"

@@ -1380,6 +1380,7 @@ impl L0Verifier {
         assign_op syntax.AssignOpKind,
         rhs_eid syntax.ExprId,
         post_fiv Interval,
+        pre_env L0Env,
         env L0Env,
         types TypeTable,
         sp syntax.Span
@@ -1390,13 +1391,14 @@ impl L0Verifier {
         }
         let ftid = record_direct_field_type_id_indexed(arena, types, owner, fname)
         let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
-        self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, env, types, sp)
+        self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, pre_env, types, sp)
         let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
         if !oblig.has_any() {
             return
         }
         let lbl = "field assignment `" ++ owner ++ "." ++ fname ++ "` (`" ++ oblig.display_name ++ "`)"
-        discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, env, types, lbl, sp)
+        let chk_env = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { pre_env } else { env }
+        discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, chk_env, types, lbl, sp)
     }
 }
 

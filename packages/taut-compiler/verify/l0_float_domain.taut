@@ -19,16 +19,17 @@ pub const DEC_HALF_OVER Int = 1000000000
 pub const DEC_EXP_LIMIT Int = 1000000
 
 // IEEE-754 binary32 exact RNE overflow threshold: (2 - 2^-24) * 2^127 = 3.402823567797336616375...e+38
+// Note: 3.4028235677973366e38 rounds to the exact midpoint in binary64 and overflows binary32 to +Inf.
 pub const FLT32_OVF_EXP Int = 38
 pub const FLT32_OVF_SIG Int = 34028235677973366
-// Conservative max finite binary32 magnitude (< 3.402823466385288598...e+38)
-pub const FLT32_MAX_SIG Int = 34028234663852885
+// Outward-rounded upper bound strictly exceeding exact binary32 max (3.402823466385288598...e+38)
+pub const FLT32_MAX_SIG Int = 34028234663852886
 
 // IEEE-754 binary64 exact RNE overflow threshold: (2 - 2^-53) * 2^1023 = 1.797693134862315807937...e+308
 pub const FLT64_OVF_EXP Int = 308
 pub const FLT64_OVF_SIG Int = 17976931348623158
-// Conservative max finite binary64 magnitude (< 1.797693134862315708...e+308)
-pub const FLT64_MAX_SIG Int = 17976931348623157
+// Outward-rounded upper bound strictly exceeding exact binary64 max (1.797693134862315708...e+308)
+pub const FLT64_MAX_SIG Int = 17976931348623158
 
 // ============================================================================
 // 1. Exported Lean 4 Decision Kernels (`VerifyMetatheory.lean`)
@@ -57,7 +58,7 @@ pub pure fn float_fmt_finite_exp_ok(fmt_tag Int, is_zero Bool, exp10 Int, sig17 
     if fmt_tag == 1 {
         if exp10 < FLT32_OVF_EXP { return true }
         if exp10 > FLT32_OVF_EXP { return false }
-        return sig17 < FLT32_OVF_SIG || (sig17 == FLT32_OVF_SIG && !has_tail)
+        return sig17 < FLT32_OVF_SIG
     }
     if fmt_tag == 2 {
         if exp10 < FLT64_OVF_EXP { return true }
@@ -150,6 +151,11 @@ impl DecFloat {
 
     pub pure fn one() DecFloat {
         DecFloat { neg = false, is_zero = false, sig = DEC_SIG_MIN, exp10 = 0, has_tail = false }
+    }
+
+    /// Outward-rounded upper bound strictly exceeding `UInt64.max_value = 2^64 - 1 = 1.8446744073709551615e19`.
+    pub pure fn u64_max_upper() DecFloat {
+        DecFloat { neg = false, is_zero = false, sig = 18446744073709552, exp10 = 19, has_tail = false }
     }
 
     pub pure fn max_for_fmt(fmt FloatFmt) DecFloat {
@@ -306,17 +312,18 @@ impl DecFloat {
         let lo = if a.cmp_abs(b) >= 0 { b } else { a }
         let diff = wrapping { hi.exp10 - lo.exp10 }
         if diff >= 17 {
-            return if round_up { hi.bump_up_mag() } else { hi.round_down() }
+            return if round_up { hi.round_up().bump_up_mag() } else { hi.round_down() }
         }
         let p = dec_pow10(diff)
         let lo_q = safe_i64_div(lo.sig, p)
         let lo_r = safe_i64_rem(lo.sig, p)
         let adj_lo = if round_up && (lo_r != 0 || lo.has_tail) { wrapping { lo_q + 1 } } else { lo_q }
-        let sum = wrapping { hi.sig + adj_lo }
+        let hi_carry = if round_up && hi.has_tail { 1 } else { 0 }
+        let sum = wrapping { hi.sig + adj_lo + hi_carry }
         if sum >= DEC_SIG_OVER {
             let rem = safe_i64_rem(sum, 10)
             let ns = safe_i64_div(sum, 10)
-            let carry = if round_up && (rem != 0 || hi.has_tail) { 1 } else { 0 }
+            let carry = if round_up && rem != 0 { 1 } else { 0 }
             let fin_s = wrapping { ns + carry }
             let ne = if hi.exp10 < DEC_EXP_LIMIT { wrapping { hi.exp10 + 1 } } else { DEC_EXP_LIMIT }
             if fin_s >= DEC_SIG_OVER {
@@ -345,8 +352,9 @@ impl DecFloat {
         let bq = safe_i64_div(b.sig, p)
         let br = safe_i64_rem(b.sig, p)
         let sub_b = if !round_up && (br != 0 || b.has_tail) { wrapping { bq + 1 } } else { bq }
-        if sub_b >= a.sig { return DecFloat.zero() }
-        DecFloat.from_pos_scaled(wrapping { a.sig - sub_b }, wrapping { a.exp10 - 16 }, round_up)
+        let a_eff = if round_up && a.has_tail { wrapping { a.sig + 1 } } else { a.sig }
+        if sub_b >= a_eff { return DecFloat.zero() }
+        DecFloat.from_pos_scaled(wrapping { a_eff - sub_b }, wrapping { a.exp10 - 16 }, round_up)
     }
 
     /// Sound signed addition (`round_up == true` rounds toward `+Inf`, `false` toward `-Inf`).
@@ -965,18 +973,23 @@ pub record FloatFmtEntry {
 }
 
 pub record FloatFactState {
-    pub non_nan_vars List[Text]
-    pub bounds       List[FloatBoundEntry]
-    pub fmts         List[FloatFmtEntry]
+    pub non_nan_vars         List[Text]
+    pub finite_f32_vars      List[Text]
+    pub explicit_finite_vars List[Text]
+    pub bounds               List[FloatBoundEntry]
+    pub fmts                 List[FloatFmtEntry]
 }
 
 impl FloatFactState {
     pub pure fn new() FloatFactState {
-        FloatFactState { non_nan_vars = [], bounds = [], fmts = [] }
+        FloatFactState {
+            non_nan_vars = [], finite_f32_vars = [], explicit_finite_vars = [], bounds = [], fmts = []
+        }
     }
 
     pub pure fn has_any(self) Bool {
-        len(self.non_nan_vars) > 0 || len(self.bounds) > 0 || len(self.fmts) > 0
+        len(self.non_nan_vars) > 0 || len(self.finite_f32_vars) > 0
+            || len(self.explicit_finite_vars) > 0 || len(self.bounds) > 0 || len(self.fmts) > 0
     }
 
     pub pure fn add_non_nan(inout self, name Text) {
@@ -987,6 +1000,26 @@ impl FloatFactState {
 
     pub pure fn has_non_nan(self, name Text) Bool {
         list_has_text(self.non_nan_vars, name)
+    }
+
+    pub pure fn add_finite_f32(inout self, name Text) {
+        if !name.is_empty() && !list_has_text(self.finite_f32_vars, name) {
+            self.finite_f32_vars.push(name)
+        }
+    }
+
+    pub pure fn has_finite_f32(self, name Text) Bool {
+        list_has_text(self.finite_f32_vars, name)
+    }
+
+    pub pure fn add_explicit_finite(inout self, name Text) {
+        if !name.is_empty() && !list_has_text(self.explicit_finite_vars, name) {
+            self.explicit_finite_vars.push(name)
+        }
+    }
+
+    pub pure fn has_explicit_finite(self, name Text) Bool {
+        list_has_text(self.explicit_finite_vars, name)
     }
 
     pub pure fn remove_non_nan(inout self, name Text) {
@@ -1000,6 +1033,32 @@ impl FloatFactState {
             i = v_inc(i)
         }
         self.non_nan_vars = kept
+    }
+
+    pub pure fn remove_finite_f32(inout self, name Text) {
+        var w = 0
+        var i = 0
+        while i < len(self.finite_f32_vars) {
+            if !env_key_is_or_under(self.finite_f32_vars[i], name) {
+                self.finite_f32_vars[w] = self.finite_f32_vars[i]
+                w = v_inc(w)
+            }
+            i = v_inc(i)
+        }
+        while len(self.finite_f32_vars) > w { discard self.finite_f32_vars.pop() }
+    }
+
+    pub pure fn remove_explicit_finite(inout self, name Text) {
+        var w = 0
+        var i = 0
+        while i < len(self.explicit_finite_vars) {
+            if !env_key_is_or_under(self.explicit_finite_vars[i], name) {
+                self.explicit_finite_vars[w] = self.explicit_finite_vars[i]
+                w = v_inc(w)
+            }
+            i = v_inc(i)
+        }
+        while len(self.explicit_finite_vars) > w { discard self.explicit_finite_vars.pop() }
     }
 
     pub pure fn get_bound(self, name Text) FloatInterval {
@@ -1071,6 +1130,36 @@ impl FloatFactState {
             }
             self.non_nan_vars = k_nn
         }
+        if len(self.finite_f32_vars) > 0 {
+            var w = 0
+            var i = 0
+            while i < len(self.finite_f32_vars) {
+                let nm = self.finite_f32_vars[i]
+                let hit = (reset_own && nm == target)
+                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                if !hit {
+                    self.finite_f32_vars[w] = nm
+                    w = v_inc(w)
+                }
+                i = v_inc(i)
+            }
+            while len(self.finite_f32_vars) > w { discard self.finite_f32_vars.pop() }
+        }
+        if len(self.explicit_finite_vars) > 0 {
+            var w = 0
+            var i = 0
+            while i < len(self.explicit_finite_vars) {
+                let nm = self.explicit_finite_vars[i]
+                let hit = (reset_own && nm == target)
+                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                if !hit {
+                    self.explicit_finite_vars[w] = nm
+                    w = v_inc(w)
+                }
+                i = v_inc(i)
+            }
+            while len(self.explicit_finite_vars) > w { discard self.explicit_finite_vars.pop() }
+        }
         if len(self.bounds) > 0 {
             var k_bs List[FloatBoundEntry] = []
             var i = 0
@@ -1087,6 +1176,8 @@ impl FloatFactState {
 
     pub pure fn join(self, other FloatFactState, mutated List[Text]) FloatFactState {
         let j_nn = join_text_list_fast(self.non_nan_vars, other.non_nan_vars)
+        let j_f32 = join_text_list_fast(self.finite_f32_vars, other.finite_f32_vars)
+        let j_ef = join_text_list_fast(self.explicit_finite_vars, other.explicit_finite_vars)
         var j_bs List[FloatBoundEntry] = []
         var i = 0
         while i < len(self.bounds) {
@@ -1118,11 +1209,16 @@ impl FloatFactState {
             }
             fi = v_inc(fi)
         }
-        FloatFactState { non_nan_vars = j_nn, bounds = j_bs, fmts = j_fmts }
+        FloatFactState {
+            non_nan_vars = j_nn, finite_f32_vars = j_f32, explicit_finite_vars = j_ef,
+            bounds = j_bs, fmts = j_fmts
+        }
     }
 
     pub pure fn widen(self, next FloatFactState, mutated List[Text]) FloatFactState {
         let j_nn = join_text_list_fast(self.non_nan_vars, next.non_nan_vars)
+        let j_f32 = join_text_list_fast(self.finite_f32_vars, next.finite_f32_vars)
+        let j_ef = join_text_list_fast(self.explicit_finite_vars, next.explicit_finite_vars)
         var w_bs List[FloatBoundEntry] = []
         var i = 0
         while i < len(self.bounds) {
@@ -1149,7 +1245,10 @@ impl FloatFactState {
             }
             fi = v_inc(fi)
         }
-        FloatFactState { non_nan_vars = j_nn, bounds = w_bs, fmts = j_fmts }
+        FloatFactState {
+            non_nan_vars = j_nn, finite_f32_vars = j_f32, explicit_finite_vars = j_ef,
+            bounds = w_bs, fmts = j_fmts
+        }
     }
 }
 
@@ -1165,6 +1264,24 @@ impl L0Env {
         self.ext.floats.add_non_nan(name)
     }
 
+    pub pure fn add_finite_f32(inout self, name Text) {
+        self.add_finite(name)
+        self.ext.floats.add_finite_f32(name)
+    }
+
+    pub pure fn is_finite_f32_var(self, name Text) Bool {
+        self.ext.floats.has_finite_f32(name)
+    }
+
+    pub pure fn add_explicit_finite(inout self, name Text) {
+        self.add_finite(name)
+        self.ext.floats.add_explicit_finite(name)
+    }
+
+    pub pure fn is_explicit_finite_var(self, name Text) Bool {
+        self.ext.floats.has_explicit_finite(name)
+    }
+
     /// Sound NonNaN query: `Finite => NonNaN`, NEVER `NonNaN => Finite`.
     pub pure fn is_non_nan_var(self, name Text) Bool {
         self.is_finite_var(name) || self.ext.floats.has_non_nan(name)
@@ -1177,10 +1294,15 @@ impl L0Env {
 
     pub pure fn restore_float_from(inout self, name Text, src L0Env) {
         self.clear_float_var(name)
-        if src.is_finite_var(name) {
+        if src.is_finite_f32_var(name) {
+            self.add_finite_f32(name)
+        } else if src.is_finite_var(name) {
             self.add_finite(name)
         } else if src.ext.floats.has_non_nan(name) {
             self.add_non_nan(name)
+        }
+        if src.is_explicit_finite_var(name) {
+            self.ext.floats.add_explicit_finite(name)
         }
         let sb = src.ext.floats.get_bound(name)
         if !sb.is_top() { self.ext.floats.set_bound(name, sb) }
@@ -1202,12 +1324,16 @@ impl L0Env {
                 self.ext.floats.clear_for_key(ow, true, true)
             } else {
                 if !child.is_finite_var(ow) { self.remove_finite(ow) }
+                if !child.is_finite_f32_var(ow) { self.ext.floats.remove_finite_f32(ow) }
+                if !child.is_explicit_finite_var(ow) { self.ext.floats.remove_explicit_finite(ow) }
                 if !child.is_non_nan_var(ow) { self.ext.floats.remove_non_nan(ow) }
                 let cb = child.ext.floats.get_bound(ow)
                 if !cb.is_top() {
                     self.ext.floats.set_bound(ow, cb)
                 } else {
                     self.ext.floats.clear_for_key(ow, true, false)
+                    if child.is_finite_f32_var(ow) { self.add_finite_f32(ow) }
+                    if child.is_explicit_finite_var(ow) { self.ext.floats.add_explicit_finite(ow) }
                     if child.is_non_nan_var(ow) { self.add_non_nan(ow) }
                 }
             }
@@ -1220,6 +1346,22 @@ impl L0Env {
                 self.add_finite(fv)
             }
             fi = v_inc(fi)
+        }
+        var f32i = 0
+        while f32i < len(child.ext.floats.finite_f32_vars) {
+            let f32v = child.ext.floats.finite_f32_vars[f32i]
+            if !list_has_text(local_decls, strip_list_elem_suffix(key_root_ident(f32v))) {
+                self.add_finite_f32(f32v)
+            }
+            f32i = v_inc(f32i)
+        }
+        var efi = 0
+        while efi < len(child.ext.floats.explicit_finite_vars) {
+            let efv = child.ext.floats.explicit_finite_vars[efi]
+            if !list_has_text(local_decls, strip_list_elem_suffix(key_root_ident(efv))) {
+                self.ext.floats.add_explicit_finite(efv)
+            }
+            efi = v_inc(efi)
         }
         var ni = 0
         while ni < len(child.ext.floats.non_nan_vars) {
@@ -1242,5 +1384,42 @@ impl L0Env {
             }
             bi = v_inc(bi)
         }
+    }
+}
+
+// ============================================================================
+// 4b. `VerifiedHir` Float-Safety Site Metadata (Distinguishing `NonNaN` vs `Finite`)
+// ============================================================================
+
+/// Sound backend float-safety fact per `ExprId` (prevents unsound LLVM `nnan`/`ninf` poison).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum FloatSafetyKind {
+    FsNone      = 0
+    FsNonNaN    = 1
+    FsFiniteF32 = 2
+    FsFiniteF64 = 3
+}
+
+pub record FloatSafetySiteEntry {
+    pub expr_id syntax.ExprId
+    pub kind    FloatSafetyKind
+}
+
+impl VerifiedHir {
+    pub pure fn float_safety_of(self, eid syntax.ExprId) FloatSafetyKind {
+        if !eid.is_some() { return FloatSafetyKind.FsNone }
+        var i = 0
+        while i < len(self.float_sites) {
+            if self.float_sites[i].expr_id.raw() == eid.raw() {
+                return self.float_sites[i].kind
+            }
+            i = v_inc(i)
+        }
+        FloatSafetyKind.FsNone
+    }
+
+    pub pure fn has_float_site(self, eid syntax.ExprId, kind FloatSafetyKind) Bool {
+        self.float_safety_of(eid).tag() == kind.tag()
     }
 }

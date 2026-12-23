@@ -99,13 +99,13 @@ pub pure fn refine_env_from_cond(
     if refine_repr_enum_cmp(arena, cn.lhs, cn.rhs, op_tag, env) || refine_old_len_cond(arena, cn, op_tag, env) {
         return
     }
-    // Reflexive `x != x` on non-Float discrete values is unsatisfiable (`unreachable`)
+    // Reflexive `x != x` on discrete/non-NaN values is unsatisfiable (`unreachable`); fail closed for floats!
     if op_tag == syntax.BinOpKind.BinNe.tag() && expr_struct_eq_pure(arena, cn.lhs, cn.rhs, env, 0) {
-        let is_non_int = match expr_arr_key(arena, cn.lhs) {
-            Some(k) => list_has_text(env.ext.non_int_vars, k) && !env.is_non_nan_var(k)
-            None => false
+        let is_reflexive = match expr_arr_key(arena, cn.lhs) {
+            Some(k) => !list_has_text(env.ext.non_int_vars, k) || env.is_non_nan_var(k)
+            None => expr_is_proven_int_in_env(arena, cn.lhs, env, 0)
         }
-        if !is_non_int {
+        if is_reflexive {
             env.unreachable = true
             return
         }

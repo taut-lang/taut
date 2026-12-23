@@ -614,7 +614,7 @@ impl L0Verifier {
         inout env L0Env,
         depth Int
     ) {
-        if depth > 1 || rec_tn.is_empty() { return }
+        if depth > 2 || rec_tn.is_empty() { return }
         match types.find_record(rec_tn) {
             Some(rinfo) => {
                 var rfi = 0
@@ -631,12 +631,22 @@ impl L0Verifier {
                     } else { "" }
                     let f_is_int_arr = fty.kind.tag() == TyKind.TyBytes.tag()
                         || (fty.kind.tag() == TyKind.TyList.tag() && is_scalar_int_type_head(f_el, types))
-                    let f_is_float = fty.kind.is_float_scalar()
+                    let ftid = record_direct_field_type_id_indexed(arena, types, rec_tn, fname)
+                    let fo = float_ag_oblig_for_ast_type(arena, ftid, types, 0)
+                    let f_is_float = fty.kind.is_float_scalar() || fo.active
                     if f_is_int || f_is_i64 || f_is_int_arr || f_is_float {
                         env.record_var_type_tags(fk, f_is_int, f_is_i64, f_is_int_arr, f_is_float)
                     }
-                    if f_is_float && fty.name.match("Finite" | "UnitInterval") {
-                        env.add_finite(fk)
+                    if fo.active {
+                        if fo.fmt.is_some() { env.ext.floats.set_fmt(fk, fo.fmt) }
+                        if fo.need_finite {
+                            if fo.fmt.is_f32() { env.add_finite_f32(fk) } else { env.add_finite(fk) }
+                            discard env.ext.floats.refine_bound(fk, FloatInterval.fmt_bounds(fo.fmt))
+                        }
+                        if fo.need_bounds { discard env.ext.floats.refine_bound(fk, fo.bounds) }
+                    } else if fty.kind.is_float_scalar() {
+                        let f = if fty.kind.tag() == TyKind.TyFloat32.tag() { FloatFmt.FmtF32 } else { FloatFmt.FmtF64 }
+                        env.ext.floats.set_fmt(fk, f)
                     }
                     if f_is_int || fty.is_repr_unit_enum(types) {
                         let f_iv = self.initial_interval_for_ty(fty, types)

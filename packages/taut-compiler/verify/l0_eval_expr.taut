@@ -28,6 +28,9 @@ impl L0Verifier {
                 None => Interval.top()
             }
             ExIdent => {
+                if list_has_text(env.ext.non_int_vars, en.text) {
+                    self.record_or_taint_float_site(arena, eid, env, types)
+                }
                 match resolve_repr_enum_variant_discr(arena, eid, env) {
                     Some((_, dv)) => Interval.point(dv)
                     None => {
@@ -51,7 +54,10 @@ impl L0Verifier {
                     }
                 }
                 if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                    if self.is_float_expr(arena, en.lhs, types, 0) { return Interval.top() }
+                    if self.is_float_expr(arena, en.lhs, types, 0) {
+                        self.record_or_taint_float_site(arena, eid, env, types)
+                        return Interval.top()
+                    }
                     let r = inner.neg()
                     if !self.in_wrapping && !r.overflow_ok {
                         if !self.in_ghost {
@@ -154,6 +160,7 @@ impl L0Verifier {
                     }
                     var rhs_env = env.clone_env()
                     refine_env_from_cond(arena, en.lhs, is_and, rhs_env, 0)
+                    refine_env_float_cond(arena, en.lhs, is_and, [], [], rhs_env)
                     if !rhs_env.is_unreachable() {
                         discard self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
                         if !rhs_env.is_unreachable() {
@@ -167,6 +174,7 @@ impl L0Verifier {
                 if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul |
                     syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem)
                     && (self.is_float_expr(arena, en.lhs, types, 0) || self.is_float_expr(arena, en.rhs, types, 0)) {
+                    self.record_or_taint_float_site(arena, eid, env, types)
                     return Interval.top()
                 }
                 let div_nz = if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
@@ -428,8 +436,12 @@ impl L0Verifier {
                 let target_iv = self.initial_interval_for_ty(tty, types)
                 if en.text == ".as!" {
                     self.classify_and_record_cast_proof(arena, eid, en.lhs, inner, target_iv, tty, types)
-                } else if en.text == ".as" && !self.in_wrapping {
-                    self.check_proved_as_cast(arena, en, inner, env, types)
+                } else if en.text == ".as" {
+                    self.check_proved_as_float_cast(arena, en, env, types)
+                    if !self.in_wrapping { self.check_proved_as_cast(arena, en, inner, env, types) }
+                }
+                if !en.flag && en.text != ".as?" && float_ag_oblig_for_ast_type(arena, en.ty, types, 0).active {
+                    self.record_or_taint_float_site(arena, eid, env, types)
                 }
                 if tty.kind.match(TyKind.TyInt | TyKind.TyInt64) {
                     return inner
@@ -577,6 +589,9 @@ impl L0Verifier {
                             }
                         }
                     }
+                }
+                if en.text == "abs" && len(en.args) == 0 && self.is_float_expr(arena, en.lhs, types, 0) {
+                    self.record_or_taint_float_site(arena, eid, env, types)
                 }
                 if !has_user_method && en.text == "byte_at" && len(en.args) == 1 && owner_tn.match("Text" | "Bytes") {
                     return Interval.range(0, 255)
@@ -1059,6 +1074,7 @@ impl L0Verifier {
             }
             ExFloat => {
                 self.check_float_lit_explicit_overflow(en, env)
+                self.record_or_taint_float_site(arena, eid, env, types)
                 Interval.top()
             }
             ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
@@ -1308,6 +1324,7 @@ impl L0Verifier {
                 let f_flt = self.is_float_expr(arena, feid, types, 0)
                 lit_env.record_var_type_tags(fnm, f_int, f_i64, false, f_flt)
                 lit_env.record_var_type_tags(sfn, f_int, f_i64, false, f_flt)
+                if f_flt { self.seed_record_lit_where_float_field(arena, fnm, feid, env, lit_env, types) }
                 match arena_get_expr(arena, feid) {
                     Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExBool.tag() {
                         let bv = fe.text == "true"

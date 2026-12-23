@@ -116,6 +116,7 @@ impl PureVerifier {
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
+        hir.float_sites = l0.clean_float_sites()
         hir.fn_safety = l0.fn_safety_summaries
         hir.fn_metrics = l0.fn_metrics
         var li = 0
