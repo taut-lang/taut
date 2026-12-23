@@ -289,11 +289,71 @@ pub record DepSpec {
     pub name    Text
     pub path    Text
     pub version Text
+    pub git     Text
+    pub rev     Text
+    pub tag     Text
+    pub branch  Text
+    pub subdir  Text
 }
 
 impl DepSpec {
     pub pure fn new(name Text, path Text, version Text) DepSpec {
-        DepSpec { name = name, path = path, version = version }
+        DepSpec {
+            name = name
+            path = path
+            version = version
+            git = ""
+            rev = ""
+            tag = ""
+            branch = ""
+            subdir = ""
+        }
+    }
+
+    pub pure fn full(
+        name Text,
+        path Text,
+        version Text,
+        git Text,
+        rev Text,
+        tag Text,
+        branch Text,
+        subdir Text
+    ) DepSpec {
+        DepSpec {
+            name = name
+            path = path
+            version = version
+            git = git
+            rev = rev
+            tag = tag
+            branch = branch
+            subdir = subdir
+        }
+    }
+
+    pub pure fn is_path(self) Bool {
+        !self.path.is_empty()
+    }
+
+    pub pure fn is_git(self) Bool {
+        !self.git.is_empty()
+    }
+
+    pub pure fn is_version(self) Bool {
+        self.path.is_empty() && self.git.is_empty() && !self.version.is_empty()
+    }
+
+    pub pure fn git_ref(self) Text {
+        if !self.rev.is_empty() {
+            self.rev
+        } else if !self.tag.is_empty() {
+            self.tag
+        } else if !self.branch.is_empty() {
+            self.branch
+        } else {
+            "HEAD"
+        }
     }
 }
 

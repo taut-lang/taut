@@ -162,6 +162,55 @@ impl CoveragePolicy {
 }
 
 // ============================================================================
+// Library / Freestanding Build Output Kind (`--lib shared|static|obj`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum BuildLibKind {
+    LibExe     = 0
+    LibShared  = 1
+    LibStatic  = 2
+    LibObj     = 3
+    LibUnknown = 4
+}
+
+impl BuildLibKind {
+    pub pure fn parse(s Text) BuildLibKind {
+        if s.match("shared" | "dylib" | "so" | "dll" | "cdylib") {
+            BuildLibKind.LibShared
+        } else if s.match("static" | "a" | "lib" | "staticlib") {
+            BuildLibKind.LibStatic
+        } else if s.match("obj" | "object" | "o") {
+            BuildLibKind.LibObj
+        } else if s.match("exe" | "bin") {
+            BuildLibKind.LibExe
+        } else {
+            BuildLibKind.LibUnknown
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_lib(self) Bool {
+        match self {
+            BuildLibKind.LibShared | BuildLibKind.LibStatic | BuildLibKind.LibObj => true
+            BuildLibKind.LibExe | BuildLibKind.LibUnknown => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            BuildLibKind.LibExe => "exe"
+            BuildLibKind.LibShared => "shared"
+            BuildLibKind.LibStatic => "static"
+            BuildLibKind.LibObj => "obj"
+            BuildLibKind.LibUnknown => "unknown"
+        }
+    }
+}
+
+// ============================================================================
 // Core Driver Configuration & Result Records
 // ============================================================================
 
@@ -169,6 +218,10 @@ pub record CompileOptions {
     pub out_path              Text
     pub emit_kbc_path         Text
     pub emit_obj_path         Text
+    pub emit_header_path      Text
+    pub shared_soname         Text
+    pub lib_kind              BuildLibKind
+    pub no_runtime            Bool
     pub receipt_out_path      Text
     pub export_lean4_dir      Text
     pub proof_coverage_out    Text
@@ -220,6 +273,10 @@ impl CompileOptions {
             out_path = ""
             emit_kbc_path = ""
             emit_obj_path = ""
+            emit_header_path = ""
+            shared_soname = ""
+            lib_kind = BuildLibKind.LibExe
+            no_runtime = false
             receipt_out_path = ""
             export_lean4_dir = ""
             proof_coverage_out = ""
@@ -355,6 +412,7 @@ pub record BuildArtifact {
     pub zero_c_obj_bytes  ArtifactBytes
     pub zero_c_obj_sha256 Text
     pub receipt_path      Text
+    pub header_path       Text
     pub coverage_mode     Text
 }
 

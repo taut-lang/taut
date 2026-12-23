@@ -1039,6 +1039,11 @@ structure DepSpec where
   name : String
   path : String
   version : String
+  git : String
+  rev : String
+  tag : String
+  branch : String
+  subdir : String
   deriving Inhabited
 
 structure PackageManifest where
@@ -1602,7 +1607,7 @@ def LoaderError_make (code : String) (kind : LoaderErrKind) (path : String) (mes
   ({ code := code, kind := kind, path := path, message := message, cycle := [] } : LoaderError)
 
 def DepSpec_new (name : String) (path : String) (version : String) : DepSpec :=
-  ({ name := name, path := path, version := version } : DepSpec)
+  ({ name := name, path := path, version := version, git := "", rev := "", tag := "", branch := "", subdir := "" } : DepSpec)
 
 def PackageManifest_empty (name : String) (root_dir : String) : PackageManifest :=
   ({ name := name, version := "0.0.0", edition := "2026", root_dir := root_dir, deps := [], members := [] } : PackageManifest)

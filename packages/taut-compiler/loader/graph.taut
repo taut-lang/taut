@@ -116,7 +116,7 @@ impl ProjectLoader {
             }
         }
 
-        // 4. Declared `[dependencies]` path dependencies (try both raw `head` and hyphenated/underscored aliases)
+        // 4. Declared `[dependencies]` (path, git cache, or registry cache; try raw, hyphenated, and underscored names)
         let dep_opt = match manifest.find_dep(head) {
             Some(d) => Some(d)
             None => match manifest.find_dep(head.replace_all("_", "-")) {
@@ -126,13 +126,17 @@ impl ProjectLoader {
         }
         match dep_opt {
             Some(dep) => {
-                if !dep.path.is_empty() {
-                    let dep_root = PathUtil.join(manifest.root_dir, dep.path)
-                    let r = ProjectLoader.probe_module_path(dep_root, tail_rel, DepOrigin.OriginPathDep)
-                    if r.found {
-                        return r
+                match DepResolver.resolve_dep_root(manifest.root_dir, dep) {
+                    Ok(dep_root) => {
+                        let r = ProjectLoader.probe_module_path(dep_root, tail_rel, DepOrigin.OriginPathDep)
+                        if r.found {
+                            return r
+                        }
                     }
+                    Err(_) => {}
                 }
+                // Declared dependency MUST NOT silently fall back to an undeclared sibling directory.
+                return ResolvedTarget.missing()
             }
             None => {}
         }
@@ -599,10 +603,120 @@ impl ProjectLoader {
         best
     }
 
+    /// Recursively resolves and validates all declared `[dependencies]` across the root manifest
+    /// and workspace members, returning all transitive dependency manifests and failing closed on
+    /// missing path/git/registry dependencies (`E0101`) or circular package `[dependencies]` (`E0102`)!
+    fn collect_declared_dep_manifests(
+        root_manifest PackageManifest,
+        ws_manifests List[PackageManifest],
+        inout errors List[LoaderError]
+    ) List[PackageManifest] {
+        var visited_dirs List[Text] = []
+        var visited_names List[Text] = []
+        var visited_manifests List[PackageManifest] = []
+        var visited_dep_dirs List[List[Text]] = []
+        var queue List[PackageManifest] = [root_manifest]
+        var wi = 0
+        while wi < len(ws_manifests) {
+            queue.push(ws_manifests[wi])
+            wi = sat_inc(wi)
+        }
+        var head = 0
+        while head < len(queue) && len(visited_dirs) < 256 {
+            let cur = queue[head]
+            head = sat_inc(head)
+            let cur_dir = PathUtil.normalize(cur.root_dir)
+            var seen = false
+            var vi = 0
+            while vi < len(visited_dirs) {
+                if visited_dirs[vi] == cur_dir {
+                    seen = true
+                    break
+                }
+                vi = sat_inc(vi)
+            }
+            if seen {
+                continue
+            }
+            let cur_name = if cur.name.is_empty() { PathUtil.file_name(cur_dir) } else { cur.name }
+            var edge_dirs List[Text] = []
+            var di = 0
+            while di < len(cur.deps) {
+                let dep = cur.deps[di]
+                match DepResolver.resolve_dep_root(cur_dir, dep) {
+                    Ok(dep_dir) => {
+                        let norm_dd = PathUtil.normalize(dep_dir)
+                        edge_dirs.push(norm_dd)
+                        match ManifestParser.load_dir(norm_dd) {
+                            Ok(dm) => { queue.push(dm) }
+                            Err(me) => { errors.push(me) }
+                        }
+                    }
+                    Err(de) => {
+                        errors.push(de)
+                    }
+                }
+                di = sat_inc(di)
+            }
+            visited_dirs.push(cur_dir)
+            visited_names.push(cur_name)
+            visited_manifests.push(cur)
+            visited_dep_dirs.push(edge_dirs)
+        }
+        if head < len(queue) {
+            errors.push(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrManifest,
+                    root_manifest.root_dir,
+                    "package `[dependencies]` graph exceeded budget (256 packages)"
+                )
+            )
+        }
+        // Check package-level `[dependencies]` acyclicity via pinned `TopoSorter` (`E0102`)!
+        var topo_nodes List[TopoNode] = []
+        var pi = 0
+        while pi < len(visited_dirs) && pi < len(visited_names) && pi < len(visited_dep_dirs) {
+            var dep_keys List[Text] = []
+            let edirs = visited_dep_dirs[pi]
+            var ei = 0
+            while ei < len(edirs) {
+                let target_dir = edirs[ei]
+                var tk = target_dir
+                var fi = 0
+                while fi < len(visited_dirs) && fi < len(visited_names) {
+                    if visited_dirs[fi] == target_dir {
+                        tk = visited_names[fi]
+                        break
+                    }
+                    fi = sat_inc(fi)
+                }
+                dep_keys.push(tk)
+                ei = sat_inc(ei)
+            }
+            topo_nodes.push(TopoNode.new(visited_names[pi], PathUtil.sort_unique(dep_keys)))
+            pi = sat_inc(pi)
+        }
+        let sorted = TopoSorter.sort(topo_nodes)
+        if !sorted.ok {
+            errors.push(LoaderError.cycle_error(root_manifest.root_dir, sorted.cycle))
+        }
+        // Return external dependency manifests (excluding root itself)
+        var out List[PackageManifest] = []
+        var oi = 0
+        while oi < len(visited_manifests) {
+            if visited_manifests[oi].root_dir != root_manifest.root_dir {
+                out.push(visited_manifests[oi])
+            }
+            oi = sat_inc(oi)
+        }
+        out
+    }
+
     /// Loads an entire Taut project (or `[workspace]`) rooted at `root_dir`:
-    ///   - Parses `taut.toml`, expands `[workspace] members` fail-closed, & discovers `std/`
-    ///   - Discovers local & workspace member modules + transitive imports (`std.*`, workspace, path deps)
-    ///   - Rejects unresolved required imports, conflicting module keys, and budget exhaustion fail-closed
+    ///   - Parses `taut.toml`, expands `[workspace] members` fail-closed, validates `[dependencies]` DAG, & discovers `std/`
+    ///   - Discovers local & workspace member modules + transitive imports (`std.*`, workspace, path/git deps)
+    ///   - Rejects unresolved required imports, missing/cyclic dependencies, conflicting module keys, and budget exhaustion fail-closed
     ///   - Parses every `.taut` file via `taut_compiler.syntax`
     ///   - Computes deterministic topological compile order with fail-closed `E0102` cycle detection
     pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject {
@@ -630,6 +744,28 @@ impl ProjectLoader {
             }
         }
         let ws_manifests = ProjectLoader.collect_workspace_member_manifests(norm_root, manifest, errors)
+        let dep_manifests = ProjectLoader.collect_declared_dep_manifests(manifest, ws_manifests, errors)
+        if len(errors) > 0 {
+            return LoadedProject {
+                manifest = manifest
+                std_root = std_root
+                modules = []
+                files = []
+                topo_order = []
+                errors = errors
+            }
+        }
+        var known_manifests List[PackageManifest] = []
+        var kwi = 0
+        while kwi < len(ws_manifests) {
+            known_manifests.push(ws_manifests[kwi])
+            kwi = sat_inc(kwi)
+        }
+        var kdi = 0
+        while kdi < len(dep_manifests) {
+            known_manifests.push(dep_manifests[kdi])
+            kdi = sat_inc(kdi)
+        }
 
         // Seed worklist: for `[workspace]`, ONLY discover declared workspace members (do NOT
         // rediscover the entire workspace root or unlisted directories!).
@@ -752,7 +888,7 @@ impl ProjectLoader {
                                 let mod_man = ProjectLoader.find_manifest_for_dir(
                                     cur_dir,
                                     manifest,
-                                    ws_manifests,
+                                    known_manifests,
                                     errors
                                 )
                                 let resolved = ProjectLoader.resolve_module_with_workspace(

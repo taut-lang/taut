@@ -1,0 +1,459 @@
+// packages/taut-compiler/driver/api_compat.taut
+// Native Pure-Taut `tautc api dump|check|diff|next` subcommand driver (D-70 / v0.8.0 Graduation).
+// Delegates directly to `taut_pkg.api` for 100% AST extraction & Liskov contract parity with
+// Stage-0 `taut api`, adding single-file `--baseline <path>` and flat-fixture support.
+
+import std.collections
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_pkg.api
+
+pub record ApiCompatConfig {
+    pub cmd          api.ApiCliCmd
+    pub std_dir      Text
+    pub api_dir      Text
+    pub baseline     Text
+    pub pkg_filter   Text
+    pub out_path     Text
+    pub next_tag     Text
+    pub require_next Bool
+    pub as_json      Bool
+}
+
+pub record ApiCompatRunner {}
+
+impl ApiCompatRunner {
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("tautc api — Dump & verify frozen standard-library API & Liskov formal contracts (D-70)")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  tautc api dump     [--std <dir>|--std-dir <dir>] [--out <path>|-o <path>] [--pkg <prefix>]")
+        b.push_line("  tautc api generate [--std <dir>|--std-dir <dir>] [--out <path>|-o <path>] [--pkg <prefix>]")
+        b.push_line("  tautc api check    [--baseline <path>|--api-dir <dir>] [--std <dir>|--std-dir <dir>] [--pkg <prefix>] [--require-next] [--json]")
+        b.push_line("  tautc api diff     [--baseline <path>|--api-dir <dir>] [--std <dir>|--std-dir <dir>] [--pkg <prefix>] [--json]")
+        b.push_line("  tautc api next     [--api-dir <dir>] [--std <dir>|--std-dir <dir>] [--pkg <prefix>] [--tag <id>]")
+        b.push_line("  tautc api --self-test")
+        b.finish()
+    }
+
+    /// Parses `argv` tokens after `api` (`tautc api <subcmd> [flags...]`).
+    pub pure fn parse_args(argv List[Text]) Result[ApiCompatConfig, Text] {
+        var subcmd = ""
+        var std_dir = ""
+        var api_dir = ""
+        var baseline = ""
+        var pkg_filter = ""
+        var out_path = ""
+        var next_tag = "D-70"
+        var require_next = false
+        var as_json = false
+        var want_help = false
+        var want_selftest = false
+
+        var i = 0
+        while i < len(argv) {
+            let a = argv[i]
+            if a.match("-h" | "--help" | "help") {
+                want_help = true
+            } else if a.match("--self-test" | "self-test") {
+                want_selftest = true
+            } else if a == "--require-next" {
+                require_next = true
+            } else if a == "--json" {
+                as_json = true
+            } else if a == "--no-smt" {
+                // Pure-Taut Liskov checker runs deterministically in-process without Z3.
+            } else if a.starts_with("--baseline=") {
+                baseline = a[11..a.len()].trim()
+            } else if a.starts_with("--api-dir=") {
+                api_dir = a[10..a.len()].trim()
+            } else if a.starts_with("--std-dir=") {
+                std_dir = a[10..a.len()].trim()
+            } else if a.starts_with("--std=") {
+                std_dir = a[6..a.len()].trim()
+            } else if a.starts_with("--out=") {
+                out_path = a[6..a.len()].trim()
+            } else if a.starts_with("--pkg=") {
+                pkg_filter = a[6..a.len()].trim()
+            } else if a.starts_with("--tag=") {
+                next_tag = a[6..a.len()].trim()
+            } else if a.match("--baseline" | "--api-dir" | "--std" | "--std-dir" | "--out" | "-o" | "--pkg" | "--tag") {
+                let nxt = d_inc(i)
+                if nxt >= len(argv) {
+                    return Err("option `" ++ a ++ "` requires a value")
+                }
+                let val = argv[nxt].trim()
+                if val.is_empty() || val.starts_with("-") {
+                    return Err("option `" ++ a ++ "` requires a non-flag value, got `" ++ val ++ "`")
+                }
+                i = nxt
+                if a == "--baseline" {
+                    baseline = val
+                } else if a == "--api-dir" {
+                    api_dir = val
+                } else if a == "--std" || a == "--std-dir" {
+                    std_dir = val
+                } else if a == "--out" || a == "-o" {
+                    out_path = val
+                } else if a == "--pkg" {
+                    pkg_filter = val
+                } else if a == "--tag" {
+                    next_tag = val
+                }
+            } else if a.starts_with("-") {
+                return Err("unknown `api` option `" ++ a ++ "` (run `tautc api --help`)")
+            } else if subcmd.is_empty() {
+                subcmd = a
+            } else {
+                return Err("unexpected extra positional argument `" ++ a ++ "`")
+            }
+            i = d_inc(i)
+        }
+
+        if want_help || (subcmd.is_empty() && !want_selftest) {
+            return Ok(ApiCompatConfig {
+                    cmd = api.ApiCliCmd.AcHelp
+                    std_dir = "std"
+                    api_dir = "api"
+                    baseline = ""
+                    pkg_filter = ""
+                    out_path = ""
+                    next_tag = "D-70"
+                    require_next = false
+                    as_json = false
+            })
+        }
+        let cmd = if want_selftest {
+            api.ApiCliCmd.AcSelfTest
+        } else {
+            api.ApiCliCmd.parse(subcmd)?
+        }
+        Ok(ApiCompatConfig {
+                cmd = cmd
+                std_dir = std_dir
+                api_dir = api_dir
+                baseline = baseline
+                pkg_filter = pkg_filter
+                out_path = out_path
+                next_tag = if next_tag.is_empty() { "D-70" } else { next_tag }
+                require_next = require_next
+                as_json = as_json
+        })
+    }
+
+    /// Resolves the live `std/` root directory (explicit flag -> local `./std` -> `StdDiscovery`).
+    pub fn resolve_std_dir(explicit_std Text) Result[Text, Text] {
+        if !explicit_std.is_empty() {
+            if !fs.is_dir(explicit_std) {
+                return Err("standard library directory `" ++ explicit_std ++ "` does not exist")
+            }
+            return Ok(loader.PathUtil.normalize(explicit_std))
+        }
+        if fs.is_dir("std") {
+            return Ok("std")
+        }
+        let found = loader.StdDiscovery.find_std_root(".", "")
+        if !found.is_empty() && fs.is_dir(found) {
+            return Ok(found)
+        }
+        Err("could not locate `std/` directory (pass `--std <dir>`)")
+    }
+
+    /// Loads a baseline from EITHER a single `.txt` baseline file (`--baseline api/taut0.6.txt` or fixture)
+    /// OR an `api/` directory (`api/taut*.txt` + `api/next/*.txt` + `api/except.txt`).
+    pub fn load_baseline(baseline_opt Text, api_dir_opt Text) Result[(api.ApiBaseline, Text), Text] {
+        let target = if !baseline_opt.is_empty() {
+            baseline_opt
+        } else if !api_dir_opt.is_empty() {
+            api_dir_opt
+        } else {
+            "api"
+        }
+        if fs.is_dir(target) {
+            let b = api.api_load_dir(target)?
+            return Ok((b, target))
+        }
+        if !fs.is_file(target) {
+            return Err("API baseline `" ++ target ++ "` does not exist (expected file or `api/` directory)")
+        }
+        var parser = api.ApiSpecParser.new()
+        var base = api.ApiBaseline.empty()
+
+        // If checking a frozen `taut*.txt` file inside an `api/` directory containing `except.txt`,
+        // apply its approved exceptions identically to `api_load_dir` so `--baseline api/taut0.6.txt`
+        // matches `taut api check` 100%.
+        let fname = loader.PathUtil.file_name(target)
+        if fname.starts_with("taut") && fname.ends_with(".txt") {
+            let except_path = loader.PathUtil.join(loader.PathUtil.parent_dir(target), "except.txt")
+            if fs.is_file(except_path) {
+                let ex_raw = match fs.read(except_path) {
+                    Ok(s) => s
+                    Err(e) => { return Err("failed to read `" ++ except_path ++ "`: " ++ e.message()) }
+                }
+                let ex_entries = parser.parse_text(ex_raw, except_path)?
+                var ei = 0
+                while ei < len(ex_entries) {
+                    let ent = ex_entries[ei]
+                    if !base.exception_lines.has(ent.canonical_line) {
+                        base.exception_lines.set(ent.canonical_line, true)
+                        base.exceptions_count = d_inc(base.exceptions_count)
+                    }
+                    base.exception_keys.set(ent.key_str, true)
+                    ei = d_inc(ei)
+                }
+            }
+        }
+
+        let raw = match fs.read(target) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read baseline `" ++ target ++ "`: " ++ e.message()) }
+        }
+        let entries = parser.parse_text(raw, target)?
+        var i = 0
+        while i < len(entries) {
+            let ent = entries[i]
+            if !base.exception_lines.has(ent.canonical_line) && !base.exception_keys.has(ent.key_str) {
+                base.insert_effective(ent)
+            }
+            i = d_inc(i)
+        }
+        Ok((base, target))
+    }
+
+    /// Extracts canonical API symbols from `std_dir` (supporting both standard nested `std/<pkg>/*.taut`
+    /// trees and flat single-package fixture directories).
+    pub fn extract_spec(std_dir Text, pkg_filter Text) Result[api.ApiSpec, Text] {
+        let spec = api.api_extract_std(std_dir, pkg_filter)?
+        if len(spec.entries) > 0 {
+            return Ok(spec)
+        }
+        // Flat fixture fallback: if root dir contains `.taut` files directly (no subpackages), extract under `std.<dir>`
+        let ents = loader.PathUtil.sort_texts(fs.read_dir(std_dir))
+        let pkg_name = "std." ++ loader.PathUtil.file_name(loader.PathUtil.normalize(std_dir)).replace_all("-", "_")
+        var seen collections.Map[Text, Bool] = collections.Map.new()
+        var out List[api.ApiEntry] = []
+        var i = 0
+        while i < len(ents) {
+            let fnm = ents[i]
+            if fnm.ends_with(".taut") && !fnm.ends_with("_test.taut") {
+                let full = loader.PathUtil.join(std_dir, fnm)
+                if fs.is_file(full) {
+                    let raw = match fs.read(full) {
+                        Ok(s) => s
+                        Err(e) => { return Err("failed to read `" ++ full ++ "`: " ++ e.message()) }
+                    }
+                    let fents = api.ext_extract_source_entries(pkg_name, raw, full)?
+                    var ei = 0
+                    while ei < len(fents) {
+                        let ent = fents[ei]
+                        if (pkg_filter.is_empty() || ent.pkg == pkg_filter || ent.pkg.starts_with(pkg_filter ++ "."))
+                            && !seen.has(ent.canonical_line) {
+                            seen.set(ent.canonical_line, true)
+                            out.push(ent)
+                        }
+                        ei = d_inc(ei)
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        Ok(api.ApiSpec { entries = api.api_sort_entries_by_line(out) })
+    }
+
+    /// Programmatic entry point: dump canonical sorted API spec text for `std_dir`.
+    pub fn dump_to_text(std_dir Text, pkg_filter Text) Result[(Text, Int), Text] {
+        let resolved_std = ApiCompatRunner.resolve_std_dir(std_dir)?
+        let spec = ApiCompatRunner.extract_spec(resolved_std, pkg_filter)?
+        Ok((spec.render_with_header(), len(spec.entries)))
+    }
+
+    /// Programmatic entry point: check live `std_dir` against `baseline_path` (file or `api/` dir).
+    pub fn check_against(
+        std_dir Text,
+        baseline_path Text,
+        pkg_filter Text,
+        require_next Bool
+    ) Result[api.ApiCheckReport, Text] {
+        let resolved_std = ApiCompatRunner.resolve_std_dir(std_dir)?
+        let (baseline, _) = ApiCompatRunner.load_baseline(baseline_path, "")?
+        let live = ApiCompatRunner.extract_spec(resolved_std, pkg_filter)?
+        Ok(api.ApiCompatChecker.new(require_next).check(baseline, live))
+    }
+
+    /// Executes `tautc api <args...>` CLI command and returns process exit code.
+    pub fn run_argv(tail List[Text]) Int {
+        let cfg = match ApiCompatRunner.parse_args(tail) {
+            Ok(c) => c
+            Err(e) => {
+                io.eprintln("error: " ++ e)
+                return 2
+            }
+        }
+        let cli = api.ApiCli.new()
+        match cfg.cmd {
+            api.ApiCliCmd.AcHelp => {
+                io.print(ApiCompatRunner.usage())
+                0
+            }
+            api.ApiCliCmd.AcSelfTest => match cli.run_self_test() {
+                Ok(msg) => {
+                    io.println(msg)
+                    0
+                }
+                Err(e) => {
+                    io.eprintln("error: " ++ e)
+                    1
+                }
+            }
+            api.ApiCliCmd.AcGenerate => {
+                let (content, count) = match ApiCompatRunner.dump_to_text(cfg.std_dir, cfg.pkg_filter) {
+                    Ok(v) => v
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                if !cfg.out_path.is_empty() {
+                    match fs.write(cfg.out_path, content) {
+                        Ok(_) => {
+                            io.eprintln(
+                                "wrote " ++ text.from_int(count) ++ " canonical API symbols to `" ++ cfg.out_path ++ "`"
+                            )
+                            0
+                        }
+                        Err(e) => {
+                            io.eprintln("error: failed to write `" ++ cfg.out_path ++ "`: " ++ e.message())
+                            1
+                        }
+                    }
+                } else {
+                    io.print(content)
+                    0
+                }
+            }
+            api.ApiCliCmd.AcCheck => {
+                let resolved_std = match ApiCompatRunner.resolve_std_dir(cfg.std_dir) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let (baseline, base_label) = match ApiCompatRunner.load_baseline(cfg.baseline, cfg.api_dir) {
+                    Ok(v) => v
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let live = match ApiCompatRunner.extract_spec(resolved_std, cfg.pkg_filter) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.eprintln("error: failed to extract live API from `" ++ resolved_std ++ "`: " ++ e)
+                        return 1
+                    }
+                }
+                let rep = api.ApiCompatChecker.new(cfg.require_next).check(baseline, live)
+                let render_cfg = api.ApiCliConfig {
+                    cmd = cfg.cmd
+                    std_dir = resolved_std
+                    api_dir = base_label
+                    pkg_filter = cfg.pkg_filter
+                    out_path = cfg.out_path
+                    next_tag = cfg.next_tag
+                    require_next = cfg.require_next
+                    as_json = cfg.as_json
+                }
+                if cfg.as_json {
+                    io.println(cli.render_check_json(rep, render_cfg))
+                } else if rep.ok {
+                    io.println(cli.render_check_text(rep, render_cfg))
+                } else {
+                    io.eprint(cli.render_check_text(rep, render_cfg))
+                }
+                if rep.ok { 0 } else { 1 }
+            }
+            api.ApiCliCmd.AcDiff => {
+                let resolved_std = match ApiCompatRunner.resolve_std_dir(cfg.std_dir) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let (baseline, _) = match ApiCompatRunner.load_baseline(cfg.baseline, cfg.api_dir) {
+                    Ok(v) => v
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let live = match ApiCompatRunner.extract_spec(resolved_std, cfg.pkg_filter) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let diff = api.ApiCompatChecker.new(false).diff(baseline, live)
+                if cfg.as_json {
+                    io.println(cli.render_diff_json(diff))
+                } else {
+                    var i = 0
+                    while i < len(diff.added) {
+                        io.println("+ " ++ diff.added[i])
+                        i = d_inc(i)
+                    }
+                    i = 0
+                    while i < len(diff.removed) {
+                        io.println("- " ++ diff.removed[i])
+                        i = d_inc(i)
+                    }
+                    i = 0
+                    while i < len(diff.changed_ok) {
+                        io.println("~ " ++ diff.changed_ok[i])
+                        i = d_inc(i)
+                    }
+                    if len(diff.added) == 0 && len(diff.removed) == 0 && len(diff.changed_ok) == 0
+                        && len(diff.violations) == 0 {
+                        io.println("NO DIFF: 0 added, 0 removed, 0 breaking")
+                    }
+                }
+                if len(diff.violations) == 0 { 0 } else { 1 }
+            }
+            api.ApiCliCmd.AcNext => {
+                let resolved_std = match ApiCompatRunner.resolve_std_dir(cfg.std_dir) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let (baseline, _) = match ApiCompatRunner.load_baseline(cfg.baseline, cfg.api_dir) {
+                    Ok(v) => v
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let live = match ApiCompatRunner.extract_spec(resolved_std, cfg.pkg_filter) {
+                    Ok(s) => s
+                    Err(e) => {
+                        io.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+                let rep = api.ApiCompatChecker.new(false).check(baseline, live)
+                var i = 0
+                while i < len(rep.new_symbols) {
+                    io.println(rep.new_symbols[i] ++ " #" ++ cfg.next_tag)
+                    i = d_inc(i)
+                }
+                0
+            }
+        }
+    }
+}

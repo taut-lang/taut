@@ -1,0 +1,531 @@
+// packages/taut-compiler/driver/lib_build.taut
+// Pure-Taut Library, Freestanding Object & Symbol-Isolated Linker Engine (Deliverable 3):
+//   - Applies `@ffi.export("custom")` symbol renames directly onto `mir.MirModule`
+//   - Prunes unused `__mir_*` runtime helpers from `.kbc` bytes under `--no-runtime` so freestanding
+//     pure functions emit ZERO `taut_rt_*` and ZERO libc undefined symbols
+//   - Links `--lib shared` (D-19 symbol isolation via `-exported_symbols_list` / `--version-script` / `/DEF:`),
+//     `--lib static` (`ar rcs` / `llvm-ar` / `lib.exe`), `--lib obj`, and `--no-runtime` artifacts.
+
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+
+pub record LibLinkOutcome {
+    pub out_path          Text
+    pub zero_c_rt_linked  Bool
+    pub zero_c_obj_bytes  ArtifactBytes
+    pub zero_c_obj_sha256 Text
+}
+
+pub record LibArtifactLinker {}
+
+impl LibArtifactLinker {
+    /// Returns platform-native output extension for `kind` and Kova `target`.
+    @deny(wildcard_match)
+    pub pure fn default_ext(kind BuildLibKind, target Text) Text {
+        match kind {
+            BuildLibKind.LibShared => if target.ends_with("-macos") {
+                ".dylib"
+            } else if target.ends_with("-windows") {
+                ".dll"
+            } else {
+                ".so"
+            }
+            BuildLibKind.LibStatic => if target.ends_with("-windows") { ".lib" } else { ".a" }
+            BuildLibKind.LibObj => if target.ends_with("-windows") { ".obj" } else { ".o" }
+            BuildLibKind.LibExe => if target.ends_with("-windows") { ".exe" } else { "" }
+            BuildLibKind.LibUnknown => ""
+        }
+    }
+
+    /// Applies `@ffi.export("custom_name")` symbol renames onto `m.funcs` before KBC emission.
+    /// Safe because `KbcEmitter` resolves internal `OpCall` instructions by function index (`imm_int`).
+    pub pure fn apply_ffi_export_renames(
+        inout m mir.MirModule,
+        renames List[FfiExportRename]
+    ) {
+        var ri = 0
+        while ri < len(renames) {
+            let rn = renames[ri]
+            if !rn.export_name.is_empty() && rn.taut_name != rn.export_name {
+                var fi = 0
+                while fi < len(m.funcs) {
+                    if m.funcs[fi].name == rn.taut_name && !m.funcs[fi].is_extern {
+                        m.funcs[fi].name = rn.export_name
+                    }
+                    fi = d_inc(fi)
+                }
+            }
+            ri = d_inc(ri)
+        }
+        m.rebuild_indexes()
+    }
+
+    pure fn read_u32_le(buf Bytes, off Int) Result[Int, Text] {
+        if off < 0 || off + 4 > len(buf) {
+            return Err("truncated .kbc u32 at offset " ++ text.from_int(off))
+        }
+        let b0 = buf[off].as(Int)
+        let b1 = buf[off + 1].as(Int)
+        let b2 = buf[off + 2].as(Int)
+        let b3 = buf[off + 3].as(Int)
+        Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    }
+
+    pure fn read_u16_le(buf Bytes, off Int) Result[Int, Text] {
+        if off < 0 || off + 2 > len(buf) {
+            return Err("truncated .kbc u16 at offset " ++ text.from_int(off))
+        }
+        let b0 = buf[off].as(Int)
+        let b1 = buf[off + 1].as(Int)
+        Ok(b0 | (b1 << 8))
+    }
+
+    pure fn push_u32_le(inout out Bytes, v Int) {
+        out.push((v & 255).as!(UInt8))
+        out.push(((v >> 8) & 255).as!(UInt8))
+        out.push(((v >> 16) & 255).as!(UInt8))
+        out.push(((v >> 24) & 255).as!(UInt8))
+    }
+
+    pure fn append_slice(inout out Bytes, src Bytes, start Int, end Int) {
+        let s = if start < 0 { 0 } else if start > len(src) { len(src) } else { start }
+        let e = if end < s { s } else if end > len(src) { len(src) } else { end }
+        var i = s
+        while i < e {
+            out.push(src[i])
+            i = d_inc(i)
+        }
+    }
+
+    /// Walks a single encoded `KbcFnBuf` starting at `off`, returning `(next_off, calls_helper_ge_user_nf)`.
+    pure fn scan_kbc_fn(buf Bytes, off Int, user_nf Int) Result[(Int, Bool), Text] {
+        var pos = off
+        let name_len = LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        if name_len < 0 || pos + name_len > len(buf) {
+            return Err("truncated .kbc fn name")
+        }
+        pos = d_add(pos, name_len)
+        // cc (4B)
+        discard LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        // param_cnt + u16 params
+        let pcnt = LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        if pcnt < 0 || pos + pcnt * 2 > len(buf) {
+            return Err("truncated .kbc fn params")
+        }
+        pos = d_add(pos, pcnt * 2)
+        // ret_cnt + u16 rets
+        let rcnt = LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        if rcnt < 0 || pos + rcnt * 2 > len(buf) {
+            return Err("truncated .kbc fn rets")
+        }
+        pos = d_add(pos, rcnt * 2)
+        // const_cnt + u64 consts
+        let ccnt = LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        if ccnt < 0 || pos + ccnt * 8 > len(buf) {
+            return Err("truncated .kbc fn consts")
+        }
+        pos = d_add(pos, ccnt * 8)
+        // pool_cnt + u32 pool
+        let plcnt = LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        if plcnt < 0 || pos + plcnt * 4 > len(buf) {
+            return Err("truncated .kbc fn pool")
+        }
+        pos = d_add(pos, plcnt * 4)
+        // block_cnt + 16B block headers
+        let bcnt = LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        if bcnt < 0 || pos + bcnt * 16 > len(buf) {
+            return Err("truncated .kbc fn blocks")
+        }
+        pos = d_add(pos, bcnt * 16)
+        // inst_cnt + 16B instructions
+        let icnt = LibArtifactLinker.read_u32_le(buf, pos)?
+        pos = d_add(pos, 4)
+        if icnt < 0 || pos + icnt * 16 > len(buf) {
+            return Err("truncated .kbc fn insts")
+        }
+        var uses_helper = false
+        var ii = 0
+        while ii < icnt {
+            let ioff = d_add(pos, ii * 16)
+            let op = LibArtifactLinker.read_u16_le(buf, ioff)?
+            let extra = LibArtifactLinker.read_u16_le(buf, d_add(ioff, 6))?
+            if op == mir.K_OP_CALL && extra >= user_nf {
+                uses_helper = true
+            }
+            ii = d_inc(ii)
+        }
+        pos = d_add(pos, icnt * 16)
+        Ok((pos, uses_helper))
+    }
+
+    /// Under `--no-runtime`, prunes trailing `__mir_*` / libc runtime helpers from `.kbc` v1 bytes
+    /// whenever ZERO user functions (`0..user_nf`) invoke any helper index `>= user_nf`.
+    /// Produces a standalone freestanding `.kbc` with zero runtime/libc undefined symbols!
+    pub pure fn strip_unused_runtime_helpers_kbc(kbc Bytes, user_nf Int) Result[Bytes, Text] {
+        let hdr = mir.KbcEmitter.validate_header(kbc)?
+        if user_nf <= 0 || user_nf >= hdr.fn_count {
+            return Ok(kbc)
+        }
+        var pos = 16
+        let mod_len = LibArtifactLinker.read_u32_le(kbc, pos)?
+        pos = d_add(pos, 4)
+        if mod_len < 0 || pos + mod_len > len(kbc) {
+            return Err("truncated .kbc module name")
+        }
+        pos = d_add(pos, mod_len)
+        let fns_start = pos
+
+        var any_helper_used = false
+        var user_fns_end = fns_start
+        var fi = 0
+        while fi < hdr.fn_count {
+            let (next_pos, uses_h) = LibArtifactLinker.scan_kbc_fn(kbc, pos, user_nf)?
+            if fi < user_nf && uses_h {
+                any_helper_used = true
+            }
+            pos = next_pos
+            if d_inc(fi) == user_nf {
+                user_fns_end = pos
+            }
+            fi = d_inc(fi)
+        }
+        if any_helper_used {
+            return Ok(kbc)
+        }
+
+        // Locate end of data blobs section (`total_blobs` + each blob)
+        let blobs_start = pos
+        let total_blobs = LibArtifactLinker.read_u32_le(kbc, pos)?
+        pos = d_add(pos, 4)
+        if total_blobs < 0 {
+            return Err("invalid .kbc blob count")
+        }
+        var bi = 0
+        while bi < total_blobs {
+            let bl_nlen = LibArtifactLinker.read_u32_le(kbc, pos)?
+            pos = d_add(pos, 4)
+            if bl_nlen < 0 || pos + bl_nlen + 8 > len(kbc) {
+                return Err("truncated .kbc blob header")
+            }
+            pos = d_add(pos, bl_nlen)
+            // align (4B) + data_len (4B)
+            pos = d_add(pos, 4)
+            let dlen = LibArtifactLinker.read_u32_le(kbc, pos)?
+            pos = d_add(pos, 4)
+            if dlen < 0 || pos + dlen > len(kbc) {
+                return Err("truncated .kbc blob data")
+            }
+            pos = d_add(pos, dlen)
+            bi = d_inc(bi)
+        }
+        let blobs_end = pos
+
+        // Rebuild compact freestanding `.kbc`: header(fn_count = user_nf) + user fns + blobs + ext meta trailer
+        var out = Bytes.with_capacity(d_add(user_fns_end, d_add(blobs_end - blobs_start, 128)))
+        LibArtifactLinker.append_slice(out, kbc, 0, 12)
+        LibArtifactLinker.push_u32_le(out, user_nf)
+        LibArtifactLinker.append_slice(out, kbc, 16, user_fns_end)
+        LibArtifactLinker.append_slice(out, kbc, blobs_start, blobs_end)
+        // Re-emit matching `KBC_FLAG_EXT_META` trailer for `(user_nf, total_blobs)`
+        LibArtifactLinker.push_u32_le(out, 0)
+        var ei = 0
+        while ei < user_nf {
+            LibArtifactLinker.push_u32_le(out, 0)
+            LibArtifactLinker.push_u32_le(out, -1)
+            LibArtifactLinker.push_u32_le(out, 0)
+            LibArtifactLinker.push_u32_le(out, 0)
+            ei = d_inc(ei)
+        }
+        var si = 0
+        while si < total_blobs {
+            LibArtifactLinker.push_u32_le(out, 0)
+            si = d_inc(si)
+        }
+        LibArtifactLinker.push_u32_le(out, 0)
+        discard mir.KbcEmitter.validate_header(out)?
+        Ok(out)
+    }
+
+    /// Writes platform-native shared-library export list enforcing D-19 symbol isolation
+    /// (exports ONLY `@ffi.export` symbols and hides internal helpers).
+    fn write_shared_export_spec(
+        target Text,
+        exported_syms List[Text],
+        work_dir Text
+    ) Result[List[Text], Text] {
+        if len(exported_syms) == 0 {
+            return Ok([])
+        }
+        let is_mac = target.ends_with("-macos")
+        let is_win = target.ends_with("-windows")
+        if is_mac {
+            let exp_path = loader.PathUtil.join(work_dir, "tautc_exports.txt")
+            let b = text.TextBuilder.new()
+            var i = 0
+            while i < len(exported_syms) {
+                b.push("_")
+                b.push_line(exported_syms[i])
+                i = d_inc(i)
+            }
+            match fs.write(exp_path, b.finish()) {
+                Ok(_) => Ok(["-Wl,-exported_symbols_list," ++ exp_path])
+                Err(e) => Err("failed to write macOS export list `" ++ exp_path ++ "`: " ++ e.message())
+            }
+        } else if is_win {
+            let def_path = loader.PathUtil.join(work_dir, "tautc_exports.def")
+            let b = text.TextBuilder.new()
+            b.push_line("EXPORTS")
+            var i = 0
+            while i < len(exported_syms) {
+                b.push("    ")
+                b.push_line(exported_syms[i])
+                i = d_inc(i)
+            }
+            match fs.write(def_path, b.finish()) {
+                Ok(_) => Ok(["-Xlinker", "/DEF:" ++ def_path])
+                Err(e) => Err("failed to write Windows .def file `" ++ def_path ++ "`: " ++ e.message())
+            }
+        } else {
+            let ver_path = loader.PathUtil.join(work_dir, "tautc_exports.ver")
+            let b = text.TextBuilder.new()
+            b.push_line("{")
+            b.push_line("  global:")
+            var i = 0
+            while i < len(exported_syms) {
+                b.push("    ")
+                b.push(exported_syms[i])
+                b.push_line(";")
+                i = d_inc(i)
+            }
+            b.push_line("  local:")
+            b.push_line("    *;")
+            b.push_line("};")
+            match fs.write(ver_path, b.finish()) {
+                Ok(_) => Ok(["-Wl,--version-script," ++ ver_path])
+                Err(e) => Err("failed to write ELF version script `" ++ ver_path ++ "`: " ++ e.message())
+            }
+        }
+    }
+
+    /// Archives one or more `.o` objects into a static library (`.a` / `.lib`).
+    fn archive_static_lib(objs List[Text], out_path Text, target Text) Result[Bool, Text] {
+        if fs.is_file(out_path) {
+            discard fs.remove_file(out_path)
+        }
+        if target.ends_with("-windows") {
+            var lar_args List[Text] = ["rcs", out_path]
+            var i = 0
+            while i < len(objs) {
+                lar_args.push(objs[i])
+                i = d_inc(i)
+            }
+            let lar = process.Process.spawn_capture("llvm-ar", lar_args)
+            if lar.is_ok() {
+                return Ok(true)
+            }
+            var msvc_args List[Text] = ["/NOLOGO", "/OUT:" ++ out_path]
+            i = 0
+            while i < len(objs) {
+                msvc_args.push(objs[i])
+                i = d_inc(i)
+            }
+            let lib_res = process.Process.spawn_capture("lib.exe", msvc_args)
+            if !lib_res.is_ok() {
+                return Err("static archive failed (`llvm-ar` and `lib.exe`): " ++ lib_res.stderr ++ lar.stderr)
+            }
+            return Ok(true)
+        }
+        var ar_args List[Text] = ["rcs", out_path]
+        var i = 0
+        while i < len(objs) {
+            ar_args.push(objs[i])
+            i = d_inc(i)
+        }
+        let ar_res = process.Process.spawn_capture("ar", ar_args)
+        if ar_res.is_ok() {
+            return Ok(true)
+        }
+        let lar_res = process.Process.spawn_capture("llvm-ar", ar_args)
+        if !lar_res.is_ok() {
+            return Err("static archive (`ar rcs`) failed: " ++ ar_res.stderr ++ lar_res.stderr)
+        }
+        Ok(true)
+    }
+
+    /// Copies compiled object `src_obj` to `dst_obj` when distinct.
+    fn publish_obj_file(src_obj Text, dst_obj Text) Result[Bool, Text] {
+        if loader.PathUtil.normalize(src_obj) == loader.PathUtil.normalize(dst_obj) {
+            return Ok(true)
+        }
+        let raw = match fs.read_bytes(src_obj) {
+            Ok(b) => b
+            Err(e) => { return Err("failed to read object `" ++ src_obj ++ "`: " ++ e.message()) }
+        }
+        match fs.write_bytes(dst_obj, raw) {
+            Ok(_) => Ok(true)
+            Err(e) => Err("failed to write object `" ++ dst_obj ++ "`: " ++ e.message())
+        }
+    }
+
+    /// Unified final link/archive/object step for `tautc build` supporting:
+    ///   - Executable (`LibExe`), including `--zero-c-rt` and `--no-runtime --emit-obj` freestanding shortcut
+    ///   - Object-only (`LibObj`)
+    ///   - Static archive (`LibStatic`, omitting runtime under `--no-runtime`)
+    ///   - Shared library (`LibShared`, with D-19 `@ffi.export` symbol isolation and `--soname`)
+    pub fn finalize_artifact(
+        in_path Text,
+        obj_path Text,
+        out_bin Text,
+        target Text,
+        opts CompileOptions,
+        exported_syms List[Text],
+        work_dir Text
+    ) Result[LibLinkOutcome, Text] {
+        // Freestanding object-only mode: `--lib obj`, OR `--no-runtime --emit-obj <o>` without explicit `-o`,
+        // OR `--no-runtime -o <foo.o>`.
+        let is_obj_only = opts.lib_kind == BuildLibKind.LibObj
+            || (opts.no_runtime && opts.lib_kind == BuildLibKind.LibExe
+            && ((opts.out_path.is_empty() && !opts.emit_obj_path.is_empty())
+                || opts.out_path.ends_with(".o") || opts.out_path.ends_with(".obj")))
+        if is_obj_only {
+            let final_obj = if !opts.out_path.is_empty() {
+                opts.out_path
+            } else if !opts.emit_obj_path.is_empty() {
+                opts.emit_obj_path
+            } else {
+                out_bin
+            }
+            discard LibArtifactLinker.publish_obj_file(obj_path, final_obj)?
+            return Ok(LibLinkOutcome {
+                    out_path = final_obj
+                    zero_c_rt_linked = false
+                    zero_c_obj_bytes = ArtifactBytes.from(0)
+                    zero_c_obj_sha256 = ""
+            })
+        }
+
+        // Optional Pure-Taut Zero-C11 runtime object (omitted whenever `--no-runtime` is set!)
+        var zc_linked = false
+        var zc_obj = ""
+        var zc_bytes = ArtifactBytes.from(0)
+        var zc_sha = ""
+        if opts.zero_c_rt && !opts.no_runtime {
+            let rt_root = ZeroCRuntimeLinker.find_rt_root(opts.rt_dir, in_path)?
+            let zc_art = ZeroCRuntimeLinker.build_zero_c_rt_obj(rt_root, target, opts.opt_level)?
+            zc_linked = true
+            zc_obj = zc_art.obj_path
+            zc_bytes = zc_art.obj_bytes
+            zc_sha = zc_art.obj_sha256
+        }
+
+        if opts.lib_kind == BuildLibKind.LibStatic {
+            var objs List[Text] = [obj_path]
+            if zc_linked && !zc_obj.is_empty() {
+                objs.push(zc_obj)
+            }
+            discard LibArtifactLinker.archive_static_lib(objs, out_bin, target)?
+            return Ok(LibLinkOutcome {
+                    out_path = out_bin
+                    zero_c_rt_linked = zc_linked
+                    zero_c_obj_bytes = zc_bytes
+                    zero_c_obj_sha256 = zc_sha
+            })
+        }
+
+        if opts.lib_kind == BuildLibKind.LibShared {
+            let is_mac = target.ends_with("-macos")
+            let is_win = target.ends_with("-windows")
+            var cc_args List[Text] = []
+            if is_mac {
+                cc_args.push("-dynamiclib")
+                if target == "x86_64-macos" {
+                    cc_args.push("-arch")
+                    cc_args.push("x86_64")
+                }
+                cc_args.push("-fvisibility=hidden")
+                if !opts.shared_soname.is_empty() {
+                    cc_args.push("-Wl,-install_name," ++ opts.shared_soname)
+                }
+                if opts.no_runtime {
+                    cc_args.push("-Wl,-undefined,dynamic_lookup")
+                }
+            } else if is_win {
+                cc_args.push("-shared")
+            } else {
+                cc_args.push("-shared")
+                cc_args.push("-fPIC")
+                cc_args.push("-fvisibility=hidden")
+                if !opts.shared_soname.is_empty() {
+                    cc_args.push("-Wl,-soname," ++ opts.shared_soname)
+                }
+            }
+            let exp_dir = if !work_dir.is_empty() { work_dir } else { make_unique_temp_dir("tautc_exp")? }
+            let exp_args = LibArtifactLinker.write_shared_export_spec(target, exported_syms, exp_dir)?
+            var ei = 0
+            while ei < len(exp_args) {
+                cc_args.push(exp_args[ei])
+                ei = d_inc(ei)
+            }
+            cc_args.push(obj_path)
+            if zc_linked && !zc_obj.is_empty() {
+                cc_args.push(zc_obj)
+            }
+            cc_args.push("-o")
+            cc_args.push(out_bin)
+            let link_res = process.Process.spawn_capture("cc", cc_args)
+            if work_dir.is_empty() {
+                remove_temp_dir_best_effort(exp_dir)
+            }
+            if !link_res.is_ok() {
+                return Err(
+                    "shared library link failed (exit="
+                    ++ text.from_int(link_res.exit_code)
+                    ++ "):\n"
+                    ++ link_res.stderr
+                )
+            }
+            return Ok(LibLinkOutcome {
+                    out_path = out_bin
+                    zero_c_rt_linked = zc_linked
+                    zero_c_obj_bytes = zc_bytes
+                    zero_c_obj_sha256 = zc_sha
+            })
+        }
+
+        // Standard executable link (`LibExe`)
+        if zc_linked && !zc_obj.is_empty() {
+            discard ZeroCRuntimeLinker.link_zero_c_executable(obj_path, zc_obj, out_bin)?
+        } else {
+            var cc_args List[Text] = []
+            if target == "x86_64-macos" {
+                cc_args.push("-arch")
+                cc_args.push("x86_64")
+            }
+            cc_args.push(obj_path)
+            cc_args.push("-o")
+            cc_args.push(out_bin)
+            let link_res = process.Process.spawn_capture("cc", cc_args)
+            if !link_res.is_ok() {
+                return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+            }
+        }
+        Ok(LibLinkOutcome {
+                out_path = out_bin
+                zero_c_rt_linked = zc_linked
+                zero_c_obj_bytes = zc_bytes
+                zero_c_obj_sha256 = zc_sha
+        })
+    }
+}

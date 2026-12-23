@@ -699,6 +699,26 @@ impl CompilerPipeline {
         skip_verify Bool,
         target_triple Text
     ) Result[KbcCompileOutput, Text] {
+        CompilerPipeline.compile_source_to_kbc_full_opts(
+            mod_name,
+            src,
+            strict_overflow,
+            skip_verify,
+            target_triple,
+            false,
+            false
+        )
+    }
+
+    pure fn compile_source_to_kbc_full_opts(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        skip_verify Bool,
+        target_triple Text,
+        is_lib_mode Bool,
+        no_runtime Bool
+    ) Result[KbcCompileOutput, Text] {
         // Stage 0: Comptime / Macro / `@derive_impl` / `.type` expansion (parses ONCE on zero-comptime fast path!)
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed(mod_name, src) {
             Ok(v) => v
@@ -748,6 +768,12 @@ impl CompilerPipeline {
 
         // Lower parsed AST directly with typed `VerifiedHir` (types, calls, proved sites, frames, effects)!
         var m = CompilerPipeline.lower_parsed_with_hir(mod_name, parsed, hir, ptr_bits)?
+        // Apply `@ffi.export("custom_name")` symbol renames directly onto MIR functions before KBC emission.
+        let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
+        if len(ffi_renames) > 0 {
+            LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames)
+        }
+        let user_fn_count = len(m.funcs)
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
             Ok(_) => {}
@@ -760,10 +786,13 @@ impl CompilerPipeline {
             Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
         }
         // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed
-        let emitter = mir.KbcEmitter.new()
-        let kbc = match emitter.emit_module_for_target(m, target_triple) {
+        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
+        var kbc = match emitter.emit_module_for_target(m, target_triple) {
             Ok(bs) => bs
             Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+        }
+        if no_runtime {
+            kbc = LibArtifactLinker.strip_unused_runtime_helpers_kbc(kbc, user_fn_count)?
         }
         let hdr = match mir.KbcEmitter.validate_header(kbc) {
             Ok(h) => h
@@ -782,8 +811,8 @@ impl CompilerPipeline {
         })
     }
 
-    /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + `cc <obj> -o <exe>` to produce
-    /// a standalone native executable with ZERO LLVM and ZERO Rust! Supports both `.taut` files and package directories.
+    /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + native link/archive (`exe`, `--lib shared`,
+    /// `--lib static`, `--lib obj`, `--no-runtime`, `--emit-header`) with ZERO LLVM and ZERO Rust!
     pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
         let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
         let bundled = bp.source
@@ -793,12 +822,15 @@ impl CompilerPipeline {
             CompilerPipeline.module_name_from_path(in_path)
         }
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
-        let compiled = match CompilerPipeline.compile_source_to_kbc_full(
+        let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
+        let compiled = match CompilerPipeline.compile_source_to_kbc_full_opts(
             mod_name,
             bundled,
             opts.strict_overflow,
             opts.skip_verify,
-            target
+            target,
+            is_lib_mode,
+            opts.no_runtime
         ) {
             Ok(v) => v
             Err(e) => { return Err(e) }
@@ -817,9 +849,12 @@ impl CompilerPipeline {
             return Err("invalid SHA-256 digest length for .kbc")
         }
 
-        let need_work_dir = opts.emit_kbc_path.is_empty() || opts.emit_obj_path.is_empty() || opts.out_path.is_empty()
+        let need_work_dir = opts.emit_kbc_path.is_empty()
+            || opts.emit_obj_path.is_empty()
+            || opts.out_path.is_empty()
+            || opts.lib_kind == BuildLibKind.LibShared
         let work_dir = if need_work_dir { make_unique_temp_dir("tautc_build")? } else { "" }
-        let keep_work_dir = opts.out_path.is_empty()
+        let keep_work_dir = opts.out_path.is_empty() && !(opts.no_runtime && !opts.emit_obj_path.is_empty())
 
         let kbc_path = if !opts.emit_kbc_path.is_empty() {
             opts.emit_kbc_path
@@ -876,8 +911,27 @@ impl CompilerPipeline {
 
         let out_bin = if !opts.out_path.is_empty() {
             opts.out_path
+        } else if opts.lib_kind == BuildLibKind.LibShared || opts.lib_kind == BuildLibKind.LibStatic {
+            loader.PathUtil.join(work_dir, "lib" ++ mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
+        } else if opts.lib_kind == BuildLibKind.LibObj {
+            loader.PathUtil.join(work_dir, mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
         } else {
             loader.PathUtil.join(work_dir, mod_name ++ "_bin")
+        }
+
+        // Optional C99 FFI header emission (`--emit-header <path>`)
+        var emitted_header_path = ""
+        if !opts.emit_header_path.is_empty() {
+            let hdr_src = CHeaderEmitter.emit_header(compiled.parsed.arena, compiled.parsed.program)
+            match fs.write(opts.emit_header_path, hdr_src) {
+                Ok(_) => { emitted_header_path = opts.emit_header_path }
+                Err(e) => {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err("failed to write C header `" ++ opts.emit_header_path ++ "`: " ++ e.message())
+                }
+            }
         }
 
         // Optional fail-closed `taut-receipt-v1` emission & `--strict-coverage` gate (`taut#428`),
@@ -917,72 +971,38 @@ impl CompilerPipeline {
             }
         }
 
-        // Link native executable: either Zero-C11 Pure-Taut Kova runtime (`--zero-c-rt`) or direct object link
-        var zc_linked = false
-        var zc_bytes = ArtifactBytes.from(0)
-        var zc_sha = ""
-        if opts.zero_c_rt {
-            let rt_root = match ZeroCRuntimeLinker.find_rt_root(opts.rt_dir, in_path) {
-                Ok(r) => r
-                Err(e) => {
-                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
-                    remove_temp_dir_best_effort(work_dir)
-                    return Err(e)
-                }
-            }
-            let zc_art = match ZeroCRuntimeLinker.build_zero_c_rt_obj(rt_root, target, opts.opt_level) {
-                Ok(a) => a
-                Err(e) => {
-                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
-                    remove_temp_dir_best_effort(work_dir)
-                    return Err(e)
-                }
-            }
-            let zc_link = ZeroCRuntimeLinker.link_zero_c_executable(obj_path, zc_art.obj_path, out_bin)
-            if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-            if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
-            match zc_link {
-                Ok(_) => {}
-                Err(e) => {
-                    remove_temp_dir_best_effort(work_dir)
-                    return Err(e)
-                }
-            }
-            if !keep_work_dir {
+        // Finalize native artifact (`LibExe`, `--lib shared`, `--lib static`, `--lib obj`, `--no-runtime`, `--zero-c-rt`)
+        let exported_syms = CHeaderEmitter.collect_ffi_export_symbols(compiled.parsed.arena, compiled.parsed.program)
+        let link_out = match LibArtifactLinker.finalize_artifact(
+            in_path,
+            obj_path,
+            out_bin,
+            target,
+            opts,
+            exported_syms,
+            work_dir
+        ) {
+            Ok(o) => o
+            Err(e) => {
+                if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
                 remove_temp_dir_best_effort(work_dir)
+                return Err(e)
             }
-            zc_linked = true
-            zc_bytes = zc_art.obj_bytes
-            zc_sha = zc_art.obj_sha256
-        } else {
-            var cc_args List[Text] = []
-            if target == "x86_64-macos" {
-                cc_args.push("-arch")
-                cc_args.push("x86_64")
-            }
-            cc_args.push(obj_path)
-            cc_args.push("-o")
-            cc_args.push(out_bin)
-            let link_res = process.Process.spawn_capture("cc", cc_args)
-            if opts.emit_kbc_path.is_empty() {
-                discard fs.remove_file(kbc_path)
-            }
-            if opts.emit_obj_path.is_empty() {
-                discard fs.remove_file(obj_path)
-            }
-            if !link_res.is_ok() {
-                remove_temp_dir_best_effort(work_dir)
-                return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
-            }
-            if !keep_work_dir {
-                remove_temp_dir_best_effort(work_dir)
-            }
+        }
+        if opts.emit_kbc_path.is_empty() {
+            discard fs.remove_file(kbc_path)
+        }
+        if opts.emit_obj_path.is_empty()
+            && loader.PathUtil.normalize(link_out.out_path) != loader.PathUtil.normalize(obj_path) {
+            discard fs.remove_file(obj_path)
+        }
+        if !keep_work_dir {
+            remove_temp_dir_best_effort(work_dir)
         }
 
         Ok(BuildArtifact {
-                out_path = out_bin
+                out_path = link_out.out_path
                 kbc_bytes = ArtifactBytes.from(len(kbc))
                 obj_bytes = ArtifactBytes.from(len(obj_bytes_raw))
                 kbc_sha256 = kbc_sha
@@ -991,10 +1011,11 @@ impl CompilerPipeline {
                 rc_plans = rc_plans
                 gate = gate
                 check_stats = check_stats
-                zero_c_rt_linked = zc_linked
-                zero_c_obj_bytes = zc_bytes
-                zero_c_obj_sha256 = zc_sha
+                zero_c_rt_linked = link_out.zero_c_rt_linked
+                zero_c_obj_bytes = link_out.zero_c_obj_bytes
+                zero_c_obj_sha256 = link_out.zero_c_obj_sha256
                 receipt_path = emitted_receipt_path
+                header_path = emitted_header_path
                 coverage_mode = cov_stamp.mode.label()
         })
     }

@@ -121,6 +121,7 @@ pub enum DriverCmd {
     CmdTest = 11
     CmdVerifyProofs = 12
     CmdEmitSig = 13
+    CmdApi = 14
 }
 
 impl DriverCmd {
@@ -149,6 +150,8 @@ impl DriverCmd {
             DriverCmd.CmdExpand
         } else if word == "emit-sig" {
             DriverCmd.CmdEmitSig
+        } else if word == "api" {
+            DriverCmd.CmdApi
         } else if word == "--self-test" || word == "self-test" {
             DriverCmd.CmdSelfTest
         } else {

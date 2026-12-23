@@ -40,9 +40,10 @@ impl TautcDriver {
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
         b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path>")
-        b.push_line("  tautc build <file|pkg> -o <out> [--opt O0|O2|O3] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
+        b.push_line("  tautc build <file|pkg> [-o <out>] [--opt O0|O2|O3] [--lib shared|static|obj] [--emit-header <h>] [--no-runtime] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc run <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
         b.push_line("  tautc test <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--std <dir>] [--skip-verify]")
+        b.push_line("  tautc api <dump|check|diff|next> [--baseline <path>|--api-dir <dir>] [--std <dir>] [--out <path>] [--pkg <prefix>] [--require-next] [--json]")
         b.push_line("  tautc emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")
         b.push_line("  tautc expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
         b.push_line("  tautc fmt [--check] <file.taut>")
@@ -190,215 +191,26 @@ impl TautcDriver {
             return 0
         }
         let cmd = spec.DriverCmd.parse(argv[0])
-        var opts = CompileOptions.default()
-        var target = ""
-        var i = 1
-        while i < len(argv) {
-            let a = argv[i]
-            if a == "--help" || a == "-h" {
-                io.print(TautcDriver.usage())
-                return 0
-            } else if a == "--strict-overflow" {
-                opts.strict_overflow = true
-            } else if a == "--strict-coverage" || a == "--strict" {
-                opts.strict_coverage = true
-            } else if a == "--proof-coverage" {
-                opts.proof_coverage = true
-            } else if a == "--proof-coverage-json" {
-                opts.proof_coverage = true
-                opts.proof_coverage_json = true
-            } else if a == "--require-full-coverage" {
-                opts.explicit_require_full_coverage = true
-                opts.require_full_coverage = true
-                opts.coverage_policy = CoveragePolicy.FullRequired
-            } else if a == "--allow-partial-coverage" {
-                opts.explicit_allow_partial = true
-                opts.require_full_coverage = false
-                opts.coverage_policy = CoveragePolicy.PartialAllowed
-            } else if a == "--unproved" {
-                opts.explicit_unproved = true
-                opts.require_full_coverage = false
-                opts.coverage_policy = CoveragePolicy.UnprovedOptOut
-            } else if a == "--verify-pcc" {
-                opts.verify_pcc = true
-            } else if a == "--verbose-pcc" {
-                opts.verbose_pcc = true
-            } else if a == "--spec-mutate" {
-                opts.spec_mutate = true
-            } else if a == "--three-surface-receipt" {
-                opts.three_surface_receipt = true
-            } else if a == "--diff-oracle" {
-                opts.diff_oracle = true
-            } else if a == "--emit-cex-test" {
-                opts.emit_cex_test = true
-                opts.verify_pcc = true
-                let next_i = d_inc(i)
-                if next_i < len(argv) {
-                    let cand = argv[next_i]
-                    if cand.match("-" | "stdout") {
-                        opts.emit_cex_test_path = "-"
-                        i = next_i
-                    } else if !cand.starts_with("-") {
-                        var has_later_pos = !target.is_empty()
-                        var scan = d_inc(next_i)
-                        while scan < len(argv) && !has_later_pos {
-                            let sa = argv[scan]
-                            if sa.match(
-                                "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
-                                | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
-                                | "--lock-specs" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
-                                | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler"
-                                | "--target"
-                            ) {
-                                scan = d_inc(d_inc(scan))
-                                continue
-                            }
-                            if !sa.starts_with("-") {
-                                has_later_pos = true
-                            }
-                            scan = d_inc(scan)
-                        }
-                        if has_later_pos {
-                            opts.emit_cex_test_path = cand
-                            i = next_i
-                        } else {
-                            opts.emit_cex_test_path = "-"
-                        }
-                    } else {
-                        opts.emit_cex_test_path = "-"
-                    }
-                } else {
-                    opts.emit_cex_test_path = "-"
-                }
-            } else if a == "--zero-c-rt" {
-                opts.zero_c_rt = true
-            } else if a == "--skip-verify" {
-                opts.skip_verify = true
-            } else if a == "--json" {
-                opts.json_output = true
-            } else if a == "--ai-json" {
-                opts.ai_json = true
-            } else if a == "--check" {
-                opts.fmt_check_only = true
-            } else if a == "--no-origins" {
-                opts.no_origins = true
-            } else if a == "--show-erased" {
-                opts.show_erased = true
-            } else if a == "--spans" {
-                opts.show_spans = true
-            } else if a == "--stdio" {
-                // default mode for `lsp`
-            } else if a.match(
-                "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
-                | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
-                | "--lock-specs" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
-                | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler" | "--target"
-            ) {
-                let next_i = d_inc(i)
-                if next_i >= len(argv) {
-                    io.eprintln("error: option `" ++ a ++ "` requires a value")
-                    return 2
-                }
-                let val = argv[next_i]
-                if val.is_empty() || (val.starts_with("-") && a != "--opt") {
-                    io.eprintln("error: option `" ++ a ++ "` requires a non-flag value, got `" ++ val ++ "`")
-                    return 2
-                }
-                i = next_i
-                if a == "-o" {
-                    opts.out_path = val
-                } else if a == "--receipt-out" {
-                    opts.receipt_out_path = val
-                } else if a == "--export-lean4" {
-                    opts.export_lean4_dir = val
-                } else if a == "--proof-coverage-out" {
-                    opts.proof_coverage = true
-                    opts.proof_coverage_out = val
-                } else if a == "--solver" {
-                    opts.proof_solver = spec.ProofSolver.parse(val)
-                    if opts.proof_solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
-                        io.eprintln("error: unknown `--solver` value `" ++ val ++ "` (expected `kernel`, `taut-lean`, or `lean4`)")
-                        return 2
-                    }
-                } else if a == "--pcc-solver" {
-                    opts.pcc_solver = PccSolver.parse(val)
-                    opts.pcc_solver_explicit = true
-                    if opts.pcc_solver.tag() == PccSolver.PccUnknown.tag() {
-                        io.eprintln("error: unknown `--pcc-solver` value `" ++ val ++ "` (expected `taut-lean`, `lean4`, or `both`)")
-                        return 2
-                    }
-                } else if a == "--spec-mutate-fn" {
-                    opts.spec_mutate = true
-                    opts.spec_mutate_fn = val
-                } else if a == "--spec-mutate-cache" {
-                    opts.spec_mutate = true
-                    opts.spec_mutate_cache_dir = val
-                } else if a == "--write-spec-lock" {
-                    opts.write_spec_lock_path = val
-                } else if a == "--lock-specs" {
-                    opts.lock_specs_path = val
-                } else if a == "--emit-view-iface" {
-                    opts.emit_view_iface_path = val
-                } else if a == "--view-iface" {
-                    opts.view_iface_path = val
-                } else if a == "--diff-oracle-fn" {
-                    opts.diff_oracle = true
-                    opts.diff_oracle_fn = val
-                } else if a == "--rt-dir" {
-                    opts.rt_dir = val
-                } else if a == "--opt" {
-                    if !val.match("O0" | "-O0" | "O2" | "-O2" | "O3" | "-O3") {
-                        io.eprintln("error: unknown `--opt` level `" ++ val ++ "` (expected `O0`, `O2`, or `O3`)")
-                        return 2
-                    }
-                    opts.opt_level = spec.OptLevel.parse(val)
-                } else if a == "--emit-kbc" {
-                    opts.emit_kbc_path = val
-                } else if a == "--emit-obj" {
-                    opts.emit_obj_path = val
-                } else if a == "--std" {
-                    opts.std_override = val
-                } else if a == "--peer-compiler" {
-                    opts.peer_compiler = val
-                } else if a == "--s2-compiler" {
-                    opts.s2_compiler = val
-                } else if a == "--target" {
-                    opts.target_override = val
-                }
-            } else if a.starts_with("-") {
-                io.eprintln("error: unknown option `" ++ a ++ "` (run `tautc --help`)")
-                return 2
-            } else if target.is_empty() {
-                target = a
-            } else {
-                io.eprintln("error: unexpected extra positional argument `" ++ a ++ "`")
-                return 2
+        if cmd.tag() == spec.DriverCmd.CmdApi.tag() {
+            var api_tail List[Text] = []
+            var ai = 1
+            while ai < len(argv) {
+                api_tail.push(argv[ai])
+                ai = d_inc(ai)
             }
-            i = d_inc(i)
+            return ApiCompatRunner.run_argv(api_tail)
         }
-
-        // Fail-closed validation of conflicting proof-coverage policy flags (`rc = 2`).
-        if opts.explicit_require_full_coverage
-            && (opts.explicit_allow_partial || opts.explicit_unproved || opts.skip_verify) {
-            io.eprintln("error: conflicting flags: `--require-full-coverage` cannot be combined with `--allow-partial-coverage`, `--unproved`, or `--skip-verify`")
-            return 2
+        let parsed_cli = DriverCliParser.parse(argv)
+        if parsed_cli.want_help {
+            io.print(TautcDriver.usage())
+            return 0
         }
-        if opts.explicit_allow_partial && opts.explicit_unproved {
-            io.eprintln("error: conflicting flags: `--allow-partial-coverage` and `--unproved` are mutually exclusive")
-            return 2
+        if parsed_cli.exit_code != 0 {
+            io.eprintln(parsed_cli.error_msg)
+            return parsed_cli.exit_code
         }
-        if opts.strict_coverage && (opts.explicit_allow_partial || opts.explicit_unproved || opts.skip_verify) {
-            io.eprintln("error: conflicting flags: `--strict-coverage` cannot be combined with `--allow-partial-coverage`, `--unproved`, or `--skip-verify`")
-            return 2
-        }
-        if !opts.write_spec_lock_path.is_empty() && !opts.lock_specs_path.is_empty() {
-            io.eprintln("error: conflicting flags: `--write-spec-lock` and `--lock-specs` are mutually exclusive")
-            return 2
-        }
-        if opts.skip_verify && !opts.explicit_allow_partial && !opts.explicit_unproved {
-            opts.coverage_policy = CoveragePolicy.UnprovedOptOut
-            opts.require_full_coverage = false
-        }
+        let opts = parsed_cli.opts
+        let target = parsed_cli.target
 
         match cmd {
             CmdHelp => {
@@ -719,6 +531,10 @@ impl TautcDriver {
                             b.push_int(art.zero_c_obj_bytes.raw())
                             b.push("B")
                         }
+                        if !art.header_path.is_empty() {
+                            b.push(", header=")
+                            b.push(art.header_path)
+                        }
                         if !art.receipt_path.is_empty() {
                             b.push(", receipt=")
                             b.push(art.receipt_path)
@@ -925,6 +741,9 @@ impl TautcDriver {
                     io.println(rep.format_human())
                 }
                 if rep.ok { 0 } else { 1 }
+            }
+            CmdApi => {
+                ApiCompatRunner.run_argv([])
             }
             CmdUnknown => {
                 io.eprintln("error: unknown command `" ++ argv[0] ++ "` (run `tautc --help`)")
