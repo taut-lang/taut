@@ -34,12 +34,12 @@ fn rt_err_strtab() Ptr[UInt8] {
 
 @mem.no_heap
 fn rt_err_write_tab(off Int, n Int) {
-    unsafe { taut_rt_stderr_abi(ptr_add(rt_err_strtab(), off), n, -1) }
+    unsafe { taut_rt_stderr_abi(ptr_add(rt_err_strtab(), off), n, StderrMode.NoExit.code()) }
 }
 
 @mem.no_heap
-fn rt_err_write_cstr_or_unk(p Int) {
-    if p != 0 {
+fn rt_err_write_cstr_or_unk(p CStr) {
+    if (p.as(Int)) != 0 {
         rt_err_write_cstr(p.as(Ptr[UInt8]))
     } else {
         rt_err_write_tab(30, 9)
@@ -48,12 +48,12 @@ fn rt_err_write_cstr_or_unk(p Int) {
 
 @mem.no_heap
 fn rt_err_write_top_trace_file() {
-    let tls = unsafe { taut_rt_trace_buf_abi() }.raw()
-    var fp = 0
-    if tls != 0 {
-        let d = rt_rd_i64(tls)
+    let tls = unsafe { taut_rt_trace_buf_abi() }
+    var fp = 0.as(CStr)
+    if !tls.is_null() {
+        let d = tls.rd_i64()
         if d > 0 && d <= 256 {
-            fp = rt_rd_i64(tls + 8 + (d - 1) * 24 + 8)
+            fp = tls.offset(8 + (d - 1) * 24 + 8).rd_i64().as(CStr)
         }
     }
     rt_err_write_cstr_or_unk(fp)
@@ -61,25 +61,25 @@ fn rt_err_write_top_trace_file() {
 
 @mem.no_heap
 fn rt_err_dump_backtrace(buf MutPtr[UInt8]) {
-    let tls = unsafe { taut_rt_trace_buf_abi() }.raw()
-    if tls == 0 { return }
-    let d = rt_rd_i64(tls)
+    let tls = unsafe { taut_rt_trace_buf_abi() }
+    if tls.is_null() { return }
+    let d = tls.rd_i64()
     let n = if d < 256 { d } else { 256 }
     if n <= 0 { return }
-    let base = tls + 8
+    let base = tls.offset(8)
     rt_err_write_tab(0, 17)
     var idx = 0
     var i = n - 1
     while i >= 0 {
-        let slot = base + i * 24
+        let slot = base.offset(i * 24)
         rt_err_write_tab(17, if idx < 10 { 3 } else { 2 })
         rt_err_write_int_val(buf, idx)
         rt_err_write_tab(20, 2)
-        rt_err_write_cstr_or_unk(rt_rd_i64(slot))
+        rt_err_write_cstr_or_unk(slot.rd_i64().as(CStr))
         rt_err_write_tab(22, 2)
-        rt_err_write_cstr_or_unk(rt_rd_i64(slot + 8))
+        rt_err_write_cstr_or_unk(slot.offset(8).rd_i64().as(CStr))
         rt_err_write_tab(20, 1)
-        rt_err_write_int_val(buf, rt_rd_i64(slot + 16))
+        rt_err_write_int_val(buf, slot.offset(16).rd_i64())
         rt_err_write_tab(24, 2)
         i -= 1
         idx += 1
@@ -224,11 +224,12 @@ pub fn rt_print_float_part(bits Int) Int {
 @mem.no_heap
 @ffi.export("taut_rt_print_text")
 pub fn rt_print_text(s Int) Int {
+    let obj = ObjPtr.from(s)
     unsafe {
-        if s != 0 {
-            let n = rt_rd_i64(s + OFF_LEN)
+        if !obj.is_null() {
+            let n = obj.read_len()
             if n > 0 {
-                let p = (s + OFF_FIELDS).as(Ptr[UInt8])
+                let p = obj.payload().as_ptr()
                 // Fast path: guaranteed NUL-terminated Text with no embedded NUL uses single `puts`.
                 if (memchr(p.as(Ptr[CVoid]), 0i32, n.as(USize)).as(Int)) == 0 {
                     discard puts(p.as(CStr))
@@ -251,11 +252,12 @@ pub fn rt_print_text(s Int) Int {
 @mem.no_heap
 @ffi.export("taut_rt_print_text_part")
 pub fn rt_print_text_part(s Int) Int {
+    let obj = ObjPtr.from(s)
     unsafe {
-        if s != 0 {
-            let n = rt_rd_i64(s + OFF_LEN)
+        if !obj.is_null() {
+            let n = obj.read_len()
             if n > 0 {
-                let p = (s + OFF_FIELDS).as(Ptr[UInt8])
+                let p = obj.payload().as_ptr()
                 var i = 0
                 while i < n {
                     discard putchar(ptr_read(ptr_add(p, i)).as(Int32))
@@ -281,7 +283,7 @@ fn rt_err_write_cstr(p Ptr[UInt8]) {
             n += 1
         }
         if n > 0 {
-            taut_rt_stderr_abi(p, n, -1)
+            taut_rt_stderr_abi(p, n, StderrMode.NoExit.code())
         }
     }
 }
@@ -292,7 +294,7 @@ fn rt_err_write_line_finish(buf MutPtr[UInt8], line Int, exit_code Int) {
     unsafe {
         ptr_write(ptr_add(buf, start - 1), 58u8) // ':'
         ptr_write(ptr_add(buf, 24), 10u8)        // '\n'
-        taut_rt_stderr_abi(ptr_add(buf.as(Ptr[UInt8]), start - 1), 26 - start, -1)
+        taut_rt_stderr_abi(ptr_add(buf.as(Ptr[UInt8]), start - 1), 26 - start, StderrMode.NoExit.code())
     }
     rt_err_dump_backtrace(buf)
     unsafe { taut_rt_stderr_abi(0.as(Ptr[UInt8]), 0, exit_code) }
@@ -307,12 +309,12 @@ fn rt_trap_prefix_line(buf MutPtr[UInt8], tab_off Int, plen Int, line Int) {
 }
 
 @mem.no_heap
-fn rt_panic_into(buf MutPtr[UInt8], msg_obj Int, file_ptr Int, line Int) Int {
-    if msg_obj != 0 {
+fn rt_panic_into(buf MutPtr[UInt8], msg_obj ObjPtr, file_ptr CStr, line Int) Int {
+    if !msg_obj.is_null() {
         rt_err_write_tab(39, 12)
-        let n = rt_rd_i64(msg_obj + OFF_LEN)
+        let n = msg_obj.read_len()
         if n > 0 {
-            unsafe { taut_rt_stderr_abi((msg_obj + OFF_FIELDS).as(Ptr[UInt8]), n, -1) }
+            unsafe { taut_rt_stderr_abi(msg_obj.payload().as_ptr(), n, StderrMode.NoExit.code()) }
         }
     } else {
         rt_err_write_tab(39, 10)
@@ -326,7 +328,7 @@ fn rt_panic_into(buf MutPtr[UInt8], msg_obj Int, file_ptr Int, line Int) Int {
 @ffi.export("__pure_taut_rt_panic")
 pub fn rt_pure_panic(msg_obj Int, file_ptr Int, line Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_panic_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), msg_obj, file_ptr, line)
+    rt_panic_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), ObjPtr.from(msg_obj), file_ptr.as(CStr), line)
 }
 
 @ffi.export("__pure_taut_rt_assert_fail")
@@ -342,23 +344,24 @@ pub fn rt_pure_overflow_trap(line Int) {
 }
 
 @mem.no_heap
-fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj Int) Int {
+fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj ObjPtr) Int {
+    let no_exit = StderrMode.NoExit.code()
     unsafe {
         // Dedicated cold GPU message (dead-stripped in non-GPU binaries):
         //   0[40] "TAUT RUNTIME ERROR: GPU tensor primitive"
         //  40[2]  " `" (41[1] "`")
         //  42[106] " has no equivalent CPU host implementation (execute on GPU via shader export/dispatch, not host fallback)\n"
         let g = text_cstr_ptr("TAUT RUNTIME ERROR: GPU tensor primitive ` has no equivalent CPU host implementation (execute on GPU via shader export/dispatch, not host fallback)\n").as(Ptr[UInt8])
-        taut_rt_stderr_abi(g, 40, -1)
-        if op_name_obj != 0 {
-            let n = rt_rd_i64(op_name_obj + OFF_LEN)
+        taut_rt_stderr_abi(g, 40, no_exit)
+        if !op_name_obj.is_null() {
+            let n = op_name_obj.read_len()
             if n > 0 {
-                taut_rt_stderr_abi(ptr_add(g, 40), 2, -1)
-                taut_rt_stderr_abi((op_name_obj + OFF_FIELDS).as(Ptr[UInt8]), n, -1)
-                taut_rt_stderr_abi(ptr_add(g, 41), 1, -1)
+                taut_rt_stderr_abi(ptr_add(g, 40), 2, no_exit)
+                taut_rt_stderr_abi(op_name_obj.payload().as_ptr(), n, no_exit)
+                taut_rt_stderr_abi(ptr_add(g, 41), 1, no_exit)
             }
         }
-        taut_rt_stderr_abi(ptr_add(g, 42), 106, -1)
+        taut_rt_stderr_abi(ptr_add(g, 42), 106, no_exit)
     }
     rt_err_dump_backtrace(buf)
     unsafe { taut_rt_stderr_abi(0.as(Ptr[UInt8]), 0, 1) }
@@ -368,5 +371,5 @@ fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj Int) Int {
 @ffi.export("taut_tg_host_unsupported")
 pub fn rt_tg_host_unsupported(op_name_obj Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_tg_host_unsupported_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), op_name_obj)
+    rt_tg_host_unsupported_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), ObjPtr.from(op_name_obj))
 }

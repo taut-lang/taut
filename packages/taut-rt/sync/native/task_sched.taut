@@ -51,49 +51,49 @@ const DQ_OFF_BOT Int = 8
 const DQ_OFF_BUF Int = 16
 
 @mem.no_heap
-fn dq_push_bottom_raw(dq_p Int, item Int) Bool {
-    if dq_p == 0 || item == 0 { return false }
-    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), 0) }
-    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 1) }
+fn dq_push_bottom_raw(dq_p SyncRawPtr, item Int) Bool {
+    if dq_p.is_null() || item == 0 { return false }
+    let b = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), 0) }
+    let t = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), 1) }
     if wrapping { b - t } >= DEQUE_CAP { return false }
     let slot = deque_slot(b)
-    sync_wr64(sync_ptr_add(dq_p, DQ_OFF_BUF + slot * 8), item)
-    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), wrapping { b + 1 }, 2) }
+    sync_wr64(dq_p.add(DQ_OFF_BUF + slot * 8), item)
+    unsafe { atomic_store_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), wrapping { b + 1 }, 2) }
     true
 }
 
 @mem.no_heap
-fn dq_pop_bottom_raw(dq_p Int) Int {
-    if dq_p == 0 { return 0 }
-    let b_cur = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), 0) }
-    let t_pre = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 4) }
+fn dq_pop_bottom_raw(dq_p SyncRawPtr) Int {
+    if dq_p.is_null() { return 0 }
+    let b_cur = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), 0) }
+    let t_pre = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), 4) }
     if wrapping { b_cur - t_pre } <= 0 { return 0 }
     let b_new = wrapping { b_cur - 1 }
-    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), b_new, 4) }
-    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 4) }
+    unsafe { atomic_store_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), b_new, 4) }
+    let t = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), 4) }
     let diff = wrapping { b_new - t }
     if diff < 0 {
-        unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), t, 2) }
+        unsafe { atomic_store_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), t, 2) }
         return 0
     }
-    let item = sync_rd64(sync_ptr_add(dq_p, DQ_OFF_BUF + deque_slot(b_new) * 8))
+    let item = sync_rd64(dq_p.add(DQ_OFF_BUF + deque_slot(b_new) * 8))
     if diff > 0 { return item }
     let won = unsafe {
-        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), t, wrapping { t + 1 }, 4, 4)
+        atomic_cas_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), t, wrapping { t + 1 }, 4, 4)
     }
-    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), wrapping { t + 1 }, 2) }
+    unsafe { atomic_store_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), wrapping { t + 1 }, 2) }
     if won { item } else { 0 }
 }
 
 @mem.no_heap
-fn dq_steal_top_raw(dq_p Int) Int {
-    if dq_p == 0 { return 0 }
-    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 4) }
-    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), 1) }
+fn dq_steal_top_raw(dq_p SyncRawPtr) Int {
+    if dq_p.is_null() { return 0 }
+    let t = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), 4) }
+    let b = unsafe { atomic_load_raw(dq_p.add(DQ_OFF_BOT).as_mut_i64(), 1) }
     if wrapping { b - t } <= 0 { return 0 }
-    let item = sync_rd64(sync_ptr_add(dq_p, DQ_OFF_BUF + deque_slot(t) * 8))
+    let item = sync_rd64(dq_p.add(DQ_OFF_BUF + deque_slot(t) * 8))
     if unsafe {
-        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), t, wrapping { t + 1 }, 4, 4)
+        atomic_cas_raw(dq_p.add(DQ_OFF_TOP).as_mut_i64(), t, wrapping { t + 1 }, 4, 4)
     } {
         item
     } else {
@@ -102,7 +102,7 @@ fn dq_steal_top_raw(dq_p Int) Int {
 }
 
 pub record WorkStealDeque {
-    pub ptr Int
+    pub ptr SyncRawPtr
 }
 
 impl WorkStealDeque {
@@ -110,7 +110,7 @@ impl WorkStealDeque {
         WorkStealDeque { ptr = os_alloc_zero(16 + DEQUE_CAP * 8) }
     }
 
-    pub fn is_valid(self) Bool { self.ptr != 0 }
+    pub fn is_valid(self) Bool { !self.ptr.is_null() }
 
     pub fn push_bottom(self, item Int) Bool { dq_push_bottom_raw(self.ptr, item) }
 
@@ -142,39 +142,39 @@ const TK_OFF_MU Int = 40
 const TK_OFF_CV Int = 48
 const TK_OFF_CLAIMED Int = 56
 
-fn task_alloc(fn_ptr Int, arg Int) TaskId {
+fn task_alloc(fn_ptr OsThreadFnPtr, arg Int) TaskId {
     let p = os_alloc_zero(64)
-    if p == 0 { return NULL_TASK }
+    if p.is_null() { return NULL_TASK }
     let mu = os_mu_alloc()
     let cv = os_cv_alloc()
-    if mu == 0 || cv == 0 {
+    if mu.is_null() || cv.is_null() {
         os_cv_free(cv)
         os_mu_free(mu)
         os_free(p)
         return NULL_TASK
     }
-    sync_wr64(sync_ptr_add(p, TK_OFF_FN), fn_ptr)
-    sync_wr64(sync_ptr_add(p, TK_OFF_ARG), arg)
-    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Queued.tag().as(Int))
-    sync_wr64(sync_ptr_add(p, TK_OFF_MU), mu)
-    sync_wr64(sync_ptr_add(p, TK_OFF_CV), cv)
-    TaskId.from(p)
+    sync_wr64(p.add(TK_OFF_FN), fn_ptr.to_raw())
+    sync_wr64(p.add(TK_OFF_ARG), arg)
+    sync_wr64(p.add(TK_OFF_STATE), TaskState.Queued.tag().as(Int))
+    sync_wr64(p.add(TK_OFF_MU), mu.to_raw())
+    sync_wr64(p.add(TK_OFF_CV), cv.to_raw())
+    TaskId.from(p.to_raw())
 }
 
-fn task_execute_once(task_p Int) {
-    if task_p == 0 { return }
+fn task_execute_once(task_p SyncRawPtr) {
+    if task_p.is_null() { return }
     // Exactly-once atomic CAS claim (`0 -> 1`)
-    if !unsafe { atomic_cas_raw(sync_ptr_add(task_p, TK_OFF_CLAIMED).as(MutPtr[Int]), 0, 1, 4, 4) } {
+    if !unsafe { atomic_cas_raw(task_p.add(TK_OFF_CLAIMED).as_mut_i64(), 0, 1, 4, 4) } {
         return
     }
-    let mu = sync_rd64(sync_ptr_add(task_p, TK_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(task_p, TK_OFF_CV))
+    let mu = OsMuHandle.from_raw(sync_rd64(task_p.add(TK_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(task_p.add(TK_OFF_CV)))
     os_mu_lock(mu)
-    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Running.tag().as(Int))
+    sync_wr64(task_p.add(TK_OFF_STATE), TaskState.Running.tag().as(Int))
     os_mu_unlock(mu)
 
-    let fn_ptr = sync_rd64(sync_ptr_add(task_p, TK_OFF_FN))
-    let arg = sync_rd64(sync_ptr_add(task_p, TK_OFF_ARG))
+    let fn_ptr = sync_rd64(task_p.add(TK_OFF_FN))
+    let arg = sync_rd64(task_p.add(TK_OFF_ARG))
     let res = if fn_ptr != 0 {
         unsafe { c_call_ptr(fn_ptr.as(Ptr[CVoid]), arg) }
     } else {
@@ -182,48 +182,48 @@ fn task_execute_once(task_p Int) {
     }
 
     os_mu_lock(mu)
-    let cur_exec = sync_rd64(sync_ptr_add(task_p, TK_OFF_EXEC))
+    let cur_exec = sync_rd64(task_p.add(TK_OFF_EXEC))
     if cur_exec < 1000000 {
-        sync_wr64(sync_ptr_add(task_p, TK_OFF_EXEC), cur_exec + 1)
+        sync_wr64(task_p.add(TK_OFF_EXEC), cur_exec + 1)
     }
-    sync_wr64(sync_ptr_add(task_p, TK_OFF_RES), res)
-    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Done.tag().as(Int))
+    sync_wr64(task_p.add(TK_OFF_RES), res)
+    sync_wr64(task_p.add(TK_OFF_STATE), TaskState.Done.tag().as(Int))
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
 }
 
 pub fn rt_task_abort(tid TaskId) Bool {
-    let p = tid.raw()
-    if p == 0 { return false }
-    if !unsafe { atomic_cas_raw(sync_ptr_add(p, TK_OFF_CLAIMED).as(MutPtr[Int]), 0, 1, 4, 4) } {
+    let p = SyncRawPtr.from_raw(tid.raw())
+    if p.is_null() { return false }
+    if !unsafe { atomic_cas_raw(p.add(TK_OFF_CLAIMED).as_mut_i64(), 0, 1, 4, 4) } {
         return false
     }
-    let mu = sync_rd64(sync_ptr_add(p, TK_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, TK_OFF_CV))
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(TK_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(TK_OFF_CV)))
     os_mu_lock(mu)
-    sync_wr64(sync_ptr_add(p, TK_OFF_RES), 0)
-    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Aborted.tag().as(Int))
+    sync_wr64(p.add(TK_OFF_RES), 0)
+    sync_wr64(p.add(TK_OFF_STATE), TaskState.Aborted.tag().as(Int))
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
     true
 }
 
 pub fn rt_task_exec_count(tid TaskId) Int {
-    let p = tid.raw()
-    if p == 0 { return 0 }
-    sync_rd64(sync_ptr_add(p, TK_OFF_EXEC))
+    let p = SyncRawPtr.from_raw(tid.raw())
+    if p.is_null() { return 0 }
+    sync_rd64(p.add(TK_OFF_EXEC))
 }
 
 pub fn rt_task_join_and_free(tid TaskId) Int {
-    let p = tid.raw()
-    if p == 0 { return 0 }
-    let mu = sync_rd64(sync_ptr_add(p, TK_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, TK_OFF_CV))
+    let p = SyncRawPtr.from_raw(tid.raw())
+    if p.is_null() { return 0 }
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(TK_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(TK_OFF_CV)))
     os_mu_lock(mu)
-    while sync_rd64(sync_ptr_add(p, TK_OFF_STATE)) < TaskState.Done.tag().as(Int) {
+    while sync_rd64(p.add(TK_OFF_STATE)) < TaskState.Done.tag().as(Int) {
         os_cv_wait(cv, mu)
     }
-    let res = sync_rd64(sync_ptr_add(p, TK_OFF_RES))
+    let res = sync_rd64(p.add(TK_OFF_RES))
     os_mu_unlock(mu)
     os_cv_free(cv)
     os_mu_free(mu)
@@ -252,15 +252,15 @@ const SC_OFF_THREADS Int = 40
 const SC_OFF_WARGS Int = 48
 const SC_OFF_GCHAN Int = 56
 
-fn sched_try_pop_any(sched_p Int, my_idx Int) Int {
-    let n_raw = sync_rd64(sync_ptr_add(sched_p, SC_OFF_N))
+fn sched_try_pop_any(sched_p SyncRawPtr, my_idx Int) SyncRawPtr {
+    let n_raw = sync_rd64(sched_p.add(SC_OFF_N))
     let n = if n_raw >= 1 && n_raw <= SCHED_MAX_WORKERS { n_raw } else { 1 }
-    let deques = sync_rd64(sync_ptr_add(sched_p, SC_OFF_DEQUES))
+    let deques = SyncRawPtr.from_raw(sync_rd64(sched_p.add(SC_OFF_DEQUES)))
 
     // 1. Pop own local deque (LIFO, zero-heap)
     if my_idx >= 0 && my_idx < n {
-        let local = dq_pop_bottom_raw(sync_rd64(sync_ptr_add(deques, my_idx * 8)))
-        if local != 0 { return local }
+        let local = dq_pop_bottom_raw(SyncRawPtr.from_raw(sync_rd64(deques.add(my_idx * 8))))
+        if local != 0 { return SyncRawPtr.from_raw(local) }
     }
     // 2. Steal from peer worker deques (FIFO from victim top, zero-heap)
     var k = 0
@@ -268,41 +268,42 @@ fn sched_try_pop_any(sched_p Int, my_idx Int) Int {
         invariant 0 <= k && k <= n
     {
         if k != my_idx {
-            let stolen = dq_steal_top_raw(sync_rd64(sync_ptr_add(deques, k * 8)))
-            if stolen != 0 { return stolen }
+            let stolen = dq_steal_top_raw(SyncRawPtr.from_raw(sync_rd64(deques.add(k * 8))))
+            if stolen != 0 { return SyncRawPtr.from_raw(stolen) }
         }
         k = k + 1
     }
     // 3. Fallback global bounded ingress channel
-    let gch = ChanId.from(sync_rd64(sync_ptr_add(sched_p, SC_OFF_GCHAN)))
+    let gch = ChanId.from(sync_rd64(sched_p.add(SC_OFF_GCHAN)))
     var ok Int = 0
     let from_global = rt_chan_try_recv(gch, mut_ptr_of(ok))
-    if ok != 0 { from_global } else { 0 }
+    if ok != 0 { SyncRawPtr.from_raw(from_global) } else { SyncRawPtr.null() }
 }
 
 fn sched_worker_loop(arg_ptr Int) Int {
-    if arg_ptr == 0 { return 0 }
-    let sched_p = sync_rd64(arg_ptr)
-    let my_idx = sync_rd64(sync_ptr_add(arg_ptr, 8))
-    let mu = sync_rd64(sync_ptr_add(sched_p, SC_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(sched_p, SC_OFF_CV))
+    let ap = SyncRawPtr.from_raw(arg_ptr)
+    if ap.is_null() { return 0 }
+    let sched_p = SyncRawPtr.from_raw(sync_rd64(ap))
+    let my_idx = sync_rd64(ap.add(8))
+    let mu = OsMuHandle.from_raw(sync_rd64(sched_p.add(SC_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(sched_p.add(SC_OFF_CV)))
     while true {
         let task_p = sched_try_pop_any(sched_p, my_idx)
-        if task_p != 0 {
+        if !task_p.is_null() {
             task_execute_once(task_p)
         } else {
-            let stopping = unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP).as(MutPtr[Int]), 4) }
+            let stopping = unsafe { atomic_load_raw(sched_p.add(SC_OFF_STOP).as_mut_i64(), 4) }
             if stopping != 0 {
                 // Final drain check before exit
                 let last = sched_try_pop_any(sched_p, my_idx)
-                if last != 0 {
+                if !last.is_null() {
                     task_execute_once(last)
                 } else {
                     return 0
                 }
             } else {
                 os_mu_lock(mu)
-                if unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP).as(MutPtr[Int]), 4) } == 0 {
+                if unsafe { atomic_load_raw(sched_p.add(SC_OFF_STOP).as_mut_i64(), 4) } == 0 {
                     discard os_cv_timedwait_ms(cv, mu, 10)
                 }
                 os_mu_unlock(mu)
@@ -323,7 +324,7 @@ impl TaskScheduler {
 
     pub fn is_valid(self) Bool { self.id != NULL_SCHED }
 
-    pub fn spawn(self, fn_ptr Int, arg Int) TaskId {
+    pub fn spawn(self, fn_ptr OsThreadFnPtr, arg Int) TaskId {
         rt_sched_spawn(self.id, fn_ptr, arg)
     }
 
@@ -349,7 +350,8 @@ pub fn rt_sched_new(req_workers Int) SchedId {
     let threads = os_alloc_zero(n * 8)
     let wargs = os_alloc_zero(n * 16)
     let gch = rt_chan_new(1024)
-    if p == 0 || mu == 0 || cv == 0 || deques == 0 || threads == 0 || wargs == 0 || gch == NULL_CHAN {
+    if p.is_null() || mu.is_null() || cv.is_null() || deques.is_null() || threads.is_null() || wargs.is_null()
+        || gch == NULL_CHAN {
         rt_chan_free(gch)
         os_free(wargs)
         os_free(threads)
@@ -359,48 +361,48 @@ pub fn rt_sched_new(req_workers Int) SchedId {
         os_free(p)
         return NULL_SCHED
     }
-    sync_wr64(sync_ptr_add(p, SC_OFF_N), n)
-    sync_wr64(sync_ptr_add(p, SC_OFF_MU), mu)
-    sync_wr64(sync_ptr_add(p, SC_OFF_CV), cv)
-    sync_wr64(sync_ptr_add(p, SC_OFF_DEQUES), deques)
-    sync_wr64(sync_ptr_add(p, SC_OFF_THREADS), threads)
-    sync_wr64(sync_ptr_add(p, SC_OFF_WARGS), wargs)
-    sync_wr64(sync_ptr_add(p, SC_OFF_GCHAN), gch.raw())
+    sync_wr64(p.add(SC_OFF_N), n)
+    sync_wr64(p.add(SC_OFF_MU), mu.to_raw())
+    sync_wr64(p.add(SC_OFF_CV), cv.to_raw())
+    sync_wr64(p.add(SC_OFF_DEQUES), deques.to_raw())
+    sync_wr64(p.add(SC_OFF_THREADS), threads.to_raw())
+    sync_wr64(p.add(SC_OFF_WARGS), wargs.to_raw())
+    sync_wr64(p.add(SC_OFF_GCHAN), gch.raw())
 
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
     {
         let dq = WorkStealDeque.new()
-        sync_wr64(sync_ptr_add(deques, i * 8), dq.ptr)
-        let wa = sync_ptr_add(wargs, i * 16)
-        sync_wr64(wa, p)
-        sync_wr64(sync_ptr_add(wa, 8), i)
+        sync_wr64(deques.add(i * 8), dq.ptr.to_raw())
+        let wa = wargs.add(i * 16)
+        sync_wr64(wa, p.to_raw())
+        sync_wr64(wa.add(8), i)
         i = i + 1
     }
 
-    let entry = unsafe { c_fn_ptr(sched_worker_loop).as(Int) }
+    let entry = OsThreadFnPtr.from(unsafe { c_fn_ptr(sched_worker_loop) })
     var w = 0
     while w < n
         invariant 0 <= w && w <= n
     {
-        let wa = sync_ptr_add(wargs, w * 16)
+        let wa = wargs.add(w * 16)
         let th = os_thread_spawn(entry, wa)
-        sync_wr64(sync_ptr_add(threads, w * 8), th.raw())
+        sync_wr64(threads.add(w * 8), th.raw())
         w = w + 1
     }
-    SchedId.from(p)
+    SchedId.from(p.to_raw())
 }
 
-pub fn rt_sched_spawn(id SchedId, fn_ptr Int, arg Int) TaskId {
-    let p = id.raw()
-    if p == 0 { return NULL_TASK }
+pub fn rt_sched_spawn(id SchedId, fn_ptr OsThreadFnPtr, arg Int) TaskId {
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return NULL_TASK }
     let tid = task_alloc(fn_ptr, arg)
     if tid == NULL_TASK { return NULL_TASK }
-    let gch = ChanId.from(sync_rd64(sync_ptr_add(p, SC_OFF_GCHAN)))
+    let gch = ChanId.from(sync_rd64(p.add(SC_OFF_GCHAN)))
     discard rt_chan_send(gch, tid.raw())
-    let mu = sync_rd64(sync_ptr_add(p, SC_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, SC_OFF_CV))
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(SC_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(SC_OFF_CV)))
     os_mu_lock(mu)
     os_cv_signal(cv)
     os_mu_unlock(mu)
@@ -408,19 +410,19 @@ pub fn rt_sched_spawn(id SchedId, fn_ptr Int, arg Int) TaskId {
 }
 
 pub fn rt_sched_shutdown(id SchedId) {
-    let p = id.raw()
-    if p == 0 { return }
-    let n_raw = sync_rd64(sync_ptr_add(p, SC_OFF_N))
+    let p = SyncRawPtr.from_raw(id.raw())
+    if p.is_null() { return }
+    let n_raw = sync_rd64(p.add(SC_OFF_N))
     let n = if n_raw >= 1 && n_raw <= SCHED_MAX_WORKERS { n_raw } else { 1 }
-    let mu = sync_rd64(sync_ptr_add(p, SC_OFF_MU))
-    let cv = sync_rd64(sync_ptr_add(p, SC_OFF_CV))
-    let deques = sync_rd64(sync_ptr_add(p, SC_OFF_DEQUES))
-    let threads = sync_rd64(sync_ptr_add(p, SC_OFF_THREADS))
-    let wargs = sync_rd64(sync_ptr_add(p, SC_OFF_WARGS))
-    let gch = ChanId.from(sync_rd64(sync_ptr_add(p, SC_OFF_GCHAN)))
+    let mu = OsMuHandle.from_raw(sync_rd64(p.add(SC_OFF_MU)))
+    let cv = OsCvHandle.from_raw(sync_rd64(p.add(SC_OFF_CV)))
+    let deques = SyncRawPtr.from_raw(sync_rd64(p.add(SC_OFF_DEQUES)))
+    let threads = SyncRawPtr.from_raw(sync_rd64(p.add(SC_OFF_THREADS)))
+    let wargs = SyncRawPtr.from_raw(sync_rd64(p.add(SC_OFF_WARGS)))
+    let gch = ChanId.from(sync_rd64(p.add(SC_OFF_GCHAN)))
 
     os_mu_lock(mu)
-    unsafe { atomic_store_raw(sync_ptr_add(p, SC_OFF_STOP).as(MutPtr[Int]), 1, 4) }
+    unsafe { atomic_store_raw(p.add(SC_OFF_STOP).as_mut_i64(), 1, 4) }
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
     rt_chan_close(gch)
@@ -429,7 +431,7 @@ pub fn rt_sched_shutdown(id SchedId) {
     while w < n
         invariant 0 <= w && w <= n
     {
-        let th = ThreadHandle.from(sync_rd64(sync_ptr_add(threads, w * 8)))
+        let th = ThreadHandle.from(sync_rd64(threads.add(w * 8)))
         os_thread_join(th)
         w = w + 1
     }
@@ -437,7 +439,7 @@ pub fn rt_sched_shutdown(id SchedId) {
     while i < n
         invariant 0 <= i && i <= n
     {
-        os_free(sync_rd64(sync_ptr_add(deques, i * 8)))
+        os_free(SyncRawPtr.from_raw(sync_rd64(deques.add(i * 8))))
         i = i + 1
     }
     rt_chan_free(gch)

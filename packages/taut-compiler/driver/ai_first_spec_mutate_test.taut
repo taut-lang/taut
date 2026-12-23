@@ -737,3 +737,39 @@ pub pure fn split_ratio(amount Int, denom Int) Int
     assert mr_ai.json_body.len() < mr_h.json_body.len()
     remove_temp_dir_best_effort(tmp_dir)
 }
+
+@test
+fn test_pcc_split_fn_body_handles_braces_in_strings_and_comments() {
+    // Regression test: naive `{`/`}` byte counting broke when a function body contained
+    // unbalanced braces inside string literals (`"{"`, `"}"`), byte chars (`b'{'`), or comments (`// }`).
+    let src = "// comment mentioning fn brace_safe(x Int) {\n"
+        ++ "pub pure fn brace_safe(x Int) Int\n"
+        ++ "    requires x >= 0\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    let open_str = \"{\"\n"
+        ++ "    let close_str = \"}}}\"\n"
+        ++ "    let ch = b'{'\n"
+        ++ "    // stray closing brace in comment: }\n"
+        ++ "    /* stray opening brace in block comment: { { */\n"
+        ++ "    let bonus = if x < 10 { 1 } else { 2 }\n"
+        ++ "    x + bonus\n"
+        ++ "}\n"
+        ++ "pub pure fn tail_sentinel() Int { 42 }\n"
+    let muts = PccMutationAuditor.generate_mutants(src, "brace_safe")
+    assert len(muts) >= 4
+    var found_arith = false
+    var i = 0
+    while i < len(muts) {
+        let (mid, _, msrc) = muts[i]
+        // Every mutant must preserve the trailing function intact and parse cleanly!
+        assert msrc.contains("fn tail_sentinel() Int { 42 }")
+        assert syntax.Parser.parse_source(msrc).is_ok()
+        if mid == "arith_add_to_sub" {
+            found_arith = true
+            assert msrc.contains("x - bonus")
+        }
+        i = d_inc(i)
+    }
+    assert found_arith
+}

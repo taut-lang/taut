@@ -12,8 +12,9 @@ import std.testing
 
 // Arg struct (16B): +0=MutexId, +8=counter_ptr
 fn mutex_hammer_worker(arg Int) Int {
-    let mu = MutexId.from(sync_rd64(arg))
-    let cnt_p = sync_rd64(sync_ptr_add(arg, 8))
+    let ap = SyncRawPtr.from_raw(arg)
+    let mu = MutexId.from(sync_rd64(ap))
+    let cnt_p = SyncRawPtr.from_raw(sync_rd64(ap.add(8)))
     var i = 0
     while i < 2500
         invariant 0 <= i && i <= 2500
@@ -31,8 +32,9 @@ fn mutex_hammer_worker(arg Int) Int {
 
 // Arg struct (16B): +0=ChanId, +8=count
 fn chan_fifo_producer(arg Int) Int {
-    let ch = ChanId.from(sync_rd64(arg))
-    let n = sync_rd64(sync_ptr_add(arg, 8))
+    let ap = SyncRawPtr.from_raw(arg)
+    let ch = ChanId.from(sync_rd64(ap))
+    let n = sync_rd64(ap.add(8))
     let bound = if n > 0 && n <= 10000 { n } else { 0 }
     var i = 1
     while i <= bound
@@ -47,8 +49,9 @@ fn chan_fifo_producer(arg Int) Int {
 
 // Arg struct (16B): +0=ChanId, +8=val
 fn chan_delayed_sender(arg Int) Int {
-    let ch = ChanId.from(sync_rd64(arg))
-    let val = sync_rd64(sync_ptr_add(arg, 8))
+    let ap = SyncRawPtr.from_raw(arg)
+    let ch = ChanId.from(sync_rd64(ap))
+    let val = sync_rd64(ap.add(8))
     os_sleep_ms(12)
     discard rt_chan_send(ch, val)
     0
@@ -56,8 +59,9 @@ fn chan_delayed_sender(arg Int) Int {
 
 // Arg struct (16B): +0=ChanId0, +8=ChanId1
 fn chan_delayed_closer(arg Int) Int {
-    let ch0 = ChanId.from(sync_rd64(arg))
-    let ch1 = ChanId.from(sync_rd64(sync_ptr_add(arg, 8)))
+    let ap = SyncRawPtr.from_raw(arg)
+    let ch0 = ChanId.from(sync_rd64(ap))
+    let ch1 = ChanId.from(sync_rd64(ap.add(8)))
     os_sleep_ms(12)
     rt_chan_close(ch0)
     rt_chan_close(ch1)
@@ -91,8 +95,9 @@ fn test_posix_pipe_reactor(rx RtReactor) {
     let fp = mut_ptr_of(fds).as(MutPtr[Int32])
     let rc = unsafe { pipe(fp).as(Int) }
     testing.assert_eq_int(rc, 0, "pipe created")
-    let rfd = ReactorFd.from(sync_rd32(fp.as(Int)))
-    let wfd = sync_rd32(sync_ptr_add(fp.as(Int), 4))
+    let fp_raw = SyncRawPtr.from(fp.as(MutPtr[CVoid]))
+    let rfd = ReactorFd.from(sync_rd32(fp_raw))
+    let wfd = sync_rd32(fp_raw.add(4))
 
     testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "reactor register rfd")
     testing.assert_eq_int(rx.fd_state(rfd).tag().as(Int), ReactorFdState.Registered.tag().as(Int), "fd registered")
@@ -108,7 +113,7 @@ fn test_posix_pipe_reactor(rx RtReactor) {
 
     let n1 = rx.poll(tp, 2, 500)
     testing.assert_eq_int(n1, 1, "reactor woke on pipe read")
-    testing.assert_eq_int(sync_rd64(tp.as(Int)), 4242, "reactor token matched")
+    testing.assert_eq_int(sync_rd64(SyncRawPtr.from(tp.as(MutPtr[CVoid]))), 4242, "reactor token matched")
 
     // Verify Deferred-Close UAF guard (`ReactorState`)
     testing.assert_true(rx.begin_dispatch(rfd), "begin_dispatch")
@@ -135,8 +140,9 @@ fn test_posix_pipe_reactor(rx RtReactor) {
     let fp = mut_ptr_of(fds).as(MutPtr[Int32])
     let rc = unsafe { pipe(fp).as(Int) }
     testing.assert_eq_int(rc, 0, "pipe created")
-    let rfd = ReactorFd.from(sync_rd32(fp.as(Int)))
-    let wfd = sync_rd32(sync_ptr_add(fp.as(Int), 4))
+    let fp_raw = SyncRawPtr.from(fp.as(MutPtr[CVoid]))
+    let rfd = ReactorFd.from(sync_rd32(fp_raw))
+    let wfd = sync_rd32(fp_raw.add(4))
 
     testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "reactor register rfd")
     var toks = OsTimespec { sec = 0, nsec = 0 }
@@ -150,7 +156,7 @@ fn test_posix_pipe_reactor(rx RtReactor) {
         "pipe write"
     )
     testing.assert_eq_int(rx.poll(tp, 2, 500), 1, "epoll woke on pipe read")
-    testing.assert_eq_int(sync_rd64(tp.as(Int)), 4242, "epoll token matched")
+    testing.assert_eq_int(sync_rd64(SyncRawPtr.from(tp.as(MutPtr[CVoid]))), 4242, "epoll token matched")
 
     testing.assert_true(rx.begin_dispatch(rfd), "begin_dispatch")
     testing.assert_eq_int(
@@ -198,9 +204,9 @@ fn test_mutex_contention_and_timeout() {
     let counter_p = os_alloc_zero(8)
     let arg_p = os_alloc_zero(16)
     sync_wr64(arg_p, mu.id.raw())
-    sync_wr64(sync_ptr_add(arg_p, 8), counter_p)
+    sync_wr64(arg_p.add(8), counter_p.to_raw())
 
-    let entry = unsafe { c_fn_ptr(mutex_hammer_worker).as(Int) }
+    let entry = OsThreadFnPtr.from(unsafe { c_fn_ptr(mutex_hammer_worker) })
     let t0 = os_thread_spawn(entry, arg_p)
     let t1 = os_thread_spawn(entry, arg_p)
     let t2 = os_thread_spawn(entry, arg_p)
@@ -223,8 +229,8 @@ fn test_chan_fifo_select_and_close_wake() {
     testing.assert_true(ch.is_valid(), "chan valid")
     let parg = os_alloc_zero(16)
     sync_wr64(parg, ch.id.raw())
-    sync_wr64(sync_ptr_add(parg, 8), 200)
-    let prod = os_thread_spawn(unsafe { c_fn_ptr(chan_fifo_producer).as(Int) }, parg)
+    sync_wr64(parg.add(8), 200)
+    let prod = os_thread_spawn(OsThreadFnPtr.from(unsafe { c_fn_ptr(chan_fifo_producer) }), parg)
 
     var expected = 1
     var sum = 0
@@ -252,13 +258,13 @@ fn test_chan_fifo_select_and_close_wake() {
     let c1 = RtChan.new(2)
     let arr = os_alloc_zero(16)
     sync_wr64(arr, c0.id.raw())
-    sync_wr64(sync_ptr_add(arr, 8), c1.id.raw())
+    sync_wr64(arr.add(8), c1.id.raw())
     let sarg = os_alloc_zero(16)
     sync_wr64(sarg, c1.id.raw())
-    sync_wr64(sync_ptr_add(sarg, 8), 777)
-    let st = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_sender).as(Int) }, sarg)
+    sync_wr64(sarg.add(8), 777)
+    let st = os_thread_spawn(OsThreadFnPtr.from(unsafe { c_fn_ptr(chan_delayed_sender) }), sarg)
     var sel_val Int = 0
-    let idx = rt_chan_select_n(arr.as(Ptr[Int]), 2, 0, 2000, mut_ptr_of(sel_val))
+    let idx = rt_chan_select_n(arr.raw().as(Ptr[Int]), 2, 0, 2000, mut_ptr_of(sel_val))
     os_thread_join(st)
     testing.assert_eq_int(idx, 1, "select_n woke on channel 1")
     testing.assert_eq_int(sel_val, 777, "select_n received 777")
@@ -267,11 +273,11 @@ fn test_chan_fifo_select_and_close_wake() {
     // 3. `select_n` close-wakeup (zero lost wakeup when all channels close!)
     let carg = os_alloc_zero(16)
     sync_wr64(carg, c0.id.raw())
-    sync_wr64(sync_ptr_add(carg, 8), c1.id.raw())
-    let ct = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_closer).as(Int) }, carg)
-    let idx_closed = rt_chan_select_n(arr.as(Ptr[Int]), 2, 0, 2000, mut_ptr_of(sel_val))
+    sync_wr64(carg.add(8), c1.id.raw())
+    let ct = os_thread_spawn(OsThreadFnPtr.from(unsafe { c_fn_ptr(chan_delayed_closer) }), carg)
+    let idx_closed = rt_chan_select_n(arr.raw().as(Ptr[Int]), 2, 0, 2000, mut_ptr_of(sel_val))
     os_thread_join(ct)
-    testing.assert_eq_int(idx_closed, -1, "select_n woke on all-closed")
+    testing.assert_eq_int(idx_closed, NativeSelectCode.AllClosed.code(), "select_n woke on all-closed")
     os_free(carg)
     os_free(arr)
     c0.free()
@@ -305,7 +311,7 @@ fn test_chase_lev_deque_and_mn_worker_pool() {
     // 2. Real 4-worker OS M:N TaskScheduler executing 64 tasks + join verification
     let sched = TaskScheduler.new(4)
     testing.assert_true(sched.is_valid(), "scheduler valid")
-    let task_fn = unsafe { c_fn_ptr(task_square_plus_one).as(Int) }
+    let task_fn = OsThreadFnPtr.from(unsafe { c_fn_ptr(task_square_plus_one) })
     let tids = os_alloc_zero(64 * 8)
 
     var i = 0
@@ -314,14 +320,14 @@ fn test_chase_lev_deque_and_mn_worker_pool() {
     {
         let tid = sched.spawn(task_fn, i)
         testing.assert_true(tid != NULL_TASK, "task spawned")
-        sync_wr64(sync_ptr_add(tids, i * 8), tid.raw())
+        sync_wr64(tids.add(i * 8), tid.raw())
         i = i + 1
     }
     var j = 0
     while j < 64
         invariant 0 <= j && j <= 64
     {
-        let tid = TaskId.from(sync_rd64(sync_ptr_add(tids, j * 8)))
+        let tid = TaskId.from(sync_rd64(tids.add(j * 8)))
         let got = sched.join(tid)
         testing.assert_eq_int(got, j * j + 1, "task result exact")
         j = j + 1
@@ -360,7 +366,7 @@ fn test_os_thread_hard_cap_enforced_and_reclaimed() {
     os_thread_set_limit_override(2)
     testing.assert_eq_int(os_thread_max_limit(), 2, "override limit == 2")
     let gate = os_alloc_zero(8)
-    let entry = unsafe { c_fn_ptr(thread_cap_wait_worker).as(Int) }
+    let entry = OsThreadFnPtr.from(unsafe { c_fn_ptr(thread_cap_wait_worker) })
     let t0 = os_thread_spawn(entry, gate)
     let t1 = os_thread_spawn(entry, gate)
     testing.assert_true(t0 != NULL_THREAD, "slot 1 spawned")
@@ -372,7 +378,7 @@ fn test_os_thread_hard_cap_enforced_and_reclaimed() {
     testing.assert_eq_int(os_thread_active_count(), 2, "active count unchanged after rejection")
 
     // 3. Release gate & join: slots reclaim cleanly and subsequent spawn succeeds
-    unsafe { atomic_store_raw(gate.as(MutPtr[Int]), 1, 4) }
+    unsafe { atomic_store_raw(gate.as_mut_i64(), 1, 4) }
     os_thread_join(t0)
     os_thread_join(t1)
     testing.assert_eq_int(os_thread_active_count(), 0, "active count == 0 after joins")

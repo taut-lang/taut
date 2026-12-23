@@ -20,6 +20,65 @@ pub type PthreadHandle = Ptr[CVoid]
 @derive(Eq)
 pub type WinHandle = MutPtr[CVoid]
 
+/// Zero-cost typed raw memory pointer inside the Pure-Taut allocator (`MutPtr[CVoid]`).
+@derive(Eq)
+pub type VmRawPtr = MutPtr[CVoid]
+
+/// Zero-cost OS worker thread entrypoint function pointer (`int64_t (*)(int64_t)`).
+@derive(Eq)
+pub type VmEntryFnPtr = Ptr[CVoid]
+
+/// Zero-cost allocator status code replacing raw `-1` magic sentinels (`D-60`).
+@ffi.repr(Int32)
+pub enum AllocStatus {
+    Ok = 0
+    Err = -1
+}
+
+impl AllocStatus {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
+impl VmRawPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn null() VmRawPtr { VmRawPtr.from(0.as(MutPtr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn from_raw(raw Int) VmRawPtr { VmRawPtr.from(raw.as(MutPtr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool { self.raw().as(Int) == 0 }
+
+    @inline
+    @mem.no_heap
+    pub pure fn add(self, byte_off Int) VmRawPtr {
+        VmRawPtr.from(wrapping { self.raw().as(Int) + byte_off }.as(MutPtr[CVoid]))
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_i64(self) MutPtr[Int] { self.raw().as(MutPtr[Int]) }
+}
+
+impl VmEntryFnPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn from_raw(raw Int) VmEntryFnPtr { VmEntryFnPtr.from(raw.as(Ptr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+}
+
 @derive(Eq, Ord, Hash)
 pub type PagePtr = Int
 
@@ -79,7 +138,7 @@ pub fn os_worker_parse_positive_cap(s CStr) Int {
         invariant 0 <= i && i <= 10
         invariant 0 <= acc && acc <= 65536
     {
-        let ch = vm_rd8(vm_ptr_add(base, i))
+        let ch = vm_rd8(vm_ptr_add(VmRawPtr.from_raw(base), i))
         if ch == 0 {
             return if i > 0 { acc } else { 0 }
         }
@@ -207,44 +266,44 @@ pub pure fn vm_cstruct_aligned_words(byte_size Int, align Int) Int
 
 @inline
 @mem.no_heap
-pub pure fn vm_ptr_add(base Int, byte_off Int) Int {
-    wrapping { base + byte_off }
+pure fn vm_ptr_add(base VmRawPtr, byte_off Int) VmRawPtr {
+    base.add(byte_off)
 }
 
 @inline
 @mem.no_heap
-pub fn vm_rd64(addr Int) Int {
-    unsafe { ptr_read(addr.as(Ptr[Int])) }
+fn vm_rd64(addr VmRawPtr) Int {
+    unsafe { ptr_read(addr.raw().as(Ptr[Int])) }
 }
 
 @inline
 @mem.no_heap
-pub fn vm_wr64(addr Int, val Int) {
-    unsafe { ptr_write(addr.as(MutPtr[Int]), val) }
+fn vm_wr64(addr VmRawPtr, val Int) {
+    unsafe { ptr_write(addr.as_mut_i64(), val) }
 }
 
 @inline
 @mem.no_heap
-pub fn vm_rd8(addr Int) Int {
-    unsafe { ptr_read(addr.as(Ptr[UInt8])).as(Int) }
+fn vm_rd8(addr VmRawPtr) Int {
+    unsafe { ptr_read(addr.raw().as(Ptr[UInt8])).as(Int) }
 }
 
 @inline
 @mem.no_heap
-pub fn vm_wr8(addr Int, val Int) {
-    unsafe { ptr_write(addr.as(MutPtr[UInt8]), (val & 255).as(UInt8)) }
+fn vm_wr8(addr VmRawPtr, val Int) {
+    unsafe { ptr_write(addr.raw().as(MutPtr[UInt8]), (val & 255).as(UInt8)) }
 }
 
 @mem.no_heap
-pub fn vm_zero_words(base Int, words Int)
+fn vm_zero_words(base VmRawPtr, words Int)
     requires 0 <= words && words <= 134217728
 {
-    if base == 0 { return }
+    if base.is_null() { return }
     var i = 0
     while i < words
         invariant 0 <= i && i <= words
     {
-        vm_wr64(vm_ptr_add(base, i * 8), 0)
+        vm_wr64(base.add(i * 8), 0)
         i = i + 1
     }
 }
@@ -277,7 +336,7 @@ pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     if n <= 0 { return NULL_PAGE }
     // PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x1002 (4098)
     let raw = unsafe { mmap(0.as(MutPtr[CVoid]), n.as(USize), 3i32, 4098i32, -1i32, 0i64).as(Int) }
-    if raw == -1 || raw == 0 { return NULL_PAGE }
+    if raw == AllocStatus.Err.code() || raw == 0 { return NULL_PAGE }
     PagePtr.from(raw)
 }
 
@@ -291,31 +350,31 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
 }
 
 @target(os = "macos")
-pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
+fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
 {
     var out MutPtr[CVoid] = 0.as(MutPtr[CVoid])
     let rounded = vm_align8(bytes)
     let rc = unsafe { posix_memalign(mut_ptr_of(out), align.as(USize), rounded.as(USize)) }
-    let addr = out.as(Int)
-    if rc != 0i32 || addr == 0 { return 0 }
-    vm_zero_words(addr, rounded / 8)
-    addr
+    let ptr = VmRawPtr.from(out)
+    if rc != 0i32 || ptr.is_null() { return VmRawPtr.null() }
+    vm_zero_words(ptr, rounded / 8)
+    ptr
 }
 
 @target(os = "macos")
-pub fn os_aligned_free(ptr Int) {
-    if ptr != 0 {
-        unsafe { free(ptr.as(MutPtr[CVoid])) }
+fn os_aligned_free(ptr VmRawPtr) {
+    if !ptr.is_null() {
+        unsafe { free(ptr.raw()) }
     }
 }
 
 @target(os = "macos")
-pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+fn os_worker_spawn(entry VmEntryFnPtr, arg VmRawPtr) WorkerThread {
     if !os_worker_try_acquire_slot() { return NULL_WORKER }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
-    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.raw(), arg.raw()) }
     let raw_id = tid.raw().as(Int)
     if rc != 0i32 || raw_id == 0 {
         os_worker_release_slot()
@@ -387,31 +446,31 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
 }
 
 @target(os = "linux")
-pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
+fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
 {
     var out MutPtr[CVoid] = 0.as(MutPtr[CVoid])
     let rounded = vm_align8(bytes)
     let rc = unsafe { posix_memalign(mut_ptr_of(out), align.as(USize), rounded.as(USize)) }
-    let addr = out.as(Int)
-    if rc != 0i32 || addr == 0 { return 0 }
-    vm_zero_words(addr, rounded / 8)
-    addr
+    let ptr = VmRawPtr.from(out)
+    if rc != 0i32 || ptr.is_null() { return VmRawPtr.null() }
+    vm_zero_words(ptr, rounded / 8)
+    ptr
 }
 
 @target(os = "linux")
-pub fn os_aligned_free(ptr Int) {
-    if ptr != 0 {
-        unsafe { free(ptr.as(MutPtr[CVoid])) }
+fn os_aligned_free(ptr VmRawPtr) {
+    if !ptr.is_null() {
+        unsafe { free(ptr.raw()) }
     }
 }
 
 @target(os = "linux")
-pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+fn os_worker_spawn(entry VmEntryFnPtr, arg VmRawPtr) WorkerThread {
     if !os_worker_try_acquire_slot() { return NULL_WORKER }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
-    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.raw(), arg.raw()) }
     let raw_id = tid.raw().as(Int)
     if rc != 0i32 || raw_id == 0 {
         os_worker_release_slot()
@@ -480,28 +539,28 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
 }
 
 @target(os = "windows")
-pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
+fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
 {
     let rounded = vm_align8(bytes)
-    let out = unsafe { _aligned_malloc(rounded.as(USize), align.as(USize)).as(Int) }
-    if out == 0 { return 0 }
+    let out = VmRawPtr.from(unsafe { _aligned_malloc(rounded.as(USize), align.as(USize)) })
+    if out.is_null() { return VmRawPtr.null() }
     vm_zero_words(out, rounded / 8)
     out
 }
 
 @target(os = "windows")
-pub fn os_aligned_free(ptr Int) {
-    if ptr != 0 {
-        unsafe { _aligned_free(ptr.as(MutPtr[CVoid])) }
+fn os_aligned_free(ptr VmRawPtr) {
+    if !ptr.is_null() {
+        unsafe { _aligned_free(ptr.raw()) }
     }
 }
 
 @target(os = "windows")
-pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+fn os_worker_spawn(entry VmEntryFnPtr, arg VmRawPtr) WorkerThread {
     if !os_worker_try_acquire_slot() { return NULL_WORKER }
-    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
+    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.raw(), arg.raw(), 0u32, 0.as(MutPtr[UInt32])) }
     let raw_id = h.raw().as(Int)
     if raw_id == 0 {
         os_worker_release_slot()

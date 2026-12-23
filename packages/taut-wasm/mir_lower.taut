@@ -14,24 +14,24 @@ import std.ffi
 
 pub const WASM_MIR_SCHEMA_VERSION Int = 1
 
-pure fn mir_json_u64_from_lo_hi(obj json.JsonValue, lo_key Text, hi_key Text) Int {
+pure fn mir_json_u64_from_lo_hi(obj json.JsonValue, lo_key Text, hi_key Text) Result[Int, Text] {
     let lo = match obj.get_int(lo_key) {
         Some(n) => n
-        None => 0
+        None => { return Err("Wasm MIR JSON missing required integer field `" ++ lo_key ++ "`") }
     }
     let hi = match obj.get_int(hi_key) {
         Some(n) => n
-        None => 0
+        None => { return Err("Wasm MIR JSON missing required integer field `" ++ hi_key ++ "`") }
     }
-    wrapping { (hi << 32) | (lo & 4294967295) }
+    Ok(wrapping { (hi << 32) | (lo & 4294967295) })
 }
 
-pure fn mir_json_i64(obj json.JsonValue) Int {
+pure fn mir_json_i64(obj json.JsonValue) Result[Int, Text] {
     match obj.get_int("lo") {
         Some(_) => mir_json_u64_from_lo_hi(obj, "lo", "hi")
         None => match obj.get_int("val") {
-            Some(n) => n
-            None => 0
+            Some(n) => Ok(n)
+            None => Err("Wasm MIR JSON `const_int` missing required `lo`/`hi` or `val` field")
         }
     }
 }
@@ -40,11 +40,8 @@ pure fn mir_i64_min() Int {
     wrapping { 1 << 63 }
 }
 
-pure fn mir_parse_wty(raw Text) WasmValType {
-    match WasmValType.parse(raw) {
-        Ok(vt) => vt
-        Err(_) => ValI64
-    }
+pure fn mir_parse_wty(raw Text) Result[WasmValType, Text] {
+    WasmValType.parse(raw)
 }
 
 pure fn mir_wty_eq(a WasmValType, b WasmValType) Bool {
@@ -546,13 +543,13 @@ impl WasmMirFnEmitter {
         }
         if op == "const_int" {
             let dst = inst.get_int("dst").unwrap_or(0)
-            let v = mir_json_i64(inst)
+            let v = mir_json_i64(inst)?
             self.buf.emit_i64_const(v)
             return self.emit_set_val(dst, ValI64)
         }
         if op == "const_f64_bits" {
             let dst = inst.get_int("dst").unwrap_or(0)
-            let bits = mir_json_u64_from_lo_hi(inst, "lo", "hi")
+            let bits = mir_json_u64_from_lo_hi(inst, "lo", "hi")?
             self.buf.emit_f64_bits_const(bits)
             return self.emit_set_val(dst, ValF64)
         }
@@ -669,7 +666,7 @@ impl WasmMirFnEmitter {
         if op == "conv" {
             let dst = inst.get_int("dst").unwrap_or(0)
             let src = inst.get_int("src").unwrap_or(0)
-            let to_ty = mir_parse_wty(inst.get_str("to").unwrap_or("i64"))
+            let to_ty = mir_parse_wty(inst.get_str("to").unwrap_or("i64"))?
             let src_u = inst.get_bool("src_unsigned").unwrap_or(false)
             let dst_u = inst.get_bool("dst_unsigned").unwrap_or(false)
             let got = self.emit_get_val(src)?
@@ -1011,7 +1008,7 @@ impl WasmMirFnEmitter {
                     for fobj in farr {
                         let off = fobj.get_int("off").unwrap_or(0)
                         let fval = fobj.get_int("val").unwrap_or(0)
-                        let wty = mir_parse_wty(fobj.get_str("wty").unwrap_or("i64"))
+                        let wty = mir_parse_wty(fobj.get_str("wty").unwrap_or("i64"))?
                         discard self.emit_get_val_as(fval, wty)?
                         self.emit_store_slot(ptr, off, wty)
                     }
@@ -1025,7 +1022,7 @@ impl WasmMirFnEmitter {
             let dst = inst.get_int("dst").unwrap_or(0)
             let ptr_v = inst.get_int("ptr").unwrap_or(0)
             let off = inst.get_int("off").unwrap_or(0)
-            let wty = mir_parse_wty(inst.get_str("wty").unwrap_or("i64"))
+            let wty = mir_parse_wty(inst.get_str("wty").unwrap_or("i64"))?
             let ptr = self.alloc_local(ValI64)
             discard self.emit_get_val_as(ptr_v, ValI64)?
             self.buf.emit_local_set(ptr)
@@ -1052,8 +1049,8 @@ impl WasmMirFnEmitter {
             var i = 0
             while i < n {
                 let wty = match wtys_arr[i] {
-                    json.JStr(s) => mir_parse_wty(s)
-                    _ => ValI64
+                    json.JStr(s) => mir_parse_wty(s)?
+                    _ => { return Err("Wasm MIR `obj_clone_set` `wtys` element must be a type string") }
                 }
                 let off = if i < 134217728 { i * 8 } else { 0 }
                 if i == set_idx {
@@ -1085,7 +1082,7 @@ impl WasmMirFnEmitter {
             while i < cnt {
                 let fobj = farr[i]
                 let fval = fobj.get_int("val").unwrap_or(0)
-                let wty = mir_parse_wty(fobj.get_str("wty").unwrap_or("i64"))
+                let wty = mir_parse_wty(fobj.get_str("wty").unwrap_or("i64"))?
                 let off = if i < 134217727 { (1 + i) * 8 } else { 8 }
                 discard self.emit_get_val_as(fval, wty)?
                 self.emit_store_slot(ptr, off, wty)
@@ -1111,7 +1108,7 @@ impl WasmMirFnEmitter {
             let dst = inst.get_int("dst").unwrap_or(0)
             let ptr_v = inst.get_int("ptr").unwrap_or(0)
             let index = inst.get_int("index").unwrap_or(0)
-            let wty = mir_parse_wty(inst.get_str("wty").unwrap_or("i64"))
+            let wty = mir_parse_wty(inst.get_str("wty").unwrap_or("i64"))?
             let off = if index >= 0 && index < 134217727 { (1 + index) * 8 } else { 8 }
             let ptr = self.alloc_local(ValI64)
             discard self.emit_get_val_as(ptr_v, ValI64)?
@@ -1159,7 +1156,7 @@ impl WasmMirFnEmitter {
             let dst = inst.get_int("dst").unwrap_or(0)
             let ptr_v = inst.get_int("ptr").unwrap_or(0)
             let idx_v = inst.get_int("idx").unwrap_or(0)
-            let elem_wty = mir_parse_wty(inst.get_str("elem_wty").unwrap_or("i64"))
+            let elem_wty = mir_parse_wty(inst.get_str("elem_wty").unwrap_or("i64"))?
             let in_bounds = inst.get_bool("in_bounds").unwrap_or(false)
             let hdr = self.alloc_local(ValI64)
             discard self.emit_get_val_as(ptr_v, ValI64)?
@@ -1326,7 +1323,7 @@ impl WasmMirFnEmitter {
                     for aobj in aarr {
                         let aval = aobj.get_int("val").unwrap_or(0)
                         let is_io = aobj.get_bool("is_inout").unwrap_or(false)
-                        let wty = mir_parse_wty(aobj.get_str("wty").unwrap_or("i64"))
+                        let wty = mir_parse_wty(aobj.get_str("wty").unwrap_or("i64"))?
                         if is_io {
                             let sname = aobj.get_str("slot").unwrap_or("")
                             let cell = self.alloc_local(ValI64)
@@ -1558,7 +1555,7 @@ impl WasmMirModule {
         while fi < farr.len() {
             let fobj = farr[fi]
             let fname = fobj.get_str("name").unwrap_or("")
-            let ret_ty = mir_parse_wty(fobj.get_str("ret").unwrap_or("void"))
+            let ret_ty = mir_parse_wty(fobj.get_str("ret").unwrap_or("void"))?
             let raw_idx = if base_user_idx >= 0 && base_user_idx < 1073741824 && fi < 1073741824 {
                 base_user_idx + fi
             } else {
@@ -1572,7 +1569,7 @@ impl WasmMirModule {
         // Pass 2: lower every function body
         for fobj in farr {
             let fname = fobj.get_str("name").unwrap_or("")
-            let ret_ty = mir_parse_wty(fobj.get_str("ret").unwrap_or("void"))
+            let ret_ty = mir_parse_wty(fobj.get_str("ret").unwrap_or("void"))?
             let do_export = fobj.get_bool("export").unwrap_or(false)
             let max_val_id = fobj.get_int("max_val_id").unwrap_or(0)
 
@@ -1586,9 +1583,9 @@ impl WasmMirModule {
                 Some(json.JArr(parr)) => {
                     for pobj in parr {
                         let pn = pobj.get_str("name").unwrap_or("")
-                        let pw = mir_parse_wty(pobj.get_str("wty").unwrap_or("i64"))
+                        let pw = mir_parse_wty(pobj.get_str("wty").unwrap_or("i64"))?
                         let io = pobj.get_bool("is_inout").unwrap_or(false)
-                        let vw = mir_parse_wty(pobj.get_str("val_wty").unwrap_or("i64"))
+                        let vw = mir_parse_wty(pobj.get_str("val_wty").unwrap_or("i64"))?
                         let pb = pobj.get_int("bits").unwrap_or(64)
                         let ps = pobj.get_bool("signed").unwrap_or(true)
                         param_tys.push(pw)
@@ -1644,7 +1641,7 @@ impl WasmMirModule {
                                 let wb = sobj.get_int("wb").unwrap_or(8)
                                 let signed = sobj.get_bool("signed").unwrap_or(true)
                                 let is_float = sobj.get_bool("is_float").unwrap_or(false)
-                                let wty = mir_parse_wty(sobj.get_str("wty").unwrap_or("i64"))
+                                let wty = mir_parse_wty(sobj.get_str("wty").unwrap_or("i64"))?
                                 if addr_backed {
                                     let ptr_l = em.alloc_local(ValI64)
                                     em.slots.push(WasmMirSlot {
@@ -1680,7 +1677,7 @@ impl WasmMirModule {
                 Some(json.JArr(varr)) => {
                     for vobj in varr {
                         let vid = vobj.get_int("id").unwrap_or(-1)
-                        let wty = mir_parse_wty(vobj.get_str("wty").unwrap_or("i64"))
+                        let wty = mir_parse_wty(vobj.get_str("wty").unwrap_or("i64"))?
                         if vid >= 0 && vid < em.val_local_idx.len() {
                             let lidx = em.alloc_local(wty)
                             em.val_local_idx[vid] = lidx.raw()

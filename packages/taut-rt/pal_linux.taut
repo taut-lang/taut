@@ -215,7 +215,7 @@ pub fn pal_fseek_tell(fp FileStreamPtr, offset Int, whence CInt) Int {
         if fseeko(fp, offset.as!(ISize), whence) == 0i32 {
             ftello(fp).as(Int)
         } else {
-            -1
+            PalStatus.Err.code()
         }
     }
 }
@@ -260,9 +260,17 @@ pub pure fn pal_errno_kind(err Int) Int
 
 @target(os = "linux")
 @mem.no_heap
-fn linux_decode_dirfd(dir_fd Int) Int32 {
+fn linux_decode_dirfd(dir_fd PalDirFd) Int32 {
     // AT_FDCWD on Linux = -100
-    if dir_fd == -100 { -100i32 } else { dir_fd.as!(Int32) }
+    if dir_fd.is_at_fdcwd() { -100i32 } else { dir_fd.raw().as!(Int32) }
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_rc_with_err(rc Int, out_err MutPtr[Int]) Int {
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
+    rc
 }
 
 @target(os = "linux")
@@ -289,35 +297,29 @@ pub fn pal_lseek_fd(fd Int32, offset Int, whence Int32) Int {
 @mem.no_heap
 pub fn pal_ftruncate_fd(fd Int32, size Int, out_err MutPtr[Int]) Int {
     // SYS_ftruncate: x86_64=77, aarch64=46
-    let rc = linux_syscall2(linux_sys_nr(77, 46), fd.as(Int), size)
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
-    rc
+    linux_rc_with_err(linux_syscall2(linux_sys_nr(77, 46), fd.as(Int), size), out_err)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_symlinkat(target CStr, dir_fd Int, linkpath CStr, out_err MutPtr[Int]) Int {
+pub fn pal_symlinkat(target CStr, dir_fd PalDirFd, linkpath CStr, out_err MutPtr[Int]) Int {
     // SYS_symlinkat: x86_64=266, aarch64=36
-    let rc = linux_syscall3(linux_sys_nr(266, 36), target.as(Int), linux_decode_dirfd(dir_fd).as(Int), linkpath.as(Int))
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
-    rc
+    linux_rc_with_err(linux_syscall3(linux_sys_nr(266, 36), target.as(Int), linux_decode_dirfd(dir_fd).as(Int), linkpath.as(Int)), out_err)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_readlinkat(dir_fd Int, path CStr, buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
+fn pal_readlinkat(dir_fd PalDirFd, path CStr, buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
     // SYS_readlinkat: x86_64=267, aarch64=78
-    let n = linux_syscall4(linux_sys_nr(267, 78), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), buf.as(Int), cap)
-    unsafe { ptr_write(out_err, if n < 0 { pal_errno().as(Int) } else { 0 }) }
-    n
+    linux_rc_with_err(linux_syscall4(linux_sys_nr(267, 78), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), buf.as(Int), cap), out_err)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_linkat(
-    old_dir_fd Int,
+fn pal_linkat(
+    old_dir_fd PalDirFd,
     old_path CStr,
-    new_dir_fd Int,
+    new_dir_fd PalDirFd,
     new_path CStr,
     flags Int,
     out_err MutPtr[Int]
@@ -332,33 +334,28 @@ pub fn pal_linkat(
         new_path.as(Int),
         at_flags,
     )
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
-    rc
+    linux_rc_with_err(rc, out_err)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_unlinkat(dir_fd Int, path CStr, flags Int, out_err MutPtr[Int]) Int {
+fn pal_unlinkat(dir_fd PalDirFd, path CStr, flags Int, out_err MutPtr[Int]) Int {
     // SYS_unlinkat: x86_64=263, aarch64=35; AT_REMOVEDIR = 0x200 (512)
     let at_flags = if (flags & 2) != 0 { 512 } else { 0 }
-    let rc = linux_syscall3(linux_sys_nr(263, 35), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), at_flags)
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
-    rc
+    linux_rc_with_err(linux_syscall3(linux_sys_nr(263, 35), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), at_flags), out_err)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_mkdirat(dir_fd Int, path CStr, mode Int, out_err MutPtr[Int]) Int {
+fn pal_mkdirat(dir_fd PalDirFd, path CStr, mode Int, out_err MutPtr[Int]) Int {
     // SYS_mkdirat: x86_64=258, aarch64=34
     let m = if mode > 0 { mode } else { 493 }
-    let rc = linux_syscall3(linux_sys_nr(258, 34), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), m)
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
-    rc
+    linux_rc_with_err(linux_syscall3(linux_sys_nr(258, 34), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), m), out_err)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_renameat(old_dir_fd Int, old_path CStr, new_dir_fd Int, new_path CStr, out_err MutPtr[Int]) Int {
+fn pal_renameat(old_dir_fd PalDirFd, old_path CStr, new_dir_fd PalDirFd, new_path CStr, out_err MutPtr[Int]) Int {
     // SYS_renameat2(..., flags=0): x86_64=316, aarch64=276
     let rc = linux_syscall5(
         linux_sys_nr(316, 276),
@@ -368,17 +365,18 @@ pub fn pal_renameat(old_dir_fd Int, old_path CStr, new_dir_fd Int, new_path CStr
         new_path.as(Int),
         0,
     )
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
-    rc
+    linux_rc_with_err(rc, out_err)
 }
 
 @target(os = "linux")
-pub fn pal_utimensat(dir_fd Int, path CStr, atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
+fn pal_utimensat(dir_fd PalDirFd, path CStr, atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
     // Linux: UTIME_NOW = 0x3fffffff (1073741823), UTIME_OMIT = 0x3ffffffe (1073741822)
-    let s0 = if atime_ns == -1 || atime_ns == -2 { 0 } else { atime_ns / 1000000000 }
-    let ns0 = if atime_ns == -1 { 1073741822 } else if atime_ns == -2 { 1073741823 } else { atime_ns % 1000000000 }
-    let s1 = if mtime_ns == -1 || mtime_ns == -2 { 0 } else { mtime_ns / 1000000000 }
-    let ns1 = if mtime_ns == -1 { 1073741822 } else if mtime_ns == -2 { 1073741823 } else { mtime_ns % 1000000000 }
+    let ak = PalUtimeKind.classify(atime_ns)
+    let mk = PalUtimeKind.classify(mtime_ns)
+    let s0 = match ak { PalUtimeKind.Exact => atime_ns / 1000000000, PalUtimeKind.Omit | PalUtimeKind.Now => 0 }
+    let ns0 = match ak { PalUtimeKind.Omit => 1073741822, PalUtimeKind.Now => 1073741823, PalUtimeKind.Exact => atime_ns % 1000000000 }
+    let s1 = match mk { PalUtimeKind.Exact => mtime_ns / 1000000000, PalUtimeKind.Omit | PalUtimeKind.Now => 0 }
+    let ns1 = match mk { PalUtimeKind.Omit => 1073741822, PalUtimeKind.Now => 1073741823, PalUtimeKind.Exact => mtime_ns % 1000000000 }
     var ts = LinuxTimespec2 { s0 = s0, ns0 = ns0, s1 = s1, ns1 = ns1 }
     // SYS_utimensat: x86_64=280, aarch64=88; AT_SYMLINK_NOFOLLOW = 0x100 (256)
     let at_flags = if (flags & 1) != 0 { 256 } else { 0 }
@@ -389,8 +387,7 @@ pub fn pal_utimensat(dir_fd Int, path CStr, atime_ns Int, mtime_ns Int, flags In
         mut_ptr_of(ts).as(Int),
         at_flags
     )
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
-    rc
+    linux_rc_with_err(rc, out_err)
 }
 
 // =========================================================================
@@ -411,6 +408,9 @@ extern "C" fn accept(fd CInt, addr MutPtr[CVoid], addrlen MutPtr[CUInt]) CInt
 
 @target(os = "linux")
 extern "C" fn connect(fd CInt, addr Ptr[CVoid], addrlen CUInt) CInt
+
+@target(os = "linux")
+extern "C" fn shutdown(fd CInt, how CInt) CInt
 
 @target(os = "linux")
 extern "C" fn recv(fd CInt, buf MutPtr[CVoid], n USize, flags CInt) ISize
@@ -518,68 +518,79 @@ pub fn pal_net_socket(domain Int, stype Int) Int {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_close(fd Int) {
-    if fd >= 0 { discard pal_close_fd(fd.as!(Int32)) }
+fn pal_net_close(fd PalSockFd) {
+    discard pal_close_fd(fd.as_cint())
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_set_reuse(fd Int) {
+fn pal_net_shutdown_write(fd PalSockFd) Int {
+    // SHUT_WR = 1 on Linux
+    if unsafe { shutdown(fd.as_cint(), 1i32) } == 0i32 {
+        PalStatus.Ok.code()
+    } else {
+        PalStatus.Err.code()
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn pal_net_set_reuse(fd PalSockFd) {
     var one Int32 = 1i32
     unsafe {
         // Linux x86_64 & aarch64: SOL_SOCKET = 1, SO_REUSEADDR = 2, SO_REUSEPORT = 15
-        discard setsockopt(fd.as!(Int32), 1i32, 2i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
-        discard setsockopt(fd.as!(Int32), 1i32, 15i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
+        discard setsockopt(fd.as_cint(), 1i32, 2i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
+        discard setsockopt(fd.as_cint(), 1i32, 15i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
     }
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_set_reuseaddr(fd Int) {
+fn pal_net_set_reuseaddr(fd PalSockFd) {
     var one Int32 = 1i32
     unsafe {
-        discard setsockopt(fd.as!(Int32), 1i32, 2i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
+        discard setsockopt(fd.as_cint(), 1i32, 2i32, mut_ptr_of(one).as(Ptr[CVoid]), 4u32)
     }
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_set_nodelay(fd Int, on Int) Int {
+fn pal_net_set_nodelay(fd PalSockFd, on Int) Int {
     var val Int32 = if on != 0 { 1i32 } else { 0i32 }
     unsafe {
         // IPPROTO_TCP = 6, TCP_NODELAY = 1
-        if setsockopt(fd.as!(Int32), 6i32, 1i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
+        if setsockopt(fd.as_cint(), 6i32, 1i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
     }
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_set_nosigpipe(fd Int) {
+fn pal_net_set_nosigpipe(fd PalSockFd) {
     discard fd
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_bind(fd Int, sa Ptr[UInt8], slen Int) Int {
-    unsafe { bind(fd.as!(Int32), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
+fn pal_net_bind(fd PalSockFd, sa Ptr[UInt8], slen Int) Int {
+    unsafe { bind(fd.as_cint(), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_listen(fd Int, backlog Int) Int {
-    unsafe { listen(fd.as!(Int32), backlog.as!(Int32)).as(Int) }
+fn pal_net_listen(fd PalSockFd, backlog Int) Int {
+    unsafe { listen(fd.as_cint(), backlog.as!(Int32)).as(Int) }
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_accept(fd Int, out_wb MutPtr[Int]) Int {
+fn pal_net_accept(fd PalSockFd, out_wb MutPtr[Int]) Int {
     unsafe {
         taut_sched_enter_blocking()
-        let cfd = accept(fd.as!(Int32), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
+        let cfd = accept(fd.as_cint(), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
         taut_sched_exit_blocking()
         if cfd < 0 {
             if pal_errno() == 11i32 { ptr_write(out_wb, 1) } // EAGAIN/EWOULDBLOCK = 11
-            return -1
+            return PalStatus.Err.code()
         }
         cfd
     }
@@ -587,10 +598,10 @@ pub fn pal_net_accept(fd Int, out_wb MutPtr[Int]) Int {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_connect(fd Int, sa Ptr[UInt8], slen Int) Int {
+fn pal_net_connect(fd PalSockFd, sa Ptr[UInt8], slen Int) Int {
     unsafe {
         taut_sched_enter_blocking()
-        let rc = connect(fd.as!(Int32), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
+        let rc = connect(fd.as_cint(), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
         taut_sched_exit_blocking()
         rc
     }
@@ -598,10 +609,10 @@ pub fn pal_net_connect(fd Int, sa Ptr[UInt8], slen Int) Int {
 
 @target(os = "linux")
 @mem.no_heap
-fn linux_getsockname_port_into(sa MutPtr[UInt8], fd Int) Int {
+fn linux_getsockname_port_into(sa MutPtr[UInt8], fd PalSockFd) Int {
     var slen UInt32 = 16u32
     unsafe {
-        if getsockname(fd.as!(Int32), sa.as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 { return -1 }
+        if getsockname(fd.as_cint(), sa.as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 { return PalStatus.Err.code() }
         let hi = ptr_read(ptr_add(sa.as(Ptr[UInt8]), 2)).as(Int)
         let lo = ptr_read(ptr_add(sa.as(Ptr[UInt8]), 3)).as(Int)
         (hi << 8) | lo
@@ -609,20 +620,20 @@ fn linux_getsockname_port_into(sa MutPtr[UInt8], fd Int) Int {
 }
 
 @target(os = "linux")
-pub fn pal_net_getsockname_port(fd Int) Int {
+fn pal_net_getsockname_port(fd PalSockFd) Int {
     var sa = LinuxSockAddr16 { w0 = 0, w1 = 0 }
     linux_getsockname_port_into(mut_ptr_of(sa).as(MutPtr[UInt8]), fd)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_socket_error(fd Int) Int {
+fn pal_net_socket_error(fd PalSockFd) Int {
     var err Int32 = 0i32
     var slen UInt32 = 4u32
     unsafe {
         // SOL_SOCKET = 1, SO_ERROR = 4
-        if getsockopt(fd.as!(Int32), 1i32, 4i32, mut_ptr_of(err).as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 {
-            return -1
+        if getsockopt(fd.as_cint(), 1i32, 4i32, mut_ptr_of(err).as(MutPtr[CVoid]), mut_ptr_of(slen)) < 0i32 {
+            return PalStatus.Err.code()
         }
     }
     err.as(Int)
@@ -630,32 +641,30 @@ pub fn pal_net_socket_error(fd Int) Int {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_recv(fd Int, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int {
+fn pal_net_recv(fd PalSockFd, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int {
     unsafe {
         taut_sched_enter_blocking()
-        let n = recv(fd.as!(Int32), buf.as(MutPtr[CVoid]), cap.as!(USize), 0i32).as(Int)
+        let n = recv(fd.as_cint(), buf.as(MutPtr[CVoid]), cap.as!(USize), 0i32).as(Int)
         taut_sched_exit_blocking()
-        if n < 0 && pal_errno() == 11i32 {
-            ptr_write(out_wb, 1)
-        }
+        if n < 0 && pal_errno() == 11i32 { ptr_write(out_wb, 1) }
         n
     }
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_send_all(fd Int, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int]) Int {
+fn pal_net_send_all(fd PalSockFd, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int]) Int {
     var total = 0
     var rem = total_n
     unsafe {
         while rem > 0 {
             // MSG_NOSIGNAL = 0x4000 (16384)
-            let n = send(fd.as!(Int32), ptr_add(buf, total).as(Ptr[CVoid]), rem.as(USize), 16384i32).as(Int)
+            let n = send(fd.as_cint(), ptr_add(buf, total).as(Ptr[CVoid]), rem.as(USize), 16384i32).as(Int)
             if n < 0 {
                 let e = pal_errno()
                 if e == 4i32 { continue } // EINTR
                 if e == 11i32 { ptr_write(out_wb, 1) } // EAGAIN/EWOULDBLOCK
-                return if total > 0 { total } else { -1 }
+                return if total > 0 { total } else { PalStatus.Err.code() }
             }
             if n == 0 { break }
             total += n
@@ -667,25 +676,30 @@ pub fn pal_net_send_all(fd Int, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int])
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_sendto(fd Int, buf Ptr[UInt8], n Int, sa Ptr[UInt8], slen Int) Int {
-    unsafe { sendto(fd.as!(Int32), buf.as(Ptr[CVoid]), n.as!(USize), 16384i32, sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
+fn pal_net_sendto(fd PalSockFd, buf Ptr[UInt8], n Int, sa Ptr[UInt8], slen Int) Int {
+    unsafe { sendto(fd.as_cint(), buf.as(Ptr[CVoid]), n.as!(USize), 16384i32, sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int) }
 }
 
 @target(os = "linux")
 @mem.no_heap
-fn linux_unix_listen_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
+fn linux_unix_open_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int, is_listen Bool) Int {
     let n = if plen < 107 { plen } else { 107 }
     unsafe {
         ptr_write(su, 1u8) // AF_UNIX = 1 (u16 LE)
         ptr_write(ptr_add(su, 1), 0u8)
         if n > 0 { discard memcpy(ptr_add(su, 2).as(MutPtr[CVoid]), path.as(Ptr[CVoid]), n.as(USize)) }
         ptr_write(ptr_add(su, 2 + n), 0u8)
-        discard pal_unlink(ptr_add(su.as(Ptr[UInt8]), 2).as(CStr))
+        if is_listen { discard pal_unlink(ptr_add(su.as(Ptr[UInt8]), 2).as(CStr)) }
         let fd = socket(1i32, 1i32, 0i32).as(Int)
-        if fd < 0 { return -1 }
-        if bind(fd.as!(Int32), su.as(Ptr[CVoid]), 110u32) != 0i32 || listen(fd.as!(Int32), 64i32) != 0i32 {
+        if fd < 0 { return PalStatus.Err.code() }
+        let fail = if is_listen {
+            bind(fd.as!(Int32), su.as(Ptr[CVoid]), 110u32) != 0i32 || listen(fd.as!(Int32), 64i32) != 0i32
+        } else {
+            connect(fd.as!(Int32), su.as(Ptr[CVoid]), 110u32) != 0i32
+        }
+        if fail {
             discard pal_close_fd(fd.as!(Int32))
-            return -1
+            return PalStatus.Err.code()
         }
         fd
     }
@@ -697,35 +711,16 @@ pub fn pal_net_unix_listen(path Ptr[UInt8], plen Int) Int {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0,
         w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0,
     }
-    linux_unix_listen_into(mut_ptr_of(su).as(MutPtr[UInt8]), path, plen)
+    linux_unix_open_into(mut_ptr_of(su).as(MutPtr[UInt8]), path, plen, true)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_unix_accept(fd Int, out_wb MutPtr[Int]) Int {
+fn pal_net_unix_accept(fd PalSockFd, out_wb MutPtr[Int]) Int {
     unsafe {
-        let cfd = accept(fd.as!(Int32), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
+        let cfd = accept(fd.as_cint(), 0.as(MutPtr[CVoid]), 0.as(MutPtr[CUInt])).as(Int)
         if cfd < 0 && pal_errno() == 11i32 { ptr_write(out_wb, 1) }
         cfd
-    }
-}
-
-@target(os = "linux")
-@mem.no_heap
-fn linux_unix_connect_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
-    let n = if plen < 107 { plen } else { 107 }
-    unsafe {
-        ptr_write(su, 1u8)
-        ptr_write(ptr_add(su, 1), 0u8)
-        if n > 0 { discard memcpy(ptr_add(su, 2).as(MutPtr[CVoid]), path.as(Ptr[CVoid]), n.as(USize)) }
-        ptr_write(ptr_add(su, 2 + n), 0u8)
-        let fd = socket(1i32, 1i32, 0i32).as(Int)
-        if fd < 0 { return -1 }
-        if connect(fd.as!(Int32), su.as(Ptr[CVoid]), 110u32) != 0i32 {
-            discard pal_close_fd(fd.as!(Int32))
-            return -1
-        }
-        fd
     }
 }
 
@@ -735,7 +730,7 @@ pub fn pal_net_unix_connect(path Ptr[UInt8], plen Int) Int {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0,
         w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0,
     }
-    linux_unix_connect_into(mut_ptr_of(su).as(MutPtr[UInt8]), path, plen)
+    linux_unix_open_into(mut_ptr_of(su).as(MutPtr[UInt8]), path, plen, false)
 }
 
 // =========================================================================
@@ -781,7 +776,7 @@ pub fn pal_popen_read(cmd CStr) FileStreamPtr {
 @mem.no_heap
 pub fn pal_pclose_exit(fp FileStreamPtr) Int {
     let st = unsafe { pclose(fp).as(Int) }
-    if (st & 127) == 0 { (st >> 8) & 255 } else { -1 }
+    if (st & 127) == 0 { (st >> 8) & 255 } else { PalStatus.Err.code() }
 }
 
 @target(os = "linux")
@@ -813,12 +808,12 @@ pub pure fn pal_net_ai_addr_off() Int { 24 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8], out_wb MutPtr[Int]) Int {
+fn pal_net_recvfrom(fd PalSockFd, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8], out_wb MutPtr[Int]) Int {
     var plen UInt32 = 16u32
     unsafe {
         taut_sched_enter_blocking()
         let n = recvfrom(
-            fd.as!(Int32),
+            fd.as_cint(),
             buf.as(MutPtr[CVoid]),
             cap.as!(USize),
             0i32,
@@ -826,9 +821,7 @@ pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8
             mut_ptr_of(plen)
         ).as(Int)
         taut_sched_exit_blocking()
-        if n < 0 && pal_errno() == 11i32 {
-            ptr_write(out_wb, 1)
-        }
+        if n < 0 && pal_errno() == 11i32 { ptr_write(out_wb, 1) }
         n
     }
 }
@@ -878,52 +871,49 @@ record LinuxTimeval16 {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_set_nonblocking(fd Int, nb Int) Int {
-    if fd < 0 { return 0 }
+fn pal_net_set_nonblocking(fd PalSockFd, nb Int) Int {
     unsafe {
         // Linux x86_64 & aarch64: F_GETFL = 3, F_SETFL = 4, O_NONBLOCK = 0x800 (2048)
-        let flags = fcntl(fd.as!(Int32), 3i32, 0i32).as(Int)
+        let flags = fcntl(fd.as_cint(), 3i32, 0i32).as(Int)
         if flags < 0 { return 0 }
         let nflags = if nb != 0 { flags | 2048 } else { flags & -2049 }
-        if fcntl(fd.as!(Int32), 4i32, nflags.as!(CInt)) == 0i32 { 1 } else { 0 }
+        if fcntl(fd.as_cint(), 4i32, nflags.as!(CInt)) == 0i32 { 1 } else { 0 }
     }
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_set_reuseport(fd Int, on Int) Int {
-    if fd < 0 { return 0 }
+fn pal_net_set_reuseport(fd PalSockFd, on Int) Int {
     var val Int32 = if on != 0 { 1i32 } else { 0i32 }
     unsafe {
         // Linux x86_64 & aarch64: SOL_SOCKET = 1, SO_REUSEPORT = 15
-        if setsockopt(fd.as!(Int32), 1i32, 15i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
+        if setsockopt(fd.as_cint(), 1i32, 15i32, mut_ptr_of(val).as(Ptr[CVoid]), 4u32) == 0i32 { 1 } else { 0 }
     }
 }
 
 @target(os = "linux")
 @mem.no_heap
-fn linux_set_timeout_into(tv MutPtr[UInt8], fd Int, recv_ms Int, send_ms Int) Int {
-    if fd < 0 { return 0 }
+fn linux_set_timeout_into(tv MutPtr[UInt8], fd PalSockFd, recv_ms Int, send_ms Int) Int {
     var ok = 1
     unsafe {
         if recv_ms >= 0 {
             ptr_write(tv.as(MutPtr[Int]), recv_ms / 1000)
             ptr_write((tv.as(Int) + 8).as(MutPtr[Int]), (recv_ms % 1000) * 1000)
             // Linux x86_64 & aarch64: SOL_SOCKET = 1, SO_RCVTIMEO = 20
-            if setsockopt(fd.as!(Int32), 1i32, 20i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
+            if setsockopt(fd.as_cint(), 1i32, 20i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
         }
         if send_ms >= 0 {
             ptr_write(tv.as(MutPtr[Int]), send_ms / 1000)
             ptr_write((tv.as(Int) + 8).as(MutPtr[Int]), (send_ms % 1000) * 1000)
             // Linux x86_64 & aarch64: SOL_SOCKET = 1, SO_SNDTIMEO = 21
-            if setsockopt(fd.as!(Int32), 1i32, 21i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
+            if setsockopt(fd.as_cint(), 1i32, 21i32, tv.as(Ptr[CVoid]), 16u32) != 0i32 { ok = 0 }
         }
     }
     ok
 }
 
 @target(os = "linux")
-pub fn pal_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int {
+fn pal_net_set_timeout(fd PalSockFd, recv_ms Int, send_ms Int) Int {
     var tv = LinuxTimeval16 { tv_sec = 0, tv_usec = 0 }
     linux_set_timeout_into(mut_ptr_of(tv).as(MutPtr[UInt8]), fd, recv_ms, send_ms)
 }
@@ -933,12 +923,11 @@ pub fn pal_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int {
 pub fn pal_net_ignore_sigpipe() Int {
     // SIGPIPE = 13, SIG_IGN = 1
     let prev = unsafe { signal(13i32, SigHandlerPtr.from(1.as(Ptr[CVoid]))) }
-    if prev.raw().as(Int) == -1 { -1 } else { 0 }
+    if prev.raw().as(Int) == PalStatus.Err.code() { PalStatus.Err.code() } else { 0 }
 }
 
 @target(os = "linux")
-pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
-    if fd < 0 { return -1 }
+fn pal_net_poll_fd(fd PalSockFd, want_write Bool, timeout_ms Int) Int {
     let eff_ms = if timeout_ms > 2147483647 { 2147483647 } else { timeout_ms }
     let deadline_ns = if eff_ms > 0 { pal_time_now_ns() + eff_ms * 1000000 } else { 0 }
     var pfd Int = 0
@@ -952,9 +941,9 @@ pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
                 wait_ms = (rem_ns + 999999) / 1000000
                 if wait_ms > 2147483647 { wait_ms = 2147483647 }
             } else if eff_ms < 0 {
-                wait_ms = -1
+                wait_ms = PalStatus.Err.code()
             }
-            ptr_write(pp.as(MutPtr[Int32]), fd.as!(Int32))
+            ptr_write(pp.as(MutPtr[Int32]), fd.as_cint())
             ptr_write((pp.as(Int) + 4).as(MutPtr[Int16]), if want_write { 4i16 } else { 1i16 })
             ptr_write((pp.as(Int) + 6).as(MutPtr[Int16]), 0i16)
             taut_sched_enter_blocking()
@@ -962,17 +951,17 @@ pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
             taut_sched_exit_blocking()
             if rc < 0 {
                 if pal_errno() == 4i32 { continue } // EINTR
-                return -1
+                return PalStatus.Err.code()
             }
             if rc == 0 { return 0 }
             let rev = ptr_read((pp.as(Int) + 6).as(Ptr[Int16])).as(Int)
-            if (rev & 32) != 0 { return -1 } // POLLNVAL
+            if (rev & 32) != 0 { return PalStatus.Err.code() } // POLLNVAL
             if want_write {
                 if (rev & 28) != 0 { return 1 } // POLLOUT(4) | POLLERR(8) | POLLHUP(16)
                 return 0
             }
             if (rev & 17) != 0 { return 1 } // POLLIN(1) | POLLHUP(16)
-            if (rev & 8) != 0 { return -1 } // POLLERR(8)
+            if (rev & 8) != 0 { return PalStatus.Err.code() } // POLLERR(8)
             return 0
         }
     }
@@ -1001,15 +990,13 @@ pub fn pal_net_sockaddr_in6_init(sa MutPtr[UInt8], port Int, ip16 Ptr[UInt8]) {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_net_connect_nb(fd Int, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int]) Int {
+fn pal_net_connect_nb(fd PalSockFd, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int]) Int {
     unsafe {
-        let rc = connect(fd.as!(Int32), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
+        let rc = connect(fd.as_cint(), sa.as(Ptr[CVoid]), slen.as!(UInt32)).as(Int)
         if rc < 0 {
             let e = pal_errno()
             // Linux x86_64 & aarch64: EINPROGRESS = 115, EWOULDBLOCK = 11
-            if e == 115i32 || e == 11i32 {
-                ptr_write(out_inprog, 1)
-            }
+            if e == 115i32 || e == 11i32 { ptr_write(out_inprog, 1) }
         }
         rc
     }
@@ -1039,14 +1026,14 @@ record LinuxEpollEvent16 {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_reactor_new() Int {
+pub fn pal_reactor_new() PalReactorId {
     // SYS_epoll_create1(EPOLL_CLOEXEC=0x80000=524288): x86_64=291, aarch64=20
-    linux_syscall1(linux_sys_nr(291, 20), 524288)
+    PalReactorId.from(linux_syscall1(linux_sys_nr(291, 20), 524288))
 }
 
 @target(os = "linux")
 @mem.no_heap
-fn linux_reactor_add_into(ep MutPtr[UInt8], rfd Int, fd Int, mask Int, token Int) Int {
+fn linux_reactor_add_into(ep MutPtr[UInt8], rfd PalReactorId, fd PalSockFd, mask Int, token Int) Int {
     let packed = linux_epoll_is_packed()
     let data_off = if packed { 4 } else { 8 }
     // EPOLLIN=1, EPOLLRDHUP=8192, EPOLLOUT=4
@@ -1057,29 +1044,29 @@ fn linux_reactor_add_into(ep MutPtr[UInt8], rfd Int, fd Int, mask Int, token Int
         ptr_write(ep.as(MutPtr[UInt32]), ev_bits.as(UInt32))
         ptr_write((ep.as(Int) + data_off).as(MutPtr[UInt32]), (token & 4294967295).as(UInt32))
         ptr_write((ep.as(Int) + data_off + 4).as(MutPtr[UInt32]), ((token >> 32) & 4294967295).as(UInt32))
-        if epoll_ctl(rfd.as!(Int32), 1i32, fd.as!(Int32), ep.as(MutPtr[CVoid])) == 0i32 { return 1 }
+        if epoll_ctl(rfd.raw().as!(Int32), 1i32, fd.as_cint(), ep.as(MutPtr[CVoid])) == 0i32 { return 1 }
         if pal_errno() == 17i32 { // EEXIST -> EPOLL_CTL_MOD(3)
-            if epoll_ctl(rfd.as!(Int32), 3i32, fd.as!(Int32), ep.as(MutPtr[CVoid])) == 0i32 { return 1 }
+            if epoll_ctl(rfd.raw().as!(Int32), 3i32, fd.as_cint(), ep.as(MutPtr[CVoid])) == 0i32 { return 1 }
         }
     }
     0
 }
 
 @target(os = "linux")
-pub fn pal_reactor_add(rfd Int, fd Int, mask Int, token Int) Int {
+fn pal_reactor_add(rfd PalReactorId, fd PalSockFd, mask Int, token Int) Int {
     var ev = LinuxEpollEvent16 { w0 = 0, w1 = 0 }
     linux_reactor_add_into(mut_ptr_of(ev).as(MutPtr[UInt8]), rfd, fd, mask, token)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_reactor_del(rfd Int, fd Int) Int {
-    unsafe { discard epoll_ctl(rfd.as!(Int32), 2i32, fd.as!(Int32), 0.as(MutPtr[CVoid])) }
+fn pal_reactor_del(rfd PalReactorId, fd PalSockFd) Int {
+    unsafe { discard epoll_ctl(rfd.raw().as!(Int32), 2i32, fd.as_cint(), 0.as(MutPtr[CVoid])) }
     1
 }
 
 @target(os = "linux")
-pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
+fn pal_reactor_wait(rfd PalReactorId, timeout_ms Int, cap Int) Int {
     let packed = linux_epoll_is_packed()
     let stride = if packed { 12 } else { 16 }
     let data_off = if packed { 4 } else { 8 }
@@ -1100,7 +1087,7 @@ pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
             wait_ms = (rem_ns + 999999) / 1000000
             if wait_ms > 2147483647 { wait_ms = 2147483647 }
         }
-        n = unsafe { epoll_wait(rfd.as!(Int32), evs, cap.as!(Int32), wait_ms.as!(Int32)).as(Int) }
+        n = unsafe { epoll_wait(rfd.raw().as!(Int32), evs, cap.as!(Int32), wait_ms.as!(Int32)).as(Int) }
         if n < 0 && pal_errno() == 4i32 { continue }
         if n < 0 { n = 0 }
         break
@@ -1127,10 +1114,8 @@ pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_reactor_close(rfd Int) Int {
-    if rfd >= 0 {
-        discard pal_close_fd(rfd.as!(Int32))
-    }
+fn pal_reactor_close(rfd PalReactorId) Int {
+    if rfd.is_valid_posix() { discard pal_close_fd(rfd.raw().as!(Int32)) }
     0
 }
 
@@ -1181,12 +1166,10 @@ record LinuxStat144 {
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_openat(dir_fd Int, path CStr, oflags Int, mode Int, out_err MutPtr[Int]) Int {
+fn pal_openat(dir_fd PalDirFd, path CStr, oflags Int, mode Int, out_err MutPtr[Int]) Int {
     // SYS_openat: x86_64=257, aarch64=56
     let m = if mode > 0 { mode } else { 420 }
-    let fd = linux_syscall4(linux_sys_nr(257, 56), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), oflags, m)
-    unsafe { ptr_write(out_err, if fd < 0 { pal_errno().as(Int) } else { 0 }) }
-    fd
+    linux_rc_with_err(linux_syscall4(linux_sys_nr(257, 56), linux_decode_dirfd(dir_fd).as(Int), path.as(Int), oflags, m), out_err)
 }
 
 @target(os = "linux")
@@ -1194,7 +1177,7 @@ pub fn pal_openat(dir_fd Int, path CStr, oflags Int, mode Int, out_err MutPtr[In
 fn pal_linux_stat_into(
     st MutPtr[UInt8],
     is_fd Int,
-    dir_or_fd Int,
+    dir_or_fd PalDirFd,
     path CStr,
     flags Int,
     out9 MutPtr[Int],
@@ -1202,13 +1185,13 @@ fn pal_linux_stat_into(
 ) Int {
     let rc = unsafe {
         if is_fd != 0 {
-            fstat(dir_or_fd.as!(Int32), st.as(MutPtr[CVoid])).as(Int)
+            fstat(dir_or_fd.raw().as!(Int32), st.as(MutPtr[CVoid])).as(Int)
         } else {
             let at_flags = if (flags & 1) != 0 { 256i32 } else { 0i32 } // AT_SYMLINK_NOFOLLOW
-            fstatat(dir_or_fd.as!(Int32), path, st.as(MutPtr[CVoid]), at_flags).as(Int)
+            fstatat(linux_decode_dirfd(dir_or_fd), path, st.as(MutPtr[CVoid]), at_flags).as(Int)
         }
     }
-    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() } else { 0 }) }
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno().as(Int) } else { 0 }) }
     if rc != 0 { return 0 }
     let is_x86 = linux_epoll_is_packed()
     let s = st.as(Int)
@@ -1238,7 +1221,7 @@ fn pal_linux_stat_into(
 }
 
 @target(os = "linux")
-pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path CStr, flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
+pub fn pal_stat_raw(is_fd Int, dir_or_fd PalDirFd, path CStr, flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
     var st = LinuxStat144 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0, w8 = 0,
         w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0, w16 = 0, w17 = 0,
@@ -1248,42 +1231,42 @@ pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path CStr, flags Int, out9 MutPtr[
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_dir_open(path CStr, out_err MutPtr[Int]) Int {
-    let d = unsafe { opendir(path).raw().as(Int) }
-    unsafe { ptr_write(out_err, if d == 0 { pal_errno() } else { 0 }) }
-    d
+pub fn pal_dir_open(path CStr, out_err MutPtr[Int]) PalDirHandle {
+    let d = unsafe { opendir(path).raw() }
+    unsafe { ptr_write(out_err, if (d.as(Int)) == 0 { pal_errno().as(Int) } else { 0 }) }
+    PalDirHandle.from(d)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_dir_open_fd(dir_fd Int, out_err MutPtr[Int]) Int {
+fn pal_dir_open_fd(dir_fd PalDirFd, out_err MutPtr[Int]) PalDirHandle {
     // SYS_dup: x86_64=32, aarch64=23
-    let dfd = linux_syscall1(linux_sys_nr(32, 23), dir_fd).as!(Int32)
+    let dfd = linux_syscall1(linux_sys_nr(32, 23), dir_fd.raw()).as!(Int32)
     if dfd < 0i32 {
         unsafe { ptr_write(out_err, pal_errno().as(Int)) }
-        return 0
+        return PalDirHandle.null()
     }
     let d = unsafe { fdopendir(dfd) }
     if (d.raw().as(Int)) == 0 {
         let e = pal_errno().as(Int)
         discard pal_close_fd(dfd)
         unsafe { ptr_write(out_err, e) }
-        return 0
+        return PalDirHandle.null()
     }
     unsafe {
         rewinddir(d)
         ptr_write(out_err, 0)
     }
-    d.raw().as(Int)
+    PalDirHandle.from(d.raw())
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_dir_next(dh Int) Int {
-    if dh == 0 { return 0 }
+fn pal_dir_next(dh PalDirHandle) PalObjPtr {
+    if dh.is_null() { return PalObjPtr.from(0) }
     while true {
-        let ent = unsafe { readdir(DirStreamPtr.from(dh.as(MutPtr[CVoid]))).as(Int) }
-        if ent == 0 { return 0 }
+        let ent = unsafe { readdir(DirStreamPtr.from(dh.raw())).as(Int) }
+        if ent == 0 { return PalObjPtr.from(0) }
         let name_p = ent + 19 // struct dirent.d_name offset on 64-bit Linux (x86_64 & aarch64)
         let nlen = unsafe { strlen(name_p.as(CStr)).as!(Int) }
         let is_dot = nlen == 1 && unsafe { ptr_read(name_p.as(Ptr[UInt8])) } == 46u8
@@ -1291,18 +1274,16 @@ pub fn pal_dir_next(dh Int) Int {
             && unsafe { ptr_read(name_p.as(Ptr[UInt8])) } == 46u8
             && unsafe { ptr_read((name_p + 1).as(Ptr[UInt8])) } == 46u8
         if !is_dot && !is_dotdot {
-            return unsafe { taut_text_new(PalAddr.from(name_p), nlen.as!(ISize)) }.raw()
+            return unsafe { taut_text_new(PalAddr.from(name_p), nlen.as!(ISize)) }
         }
     }
-    0
+    PalObjPtr.from(0)
 }
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_dir_close(dh Int) {
-    if dh != 0 {
-        unsafe { discard closedir(DirStreamPtr.from(dh.as(MutPtr[CVoid]))) }
-    }
+fn pal_dir_close(dh PalDirHandle) {
+    if !dh.is_null() { unsafe { discard closedir(DirStreamPtr.from(dh.raw())) } }
 }
 
 // =========================================================================

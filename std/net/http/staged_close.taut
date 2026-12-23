@@ -1,0 +1,133 @@
+// Taut Standard Library — Layer 3: std/net/http/staged_close.taut
+// RFC 9112 §9.6 Staged TCP Close with Compile-Time Must-Consume `@linear` HalfClose Typestate.
+//
+// Prevents the classic HTTP/1.1 early-error-response race where closing a socket while unread
+// client upload bytes remain in the kernel receive queue triggers TCP `RST`, discarding an
+// already-flushed `400 Bad Request` / `413 Content Too Large` / `431` response before the
+// client can read it:
+//   1. `StagedCloseHandle.begin(fd)` immediately sends TCP `FIN` via `os_net.shutdown_write`
+//      (`SHUT_WR` / `SD_SEND`) and returns a `@linear HalfClosedWrite` capability token.
+//   2. Skipping drain-and-close is a compile-time linear-type error (`E0821`); non-`pub` fields
+//      forbid external forgery (`D-63` / `E0235`).
+//   3. `HalfClosedWrite.drain_and_close(self, max_wait_ms, max_drain_bytes)` drains unread peer
+//      bytes under bounded time and byte budgets until peer EOF, error, or cap, then closes `fd`.
+
+import std.os.net as os_net
+
+const HTTP_STAGED_CLOSE_WAIT_MS      Int = 150
+const HTTP_STAGED_CLOSE_MUX_WAIT_MS  Int = 20
+const HTTP_STAGED_CLOSE_DRAIN_BYTES  Int = 262144
+
+/// Compile-time must-consume (`@linear`, `E0821`) RFC 9112 §9.6 half-closed TCP socket typestate.
+/// Constructed exclusively by `StagedCloseHandle.begin(fd)` after issuing `shutdown_write` (`FIN`).
+/// Must be consumed exactly once by `.drain_and_close(self, max_wait_ms, max_drain_bytes)`.
+@linear
+pub record HalfClosedWrite {
+    fd           os_net.SocketFd
+    write_fin_ok Bool
+}
+
+/// Entry-point typestate for RFC 9112 §9.6 staged TCP connection close:
+/// `StagedCloseHandle.begin(fd)` -> `@linear HalfClosedWrite` -> `.drain_and_close(...)`.
+pub record StagedCloseHandle {
+    fd os_net.SocketFd
+}
+
+impl StagedCloseHandle {
+    /// Wraps a validated `SocketFd` for RFC 9112 §9.6 staged close.
+    pub pure fn new(fd os_net.SocketFd) StagedCloseHandle {
+        StagedCloseHandle { fd }
+    }
+
+    /// Immediately issues `os_net.shutdown_write` (`SHUT_WR` / `SD_SEND`) on `fd` and returns
+    /// the must-consume `@linear HalfClosedWrite` handle enforcing bounded receive draining.
+    pub fn begin(fd os_net.SocketFd) HalfClosedWrite {
+        let ok = os_net.shutdown_write(fd.raw())
+        HalfClosedWrite { fd, write_fin_ok = ok }
+    }
+
+    /// Consumes this handle and enters the `@linear HalfClosedWrite` state via `shutdown_write`.
+    pub fn half_close(self) HalfClosedWrite {
+        StagedCloseHandle.begin(self.fd)
+    }
+}
+
+impl HalfClosedWrite {
+    /// Returns whether the initial `shutdown_write` (`SHUT_WR` / `SD_SEND`) succeeded.
+    pub pure fn write_fin_sent(inout self) Bool {
+        self.write_fin_ok
+    }
+
+    /// Consumes `self`, drains inbound bytes from the peer up to `max_wait_ms` milliseconds
+    /// and `max_drain_bytes` bytes (stopping immediately on peer EOF or socket error),
+    /// closes the underlying socket descriptor, and returns the total discarded byte count.
+    pub fn drain_and_close(self, max_wait_ms Int, max_drain_bytes Int) Int
+        requires max_wait_ms >= 0 && max_drain_bytes >= 0
+        ensures result >= 0 && result <= max_drain_bytes
+    {
+        let raw_fd = self.fd.raw()
+        var drained = 0
+        if self.write_fin_ok && max_drain_bytes > 0 {
+            let eff_wait_ms = if max_wait_ms > 60000 { 60000 } else { max_wait_ms }
+            let start_ms = time_now_ms()
+            while drained < max_drain_bytes
+                invariant drained >= 0 && drained <= max_drain_bytes
+            {
+                var wait_ms = 0
+                if eff_wait_ms > 0 {
+                    let elapsed = time_now_ms().wrapping_sub(start_ms)
+                    if elapsed < 0 || elapsed >= eff_wait_ms {
+                        break
+                    }
+                    let rem = eff_wait_ms - elapsed
+                    wait_ms = if rem > 25 { 25 } else { rem }
+                }
+                let pr = os_net.poll_readable(raw_fd, wait_ms)
+                if pr <= 0 {
+                    if pr < 0 || eff_wait_ms == 0 {
+                        break
+                    }
+                    let elapsed_after = time_now_ms().wrapping_sub(start_ms)
+                    if elapsed_after < 0 || elapsed_after >= eff_wait_ms {
+                        break
+                    }
+                    continue
+                }
+                let room = max_drain_bytes - drained
+                let want = if room > 16384 { 16384 } else { room }
+                let chunk = net_read(raw_fd, want)
+                let n = chunk.len()
+                if n == 0 {
+                    if net_last_would_block() {
+                        if eff_wait_ms == 0 {
+                            break
+                        }
+                        let elapsed_wb = time_now_ms().wrapping_sub(start_ms)
+                        if elapsed_wb < 0 || elapsed_wb >= eff_wait_ms {
+                            break
+                        }
+                        thread_sleep_ms(1)
+                        continue
+                    }
+                    // Peer observed our FIN and closed cleanly (EOF) or errored.
+                    break
+                }
+                if n >= room {
+                    drained = max_drain_bytes
+                    break
+                }
+                drained += n
+            }
+        }
+        discard net_close(raw_fd)
+        drained
+    }
+}
+
+fn http_staged_close_fd(fd Int, max_wait_ms Int, max_drain_bytes Int) {
+    let sfd = os_net.SocketFd.try_from(fd) ?? return
+    let wait_ms = if max_wait_ms < 0 { 0 } else { max_wait_ms }
+    let drain_lim = if max_drain_bytes < 0 { 0 } else { max_drain_bytes }
+    let hc = StagedCloseHandle.begin(sfd)
+    discard hc.drain_and_close(wait_ms, drain_lim)
+}

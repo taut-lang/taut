@@ -16,10 +16,92 @@ pub type PthreadHandle = Ptr[CVoid]
 @derive(Eq)
 pub type WinHandle = MutPtr[CVoid]
 
+/// Zero-cost typed raw memory pointer inside the native sync runtime (`MutPtr[CVoid]`).
+@derive(Eq)
+pub type SyncRawPtr = MutPtr[CVoid]
+
+/// Zero-cost opaque OS mutex handle (`pthread_mutex_t*` / Linux futex word / `SRWLOCK*`).
+@derive(Eq)
+pub type OsMuHandle = MutPtr[CVoid]
+
+/// Zero-cost opaque OS condvar handle (`pthread_cond_t*` / Linux futex seq / `CONDITION_VARIABLE*`).
+@derive(Eq)
+pub type OsCvHandle = MutPtr[CVoid]
+
+/// Zero-cost OS thread entrypoint function pointer (`int64_t (*)(int64_t)`).
+@derive(Eq)
+pub type OsThreadFnPtr = Ptr[CVoid]
+
 @derive(Eq, Ord, Hash)
 pub type ThreadHandle = Int
 
 pub const NULL_THREAD ThreadHandle = ThreadHandle.from(0)
+
+impl SyncRawPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn null() SyncRawPtr { SyncRawPtr.from(0.as(MutPtr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn from_raw(raw Int) SyncRawPtr { SyncRawPtr.from(raw.as(MutPtr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool { self.raw().as(Int) == 0 }
+
+    @inline
+    @mem.no_heap
+    pub pure fn add(self, byte_off Int) SyncRawPtr {
+        SyncRawPtr.from(wrapping { self.raw().as(Int) + byte_off }.as(MutPtr[CVoid]))
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_i64(self) MutPtr[Int] { self.raw().as(MutPtr[Int]) }
+}
+
+impl OsMuHandle {
+    @inline
+    @mem.no_heap
+    pub pure fn from_raw(raw Int) OsMuHandle { OsMuHandle.from(raw.as(MutPtr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool { self.raw().as(Int) == 0 }
+}
+
+impl OsCvHandle {
+    @inline
+    @mem.no_heap
+    pub pure fn from_raw(raw Int) OsCvHandle { OsCvHandle.from(raw.as(MutPtr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool { self.raw().as(Int) == 0 }
+}
+
+impl OsThreadFnPtr {
+    @inline
+    @mem.no_heap
+    pub pure fn from_raw(raw Int) OsThreadFnPtr { OsThreadFnPtr.from(raw.as(Ptr[CVoid])) }
+
+    @inline
+    @mem.no_heap
+    pub pure fn to_raw(self) Int { self.raw().as(Int) }
+}
 
 extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
 extern "C" fn free(p MutPtr[CVoid])
@@ -62,7 +144,7 @@ pub fn os_parse_positive_thread_cap(s CStr) Int {
         invariant 0 <= i && i <= 10
         invariant 0 <= acc && acc <= 65536
     {
-        let ch = unsafe { ptr_read(sync_ptr_add(base, i).as(Ptr[UInt8])) }.as(Int)
+        let ch = unsafe { ptr_read(sync_ptr_add(SyncRawPtr.from_raw(base), i).raw().as(Ptr[UInt8])) }.as(Int)
         if ch == 0 {
             return if i > 0 { acc } else { 0 }
         }
@@ -135,43 +217,43 @@ fn os_thread_release_slot() {
 
 @inline
 @mem.no_heap
-pub pure fn sync_ptr_add(base Int, byte_off Int) Int {
-    wrapping { base + byte_off }
+pure fn sync_ptr_add(base SyncRawPtr, byte_off Int) SyncRawPtr {
+    base.add(byte_off)
 }
 
 @inline
 @mem.no_heap
-pub fn sync_rd64(addr Int) Int {
-    unsafe { ptr_read(addr.as(Ptr[Int])) }
+fn sync_rd64(addr SyncRawPtr) Int {
+    unsafe { ptr_read(addr.raw().as(Ptr[Int])) }
 }
 
 @inline
 @mem.no_heap
-pub fn sync_wr64(addr Int, val Int) {
-    unsafe { ptr_write(addr.as(MutPtr[Int]), val) }
+fn sync_wr64(addr SyncRawPtr, val Int) {
+    unsafe { ptr_write(addr.as_mut_i64(), val) }
 }
 
 @inline
 @mem.no_heap
-pub fn sync_rd32(addr Int) Int {
-    unsafe { ptr_read(addr.as(Ptr[Int32])).as(Int) }
+fn sync_rd32(addr SyncRawPtr) Int {
+    unsafe { ptr_read(addr.raw().as(Ptr[Int32])).as(Int) }
 }
 
 @inline
 @mem.no_heap
-pub fn sync_wr32(addr Int, val Int) {
-    unsafe { ptr_write(addr.as(MutPtr[Int32]), val.as!(Int32)) }
+fn sync_wr32(addr SyncRawPtr, val Int) {
+    unsafe { ptr_write(addr.raw().as(MutPtr[Int32]), val.as!(Int32)) }
 }
 
-pub fn os_alloc_zero(bytes Int) Int
+fn os_alloc_zero(bytes Int) SyncRawPtr
     requires 0 < bytes && bytes <= 67108864
 {
-    unsafe { calloc(1usize, bytes.as(USize)).as(Int) }
+    SyncRawPtr.from(unsafe { calloc(1usize, bytes.as(USize)) })
 }
 
-pub fn os_free(ptr Int) {
-    if ptr != 0 {
-        unsafe { free(ptr.as(MutPtr[CVoid])) }
+fn os_free(ptr SyncRawPtr) {
+    if !ptr.is_null() {
+        unsafe { free(ptr.raw()) }
     }
 }
 
@@ -256,61 +338,61 @@ pub fn os_mono_ms() Int {
 }
 
 @target(os = "macos")
-pub fn os_mu_alloc() Int {
+fn os_mu_alloc() OsMuHandle {
     let p = os_alloc_zero(64)
-    if p != 0 { unsafe { discard pthread_mutex_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
-    p
+    if !p.is_null() { unsafe { discard pthread_mutex_init(p.raw(), 0.as(Ptr[CVoid])) } }
+    OsMuHandle.from(p.raw())
 }
 
 @target(os = "macos")
-pub fn os_mu_free(mu Int) {
-    if mu != 0 {
-        unsafe { discard pthread_mutex_destroy(mu.as(MutPtr[CVoid])) }
-        os_free(mu)
+fn os_mu_free(mu OsMuHandle) {
+    if !mu.is_null() {
+        unsafe { discard pthread_mutex_destroy(mu.raw()) }
+        os_free(SyncRawPtr.from(mu.raw()))
     }
 }
 
 @target(os = "macos")
-pub fn os_mu_lock(mu Int) {
-    if mu != 0 { unsafe { discard pthread_mutex_lock(mu.as(MutPtr[CVoid])) } }
+fn os_mu_lock(mu OsMuHandle) {
+    if !mu.is_null() { unsafe { discard pthread_mutex_lock(mu.raw()) } }
 }
 
 @target(os = "macos")
-pub fn os_mu_trylock(mu Int) Bool {
-    if mu == 0 { return false }
-    unsafe { pthread_mutex_trylock(mu.as(MutPtr[CVoid])) == 0i32 }
+fn os_mu_trylock(mu OsMuHandle) Bool {
+    if mu.is_null() { return false }
+    unsafe { pthread_mutex_trylock(mu.raw()) == 0i32 }
 }
 
 @target(os = "macos")
-pub fn os_mu_unlock(mu Int) {
-    if mu != 0 { unsafe { discard pthread_mutex_unlock(mu.as(MutPtr[CVoid])) } }
+fn os_mu_unlock(mu OsMuHandle) {
+    if !mu.is_null() { unsafe { discard pthread_mutex_unlock(mu.raw()) } }
 }
 
 @target(os = "macos")
-pub fn os_cv_alloc() Int {
+fn os_cv_alloc() OsCvHandle {
     let p = os_alloc_zero(64)
-    if p != 0 { unsafe { discard pthread_cond_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
-    p
+    if !p.is_null() { unsafe { discard pthread_cond_init(p.raw(), 0.as(Ptr[CVoid])) } }
+    OsCvHandle.from(p.raw())
 }
 
 @target(os = "macos")
-pub fn os_cv_free(cv Int) {
-    if cv != 0 {
-        unsafe { discard pthread_cond_destroy(cv.as(MutPtr[CVoid])) }
-        os_free(cv)
+fn os_cv_free(cv OsCvHandle) {
+    if !cv.is_null() {
+        unsafe { discard pthread_cond_destroy(cv.raw()) }
+        os_free(SyncRawPtr.from(cv.raw()))
     }
 }
 
 @target(os = "macos")
-pub fn os_cv_wait(cv Int, mu Int) {
-    if cv != 0 && mu != 0 {
-        unsafe { discard pthread_cond_wait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid])) }
+fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
+    if !cv.is_null() && !mu.is_null() {
+        unsafe { discard pthread_cond_wait(cv.raw(), mu.raw()) }
     }
 }
 
 @target(os = "macos")
-pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
-    if cv == 0 || mu == 0 { return false }
+fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
+    if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
     var ts = OsTimespec { sec = 0, nsec = 0 }
     unsafe { discard clock_gettime(0i32, mut_ptr_of(ts)) }
@@ -318,25 +400,25 @@ pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
     let carry = if sum_ns >= 1000000000 { 1 } else { 0 }
     let final_ns = if carry != 0 { wrapping { sum_ns - 1000000000 } } else { sum_ns }
     var dl = OsTimespec { sec = wrapping { ts.sec + ms / 1000 + carry }, nsec = final_ns }
-    let rc = unsafe { pthread_cond_timedwait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), mut_ptr_of(dl).as(Ptr[OsTimespec])) }
+    let rc = unsafe { pthread_cond_timedwait(cv.raw(), mu.raw(), mut_ptr_of(dl).as(Ptr[OsTimespec])) }
     rc != 60i32
 }
 
 @target(os = "macos")
-pub fn os_cv_signal(cv Int) {
-    if cv != 0 { unsafe { discard pthread_cond_signal(cv.as(MutPtr[CVoid])) } }
+fn os_cv_signal(cv OsCvHandle) {
+    if !cv.is_null() { unsafe { discard pthread_cond_signal(cv.raw()) } }
 }
 
 @target(os = "macos")
-pub fn os_cv_broadcast(cv Int) {
-    if cv != 0 { unsafe { discard pthread_cond_broadcast(cv.as(MutPtr[CVoid])) } }
+fn os_cv_broadcast(cv OsCvHandle) {
+    if !cv.is_null() { unsafe { discard pthread_cond_broadcast(cv.raw()) } }
 }
 
 @target(os = "macos")
-pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
+fn os_thread_spawn(entry OsThreadFnPtr, arg SyncRawPtr) ThreadHandle {
     if !os_thread_try_acquire_slot() { return NULL_THREAD }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
-    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.raw(), arg.raw()) }
     let raw_id = tid.raw().as(Int)
     if rc != 0i32 || raw_id == 0 {
         os_thread_release_slot()
@@ -391,13 +473,13 @@ pure fn linux_sys_futex_nr() Int { 202 }
 pure fn linux_sys_futex_nr() Int { 98 }
 
 @target(os = "linux")
-fn linux_futex_wait(word_addr Int, expected Int, ts_ptr Int) Int {
-    unsafe { syscall(linux_sys_futex_nr(), word_addr, 128, expected, ts_ptr, 0, 0) }
+fn linux_futex_wait(word_addr MutPtr[Int], expected Int, ts_ptr Ptr[OsTimespec]) Int {
+    unsafe { syscall(linux_sys_futex_nr(), word_addr.as(Int), 128, expected, ts_ptr.as(Int), 0, 0) }
 }
 
 @target(os = "linux")
-fn linux_futex_wake(word_addr Int, count Int) Int {
-    unsafe { syscall(linux_sys_futex_nr(), word_addr, 129, count, 0, 0, 0) }
+fn linux_futex_wake(word_addr MutPtr[Int], count Int) Int {
+    unsafe { syscall(linux_sys_futex_nr(), word_addr.as(Int), 129, count, 0, 0, 0) }
 }
 
 @target(os = "linux")
@@ -422,15 +504,15 @@ pub fn os_mono_ms() Int {
 }
 
 @target(os = "linux")
-pub fn os_mu_alloc() Int { os_alloc_zero(8) }
+fn os_mu_alloc() OsMuHandle { OsMuHandle.from(os_alloc_zero(8).raw()) }
 
 @target(os = "linux")
-pub fn os_mu_free(mu Int) { os_free(mu) }
+fn os_mu_free(mu OsMuHandle) { os_free(SyncRawPtr.from(mu.raw())) }
 
 @target(os = "linux")
-pub fn os_mu_lock(mu Int) {
-    if mu == 0 { return }
-    let p = mu.as(MutPtr[Int])
+fn os_mu_lock(mu OsMuHandle) {
+    if mu.is_null() { return }
+    let p = mu.raw().as(MutPtr[Int])
     if unsafe { atomic_cas_raw(p, 0, 1, 4, 4) } { return }
     while true {
         let cur = unsafe { atomic_load_raw(p, 4) }
@@ -438,75 +520,80 @@ pub fn os_mu_lock(mu Int) {
             if unsafe { atomic_cas_raw(p, 0, 2, 4, 4) } { return }
         } else {
             if cur == 1 { discard unsafe { atomic_cas_raw(p, 1, 2, 4, 4) } }
-            discard linux_futex_wait(mu, 2, 0)
+            discard linux_futex_wait(p, 2, 0.as(Ptr[OsTimespec]))
         }
     }
 }
 
 @target(os = "linux")
-pub fn os_mu_trylock(mu Int) Bool {
-    if mu == 0 { return false }
-    unsafe { atomic_cas_raw(mu.as(MutPtr[Int]), 0, 1, 4, 4) }
+fn os_mu_trylock(mu OsMuHandle) Bool {
+    if mu.is_null() { return false }
+    unsafe { atomic_cas_raw(mu.raw().as(MutPtr[Int]), 0, 1, 4, 4) }
 }
 
 @target(os = "linux")
-pub fn os_mu_unlock(mu Int) {
-    if mu == 0 { return }
-    if unsafe { atomic_xchg_raw(mu.as(MutPtr[Int]), 0, 4) } == 2 {
-        discard linux_futex_wake(mu, 1)
+fn os_mu_unlock(mu OsMuHandle) {
+    if mu.is_null() { return }
+    let p = mu.raw().as(MutPtr[Int])
+    if unsafe { atomic_xchg_raw(p, 0, 4) } == 2 {
+        discard linux_futex_wake(p, 1)
     }
 }
 
 @target(os = "linux")
-pub fn os_cv_alloc() Int { os_alloc_zero(8) }
+fn os_cv_alloc() OsCvHandle { OsCvHandle.from(os_alloc_zero(8).raw()) }
 
 @target(os = "linux")
-pub fn os_cv_free(cv Int) { os_free(cv) }
+fn os_cv_free(cv OsCvHandle) { os_free(SyncRawPtr.from(cv.raw())) }
 
 @target(os = "linux")
-pub fn os_cv_wait(cv Int, mu Int) {
-    if cv == 0 || mu == 0 { return }
-    let seq = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) } & 2147483647
+fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
+    if cv.is_null() || mu.is_null() { return }
+    let p = cv.raw().as(MutPtr[Int])
+    let seq = unsafe { atomic_load_raw(p, 4) } & 2147483647
     os_mu_unlock(mu)
-    discard linux_futex_wait(cv, seq, 0)
+    discard linux_futex_wait(p, seq, 0.as(Ptr[OsTimespec]))
     os_mu_lock(mu)
 }
 
 @target(os = "linux")
-pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
-    if cv == 0 || mu == 0 { return false }
+fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
+    if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    let seq = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) } & 2147483647
+    let p = cv.raw().as(MutPtr[Int])
+    let seq = unsafe { atomic_load_raw(p, 4) } & 2147483647
     var rel = OsTimespec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
     os_mu_unlock(mu)
-    let r = linux_futex_wait(cv, seq, mut_ptr_of(rel).as(Int))
+    let r = linux_futex_wait(p, seq, mut_ptr_of(rel).as(Ptr[OsTimespec]))
     os_mu_lock(mu)
     r != -110
 }
 
 @target(os = "linux")
-pub fn os_cv_signal(cv Int) {
-    if cv != 0 {
-        let cur = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) }
-        unsafe { atomic_store_raw(cv.as(MutPtr[Int]), wrapping { cur + 1 } & 2147483647, 4) }
-        discard linux_futex_wake(cv, 1)
+fn os_cv_signal(cv OsCvHandle) {
+    if !cv.is_null() {
+        let p = cv.raw().as(MutPtr[Int])
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        unsafe { atomic_store_raw(p, wrapping { cur + 1 } & 2147483647, 4) }
+        discard linux_futex_wake(p, 1)
     }
 }
 
 @target(os = "linux")
-pub fn os_cv_broadcast(cv Int) {
-    if cv != 0 {
-        let cur = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) }
-        unsafe { atomic_store_raw(cv.as(MutPtr[Int]), wrapping { cur + 1 } & 2147483647, 4) }
-        discard linux_futex_wake(cv, 2147483647)
+fn os_cv_broadcast(cv OsCvHandle) {
+    if !cv.is_null() {
+        let p = cv.raw().as(MutPtr[Int])
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        unsafe { atomic_store_raw(p, wrapping { cur + 1 } & 2147483647, 4) }
+        discard linux_futex_wake(p, 2147483647)
     }
 }
 
 @target(os = "linux")
-pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
+fn os_thread_spawn(entry OsThreadFnPtr, arg SyncRawPtr) ThreadHandle {
     if !os_thread_try_acquire_slot() { return NULL_THREAD }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
-    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.raw(), arg.raw()) }
     let raw_id = tid.raw().as(Int)
     if rc != 0i32 || raw_id == 0 {
         os_thread_release_slot()
@@ -593,69 +680,69 @@ pub fn os_sleep_ms(ms Int) {
 pub fn os_mono_ms() Int { unsafe { GetTickCount64().wrapping_as(Int) } }
 
 @target(os = "windows")
-pub fn os_mu_alloc() Int {
+fn os_mu_alloc() OsMuHandle {
     let p = os_alloc_zero(16)
-    if p != 0 { unsafe { InitializeSRWLock(p.as(MutPtr[CVoid])) } }
-    p
+    if !p.is_null() { unsafe { InitializeSRWLock(p.raw()) } }
+    OsMuHandle.from(p.raw())
 }
 
 @target(os = "windows")
-pub fn os_mu_free(mu Int) { os_free(mu) }
+fn os_mu_free(mu OsMuHandle) { os_free(SyncRawPtr.from(mu.raw())) }
 
 @target(os = "windows")
-pub fn os_mu_lock(mu Int) {
-    if mu != 0 { unsafe { AcquireSRWLockExclusive(mu.as(MutPtr[CVoid])) } }
+fn os_mu_lock(mu OsMuHandle) {
+    if !mu.is_null() { unsafe { AcquireSRWLockExclusive(mu.raw()) } }
 }
 
 @target(os = "windows")
-pub fn os_mu_trylock(mu Int) Bool {
-    if mu == 0 { return false }
-    unsafe { TryAcquireSRWLockExclusive(mu.as(MutPtr[CVoid])) != 0u8 }
+fn os_mu_trylock(mu OsMuHandle) Bool {
+    if mu.is_null() { return false }
+    unsafe { TryAcquireSRWLockExclusive(mu.raw()) != 0u8 }
 }
 
 @target(os = "windows")
-pub fn os_mu_unlock(mu Int) {
-    if mu != 0 { unsafe { ReleaseSRWLockExclusive(mu.as(MutPtr[CVoid])) } }
+fn os_mu_unlock(mu OsMuHandle) {
+    if !mu.is_null() { unsafe { ReleaseSRWLockExclusive(mu.raw()) } }
 }
 
 @target(os = "windows")
-pub fn os_cv_alloc() Int {
+fn os_cv_alloc() OsCvHandle {
     let p = os_alloc_zero(16)
-    if p != 0 { unsafe { InitializeConditionVariable(p.as(MutPtr[CVoid])) } }
-    p
+    if !p.is_null() { unsafe { InitializeConditionVariable(p.raw()) } }
+    OsCvHandle.from(p.raw())
 }
 
 @target(os = "windows")
-pub fn os_cv_free(cv Int) { os_free(cv) }
+fn os_cv_free(cv OsCvHandle) { os_free(SyncRawPtr.from(cv.raw())) }
 
 @target(os = "windows")
-pub fn os_cv_wait(cv Int, mu Int) {
-    if cv != 0 && mu != 0 {
-        unsafe { discard SleepConditionVariableSRW(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), 4294967295u32, 0u32) }
+fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
+    if !cv.is_null() && !mu.is_null() {
+        unsafe { discard SleepConditionVariableSRW(cv.raw(), mu.raw(), 4294967295u32, 0u32) }
     }
 }
 
 @target(os = "windows")
-pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
-    if cv == 0 || mu == 0 { return false }
+fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
+    if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    unsafe { SleepConditionVariableSRW(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), ms.as(UInt32), 0u32) != 0i32 }
+    unsafe { SleepConditionVariableSRW(cv.raw(), mu.raw(), ms.as(UInt32), 0u32) != 0i32 }
 }
 
 @target(os = "windows")
-pub fn os_cv_signal(cv Int) {
-    if cv != 0 { unsafe { WakeConditionVariable(cv.as(MutPtr[CVoid])) } }
+fn os_cv_signal(cv OsCvHandle) {
+    if !cv.is_null() { unsafe { WakeConditionVariable(cv.raw()) } }
 }
 
 @target(os = "windows")
-pub fn os_cv_broadcast(cv Int) {
-    if cv != 0 { unsafe { WakeAllConditionVariable(cv.as(MutPtr[CVoid])) } }
+fn os_cv_broadcast(cv OsCvHandle) {
+    if !cv.is_null() { unsafe { WakeAllConditionVariable(cv.raw()) } }
 }
 
 @target(os = "windows")
-pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
+fn os_thread_spawn(entry OsThreadFnPtr, arg SyncRawPtr) ThreadHandle {
     if !os_thread_try_acquire_slot() { return NULL_THREAD }
-    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
+    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.raw(), arg.raw(), 0u32, 0.as(MutPtr[UInt32])) }
     let raw_id = h.raw().as(Int)
     if raw_id == 0 {
         os_thread_release_slot()

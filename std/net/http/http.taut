@@ -3,6 +3,7 @@
 // multi-worker OS thread pool, O(n) TextBuilder, Keep-Alive & Chunked encoding,
 // with zero Perceus memory leaks (`live_objects == 0`).
 
+import std.core as ops
 import std.core as types
 import std.text
 import std.text as builder
@@ -539,7 +540,7 @@ pure fn http_unfold_header_value(
     (http_trim_ows(tb.finish()), next_pos)
 }
 
-pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Option[(HttpResponse, Int)] {
+pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Option[(HttpResponse, Int)] {
     let raw_len = raw.len()
     let hend = find_header_end_bytes(raw)
     if hend < 0 || raw_len - hend < 4 {
@@ -1367,6 +1368,7 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
     var rbuf = bytes_new(8192)
     var served = 0
     var alive = true
+    var need_staged_close = false
     while alive && (max_requests <= 0 || served < max_requests) {
         var parsed HttpParseResult = Incomplete
         if rbuf.len() > 0 {
@@ -1383,13 +1385,22 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
                 let wn = http_write_all_bytes(fd, wire)
                 served = wrapping_add(served, 1)
                 if wn < 0 || !res.keep_alive {
+                    if wn >= 0 && !res.keep_alive {
+                        need_staged_close = true
+                    }
+                    alive = false
+                } else if max_requests > 0 && served >= max_requests {
+                    need_staged_close = true
                     alive = false
                 } else {
                     rbuf = http_bytes_tail(rbuf, consumed)
                 }
             }
             BadRequest(reason) => {
-                discard http_write_all_bytes(fd, text_to_bytes(http_bad_request_wire(reason)))
+                let bwn = http_write_all_bytes_bounded(fd, text_to_bytes(http_bad_request_wire(reason)), 200)
+                if bwn >= 0 {
+                    need_staged_close = true
+                }
                 alive = false
             }
             Incomplete => {
@@ -1402,7 +1413,11 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
             }
         }
     }
-    net_close(fd)
+    if need_staged_close {
+        http_staged_close_fd(fd, HTTP_STAGED_CLOSE_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+    } else {
+        discard net_close(fd)
+    }
     served
 }
 
@@ -1455,6 +1470,7 @@ fn http_serve_conn_draining(
     var rbuf = bytes_new(8192)
     var served = 0
     var alive = true
+    var need_staged_close = false
     while alive {
         var parsed HttpParseResult = Incomplete
         if rbuf.len() > 0 {
@@ -1482,13 +1498,19 @@ fn http_serve_conn_draining(
                 discard in_flight.fetch_sub(1, sync.ORDER_SEQ_CST)
                 served = wrapping_add(served, 1)
                 if wn < 0 || !res.keep_alive || draining.load(sync.ORDER_ACQUIRE) != 0 {
+                    if wn >= 0 {
+                        need_staged_close = true
+                    }
                     alive = false
                 } else {
                     rbuf = http_bytes_tail(rbuf, consumed)
                 }
             }
             BadRequest(reason) => {
-                discard http_write_all_bytes_bounded(fd, text_to_bytes(http_bad_request_wire(reason)), 200)
+                let bwn = http_write_all_bytes_bounded(fd, text_to_bytes(http_bad_request_wire(reason)), 200)
+                if bwn >= 0 {
+                    need_staged_close = true
+                }
                 alive = false
             }
             Incomplete => {
@@ -1527,7 +1549,19 @@ fn http_serve_conn_draining(
             }
         }
     }
-    net_close(fd)
+    if need_staged_close {
+        var sc_wait = HTTP_STAGED_CLOSE_WAIT_MS
+        if draining.load(sync.ORDER_ACQUIRE) != 0 {
+            let dl = drain_deadline.load(sync.ORDER_ACQUIRE)
+            if dl > 0 {
+                let rem = dl - time_now_ms()
+                sc_wait = if rem <= 0 { 0 } else if rem < sc_wait { rem } else { sc_wait }
+            }
+        }
+        http_staged_close_fd(fd, sc_wait, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+    } else {
+        discard net_close(fd)
+    }
     served
 }
 
@@ -1815,6 +1849,7 @@ pub fn http_serve_multiplexed(
                         }
                     }
                     // Process all complete pipelined / Keep-Alive HTTP/1.1 requests buffered for this fd
+                    var need_staged_close = false
                     var draining = true
                     while draining && !should_close {
                         match parse_http_request_bytes_strict(conn_bufs[slot]) {
@@ -1828,17 +1863,23 @@ pub fn http_serve_multiplexed(
                                 let wn = http_write_all_bytes_bounded(tok, wire, 200)
                                 served = wrapping_add(served, 1)
                                 if wn < 0 || !res.keep_alive {
+                                    if wn >= 0 && !res.keep_alive {
+                                        need_staged_close = true
+                                    }
                                     should_close = true
                                 } else {
                                     conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                 }
                             }
                             BadRequest(reason) => {
-                                discard http_write_all_bytes_bounded(
+                                let bwn = http_write_all_bytes_bounded(
                                     tok,
                                     text_to_bytes(http_bad_request_wire(reason)),
                                     200
                                 )
+                                if bwn >= 0 {
+                                    need_staged_close = true
+                                }
                                 should_close = true
                             }
                             Incomplete => {
@@ -1848,7 +1889,11 @@ pub fn http_serve_multiplexed(
                     }
                     if should_close {
                         reactor_del(rfd, tok)
-                        net_close(tok)
+                        if need_staged_close {
+                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                        } else {
+                            discard net_close(tok)
+                        }
                         let last = len(conn_fds) - 1
                         if slot < last {
                             let moved_fd = conn_fds[last]
@@ -1953,6 +1998,7 @@ fn http_reuseport_worker(
                             reading = false
                         }
                     }
+                    var need_staged_close = false
                     var draining = true
                     while draining && !should_close {
                         match parse_http_request_bytes_strict(conn_bufs[slot]) {
@@ -1966,17 +2012,23 @@ fn http_reuseport_worker(
                                 let wn = http_write_all_bytes_bounded(tok, wire, 200)
                                 local_served = wrapping_add(local_served, 1)
                                 if wn < 0 || !res.keep_alive {
+                                    if wn >= 0 && !res.keep_alive {
+                                        need_staged_close = true
+                                    }
                                     should_close = true
                                 } else {
                                     conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                 }
                             }
                             BadRequest(reason) => {
-                                discard http_write_all_bytes_bounded(
+                                let bwn = http_write_all_bytes_bounded(
                                     tok,
                                     text_to_bytes(http_bad_request_wire(reason)),
                                     200
                                 )
+                                if bwn >= 0 {
+                                    need_staged_close = true
+                                }
                                 should_close = true
                             }
                             Incomplete => {
@@ -1986,7 +2038,11 @@ fn http_reuseport_worker(
                     }
                     if should_close {
                         reactor_del(wrfd, tok)
-                        net_close(tok)
+                        if need_staged_close {
+                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                        } else {
+                            discard net_close(tok)
+                        }
                         let last = len(conn_fds) - 1
                         if slot < last {
                             let moved_fd = conn_fds[last]
@@ -2134,6 +2190,7 @@ pub fn http_serve_sharded(
                                     reading = false
                                 }
                             }
+                            var need_staged_close = false
                             var draining = true
                             while draining && !should_close {
                                 match parse_http_request_bytes_strict(conn_bufs[slot]) {
@@ -2147,17 +2204,23 @@ pub fn http_serve_sharded(
                                         let wn = http_write_all_bytes_bounded(tok, wire, 200)
                                         local_served = wrapping_add(local_served, 1)
                                         if wn < 0 || !res.keep_alive {
+                                            if wn >= 0 && !res.keep_alive {
+                                                need_staged_close = true
+                                            }
                                             should_close = true
                                         } else {
                                             conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                         }
                                     }
                                     BadRequest(reason) => {
-                                        discard http_write_all_bytes_bounded(
+                                        let bwn = http_write_all_bytes_bounded(
                                             tok,
                                             text_to_bytes(http_bad_request_wire(reason)),
                                             200
                                         )
+                                        if bwn >= 0 {
+                                            need_staged_close = true
+                                        }
                                         should_close = true
                                     }
                                     Incomplete => {
@@ -2167,7 +2230,15 @@ pub fn http_serve_sharded(
                             }
                             if should_close {
                                 reactor_del(wrfd, tok)
-                                net_close(tok)
+                                if need_staged_close {
+                                    http_staged_close_fd(
+                                        tok,
+                                        HTTP_STAGED_CLOSE_MUX_WAIT_MS,
+                                        HTTP_STAGED_CLOSE_DRAIN_BYTES
+                                    )
+                                } else {
+                                    discard net_close(tok)
+                                }
                                 let last = len(conn_fds) - 1
                                 if slot < last {
                                     let moved_fd = conn_fds[last]
@@ -2292,12 +2363,16 @@ pub fn http_serve_multiplexed_hardened(
                     let cfd = net_tcp_accept(lfd)
                     if cfd >= 0 {
                         if len(conn_fds) >= limits.max_connections {
-                            discard http_write_all_bytes_bounded(
+                            let wn503 = http_write_all_bytes_bounded(
                                 cfd,
                                 text_to_bytes("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"),
                                 200
                             )
-                            net_close(cfd)
+                            if wn503 >= 0 {
+                                http_staged_close_fd(cfd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                            } else {
+                                discard net_close(cfd)
+                            }
                             evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                         } else {
                             net_set_nonblocking(cfd, true)
@@ -2323,6 +2398,7 @@ pub fn http_serve_multiplexed_hardened(
                 }
                 if slot >= 0 {
                     var should_close = false
+                    var need_staged_close = false
                     var reading = true
                     while reading && !should_close {
                         let chunk = net_read(tok, 8192)
@@ -2331,19 +2407,25 @@ pub fn http_serve_multiplexed_hardened(
                             conn_last_ms[slot] = now_ms
                             let blen = conn_bufs[slot].len()
                             if blen > limits.max_buf_bytes {
-                                discard http_write_all_bytes_bounded(
+                                let wn413 = http_write_all_bytes_bounded(
                                     tok,
                                     text_to_bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large"),
                                     200
                                 )
+                                if wn413 >= 0 {
+                                    need_staged_close = true
+                                }
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
                             } else if find_header_end_bytes(conn_bufs[slot]) < 0 && blen > limits.max_header_bytes {
-                                discard http_write_all_bytes_bounded(
+                                let wn431 = http_write_all_bytes_bounded(
                                     tok,
                                     text_to_bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!"),
                                     200
                                 )
+                                if wn431 >= 0 {
+                                    need_staged_close = true
+                                }
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
                             }
@@ -2368,17 +2450,23 @@ pub fn http_serve_multiplexed_hardened(
                                 served = wrapping_add(served, 1)
                                 conn_last_ms[slot] = now_ms
                                 if wn < 0 || !res.keep_alive {
+                                    if wn >= 0 && !res.keep_alive {
+                                        need_staged_close = true
+                                    }
                                     should_close = true
                                 } else {
                                     conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                 }
                             }
                             BadRequest(reason) => {
-                                discard http_write_all_bytes_bounded(
+                                let bwn = http_write_all_bytes_bounded(
                                     tok,
                                     text_to_bytes(http_bad_request_wire(reason)),
                                     200
                                 )
+                                if bwn >= 0 {
+                                    need_staged_close = true
+                                }
                                 should_close = true
                             }
                             Incomplete => {
@@ -2388,7 +2476,11 @@ pub fn http_serve_multiplexed_hardened(
                     }
                     if should_close {
                         reactor_del(rfd, tok)
-                        net_close(tok)
+                        if need_staged_close {
+                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                        } else {
+                            discard net_close(tok)
+                        }
                         let last = len(conn_fds) - 1
                         if slot < last {
                             conn_fds[slot] = conn_fds[last]
@@ -2448,23 +2540,44 @@ pub fn http_serve_multiplexed_hardened(
 // =========================================================================
 
 pub record HttpConn {
-    pub fd       Int
-    pub host     Text
-    pub buf      Text
-    pub rx_bytes Option[Bytes] = None
+    pub fd         Int
+    pub host       Text
+    pub buf        Text
+    pub rx_bytes   Option[Bytes] = None
+    pub open_state Option[AtomicInt] = None
 }
 
 pub fn http_connect(host_port Text) Result[HttpConn, Text] {
-    let fd = net_tcp_connect(host_port)
-    if fd < 0 {
-        Err("failed to connect to " ++ host_port)
-    } else {
-        net_set_nodelay(fd, true)
-        Ok(HttpConn { fd, host = host_port, buf = "", rx_bytes = None })
-    }
+    HttpConn.connect(host_port)
 }
 
 impl HttpConn {
+    /// Opens a persistent HTTP/1.1 TCP connection with deterministic RAII `ops.Drop`.
+    pub fn connect(host_port Text) Result[HttpConn, Text] {
+        let fd = net_tcp_connect(host_port)
+        if fd < 0 {
+            Err("failed to connect to " ++ host_port)
+        } else {
+            net_set_nodelay(fd, true)
+            Ok(HttpConn {
+                    fd,
+                    host = host_port,
+                    buf = "",
+                    rx_bytes = None,
+                    open_state = Some(atomic_new(1)),
+            })
+        }
+    }
+
+    pub fn is_open(self) Bool {
+        if self.fd < 0 {
+            return false
+        }
+        match self.open_state {
+            Some(st) => atomic_load(st, 2) != 0
+            None => true
+        }
+    }
     /// Binary-safe HTTP/1.1 request/response exchange preserving arbitrary `Bytes` (including NUL bytes).
     pub fn send_request_bytes(
         inout self,
@@ -2476,9 +2589,8 @@ impl HttpConn {
     ) Result[HttpResponse, Text] {
         let wire = encode_http_request_bytes(method, self.host, target, headers, body, keep_alive)
         let wn = http_write_all_bytes(self.fd, wire)
-        if wn < 0 {
-            return Err("write failed")
-        }
+        let write_failed = wn < 0
+        let read_start_ms = if write_failed { time_now_ms() } else { 0 }
         let is_head = ascii_eq_ignore_case(method, "HEAD")
         // Single canonical leftover receive buffer: prefer `rx_bytes` (binary-safe) and only
         // migrate legacy `buf` when `rx_bytes` is `None`, never duplicating pipelined bytes!
@@ -2498,20 +2610,39 @@ impl HttpConn {
                 }
             }
         }
+        // RFC 9112 §9.6: Even if writing the request failed mid-upload (`EPIPE`/`ECONNRESET`),
+        // drain any early server response (`400`/`413`/`431`) already buffered on the receive half
+        // before reporting `Err("write failed")`.
         while true {
             if rbuf.len() > 0 {
                 match parse_http_response_bytes_ex(rbuf, false, is_head) {
                     Some((res, consumed)) => {
-                        let tail = http_bytes_tail(rbuf, consumed)
-                        if tail.len() > 0 {
-                            self.rx_bytes = Some(tail)
-                        } else {
+                        if write_failed {
                             self.rx_bytes = None
+                        } else {
+                            let tail = http_bytes_tail(rbuf, consumed)
+                            if tail.len() > 0 {
+                                self.rx_bytes = Some(tail)
+                            } else {
+                                self.rx_bytes = None
+                            }
                         }
                         self.buf = ""
                         return Ok(res)
                     }
                     None => {}
+                }
+            }
+            if write_failed {
+                let elapsed = time_now_ms().wrapping_sub(read_start_ms)
+                if elapsed < 0 || elapsed >= 500 {
+                    break
+                }
+                let rem = 500 - elapsed
+                let wait_ms = if rem > 250 { 250 } else { rem }
+                let pr = os_net.poll_readable(self.fd, wait_ms)
+                if pr <= 0 {
+                    break
                 }
             }
             let chunk = net_read(self.fd, 16384)
@@ -2526,9 +2657,25 @@ impl HttpConn {
                         None => {}
                     }
                 }
+                if write_failed {
+                    return Err("write failed")
+                }
                 return Err("unexpected EOF while reading HTTP response")
             }
             rbuf = bytes_append(rbuf, chunk)
+        }
+        if rbuf.len() > 0 {
+            match parse_http_response_bytes_ex(rbuf, true, is_head) {
+                Some((res, _)) => {
+                    self.rx_bytes = None
+                    self.buf = ""
+                    return Ok(res)
+                }
+                None => {}
+            }
+        }
+        if write_failed {
+            return Err("write failed")
         }
         Err("unreachable")
     }
@@ -2559,7 +2706,36 @@ impl HttpConn {
     }
 
     pub fn close(self) {
-        net_close(self.fd)
+        if self.fd < 0 {
+            return
+        }
+        match self.open_state {
+            Some(st) => {
+                if atomic_swap(st, 0, 3) != 0 {
+                    net_close(self.fd)
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+impl ops.Drop for HttpConn {
+    fn drop(inout self) {
+        if self.fd < 0 {
+            return
+        }
+        match self.open_state {
+            Some(st) => {
+                if atomic_swap(st, 0, 3) != 0 {
+                    net_close(self.fd)
+                }
+            }
+            None => {
+                net_close(self.fd)
+                self.fd = -1
+            }
+        }
     }
 }
 
