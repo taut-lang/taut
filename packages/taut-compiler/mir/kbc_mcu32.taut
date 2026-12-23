@@ -1,0 +1,435 @@
+// packages/taut-compiler/mir/kbc_mcu32.taut
+// 32-Bit Freestanding MCU (`riscv32`, `thumbv7em` Cortex-M4, `arm32`, `xtensa`, `wasm32`)
+// Target-Width Predicates, Section/Alignment Validators, Static `.rodata`/`.data`/`.bss`
+// Data Blob Helpers, POD Stride Layout, and KBC v1 Section Trailer Serialization.
+
+import std.text
+
+/// Returns target pointer width in bytes (`4` for 32-bit targets, `8` for 64-bit targets).
+pub pure fn kbc_target_ptr_bytes(target_triple Text) Int
+    ensures result == 4 || result == 8
+{
+    if target_triple.is_empty() {
+        return 8
+    }
+    if MirType.target_ptr_bits(target_triple) == 32
+        || target_triple.contains("rv32")
+        || target_triple.contains("esp32")
+        || target_triple == "wasm" {
+        4
+    } else {
+        8
+    }
+}
+
+/// Returns `true` iff `target_triple` names a 32-bit architecture (`ptr_bytes == 4`).
+pub pure fn kbc_target_is_32bit(target_triple Text) Bool {
+    kbc_target_ptr_bytes(target_triple) == 4
+}
+
+/// Returns `true` iff `target_triple` names a bare-metal 32-bit MCU target (RV32/ARM32/Thumb/Cortex-M/Xtensa).
+pub pure fn kbc_target_is_mcu32(target_triple Text) Bool {
+    kbc_target_is_32bit(target_triple)
+        && !target_triple.contains("wasm")
+        && !target_triple.contains("i386")
+        && !target_triple.contains("i686")
+}
+
+/// Returns `true` iff `target_triple` supports native IEEE-754 `f64` codegen in Kova.
+/// 32-bit MCU targets (`riscv32*`, `arm32*`, `thumbv7*`, `cortex-m*`, `xtensa*`) fail closed on `f64`.
+pub pure fn kbc_target_supports_f64(target_triple Text) Bool {
+    !kbc_target_is_mcu32(target_triple)
+}
+
+/// Returns `true` iff `target_triple` supports hardware `f32` arithmetic in Kova.
+/// Soft-float 32-bit MCUs (`riscv32imac`, `riscv32`, `thumbv7m`, `thumbv7em`, `cortex-m4`, `arm32`) fail closed.
+pub pure fn kbc_target_supports_f32(target_triple Text) Bool {
+    if !kbc_target_is_mcu32(target_triple) {
+        return true
+    }
+    target_triple.contains("riscv32imaf") || target_triple.contains("riscv32g")
+}
+
+/// Validates a power-of-2 static data blob alignment in `[1, 4096]`.
+pub pure fn mir_is_valid_blob_align(align Int) Bool
+    ensures result == (align >= 1 && align <= 4096 && (align & (align - 1)) == 0)
+{
+    align >= 1 && align <= 4096 && (align & (align - 1)) == 0
+}
+
+pure fn mir_is_section_ident_byte(b Int) Bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9')
+        || b.match(b'.' | b'_' | b'-')
+}
+
+/// Fail-closed ELF/object custom section name validator enforcing syntax, reserved names, and W^X separation.
+/// Empty `""` denotes the target's default section (`.text` for functions; `.rodata`/`.data`/`.bss` for blobs).
+pub pure fn mir_is_valid_section_name(sec Text, is_code Bool) Bool {
+    if sec.is_empty() {
+        return true
+    }
+    let n = sec.len()
+    if n < 2 || n > 64 || sec.byte_at(0) != b'.' || sec.contains("..") {
+        return false
+    }
+    var i = 0
+    while i < n {
+        if !mir_is_section_ident_byte(sec.byte_at(i)) {
+            return false
+        }
+        i = mir_inc(i)
+    }
+    if sec.match(
+        ".symtab" | ".strtab" | ".shstrtab" | ".dynamic" | ".dynsym" | ".dynstr" | ".rela.text" | ".rel.text"
+        | ".rela.rodata" | ".rel.rodata" | ".rela.data" | ".rel.data"
+    ) {
+        return false
+    }
+    if is_code {
+        if sec.starts_with(".rodata") || sec.starts_with(".data") || sec.starts_with(".bss")
+            || sec.starts_with(".sdata") || sec.starts_with(".sbss") || sec.starts_with(".tdata")
+            || sec.starts_with(".tbss") {
+            return false
+        }
+    } else if sec.starts_with(".text") {
+        return false
+    }
+    true
+}
+
+/// Returns `true` for freestanding zero-extern inline MMIO, raw-pointer, and static-blob intrinsics.
+pub pure fn mir_is_freestanding_intrinsic(name Text) Bool {
+    if name.match(
+        "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_mmio_read8" | "__mir_mmio_read32"
+        | "__mir_ptr_read8" | "__mir_ptr_read32" | "__mir_ptr_write8" | "__mir_ptr_write32"
+    ) {
+        return true
+    }
+    name.starts_with("__mir_blob_") && name.len() > 11
+}
+
+/// Extracts `<name>` from a `__mir_blob_<name>` intrinsic symbol (empty string if not a blob intrinsic).
+pub pure fn mir_intrinsic_blob_name(name Text) Text {
+    if name.starts_with("__mir_blob_") && name.len() > 11 {
+        name[11..name.len()]
+    } else {
+        ""
+    }
+}
+
+impl MirType {
+    /// Returns `true` iff `self` is a scalar fitting in a single 32-bit GPR (`<= 32`-bit int, `Bool`, or `Unit`).
+    pub pure fn fits_32bit_word(self) Bool {
+        match self.kind {
+            MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => true
+            MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
+                | MirTypeKind.MtBytes => false
+        }
+    }
+}
+
+impl MirDataBlob {
+    /// Creates a read-only `.rodata` static byte blob (e.g. `@embed(...)` or `b"..."`).
+    pub pure fn rodata(name Text, bytes Bytes, align Int) MirDataBlob {
+        MirDataBlob.rodata_in_section(name, bytes, align, "")
+    }
+
+    /// Creates a read-only static byte blob placed in a custom ELF section (e.g. `".rodata.romfs"`).
+    pub pure fn rodata_in_section(name Text, bytes Bytes, align Int, section_name Text) MirDataBlob {
+        MirDataBlob { name = name, kind = MirDataKind.DkRodata, align = align, bytes = bytes, bss_size = 0, section_name = section_name }
+    }
+
+    /// Creates a NUL-terminated `.rodata` C string blob (`c"..."`) with optional custom section placement.
+    pub pure fn cstr_rodata(name Text, s Text, align Int, section_name Text) MirDataBlob {
+        let raw = s.to_bytes()
+        var out = Bytes.with_capacity(mir_inc(len(raw)))
+        out.append(raw)
+        out.push(0u8)
+        MirDataBlob.rodata_in_section(name, out, align, section_name)
+    }
+
+    /// Creates an initialized writable `.data` static blob with optional custom section placement.
+    pub pure fn mut_data(name Text, bytes Bytes, align Int, section_name Text) MirDataBlob {
+        MirDataBlob { name = name, kind = MirDataKind.DkData, align = align, bytes = bytes, bss_size = 0, section_name = section_name }
+    }
+
+    /// Creates a zero-initialized `.bss` (`SHT_NOBITS`) static reservation with optional custom section placement.
+    pub pure fn bss(name Text, bss_size Int, align Int, section_name Text) MirDataBlob {
+        MirDataBlob { name = name, kind = MirDataKind.DkBss, align = align, bytes = Bytes.with_capacity(0), bss_size = bss_size, section_name = section_name }
+    }
+}
+
+impl MirModule {
+    /// Registers a static data blob and returns its index in `self.data_blobs`.
+    pub pure fn add_data_blob(inout self, blob MirDataBlob) Int {
+        let idx = len(self.data_blobs)
+        self.data_blobs.push(blob)
+        idx
+    }
+
+    /// Convenience helper registering a `.rodata` (or custom-section `.rodata.*`) byte blob.
+    pub pure fn add_rodata_blob(inout self, name Text, bytes Bytes, align Int, section_name Text) Int {
+        self.add_data_blob(MirDataBlob.rodata_in_section(name, bytes, align, section_name))
+    }
+
+    /// Convenience helper registering a NUL-terminated `.rodata` C string blob.
+    pub pure fn add_cstr_blob(inout self, name Text, s Text, align Int, section_name Text) Int {
+        self.add_data_blob(MirDataBlob.cstr_rodata(name, s, align, section_name))
+    }
+
+    /// Looks up a registered `MirDataBlob` by symbol name.
+    pub pure fn find_data_blob(self, name Text) Option[Int] {
+        var i = 0
+        while i < len(self.data_blobs) {
+            if self.data_blobs[i].name == name {
+                return Some(i)
+            }
+            i = mir_inc(i)
+        }
+        None
+    }
+
+    /// Assigns a custom code section name (e.g. `".text.boot"`) to function `fn_name`.
+    pub pure fn set_fn_section(inout self, fn_name Text, section_name Text) Bool {
+        var i = 0
+        while i < len(self.funcs) {
+            if self.funcs[i].name == fn_name {
+                self.funcs[i].section_name = section_name
+                return true
+            }
+            i = mir_inc(i)
+        }
+        false
+    }
+
+    /// Returns `true` iff any function or data blob specifies a custom section name (`KBC_FLAG_WAVE7_META`).
+    pub pure fn has_custom_sections(self) Bool {
+        var fi = 0
+        while fi < len(self.funcs) {
+            if !self.funcs[fi].section_name.is_empty() {
+                return true
+            }
+            fi = mir_inc(fi)
+        }
+        var di = 0
+        while di < len(self.data_blobs) {
+            if !self.data_blobs[di].section_name.is_empty() {
+                return true
+            }
+            di = mir_inc(di)
+        }
+        false
+    }
+
+    /// Returns `Some(max_tag)` across all unit `OpEnumNew` instructions (`0..255`), or `None` if unused.
+    pub pure fn max_unit_enum_tag(self) Option[Int] {
+        var found = false
+        var max_t = 0
+        var fi = 0
+        while fi < len(self.funcs) {
+            let f = self.funcs[fi]
+            var bi = 0
+            while bi < len(f.blocks) {
+                let blk = f.blocks[bi]
+                var ii = 0
+                while ii < len(blk.insts) {
+                    let ins = blk.insts[ii]
+                    if ins.op.tag() == MirOpKind.OpEnumNew.tag()
+                        && len(ins.args) == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
+                        if !found || ins.imm_int > max_t {
+                            max_t = ins.imm_int
+                        }
+                        found = true
+                    }
+                    ii = mir_inc(ii)
+                }
+                bi = mir_inc(bi)
+            }
+            fi = mir_inc(fi)
+        }
+        if found { Some(max_t) } else { None }
+    }
+
+    pure fn type_key_fits_32bit_word(self, key Text) Bool {
+        if key.match("Unit" | "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "ISize" | "USize" | "Bool") {
+            return true
+        }
+        let didx = self.find_distinct(key)
+        didx >= 0 && didx < len(self.distincts) && self.distincts[didx].base_ty.fits_32bit_word()
+    }
+
+    /// Returns per-slot byte stride (`4` for 32-bit scalar-only PODs, `8` for 64-bit or pointer/i64-bearing PODs).
+    /// Using 8-byte stride when a 32-bit POD holds `Ptr`/64-bit fields keeps Kova's `mem_opt` DSE ranges disjoint.
+    pub pure fn pod_slot_stride(self, ty MirType, ptr_bytes Int) Int
+        ensures result == 4 || result == 8
+    {
+        if ptr_bytes != 4 {
+            return 8
+        }
+        match ty.kind {
+            MirTypeKind.MtRecord => {
+                let ridx = self.find_record(ty.name)
+                if ridx < 0 || ridx >= len(self.records) {
+                    return 8
+                }
+                let fts = self.records[ridx].field_tys
+                var fi = 0
+                while fi < len(fts) {
+                    if !fts[fi].fits_32bit_word() {
+                        return 8
+                    }
+                    fi = mir_inc(fi)
+                }
+                4
+            }
+            MirTypeKind.MtTuple => {
+                let n = ty.elem_name.len()
+                if n == 0 {
+                    return 8
+                }
+                var start = 0
+                var i = 0
+                while i <= n {
+                    let at_end = i == n
+                    if at_end || ty.elem_name.byte_at(i) == b';' {
+                        if !self.type_key_fits_32bit_word(ty.elem_name[start..i]) {
+                            return 8
+                        }
+                        start = mir_inc(i)
+                    }
+                    i = mir_inc(i)
+                }
+                4
+            }
+            MirTypeKind.MtEnum => {
+                if ty.name == "Option" {
+                    return if self.type_key_fits_32bit_word(ty.elem_name) { 4 } else { 8 }
+                }
+                if ty.name == "Result" {
+                    let ok_ok = ty.elem_name.is_empty() || self.type_key_fits_32bit_word(ty.elem_name)
+                    let err_ok = ty.err_name.is_empty() || self.type_key_fits_32bit_word(ty.err_name)
+                    return if ok_ok && err_ok { 4 } else { 8 }
+                }
+                let eidx = self.find_enum(ty.name)
+                if eidx < 0 || eidx >= len(self.enums) {
+                    return 8
+                }
+                let ed = self.enums[eidx]
+                var vi = 0
+                while vi < len(ed.has_payload) && vi < len(ed.payload_tys) {
+                    if ed.has_payload[vi] {
+                        let pty = ed.payload_tys[vi]
+                        if pty.kind.tag() == MirTypeKind.MtTuple.tag() && pty.name == "__VariantMultiPayload" {
+                            if self.pod_slot_stride(pty, 4) != 4 {
+                                return 8
+                            }
+                        } else if !pty.fits_32bit_word() {
+                            return 8
+                        }
+                    }
+                    vi = mir_inc(vi)
+                }
+                4
+            }
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText
+                | MirTypeKind.MtList | MirTypeKind.MtBytes => 4
+        }
+    }
+
+    /// Returns the KBC wire type (`K_TY_I32`, `K_TY_PTR`, or `K_TY_I64`) stored in field `slot_idx` of `ty` on 32-bit.
+    pub pure fn pod_field_kty_32(self, ty MirType, slot_idx Int) Int {
+        if ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+            let ridx = self.find_record(ty.name)
+            if ridx >= 0 && ridx < len(self.records) && slot_idx >= 0 && slot_idx < len(self.records[ridx].field_tys) {
+                let kt = kbc_type_of_mir(self.records[ridx].field_tys[slot_idx])
+                if kt == K_TY_PTR || kt == K_TY_I64 {
+                    return kt
+                }
+                return K_TY_I32
+            }
+        }
+        if self.pod_slot_stride(ty, 4) == 4 { K_TY_I32 } else { K_TY_I64 }
+    }
+}
+
+impl MirDataKind {
+    /// Returns the KBC v1 binary data-blob kind discriminant (`0=rodata, 1=data, 2=bss, 3=tls`).
+    pub pure fn kbc_code(self) Int
+        ensures result >= 0 && result <= 3
+    {
+        match self {
+            MirDataKind.DkRodata => 0
+            MirDataKind.DkData => 1
+            MirDataKind.DkBss => 2
+            MirDataKind.DkTls => 3
+        }
+    }
+}
+
+/// Serializes one user `MirDataBlob` in KBC v1 binary format (verbatim bytes for `.rodata`/`.data`/`.tls`, size for `.bss`).
+pub pure fn kbc_append_user_data_blob(inout kbc Bytes, db MirDataBlob) Result[Bool, Text] {
+    if !mir_is_valid_blob_align(db.align) {
+        return Err("KBC emit fail-closed: invalid alignment on data blob `" ++ db.name ++ "`")
+    }
+    discard kbc_push_lp_checked(kbc, db.name, "kbc data blob name")?
+    let kind_code = db.kind.kbc_code()
+    let kind_align = (kind_code * 65536) + (db.align & 65535)
+    discard kbc_push_u32_le_checked(kbc, kind_align, "kbc data blob kind_align")?
+    match db.kind {
+        MirDataKind.DkBss => {
+            if db.bss_size <= 0 {
+                return Err("KBC emit fail-closed: .bss blob `" ++ db.name ++ "` must have positive bss_size")
+            }
+            discard kbc_push_u32_le_checked(kbc, db.bss_size, "kbc bss blob size")?
+        }
+        MirDataKind.DkRodata | MirDataKind.DkData | MirDataKind.DkTls => {
+            discard kbc_push_u32_le_checked(kbc, len(db.bytes), "kbc data blob len")?
+            kbc.append(db.bytes)
+        }
+    }
+    Ok(true)
+}
+
+/// Appends a compact 32-bit `.rodata` unit-enum singleton table (`__mir_unit_enums`, `(max_tag + 1) * 16` bytes, align 4).
+pub pure fn kbc_append_unit_enum_blob_32(inout kbc Bytes, max_tag Int) Result[Bool, Text] {
+    if max_tag < 0 || max_tag >= 256 {
+        return Err("KBC emit fail-closed: unit enum max_tag out of range [0, 255]")
+    }
+    let count = mir_inc(max_tag)
+    discard kbc_push_lp_checked(kbc, "__mir_unit_enums", "kbc32 unit enums sym")?
+    discard kbc_push_u32_le_checked(kbc, 4, "kbc32 unit enums align")?
+    discard kbc_push_u32_le_checked(kbc, count * 16, "kbc32 unit enums len")?
+    var t = 0
+    while t < count {
+        discard kbc_push_u32_le_checked(kbc, -1, "kbc32 enum rc")?
+        discard kbc_push_u32_le_checked(kbc, KBC32_OBJ_META_ENUM, "kbc32 enum meta")?
+        discard kbc_push_u32_le_checked(kbc, 0, "kbc32 enum mask")?
+        discard kbc_push_u32_le_checked(kbc, t, "kbc32 enum tag")?
+        t = mir_inc(t)
+    }
+    Ok(true)
+}
+
+/// Appends the KBC v1 `KBC_FLAG_WAVE7_META` section metadata trailer (matching Kova `ir/binary.taut`).
+pub pure fn kbc_append_wave7_section_trailer(
+    inout kbc Bytes,
+    fn_sections List[Text],
+    blob_sections List[Text]
+) Result[Bool, Text] {
+    var fi = 0
+    while fi < len(fn_sections) {
+        discard kbc_push_lp_checked(kbc, fn_sections[fi], "kbc wave7 fn section")?
+        discard kbc_push_u32_le_checked(kbc, 0, "kbc wave7 fn dbg_vars")?
+        fi = mir_inc(fi)
+    }
+    var bi = 0
+    while bi < len(blob_sections) {
+        discard kbc_push_lp_checked(kbc, blob_sections[bi], "kbc wave7 blob section")?
+        bi = mir_inc(bi)
+    }
+    Ok(true)
+}
