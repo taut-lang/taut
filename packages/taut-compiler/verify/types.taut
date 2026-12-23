@@ -1256,6 +1256,7 @@ pub record VerifiedHir {
     pub effects             List[FnEffectSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub fn_safety           List[FnSafetySummary]
+    pub trait_laws          TraitLawRegistry
     pub expr_ty_map         List[Int]
     pub expr_ty_indexed_len Int
 }
@@ -1272,6 +1273,7 @@ impl VerifiedHir {
             effects = []
             private_summaries = []
             fn_safety = []
+            trait_laws = TraitLawRegistry.new()
             expr_ty_map = []
             expr_ty_indexed_len = 0
         }

@@ -304,6 +304,13 @@ impl L0Verifier {
                         }
                         fi = v_inc(fi)
                     }
+                    var nni = 0
+                    while nni < len(pre_env.ext.floats.non_nan_vars) {
+                        if pre_env.ext.floats.non_nan_vars[nni].starts_with(spfx) {
+                            env.add_non_nan(vname ++ "." ++ text_tail_from(pre_env.ext.floats.non_nan_vars[nni], spfx.len()))
+                        }
+                        nni = v_inc(nni)
+                    }
                     var bi = 0
                     while bi < len(pre_env.ext.floats.bounds) {
                         if pre_env.ext.floats.bounds[bi].name.starts_with(spfx) {

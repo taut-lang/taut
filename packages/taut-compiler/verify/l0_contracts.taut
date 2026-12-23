@@ -1226,6 +1226,8 @@ impl L0Verifier {
             None => {}
         }
         match self.verify_float_contract_pred(arena, eid, polarity, cur_env, ret_eid, allow_result, types) { Some(fr) => { return fr }, None => {} }
+        match self.verify_bool_result_eq_lit(arena, eid, polarity, cur_env, ret_eid, allow_result, types, depth) { Some(br) => { return br }, None => {} }
+        match self.verify_trait_eq_method_refl(arena, eid, polarity, cur_env) { Some(tr) => { return tr }, None => {} }
         // Pure Bool predicate calls (`bv_valid_width`), `forall` range quantifiers, & biconditionals
         match self.verify_bool_bicond_or_pred_call(
             arena,

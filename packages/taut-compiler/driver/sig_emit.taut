@@ -9,6 +9,7 @@
 //       frame summary comment when available
 //     - 0% function bodies (all bodies replaced concisely with `{ ... }`)
 
+import std.crypto
 import std.encoding.json
 import std.ffi
 import std.os.fs
@@ -472,6 +473,42 @@ impl SigEmitter {
         }
     }
 
+    pure fn is_private_type_decl(arena syntax.AstArena, type_name Text) Bool {
+        var i = 0
+        while i < len(arena.decls) {
+            let d = arena.decls[i]
+            if d.name == type_name && d.kind.match(
+                syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
+                | syntax.DeclKind.DkTypeAlias
+            ) {
+                return d.vis.tag() != syntax.VisKind.VisPub.tag()
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn emit_law_body(arena syntax.AstArena, md syntax.DeclNode, b text.TextBuilder, indent Int) {
+        if len(md.body) == 1 {
+            match tv.arena_get_stmt(arena, md.body[0]) {
+                Some(st) => {
+                    if st.kind.match(syntax.StmtKind.StExpr | syntax.StmtKind.StReturn) && st.expr.is_some() {
+                        SigEmitter.push_indent(b, indent)
+                        b.push("{ ")
+                        b.push(SigEmitter.fmt_expr_clean(arena, st.expr))
+                        b.push_line(" }")
+                        return
+                    }
+                }
+                None => {}
+            }
+        }
+        SigEmitter.push_indent(b, indent)
+        b.push("{ ")
+        syntax.SyntaxFmt.fmt_stmts_inline(arena, md.body, b, 0)
+        b.push_line(" }")
+    }
+
     pure fn emit_decl_sig(
         arena syntax.AstArena,
         src Text,
@@ -638,13 +675,43 @@ impl SigEmitter {
                 b.push("pub trait ")
                 b.push(d.name)
                 SigEmitter.push_type_params(arena, d, b)
+                if len(d.supertraits) > 0 {
+                    b.push(": ")
+                    var si = 0
+                    while si < len(d.supertraits) {
+                        if si > 0 { b.push(" + ") }
+                        b.push(d.supertraits[si])
+                        si = d_inc(si)
+                    }
+                }
+                if len(d.methods) == 0 {
+                    b.push_line(" {}")
+                    return true
+                }
                 b.push_line(" {")
                 var mi = 0
                 while mi < len(d.methods) {
                     match tv.arena_get_decl(arena, d.methods[mi]) {
                         Some(md) => {
                             if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                let is_law = tv.attrs_has(md.attrs, "verify.law")
                                 SigEmitter.emit_fn_sig(arena, src, md, d.name ++ "." ++ md.name, frames, b, 1, false)
+                                if is_law && len(md.body) > 0 {
+                                    SigEmitter.emit_law_body(arena, md, b, 1)
+                                }
+                            } else if md.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
+                                b.push("    type ")
+                                b.push(md.name)
+                                if len(md.supertraits) > 0 {
+                                    b.push(": ")
+                                    var bsi = 0
+                                    while bsi < len(md.supertraits) {
+                                        if bsi > 0 { b.push(" + ") }
+                                        b.push(md.supertraits[bsi])
+                                        bsi = d_inc(bsi)
+                                    }
+                                }
+                                b.push_line("")
                             }
                         }
                         None => {}
@@ -663,7 +730,10 @@ impl SigEmitter {
             }
             syntax.DeclKind.DkImpl => {
                 let is_trait_impl = !d.target_name.is_empty()
-                let owner = if is_trait_impl { d.target_name } else { d.name }
+                let owner = d.name
+                if SigEmitter.is_private_type_decl(arena, owner) {
+                    return false
+                }
                 var pub_methods List[syntax.DeclNode] = []
                 var mi = 0
                 while mi < len(d.methods) {
@@ -679,18 +749,22 @@ impl SigEmitter {
                     }
                     mi = d_inc(mi)
                 }
-                if len(pub_methods) == 0 {
+                if !is_trait_impl && len(pub_methods) == 0 {
                     return false
                 }
                 b.push("impl ")
                 if is_trait_impl {
-                    b.push(d.name)
-                    b.push(" for ")
                     b.push(d.target_name)
+                    b.push(" for ")
+                    b.push(owner)
                 } else {
-                    b.push(d.name)
+                    b.push(owner)
                 }
                 SigEmitter.push_type_params(arena, d, b)
+                if len(pub_methods) == 0 {
+                    b.push_line(" {}")
+                    return true
+                }
                 b.push_line(" {")
                 var pmi = 0
                 while pmi < len(pub_methods) {
@@ -770,10 +844,115 @@ impl SigEmitter {
         }
     }
 
+    pure fn sha256_text(s Text) Text {
+        crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(s.to_bytes()))
+    }
+
+    /// Extracts cryptographically verified `impl Trait for Type` witnesses ONLY when the
+    /// `.taut.sig` carries a matching `// taut.sig.witness.sha256:` digest (fail-closed against forgery!).
+    pub pure fn extract_verified_sig_impls(sig_text Text) List[tv.SigImplWitnessKey] {
+        let lines = sig_text.lines()
+        var witness_line = ""
+        var claimed_sha = ""
+        let payload_b = text.TextBuilder.new()
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            if ln.starts_with("// taut.sig.witness.sha256: ") && ln.len() > 28 {
+                claimed_sha = ln[28..ln.len()].trim()
+            } else {
+                if ln.starts_with("// taut.sig.witness.impls: ") && ln.len() > 27 {
+                    witness_line = ln[27..ln.len()].trim()
+                }
+                payload_b.push_line(ln)
+            }
+            i = d_inc(i)
+        }
+        if claimed_sha.is_empty() || witness_line.is_empty() {
+            return []
+        }
+        let actual_sha = SigEmitter.sha256_text(payload_b.finish())
+        if actual_sha != claimed_sha {
+            return []
+        }
+        var out List[tv.SigImplWitnessKey] = []
+        let entries = witness_line.split(",")
+        var ei = 0
+        while ei < len(entries) {
+            let item = entries[ei].trim()
+            match item.find(":") {
+                Some(cpos) => {
+                    if cpos > 0 && d_inc(cpos) < item.len() {
+                        let tr = item[0..cpos].trim()
+                        let tg = item[d_inc(cpos)..item.len()].trim()
+                        if !tr.is_empty() && !tg.is_empty() {
+                            out.push(tv.SigImplWitnessKey { trait_name = tr, target_type = tg })
+                        }
+                    }
+                }
+                None => {}
+            }
+            ei = d_inc(ei)
+        }
+        out
+    }
+
     /// Verifies a separately compiled caller against ONLY an emitted `.taut.sig` (zero bodies!).
     pub pure fn check_caller_against_sig(sig_text Text, caller_src Text) tv.VerifyReport {
+        let verified_impls = SigEmitter.extract_verified_sig_impls(sig_text)
         let combined = SigEmitter.sig_to_parseable_source(sig_text) ++ "\n" ++ caller_src
-        tv.PureVerifier.check_source(combined, false)
+        tv.PureVerifier.check_source_with_sig_witnesses(combined, false, verified_impls)
+    }
+
+    /// Verifies `src` with `PureVerifier` FIRST (fail-closed!) and emits a SHA-256-sealed `.taut.sig`
+    /// carrying verified trait/supertrait/`@verify.law`/method-contract/`impl` witnesses.
+    pub pure fn emit_verified_source(target Text, src Text) Result[SigEmitReport, Text] {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => { return Err(target ++ ": error[E0100]: parse error: " ++ pe.message) }
+        }
+        let vrep = tv.PureVerifier.check_parsed(parsed, src, false)
+        if !vrep.ok || !vrep.all_clauses_proved() {
+            return Err(target ++ ": verification failed — refusing to emit verified `.taut.sig`: " ++ tv.PureVerifier.format_human(vrep))
+        }
+        let base = SigEmitter.emit_source(target, src)?
+        let wb = text.TextBuilder.new()
+        var wcnt = 0
+        var wi = 0
+        while wi < len(vrep.hir.trait_laws.impl_witnesses) {
+            let w = vrep.hir.trait_laws.impl_witnesses[wi]
+            if w.verified {
+                if wcnt > 0 { wb.push(",") }
+                wb.push(w.trait_name)
+                wb.push(":")
+                wb.push(w.target_type)
+                wcnt = d_inc(wcnt)
+            }
+            wi = d_inc(wi)
+        }
+        let impls_str = wb.finish()
+        let out_b = text.TextBuilder.new()
+        out_b.push(base.sig_text)
+        if !impls_str.is_empty() {
+            out_b.push("// taut.sig.witness.impls: ")
+            out_b.push_line(impls_str)
+        }
+        let payload = out_b.finish()
+        let digest = SigEmitter.sha256_text(payload)
+        let sealed = payload ++ "// taut.sig.witness.sha256: " ++ digest ++ "\n"
+        let sig_b = sealed.len()
+        let sig_t = SigEmitter.approx_tokens(sealed)
+        Ok(SigEmitReport {
+                target = base.target
+                files_processed = base.files_processed
+                source_bytes = base.source_bytes
+                sig_bytes = sig_b
+                approx_src_tokens = base.approx_src_tokens
+                approx_sig_tokens = sig_t
+                byte_ratio_x100 = SigEmitter.ratio_x100(base.source_bytes, sig_b)
+                token_ratio_x100 = SigEmitter.ratio_x100(base.approx_src_tokens, sig_t)
+                sig_text = sealed
+        })
     }
 
     pure fn fmt_generic_default(arena syntax.AstArena, gp syntax.GenericParamNode) Text {
@@ -979,7 +1158,7 @@ impl SigEmitter {
                             return Some(d)
                         }
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let impl_owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        let impl_owner = d.name
                         if impl_owner == owner {
                             var mi = 0
                             while mi < len(d.methods) {
@@ -1052,7 +1231,7 @@ impl SigEmitter {
                             }
                         }
                     } else if od.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner = if !od.target_name.is_empty() { od.target_name } else { od.name }
+                        let owner = od.name
                         var mi = 0
                         while mi < len(od.methods) {
                             match tv.arena_get_decl(old_p.arena, od.methods[mi]) {

@@ -1,0 +1,220 @@
+// packages/taut-compiler/driver/sig_trait_laws_test.taut
+// Wave L1-Part A Canonical Cross-Module `.taut.sig` Acceptance & Negative-Control Suite:
+//   - Module A defines `pub trait Key: Eq`, `pub trait BoundedSource` (with method contracts),
+//     a custom `@verify.law` trait (ZERO mention of `Eq`), and verified concrete `impl`s,
+//     and emits `mod_a.taut.sig` (0% implementation bodies!).
+//   - Independently compiled Module B imports ONLY `mod_a.taut.sig`:
+//     1. `key_refl[K Key]` -> PROVED AUTOMATICALLY via `Key -> Eq -> law_refl`
+//     2. `use_source[S BoundedSource]` -> PROVED AUTOMATICALLY from trait method `ensures`
+//     3. Custom user `@verify.law` trait across `.taut.sig` -> PROVED AUTOMATICALLY
+//     4. Mandatory Negative Controls:
+//        - `[T PartialEq]` `bad_refl` -> REJECTED
+//        - `impl Eq for BrokenEq` returning `false` -> REJECTED (both directly & via `emit_verified_source`)
+//        - `impl BoundedSource for BrokenSource` returning `max_len + 1` -> REJECTED (against `mod_a.taut.sig`)
+//        - Forged / unverified `.taut.sig` without `law_refl` or tampered SHA-256 witness -> REJECTED
+
+import std.testing
+import taut_verify_pure as tv
+
+@test
+fn test_wave_l1a_cross_module_sig_trait_laws_and_negative_controls() {
+    let mod_a_src = """
+pub trait Key: Eq {}
+
+pub trait BoundedSource {
+    fn next_chunk(self, max_len Int) Int
+        requires max_len >= 0
+        ensures result >= 0 && result <= max_len
+}
+
+pub trait BoundedReader {
+    fn read(inout self, cap Int) Int
+        requires cap >= 0
+        ensures result >= 0 && result <= cap
+}
+
+pub trait CustomTotalEq {
+    pure fn eq(self, other Self) Bool
+
+    @verify.law
+    pure fn custom_refl(x Self) Bool
+        ensures result == true
+    {
+        x.eq(x)
+    }
+}
+
+pub trait CustomKey: CustomTotalEq {}
+
+pub record ModAKey {
+    pub id Int
+}
+
+impl Eq for ModAKey {
+    pub pure fn eq(self, other ModAKey) Bool {
+        let secret_body_tag = 777
+        discard secret_body_tag
+        self.id == other.id
+    }
+}
+
+impl Key for ModAKey {}
+
+pub record ModASource {
+    pub cap Int
+}
+
+impl BoundedSource for ModASource {
+    fn next_chunk(self, max_len Int) Int {
+        let secret_source_impl = 999
+        discard secret_source_impl
+        if max_len > 32 { 32 } else { max_len }
+    }
+}
+"""
+    // 1. Emit verified `mod_a.taut.sig` — strips ALL function/impl bodies, preserves traits,
+    //    supertraits, method `requires`/`ensures`, `@verify.law` propositions, and SHA-256 witness!
+    let rep_a = match SigEmitter.emit_verified_source("mod_a.taut", mod_a_src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "emit_verified_source mod_a failed: " ++ e)
+            return
+        }
+    }
+    let sig_a = rep_a.sig_text
+    testing.assert_true(!sig_a.contains("secret_body_tag"), ".taut.sig MUST strip impl Eq body")
+    testing.assert_true(!sig_a.contains("secret_source_impl"), ".taut.sig MUST strip impl BoundedSource body")
+    testing.assert_true(sig_a.contains("pub trait Key: Eq"), ".taut.sig MUST preserve supertrait `Key: Eq`: " ++ sig_a)
+    testing.assert_true(sig_a.contains("pub trait CustomKey: CustomTotalEq"), ".taut.sig MUST preserve custom supertrait: " ++ sig_a)
+    testing.assert_true(sig_a.contains("@verify.law"), ".taut.sig MUST preserve `@verify.law`: " ++ sig_a)
+    testing.assert_true(sig_a.contains("x.eq(x)"), ".taut.sig MUST preserve `@verify.law` proposition: " ++ sig_a)
+    testing.assert_true(
+        sig_a.contains("requires max_len >= 0") && sig_a.contains("ensures ")
+        && sig_a.contains("result >= 0") && sig_a.contains("result <= max_len"),
+        ".taut.sig MUST preserve trait method contracts: " ++ sig_a
+    )
+    testing.assert_true(sig_a.contains("impl Eq for ModAKey") && sig_a.contains("impl Key for ModAKey {}"), ".taut.sig MUST preserve verified trait impls in correct `impl Trait for Type` order: " ++ sig_a)
+    testing.assert_true(sig_a.contains("// taut.sig.witness.sha256: "), ".taut.sig MUST carry SHA-256 witness digest")
+
+    // Verify lossless parse roundtrip of `mod_a.taut.sig`
+    match SigEmitter.parse_sig(sig_a) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "parse_sig(mod_a.taut.sig) failed: " ++ e) }
+    }
+
+    // 2. Independently compiled Module B imports ONLY `mod_a.taut.sig` (zero access to Module A bodies!)
+    let mod_b_ok = """
+pub fn key_refl[K Key](k K) Bool
+    ensures result == true
+{
+    k == k
+}
+
+pub fn use_source[S BoundedSource](s S, n Int) Int
+    requires n >= 0
+    ensures result >= 0 && result <= n
+{
+    s.next_chunk(n)
+}
+
+pub fn read_all[R BoundedReader](inout r R, cap Int) Int
+    requires cap >= 0
+    ensures result >= 0 && result <= cap
+{
+    let n = r.read(cap)
+    n
+}
+
+pub fn custom_key_refl[K CustomKey](k K) Bool
+    ensures result == true
+{
+    k == k
+}
+"""
+    let r_b_ok = SigEmitter.check_caller_against_sig(sig_a, mod_b_ok)
+    let bmsg = if len(r_b_ok.diagnostics) > 0 { r_b_ok.diagnostics[0].message } else { "" }
+    testing.assert_true(
+        r_b_ok.ok && r_b_ok.all_clauses_proved(),
+        "Module B against ONLY mod_a.taut.sig MUST prove key_refl, use_source, read_all, custom_key_refl: " ++ bmsg
+    )
+
+    // 3. Mandatory Negative Control 1: `[T PartialEq]` (no `law_refl`) -> REJECTED!
+    let mod_b_bad_peq = """
+pub fn bad_refl[T PartialEq](x T) Bool
+    ensures result == true
+{
+    x == x
+}
+"""
+    let r_n1 = SigEmitter.check_caller_against_sig(sig_a, mod_b_bad_peq)
+    testing.assert_true(!r_n1.ok && r_n1.clauses_refuted >= 1, "NC1: [T PartialEq] bad_refl MUST be rejected")
+
+    // 4. Mandatory Negative Control 2: `impl Eq for BrokenEq` returning `false` -> REJECTED!
+    let mod_b_broken_eq = """
+pub record BrokenEq { pub v Int }
+impl Eq for BrokenEq {
+    fn eq(self, other BrokenEq) Bool {
+        false
+    }
+}
+"""
+    let r_n2 = SigEmitter.check_caller_against_sig(sig_a, mod_b_broken_eq)
+    testing.assert_true(!r_n2.ok && (r_n2.has_code(tv.DiagCode.E0414) || r_n2.has_code(tv.DiagCode.E0411)), "NC2: impl Eq for BrokenEq MUST be rejected")
+    // Also verify `emit_verified_source` REFUSES to emit a verified `.taut.sig` for `BrokenEq`!
+    testing.assert_true(SigEmitter.emit_verified_source("broken_eq.taut", mod_b_broken_eq).is_err(), "NC2b: emit_verified_source MUST reject BrokenEq")
+
+    // 5. Mandatory Negative Control 3: `impl BoundedSource for BrokenSource` returning `max_len + 1` -> REJECTED!
+    let mod_b_broken_src = """
+pub record BrokenSource {}
+impl BoundedSource for BrokenSource {
+    fn next_chunk(self, max_len Int) Int {
+        max_len + 1
+    }
+}
+"""
+    let r_n3 = SigEmitter.check_caller_against_sig(sig_a, mod_b_broken_src)
+    testing.assert_true(!r_n3.ok && r_n3.has_code(tv.DiagCode.E0414), "NC3: impl BoundedSource returning max_len + 1 MUST be rejected against mod_a.taut.sig")
+
+    // 6. Mandatory Negative Control 4a: Forged `.taut.sig` trait WITHOUT `law_refl` / `: Eq` -> REJECTED!
+    let forged_sig_no_law = """
+// taut.sig: forged.taut
+pub trait ForgedKey {
+    pure fn eq(self, other Self) Bool
+}
+"""
+    let caller_forged = """
+pub fn try_forged[K ForgedKey](k K) Bool
+    ensures result == true
+{
+    k == k
+}
+"""
+    let r_n4a = SigEmitter.check_caller_against_sig(forged_sig_no_law, caller_forged)
+    testing.assert_true(!r_n4a.ok && r_n4a.clauses_refuted >= 1, "NC4a: forged trait without law_refl in .taut.sig MUST be rejected")
+
+    // 7. Mandatory Negative Control 4b: Forged `.taut.sig` redeclaring `Eq` WITHOUT `@verify.law` -> REJECTED!
+    let forged_sig_stripped_eq = """
+// taut.sig: forged_eq.taut
+pub trait Eq {
+    pure fn eq(self, other Self) Bool
+}
+pub trait StrippedKey: Eq {}
+"""
+    let caller_stripped = """
+pub fn try_stripped[K StrippedKey](k K) Bool
+    ensures result == true
+{
+    k == k
+}
+"""
+    let r_n4b = SigEmitter.check_caller_against_sig(forged_sig_stripped_eq, caller_stripped)
+    testing.assert_true(!r_n4b.ok && r_n4b.clauses_refuted >= 1, "NC4b: stripped Eq without @verify.law in .taut.sig MUST be rejected")
+
+    // 8. Mandatory Negative Control 4c: Tampered SHA-256 witness forging `impl Eq for FakeKey {}` -> REJECTED!
+    let tampered_sig = sig_a.replace_all(
+        "// taut.sig.witness.impls: ",
+        "pub record FakeKey { pub x Int }\nimpl Eq for FakeKey {}\n// taut.sig.witness.impls: Eq:FakeKey,"
+    )
+    let r_n4c = SigEmitter.check_caller_against_sig(tampered_sig, "pub fn ok_caller() Int { 0 }\n")
+    testing.assert_true(!r_n4c.ok && r_n4c.has_code(tv.DiagCode.E0411), "NC4c: tampered .taut.sig forging impl Eq witness MUST fail closed")
+}

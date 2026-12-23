@@ -354,6 +354,13 @@ impl Resolver {
         // Pass 2: type-check every function and method body (index fns, methods & arena decls once)
         self.types.index_arena(arena)
         self.hir = VerifiedHir.new(self.types)
+        let tlaws = TraitLawRegistry.build(arena, prog, self.types)
+        var tldi = 0
+        while tldi < len(tlaws.diagnostics) {
+            self.diagnostics.push(tlaws.diagnostics[tldi])
+            tldi = v_inc(tldi)
+        }
+        self.hir.trait_laws = tlaws
         var k = 0
         while k < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[k]) {

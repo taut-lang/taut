@@ -28,6 +28,17 @@ impl PureVerifier {
         strict_overflow Bool,
         view_ifaces List[ViewInterfaceManifest]
     ) VerifyReport {
+        PureVerifier.check_parsed_full(parsed, src, strict_overflow, view_ifaces, [])
+    }
+
+    /// Full pipeline entrypoint accepting cryptographically verified `.taut.sig` trait-impl witnesses.
+    pub pure fn check_parsed_full(
+        parsed syntax.ParseOutput,
+        src Text,
+        strict_overflow Bool,
+        view_ifaces List[ViewInterfaceManifest],
+        sig_verified_impls List[SigImplWitnessKey]
+    ) VerifyReport {
         var diags List[Diag] = []
         var pe = 0
         while pe < len(parsed.errors) {
@@ -58,6 +69,8 @@ impl PureVerifier {
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
         l0.with_frames(frames)
+        l0.with_trait_laws(hir.trait_laws)
+        l0.with_sig_verified_impls(sig_verified_impls)
         l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
         // Pre-seed verified callee `ensures` ONLY from cryptographically verified separate-compilation interfaces!
         var vi_l0 = 0
@@ -77,6 +90,7 @@ impl PureVerifier {
             vi_l0 = v_inc(vi_l0)
         }
         l0.verify_program(parsed.arena, parsed.program, hir.types)
+        hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
         hir.fn_safety = l0.fn_safety_summaries
@@ -160,6 +174,39 @@ impl PureVerifier {
                 }
             }
             Ok(parsed) => PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, view_ifaces)
+        }
+    }
+
+    /// Runs verification with cryptographically verified `.taut.sig` trait-impl witnesses.
+    pub pure fn check_source_with_sig_witnesses(
+        src Text,
+        strict_overflow Bool,
+        sig_verified_impls List[SigImplWitnessKey]
+    ) VerifyReport {
+        match syntax.Parser.parse_source(src) {
+            Err(se) => {
+                let d = Diag {
+                    code = DiagCode.E0001
+                    message = "syntax error: " ++ se.message
+                    hint = "fix syntax error before verification"
+                    line = se.span.line
+                    col = se.span.col
+                }
+                VerifyReport {
+                    ok = false
+                    diagnostics = [d]
+                    proofs = []
+                    clause_outcomes = []
+                    l0_proofs = 0
+                    farkas_certified = 0
+                    bv_certified = 0
+                    clauses_proved = 0
+                    clauses_refuted = 0
+                    clauses_unsupported = 0
+                    hir = VerifiedHir.new(TypeTable.new())
+                }
+            }
+            Ok(parsed) => PureVerifier.check_parsed_full(parsed, src, strict_overflow, [], sig_verified_impls)
         }
     }
 

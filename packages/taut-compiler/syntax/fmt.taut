@@ -723,7 +723,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
+    pub pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
         if depth > 48 {
             return
         }
@@ -1220,6 +1220,16 @@ impl SyntaxFmt {
             DkTrait => {
                 b.push("trait ")
                 b.push(d.name)
+                SyntaxFmt.fmt_generic_params(arena, d, b)
+                if len(d.supertraits) > 0 {
+                    b.push(": ")
+                    var si = 0
+                    while si < len(d.supertraits) {
+                        if si > 0 { b.push(" + ") }
+                        b.push(d.supertraits[si])
+                        si = step_inc(si)
+                    }
+                }
                 b.push(" {\n")
                 var mi = 0
                 while mi < len(d.methods) {
