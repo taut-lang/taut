@@ -1,0 +1,812 @@
+// packages/taut-compiler/mir/cli/mir_freestanding_test.taut
+// Comprehensive positive + fail-closed negative-control suite for Taut v0.8.0 Freestanding
+// MIR -> KBC (`--no-runtime` + Stack-SRET POD):
+//   1. Pure scalar + freestanding `@ffi.export` library functions -> 0 runtime/libc declarations,
+//      passes `kova decode` + `kova check` + `kova compile` -> `nm -u` confirms 0 undefined symbols!
+//   2. Local non-escaping POD records, mutable MVS POD records, loop POD records, unit enums, and
+//      payload enums (both pre-Perceus and post-Perceus!) -> lowered to `OP_STACK_SLOT` (0 `malloc`),
+//      verified via `kova check` + `nm -u` + live native execution at `-O0` and `-O2`!
+//   3. Freestanding POD record returns (`make_point`), POD payload enum returns (`Option[Int]`,
+//      multi-payload `Shape`), unit enum returns (`Color`), tuple returns, `inout` POD mutations,
+//      and recursive POD returns via caller-allocated Stack-SRET -> 0 `malloc`, 0 `nm -u` undefs!
+//   4. Hosted-mode non-escaping POD stack promotion (0 `call @malloc` inside leaf function body
+//      while preserving full 37-helper hosted backwards compatibility).
+//   5. Fail-closed negative controls: `List`, `Bytes`, `TextBuilder`, heap `Text`, `println`,
+//      `malloc`/`free`/`taut_rt_*`/`kova_taut_*`, escaping non-POD records, ordered `Text` cmp,
+//      and stack POD passed to `extern "C"` MUST all return `Err(...)`!
+
+import std.crypto
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+
+fn fs_test_dir(tag Text) Text {
+    let rnd = match crypto.random_bytes(6) {
+        Ok(bs) => bytes_hex_short(bs)
+        Err(_) => "000000"
+    }
+    let dir = "/tmp/taut_mir_fs_" ++ tag ++ "_" ++ rnd
+    assert fs.mkdir_all(dir)
+    dir
+}
+
+fn fs_test_cleanup(dir Text, files List[Text]) {
+    var i = 0
+    while i < len(files) {
+        discard fs.remove_file(files[i])
+        i = mir.mir_inc(i)
+    }
+    discard process.Process.spawn_capture("rmdir", [dir])
+}
+
+/// Decodes `.kbc` -> `.kir` with real `kova`, runs `kova check`, compiles to `.o` at `opt_flag`,
+/// inspects `nm -u` for ZERO undefined runtime/libc/malloc symbols, and returns `(kir, nm_u_out)`.
+fn fs_test_audit_kbc_object(tag Text, kbc Bytes, opt_flag Text) (Text, Text) {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = detect_kova_target_for_mir_test()
+    let dir = fs_test_dir(tag)
+    let kbc_p = dir ++ "/mod.kbc"
+    let kir_p = dir ++ "/mod.kir"
+    let obj_p = dir ++ "/mod.o"
+    assert fs.write_bytes(kbc_p, kbc).is_ok()
+
+    let dec = process.Process.spawn_capture(kova, ["decode", kbc_p])
+    if !dec.is_ok() {
+        io.println("kova decode failed (" ++ tag ++ "): " ++ dec.stderr ++ dec.stdout)
+    }
+    assert dec.is_ok()
+    assert fs.write_bytes(kir_p, dec.stdout.to_bytes()).is_ok()
+
+    let chk = process.Process.spawn_capture(kova, ["check", kir_p])
+    if !chk.is_ok() {
+        io.println("kova check failed (" ++ tag ++ "): " ++ chk.stderr ++ chk.stdout)
+    }
+    assert chk.is_ok()
+
+    let cmp = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, opt_flag])
+    if !cmp.is_ok() {
+        io.println("kova compile failed (" ++ tag ++ " " ++ opt_flag ++ "): " ++ cmp.stderr ++ cmp.stdout)
+    }
+    assert cmp.is_ok()
+
+    let nm = process.Process.spawn_capture("nm", ["-u", obj_p])
+    if !nm.is_ok() {
+        io.println("nm -u failed (" ++ tag ++ "): " ++ nm.stderr ++ nm.stdout)
+    }
+    assert nm.is_ok()
+
+    fs_test_cleanup(dir, [kbc_p, kir_p, obj_p])
+    (dec.stdout, nm.stdout)
+}
+
+/// Audits `.kbc` (decode + check + compile + `nm -u`), links `.o` to native binary, and executes it.
+fn fs_test_audit_and_run_native(tag Text, kbc Bytes, opt_flag Text) (Int, Text, Text) {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = detect_kova_target_for_mir_test()
+    let dir = fs_test_dir(tag)
+    let kbc_p = dir ++ "/mod.kbc"
+    let kir_p = dir ++ "/mod.kir"
+    let obj_p = dir ++ "/mod.o"
+    let bin_p = dir ++ "/mod.bin"
+    assert fs.write_bytes(kbc_p, kbc).is_ok()
+
+    let dec = process.Process.spawn_capture(kova, ["decode", kbc_p])
+    if !dec.is_ok() {
+        io.println("kova decode failed (" ++ tag ++ "): " ++ dec.stderr ++ dec.stdout)
+    }
+    assert dec.is_ok()
+    assert fs.write_bytes(kir_p, dec.stdout.to_bytes()).is_ok()
+
+    let chk = process.Process.spawn_capture(kova, ["check", kir_p])
+    if !chk.is_ok() {
+        io.println("kova check failed (" ++ tag ++ "): " ++ chk.stderr ++ chk.stdout)
+    }
+    assert chk.is_ok()
+
+    let cmp = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, opt_flag])
+    if !cmp.is_ok() {
+        io.println("kova compile failed (" ++ tag ++ " " ++ opt_flag ++ "): " ++ cmp.stderr ++ cmp.stdout)
+    }
+    assert cmp.is_ok()
+
+    let nm = process.Process.spawn_capture("nm", ["-u", obj_p])
+    assert nm.is_ok()
+
+    let lnk = process.Process.spawn_capture("cc", [obj_p, "-o", bin_p])
+    if !lnk.is_ok() {
+        io.println("cc link failed (" ++ tag ++ "): " ++ lnk.stderr ++ lnk.stdout)
+    }
+    assert lnk.is_ok()
+
+    let run = process.Process.spawn_capture(bin_p, [])
+    fs_test_cleanup(dir, [kbc_p, kir_p, obj_p, bin_p])
+    (run.exit_code, dec.stdout, nm.stdout)
+}
+
+fn fs_test_assert_zero_runtime_syms(kir Text, nm_out Text) {
+    assert !kir.contains("@malloc")
+    assert !kir.contains("@free")
+    assert !kir.contains("@realloc")
+    assert !kir.contains("@memcpy")
+    assert !kir.contains("@puts")
+    assert !kir.contains("@putchar")
+    assert !kir.contains("@strlen")
+    assert !kir.contains("@strcmp")
+    assert !kir.contains("@strtod")
+    assert !kir.contains("taut_rt_")
+    assert !kir.contains("kova_taut_")
+    assert !kir.contains("__mir_rc_")
+    assert !kir.contains("__mir_list_")
+    assert !kir.contains("__mir_bytes_")
+    assert !nm_out.contains("malloc")
+    assert !nm_out.contains("free")
+    assert !nm_out.contains("realloc")
+    assert !nm_out.contains("memcpy")
+    assert !nm_out.contains("puts")
+    assert !nm_out.contains("putchar")
+    assert !nm_out.contains("taut_rt_")
+    assert !nm_out.contains("kova_taut_")
+    assert nm_out.trim().is_empty()
+}
+
+@test
+fn test_freestanding_scalar_ffi_lib_zero_runtime_symbols() {
+    let src = """
+@ffi.export
+pub pure fn add_u32(a UInt32, b UInt32) UInt32 {
+    wrapping { a + b }
+}
+
+@ffi.export
+pub pure fn crc_step(acc UInt32, byte UInt8) UInt32 {
+    let x = wrapping { acc ^ byte.as(UInt32) }
+    wrapping { (x << 1u32) ^ (x >> 3u32) }
+}
+
+@ffi.export
+pub pure fn fib_iter(n Int) Int {
+    var a = 0
+    var b = 1
+    var i = 0
+    while i < n {
+        let nxt = a + b
+        a = b
+        b = nxt
+        i = i + 1
+    }
+    a
+}
+"""
+    let m = match mir.AstLowerer.lower_source("fs_scalar_lib", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    match m.verify_mir_freestanding() {
+        Ok(cnt) => { assert cnt == 3 }
+        Err(e) => {
+            io.println("verify_mir_freestanding failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let opts = mir.KbcEmitOptions.freestanding_lib("")
+    let kbc = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, opts) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit freestanding failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    match mir.KbcEmitter.validate_header(kbc) {
+        Ok(hdr) => {
+            // Strictly 3 user functions, 0 of the 37 runtime helpers appended!
+            assert hdr.fn_count == 3
+        }
+        Err(_) => { assert false }
+    }
+    let (kir, nm_out) = fs_test_audit_kbc_object("scalar_lib", kbc, "-O2")
+    fs_test_assert_zero_runtime_syms(kir, nm_out)
+
+    // Verify real Kova Oracle + native JIT execution on `fib_iter(10) == 55`
+    let kova = find_kova_for_mir_test()
+    let dir = fs_test_dir("scalar_jit")
+    let kir_p = dir ++ "/mod.kir"
+    let rv_obj = dir ++ "/mod_rv32.o"
+    let kbc_p = dir ++ "/mod.kbc"
+    assert fs.write_bytes(kir_p, kir.to_bytes()).is_ok()
+    assert fs.write_bytes(kbc_p, kbc).is_ok()
+    let r_run = process.Process.spawn_capture(kova, ["run", kir_p, "fib_iter", "10"])
+    assert r_run.is_ok() && r_run.stdout.contains("55")
+    let r_jit = process.Process.spawn_capture(kova, ["jit", kir_p, "fib_iter", "10"])
+    assert r_jit.is_ok() && r_jit.stdout.contains("55")
+    // Also verify cross-compilation to bare-metal `riscv32` ELF32 object succeeds cleanly!
+    let r_rv32 = process.Process.spawn_capture(kova, ["compile", kbc_p, "riscv32", rv_obj, "-O2"])
+    assert r_rv32.is_ok()
+    fs_test_cleanup(dir, [kir_p, kbc_p, rv_obj])
+}
+
+@test
+fn test_freestanding_local_pod_records_enums_mvs_and_loops() {
+    let src = """
+pub record Point {
+    pub x Int
+    pub y Int
+}
+
+@ffi.repr(UInt8)
+pub enum Color {
+    Red = 0
+    Green = 1
+    Blue = 2
+}
+
+pub enum Shape {
+    Circle(Int)
+    Rect(Int, Int)
+}
+
+pub pure fn color_score(c Color) Int {
+    match c {
+        Color.Red => 3
+        Color.Green => 5
+        Color.Blue => 7
+    }
+}
+
+pub pure fn shape_area_sum() Int {
+    let s1 = Shape.Circle(4)
+    let s2 = Shape.Rect(3, 5)
+    let a1 = match s1 {
+        Shape.Circle(r) => r * r
+        Shape.Rect(w, h) => w * h
+    }
+    let a2 = match s2 {
+        Shape.Circle(r) => r * r
+        Shape.Rect(w, h) => w * h
+    }
+    a1 + a2
+}
+
+pub fn main() Int {
+    // 1. Local non-escaping POD record
+    let p = Point { x = 10, y = 20 }
+    let s_pod = p.x + p.y
+
+    // 2. MVS value independence on mutable POD local (zero malloc, zero CoW runtime call!)
+    var a = Point { x = 4, y = 6 }
+    let b = a
+    a.x = 14
+    let mvs_ok = if a.x == 14 && b.x == 4 && b.y == 6 { 1 } else { 0 }
+
+    // 3. Loop-carried POD record (`prev = cur` MUST NOT alias `cur`'s next-iteration stack slot!)
+    var prev = Point { x = 1, y = 2 }
+    var loop_acc = 0
+    var i = 0
+    while i < 4 {
+        let cur = Point { x = prev.x + i, y = prev.y + 1 }
+        loop_acc = loop_acc + prev.x
+        prev = cur
+        i = i + 1
+    }
+    // prev.x sequence before update: 1, 1, 2, 4 -> sum = 8; final prev = (7, 6)
+    let loop_ok = if loop_acc == 8 && prev.x == 7 && prev.y == 6 { 1 } else { 0 }
+
+    // 4. Unit enum (`Color`) + payload enum (`Shape`) + `Option[Int]`
+    let csum = color_score(Color.Red) + color_score(Color.Green) + color_score(Color.Blue)
+    let sh = shape_area_sum()
+    let opt Option[Int] = Some(9)
+    let ov = match opt {
+        Some(v) => v
+        None => 0
+    }
+    // 30 + 1 + 1 + 15 + 31 + 9 = 87
+    s_pod + mvs_ok + loop_ok + csum + sh + ov
+}
+"""
+    var m = match mir.AstLowerer.lower_source("fs_local_pod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    // Test BOTH pre-Perceus AND post-Perceus MIR in freestanding mode!
+    assert m.verify_mir_freestanding().is_ok()
+    let opts = mir.KbcEmitOptions.freestanding_default()
+    let kbc_pre = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, opts) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit pre-perceus freestanding failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, kir0, nm0) = fs_test_audit_and_run_native("local_pod_o0", kbc_pre, "-O0")
+    fs_test_assert_zero_runtime_syms(kir0, nm0)
+    assert kir0.contains("stack_slot")
+    assert rc0 == 87
+
+    let (rc2, kir2, nm2) = fs_test_audit_and_run_native("local_pod_o2", kbc_pre, "-O2")
+    fs_test_assert_zero_runtime_syms(kir2, nm2)
+    assert rc2 == 87
+
+    // Now run PerceusPlanner on `m` and confirm freestanding STILL emits 0 RC/malloc/free symbols!
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.verify_mir_freestanding().is_ok()
+    let kbc_post = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, opts) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit post-perceus freestanding failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_p, kir_p, nm_p) = fs_test_audit_and_run_native("local_pod_perceus", kbc_post, "-O2")
+    fs_test_assert_zero_runtime_syms(kir_p, nm_p)
+    assert rc_p == 87
+}
+
+@test
+fn test_freestanding_pod_sret_returns_enums_inout_and_recursion() {
+    let src = """
+pub record Point {
+    pub x Int
+    pub y Int
+}
+
+@ffi.repr(UInt8)
+pub enum Color {
+    Red = 0
+    Green = 1
+    Blue = 2
+}
+
+pub enum Shape {
+    Empty
+    Circle(Int)
+    Rect(Int, Int)
+}
+
+pub pure fn make_point(a Int, b Int) Point {
+    Point { x = a, y = b }
+}
+
+pub pure fn add_points(p Point, q Point) Point {
+    Point { x = p.x + q.x, y = p.y + q.y }
+}
+
+pub pure fn step_point_rec(n Int, base Point) Point {
+    if n <= 0 {
+        base
+    } else {
+        let nxt = Point { x = base.x + 1, y = base.y + 2 }
+        step_point_rec(n - 1, nxt)
+    }
+}
+
+pub pure fn fib_point(n Int) Point {
+    if n <= 1 {
+        Point { x = n, y = 1 }
+    } else {
+        add_points(fib_point(n - 1), fib_point(n - 2))
+    }
+}
+
+pub fn shift_point(inout p Point, dx Int, dy Int) {
+    p.x = p.x + dx
+    p.y = p.y + dy
+}
+
+pub fn reset_point(inout p Point) {
+    p = Point { x = 5, y = 6 }
+}
+
+pub pure fn pick_color(flag Bool) Color {
+    if flag { Color.Blue } else { Color.Green }
+}
+
+pub pure fn checked_div(a Int, b Int) Option[Int] {
+    if b == 0 {
+        None
+    } else {
+        Some(a / b)
+    }
+}
+
+pub pure fn make_shape(kind Int, a Int, b Int) Shape {
+    if kind == 0 {
+        Shape.Empty
+    } else if kind == 1 {
+        Shape.Circle(a)
+    } else {
+        Shape.Rect(a, b)
+    }
+}
+
+pub pure fn make_pair(a Int, b Int) (Int, Int) {
+    (a + 1, b + 2)
+}
+
+pub fn main() Int {
+    // 1. POD record return (`make_point`) + composition (`add_points`) + recursion (`step_point_rec`)
+    let p1 = make_point(3, 4)
+    let p2 = make_point(5, 6)
+    let p3 = add_points(p1, p2)
+    let p4 = step_point_rec(3, p3)
+    // p3 = (8, 10), p4 = (11, 16) -> p4.x + p4.y = 27
+
+    // 2. `inout` field mutation + whole-struct `inout` reassignment (must preserve snapshot MVS!)
+    var mp = make_point(10, 20)
+    let snap = mp
+    shift_point(mp, 2, 3)
+    let io1_ok = if mp.x == 12 && mp.y == 23 && snap.x == 10 && snap.y == 20 { 1 } else { 0 }
+    reset_point(mp)
+    let io2_ok = if mp.x == 5 && mp.y == 6 && snap.x == 10 { 1 } else { 0 }
+
+    // 3. Unit enum return (`pick_color`)
+    let c = pick_color(true)
+    let c_val = match c {
+        Color.Red => 1
+        Color.Green => 2
+        Color.Blue => 3
+    }
+
+    // 4. Payload enum returns (`Option[Int]` both `Some` and `None` + `Shape` 0/1/2 payloads!)
+    let d_ok = match checked_div(20, 4) {
+        Some(v) => v
+        None => 99
+    }
+    let d_none = match checked_div(20, 0) {
+        Some(_) => 99
+        None => 4
+    }
+    let sh0 = make_shape(0, 0, 0)
+    let sh1 = make_shape(1, 3, 0)
+    let sh2 = make_shape(2, 4, 5)
+    let sh_sum = (match sh0 {
+        Shape.Empty => 1
+        Shape.Circle(r) => r
+        Shape.Rect(w, h) => w * h
+    }) + (match sh1 {
+        Shape.Empty => 0
+        Shape.Circle(r) => r * r
+        Shape.Rect(w, h) => w * h
+    }) + (match sh2 {
+        Shape.Empty => 0
+        Shape.Circle(r) => r
+        Shape.Rect(w, h) => w * h
+    })
+    // sh_sum = 1 + 9 + 20 = 30
+
+    // 5. Flat tuple return (`make_pair`) + tree-recursive POD SRET (`fib_point(4) == (3, 5)`)
+    let pr = make_pair(6, 7)
+    let pr_sum = pr.0 + pr.1
+    let fp = fib_point(4)
+    let fp_ok = if fp.x == 3 && fp.y == 5 { 1 } else { 0 }
+
+    // Total = 27 + 1 + 1 + 3 + 5 + 4 + 30 + 16 + 1 = 88
+    (p4.x + p4.y) + io1_ok + io2_ok + c_val + d_ok + d_none + sh_sum + pr_sum + fp_ok
+}
+"""
+    var m = match mir.AstLowerer.lower_source("fs_sret_pod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.verify_mir_freestanding().is_ok()
+    let opts = mir.KbcEmitOptions.freestanding_default()
+    let kbc = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, opts) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit sret freestanding failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    match mir.KbcEmitter.validate_header(kbc) {
+        Ok(hdr) => { assert hdr.fn_count == len(m.funcs) }
+        Err(_) => { assert false }
+    }
+    let (rc0, kir0, nm0) = fs_test_audit_and_run_native("sret_pod_o0", kbc, "-O0")
+    fs_test_assert_zero_runtime_syms(kir0, nm0)
+    assert rc0 == 88
+
+    let (rc2, kir2, nm2) = fs_test_audit_and_run_native("sret_pod_o2", kbc, "-O2")
+    fs_test_assert_zero_runtime_syms(kir2, nm2)
+    assert rc2 == 88
+
+    // Also test post-Perceus SRET!
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let kbc_rc = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, opts) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit post-perceus sret failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_p, kir_p, nm_p) = fs_test_audit_and_run_native("sret_pod_perceus", kbc_rc, "-O2")
+    fs_test_assert_zero_runtime_syms(kir_p, nm_p)
+    assert rc_p == 88
+}
+
+@test
+fn test_hosted_mode_non_escaping_pod_stack_promotion() {
+    let src = """
+pub record Vec2 {
+    pub x Int
+    pub y Int
+}
+
+pub fn dot_local(a Int, b Int) Int {
+    let v = Vec2 { x = a, y = b }
+    v.x * v.x + v.y * v.y
+}
+
+pub fn main() Int {
+    dot_local(3, 4)
+}
+"""
+    var m = match mir.AstLowerer.lower_source("hosted_stack_promo", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    // Default hosted mode keeps all 37 helpers for backwards compatibility...
+    let kbc = match mir.KbcEmitter.emit_mir_to_kbc(m) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    match mir.KbcEmitter.validate_header(kbc) {
+        Ok(hdr) => { assert hdr.fn_count == 2 + mir.KBC_RT_HELPER_COUNT }
+        Err(_) => { assert false }
+    }
+    // ...while `dot_local` itself stack-promotes `Vec2` with ZERO `@malloc` call inside its body!
+    let kova = find_kova_for_mir_test()
+    let dir = fs_test_dir("hosted_promo")
+    let kbc_p = dir ++ "/mod.kbc"
+    assert fs.write_bytes(kbc_p, kbc).is_ok()
+    let dec = process.Process.spawn_capture(kova, ["decode", kbc_p])
+    assert dec.is_ok()
+    let start_opt = dec.stdout.find("fn @dot_local")
+    let end_opt = dec.stdout.find("fn @main")
+    assert start_opt.is_some() && end_opt.is_some()
+    let dot_body = dec.stdout[start_opt ?? 0..end_opt ?? 0]
+    assert dot_body.contains("stack_slot")
+    assert !dot_body.contains("@malloc")
+    fs_test_cleanup(dir, [kbc_p])
+
+    let (rc, _) = run_kbc_native_opt("hosted_promo_exec", kbc, "-O2")
+    assert rc == 25
+}
+
+@test
+fn test_freestanding_fail_closed_negative_controls() {
+    let opts = mir.KbcEmitOptions.freestanding_default()
+
+    // 1. Dynamic heap `List` allocation MUST fail closed
+    let src_list = """
+pub fn main() Int {
+    let xs = [1, 2, 3]
+    len(xs)
+}
+"""
+    let m_list = match mir.AstLowerer.lower_source("bad_list", src_list) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_list.verify_mir_freestanding().is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_list, opts).is_err()
+
+    // 2. Heap `Text` concatenation MUST fail closed
+    let src_text = """
+pub fn main() Int {
+    let s = "hello" ++ "world"
+    s.byte_at(0)
+}
+"""
+    let m_text = match mir.AstLowerer.lower_source("bad_text", src_text) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_text.verify_mir_freestanding().is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_text, opts).is_err()
+
+    // 3. Hosted stdout `println` MUST fail closed
+    let src_print = """
+pub fn main() Int {
+    println(42)
+    0
+}
+"""
+    let m_print = match mir.AstLowerer.lower_source("bad_print", src_print) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    match m_print.verify_mir_freestanding() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("freestanding --no-runtime forbids") }
+    }
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_print, opts).is_err()
+
+    // 4. Direct call to `malloc` / `taut_rt_alloc` / `kova_taut_alloc_words` MUST fail closed
+    let forbidden_syms = ["malloc", "free", "taut_rt_alloc", "kova_taut_alloc_words"]
+    var si = 0
+    while si < len(forbidden_syms) {
+        let sym = forbidden_syms[si]
+        var m_ext = mir.MirModule.new("bad_ext_" ++ sym)
+        var ef = mir.MirFunc.new(mir.MirFuncId.from(0), sym, mir.MirType.ptr_ty(), true)
+        let ep = ef.alloc_val()
+        ef.params.push(mir.MirParam { name = "n", val = ep, ty = mir.MirType.int64(), is_inout = false })
+        m_ext.funcs.push(ef)
+        var mf = mir.MirFunc.new(mir.MirFuncId.from(1), "main", mir.MirType.int64(), false)
+        let b0 = mir.MirBlockId.entry()
+        let c16 = mf.alloc_val()
+        mf.push_inst(b0, mk_const_int(c16, mir.MirType.int64(), 16))
+        let call_r = mf.alloc_val()
+        var call_i = mir.MirInst.make(call_r, mir.MirOpKind.OpCall, mir.MirType.ptr_ty())
+        call_i.imm_str = sym
+        call_i.imm_int = 0
+        call_i.args = [c16]
+        mf.push_inst(b0, call_i)
+        let z0 = mf.alloc_val()
+        mf.push_inst(b0, mk_const_int(z0, mir.MirType.int64(), 0))
+        mf.set_term(b0, mir.MirTerm.ret(z0))
+        m_ext.funcs.push(mf)
+        match m_ext.verify_mir_freestanding() {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains("freestanding --no-runtime forbids heap/runtime call: " ++ sym) }
+        }
+        assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_ext, opts).is_err()
+        si = mir.mir_inc(si)
+    }
+
+    // 5. Escaping non-POD heap record (`record Bag { pub items List[Int] }`) MUST fail closed
+    let src_bag = """
+pub record Bag {
+    pub items List[Int]
+}
+
+pub fn make_bag() Bag {
+    Bag { items = [1, 2] }
+}
+
+pub fn main() Int {
+    let b = make_bag()
+    len(b.items)
+}
+"""
+    let m_bag = match mir.AstLowerer.lower_source("bad_bag", src_bag) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_bag.verify_mir_freestanding().is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_bag, opts).is_err()
+
+    // 6. Escaping nested record (`Outer { inner: Point }`) MUST fail closed (prevents dangling stack ptr!)
+    let src_nested = """
+pub record Point {
+    pub x Int
+    pub y Int
+}
+
+pub record Outer {
+    pub inner Point
+}
+
+pub fn make_outer() Outer {
+    Outer { inner = Point { x = 1, y = 2 } }
+}
+
+pub fn main() Int {
+    let o = make_outer()
+    o.inner.x
+}
+"""
+    let m_nested = match mir.AstLowerer.lower_source("bad_nested", src_nested) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_nested.verify_mir_freestanding().is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_nested, opts).is_err()
+
+    // 7. Ordered `Text` comparison (`strcmp` call) MUST fail closed
+    let src_tcmp = """
+pub fn cmp_str(a Text, b Text) Bool {
+    a < b
+}
+"""
+    let m_tcmp = match mir.AstLowerer.lower_source("bad_tcmp", src_tcmp) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_tcmp.verify_mir_freestanding().is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_tcmp, opts).is_err()
+
+    // 8. Passing a stack-allocated POD record to an unknown `extern` function MUST fail closed
+    var m_ext_pod = mir.MirModule.new("bad_ext_pod")
+    m_ext_pod.records.push(mir.MirRecordDef {
+            name = "Point"
+            field_names = ["x", "y"]
+            field_tys = [mir.MirType.int64(), mir.MirType.int64()]
+    })
+    m_ext_pod.rebuild_indexes()
+    var sink_fn = mir.MirFunc.new(mir.MirFuncId.from(0), "c_sink", mir.MirType.unit(), true)
+    let sp0 = sink_fn.alloc_val()
+    sink_fn.params.push(mir.MirParam { name = "p", val = sp0, ty = mir.MirType.record_ty("Point", 2), is_inout = false })
+    m_ext_pod.funcs.push(sink_fn)
+    var caller_fn = mir.MirFunc.new(mir.MirFuncId.from(1), "main", mir.MirType.int64(), false)
+    let cb0 = mir.MirBlockId.entry()
+    let vx = caller_fn.alloc_val()
+    let vy = caller_fn.alloc_val()
+    caller_fn.push_inst(cb0, mk_const_int(vx, mir.MirType.int64(), 1))
+    caller_fn.push_inst(cb0, mk_const_int(vy, mir.MirType.int64(), 2))
+    let vp = caller_fn.alloc_val()
+    var alloc_p = mir.MirInst.make(vp, mir.MirOpKind.OpAllocRecord, mir.MirType.record_ty("Point", 2))
+    alloc_p.imm_str = "Point"
+    alloc_p.imm_int = 2
+    alloc_p.args = [vx, vy]
+    caller_fn.push_inst(cb0, alloc_p)
+    var call_s = mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpCall, mir.MirType.unit())
+    call_s.imm_str = "c_sink"
+    call_s.imm_int = 0
+    call_s.args = [vp]
+    caller_fn.push_inst(cb0, call_s)
+    caller_fn.set_term(cb0, mir.MirTerm.ret(vx))
+    m_ext_pod.funcs.push(caller_fn)
+    assert m_ext_pod.verify_mir_freestanding().is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_ext_pod, opts).is_err()
+
+    // 9. Dynamic `Bytes` allocation & libc `strtod` (`OpFloatParse`) MUST fail closed
+    let src_bytes = """
+pub fn main() Int {
+    var b = Bytes.with_capacity(8)
+    b.push(1u8)
+    len(b)
+}
+"""
+    let m_bytes = match mir.AstLowerer.lower_source("bad_bytes", src_bytes) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_bytes.verify_mir_freestanding().is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_bytes, opts).is_err()
+
+    let src_strtod = """
+pub fn main() Int {
+    let x = 1.5
+    x.as!(Int)
+}
+"""
+    let m_strtod = match mir.AstLowerer.lower_source("bad_strtod", src_strtod) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    match m_strtod.verify_mir_freestanding() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("strtod") }
+    }
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_strtod, opts).is_err()
+}
