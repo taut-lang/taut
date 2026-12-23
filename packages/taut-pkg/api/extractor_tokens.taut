@@ -106,7 +106,7 @@ pure fn ext_extract_derives(
     let sn = sorted.len()
     var k = 0
     while k < sn {
-        if k <= 0 || sorted[k] != sorted[api_step_dec(k)] {
+        if k <= 0 || sorted[k] != sorted[k - 1] {
             uniq.push(sorted[k])
         }
         k = api_step_inc(k)
@@ -114,13 +114,15 @@ pure fn ext_extract_derives(
     uniq
 }
 
-pure fn ext_skip_nl_tok(tokens List[syntax.Token], idx Int) Int {
+pure fn ext_skip_nl_tok(tokens List[syntax.Token], idx Int) Int
+    ensures result >= 0
+{
     let n = tokens.len()
     var i = if idx < 0 { 0 } else { idx }
     while i < n && tokens[i].is_kind(syntax.TokKind.Newline) {
         i = api_step_inc(i)
     }
-    i
+    if i < 0 { 0 } else { i }
 }
 
 /// Finds the `[...]` type parameter list immediately after `anchor_ti` and formats bounds
@@ -132,13 +134,13 @@ pure fn ext_parse_tparams_at(
 ) (List[Text], Int) {
     let n = tokens.len()
     let ti = ext_skip_nl_tok(tokens, anchor_ti)
-    if ti >= n || !tokens[ti].is_kind(syntax.TokKind.LBracket) {
+    if ti < 0 || ti >= n || !tokens[ti].is_kind(syntax.TokKind.LBracket) {
         return ([], ti)
     }
     var depth = 0
     var close_ti = -1
     var k = ti
-    while k < n {
+    while k >= 0 && k < n {
         if tokens[k].is_kind(syntax.TokKind.LBracket) {
             depth = api_step_inc(depth)
         } else if tokens[k].is_kind(syntax.TokKind.RBracket) {
@@ -150,27 +152,28 @@ pure fn ext_parse_tparams_at(
         }
         k = api_step_inc(k)
     }
-    if close_ti < 0 {
+    if close_ti < 0 || close_ti >= n {
         return ([], ti)
     }
     var out List[Text] = []
     var cur = api_step_inc(ti)
-    while cur < close_ti {
+    while cur >= 0 && cur < close_ti && cur < n {
         cur = ext_skip_nl_tok(tokens, cur)
-        if cur >= close_ti { break }
+        if cur < 0 || cur >= close_ti || cur >= n { break }
         var is_eff = false
         if tokens[cur].is_kind(syntax.TokKind.DotDotDot) {
             cur = api_step_inc(cur)
         }
-        if cur < close_ti && tokens[cur].is_kind(syntax.TokKind.Ident) && tokens[cur].text == "effect" {
+        if cur >= 0 && cur < close_ti && cur < n
+            && tokens[cur].is_kind(syntax.TokKind.Ident) && tokens[cur].text == "effect" {
             is_eff = true
             cur = api_step_inc(cur)
         }
-        if cur < close_ti
+        if cur >= 0 && cur < close_ti && cur < n
             && (tokens[cur].is_kind(syntax.TokKind.KwConst) || tokens[cur].is_kind(syntax.TokKind.KwComptime)) {
             cur = api_step_inc(cur)
         }
-        if cur >= close_ti { break }
+        if cur < 0 || cur >= close_ti || cur >= n { break }
         let pname = tokens[cur].text
         cur = api_step_inc(cur)
 
@@ -178,7 +181,7 @@ pure fn ext_parse_tparams_at(
         var seg_end = cur
         var bdep = 0
         var pdep = 0
-        while seg_end < close_ti {
+        while seg_end >= 0 && seg_end < close_ti && seg_end < n {
             let tk = tokens[seg_end]
             if tk.is_kind(syntax.TokKind.LBracket) {
                 bdep = api_step_inc(bdep)
@@ -198,13 +201,13 @@ pure fn ext_parse_tparams_at(
             out.push("effect " ++ pname)
         } else {
             var bstart = ext_skip_nl_tok(tokens, cur)
-            if bstart < seg_end && tokens[bstart].is_kind(syntax.TokKind.Colon) {
+            if bstart >= 0 && bstart < seg_end && bstart < n && tokens[bstart].is_kind(syntax.TokKind.Colon) {
                 bstart = ext_skip_nl_tok(tokens, api_step_inc(bstart))
             }
             // Stop bounds before `= default`
             var bend = bstart
             var bd2 = 0
-            while bend < seg_end {
+            while bend >= 0 && bend < seg_end && bend < n {
                 if tokens[bend].is_kind(syntax.TokKind.LBracket) {
                     bd2 = api_step_inc(bd2)
                 } else if tokens[bend].is_kind(syntax.TokKind.RBracket) {
@@ -250,7 +253,7 @@ pure fn ext_find_kw_in_decl(tokens List[syntax.Token], decl_start Int, kw syntax
     var ti = ext_tok_at_or_after(tokens, decl_start)
     var pdep = 0
     var bdep = 0
-    while ti < n {
+    while ti >= 0 && ti < n {
         let tk = tokens[ti]
         if tk.is_kind(syntax.TokKind.LParen) {
             pdep = api_step_inc(pdep)
@@ -273,7 +276,7 @@ pure fn ext_find_ident_in_decl(tokens List[syntax.Token], decl_start Int, word T
     var ti = ext_tok_at_or_after(tokens, decl_start)
     var pdep = 0
     var bdep = 0
-    while ti < n {
+    while ti >= 0 && ti < n {
         let tk = tokens[ti]
         if tk.is_kind(syntax.TokKind.LParen) {
             pdep = api_step_inc(pdep)
@@ -333,18 +336,19 @@ pure fn ext_extract_params(
         }
         var has_where = false
         var where_pred = ""
-        if lparen_ti >= 0 && rparen_ti > lparen_ti {
+        if lparen_ti >= 0 && rparen_ti > lparen_ti && rparen_ti < tokens.len() {
             // Find where-clause tokens belonging to param `i`
             let p_start_b = p.span.start.raw()
-            let next_start_b = if i + 1 < pn {
-                params[i + 1].span.start.raw()
+            let next_i = i + 1
+            let next_start_b = if next_i < pn {
+                params[next_i].span.start.raw()
             } else {
                 tokens[rparen_ti].span.start.raw()
             }
             var ti = ext_tok_at_or_after(tokens, p_start_b)
             var pdep = 0
             var bdep = 0
-            while ti < rparen_ti && tokens[ti].span.start.raw() < next_start_b {
+            while ti >= 0 && ti < rparen_ti && ti < tokens.len() && tokens[ti].span.start.raw() < next_start_b {
                 let tk = tokens[ti]
                 if tk.is_kind(syntax.TokKind.LParen) {
                     pdep = api_step_inc(pdep)
@@ -359,7 +363,8 @@ pure fn ext_extract_params(
                     var w_end = w_start
                     var wd_p = 0
                     var wd_b = 0
-                    while w_end < rparen_ti && tokens[w_end].span.start.raw() < next_start_b {
+                    while w_end >= 0 && w_end < rparen_ti && w_end < tokens.len()
+                        && tokens[w_end].span.start.raw() < next_start_b {
                         let wk = tokens[w_end]
                         if wk.is_kind(syntax.TokKind.LParen) {
                             wd_p = api_step_inc(wd_p)
@@ -472,7 +477,7 @@ pure fn ext_extract_trait_supertraits(
 ) List[Text] {
     let n = tokens.len()
     var ti = ext_skip_nl_tok(tokens, after_tp_ti)
-    if ti >= n || !tokens[ti].is_kind(syntax.TokKind.Colon) {
+    if ti < 0 || ti >= n || !tokens[ti].is_kind(syntax.TokKind.Colon) {
         return []
     }
     let start = api_step_inc(ti)
@@ -510,7 +515,7 @@ pure fn ext_extract_impl_header(
     let (tps, after_tp) = ext_parse_tparams_at(tokens, api_step_inc(impl_ti), aliases)
     let n = tokens.len()
     var end_hdr = after_tp
-    while end_hdr < n && !tokens[end_hdr].is_kind(syntax.TokKind.LBrace) {
+    while end_hdr >= 0 && end_hdr < n && !tokens[end_hdr].is_kind(syntax.TokKind.LBrace) {
         end_hdr = api_step_inc(end_hdr)
     }
     let sub = ext_slice_tokens_for_range(tokens, after_tp, end_hdr)

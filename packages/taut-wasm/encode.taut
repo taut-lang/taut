@@ -461,7 +461,7 @@ impl WasmBuf {
     /// Emits an IEEE-754 binary64 little-endian 8-byte literal.
     pub pure fn push_f64_le(inout self, v Float) {
         let bits = wasm_f64_to_u64(v)
-        self.data.push_u64_le(bits.as!(Int))
+        self.data.push_u64_le(bits.wrapping_as(Int))
     }
 
     /// Emits an IEEE-754 binary32 little-endian 4-byte literal.
@@ -634,7 +634,7 @@ pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
                 let sign_mask = wrapping { (0.wrapping_as(UInt64)) - ((1.wrapping_as(UInt64)) << (shift.wrapping_as(UInt64))) }
                 acc = acc | sign_mask
             }
-            return Ok(WasmLebDecode { value = acc.as!(Int), next_pos = cur })
+            return Ok(WasmLebDecode { value = acc.wrapping_as(Int), next_pos = cur })
         }
         steps += 1
     }

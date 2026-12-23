@@ -280,6 +280,7 @@ impl Hygienizer {
         self.hygienize_attrs(arena, d.attrs, ct_step_inc(depth))
         var pi = 0
         while pi < len(d.params) {
+            self.hygienize_expr(arena, d.params[pi].where_expr, ct_step_inc(depth))
             self.hygienize_expr(arena, d.params[pi].def_expr, ct_step_inc(depth))
             self.hygienize_expr(arena, d.params[pi].comptime_expr, ct_step_inc(depth))
             pi = ct_step_inc(pi)
@@ -417,7 +418,12 @@ impl Hygienizer {
                     self.hygienize_decl(arena, s.decl_id, ct_step_inc(depth))
                 }
             }
-            StContinue | StProof => {}
+            StProof => {
+                if len(s.body) > 0 {
+                    self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
+                }
+            }
+            StContinue => {}
         }
     }
 

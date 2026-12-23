@@ -1,0 +1,1015 @@
+// packages/taut-compiler/driver/spec_ast_slicer.taut
+// Unified AST-Span Function Slicer, Single-Function Scoper, Mutant Generator, & Spec-Bypass Prober.
+// Eliminates duplicated string-hacking / slicing logic across `pcc_xverify.taut`, `pcc_mutate_fast.taut`,
+// and `receipt_three_surface.taut` by deriving exact function/body spans directly from `syntax.Parser`.
+
+import std.text
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub record AstFnBodySlice {
+    pub fn_name          Text
+    pub decl_start       Int
+    pub decl_end         Int
+    pub body_open        Int
+    pub body_close       Int
+    pub body_start_line  Int
+    pub has_ret          Bool
+    pub is_unit_ret      Bool
+    pub has_inout        Bool
+    pub inout_param_name Text
+    pub inout_rec_name   Text
+    pub inout_is_list    Bool
+    pub inout_rec_fields List[Text]
+    pub param_names      List[Text]
+    pub requires_texts   List[Text]
+    pub ensures_texts    List[Text]
+    pub body_is_empty    Bool
+    pub header_text      Text
+    pub body_text        Text
+    pub trailer_text     Text
+}
+
+pub record AstMutant {
+    pub id             Text
+    pub op             Text
+    pub requirement    Text
+    pub description    Text
+    pub line           Int
+    pub ast_span       Text
+    pub original       Text
+    pub mutated        Text
+    pub mutated_source Text
+}
+
+pub record SpecAstSlicer {}
+
+impl SpecAstSlicer {
+    pure fn is_ident_byte(ch Int) Bool {
+        (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
+    }
+
+    pub pure fn text_has_ident(hay Text, ident Text) Bool {
+        let m = ident.len()
+        let n = hay.len()
+        if m == 0 || m > n { return false }
+        var pos = 0
+        while pos + m <= n {
+            let rem = hay[pos..n]
+            match rem.find(ident) {
+                None => { return false }
+                Some(off) => {
+                    let abs = pos + off
+                    let left_ok = abs == 0 || !SpecAstSlicer.is_ident_byte(hay.byte_at(d_dec(abs)))
+                    let right_ok = abs + m >= n || !SpecAstSlicer.is_ident_byte(hay.byte_at(abs + m))
+                    if left_ok && right_ok { return true }
+                    pos = d_inc(abs)
+                }
+            }
+        }
+        false
+    }
+
+    pub pure fn list_has_text(xs List[Text], s Text) Bool {
+        var i = 0
+        while i < len(xs) {
+            if xs[i] == s { return true }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn count_lines_before(src Text, byte_off Int) Int {
+        let hi = if byte_off < 0 { 0 } else if byte_off > src.len() { src.len() } else { byte_off }
+        var lines = 1
+        var i = 0
+        while i < hi {
+            if src.byte_at(i) == b'\n' {
+                lines = d_inc(lines)
+            }
+            i = d_inc(i)
+        }
+        lines
+    }
+
+    pure fn skip_comment_or_str(src Text, pos Int, limit Int) Int {
+        if pos < 0 || pos >= limit { return pos }
+        let b = src.byte_at(pos)
+        let b1 = if d_inc(pos) < limit { src.byte_at(d_inc(pos)) } else { -1 }
+        if b == b'/' && b1 == b'/' {
+            var p = d_inc(d_inc(pos))
+            while p < limit && src.byte_at(p) != b'\n' {
+                p = d_inc(p)
+            }
+            return p
+        }
+        if b == b'/' && b1 == b'*' {
+            var p = d_inc(d_inc(pos))
+            while p + 1 < limit {
+                if src.byte_at(p) == b'*' && src.byte_at(d_inc(p)) == b'/' {
+                    return d_inc(d_inc(p))
+                }
+                p = d_inc(p)
+            }
+            return limit
+        }
+        if b == b'"' || b == b'\'' {
+            var p = d_inc(pos)
+            while p < limit {
+                let c = src.byte_at(p)
+                if c == b'\\' {
+                    p = d_inc(d_inc(p))
+                } else if c == b {
+                    return d_inc(p)
+                } else {
+                    p = d_inc(p)
+                }
+            }
+            return limit
+        }
+        pos
+    }
+
+    pure fn find_matching_brace(src Text, open_pos Int, limit Int) Option[Int] {
+        if open_pos < 0 || open_pos >= limit || src.byte_at(open_pos) != b'{' {
+            return None
+        }
+        var depth = 0
+        var i = open_pos
+        while i < limit {
+            let skipped = SpecAstSlicer.skip_comment_or_str(src, i, limit)
+            if skipped > i {
+                i = skipped
+                continue
+            }
+            let c = src.byte_at(i)
+            if c == b'{' {
+                depth = d_inc(depth)
+            } else if c == b'}' {
+                depth = d_dec(depth)
+                if depth == 0 {
+                    return Some(i)
+                }
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn find_record_fields(parsed syntax.ParseOutput, rec_name Text) List[Text] {
+        var out List[Text] = []
+        if rec_name.is_empty() { return out }
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            out.push(d.fields[fi].name)
+                            fi = d_inc(fi)
+                        }
+                        return out
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        out
+    }
+
+    pure fn find_fn_decl_parsed(parsed syntax.ParseOutput, fn_name Text) Option[syntax.DeclNode] {
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
+                        return Some(d)
+                    }
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                        if md.name == fn_name || qn == fn_name {
+                                            return Some(md)
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        None
+    }
+
+    /// Locates the exact `{ ... }` body byte span of `fn_name` directly from `syntax.Parser` AST spans.
+    /// Never fooled by `fn <name>` inside comments/strings or `{` inside contract expressions!
+    pub pure fn slice_fn_body_parsed(src Text, parsed syntax.ParseOutput, fn_name Text) Option[AstFnBodySlice] {
+        let d = SpecAstSlicer.find_fn_decl_parsed(parsed, fn_name) ?? return None
+        let d_start = d.span.start.raw()
+        let d_end = d.span.end.raw()
+        if d_start < 0 || d_end <= d_start || d_end > src.len() {
+            return None
+        }
+        // Start scanning for the body `{` strictly AFTER the last contract clause / return type!
+        var search_from = d_start
+        if d.ret_ty.is_some() {
+            let ridx = d.ret_ty.raw() - 1
+            if ridx >= 0 && ridx < len(parsed.arena.types) {
+                let re = parsed.arena.types[ridx].span.end.raw()
+                if re > search_from && re < d_end { search_from = re }
+            }
+        }
+        var ci = 0
+        while ci < len(d.clauses) {
+            match tv.arena_get_expr(parsed.arena, d.clauses[ci]) {
+                Some(ce) => {
+                    let cend = ce.span.end.raw()
+                    if cend > search_from && cend < d_end { search_from = cend }
+                }
+                None => {}
+            }
+            ci = d_inc(ci)
+        }
+        // Find body opening `{` (skipping comments/strings) before the first body statement or `d_end`.
+        let stmt0_lim = if len(d.body) > 0 {
+            match tv.arena_get_stmt(parsed.arena, d.body[0]) {
+                Some(st0) => {
+                    let s0 = st0.span.start.raw()
+                    if s0 > search_from && s0 <= d_end { s0 } else { d_end }
+                }
+                None => d_end
+            }
+        } else { d_end }
+        var body_open = -1
+        var p = search_from
+        while p < stmt0_lim {
+            let sk = SpecAstSlicer.skip_comment_or_str(src, p, stmt0_lim)
+            if sk > p {
+                p = sk
+                continue
+            }
+            if src.byte_at(p) == b'{' {
+                body_open = p
+                break
+            }
+            p = d_inc(p)
+        }
+        if body_open < 0 {
+            return None
+        }
+        let body_close = SpecAstSlicer.find_matching_brace(src, body_open, src.len()) ?? return None
+        if body_close <= body_open || body_close >= src.len() {
+            return None
+        }
+
+        // Extract typed signature, `inout`, and normalized contract clauses from AST!
+        var is_unit = !d.ret_ty.is_some()
+        if d.ret_ty.is_some() {
+            let ridx = d.ret_ty.raw() - 1
+            if ridx >= 0 && ridx < len(parsed.arena.types) {
+                let rtn = parsed.arena.types[ridx].name
+                if rtn.is_empty() || rtn == "Unit" {
+                    is_unit = true
+                }
+            }
+        }
+        var has_inout = false
+        var io_pname = ""
+        var io_rec = ""
+        var io_is_list = false
+        var pnames List[Text] = []
+        var pi = 0
+        while pi < len(d.params) {
+            let pm = d.params[pi]
+            pnames.push(pm.name)
+            if pm.is_inout && !has_inout {
+                has_inout = true
+                io_pname = pm.name
+                if pm.ty.is_some() {
+                    let tidx = pm.ty.raw() - 1
+                    if tidx >= 0 && tidx < len(parsed.arena.types) {
+                        let tn = parsed.arena.types[tidx].name
+                        if tn == "List" {
+                            io_is_list = true
+                        } else if !tn.is_empty() {
+                            io_rec = tn
+                        }
+                    }
+                }
+            }
+            pi = d_inc(pi)
+        }
+        let rec_fields = SpecAstSlicer.find_record_fields(parsed, io_rec)
+
+        var reqs List[Text] = []
+        var enss List[Text] = []
+        ci = 0
+        while ci < len(d.clauses) {
+            let cid = d.clauses[ci]
+            let tb = text.TextBuilder.new()
+            syntax.SyntaxFmt.fmt_expr(parsed.arena, cid, tb, 0)
+            let ctxt = tb.finish().trim()
+            match tv.classify_fn_clause(src, parsed.arena, cid) {
+                tv.FnClauseKind.FnRequires => reqs.push(ctxt)
+                tv.FnClauseKind.FnEnsures => enss.push(ctxt)
+                tv.FnClauseKind.FnDecreases | tv.FnClauseKind.FnWhere => {}
+            }
+            ci = d_inc(ci)
+        }
+
+        let b_open_next = d_inc(body_open)
+        Some(AstFnBodySlice {
+                fn_name = fn_name
+                decl_start = d_start
+                decl_end = d_end
+                body_open = body_open
+                body_close = body_close
+                body_start_line = SpecAstSlicer.count_lines_before(src, body_open)
+                has_ret = !is_unit
+                is_unit_ret = is_unit
+                has_inout = has_inout
+                inout_param_name = io_pname
+                inout_rec_name = io_rec
+                inout_is_list = io_is_list
+                inout_rec_fields = rec_fields
+                param_names = pnames
+                requires_texts = reqs
+                ensures_texts = enss
+                body_is_empty = len(d.body) == 0
+                header_text = src[0..b_open_next]
+                body_text = src[b_open_next..body_close]
+                trailer_text = src[body_close..src.len()]
+        })
+    }
+
+    pub pure fn slice_fn_body(src Text, fn_name Text) Option[AstFnBodySlice] {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(_) => { return None }
+        }
+        SpecAstSlicer.slice_fn_body_parsed(src, parsed, fn_name)
+    }
+
+    /// Unified Stage-1 single-function AST scoper: retains ONLY `fn_name`, its transitively
+    /// referenced helper functions, imports, and type/record/const declarations.
+    pub pure fn extract_scoped_source(src Text, fn_name Text) Text {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(_) => { return src }
+        }
+        let n_decls = len(parsed.program.decls)
+        if n_decls <= 1 {
+            return src
+        }
+        var fn_decls List[syntax.DeclNode] = []
+        var fn_spans List[(Int, Int)] = []
+        var di = 0
+        while di < n_decls {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        let st = d.span.start.raw()
+                        let en = d.span.end.raw()
+                        if st >= 0 && en > st && en <= src.len() {
+                            fn_decls.push(d)
+                            fn_spans.push((st, en))
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        if len(fn_decls) <= 1 {
+            return src
+        }
+        var keep_names List[Text] = [fn_name]
+        var changed = true
+        var hops = 0
+        while changed && hops < 4 {
+            changed = false
+            hops = d_inc(hops)
+            var i = 0
+            while i < len(fn_decls) && i < len(fn_spans) {
+                let fd = fn_decls[i]
+                if SpecAstSlicer.list_has_text(keep_names, fd.name) {
+                    let (st, en) = fn_spans[i]
+                    let ftxt = src[st..en]
+                    var j = 0
+                    while j < len(fn_decls) {
+                        let cand = fn_decls[j].name
+                        if !SpecAstSlicer.list_has_text(keep_names, cand)
+                            && SpecAstSlicer.text_has_ident(ftxt, cand) {
+                            keep_names.push(cand)
+                            changed = true
+                        }
+                        j = d_inc(j)
+                    }
+                }
+                i = d_inc(i)
+            }
+        }
+        var cuts List[ByteCut] = []
+        var fi = 0
+        while fi < len(fn_decls) && fi < len(fn_spans) {
+            if !SpecAstSlicer.list_has_text(keep_names, fn_decls[fi].name) {
+                let (st0, en0) = fn_spans[fi]
+                var st = st0
+                if len(fn_decls[fi].attrs) > 0 {
+                    let ast = fn_decls[fi].attrs[0].span.start.raw()
+                    if ast >= 0 && ast < st { st = ast }
+                }
+                cuts.push(ByteCut { start = st, end = en0 })
+            }
+            fi = d_inc(fi)
+        }
+        if len(cuts) == 0 {
+            return src
+        }
+        let sliced = ws_apply_byte_cuts(src, cuts)
+        match syntax.Parser.parse_source(sliced) {
+            Ok(_) => sliced
+            Err(_) => src
+        }
+    }
+
+    pure fn is_protected_spec_line(trimmed Text) Bool {
+        trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*")
+            || trimmed.starts_with("requires ") || trimmed.starts_with("ensures ")
+            || trimmed.starts_with("invariant ") || trimmed.starts_with("decreases ")
+            || trimmed.starts_with("assert ") || trimmed.starts_with("assert{")
+            || trimmed.starts_with("ghost ") || trimmed.starts_with("ghost{")
+            || trimmed.starts_with("proof ") || trimmed.starts_with("proof{")
+            || trimmed.starts_with("@")
+    }
+
+    pure fn rebuild_lines_with(lines List[Text], target_idx Int, repl_line Text, delete_line Bool) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(lines) {
+            if i == target_idx {
+                if !delete_line {
+                    b.push(repl_line)
+                }
+            } else {
+                b.push(lines[i])
+            }
+            if d_inc(i) < len(lines) {
+                b.push("\n")
+            }
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    pure fn replace_first_non_spec_loc(
+        body Text,
+        base_line Int,
+        needle Text,
+        repl Text
+    ) Option[(Text, Int, Text, Text)] {
+        let lines = body.lines()
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") || tr.starts_with("proof ") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !SpecAstSlicer.is_protected_spec_line(tr) {
+                match ln.find(needle) {
+                    Some(p) => {
+                        let new_ln = ln[0..p] ++ repl ++ ln[p + needle.len()..ln.len()]
+                        let abs_ln = d_add(base_line, i)
+                        return Some((SpecAstSlicer.rebuild_lines_with(lines, i, new_ln, false), abs_ln, tr, new_ln.trim()))
+                    }
+                    None => {}
+                }
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn find_assign_eq(ln Text) Option[Int] {
+        let n = ln.len()
+        var i = 0
+        var pdepth = 0
+        var bdepth = 0
+        while i < n {
+            let c = ln.byte_at(i)
+            if c == b'"' {
+                i = d_inc(i)
+                while i < n && ln.byte_at(i) != b'"' {
+                    if ln.byte_at(i) == b'\\' { i = d_inc(i) }
+                    i = d_inc(i)
+                }
+                i = d_inc(i)
+                continue
+            }
+            if c == b'(' { pdepth = d_inc(pdepth) } else if c == b')' { pdepth = d_dec(pdepth) }
+            else if c == b'[' { bdepth = d_inc(bdepth) } else if c == b']' { bdepth = d_dec(bdepth) }
+            else if c == b'=' && pdepth == 0 && bdepth == 0 {
+                let prev = if i > 0 { ln.byte_at(d_dec(i)) } else { b' ' }
+                let nxt = if d_inc(i) < n { ln.byte_at(d_inc(i)) } else { b' ' }
+                if !prev.match(b'=' | b'!' | b'<' | b'>') && !nxt.match(b'=' | b'>') {
+                    return Some(i)
+                }
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn gen_cond_negate(sl AstFnBodySlice, inout out List[AstMutant]) {
+        let lines = sl.body_text.lines()
+        var count = 0
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) && count < 3 {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !SpecAstSlicer.is_protected_spec_line(tr) {
+                match ln.find("if ") {
+                    Some(ip) => {
+                        let left_ok = ip == 0 || ln.byte_at(d_dec(ip)).match(b' ' | b'\t' | b'{')
+                        if left_ok {
+                            let after_if = ln[ip + 3..ln.len()]
+                            match after_if.find("{") {
+                                Some(bp) => {
+                                    let cond = after_if[0..bp].trim()
+                                    if !cond.is_empty() && !cond.starts_with("let ") {
+                                        let new_ln = ln[0..ip + 3] ++ "!(" ++ cond ++ ") " ++ after_if[bp..after_if.len()]
+                                        let mb = SpecAstSlicer.rebuild_lines_with(lines, i, new_ln, false)
+                                        let mid = if count == 0 { "cond_negate" } else { "cond_negate_" ++ text.from_int(count) }
+                                        let abs_ln = d_add(sl.body_start_line, i)
+                                        out.push(AstMutant {
+                                                id = mid
+                                                op = "cond_negate"
+                                                requirement = "sorted_order"
+                                                description = "negate branch condition `if " ++ cond ++ "`"
+                                                line = abs_ln
+                                                ast_span = "line " ++ text.from_int(abs_ln) ++ ": if " ++ cond ++ " -> if !(" ++ cond ++ ")"
+                                                original = "if " ++ cond
+                                                mutated = "if !(" ++ cond ++ ")"
+                                                mutated_source = sl.header_text ++ mb ++ sl.trailer_text
+                                        })
+                                        count = d_inc(count)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = d_inc(i)
+        }
+    }
+
+    pure fn gen_stmt_delete(sl AstFnBodySlice, inout out List[AstMutant]) {
+        let lines = sl.body_text.lines()
+        var count = 0
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) && count < 4 {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !SpecAstSlicer.is_protected_spec_line(tr)
+                && !tr.starts_with("let ") && !tr.starts_with("var ")
+                && !tr.starts_with("if ") && !tr.starts_with("else")
+                && !tr.starts_with("while ") && !tr.starts_with("for ")
+                && !tr.starts_with("return") && !tr.starts_with("break")
+                && !tr.starts_with("continue") && !tr.starts_with("match ")
+                && !tr.contains("{") && !tr.contains("}") {
+                let is_mut_call = tr.contains(".set(") || tr.contains(".swap(") || tr.starts_with("swap(")
+                    || tr.starts_with("mem.swap(") || tr.contains(".push(")
+                let is_assign = SpecAstSlicer.find_assign_eq(tr).is_some()
+                if is_mut_call || is_assign {
+                    let mb = SpecAstSlicer.rebuild_lines_with(lines, i, "", true)
+                    let mid = if count == 0 { "stmt_delete" } else { "stmt_delete_" ++ text.from_int(count) }
+                    let abs_ln = d_add(sl.body_start_line, i)
+                    out.push(AstMutant {
+                            id = mid
+                            op = "stmt_delete"
+                            requirement = "multiset_element_preservation"
+                            description = "delete live statement `" ++ tr ++ "`"
+                            line = abs_ln
+                            ast_span = "line " ++ text.from_int(abs_ln) ++ ": delete `" ++ tr ++ "`"
+                            original = tr
+                            mutated = "<deleted>"
+                            mutated_source = sl.header_text ++ mb ++ sl.trailer_text
+                    })
+                    count = d_inc(count)
+                }
+            }
+            i = d_inc(i)
+        }
+    }
+
+    pure fn gen_elem_overwrite(sl AstFnBodySlice, inout out List[AstMutant]) {
+        let lines = sl.body_text.lines()
+        var count = 0
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) && count < 4 {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !SpecAstSlicer.is_protected_spec_line(tr)
+                && !tr.starts_with("let ") && !tr.starts_with("var ")
+                && !tr.contains("{") && !tr.contains("}") {
+                let abs_ln = d_add(sl.body_start_line, i)
+                match ln.find(".set(") {
+                    Some(sp) => {
+                        let arg_start = sp + 5
+                        if arg_start < ln.len() {
+                            let rest = ln[arg_start..ln.len()]
+                            match rest.find(",") {
+                                Some(cp) => {
+                                    let after_c = rest[d_inc(cp)..rest.len()]
+                                    match after_c.rfind(")") {
+                                        Some(rp) => {
+                                            let rhs_s = after_c[0..rp].trim()
+                                            if !rhs_s.is_empty() && rhs_s != "0" {
+                                                let new_ln = ln[0..arg_start + d_inc(cp)] ++ " 0" ++ after_c[rp..after_c.len()]
+                                                let mb = SpecAstSlicer.rebuild_lines_with(lines, i, new_ln, false)
+                                                let mid = if count == 0 { "elem_overwrite" } else { "elem_overwrite_" ++ text.from_int(count) }
+                                                out.push(AstMutant {
+                                                        id = mid
+                                                        op = "elem_overwrite"
+                                                        requirement = "multiset_element_preservation"
+                                                        description = "overwrite element write `" ++ tr ++ "` RHS with `0`"
+                                                        line = abs_ln
+                                                        ast_span = "line " ++ text.from_int(abs_ln) ++ ": " ++ tr ++ " -> " ++ new_ln.trim()
+                                                        original = tr
+                                                        mutated = new_ln.trim()
+                                                        mutated_source = sl.header_text ++ mb ++ sl.trailer_text
+                                                })
+                                                count = d_inc(count)
+                                                i = d_inc(i)
+                                                continue
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                match SpecAstSlicer.find_assign_eq(ln) {
+                    Some(eqp) => {
+                        let lhs_s = ln[0..eqp].trim()
+                        let rhs_s = ln[d_inc(eqp)..ln.len()].trim()
+                        let is_elem_lhs = (lhs_s.contains("[") && lhs_s.ends_with("]")) || lhs_s.contains(".")
+                        if is_elem_lhs && !rhs_s.is_empty() && rhs_s != "0" {
+                            let new_ln = ln[0..d_inc(eqp)] ++ " 0"
+                            let mb = SpecAstSlicer.rebuild_lines_with(lines, i, new_ln, false)
+                            let mid = if count == 0 { "elem_overwrite" } else { "elem_overwrite_" ++ text.from_int(count) }
+                            out.push(AstMutant {
+                                    id = mid
+                                    op = "elem_overwrite"
+                                    requirement = "multiset_element_preservation"
+                                    description = "overwrite element `" ++ lhs_s ++ "` with `0`"
+                                    line = abs_ln
+                                    ast_span = "line " ++ text.from_int(abs_ln) ++ ": " ++ tr ++ " -> " ++ new_ln.trim()
+                                    original = tr
+                                    mutated = new_ln.trim()
+                                    mutated_source = sl.header_text ++ mb ++ sl.trailer_text
+                            })
+                            count = d_inc(count)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = d_inc(i)
+        }
+    }
+
+    /// Unified AST-span mutant generator used by BOTH `PccMutationAuditor` and `ThreeSurfaceReceiptEmitter`.
+    pub pure fn generate_ast_mutants(src Text, fn_name Text) List[AstMutant] {
+        var out List[AstMutant] = []
+        let sl = SpecAstSlicer.slice_fn_body(src, fn_name) ?? return out
+        if sl.has_ret {
+            out.push(AstMutant {
+                    id = "const_0"
+                    op = "const_return"
+                    requirement = "functional_behavior"
+                    description = "replace body with `0`"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": body -> 0"
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = "0"
+                    mutated_source = sl.header_text ++ "\n    0\n" ++ sl.trailer_text
+            })
+            out.push(AstMutant {
+                    id = "const_1"
+                    op = "const_return"
+                    requirement = "functional_behavior"
+                    description = "replace body with `1`"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": body -> 1"
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = "1"
+                    mutated_source = sl.header_text ++ "\n    1\n" ++ sl.trailer_text
+            })
+        } else {
+            out.push(AstMutant {
+                    id = "noop_body"
+                    op = "noop_body"
+                    requirement = "sorted_order"
+                    description = "replace body with empty no-op"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": body -> <empty>"
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = "<noop>"
+                    mutated_source = sl.header_text ++ "\n" ++ sl.trailer_text
+            })
+        }
+        let ops = [
+            ("cmp_lt_to_le", "boundary_flip", "shift `<` to `<=`", " < ", " <= "),
+            ("cmp_le_to_lt", "boundary_flip", "shift `<=` to `<`", " <= ", " < "),
+            ("cmp_gt_to_ge", "boundary_flip", "shift `>` to `>=`", " > ", " >= "),
+            ("cmp_ge_to_gt", "boundary_flip", "shift `>=` to `>`", " >= ", " > "),
+            ("arith_add_to_sub", "arith_op_flip", "flip `+` to `-`", " + ", " - "),
+            ("arith_sub_to_add", "arith_op_flip", "flip `-` to `+`", " - ", " + "),
+            ("arith_div_to_rem", "arith_op_flip", "flip `/` to `%`", " / ", " % "),
+        ]
+        var oi = 0
+        while oi < len(ops) {
+            let (id, op_k, desc, from_s, to_s) = ops[oi]
+            match SpecAstSlicer.replace_first_non_spec_loc(sl.body_text, sl.body_start_line, from_s, to_s) {
+                Some((mb, abs_ln, orig_l, mut_l)) => {
+                    out.push(AstMutant {
+                            id = id
+                            op = op_k
+                            requirement = "boundary_semantics"
+                            description = desc
+                            line = abs_ln
+                            ast_span = "line " ++ text.from_int(abs_ln) ++ ": " ++ orig_l ++ " -> " ++ mut_l
+                            original = orig_l
+                            mutated = mut_l
+                            mutated_source = sl.header_text ++ mb ++ sl.trailer_text
+                    })
+                }
+                None => {}
+            }
+            oi = d_inc(oi)
+        }
+        SpecAstSlicer.gen_cond_negate(sl, out)
+        SpecAstSlicer.gen_stmt_delete(sl, out)
+        SpecAstSlicer.gen_elem_overwrite(sl, out)
+        if sl.has_ret {
+            match sl.body_text.find("} else {") {
+                Some(ep) => {
+                    let before_else = sl.body_text[0..ep]
+                    let after_else = sl.body_text[ep + 8..sl.body_text.len()]
+                    match before_else.find("{") {
+                        Some(tp) => {
+                            let first_arm_slice = before_else[d_inc(tp)..before_else.len()]
+                            let end_pos = first_arm_slice.find("}") ?? first_arm_slice.len()
+                            let then_arm = first_arm_slice[0..end_pos].trim()
+                            if !then_arm.is_empty() && !then_arm.contains("{") && !then_arm.contains("}") {
+                                out.push(AstMutant {
+                                        id = "drop_to_then"
+                                        op = "branch_drop"
+                                        requirement = "branch_semantics"
+                                        description = "drop `if` to then-branch"
+                                        line = sl.body_start_line
+                                        ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": if -> " ++ then_arm
+                                        original = "if ... else ..."
+                                        mutated = then_arm
+                                        mutated_source = sl.header_text ++ "\n    " ++ then_arm ++ "\n" ++ sl.trailer_text
+                                })
+                            }
+                        }
+                        None => {}
+                    }
+                    match after_else.find("}") {
+                        Some(cp) => {
+                            let else_arm = after_else[0..cp].trim()
+                            if !else_arm.is_empty() && !else_arm.contains("{") && !else_arm.contains("}") {
+                                out.push(AstMutant {
+                                        id = "drop_to_else"
+                                        op = "branch_drop"
+                                        requirement = "branch_semantics"
+                                        description = "drop `if` to else-branch"
+                                        line = sl.body_start_line
+                                        ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": if -> " ++ else_arm
+                                        original = "if ... else ..."
+                                        mutated = else_arm
+                                        mutated_source = sl.header_text ++ "\n    " ++ else_arm ++ "\n" ++ sl.trailer_text
+                                })
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        out
+    }
+
+    pure fn is_len_field(fname Text) Bool {
+        fname.match("length" | "len" | "size" | "count" | "cap")
+    }
+
+    /// Generates targeted spec-bypass candidate implementations (`all_zeros_fill`,
+    /// `all_same_elem_fill`, `length_corrupt`) that intentionally violate an informal
+    /// requirement (e.g., `multiset_element_preservation` or `length_preserved`) while
+    /// keeping the exact signature & contracts intact — proving whether the formal spec
+    /// actually blocks degenerate bypasses!
+    pub pure fn generate_spec_bypass_probes(src Text, fn_name Text) List[AstMutant] {
+        var out List[AstMutant] = []
+        let sl = SpecAstSlicer.slice_fn_body(src, fn_name) ?? return out
+        if !sl.has_inout || sl.inout_param_name.is_empty() {
+            return out
+        }
+        let pn = sl.inout_param_name
+        // Case A: `inout` record container (e.g. `Arr2 { a0, a1, length }`)
+        if !sl.inout_rec_name.is_empty() && len(sl.inout_rec_fields) >= 2 {
+            var elem_fields List[Text] = []
+            var len_field = ""
+            var fi = 0
+            while fi < len(sl.inout_rec_fields) {
+                let f = sl.inout_rec_fields[fi]
+                if SpecAstSlicer.is_len_field(f) {
+                    if len_field.is_empty() { len_field = f }
+                } else {
+                    elem_fields.push(f)
+                }
+                fi = d_inc(fi)
+            }
+            if len(elem_fields) >= 2 {
+                // Probe 1: `all_zeros_fill` (`a.a0 = 0; a.a1 = 0; ...`)
+                let zb = text.TextBuilder.new()
+                let zdesc = text.TextBuilder.new()
+                var ei = 0
+                while ei < len(elem_fields) {
+                    zb.push("\n    "); zb.push(pn); zb.push("."); zb.push(elem_fields[ei]); zb.push(" = 0")
+                    if ei > 0 { zdesc.push("; ") }
+                    zdesc.push(pn); zdesc.push("."); zdesc.push(elem_fields[ei]); zdesc.push(" = 0")
+                    ei = d_inc(ei)
+                }
+                zb.push("\n")
+                let ztxt = zdesc.finish()
+                out.push(AstMutant {
+                        id = "all_zeros_fill"
+                        op = "spec_bypass_constant_fill"
+                        requirement = "multiset_element_preservation"
+                        description = "constant-fill all elements with 0 (`" ++ ztxt ++ "`)"
+                        line = sl.body_start_line
+                        ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ ztxt
+                        original = "<body:" ++ fn_name ++ ">"
+                        mutated = ztxt
+                        mutated_source = sl.header_text ++ zb.finish() ++ sl.trailer_text
+                })
+
+                // Probe 2: `all_same_elem_fill` (`a.a1 = a.a0; ...`)
+                let first_f = elem_fields[0]
+                let sb = text.TextBuilder.new()
+                let sdesc = text.TextBuilder.new()
+                ei = 1
+                while ei < len(elem_fields) {
+                    sb.push("\n    "); sb.push(pn); sb.push("."); sb.push(elem_fields[ei]); sb.push(" = ")
+                    sb.push(pn); sb.push("."); sb.push(first_f)
+                    if ei > 1 { sdesc.push("; ") }
+                    sdesc.push(pn); sdesc.push("."); sdesc.push(elem_fields[ei]); sdesc.push(" = ")
+                    sdesc.push(pn); sdesc.push("."); sdesc.push(first_f)
+                    ei = d_inc(ei)
+                }
+                sb.push("\n")
+                let stxt = sdesc.finish()
+                out.push(AstMutant {
+                        id = "all_same_elem_fill"
+                        op = "spec_bypass_duplicate_elem"
+                        requirement = "multiset_element_preservation"
+                        description = "overwrite all elements with first element (`" ++ stxt ++ "`)"
+                        line = sl.body_start_line
+                        ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ stxt
+                        original = "<body:" ++ fn_name ++ ">"
+                        mutated = stxt
+                        mutated_source = sl.header_text ++ sb.finish() ++ sl.trailer_text
+                })
+            }
+            if !len_field.is_empty() {
+                let lbody = "\n    " ++ pn ++ "." ++ len_field ++ " = 0\n"
+                let ltxt = pn ++ "." ++ len_field ++ " = 0"
+                out.push(AstMutant {
+                        id = "length_corrupt"
+                        op = "spec_bypass_length_corrupt"
+                        requirement = "length_preserved"
+                        description = "corrupt container length (`" ++ ltxt ++ "`)"
+                        line = sl.body_start_line
+                        ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ ltxt
+                        original = "<body:" ++ fn_name ++ ">"
+                        mutated = ltxt
+                        mutated_source = sl.header_text ++ lbody ++ sl.trailer_text
+                })
+            }
+            return out
+        }
+
+        // Case B: `inout` `List[Int]` container (e.g. `sort_list(inout xs List[Int])`)
+        if sl.inout_is_list {
+            let ztxt = pn ++ "[0] = 0; " ++ pn ++ "[1] = 0"
+            let zbody = "\n    " ++ pn ++ "[0] = 0\n    " ++ pn ++ "[1] = 0\n"
+            out.push(AstMutant {
+                    id = "all_zeros_fill"
+                    op = "spec_bypass_constant_fill"
+                    requirement = "multiset_element_preservation"
+                    description = "constant-fill list elements with 0 (`" ++ ztxt ++ "`)"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ ztxt
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = ztxt
+                    mutated_source = sl.header_text ++ zbody ++ sl.trailer_text
+            })
+            let stxt = pn ++ "[1] = " ++ pn ++ "[0]"
+            let sbody = "\n    " ++ pn ++ "[1] = " ++ pn ++ "[0]\n"
+            out.push(AstMutant {
+                    id = "all_same_elem_fill"
+                    op = "spec_bypass_duplicate_elem"
+                    requirement = "multiset_element_preservation"
+                    description = "overwrite list element with first element (`" ++ stxt ++ "`)"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ stxt
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = stxt
+                    mutated_source = sl.header_text ++ sbody ++ sl.trailer_text
+            })
+            let ltxt = pn ++ ".push(0)"
+            let lbody = "\n    " ++ pn ++ ".push(0)\n"
+            out.push(AstMutant {
+                    id = "length_corrupt"
+                    op = "spec_bypass_length_corrupt"
+                    requirement = "length_preserved"
+                    description = "corrupt list length (`" ++ ltxt ++ "`)"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ ltxt
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = ltxt
+                    mutated_source = sl.header_text ++ lbody ++ sl.trailer_text
+            })
+        }
+        out
+    }
+}

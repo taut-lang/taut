@@ -451,6 +451,9 @@ pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d Int) Bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if en.kind.match(sx.ExprKind.ExField | sx.ExprKind.ExTupleIdx) { return cov_path(a, en.lhs, nd) }
+    if cov_ek(en, sx.ExprKind.ExCoalesce) && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) {
+        return cov_elit(a, en.rhs, nd)
+    }
     if cov_ek(en, sx.ExprKind.ExCall) && len(en.args) == 1 {
         return cov_ident(a, en.lhs) == "len" && cov_path(a, en.args[0], nd)
     }
@@ -890,111 +893,39 @@ impl ProofCoverageReporter {
     }
 
     pub fn analyze_file(path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
-        let raw = CompilerPipeline.bundle_source_with_local_imports(path)?
-        let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw)?
-        var rep = tv.PureVerifier.check_parsed(parsed, src, opts.strict_overflow); var off = 0
-        let fdir = cov_target_dir(path)
-        let has_pkg = fs.is_file(loader.PathUtil.join(fdir, "taut.toml"))
-        var sib_srcs List[Text] = []
-        if has_pkg {
-            let ls0 = src.lines(); var li0 = 0
-            while li0 < len(ls0) {
-                let tr = ls0[li0].trim()
-                if tr.starts_with("import ") && !tr.starts_with("import std.") {
-                    let rest = tr[7..tr.len()].trim()
-                    let mod_path = match rest.find(" ") { Some(sp) => rest[0..sp], None => rest }
-                    var last_dot = -1; var ci = 0
-                    while ci < mod_path.len() {
-                        if mod_path.byte_at(ci) == b'.' { last_dot = ci }
-                        ci = d_inc(ci)
-                    }
-                    if last_dot >= 0 && d_inc(last_dot) < mod_path.len() {
-                        let sub = mod_path[d_inc(last_dot)..mod_path.len()]
-                        let sdir = loader.PathUtil.join(fdir, sub)
-                        if fs.is_dir(sdir) {
-                            let entries = fs.read_dir(sdir)
-                            var ei = 0
-                            while ei < len(entries) {
-                                let nm = entries[ei]
-                                if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
-                                    match fs.read(loader.PathUtil.join(sdir, nm)) { Ok(ss) => { sib_srcs.push(ss) }, Err(_) => {} }
-                                }
-                                ei = d_inc(ei)
-                            }
-                        }
-                    }
-                }
-                li0 = d_inc(li0)
-            }
-            let self_bn = loader.PathUtil.file_name(path)
-            if rep.has_code(tv.DiagCode.E0201) || len(sib_srcs) > 0 {
-                let tp = loader.PathUtil.join(fdir, "types.taut")
-                if fs.is_file(tp) && self_bn != "types.taut" {
-                    match fs.read(tp) { Ok(tsrc) => { sib_srcs.push(tsrc) }, Err(_) => {} }
-                }
-                if rep.has_code(tv.DiagCode.E0201) {
-                    let pkg_ents = loader.PathUtil.sort_texts(fs.read_dir(fdir))
-                    var pei = 0
-                    while pei < len(pkg_ents) {
-                        let pnm = pkg_ents[pei]
-                        if pnm.ends_with(".taut") && !pnm.ends_with("_test.taut")
-                            && pnm != self_bn && pnm != "types.taut" && pnm != "main.taut" {
-                            match fs.read(loader.PathUtil.join(fdir, pnm)) {
-                                Ok(ss) => { sib_srcs.push(ss) }
-                                Err(_) => {}
-                            }
-                        }
-                        pei = d_inc(pei)
-                    }
-                }
-            }
+        if fs.is_dir(path) {
+            return ProofCoverageReporter.analyze_dir(path, opts)
         }
+        ProofCoverageReporter.analyze_file_mode(path, opts, true)
+    }
+
+    pub fn analyze_file_isolated(path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
+        ProofCoverageReporter.analyze_file_mode(path, opts, false)
+    }
+
+    fn analyze_file_mode(path Text, opts CompileOptions, allow_siblings Bool) Result[ProofCoverageReport, Text] {
+        let raw = CompilerPipeline.bundle_source_with_local_imports(path)?
+        let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, raw, opts.target_override)?
+        let base_vopts = CompilerPipeline.verify_options(opts)
+        var rep = tv.PureVerifier.check_parsed_with_options(parsed, src, base_vopts); var off = 0
+        let fdir = cov_target_dir(path)
+        let (comb, comb_off, embed_lens) = cov_build_single_file_comb(
+            path, src, parsed, allow_siblings && rep.has_code(tv.DiagCode.E0201)
+        )
         var pfn_arena = parsed.arena
         var pfn_decls = parsed.program.decls
-        if len(sib_srcs) > 0 {
-            var imp_lines List[Text] = []
-            let pb = text.TextBuilder.new(); var si = 0
-            while si < len(sib_srcs) {
-                let sls = sib_srcs[si].lines(); var sli = 0
-                while sli < len(sls) {
-                    let tr = sls[sli].trim()
-                    if tr.starts_with("import ") {
-                        if !cov_has_text(imp_lines, tr) { imp_lines.push(tr) }
-                        pb.push_line("// stripped")
-                    } else {
-                        pb.push_line(sls[sli])
-                    }
-                    sli = d_inc(sli)
-                }
-                si = d_inc(si)
-            }
-            let tb = text.TextBuilder.new(); let ls = src.lines(); var li = 0
-            while li < len(ls) {
-                let tr = ls[li].trim()
-                if tr.starts_with("import ") {
-                    if !cov_has_text(imp_lines, tr) { imp_lines.push(tr) }
-                    tb.push_line("// stripped")
-                } else {
-                    tb.push_line(ls[li])
-                }
-                li = d_inc(li)
-            }
-            let hb = text.TextBuilder.new(); var ii = 0
-            while ii < len(imp_lines) {
-                hb.push_line(imp_lines[ii])
-                ii = d_inc(ii)
-            }
-            let pref = hb.finish() ++ pb.finish()
-            let comb = pref ++ tb.finish()
+        if !comb.is_empty() {
             match sx.Parser.parse_source(comb) {
                 Ok(cp) => {
-                    rep = tv.PureVerifier.check_parsed(cp, comb, opts.strict_overflow)
-                    off = len(pref.lines())
+                    rep = tv.PureVerifier.check_parsed_with_options(cp, comb, base_vopts.with_embed_lens(embed_lens))
+                    off = comb_off
                     pfn_arena = cp.arena
                     pfn_decls = cp.program.decls
                 }
                 Err(_) => {}
             }
+        } else if len(embed_lens) > 0 {
+            rep = tv.PureVerifier.check_parsed_with_options(parsed, src, base_vopts.with_embed_lens(embed_lens))
         }
         let root = match cov_walk_up(fdir, "AGENTS.md", 10) { Some(p) => loader.PathUtil.parent_dir(p), None => match cov_walk_up(env.Env.cwd(), "AGENTS.md", 10) { Some(p) => loader.PathUtil.parent_dir(p), None => env.Env.cwd() } }
         let eps = ReceiptPropertyBuilder.collect_property_endpoints(rep, false, false, false)
@@ -1367,7 +1298,8 @@ impl ProofCoverageReporter {
                     th,
                     d.name
                 ) {
-                    Ok((_, sha, strength)) => if vs.bad_cl > 0 { m.gap(CoverageGapReason.UnprovedObligation, "Taut contract refuted/unproved despite external Lean pin") } else { m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")") }
+                    Ok((_, sha, strength)) => if vs.refuted_cl > 0
+                        || vs.has_refuted_diag { m.gap(CoverageGapReason.UnprovedObligation, "Taut contract refuted despite external Lean pin") } else if vs.has_hard_safety_diag { m.gap(CoverageGapReason.UnprovedObligation, "hard safety violation (no_heap/ghost/linear/gate) despite external Lean pin") } else { m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")") }
                     Err(e) => m.gap(CoverageGapReason.BrokenExternalLeanPin, e)
                 }
             }

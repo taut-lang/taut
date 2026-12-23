@@ -59,7 +59,9 @@ pub pure fn ext_collect_import_aliases(
     aliases
 }
 
-pub pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int {
+pub pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int
+    ensures result >= 0
+{
     let n = tokens.len()
     var lo Int = 0
     var hi Int = n
@@ -79,7 +81,7 @@ pub pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int {
             hi = mid
         }
     }
-    lo
+    if lo < 0 { 0 } else { lo }
 }
 
 pub pure fn ext_escape_str_lit(s Text) Text {
@@ -384,13 +386,13 @@ pure fn ext_generic_inst_suffix_between(
 ) Text {
     let n = tokens.len()
     var ti = ext_tok_at_or_after(tokens, after_byte)
-    while ti < n && tokens[ti].span.start.raw() < before_byte {
+    while ti >= 0 && ti < n && tokens[ti].span.start.raw() < before_byte {
         if tokens[ti].is_kind(syntax.TokKind.LBracket) {
             let open_ti = ti
             var depth = 0
             var k = ti
             var close_ti = -1
-            while k < n && tokens[k].span.start.raw() < before_byte {
+            while k >= 0 && k < n && tokens[k].span.start.raw() < before_byte {
                 if tokens[k].is_kind(syntax.TokKind.LBracket) {
                     depth = api_step_inc(depth)
                 } else if tokens[k].is_kind(syntax.TokKind.RBracket) {

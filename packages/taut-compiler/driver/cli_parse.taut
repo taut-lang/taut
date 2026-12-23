@@ -1,0 +1,525 @@
+// packages/taut-compiler/driver/cli_parse.taut
+// Pure CLI option parser for `TautcDriver` supporting full Stage-0 CLI parity:
+//   - `--backend <kova|auto>` (fail-closed on unsupported/unknown backends)
+//   - `--opt <O0|O1|O2|O3|Oz>`, `--opt=<level>`, shorthand `-O0`..`-Oz`, `--size`
+//   - C/native link companions: `--c-src <c>`, `-l <lib>`/`-l<lib>`, `-L <dir>`/`-L<dir>`,
+//     `--linker <ld>`, `--sysroot <dir>`, `--strip`, `--emit-kir <p>`, `--emit-asm <p>`
+//   - Verification & proof pins: `--warn-redundant-checks`, `--pins <file>`, `--root <dir>`,
+//     `--scan <path>`, `--strict-wired`, `--lib shared|static|obj`, `--emit-header`, `--no-runtime`
+//   - Multi-path `fmt`/`check`/`test` (`extra_targets`), `test --filter`/`--exact`,
+//     and `run [flags] <target> [-- <program-args...>]`.
+
+import std.text
+import taut_compiler_driver.spec
+
+pub record ParsedDriverCli {
+    pub want_help     Bool
+    pub exit_code     Int
+    pub error_msg     Text
+    pub target        Text
+    pub extra_targets List[Text]
+    pub opts          CompileOptions
+}
+
+impl ParsedDriverCli {
+    pub pure fn all_targets(self) List[Text] {
+        var out List[Text] = []
+        if !self.target.is_empty() {
+            out.push(self.target)
+        }
+        var i = 0
+        while i < len(self.extra_targets) {
+            out.push(self.extra_targets[i])
+            i = d_inc(i)
+        }
+        out
+    }
+}
+
+pub record DriverCliParser {}
+
+impl DriverCliParser {
+    pure fn fail_parse(msg Text) ParsedDriverCli {
+        ParsedDriverCli {
+            want_help = false
+            exit_code = 2
+            error_msg = msg
+            target = ""
+            extra_targets = []
+            opts = CompileOptions.default()
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn cmd_allows_multi_target(cmd spec.DriverCmd) Bool {
+        match cmd {
+            spec.DriverCmd.CmdFmt | spec.DriverCmd.CmdCheck | spec.DriverCmd.CmdTest => true
+            spec.DriverCmd.CmdHelp | spec.DriverCmd.CmdBuild | spec.DriverCmd.CmdRun
+                | spec.DriverCmd.CmdLsp | spec.DriverCmd.CmdVerifyReceipt
+                | spec.DriverCmd.CmdBootstrapCheck | spec.DriverCmd.CmdSelfTest
+                | spec.DriverCmd.CmdUnknown | spec.DriverCmd.CmdExpand
+                | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdEmitSig
+                | spec.DriverCmd.CmdApi | spec.DriverCmd.CmdModelCheck => false
+        }
+    }
+
+    pure fn is_value_option(a Text) Bool {
+        a.match(
+            "-o" | "-l" | "-L" | "--backend" | "--c-src" | "--linker" | "--sysroot"
+            | "--emit-kir" | "--emit-asm" | "--pins" | "--root" | "--scan" | "--filter"
+            | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
+            | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
+            | "--lock-specs" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn"
+            | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
+            | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
+            | "--s2-compiler" | "--target" | "--max-z3-per-fn"
+            | "--profile-json" | "--cache-dir" | "--profile-slow-fns"
+        )
+    }
+
+    pure fn is_strict_value_option(a Text) Bool {
+        DriverCliParser.is_value_option(a) && a != "--profile-slow-fns"
+    }
+
+    pure fn apply_value_option(
+        inout opts CompileOptions,
+        key Text,
+        val Text
+    ) Result[Bool, Text] {
+        if key == "-o" {
+            opts.out_path = val
+        } else if key == "-l" {
+            opts.link_libs.push(val)
+        } else if key == "-L" {
+            opts.link_dirs.push(val)
+        } else if key == "--c-src" {
+            opts.c_srcs.push(val)
+        } else if key == "--linker" {
+            opts.linker = val
+        } else if key == "--sysroot" {
+            opts.sysroot = val
+        } else if key == "--emit-kir" {
+            opts.emit_kir_path = val
+        } else if key == "--emit-asm" {
+            opts.emit_asm_path = val
+        } else if key == "--pins" {
+            opts.pins_path = val
+        } else if key == "--root" {
+            opts.pins_root = val
+        } else if key == "--scan" {
+            opts.pins_scan = val
+        } else if key == "--filter" {
+            opts.test_filter = val
+        } else if key == "--backend" {
+            let norm = val.trim().to_ascii_lower()
+            let bk = BuildBackend.parse(norm)
+            if bk == BuildBackend.BackendUnsupported {
+                return Err(
+                    "error: `--backend " ++ val
+                    ++ "` is not supported (`tautc` uses native Kova backend; pass `--backend kova` or `--backend auto`)"
+                )
+            }
+            if bk == BuildBackend.BackendUnknown {
+                return Err(
+                    "error: unknown `--backend` value `" ++ val ++ "` (expected `kova` or `auto`)"
+                )
+            }
+            opts.backend = bk
+        } else if key == "--receipt-out" {
+            opts.receipt_out_path = val
+        } else if key == "--export-lean4" {
+            opts.export_lean4_dir = val
+        } else if key == "--proof-coverage-out" {
+            opts.proof_coverage = true
+            opts.proof_coverage_out = val
+        } else if key == "--solver" {
+            opts.proof_solver = spec.ProofSolver.parse(val)
+            if opts.proof_solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
+                return Err(
+                    "error: unknown `--solver` value `" ++ val ++ "` (expected `kernel`, `taut-lean`, or `lean4`)"
+                )
+            }
+        } else if key == "--pcc-solver" {
+            opts.pcc_solver = PccSolver.parse(val)
+            opts.pcc_solver_explicit = true
+            if opts.pcc_solver.tag() == PccSolver.PccUnknown.tag() {
+                return Err(
+                    "error: unknown `--pcc-solver` value `" ++ val ++ "` (expected `taut-lean`, `lean4`, or `both`)"
+                )
+            }
+        } else if key == "--spec-mutate-fn" {
+            opts.spec_mutate = true
+            opts.spec_mutate_fn = val
+        } else if key == "--spec-mutate-cache" {
+            opts.spec_mutate = true
+            opts.spec_mutate_cache_dir = val
+        } else if key == "--write-spec-lock" {
+            opts.write_spec_lock_path = val
+        } else if key == "--lock-specs" {
+            opts.lock_specs_path = val
+        } else if key == "--emit-view-iface" {
+            opts.emit_view_iface_path = val
+        } else if key == "--view-iface" {
+            opts.view_iface_path = val
+        } else if key == "--diff-oracle-fn" {
+            opts.diff_oracle = true
+            opts.diff_oracle_fn = val
+        } else if key == "--rt-dir" {
+            opts.rt_dir = val
+        } else if key == "--opt" {
+            if !spec.OptLevel.is_valid_str(val) {
+                return Err(
+                    "error: unknown `--opt` level `" ++ val ++ "` (expected `O0`, `O1`, `O2`, `O3`, or `Oz`)"
+                )
+            }
+            opts.opt_level = spec.OptLevel.parse(val)
+        } else if key == "--emit-kbc" {
+            opts.emit_kbc_path = val
+        } else if key == "--emit-obj" {
+            opts.emit_obj_path = val
+        } else if key == "--emit-header" {
+            opts.emit_header_path = val
+        } else if key == "--lib" {
+            let lk = BuildLibKind.parse(val.trim().to_ascii_lower())
+            if lk == BuildLibKind.LibUnknown {
+                return Err(
+                    "error: unknown `--lib` kind `" ++ val ++ "` (expected `shared`, `static`, or `obj`)"
+                )
+            }
+            opts.lib_kind = lk
+        } else if key.match("--soname" | "--install-name") {
+            opts.shared_soname = val
+        } else if key == "--std" {
+            opts.std_override = val
+        } else if key == "--peer-compiler" {
+            opts.peer_compiler = val
+        } else if key == "--s2-compiler" {
+            opts.s2_compiler = val
+        } else if key == "--target" {
+            opts.target_override = val
+        } else if key == "--max-z3-per-fn" {
+            match val.trim().parse_int() {
+                Ok(n) => {
+                    if n < 0 {
+                        return Err("error: `--max-z3-per-fn` must be a non-negative integer, got `" ++ val ++ "`")
+                    }
+                    opts.max_z3_per_fn = n
+                }
+                Err(_) => {
+                    return Err("error: `--max-z3-per-fn` expects a non-negative integer, got `" ++ val ++ "`")
+                }
+            }
+        } else if key == "--profile-slow-fns" {
+            match val.trim().parse_int() {
+                Ok(n) => {
+                    if n <= 0 {
+                        return Err("error: `--profile-slow-fns` expects a positive integer >= 1, got `" ++ val ++ "`")
+                    }
+                    opts.profile_slow_fns_enabled = true
+                    opts.profile_slow_fns_print = true
+                    opts.profile_slow_fns_top = n
+                }
+                Err(_) => {
+                    return Err("error: `--profile-slow-fns` expects a positive integer >= 1, got `" ++ val ++ "`")
+                }
+            }
+        } else if key == "--profile-json" {
+            opts.profile_slow_fns_enabled = true
+            opts.profile_json_path = val
+        } else if key == "--cache-dir" {
+            opts.cache_dir = val
+        } else {
+            return Err("error: unknown option `" ++ key ++ "` (run `tautc --help`)")
+        }
+        Ok(true)
+    }
+
+    pure fn try_split_equals_opt(a Text) Option[(Text, Text)] {
+        if !a.starts_with("--") {
+            return None
+        }
+        match a.find("=") {
+            Some(eq_i) => {
+                if eq_i <= 2 {
+                    return None
+                }
+                let k = a[0..eq_i]
+                let v = if d_inc(eq_i) < a.len() { a[d_inc(eq_i)..a.len()] } else { "" }
+                if DriverCliParser.is_value_option(k) {
+                    Some((k, v))
+                } else {
+                    None
+                }
+            }
+            None => None
+        }
+    }
+
+    /// Parses all CLI arguments after `argv[0]` into validated `(opts, target, extra_targets)` or exit code 2.
+    pub pure fn parse(argv List[Text]) ParsedDriverCli {
+        let cmd = if len(argv) > 0 { spec.DriverCmd.parse(argv[0]) } else { spec.DriverCmd.CmdHelp }
+        let multi_ok = DriverCliParser.cmd_allows_multi_target(cmd)
+        let is_run_cmd = cmd.tag() == spec.DriverCmd.CmdRun.tag()
+        var opts = CompileOptions.default()
+        var target = ""
+        var extra_targets List[Text] = []
+        var i = 1
+        while i < len(argv) {
+            let a = argv[i]
+            if a == "--" {
+                var ri = d_inc(i)
+                if is_run_cmd {
+                    while ri < len(argv) {
+                        opts.run_args.push(argv[ri])
+                        ri = d_inc(ri)
+                    }
+                    break
+                }
+                while ri < len(argv) {
+                    let pa = argv[ri]
+                    if target.is_empty() {
+                        target = pa
+                    } else if multi_ok {
+                        extra_targets.push(pa)
+                    } else {
+                        return DriverCliParser.fail_parse("error: unexpected extra positional argument `" ++ pa ++ "`")
+                    }
+                    ri = d_inc(ri)
+                }
+                break
+            }
+            if a.match("--help" | "-h") {
+                return ParsedDriverCli {
+                    want_help = true
+                    exit_code = 0
+                    error_msg = ""
+                    target = ""
+                    extra_targets = []
+                    opts = opts
+                }
+            } else if a == "--checked-overflow" {
+                opts.strict_overflow = true
+            } else if a.match("--strict-coverage" | "--strict") {
+                opts.strict_coverage = true
+            } else if a == "--proof-coverage" {
+                opts.proof_coverage = true
+            } else if a == "--proof-coverage-json" {
+                opts.proof_coverage = true
+                opts.proof_coverage_json = true
+            } else if a == "--require-full-coverage" {
+                opts.explicit_require_full_coverage = true
+                opts.require_full_coverage = true
+                opts.coverage_policy = CoveragePolicy.FullRequired
+            } else if a == "--allow-partial-coverage" {
+                opts.explicit_allow_partial = true
+                opts.require_full_coverage = false
+                opts.coverage_policy = CoveragePolicy.PartialAllowed
+            } else if a == "--unproved" {
+                opts.explicit_unproved = true
+                opts.require_full_coverage = false
+                opts.coverage_policy = CoveragePolicy.UnprovedOptOut
+            } else if a == "--verify-pcc" {
+                opts.verify_pcc = true
+            } else if a == "--verbose-pcc" {
+                opts.verbose_pcc = true
+            } else if a == "--spec-mutate" {
+                opts.spec_mutate = true
+            } else if a == "--three-surface-receipt" {
+                opts.three_surface_receipt = true
+            } else if a == "--diff-oracle" {
+                opts.diff_oracle = true
+            } else if a == "--no-runtime" {
+                opts.no_runtime = true
+            } else if a == "--strip" {
+                opts.strip_symbols = true
+            } else if a == "--size" {
+                opts.opt_level = spec.OptLevel.OptOz
+            } else if a == "--warn-redundant-checks" {
+                opts.warn_redundant_checks = true
+            } else if a == "--strict-wired" {
+                opts.strict_wired = true
+            } else if a == "--exact" {
+                opts.test_exact = true
+            } else if a == "--no-cache" {
+                opts.no_cache = true
+            } else if a == "--profile-slow-fns" {
+                opts.profile_slow_fns_enabled = true
+                opts.profile_slow_fns_print = true
+                opts.profile_slow_fns_top = 20
+                let next_i = d_inc(i)
+                if next_i < len(argv) {
+                    let cand = argv[next_i].trim()
+                    match cand.parse_int() {
+                        Ok(n) => {
+                            if n <= 0 {
+                                return DriverCliParser.fail_parse(
+                                    "error: `--profile-slow-fns` expects a positive integer >= 1, got `" ++ cand ++ "`"
+                                )
+                            }
+                            opts.profile_slow_fns_top = n
+                            i = next_i
+                        }
+                        Err(_) => {}
+                    }
+                }
+            } else if a.starts_with("-O") && a.len() >= 3 {
+                if !spec.OptLevel.is_valid_str(a) {
+                    return DriverCliParser.fail_parse(
+                        "error: unknown optimization flag `" ++ a ++ "` (expected `-O0`, `-O1`, `-O2`, `-O3`, or `-Oz`)"
+                    )
+                }
+                opts.opt_level = spec.OptLevel.parse(a)
+            } else if a.starts_with("-l") && a.len() > 2 {
+                let lib = a[2..a.len()].trim()
+                if lib.is_empty() {
+                    return DriverCliParser.fail_parse("error: option `-l` requires a non-empty library name")
+                }
+                opts.link_libs.push(lib)
+            } else if a.starts_with("-L") && a.len() > 2 {
+                let dir = a[2..a.len()].trim()
+                if dir.is_empty() {
+                    return DriverCliParser.fail_parse("error: option `-L` requires a non-empty directory path")
+                }
+                opts.link_dirs.push(dir)
+            } else if a == "--emit-cex-test" {
+                opts.emit_cex_test = true
+                opts.verify_pcc = true
+                let next_i = d_inc(i)
+                if next_i < len(argv) {
+                    let cand = argv[next_i]
+                    if cand.match("-" | "stdout") {
+                        opts.emit_cex_test_path = "-"
+                        i = next_i
+                    } else if !cand.starts_with("-") {
+                        var has_later_pos = !target.is_empty()
+                        var scan = d_inc(next_i)
+                        while scan < len(argv) && !has_later_pos {
+                            let sa = argv[scan]
+                            if sa == "--" {
+                                break
+                            }
+                            if DriverCliParser.is_value_option(sa) {
+                                scan = d_inc(d_inc(scan))
+                                continue
+                            }
+                            if !sa.starts_with("-") {
+                                has_later_pos = true
+                            }
+                            scan = d_inc(scan)
+                        }
+                        if has_later_pos {
+                            opts.emit_cex_test_path = cand
+                            i = next_i
+                        } else {
+                            opts.emit_cex_test_path = "-"
+                        }
+                    } else {
+                        opts.emit_cex_test_path = "-"
+                    }
+                } else {
+                    opts.emit_cex_test_path = "-"
+                }
+            } else if a == "--zero-c-rt" {
+                opts.zero_c_rt = true
+            } else if a == "--skip-verify" {
+                opts.skip_verify = true
+            } else if a == "--json" {
+                opts.json_output = true
+            } else if a == "--ai-json" {
+                opts.ai_json = true
+            } else if a == "--check" {
+                opts.fmt_check_only = true
+            } else if a == "--no-origins" {
+                opts.no_origins = true
+            } else if a == "--show-erased" {
+                opts.show_erased = true
+            } else if a == "--spans" {
+                opts.show_spans = true
+            } else if a == "--stdio" {
+                // default mode for `lsp`
+            } else if DriverCliParser.is_strict_value_option(a) {
+                let next_i = d_inc(i)
+                if next_i >= len(argv) {
+                    return DriverCliParser.fail_parse("error: option `" ++ a ++ "` requires a value")
+                }
+                let val = argv[next_i]
+                if val.is_empty() || (val.starts_with("-") && a != "--opt") {
+                    return DriverCliParser.fail_parse(
+                        "error: option `" ++ a ++ "` requires a non-flag value, got `" ++ val ++ "`"
+                    )
+                }
+                i = next_i
+                match DriverCliParser.apply_value_option(opts, a, val) {
+                    Ok(_) => {}
+                    Err(e) => { return DriverCliParser.fail_parse(e) }
+                }
+            } else if a.starts_with("-") {
+                match DriverCliParser.try_split_equals_opt(a) {
+                    Some((k, v)) => {
+                        let tv = v.trim()
+                        if tv.is_empty() {
+                            return DriverCliParser.fail_parse("error: option `" ++ k ++ "=` requires a non-empty value")
+                        }
+                        match DriverCliParser.apply_value_option(opts, k, tv) {
+                            Ok(_) => {}
+                            Err(e) => { return DriverCliParser.fail_parse(e) }
+                        }
+                    }
+                    None => {
+                        return DriverCliParser.fail_parse("error: unknown option `" ++ a ++ "` (run `tautc --help`)")
+                    }
+                }
+            } else if target.is_empty() {
+                target = a
+            } else if multi_ok {
+                extra_targets.push(a)
+            } else {
+                return DriverCliParser.fail_parse("error: unexpected extra positional argument `" ++ a ++ "`")
+            }
+            i = d_inc(i)
+        }
+
+        // Fail-closed validation of conflicting proof-coverage policy flags (`rc = 2`).
+        if opts.explicit_require_full_coverage
+            && (opts.explicit_allow_partial || opts.explicit_unproved || opts.skip_verify) {
+            return DriverCliParser.fail_parse(
+                "error: conflicting flags: `--require-full-coverage` cannot be combined with `--allow-partial-coverage`, `--unproved`, or `--skip-verify`"
+            )
+        }
+        if opts.explicit_allow_partial && opts.explicit_unproved {
+            return DriverCliParser.fail_parse(
+                "error: conflicting flags: `--allow-partial-coverage` and `--unproved` are mutually exclusive"
+            )
+        }
+        if opts.strict_coverage && (opts.explicit_allow_partial || opts.explicit_unproved || opts.skip_verify) {
+            return DriverCliParser.fail_parse(
+                "error: conflicting flags: `--strict-coverage` cannot be combined with `--allow-partial-coverage`, `--unproved`, or `--skip-verify`"
+            )
+        }
+        if !opts.write_spec_lock_path.is_empty() && !opts.lock_specs_path.is_empty() {
+            return DriverCliParser.fail_parse(
+                "error: conflicting flags: `--write-spec-lock` and `--lock-specs` are mutually exclusive"
+            )
+        }
+        if len(extra_targets) > 0 && cmd.tag() == spec.DriverCmd.CmdCheck.tag()
+            && (!opts.export_lean4_dir.is_empty() || !opts.receipt_out_path.is_empty()
+            || !opts.write_spec_lock_path.is_empty() || !opts.emit_view_iface_path.is_empty()) {
+            return DriverCliParser.fail_parse(
+                "error: single-target output flags (`--export-lean4`, `--receipt-out`, `--write-spec-lock`, `--emit-view-iface`) cannot be combined with multiple `check` paths"
+            )
+        }
+        if opts.skip_verify && !opts.explicit_allow_partial && !opts.explicit_unproved {
+            opts.coverage_policy = CoveragePolicy.UnprovedOptOut
+            opts.require_full_coverage = false
+        }
+
+        ParsedDriverCli {
+            want_help = false
+            exit_code = 0
+            error_msg = ""
+            target = target
+            extra_targets = extra_targets
+            opts = opts
+        }
+    }
+}

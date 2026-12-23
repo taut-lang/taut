@@ -150,16 +150,15 @@ fn rt_futex_unlink(b FutexBucketPtr, w FutexWaiterPtr) {
 }
 
 @mem.no_heap
-fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int {
-    let target = SyncAddr.from(addr)
+fn rt_atomic_wait_common(target SyncAddr, is64 Bool, expected Int, timeout_ns Int) Int {
     if target.is_null() { return 1 }
     let tbl = rt_futex_ensure_init()
-    let bidx = FutexBucketIdx.from(sync_futex_bucket(target.raw()))
+    let bidx = FutexBucketIdx.from(sync_futex_bucket(target))
     let b = FutexBucketPtr.from(tbl + bidx.raw() * FB_SIZE)
     let mu = b.mu()
     unsafe { taut_os_mu_lock(mu) }
     let eq = if is64 {
-        unsafe { atomic_load_raw(target.raw().as(MutPtr[Int]), 4) } == expected
+        unsafe { atomic_load_raw(target.as_mut_i64(), 4) } == expected
     } else {
         let cur32 = rt_atomic_mem_load(target.raw(), 4)
         (cur32 & 4294967295) == (expected & 4294967295)
@@ -223,13 +222,13 @@ fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int 
 @mem.no_heap
 @ffi.export("taut_atomic_wait32")
 pub fn rt_atomic_wait32(addr_raw Int, expected Int, timeout_ns Int) Int {
-    rt_atomic_wait_common(addr_raw, false, expected & 4294967295, timeout_ns)
+    rt_atomic_wait_common(SyncAddr.from(addr_raw), false, expected & 4294967295, timeout_ns)
 }
 
 @mem.no_heap
 @ffi.export("taut_atomic_wait64")
 pub fn rt_atomic_wait64(addr_raw Int, expected Int, timeout_ns Int) Int {
-    rt_atomic_wait_common(addr_raw, true, expected, timeout_ns)
+    rt_atomic_wait_common(SyncAddr.from(addr_raw), true, expected, timeout_ns)
 }
 
 @mem.no_heap
@@ -238,7 +237,7 @@ pub fn rt_atomic_notify(addr_raw Int, max_count Int) Int {
     let target = SyncAddr.from(addr_raw)
     if target.is_null() || max_count == 0 { return 0 }
     let tbl = rt_futex_ensure_init()
-    let bidx = FutexBucketIdx.from(sync_futex_bucket(target.raw()))
+    let bidx = FutexBucketIdx.from(sync_futex_bucket(target))
     let b = FutexBucketPtr.from(tbl + bidx.raw() * FB_SIZE)
     let mu = b.mu()
     unsafe { taut_os_mu_lock(mu) }

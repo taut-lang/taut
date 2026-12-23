@@ -821,7 +821,8 @@ impl BorrowViewChecker {
                                 }
                             }
                         } else if (d.kind.tag() == syntax.DeclKind.DkStaticVar.tag()
-                            || d.kind.tag() == syntax.DeclKind.DkConst.tag()) && pass == 0 {
+                            || (d.kind.tag() == syntax.DeclKind.DkConst.tag()
+                                && !attrs_has(d.attrs, "embed") && !attrs_has(d.attrs, "embed_file"))) && pass == 0 {
                             if self.ast_type_contains_view(arena, d.ret_ty, 0) {
                                 self.add_diag(
                                     DiagCode.E0882,

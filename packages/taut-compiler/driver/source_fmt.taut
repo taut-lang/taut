@@ -1,0 +1,212 @@
+// packages/taut-compiler/driver/source_fmt.taut
+// Lossless, idempotent canonical indentation & whitespace formatter for `tautc fmt [--check]`.
+// Preserves all function bodies, comments, doc comments, strings, and multiline `"""..."""`
+// literals verbatim, failing closed if the source fails to parse before or after formatting.
+
+import std.text
+import taut_compiler.syntax
+
+pub record SourceFormatter {}
+
+impl SourceFormatter {
+    pure fn trim_right_ws(line Text) Text {
+        var end = line.len()
+        while end > 0 && line.byte_at(d_dec(end)).match(b' ' | b'\t' | b'\r') {
+            end = d_dec(end)
+        }
+        if end == 0 { "" } else { line[0..end] }
+    }
+
+    pure fn strip_leading_ws(line Text) Text {
+        let n = line.len()
+        var start = 0
+        while start < n && line.byte_at(start).match(b' ' | b'\t') {
+            start = d_inc(start)
+        }
+        if start >= n { "" } else { line[start..n] }
+    }
+
+    pure fn is_continuation_prefix(trimmed Text) Bool {
+        trimmed.starts_with("requires ")
+            || trimmed.starts_with("ensures ")
+            || trimmed.starts_with("invariant ")
+            || trimmed.starts_with("decreases ")
+            || trimmed.starts_with("where ")
+            || trimmed.starts_with("&& ")
+            || trimmed.starts_with("|| ")
+            || trimmed.starts_with("++ ")
+            || trimmed.starts_with("| ")
+            || trimmed.starts_with("== ")
+            || trimmed.starts_with("!= ")
+            || trimmed.starts_with("? ")
+    }
+
+    pure fn is_opener_byte(b Int) Bool {
+        b.match(b'{' | b'(' | b'[')
+    }
+
+    pure fn is_closer_byte(b Int) Bool {
+        b.match(b'}' | b')' | b']')
+    }
+
+    /// Scans code characters of `trimmed` outside strings/comments and returns
+    /// `(leading_closers, net_delta, next_in_triple_str)`.
+    pure fn scan_line_delims(trimmed Text, in_triple Bool) (Int, Int, Bool) {
+        let n = trimmed.len()
+        var i = 0
+        var leading_closers = 0
+        var seen_non_closer = false
+        var delta = 0
+        var triple = in_triple
+        var in_str = false
+        var in_char = false
+        var esc = false
+
+        while i < n {
+            let b = trimmed.byte_at(i)
+            if triple {
+                if d_add(i, 2) < n && b == b'"' && trimmed.byte_at(d_inc(i)) == b'"'
+                    && trimmed.byte_at(d_add(i, 2)) == b'"' {
+                    triple = false
+                    i = d_add(i, 3)
+                    continue
+                }
+                i = d_inc(i)
+                continue
+            }
+            if in_str {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'"' {
+                    in_str = false
+                }
+                i = d_inc(i)
+                continue
+            }
+            if in_char {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'\'' {
+                    in_char = false
+                }
+                i = d_inc(i)
+                continue
+            }
+            // Line comment `//` ends code scanning for this line
+            if b == b'/' && d_inc(i) < n && trimmed.byte_at(d_inc(i)) == b'/' {
+                break
+            }
+            // Triple-quoted multiline string `"""`
+            if d_add(i, 2) < n && b == b'"' && trimmed.byte_at(d_inc(i)) == b'"'
+                && trimmed.byte_at(d_add(i, 2)) == b'"' {
+                seen_non_closer = true
+                triple = true
+                i = d_add(i, 3)
+                continue
+            }
+            if b == b'"' {
+                seen_non_closer = true
+                in_str = true
+                i = d_inc(i)
+                continue
+            }
+            if b == b'\'' {
+                seen_non_closer = true
+                in_char = true
+                i = d_inc(i)
+                continue
+            }
+            if SourceFormatter.is_closer_byte(b) {
+                if !seen_non_closer {
+                    leading_closers = d_inc(leading_closers)
+                }
+                delta = delta - 1
+            } else if SourceFormatter.is_opener_byte(b) {
+                seen_non_closer = true
+                delta = delta + 1
+            } else if !b.match(b' ' | b'\t' | b',' | b';') {
+                seen_non_closer = true
+            }
+            i = d_inc(i)
+        }
+        (leading_closers, delta, triple)
+    }
+
+    pure fn push_spaces(b text.TextBuilder, level Int) {
+        var k = 0
+        while k < level {
+            b.push("    ")
+            k = d_inc(k)
+        }
+    }
+
+    /// Formats a `.taut` source string losslessly and idempotently with canonical 4-space indentation,
+    /// LF line endings, zero trailing whitespace, and fail-closed AST parse validation.
+    pub pure fn format_source(src Text) Result[Text, Text] {
+        // 1. Fail closed on syntax errors before formatting
+        match syntax.Parser.parse_source(src) {
+            Ok(_) => {}
+            Err(se) => { return Err("parse error: " ++ se.message) }
+        }
+        if src.trim().is_empty() {
+            return Ok("")
+        }
+        let raw_lines = src.lines()
+        let out = text.TextBuilder.new()
+        var depth = 0
+        var in_triple = false
+        var prev_blank = true
+        var emitted_any = false
+        var i = 0
+        while i < len(raw_lines) {
+            let raw = raw_lines[i]
+            if in_triple {
+                let no_cr = if raw.ends_with("\r") { raw[0..d_dec(raw.len())] } else { raw }
+                out.push_line(no_cr)
+                let (_, delta, next_triple) = SourceFormatter.scan_line_delims(no_cr, true)
+                in_triple = next_triple
+                depth = depth + delta
+                if depth < 0 { depth = 0 }
+                prev_blank = false
+                emitted_any = true
+                i = d_inc(i)
+                continue
+            }
+            let rtrimmed = SourceFormatter.trim_right_ws(raw)
+            let trimmed = SourceFormatter.strip_leading_ws(rtrimmed)
+            if trimmed.is_empty() {
+                if emitted_any && !prev_blank {
+                    out.push_line("")
+                    prev_blank = true
+                }
+                i = d_inc(i)
+                continue
+            }
+            let (lead_close, delta, next_triple) = SourceFormatter.scan_line_delims(trimmed, false)
+            var line_depth = depth - lead_close
+            if line_depth < 0 { line_depth = 0 }
+            let extra = if SourceFormatter.is_continuation_prefix(trimmed) { 1 } else { 0 }
+            SourceFormatter.push_spaces(out, d_add(line_depth, extra))
+            out.push_line(trimmed)
+            depth = depth + delta
+            if depth < 0 { depth = 0 }
+            in_triple = next_triple
+            prev_blank = false
+            emitted_any = true
+            i = d_inc(i)
+        }
+        var formatted = out.finish()
+        while formatted.ends_with("\n\n") {
+            formatted = formatted[0..d_dec(formatted.len())]
+        }
+        // 2. Fail-closed round-trip parse check guarantees zero code corruption
+        match syntax.Parser.parse_source(formatted) {
+            Ok(_) => Ok(formatted)
+            Err(se) => Err("formatter internal parse error: " ++ se.message)
+        }
+    }
+}

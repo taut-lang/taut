@@ -1,0 +1,629 @@
+// packages/taut-compiler/driver/verify_cache_profile_test.taut
+// Comprehensive FTDD Positive + Soundness Negative-Control Suite for:
+//   - Step 2a: `tautc check --profile-slow-fns [N]` & `--profile-json <path>` telemetry
+//   - Step 2b: Sound target-agnostic (`target=any`) vs target-dependent package verification cache
+//   - Step 2c: Fine-grained function-level interface & transitive type/callee dependency invalidation
+//   - Step 2d: Per-package `.kbc` incremental object cache & deterministic wire-level `KbcPkgMerger`
+
+import std.encoding.json
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.testing
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler_driver.spec
+import taut_verify_pure as tv
+
+fn vcp_write_file(path Text, content Text) Bool {
+    let dir = loader.PathUtil.parent_dir(path)
+    if !dir.is_empty() && !fs.is_dir(dir) {
+        if !fs.mkdir_all(dir) {
+            return false
+        }
+    }
+    fs.write(path, content).is_ok()
+}
+
+pure fn vcp_find_prof_entry(prof VerifyProfileReport, fn_name Text) Option[FnProfileEntry] {
+    var i = 0
+    while i < len(prof.entries) {
+        if prof.entries[i].fn_name == fn_name {
+            return Some(prof.entries[i])
+        }
+        i = d_inc(i)
+    }
+    None
+}
+
+// ============================================================================
+// 1. Step 2a: `--profile-slow-fns [N]` & `--profile-json <path>` CLI + Telemetry
+// ============================================================================
+
+@test
+fn test_step2a_profile_cli_parse_table_and_json() {
+    // 1a. CLI parser positive & negative controls
+    let p_def = DriverCliParser.parse(["check", "--profile-slow-fns", "foo.taut"])
+    assert p_def.exit_code == 0
+    assert p_def.opts.profile_slow_fns_enabled && p_def.opts.profile_slow_fns_print
+    assert p_def.opts.profile_slow_fns_top == 20
+    assert p_def.target == "foo.taut"
+
+    let p_num = DriverCliParser.parse(["check", "--profile-slow-fns", "7", "foo.taut"])
+    assert p_num.exit_code == 0
+    assert p_num.opts.profile_slow_fns_top == 7
+    assert p_num.target == "foo.taut"
+
+    let p_eq = DriverCliParser.parse(["check", "--profile-slow-fns=5", "--profile-json=/tmp/p.json", "--no-cache", "bar.taut"])
+    assert p_eq.exit_code == 0
+    assert p_eq.opts.profile_slow_fns_top == 5
+    assert p_eq.opts.profile_json_path == "/tmp/p.json"
+    assert p_eq.opts.no_cache
+    assert p_eq.target == "bar.taut"
+
+    let p_post = DriverCliParser.parse(["check", "foo.taut", "--profile-slow-fns", "12", "--cache-dir", "/tmp/c"])
+    assert p_post.exit_code == 0
+    assert p_post.opts.profile_slow_fns_top == 12
+    assert p_post.opts.cache_dir == "/tmp/c"
+    assert p_post.target == "foo.taut"
+
+    // Negative CLI controls (fail-closed exit code 2)
+    assert DriverCliParser.parse(["check", "--profile-slow-fns", "0", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--profile-slow-fns", "-3", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--profile-slow-fns=0", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--profile-slow-fns=abc", "foo.taut"]).exit_code == 2
+
+    // 1b. Live profiled check: cold run (`cache_hit=false`) -> warm run (`cache_hit=true`) + JSON output
+    let work = match make_unique_temp_dir("tautc_step2a_prof") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(work, "cache")
+    let src_file = loader.PathUtil.join(work, "sample.taut")
+    let prof_json_cold = loader.PathUtil.join(work, "profile_cold.json")
+    let prof_json_warm = loader.PathUtil.join(work, "profile_warm.json")
+    let src = "pub pure fn safe_add(a Int, b Int) Int\n"
+        ++ "    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n    a + b\n}\n\n"
+        ++ "pub pure fn safe_idx(xs List[Int], i Int) Int\n"
+        ++ "    requires i >= 0 && i < len(xs)\n"
+        ++ "{\n    xs[i]\n}\n"
+    assert vcp_write_file(src_file, src)
+
+    // Cold run with profiling + JSON
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.quiet_coverage_warn = true
+    opts.cache_dir = cache_dir
+    opts.profile_slow_fns_enabled = true
+    opts.profile_slow_fns_print = true
+    opts.profile_slow_fns_top = 10
+    opts.profile_json_path = prof_json_cold
+    let (s_cold, _, _, st_cold, pr_cold) = VerifyFineCache.check_file_with_policy_and_profile(src_file, opts)
+    assert s_cold.ok
+    assert !st_cold.is_target_dependent
+    assert st_cold.target_key == "target=any"
+    assert st_cold.fn_cache_hits == 0 && st_cold.fn_cache_misses == 2
+    assert len(pr_cold.entries) == 2
+    let tbl_cold = pr_cold.render_table(10)
+    assert tbl_cold.contains("fn_name") && tbl_cold.contains("module") && tbl_cold.contains("total_ms")
+    assert tbl_cold.contains("l0_count") && tbl_cold.contains("l1_queries") && tbl_cold.contains("max_z3_ms")
+    assert tbl_cold.contains("cache_hit") && tbl_cold.contains("safe_add") && tbl_cold.contains("safe_idx")
+    assert pr_cold.write_json_file(prof_json_cold, 10).is_ok()
+    let raw_j1 = match fs.read(prof_json_cold) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let jv1 = match json.JsonValue.parse(raw_j1) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert (jv1.get_str("schema") ?? "") == "taut-verify-profile-v1"
+    assert (jv1.get_int("total_fns") ?? 0) == 2
+    assert (jv1.get_int("cache_hits") ?? -1) == 0
+    assert (jv1.get_int("cache_misses") ?? -1) == 2
+
+    // Warm run via CLI driver (`TautcDriver.run_argv`)
+    let rc_warm = TautcDriver.run_argv([
+            "check", "--allow-partial-coverage", "--cache-dir", cache_dir,
+            "--profile-slow-fns", "5", "--profile-json", prof_json_warm, src_file
+    ])
+    assert rc_warm == 0
+    let raw_j2 = match fs.read(prof_json_warm) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let jv2 = match json.JsonValue.parse(raw_j2) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert (jv2.get_int("cache_hits") ?? 0) == 2
+    assert (jv2.get_int("cache_misses") ?? -1) == 0
+
+    // Zero-overhead path: profiling omitted & no_cache -> 0 profile entries collected
+    var opts_off = CompileOptions.default()
+    opts_off.coverage_policy = CoveragePolicy.PartialAllowed
+    opts_off.quiet_coverage_warn = true
+    opts_off.no_cache = true
+    let (s_off, _, _, _, pr_off) = VerifyFineCache.check_file_with_policy_and_profile(src_file, opts_off)
+    assert s_off.ok && len(pr_off.entries) == 0
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 2. Step 2b: Sound Target-Agnostic (`target=any`) vs Target-Dependent Cache
+// ============================================================================
+
+@test
+fn test_step2b_target_agnostic_cross_target_reuse_and_negative_controls() {
+    // 2a. Static TargetDepAnalyzer unit positive & negative controls
+    let ag_src = "import std.ffi\n@ffi.repr(UInt8)\npub enum Mode { A = 0\n B = 1 }\npub pure fn add(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 { x + 1 }\n"
+    let r_ag = tv.TargetDepAnalyzer.analyze_source(ag_src)
+    testing.assert_true(!r_ag.is_target_dependent, "2a: ag_src must be target-agnostic, got reasons=" ++ text.from_int(len(r_ag.reasons)))
+    testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(r_ag.is_target_dependent, "linux-x86_64") == "target=any", "2a: canonical key")
+
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("pub pure fn f(x ISize) ISize { x }\n").is_target_dependent, "2a: ISize")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("pub pure fn f(x USize) USize { x }\n").is_target_dependent, "2a: USize")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("pub pure fn f(x CLong) CLong { x }\n").is_target_dependent, "2a: CLong")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("pub pure fn f(x CULong) CULong { x }\n").is_target_dependent, "2a: CULong")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("pub pure fn f(x CSize) CSize { x }\n").is_target_dependent, "2a: CSize")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("@target(os = \"linux\")\npub pure fn f() Int { 1 }\n").is_target_dependent, "2a: @target")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("pub record R { pub x Int }\npub pure fn f() Int { R.type.size }\n").is_target_dependent, "2a: .type.size")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("extern \"C\" fn c_foo(x Int) Int\n").is_target_dependent, "2a: extern C")
+    testing.assert_true(tv.TargetDepAnalyzer.analyze_source("@ffi.repr(C)\npub record CR { pub a Int }\n").is_target_dependent, "2a: @ffi.repr(C)")
+
+    // Distinct targets produce distinct keys when target-dependent
+    testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(true, "linux-x86_64") == "target=x86_64-linux", "2a: linux-x86_64")
+    testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(true, "aarch64-macos") == "target=aarch64-macos", "2a: aarch64-macos")
+    testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(true, "windows-x86_64") == "target=x86_64-windows", "2a: windows-x86_64")
+    testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(true, "windows-arm64") == "target=aarch64-windows", "2a: windows-arm64")
+    testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(true, "linux-x86") == "target=x86-linux", "2a: linux-x86")
+    testing.assert_true(tv.TargetDepAnalyzer.canonical_target_key(true, "i686-windows") == "target=x86-windows", "2a: i686-windows")
+
+    let work = match make_unique_temp_dir("tautc_step2b_tgt") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(work, "cache")
+
+    // 2b. Multi-package target-agnostic fixture: check across ALL 6 targets -> 0 re-verification after run 1!
+    let core_dir = loader.PathUtil.join(work, "pkg_core")
+    let algo_dir = loader.PathUtil.join(work, "pkg_algo")
+    assert vcp_write_file(
+        loader.PathUtil.join(core_dir, "taut.toml"),
+        "[package]\nname = \"pkg_core\"\nversion = \"0.1.0\"\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(core_dir, "core.taut"),
+        "pub pure fn clamp_nonneg(x Int) Int\n    ensures result >= 0 && result <= 1000\n{\n    if x < 0 { 0 } else if x > 1000 { 1000 } else { x }\n}\n\n"
+        ++ "pub pure fn add_bounded(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(algo_dir, "taut.toml"),
+        "[package]\nname = \"pkg_algo\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_core = { path = \"../pkg_core\" }\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(algo_dir, "algo.taut"),
+        "import pkg_core\n\npub pure fn run_algo(x Int, y Int) Int\n    requires x >= 0 && x <= 500 && y >= 0 && y <= 500\n    ensures result >= 0\n{\n    pkg_core.add_bounded(pkg_core.clamp_nonneg(x), y)\n}\n"
+    )
+
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.quiet_coverage_warn = true
+    opts.cache_dir = cache_dir
+    opts.target_override = "linux-x86_64"
+    let (s0, _, st0, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(algo_dir, opts)
+    testing.assert_true(s0.ok, "2b: cold linux-x86_64 must pass, msgs=" ++ text.from_int(len(s0.messages)))
+    testing.assert_true(!st0.is_target_dependent && st0.target_key == "target=any", "2b: target=any, got=" ++ st0.target_key)
+    testing.assert_true(st0.fns_verified == 3 && st0.fn_cache_hits == 0, "2b: cold verified=3 hits=0, got v=" ++ text.from_int(st0.fns_verified) ++ " h=" ++ text.from_int(st0.fn_cache_hits))
+
+    let other_targets = ["aarch64-macos", "windows-x86_64", "windows-arm64", "linux-x86", "i686-windows"]
+    var ti = 0
+    while ti < len(other_targets) {
+        opts.target_override = other_targets[ti]
+        let (st_sum, _, st_c, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(algo_dir, opts)
+        testing.assert_true(st_sum.ok, "2b: warm target " ++ other_targets[ti] ++ " must pass")
+        testing.assert_true(!st_c.is_target_dependent && st_c.target_key == "target=any", "2b: warm key=" ++ st_c.target_key)
+        testing.assert_true(st_c.pkg_tautmeta_hit, "2b: warm tautmeta hit for " ++ other_targets[ti])
+        testing.assert_true(st_c.fns_verified == 0 && st_c.fn_cache_hits == 3 && st_c.fn_cache_misses == 0, "2b: warm 0 re-verify for " ++ other_targets[ti])
+        ti = d_inc(ti)
+    }
+
+    // 2c. NEGATIVE CONTROL 1 (`ISize` 64-bit -> 32-bit MUST NOT reuse cache and MUST FAIL CLOSED!)
+    let isize_dir = loader.PathUtil.join(work, "pkg_isize")
+    assert vcp_write_file(
+        loader.PathUtil.join(isize_dir, "taut.toml"),
+        "[package]\nname = \"pkg_isize\"\nversion = \"0.1.0\"\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(isize_dir, "isize_mod.taut"),
+        "pub pure fn wide_val() ISize {\n    3000000000.as(ISize)\n}\n"
+    )
+    opts.target_override = "linux-x86_64"
+    let (s_i64, _, st_i64, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(isize_dir, opts)
+    testing.assert_true(s_i64.ok, "2c: isize 64-bit must pass")
+    testing.assert_true(st_i64.is_target_dependent && st_i64.target_key == "target=x86_64-linux", "2c: isize 64 key=" ++ st_i64.target_key)
+
+    // Check SAME package on 32-bit `linux-x86` with SAME cache dir -> MUST miss & FAIL CLOSED!
+    opts.target_override = "linux-x86"
+    let (s_i32, _, st_i32, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(isize_dir, opts)
+    testing.assert_true(!s_i32.ok, "2c: isize 32-bit MUST fail closed!")
+    testing.assert_true(st_i32.is_target_dependent && st_i32.target_key == "target=x86-linux", "2c: isize 32 key=" ++ st_i32.target_key)
+    testing.assert_true(!st_i32.pkg_tautmeta_hit && st_i32.fn_cache_hits == 0, "2c: isize 32 zero hits")
+
+    // 2d. NEGATIVE CONTROL 2 (`@target(os = ...)` + transitive dep: Linux PASS -> Windows MUST FAIL CLOSED!)
+    let os_dep_dir = loader.PathUtil.join(work, "pkg_os_dep")
+    let os_use_dir = loader.PathUtil.join(work, "pkg_os_use")
+    assert vcp_write_file(
+        loader.PathUtil.join(os_dep_dir, "taut.toml"),
+        "[package]\nname = \"pkg_os_dep\"\nversion = \"0.1.0\"\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(os_dep_dir, "plat.taut"),
+        "@target(os = \"linux\")\npub pure fn plat_code() Int\n    ensures result >= 0\n{\n    42\n}\n\n"
+        ++ "@target(os = \"windows\")\npub pure fn plat_code() Int\n    ensures result >= 0\n{\n    -7\n}\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(os_use_dir, "taut.toml"),
+        "[package]\nname = \"pkg_os_use\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_os_dep = { path = \"../pkg_os_dep\" }\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(os_use_dir, "use_plat.taut"),
+        "import pkg_os_dep\n\npub pure fn call_plat() Int\n    ensures result >= 0\n{\n    pkg_os_dep.plat_code()\n}\n"
+    )
+
+    opts.target_override = "linux-x86_64"
+    let (s_lin, _, st_lin, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(os_use_dir, opts)
+    testing.assert_true(s_lin.ok, "2d: linux plat_code must pass, msgs=" ++ text.from_int(len(s_lin.messages)))
+    testing.assert_true(st_lin.is_target_dependent && st_lin.target_key == "target=x86_64-linux", "2d: lin key=" ++ st_lin.target_key)
+
+    // Switch to `windows-arm64` with SAME cache dir -> MUST miss (no false reuse!) & FAIL CLOSED!
+    opts.target_override = "windows-arm64"
+    let (s_win, _, st_win, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(os_use_dir, opts)
+    testing.assert_true(!s_win.ok, "2d: windows plat_code MUST fail closed!")
+    testing.assert_true(st_win.is_target_dependent && st_win.target_key == "target=aarch64-windows", "2d: win key=" ++ st_win.target_key)
+    testing.assert_true(!st_win.pkg_tautmeta_hit, "2d: win must miss tautmeta")
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 3. Step 2c: Fine-Grained Function-Level Interface Dependency Invalidation
+// ============================================================================
+
+@test
+fn test_step2c_fine_grained_fn_invalidation_and_negative_controls() {
+    let work = match make_unique_temp_dir("tautc_step2c_fine") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(work, "cache")
+    let base_dir = loader.PathUtil.join(work, "base")
+    let down_dir = loader.PathUtil.join(work, "downstream")
+
+    assert vcp_write_file(
+        loader.PathUtil.join(base_dir, "taut.toml"),
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\n"
+    )
+    let base_file = loader.PathUtil.join(base_dir, "base.taut")
+    let base_v1 = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= 0 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    n + 10\n}\n\n"
+        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    assert vcp_write_file(base_file, base_v1)
+
+    assert vcp_write_file(
+        loader.PathUtil.join(down_dir, "taut.toml"),
+        "[package]\nname = \"downstream\"\nversion = \"0.1.0\"\n\n[dependencies]\nbase = { path = \"../base\" }\n"
+    )
+    let down_file = loader.PathUtil.join(down_dir, "down.taut")
+    let down_src = "import base\n\n"
+        ++ "pub pure fn fn_B(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    base.fn_A(n)\n}\n\n"
+        ++ "pub pure fn fn_B2(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 10\n{\n    fn_B(n)\n}\n\n"
+        ++ "pub pure fn fn_C(r base.SharedRec) Int\n    requires r.x <= 1000 && r.y <= 1000\n    ensures result >= 0\n{\n    r.x + r.y\n}\n\n"
+        ++ "pub pure fn fn_D(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    base.fn_helper(z)\n}\n"
+    assert vcp_write_file(down_file, down_src)
+
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.quiet_coverage_warn = true
+    opts.cache_dir = cache_dir
+    opts.profile_slow_fns_enabled = true
+
+    // Run 1 (Cold): all 6 functions verified
+    let (s1, _, st1, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
+    assert s1.ok && st1.fn_cache_hits == 0 && st1.fn_cache_misses == 6
+
+    // Run 2 (Warm, unchanged): all 6 functions hit cache
+    let (s2, _, st2, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
+    assert s2.ok && st2.fn_cache_hits == 6 && st2.fn_cache_misses == 0
+
+    // Run 3 (Positive speedup): change `fn_A`'s `ensures` (`>= 10` -> `>= 11`, body `n + 11`)
+    //   -> `fn_A`, `fn_B`, `fn_B2` MUST miss & re-verify
+    //   -> `fn_C`, `fn_D`, `fn_helper` MUST HIT CACHE!
+    let base_v2 = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= 0 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 11\n{\n    n + 11\n}\n\n"
+        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    assert vcp_write_file(base_file, base_v2)
+    let (s3, _, st3, pr3) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
+    assert s3.ok
+    assert st3.fn_cache_hits == 3 && st3.fn_cache_misses == 3
+    match vcp_find_prof_entry(pr3, "fn_A") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr3, "fn_B") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr3, "fn_B2") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr3, "fn_C") { Some(e) => { assert e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr3, "fn_D") { Some(e) => { assert e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr3, "fn_helper") { Some(e) => { assert e.cache_hit }, None => { assert false } }
+
+    // Run 4 (MANDATORY NEGATIVE CONTROL 1): WEAKEN `fn_A` `ensures` (`>= 10` -> `>= 0`, body `n`)
+    //   -> `fn_B` MUST immediately invalidate and FAIL CLOSED (0 false cache hits!),
+    //      while `fn_C` and `fn_D` STILL hit cache!
+    let base_weak = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= 0 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 0\n{\n    n\n}\n\n"
+        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    assert vcp_write_file(base_file, base_weak)
+    let (s4, _, st4, pr4) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
+    assert !s4.ok
+    assert st4.fn_cache_hits == 3
+    match vcp_find_prof_entry(pr4, "fn_B") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr4, "fn_C") { Some(e) => { assert e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr4, "fn_D") { Some(e) => { assert e.cache_hit }, None => { assert false } }
+
+    // Run 5 (MANDATORY NEGATIVE CONTROL 3): Restore `fn_A`, then weaken `SharedRec`'s `where` invariant
+    //   (`x >= 0` -> `x >= -5`): `fn_C` MUST immediately invalidate and FAIL CLOSED!
+    let base_bad_rec = "pub record SharedRec {\n    pub x Int\n    pub y Int\n    where x >= -5 && y >= 0\n}\n\n"
+        ++ "pub pure fn fn_A(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 11\n{\n    n + 11\n}\n\n"
+        ++ "pub pure fn fn_helper(z Int) Int\n    requires z >= 0 && z <= 100\n    ensures result >= 0\n{\n    z\n}\n"
+    assert vcp_write_file(base_file, base_bad_rec)
+    let (s5, _, st5, pr5) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
+    assert !s5.ok
+    match vcp_find_prof_entry(pr5, "fn_C") { Some(e) => { assert !e.cache_hit }, None => { assert false } }
+    match vcp_find_prof_entry(pr5, "fn_D") { Some(e) => { assert e.cache_hit }, None => { assert false } }
+    assert st5.fn_cache_hits >= 4
+
+    // Run 6 (Tamper negative control): restore valid `base_v2`, tamper a `.tautmeta.json` and a `fns/*.json`
+    //   -> MUST fail-closed reject corrupt entries (`corrupt_rejects >= 1`) and still re-verify cleanly!
+    assert vcp_write_file(base_file, base_v2)
+    let tm_dir = loader.PathUtil.join(cache_dir, "tautmeta")
+    let fns_dir = loader.PathUtil.join(cache_dir, "fns")
+    let tm_files = fs.read_dir(tm_dir)
+    var ti = 0
+    while ti < len(tm_files) {
+        let tfp = loader.PathUtil.join(tm_dir, tm_files[ti])
+        if fs.is_file(tfp) {
+            assert fs.write(tfp, "{\"schema\":\"taut-pkg-tautmeta-v2\",\"tampered\":true}").is_ok()
+        }
+        ti = d_inc(ti)
+    }
+    let fn_files = fs.read_dir(fns_dir)
+    var fi = 0
+    while fi < len(fn_files) {
+        let ffp = loader.PathUtil.join(fns_dir, fn_files[fi])
+        if fs.is_file(ffp) {
+            assert fs.write(ffp, "{\"schema\":\"taut-fn-verify-cache-v2\",\"tampered\":true}").is_ok()
+        }
+        fi = d_inc(fi)
+    }
+    let (s6, _, st6, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(down_dir, opts)
+    assert s6.ok && st6.corrupt_rejects >= 1 && st6.fn_cache_misses == 6
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 4. Step 2d: Per-Package `.kbc` Incremental Object Cache & `KbcPkgMerger`
+// ============================================================================
+
+@test
+fn test_step2d_per_package_kbc_incremental_cache_build_and_test() {
+    let kova = CompilerPipeline.find_kova_bin()
+    assert kova == "kova" || fs.is_file(kova)
+
+    let work = match make_unique_temp_dir("tautc_step2d_kbc") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(work, "cache")
+    let base_dir = loader.PathUtil.join(work, "pkg_base")
+    let mid_dir = loader.PathUtil.join(work, "pkg_mid")
+    let leaf_dir = loader.PathUtil.join(work, "pkg_leaf")
+
+    assert vcp_write_file(
+        loader.PathUtil.join(base_dir, "taut.toml"),
+        "[package]\nname = \"pkg_base\"\nversion = \"0.1.0\"\n"
+    )
+    let base_src_path = loader.PathUtil.join(base_dir, "base.taut")
+    assert vcp_write_file(
+        base_src_path,
+        "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\n"
+        ++ "pub pure fn vec_sum(v Vec2) Int {\n    v.x + v.y\n}\n\n"
+        ++ "pub pure fn base_scale(n Int) Int {\n    n * 2\n}\n"
+    )
+
+    assert vcp_write_file(
+        loader.PathUtil.join(mid_dir, "taut.toml"),
+        "[package]\nname = \"pkg_mid\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_base = { path = \"../pkg_base\" }\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(mid_dir, "mid.taut"),
+        "import pkg_base\n\npub pure fn mid_compute(a Int, b Int) Int {\n"
+        ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b }\n"
+        ++ "    pkg_base.vec_sum(v)\n}\n"
+    )
+
+    assert vcp_write_file(
+        loader.PathUtil.join(leaf_dir, "taut.toml"),
+        "[package]\nname = \"pkg_leaf\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_mid = { path = \"../pkg_mid\" }\n"
+    )
+    let leaf_main_path = loader.PathUtil.join(leaf_dir, "main.taut")
+    let leaf_test_path = loader.PathUtil.join(leaf_dir, "leaf_test.taut")
+    assert vcp_write_file(
+        leaf_main_path,
+        "import std.text\nimport pkg_mid\n\npub fn main() Int {\n"
+        ++ "    let r = pkg_mid.mid_compute(10, 22)\n"
+        ++ "    println(\"LEAF_V1=\" ++ text.from_int(r))\n"
+        ++ "    if r == 42 { 0 } else { 1 }\n}\n"
+    )
+    assert vcp_write_file(
+        leaf_test_path,
+        "import pkg_mid\n\n@test\nfn test_leaf_v1() {\n    assert pkg_mid.mid_compute(10, 22) == 42\n}\n"
+    )
+
+    // 4a. Cold build: 0 hits, 3 misses (`pkg_base`, `pkg_mid`, `pkg_leaf`)
+    let bin1 = loader.PathUtil.join(work, "leaf_bin1")
+    var bopts = CompileOptions.default()
+    bopts.coverage_policy = CoveragePolicy.PartialAllowed
+    bopts.quiet_coverage_warn = true
+    bopts.cache_dir = cache_dir
+    bopts.out_path = bin1
+    let art1 = match CompilerPipeline.compile_file_to_native(leaf_main_path, bopts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("cold incremental build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert art1.pkg_kbc_hits == 0 && art1.pkg_kbc_misses == 3
+    let r1 = process.Process.spawn_capture(art1.out_path, [])
+    assert r1.is_ok() && r1.stdout.trim() == "LEAF_V1=42"
+
+    // 4b. Edit ONLY `pkg_leaf/main.taut` -> `pkg_base` & `pkg_mid` MUST hit `.kbc` cache (2 hits, 1 miss)!
+    assert vcp_write_file(
+        leaf_main_path,
+        "import std.text\nimport pkg_mid\n\npub fn main() Int {\n"
+        ++ "    let r = pkg_mid.mid_compute(15, 12)\n"
+        ++ "    println(\"LEAF_V2=\" ++ text.from_int(r))\n"
+        ++ "    if r == 42 { 0 } else { 1 }\n}\n"
+    )
+    let bin2 = loader.PathUtil.join(work, "leaf_bin2")
+    bopts.out_path = bin2
+    let art2 = match CompilerPipeline.compile_file_to_native(leaf_main_path, bopts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("warm leaf edit build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert art2.pkg_kbc_hits == 2 && art2.pkg_kbc_misses == 1
+    let r2 = process.Process.spawn_capture(art2.out_path, [])
+    assert r2.is_ok() && r2.stdout.trim() == "LEAF_V2=42"
+
+    // 4c. `tautc test` on `pkg_leaf` reuses cached `pkg_base` & `pkg_mid` `.kbc` units (2 hits, 1 miss)!
+    var topts = CompileOptions.default()
+    topts.coverage_policy = CoveragePolicy.PartialAllowed
+    topts.quiet_coverage_warn = true
+    topts.cache_dir = cache_dir
+    let (trc1, tcnt1, tout1, _, tst1) = match PkgKbcCache.run_test_path_with_stats(leaf_dir, topts) {
+        Ok(v) => v
+        Err(e) => {
+            io.println("incremental test 1 failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert trc1 == 0 && tcnt1 == 1 && tout1.contains("1 passed; 0 failed")
+    assert tst1.used_incremental_merge && tst1.pkg_kbc_hits == 2 && tst1.pkg_kbc_misses == 1
+
+    // Edit ONLY leaf test file -> STILL reuses `pkg_base` & `pkg_mid` `.kbc` (2 hits, 1 miss)!
+    assert vcp_write_file(
+        leaf_test_path,
+        "import pkg_mid\n\n@test\nfn test_leaf_v2() {\n    assert pkg_mid.mid_compute(20, 2) == 42\n}\n"
+    )
+    let (trc2, tcnt2, tout2, _, tst2) = match PkgKbcCache.run_test_path_with_stats(leaf_dir, topts) {
+        Ok(v) => v
+        Err(e) => {
+            io.println("incremental test 2 failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert trc2 == 0 && tcnt2 == 1 && tout2.contains("test_leaf_v2 ... ok")
+    assert tst2.used_incremental_merge && tst2.pkg_kbc_hits == 2 && tst2.pkg_kbc_misses == 1
+
+    // 4d. NEGATIVE CONTROL: Edit `pkg_base` function body -> `pkg_base` re-lowers and merged binary gets NEW result!
+    assert vcp_write_file(
+        base_src_path,
+        "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\n"
+        ++ "pub pure fn vec_sum(v Vec2) Int {\n    v.x + v.y\n}\n\n"
+        ++ "pub pure fn base_scale(n Int) Int {\n    n * 3\n}\n"
+    )
+    let bin3 = loader.PathUtil.join(work, "leaf_bin3")
+    bopts.out_path = bin3
+    let art3 = match CompilerPipeline.compile_file_to_native(leaf_main_path, bopts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("base body edit build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert art3.pkg_kbc_hits == 2 && art3.pkg_kbc_misses == 1
+    let r3 = process.Process.spawn_capture(art3.out_path, [])
+    // 15 * 3 + 12 = 57 (leaf_main expects 42 so exit_code == 1, proving new `base_scale` ran!)
+    assert r3.exit_code == 1 && r3.stdout.trim() == "LEAF_V2=57"
+
+    // 4e. NEGATIVE CONTROL: Edit `pkg_base` `record Vec2` layout -> invalidates downstream `.kbc` fail-closed!
+    assert vcp_write_file(
+        base_src_path,
+        "pub record Vec2 {\n    pub x Int\n    pub y Int\n    pub z Int\n}\n\n"
+        ++ "pub pure fn vec_sum(v Vec2) Int {\n    v.x + v.y + v.z\n}\n\n"
+        ++ "pub pure fn base_scale(n Int) Int {\n    n * 2\n}\n"
+    )
+    assert vcp_write_file(
+        loader.PathUtil.join(mid_dir, "mid.taut"),
+        "import pkg_base\n\npub pure fn mid_compute(a Int, b Int) Int {\n"
+        ++ "    let v = pkg_base.Vec2 { x = pkg_base.base_scale(a), y = b, z = 0 }\n"
+        ++ "    pkg_base.vec_sum(v)\n}\n"
+    )
+    let bin4 = loader.PathUtil.join(work, "leaf_bin4")
+    bopts.out_path = bin4
+    let art4 = match CompilerPipeline.compile_file_to_native(leaf_main_path, bopts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("layout change build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert art4.pkg_kbc_hits == 0 && art4.pkg_kbc_misses == 3
+    let r4 = process.Process.spawn_capture(art4.out_path, [])
+    assert r4.is_ok() && r4.stdout.trim() == "LEAF_V2=42"
+
+    // 4f. NEGATIVE CONTROL: Corrupt cached `.kbc` bytes on disk -> fail-closed re-lowers!
+    let kbc_cdir = loader.PathUtil.join(cache_dir, "pkg-kbc-v1")
+    let kfiles = fs.read_dir(kbc_cdir)
+    var ki = 0
+    while ki < len(kfiles) {
+        if kfiles[ki].ends_with(".kbc") {
+            let kfp = loader.PathUtil.join(kbc_cdir, kfiles[ki])
+            assert fs.write(kfp, "CORRUPTED_KBC_BYTES").is_ok()
+        }
+        ki = d_inc(ki)
+    }
+    let bin5 = loader.PathUtil.join(work, "leaf_bin5")
+    bopts.out_path = bin5
+    let art5 = match CompilerPipeline.compile_file_to_native(leaf_main_path, bopts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("corrupt kbc recovery build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert art5.pkg_kbc_hits == 0 && art5.pkg_kbc_misses == 3
+    let r5 = process.Process.spawn_capture(art5.out_path, [])
+    assert r5.is_ok() && r5.stdout.trim() == "LEAF_V2=42"
+
+    remove_temp_dir_best_effort(work)
+}

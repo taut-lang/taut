@@ -28,6 +28,9 @@ impl L0Verifier {
                 None => Interval.top()
             }
             ExIdent => {
+                if list_has_text(env.ext.non_int_vars, en.text) {
+                    self.record_or_taint_float_site(arena, eid, env, types)
+                }
                 match resolve_repr_enum_variant_discr(arena, eid, env) {
                     Some((_, dv)) => Interval.point(dv)
                     None => {
@@ -44,6 +47,7 @@ impl L0Verifier {
             }
             ExUnary => {
                 let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                match self.l0_eval_alg_unary(arena, eid, en, types) { Some(aiv) => { return aiv } None => {} }
                 if en.un_op.tag() == syntax.UnOpKind.UnBitNot.tag() {
                     let nh = self.infer_narrow_int_head(arena, en.lhs, types, 0)
                     if is_narrow_int_type_head(nh) {
@@ -51,7 +55,10 @@ impl L0Verifier {
                     }
                 }
                 if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                    if self.is_float_expr(arena, en.lhs, types, 0) { return Interval.top() }
+                    if self.is_float_expr(arena, en.lhs, types, 0) {
+                        self.record_or_taint_float_site(arena, eid, env, types)
+                        return Interval.top()
+                    }
                     let r = inner.neg()
                     if !self.in_wrapping && !r.overflow_ok {
                         if !self.in_ghost {
@@ -86,7 +93,7 @@ impl L0Verifier {
                 let prev_w = self.in_wrapping
                 self.in_wrapping = true
                 let w_locals = collect_block_local_decls(arena, en.stmts)
-                let w_writes = collect_outer_writes_stmts(arena, en.stmts, [], 0)
+                let w_writes = collect_outer_write_paths_stmts(arena, en.stmts, [], 0)
                 var w_env = env.clone_env()
                 let iv = self.eval_stmt_list(arena, en.stmts, w_env, types, v_inc(depth))
                 self.in_wrapping = prev_w
@@ -95,7 +102,7 @@ impl L0Verifier {
             }
             ExBlock | ExUnsafe => {
                 let b_locals = collect_block_local_decls(arena, en.stmts)
-                let b_writes = collect_outer_writes_stmts(arena, en.stmts, [], 0)
+                let b_writes = collect_outer_write_paths_stmts(arena, en.stmts, [], 0)
                 var b_env = env.clone_env()
                 let iv = self.eval_stmt_list(arena, en.stmts, b_env, types, v_inc(depth))
                 env.commit_block_scope(b_env, b_locals, b_writes)
@@ -154,6 +161,7 @@ impl L0Verifier {
                     }
                     var rhs_env = env.clone_env()
                     refine_env_from_cond(arena, en.lhs, is_and, rhs_env, 0)
+                    refine_env_float_cond(arena, en.lhs, is_and, [], [], rhs_env)
                     if !rhs_env.is_unreachable() {
                         discard self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
                         if !rhs_env.is_unreachable() {
@@ -164,9 +172,11 @@ impl L0Verifier {
                 }
                 let a = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 let b = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                match self.l0_eval_alg_binary(arena, eid, en, b, env, types) { Some(aiv) => { return aiv } None => {} }
                 if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul |
                     syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem)
                     && (self.is_float_expr(arena, en.lhs, types, 0) || self.is_float_expr(arena, en.rhs, types, 0)) {
+                    self.record_or_taint_float_site(arena, eid, env, types)
                     return Interval.top()
                 }
                 let div_nz = if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
@@ -179,6 +189,9 @@ impl L0Verifier {
                 }
                 var res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
                 if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() && !self.in_wrapping && !res_iv.empty {
+                    if !a.empty && a.lo >= 0 && sub_is_same_var_pos_rem(arena, en.lhs, en.rhs, env) {
+                        res_iv = res_iv.refine_ge(0)
+                    }
                     match extract_ident_or_raw_in_env(arena, en.lhs, env) {
                         Some(lk) => match extract_ident_or_raw_in_env(arena, en.rhs, env) {
                             Some(rk) => {
@@ -414,7 +427,9 @@ impl L0Verifier {
                 if elem_ty.name != "Any" {
                     elem_iv = elem_iv.intersect(self.initial_interval_for_ty(elem_ty, types))
                 }
-                if self.infer_l0_ty_name(arena, en.lhs, types, 0) == "Bytes" {
+                let lhs_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                if l0_expr_is_embed_const(arena, en.lhs, self.embed_lens)
+                    || lhs_tn.match("Bytes" | "Span" | "Span[UInt8]" | "Span[Byte]" | "MutSpan[UInt8]") {
                     elem_iv = elem_iv.intersect(Interval.range(0, 255))
                 }
                 elem_iv
@@ -425,8 +440,12 @@ impl L0Verifier {
                 let target_iv = self.initial_interval_for_ty(tty, types)
                 if en.text == ".as!" {
                     self.classify_and_record_cast_proof(arena, eid, en.lhs, inner, target_iv, tty, types)
-                } else if en.text == ".as" && !self.in_wrapping {
-                    self.check_proved_as_cast(arena, en, inner, env, types)
+                } else if en.text == ".as" {
+                    self.check_proved_as_float_cast(arena, en, env, types)
+                    if !self.in_wrapping { self.check_proved_as_cast(arena, en, inner, env, types) }
+                }
+                if !en.flag && en.text != ".as?" && float_ag_oblig_for_ast_type(arena, en.ty, types, 0).active {
+                    self.record_or_taint_float_site(arena, eid, env, types)
                 }
                 if tty.kind.match(TyKind.TyInt | TyKind.TyInt64) {
                     return inner
@@ -467,7 +486,7 @@ impl L0Verifier {
             ExIf => {
                 discard self.eval_expr(arena, en.cond, env, types, v_inc(depth))
                 let then_locals = collect_block_local_decls(arena, en.stmts)
-                let then_writes = collect_outer_writes_stmts(arena, en.stmts, [], 0)
+                let then_writes = collect_outer_write_paths_stmts(arena, en.stmts, [], 0)
                 var then_env = env.clone_env()
                 refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
                 self.apply_active_bool_implies(arena, then_env)
@@ -518,6 +537,7 @@ impl L0Verifier {
                     arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                     ai = v_inc(ai)
                 }
+                match self.l0_eval_alg_method(arena, eid, en, recv_iv, arg_ivs, env, types) { Some(aiv) => { return aiv } None => {} }
                 if has_pos_after_named(en.arg_names) {
                     self.add_diag(
                         DiagCode.E0411,
@@ -530,6 +550,14 @@ impl L0Verifier {
                     return Interval.top()
                 }
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                if !owner_tn.is_empty() && types.find_method(owner_tn, en.text).is_none() {
+                    match self.check_generic_trait_method_call(
+                        arena, eid, en, owner_tn, recv_iv, arg_ivs, env, types
+                    ) {
+                        Some(trait_iv) => { return trait_iv }
+                        None => {}
+                    }
+                }
                 if !owner_tn.is_empty() {
                     if !self.check_method_call_contracts(arena, en, owner_tn, recv_iv, arg_ivs, env, types) {
                         return Interval.top()
@@ -545,13 +573,18 @@ impl L0Verifier {
                     }
                     return Interval.alloc_len()
                 }
-                if en.text == "raw" && len(en.args) == 0 && !has_user_method
-                    && (self.is_unoverridden_nominal_raw_fast(owner_tn, types)
-                    || match extract_field_path_key(arena, en.lhs) {
+                if en.text == "raw" && len(en.args) == 0 && !has_user_method {
+                    let bf_repr = bitfield_record_repr_name(arena, owner_tn)
+                    if !bf_repr.is_empty() {
+                        return self.initial_interval_for_ty(types.get(types.lookup_named_type(bf_repr)), types)
+                    }
+                    if self.is_unoverridden_nominal_raw_fast(owner_tn, types)
+                        || match extract_field_path_key(arena, en.lhs) {
                         Some(fp) => list_has_text(env.nominal_raw_vars, fp.key)
                         None => false
-                }) {
-                    return recv_iv
+                    } {
+                        return recv_iv
+                    }
                 }
                 if en.text == "tag" && len(en.args) == 0 {
                     match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
@@ -567,8 +600,26 @@ impl L0Verifier {
                         }
                     }
                 }
+                if en.text == "abs" && len(en.args) == 0 && self.is_float_expr(arena, en.lhs, types, 0) {
+                    self.record_or_taint_float_site(arena, eid, env, types)
+                }
                 if !has_user_method && en.text == "byte_at" && len(en.args) == 1 && owner_tn.match("Text" | "Bytes") {
                     return Interval.range(0, 255)
+                }
+                if !has_user_method && en.text.match("read" | "read_volatile") && len(en.args) == 0 {
+                    let er = eid.raw()
+                    if er > 0 && er < len(self.hir_expr_tys) {
+                        let ht = types.get(self.hir_expr_tys[er])
+                        if ht.is_int_scalar() { return self.initial_interval_for_ty(ht, types) }
+                    }
+                    let r_p = types.get(self.infer_l0_ty_id(arena, en.lhs, types, 0))
+                    if r_p.name.match("Ptr" | "MutPtr") || r_p.name.starts_with("Ptr[")
+                        || r_p.name.starts_with("MutPtr[") {
+                        if r_p.elem.raw() > 0 { return self.initial_interval_for_ty(types.get(r_p.elem), types) }
+                        if r_p.name.contains("[UInt8]") || r_p.name.contains("[Byte]") { return Interval.range(0, 255) }
+                        if r_p.name.contains("[UInt32]") { return Interval.range(0, 4294967295) }
+                        if r_p.name.contains("[UInt16]") { return Interval.range(0, 65535) }
+                    }
                 }
                 if !has_user_method && en.text.match(
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
@@ -902,45 +953,16 @@ impl L0Verifier {
                         }
                         match types.find_fn(cn.text) {
                             Some(fs) => {
-                                // Validate and canonicalize named/positional arguments before ANY contract/refinement check!
+                                // Validate and canonicalize named/positional/defaulted arguments via shared CallParamBinder!
                                 var ord_args List[syntax.ExprId] = en.args
                                 var ord_ivs List[Interval] = arg_ivs
                                 var ord_arg_names List[Text] = en.arg_names
-                                if call_has_named_args(en.arg_names) {
-                                    match order_call_arg_indices(en.args, en.arg_names, fs.param_names, 0) {
-                                        Ok(perm) => {
-                                            var na List[syntax.ExprId] = []
-                                            var niv List[Interval] = []
-                                            var nn List[Text] = []
-                                            var pk = 0
-                                            while pk < len(perm) {
-                                                let ci_idx = perm[pk]
-                                                if ci_idx >= 0 && ci_idx < len(en.args) && ci_idx < len(arg_ivs) {
-                                                    na.push(en.args[ci_idx])
-                                                    niv.push(arg_ivs[ci_idx])
-                                                    nn.push("")
-                                                } else {
-                                                    na.push(syntax.ExprId.none())
-                                                    niv.push(Interval.top())
-                                                    nn.push("")
-                                                }
-                                                pk = v_inc(pk)
-                                            }
-                                            ord_args = na
-                                            ord_ivs = niv
-                                            ord_arg_names = nn
-                                        }
-                                        Err(msg) => {
-                                            self.add_diag(
-                                                DiagCode.E0411,
-                                                "invalid call arguments to `" ++ cn.text ++ "`: " ++ msg,
-                                                "place all positional arguments before named arguments and match declared parameter names",
-                                                en.span
-                                            )
-                                            self.invalidate_all_call_args(arena, en.args, env)
-                                            return Interval.top()
-                                        }
-                                    }
+                                if !self.bind_call_args_l0(
+                                    arena, cn.text, fs.decl_id, fs.param_names, 0, en.args, en.arg_names,
+                                    arg_ivs, ord_args, ord_ivs, ord_arg_names, env, types, en.span
+                                ) {
+                                    self.invalidate_all_call_args(arena, en.args, env)
+                                    return Interval.top()
                                 }
                                 // Check MVS pairwise `inout` exclusivity (`E0501`) before any summary application!
                                 let aliased_inout = self.check_sig_call_inout_aliasing(
@@ -1043,7 +1065,7 @@ impl L0Verifier {
                                         }
                                     }
                                 }
-                                return self.eval_callee_ensures_ret(
+                                let call_ret = self.eval_callee_ensures_ret(
                                     arena,
                                     cn.text,
                                     fs,
@@ -1053,6 +1075,10 @@ impl L0Verifier {
                                     priv_ret_iv,
                                     has_priv_ret_iv
                                 )
+                                if self.callee_zero_iff_reflexive_eq(arena, cn.text, fs, ord_args, env) {
+                                    return call_ret.intersect(Interval.point(0))
+                                }
+                                return call_ret
                             }
                             None => {
                                 match self.find_frame_summary(cn.text) {
@@ -1073,6 +1099,7 @@ impl L0Verifier {
             }
             ExFloat => {
                 self.check_float_lit_explicit_overflow(en, env)
+                self.record_or_taint_float_site(arena, eid, env, types)
                 Interval.top()
             }
             ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
@@ -1322,6 +1349,7 @@ impl L0Verifier {
                 let f_flt = self.is_float_expr(arena, feid, types, 0)
                 lit_env.record_var_type_tags(fnm, f_int, f_i64, false, f_flt)
                 lit_env.record_var_type_tags(sfn, f_int, f_i64, false, f_flt)
+                if f_flt { self.seed_record_lit_where_float_field(arena, fnm, feid, env, lit_env, types) }
                 match arena_get_expr(arena, feid) {
                     Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExBool.tag() {
                         let bv = fe.text == "true"

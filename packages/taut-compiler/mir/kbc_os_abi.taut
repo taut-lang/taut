@@ -342,6 +342,7 @@ pub pure fn kbc_emit_os_helper(name Text, rt KbcRtSyms, os_rt KbcOsSyms) Result[
     if name == "__mir_os_spawn_capture" { return Ok(build_os_spawn_capture(rt, os_rt)) }
     if name == "__mir_os_random_bytes" { return Ok(build_os_random_bytes(rt, os_rt)) }
     if name == "__mir_os_now_ms" { return Ok(build_os_now_ms(os_rt.gettimeofday_idx)) }
+    if name == "__mir_os_now_ns" { return Ok(build_os_now_ns(os_rt.gettimeofday_idx)) }
     Err("unknown `__mir_os_*` helper `" ++ name ++ "`")
 }
 
@@ -958,6 +959,7 @@ pure fn build_os_spawn_capture(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
 pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_random_bytes", [K_TY_I64], [K_TY_PTR])
     let bb_alloc = fb.alloc_bb()
+    let bb_open = fb.alloc_bb()
     let bb_read = fb.alloc_bb()
     let bb_fin = fb.alloc_bb()
     let v_n = fb.add_bb_param(bb_alloc, K_TY_I64)
@@ -973,6 +975,10 @@ pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     let hdr = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_hdr])
     let cap = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_n, one, MK_A0_A1_VID)
     let dat = fb.emit_call(rt.malloc_idx, K_TY_PTR, [cap])
+    let need_read = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, v_n, zero, MK_A0_A1_VID)
+    fb.emit_br(need_read, bb_open, [], bb_fin, [zero])
+
+    fb.switch_to(bb_open)
     let ur = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.urandom_blob, 0, 0, MK_RAW)
     let rb = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.mode_rb_blob, 0, 0, MK_RAW)
     let fp = fb.emit_call(os_rt.fopen_idx, K_TY_PTR, [ur, rb])
@@ -986,6 +992,9 @@ pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     fb.emit_jmp(bb_fin, [got])
 
     fb.switch_to(bb_fin)
+    let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, v_got, MK_A0_A1_VID)
+    let nul8 = fb.const_int(K_TY_I8, 0)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)
     let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_BYTES)
     let off8 = fb.const_int(K_TY_I64, 8)
     let off16 = fb.const_int(K_TY_I64, 16)
@@ -1020,6 +1029,27 @@ pure fn build_os_now_ms(gettimeofday_idx Int) KbcFnBuf {
     let sec_ms = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, sec, k1000, MK_A0_A1_VID)
     let usec_ms = fb.emit(K_OP_SDIV, K_FLAG_NONE, K_TY_I64, 0, usec64, k1000, MK_A0_A1_VID)
     let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, sec_ms, usec_ms, MK_A0_A1_VID)
+    fb.emit_ret([tot])
+    fb
+}
+
+/// Returns wall-clock nanoseconds (microsecond precision) via POSIX `gettimeofday(tv, NULL)`.
+pure fn build_os_now_ns(gettimeofday_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_now_ns", [], [K_TY_I64])
+    let tv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let nil_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, zero, 0, MK_A0_VID)
+    discard fb.emit_call(gettimeofday_idx, K_TY_I32, [tv, nil_p])
+    let sec = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, tv, 0, MK_A0_VID)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let p_usec = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, tv, off8, MK_A0_A1_VID)
+    let usec32 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, p_usec, 0, MK_A0_VID)
+    let usec64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, usec32, 0, MK_A0_VID)
+    let k1e9 = fb.const_int(K_TY_I64, 1000000000)
+    let k1000 = fb.const_int(K_TY_I64, 1000)
+    let sec_ns = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, sec, k1e9, MK_A0_A1_VID)
+    let usec_ns = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, usec64, k1000, MK_A0_A1_VID)
+    let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, sec_ns, usec_ns, MK_A0_A1_VID)
     fb.emit_ret([tot])
     fb
 }

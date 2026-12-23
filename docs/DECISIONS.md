@@ -977,3 +977,45 @@
     4. 5-tier allocation hierarchy completion (stack/inline `[T; N]`, `Span[T]`, `ScratchArena` B+C landed; completing formal escape-driven stack/inline promotion and slab/pool allocators).
     5. Formalized closure capability tiers (zero-heap non-escaping closures, `inout` capture & single-shot HOF proofs, full `[effect E]` propagation).
     6. Inline conditional expression ergonomics (`select` / concise expression-level `if` forms without violating `D-78` keyword budget).
+
+### D-85 · Unified Formal Verification Syntax Surface & OOP `std.proof` Generics
+- **Zero New Lexer Hard Keywords (`D-01` Locked at 35)**:
+  - All formal verification surface cleanups preserve the 35-keyword lexer budget and land in Pure-Taut `packages/taut-compiler/syntax/` and `std/proof/`.
+- **Single Canonical Block Quantifier Syntax (`forall` / `exists`, `E0459`)**:
+  - Universal and existential quantifiers use strictly space-separated type or range binders with brace-delimited block bodies: `forall x Type { ... }`, `forall i in lo..hi { ... }`, `exists x Type { ... }`, `exists i in lo..hi { ... }`.
+  - Colon binders (`forall x: Type ...`) and colon bodies (`forall i in 0..n: ...`) are hard-retired at parse time with **`E0459`**. `SyntaxFmt` unconditionally formats quantifiers in canonical `{ ... }` block form (with no colons and no `=>`).
+  - Legacy `=> expr` quantifier bodies remain a temporary `v0.7.0` parser compatibility alias only until `comptime` test fixtures finish migrating, and are scheduled for `E0459` retirement at `v0.8.0`.
+- **Dedicated Logical Implication Operator `==>` (`TokKind.Implies`, `=>` Reserved for `match` Arms)**:
+  - `==>` (right-associative, precedence below `..`/`??`/`||`/`&&`) is the sole canonical logical implication operator (`ExprKind.ExImplies`), formatted as `a ==> b` and valid unparenthesized inside `match` guards (`Pat if a ==> b => body`).
+  - `=>` (`TokKind.FatArrow`) is reserved exclusively for `match` arms. Legacy `=>` in expression implication position remains a temporary `v0.7.0` transitional alias strictly until `v0.8.0` rolling bootstrap cutover retires frozen Stage-0 (`0.6.1-stage0-frozen`), which does not lex `==>`.
+- **`old(x)` Pre-State Operator Retained**:
+  - `old(x)` remains the sole canonical pre-state value operator inside `ensures` contracts and proof blocks.
+- **Single Uniform `assert` Grammar (`assert_block` Retired)**:
+  - `assert` has a single canonical statement grammar: `assert <expr> [by { ... }]`. Special-case scoped `assert { ... }` (`assert_block`) is retired normatively; 0-byte erased proof blocks use `ghost { ... }` or `assert P by { ... }`, while `assert { ... }` denotes an ordinary `assert` on a `Bool`-valued block expression.
+  - `SyntaxFmt` normalizes transitional `assert_block` nodes to canonical `ghost { ... assert <pred> }`. Transitional `assert_block` parsing remains strictly until `verify/l0_eval_stmt.taut` and `verify_test.taut` complete migration at `v0.8.0`.
+- **Structured Taut AST for `proof { ... }` & `assert P by { ... }`, Standalone `by { ... }` Retired (`E0459`)**:
+  - Standalone `by { ... }` statements are hard-retired at parse time with **`E0459`** (`by { ... }` is valid exclusively as the proof-hint clause of `assert P by { ... }`).
+  - `proof { ... }` and `assert P by { ... }` parse structured Taut AST statements (`StmtNode.body`: `reveal(f)`, `assert step`, `if`/`match`, structured tactic/lemma calls `intro(n)`, `rewrite(ih)`, `omega()`, `refl()`) as primary, enabling direct compiler verification and future in-process `taut-lean-core` library calls without text-level tactic serialization. Legacy whitespace-separated tactic lines fall back to raw token capture strictly for frozen Stage-0 `std/proof/` compatibility until `v0.8.0`.
+- **Strongly-Typed OOP Generic `std.proof` Handles (`D-02` / `D-62` / `D-70`)**:
+  - `std/proof/pcm.taut` exposes strongly-typed, 0-byte-erased `@linear pub ghost record` OOP handles with package-private fields (`E0235`): `GhostCell[T]` (`.new`, `.read`, `.write`, `.split`, `.join`, `.close`), `Prophecy[T]` (`.new`, `.resolve`), `PcmAuth[T]` (`.new`, `.value`, `.update`, `.agree`, `.close`), and `AtomicInv` (`.open`, `.close`).
+  - Existing `api/taut0.6.txt`-locked procedural `std.proof` functions (`ghost_cell_*`, `pcm_*`, `open_inv`, `close_inv`, `new_prophecy`, `resolve_prophecy`) remain strictly as deprecated backwards-compatible shims (`taut api check`: `0` breaking changes).
+
+### D-86 · Algebraic Integer Types (`Wrapping[T]`, `Saturating[T]`, `ModInt[P]`) & `FromIntLit` Contextual Literals
+- **Zero New Lexer Hard Keywords (`D-01` Locked at 35) & Frozen `api/taut0.6.txt` Parity**:
+  - Adds zero lexer hard keywords; explicit algebraic literal suffixes reuse existing `IntLit + adjacent Ident` lexing with hex-safe prefixes (`w*`/`s*`) and zero collision with hex digits (`0x...`) or identifier/time-unit suffixes (`s`, `m`).
+  - All new public stdlib symbols live additively in `std/prelude/prelude.taut` and `std/core/algebra.taut` and are registered in `api/next/d86-algebraic-nums.txt` with zero breaking changes to `api/taut0.6.txt`.
+- **Canonical Algebraic Integer Types (`std/core/algebra.taut` + `std/prelude/prelude.taut`)**:
+  - `pub trait FromIntLit { pure fn from_int_lit(v Int) Self }`: contextual untyped integer literal protocol for algebraic integer types.
+  - `pub record Wrapping[T Integer]` ($\mathbb{Z}/2^w\mathbb{Z}$): zero-cost nominal algebraic ring supporting `+`, `-`, `*`, unary `-`, `+=`, `-=`, `*=`, bitwise `&`/`|`/`^`/`~`/`<<`/`>>`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `.rotate_left(n)`, `.rotate_right(n)`, `Wrapping.new(v)`, `Wrapping.from_bits(v)`, and `.raw() -> T`.
+  - `pub record Saturating[T Integer]`: zero-cost nominal algebraic wrapper supporting clamped `+`, `-`, `*`, unary `-` (for signed `T` only, with `-MIN -> MAX`), `+=`, `-=`, `*=`, `Saturating.new(v)`, and `.raw() -> T`.
+  - `pub record ModInt[const P Int]` ($\mathbb{Z}/P\mathbb{Z}$ for compile-time constant `P >= 2`): zero-cost modular ring maintaining invariant `0 <= self.raw() && self.raw() < P`, supporting `+`, `-`, `*`, unary `-`, `+=`, `-=`, `*=`, `.pow(exp)`, `ModInt.new(v)` (Euclidean reduction into `[0, P)`), `ModInt.try_from(v)` (strict `0 <= v < P`), `.raw() -> Int`, and prime-field $\mathbb{F}_p$ division `/` & `.inv()` enabled strictly when `comptime is_prime(P)` holds.
+  - `pub pure fn is_prime(n Int) Bool`: `comptime`-evaluable deterministic primality predicate.
+- **Hex-Safe Explicit-Width Algebraic Suffixes & `FromIntLit` Contextual Literal Typing**:
+  - Explicit-width suffixes: `wu8`, `wu16`, `wu32`, `wu64`, `wusize`, `wi8`, `wi16`, `wi32`, `wi64`, `wisize`, `wint` (`Wrapping[T]`) and `su8`, `su16`, `su32`, `su64`, `susize`, `si8`, `si16`, `si32`, `si64`, `sisize`, `sint` (`Saturating[T]`), accepting optional `_` separators (e.g., `0xDEAD_BEEF_wu32`, `255_su8`).
+  - Untyped integer literals (`0`, `1`, `3`, `0xFF`, `-1`) appearing in typed algebraic contexts (`let`/`var`/`const` annotations, binary expressions, assignments, call arguments, return expressions) resolve via `FromIntLit` to the expected algebraic type with a **strict fail-closed compile-time range check (`E0414`)**: out-of-range untyped literals (`let a Wrapping[UInt8] = 256`, `let b Saturating[UInt8] = 300`, `let c ModInt[7] = 7`, `let d ModInt[7] = -1`) are rejected at compile time and are NEVER silently truncated or reduced.
+  - **Strict Variable Non-Mixing (`E0301`)**: mixing `Wrapping[T]` with plain `T`, `Wrapping[T]` with `Saturating[T]`, `Wrapping[T]` with `Wrapping[U]`, or `ModInt[P]` with `ModInt[Q]` ($P \ne Q$) or `Int` fails closed at compile time with `E0301`.
+  - **`ModInt[P]` Compile-Time Constraints**: `P < 2` (`ModInt[0]`, `ModInt[1]`, `ModInt[-5]`) fails closed at compile time (`E0414`); `/` and `.inv()` on composite `P` (`ModInt[6]`, `ModInt[9]`) fail closed at compile time (`E0301`), while prime `P` requires non-zero denominator verification (`E0413` if unproved).
+- **Formal Verification Soundness, Zero-Cost Erasure & Transitional `wrapping { ... }` Deprecation**:
+  - `Wrapping[T]` (`+`, `-`, `*`, unary `-`, bitwise, shifts, rotates), `Saturating[T]` (`+`, `-`, `*`, signed unary `-`), and `ModInt[P]` (`+`, `-`, `*`, unary `-`) emit zero overflow proof obligations (`@verify.checkfree` clean), seed exact range invariants (`[T.min_value(), T.max_value()]` and `[0, P - 1]`) in L0/L1, and erase completely in MIR/KBC to unboxed scalar machine integers with zero heap allocations, zero RC, and zero `.ovf.` overflow traps.
+  - Lexical `wrapping { ... }` blocks remain parsed for `v0.8.0` Stage-0 bootstrap compatibility and emit non-fatal deprecation warning **`W0460`** (suppressible via `@allow(legacy_wrapping_block)`), targeting hard **`E0460`** retirement in `v0.9.0`.
+  - Algebraic ring, saturating clamp, and prime-field inverse laws are machine-checked with `0 sorry` in [`proofs/lean4/AlgebraicNumsMetatheory.lean`](../proofs/lean4/AlgebraicNumsMetatheory.lean).

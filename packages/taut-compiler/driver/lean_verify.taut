@@ -1,6 +1,6 @@
 // packages/taut-compiler/driver/lean_verify.taut
 // Gate C3: Canonical Pure-Taut `--export-lean4 <dir>` Bundle Writer & Fail-Closed
-// `tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4]` Proof Auditor!
+// `tautc verify-proofs <dir> [--solver kernel|taut-lean|lean4]` Proof Auditor!
 //
 // Security & Soundness Invariants (gated by Lean-4-proved `spec.proof_bundle_gate_ok`):
 //   1. Full canonical `manifest.json` sealed with `manifest_sha256` covering ALL fields
@@ -30,9 +30,47 @@ import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure
 
-/// Atomically allocates a unique per-invocation temp directory under `/tmp/` using OS CSPRNG
-/// + POSIX `mkdir` (zero deterministic-path collisions across concurrent runs).
+@target(os = "windows")
+pure fn default_driver_temp_dir() Text {
+    "C:\\Windows\\Temp"
+}
+
+@target(os = "macos")
+pure fn default_driver_temp_dir() Text {
+    "/tmp"
+}
+
+@target(os = "linux")
+pure fn default_driver_temp_dir() Text {
+    "/tmp"
+}
+
+/// Resolves the cross-OS temporary directory (`TMPDIR` -> `TEMP` -> `TMP` -> OS fallback).
+pub fn driver_temp_base_dir() Text {
+    let keys = ["TMPDIR", "TEMP", "TMP"]
+    var ki = 0
+    while ki < len(keys) {
+        match env.Env.get(keys[ki]) {
+            Some(raw) => {
+                var cleaned = raw.trim()
+                while cleaned.len() > 1 && (cleaned.ends_with("/") || cleaned.ends_with("\\")) {
+                    cleaned = cleaned[0..cleaned.len() - 1]
+                }
+                if !cleaned.is_empty() && cleaned != "/" && cleaned != "\\" {
+                    return cleaned
+                }
+            }
+            None => {}
+        }
+        ki = d_inc(ki)
+    }
+    default_driver_temp_dir()
+}
+
+/// Atomically allocates a unique per-invocation temp directory under the OS temp dir using
+/// OS CSPRNG + atomic `mkdirat` (zero deterministic-path collisions across concurrent runs).
 pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
+    let base = driver_temp_base_dir()
     var attempt = 0
     while attempt < 32 {
         let nonce = match crypto.random_bytes(8) {
@@ -42,22 +80,23 @@ pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
                 h[0..16]
             }
         }
-        let cand = "/tmp/" ++ prefix ++ "_" ++ nonce
-        let mk = process.Process.spawn_capture("mkdir", [cand])
-        if mk.is_ok() {
-            return Ok(cand)
+        let cand = loader.PathUtil.join(base, prefix ++ "_" ++ nonce)
+        match fs.mkdirat(fs.AT_FDCWD, cand, 448) {
+            Ok(_) => { return Ok(cand) }
+            Err(_) => {}
         }
         attempt = d_inc(attempt)
     }
     Err("failed to allocate unique temp directory with prefix `" ++ prefix ++ "`")
 }
 
-/// Safely removes an isolated driver scratch directory created under `/tmp/tautc_`.
+/// Safely removes an isolated driver scratch directory created under `<temp_dir>/tautc_`.
 pub fn remove_temp_dir_best_effort(dir Text) {
-    if !dir.starts_with("/tmp/tautc_") || dir.contains("..") {
+    let expected_prefix = loader.PathUtil.join(driver_temp_base_dir(), "tautc_")
+    if dir.is_empty() || !dir.starts_with(expected_prefix) || dir.contains("..") {
         return
     }
-    discard process.Process.spawn_capture("rm", ["-rf", dir])
+    discard fs.remove_dir_all(dir)
 }
 
 pub record LeanExportResult {
@@ -363,7 +402,7 @@ impl CompilerPipeline {
         })
     }
 
-    /// Gate C3: Strictly fail-closed `tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4]`.
+    /// Gate C3: Strictly fail-closed `tautc verify-proofs <dir> [--solver kernel|taut-lean|lean4]`.
     pub fn verify_proofs_dir(dir Text, solver spec.ProofSolver) ProofVerifyReport {
         if solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
             return ProofVerifyReport.failed(
@@ -505,16 +544,19 @@ impl CompilerPipeline {
         let manifest_ok = true
         let non_empty = len(obl_ids) > 0
 
-        // 2. Verify live source provenance if `source_path` is present on disk (fail closed on read error!)
+        // 2. Verify live source provenance (including transitive local imports) if `source_path` exists on disk
         if !src_path.is_empty() && fs.is_file(src_path) {
-            let live_src = match fs.read(src_path) {
-                Ok(s) => s
-                Err(e) => {
-                    return ProofVerifyReport.failed(
-                        solver,
-                        dir,
-                        "failed to read live source `" ++ src_path ++ "` for provenance verification: " ++ e.message()
-                    )
+            let live_src = match CompilerPipeline.bundle_entry_path(src_path, "", false) {
+                Ok(bp) => bp.source
+                Err(_) => match fs.read(src_path) {
+                    Ok(s) => s
+                    Err(e) => {
+                        return ProofVerifyReport.failed(
+                            solver,
+                            dir,
+                            "failed to read live source `" ++ src_path ++ "` for provenance verification: " ++ e.message()
+                        )
+                    }
                 }
             }
             let expanded_live = match CompilerPipeline.expand_source_for_pipeline(src_path, live_src) {
@@ -660,14 +702,14 @@ impl CompilerPipeline {
             }
             SolverTautLean => {
                 let tl_bin = find_taut_lean_bin()
-                match make_unique_temp_dir("tautc_pure_vp_tl") {
+                match make_unique_temp_dir("tautc_vp_tl") {
                     Err(te) => { detail = te }
                     Ok(tmp_dir) => {
                         var all_tl_ok = true
                         let tmp_spec = loader.PathUtil.join(tmp_dir, spec_file)
                         match fs.write(tmp_spec, spec_src) {
                             Ok(_) => {
-                                let sres = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_spec])
+                                let sres = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--no-cache", "--json", tmp_spec])
                                 if !sres.is_ok() {
                                     all_tl_ok = false
                                     detail = "taut-lean rejected `" ++ spec_file ++ "` (exit="
@@ -692,7 +734,7 @@ impl CompilerPipeline {
                             let tmp_obl = loader.PathUtil.join(tmp_dir, obl_files[ci])
                             match fs.write(tmp_obl, obl_srcs[ci]) {
                                 Ok(_) => {
-                                    let res = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_obl])
+                                    let res = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--no-cache", "--json", tmp_obl])
                                     if !res.is_ok() {
                                         all_tl_ok = false
                                         detail = "taut-lean rejected `" ++ obl_files[ci] ++ "` (exit="
@@ -726,7 +768,7 @@ impl CompilerPipeline {
             }
             SolverLean4 => {
                 let lean_bin = find_official_lean_bin()
-                match make_unique_temp_dir("tautc_pure_vp_l4") {
+                match make_unique_temp_dir("tautc_vp_l4") {
                     Err(te) => { detail = te }
                     Ok(tmp_dir) => {
                         var all_l4_ok = true

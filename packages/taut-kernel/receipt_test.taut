@@ -727,3 +727,139 @@ fn test_endgame80_coverage_mode_receipt_stamping_and_tamper_controls() {
     )
     testing.assert_true(aud.audit_json(forge_proved.stringify()).status() == AuditStatus.Tampered, "PartialCoverage + PROVED_CLEAN rejected")
 }
+
+pure fn mk_sample_three_surfaces(
+    spec_sha Text,
+    cone_sha Text,
+    checker_layer Text,
+    req_status Text,
+    survived Int,
+    neg_wits List[json.JsonValue],
+    overall_v Text
+) json.JsonValue {
+    let sa = json.JsonValue.object()
+    .set("verdict", json.JStr("COVERED"))
+    .set("all_green", json.JBool(true))
+    .set("layers_executed", json.JArr([json.JStr("frontend_smt")]))
+    .set("expected_obligations", json.JInt(1))
+    .set("accepted_obligations", json.JInt(1))
+    .set("failed_obligations", json.JInt(0))
+    .set("unproved_obligations", json.JInt(0))
+    let obl = json.JsonValue.object()
+    .set("program_symbol", json.JStr("ident"))
+    .set("obligation_id", json.JStr("ident::ensures::0"))
+    .set("obligation_kind", json.JStr("ensures"))
+    .set("target_spec_sha256", json.JStr(spec_sha))
+    .set("spec_cone_sha256", json.JStr(cone_sha))
+    .set("checker_layer", json.JStr(checker_layer))
+    .set("accepted", json.JBool(true))
+    .set("lock_verified", json.JBool(true))
+    let sb = json.JsonValue.object()
+    .set("all_bound", json.JBool(true))
+    .set("spec_unchanged_since_lock", json.JBool(true))
+    .set("spec_adequacy_audited", json.JBool(true))
+    .set("lock_sha256", json.JStr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    .set("obligations", json.JArr([obl]))
+    let req = json.JsonValue.object()
+    .set("name", json.JStr("multiset_element_preservation"))
+    .set("category", json.JStr("element_preservation"))
+    .set("status", json.JStr(req_status))
+    .set("evidence", json.JStr("checked against constant-fill bypass"))
+    .set("witness", json.JStr(""))
+    let pos = json.JsonValue.object()
+    .set("input", json.JStr("x=2"))
+    .set("output", json.JStr("2"))
+    .set("detail", json.JStr("non-vacuous"))
+    let ma = json.JsonValue.object()
+    .set("total", json.JInt(1 + survived))
+    .set("killed", json.JInt(1))
+    .set("survived", json.JInt(survived))
+    .set("equivalent", json.JInt(0))
+    .set("skipped", json.JInt(0))
+    .set("mutants", json.JArr([]))
+    let tgt = json.JsonValue.object()
+    .set("program_symbol", json.JStr("ident"))
+    .set("adequacy_verdict", json.JStr(overall_v))
+    .set("tautology_exempt", json.JBool(false))
+    .set("tautology_reason", json.JStr(""))
+    .set("independent_requirements", json.JArr([req]))
+    .set("positive_witnesses", json.JArr([pos]))
+    .set("negative_witnesses", json.JArr(neg_wits))
+    .set("mutation_audit", ma)
+    .set("unknown_gaps", json.JArr([]))
+    let sc = json.JsonValue.object()
+    .set("adequacy_audited", json.JBool(true))
+    .set("adequacy_verdict", json.JStr(overall_v))
+    .set("targets", json.JArr([tgt]))
+    json.JsonValue.object()
+    .set("schema", json.JStr(THREE_SURFACE_SCHEMA))
+    .set("overall_adequacy_verdict", json.JStr(overall_v))
+    .set("surface_a", sa)
+    .set("surface_b", sb)
+    .set("surface_c", sc)
+}
+
+@test
+fn test_three_surface_receipt_schema_and_tamper_controls() {
+    let aud = ReceiptAuditor.new()
+    let front = mk_front_layer()
+    let ssha = "9e05592bd0e49795b8ab91791e89ac5d068af16977104cfd127fc5ec095558a0"
+    let csha = "bf8162e99504c2f138d61c79ba98d21d3958123f7c4cea0c6e5d7eff258bc1b9"
+
+    // 1. Valid Adequate 3-surface sealed receipt passes standard & strict audit
+    let ok_surf = mk_sample_three_surfaces(ssha, csha, "l0_fast", "ProvenBySpec", 0, [], "Adequate")
+    let ok_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", ok_surf)
+    )
+    testing.assert_true(aud.audit_json(ok_doc.stringify()).status() == AuditStatus.Verified, "valid 3-surface receipt passes")
+    testing.assert_true(aud.audit_json_strict(ok_doc.stringify()).status() == AuditStatus.Verified, "valid 3-surface receipt passes strict")
+
+    // 2. Valid SpecIncomplete 3-surface receipt (Surface A & B green, Surface C catches missing element preservation)
+    let neg_w = json.JsonValue.object()
+    .set("kind", json.JStr("spec_bypass_counterexample"))
+    .set("mutant_id", json.JStr("all_zeros_fill"))
+    .set("requirement", json.JStr("multiset_element_preservation"))
+    .set("input", json.JStr("Arr2{2,1,2}"))
+    .set("expected_output", json.JStr("Arr2{1,2,2}"))
+    .set("bypass_output", json.JStr("Arr2{0,0,2}"))
+    .set("ast_span", json.JStr("line 10"))
+    .set("detail", json.JStr("constant-fill bypasses sorted+len"))
+    let inc_surf = mk_sample_three_surfaces(
+        ssha,
+        csha,
+        "taut_lean_replay",
+        "CounterexampleFound",
+        1,
+        [neg_w],
+        "SpecIncomplete"
+    )
+    let inc_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", inc_surf)
+    )
+    testing.assert_true(aud.audit_json_strict(inc_doc.stringify()).status() == AuditStatus.Verified, "honest SpecIncomplete receipt passes seal & semantic audit")
+
+    // 3. Adversarial: mutating `target_spec_sha256` raw OR re-sealed MUST fail closed (`Tampered`)!
+    let bad_sha = "1111111111111111111111111111111111111111111111111111111111111111"
+    let raw_tamper = ok_doc.stringify().replace_all("\"target_spec_sha256\":\"" ++ ssha ++ "\"", "\"target_spec_sha256\":\"" ++ bad_sha ++ "\"")
+    testing.assert_true(aud.audit_json(raw_tamper).status() == AuditStatus.Tampered, "raw target_spec_sha256 tamper fails")
+    let resealed_bad_sha = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", mk_sample_three_surfaces(bad_sha, csha, "l0_fast", "ProvenBySpec", 0, [], "Adequate"))
+    )
+    testing.assert_true(aud.audit_json(resealed_bad_sha.stringify()).status() == AuditStatus.Tampered, "re-sealed mismatched target_spec_sha256 fails cross-check")
+
+    // 4. Adversarial: dropping `checker_layer` (empty / unproved while accepted=true) MUST fail closed!
+    let dropped_cl = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", mk_sample_three_surfaces(ssha, csha, "", "ProvenBySpec", 0, [], "Adequate"))
+    )
+    testing.assert_true(!aud.audit_json(dropped_cl.stringify()).result.is_verified(), "empty checker_layer rejected")
+    let unp_cl = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", mk_sample_three_surfaces(ssha, csha, "unproved", "ProvenBySpec", 0, [], "Adequate"))
+    )
+    testing.assert_true(aud.audit_json(unp_cl.stringify()).status() == AuditStatus.Tampered, "accepted=true with checker_layer=unproved rejected")
+
+    // 5. Adversarial: forging `"Adequate"` when Surface C has `CounterexampleFound` / surviving mutant MUST fail closed!
+    let forged_adeq = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", mk_sample_three_surfaces(ssha, csha, "taut_lean_replay", "CounterexampleFound", 1, [neg_w], "Adequate"))
+    )
+    testing.assert_true(aud.audit_json(forged_adeq.stringify()).status() == AuditStatus.Tampered, "forged Adequate over CounterexampleFound rejected")
+}

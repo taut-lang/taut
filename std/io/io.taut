@@ -25,12 +25,12 @@ pub enum IoError {
 impl IoError {
     pub pure fn message(self) Text {
         match self {
-            UnexpectedEof(m) => m
-            WriteZero(m) => m
-            BufferFull(m) => m
-            InvalidInput(m) => m
-            LimitExceeded(m) => m
-            Other(m) => m
+            IoError.UnexpectedEof(m) => m
+            IoError.WriteZero(m) => m
+            IoError.BufferFull(m) => m
+            IoError.InvalidInput(m) => m
+            IoError.LimitExceeded(m) => m
+            IoError.Other(m) => m
         }
     }
 }
@@ -44,28 +44,28 @@ impl ops.Display for IoError {
 impl ops.PartialEq for IoError {
     pub pure fn eq(self, other IoError) Bool {
         match self {
-            UnexpectedEof(a) => match other {
-                UnexpectedEof(b) => a == b
+            IoError.UnexpectedEof(a) => match other {
+                IoError.UnexpectedEof(b) => a == b
                 _ => false
             }
-            WriteZero(a) => match other {
-                WriteZero(b) => a == b
+            IoError.WriteZero(a) => match other {
+                IoError.WriteZero(b) => a == b
                 _ => false
             }
-            BufferFull(a) => match other {
-                BufferFull(b) => a == b
+            IoError.BufferFull(a) => match other {
+                IoError.BufferFull(b) => a == b
                 _ => false
             }
-            InvalidInput(a) => match other {
-                InvalidInput(b) => a == b
+            IoError.InvalidInput(a) => match other {
+                IoError.InvalidInput(b) => a == b
                 _ => false
             }
-            LimitExceeded(a) => match other {
-                LimitExceeded(b) => a == b
+            IoError.LimitExceeded(a) => match other {
+                IoError.LimitExceeded(b) => a == b
                 _ => false
             }
-            Other(a) => match other {
-                Other(b) => a == b
+            IoError.Other(a) => match other {
+                IoError.Other(b) => a == b
                 _ => false
             }
         }

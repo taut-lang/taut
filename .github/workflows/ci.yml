@@ -288,13 +288,13 @@ jobs:
           echo "Installed prebuilt taut-lean ($(cat "${DL_DIR}/taut-lean-nightly-x86_64-unknown-linux-gnu/COMMIT_SHA" 2>/dev/null || echo unknown))"
           echo "$BIN_DIR" >> "$GITHUB_PATH"
           echo "TAUT_LEAN_BIN=${BIN_DIR}/taut-lean" >> "$GITHUB_ENV"
-      - name: Build Standalone Native `tautc-pure` & Run Driver Gate C2/C3/PCC Suite (60 tests)
+      - name: Build Standalone Native `tautc` & Run Driver Gate C2/C3/PCC Suite (60+ tests)
         shell: bash
         run: |
           set -euo pipefail
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
-          "$RUNNER_TEMP/tautc-pure" --self-test
-          TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc-pure" \
+          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          "$RUNNER_TEMP/tautc" --self-test
+          TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc" \
             ./target/release/taut test --backend kova packages/taut-compiler/driver/driver_test.taut
 
   pure-taut-driver-selfhost-linux:
@@ -330,12 +330,12 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld
-      - name: Build Standalone Native `tautc-pure` (-O2) & Run 101-Mod Self-Host Bootstrap Suite (2 E2E witnesses, parallel)
+      - name: Build Standalone Native `tautc` (-O2) & Run 101-Mod Self-Host Bootstrap Suite (2 E2E witnesses, parallel)
         shell: bash
         run: |
           set -euo pipefail
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
-          "$RUNNER_TEMP/tautc-pure" --self-test
+          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          "$RUNNER_TEMP/tautc" --self-test
           # Run both 101-mod self-host E2E witnesses in parallel with isolated TAUT_CACHE_DIR copies (0 lock race, 2 vCPU each).
           # Copy cache race-safely: Stage-0 spawns a background GC (.gc.lock) that may unlink expired entries mid-walk.
           python3 - "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-p2" <<'PY'
@@ -364,7 +364,7 @@ jobs:
           pid_c1=$!
           (
             TAUT_KOVA_JOBS=2 TAUT_CACHE_DIR="$RUNNER_TEMP/taut-cache-p2" \
-              TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc-pure" \
+              TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc" \
               ./target/release/taut test --backend kova --exact \
                 --filter test_genuine_s2_to_s3_bootstrap_fixed_point_witness \
                 packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut \
@@ -417,27 +417,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
-          "$RUNNER_TEMP/tautc-pure" --self-test
-          "$RUNNER_TEMP/tautc-pure" build --allow-partial-coverage --opt O2 \
+          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          "$RUNNER_TEMP/tautc" --self-test
+          "$RUNNER_TEMP/tautc" build --allow-partial-coverage --opt O2 \
             --emit-kbc "$RUNNER_TEMP/cli_s2.kbc" --emit-obj "$RUNNER_TEMP/cli_s2.o" \
-            packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure-s2"
-          "$RUNNER_TEMP/tautc-pure-s2" --self-test
+            packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-s2"
+          "$RUNNER_TEMP/tautc-s2" --self-test
 
           # Parallel on 4-vCPU / 16GB runner:
           #   Branch 1: S2 builds S3 (`cli.taut`) + S3 --self-test + bit-exact cmp(S2, S3)
           #   Branch 2: S2 verifies package-entry parity (`driver`) — mathematically equivalent to S3 once cmp(S2.o, S3.o) == 0
           (
-            TAUT_KOVA_JOBS=3 "$RUNNER_TEMP/tautc-pure-s2" build --allow-partial-coverage --opt O2 \
+            TAUT_KOVA_JOBS=3 "$RUNNER_TEMP/tautc-s2" build --allow-partial-coverage --opt O2 \
               --emit-kbc "$RUNNER_TEMP/cli_s3.kbc" --emit-obj "$RUNNER_TEMP/cli_s3.o" \
-              packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure-s3"
-            "$RUNNER_TEMP/tautc-pure-s3" --self-test
+              packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-s3"
+            "$RUNNER_TEMP/tautc-s3" --self-test
             cmp "$RUNNER_TEMP/cli_s2.kbc" "$RUNNER_TEMP/cli_s3.kbc"
             cmp "$RUNNER_TEMP/cli_s2.o" "$RUNNER_TEMP/cli_s3.o"
           ) > "$RUNNER_TEMP/s3_build.log" 2>&1 &
           pid_s3=$!
           (
-            "$RUNNER_TEMP/tautc-pure-s2" check --allow-partial-coverage packages/taut-compiler/driver
+            "$RUNNER_TEMP/tautc-s2" check --allow-partial-coverage packages/taut-compiler/driver
           ) > "$RUNNER_TEMP/s2_pkg_check.log" 2>&1 &
           pid_pkg=$!
           rc_s3=0; wait "$pid_s3" || rc_s3=$?
@@ -447,16 +447,17 @@ jobs:
           echo "=== S2 check packages/taut-compiler/driver (rc=$rc_pkg) ==="
           if [ "$rc_pkg" -ne 0 ]; then cat "$RUNNER_TEMP/s2_pkg_check.log"; else tail -n 15 "$RUNNER_TEMP/s2_pkg_check.log"; fi
           [ "$rc_s3" -eq 0 ] && [ "$rc_pkg" -eq 0 ]
-      - name: Enforce 100% Default-ON Full Proof Coverage Across All 18 `packages/taut-kernel/` Modules (via S3, parallel)
+      - name: Enforce 100% Default-ON Full Proof Coverage Across `packages/taut-kernel` (Package & All 20 Modules via S3)
         shell: bash
         run: |
           set -euo pipefail
+          "$RUNNER_TEMP/tautc-s3" check --proof-coverage packages/taut-kernel
           printf '%s\n' \
             bv_bounds dep_check dep_codec dep_guard dep_inductive \
             dep_kernel dep_level euf farkas main receipt \
-            receipt_canon receipt_coverage receipt_seal receipt_types \
-            spec_mutate trust_report types \
-          | xargs -P 4 -I {} "$RUNNER_TEMP/tautc-pure-s3" check --proof-coverage "packages/taut-kernel/{}.taut"
+            receipt_canon receipt_coverage receipt_seal receipt_surfaces receipt_types \
+            spec_mutate spec_mutate_score trust_report types \
+          | xargs -P 4 -I {} "$RUNNER_TEMP/tautc-s3" check --proof-coverage "packages/taut-kernel/{}.taut"
 
   gpu-and-targets-linux:
     name: GPU Shaders, Proofs, Targets & Shims (ubuntu-latest)
@@ -1029,7 +1030,7 @@ jobs:
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (scoped to Pure-Taut runtime & `tautc-pure` steps)
+      - name: Setup Prebuilt Kova Backend (scoped to Pure-Taut runtime & `tautc` steps)
         id: kova
         uses: ./.github/actions/setup-kova
         with:
@@ -1049,7 +1050,7 @@ jobs:
           key: taut-cache-v4-macos-pr-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'tests/gpu/**/*.taut') }}
           restore-keys: |
             taut-cache-v4-macos-pr-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Run macOS Pure-Taut Runtime & Standalone `tautc-pure` Self-Test
+      - name: Run macOS Pure-Taut Runtime & Standalone `tautc` Self-Test
         shell: bash
         env:
           KOVA_BIN: ${{ steps.kova.outputs.kova-bin }}
@@ -1059,8 +1060,8 @@ jobs:
           set -euo pipefail
           ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
           ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
-          "$RUNNER_TEMP/tautc-pure" --self-test
+          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          "$RUNNER_TEMP/tautc" --self-test
       - name: Verify macOS Metal shaders & Objective-C shims
         shell: bash
         run: |
@@ -1129,7 +1130,7 @@ jobs:
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (scoped to Pure-Taut runtime & `tautc-pure` steps)
+      - name: Setup Prebuilt Kova Backend (scoped to Pure-Taut runtime & `tautc` steps)
         id: kova
         uses: ./.github/actions/setup-kova
         with:
@@ -1155,7 +1156,7 @@ jobs:
           if [ "${#missing[@]}" -gt 0 ]; then
             brew install "${missing[@]}"
           fi
-      - name: Run macOS Pure-Taut Runtime & Standalone `tautc-pure` Self-Test
+      - name: Run macOS Pure-Taut Runtime & Standalone `tautc` Self-Test
         shell: bash
         env:
           KOVA_BIN: ${{ steps.kova.outputs.kova-bin }}
@@ -1165,8 +1166,8 @@ jobs:
           set -euo pipefail
           ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
           ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-pure"
-          "$RUNNER_TEMP/tautc-pure" --self-test
+          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          "$RUNNER_TEMP/tautc" --self-test
       - name: Execute Metal shader differential & dense stage tests
         shell: bash
         run: |

@@ -139,7 +139,12 @@ impl EffectAnalyzer {
                     let st_ret = match arena_get_expr(arena, en.lhs) {
                         Some(ln) => if ln.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
                             if ln.text == "BigInt" && en.text.match("zero" | "one" | "from") { "BigInt" }
-                            else if ln.text == "TextBuilder" && en.text == "new" { "TextBuilder" } else { "" }
+                            else if ln.text == "TextBuilder" && en.text == "new" { "TextBuilder" }
+                            else if ln.text.match("Wrapping" | "Saturating" | "ModInt")
+                                && en.text.match("new" | "from_bits") {
+                                ln.text
+                            }
+                            else { "" }
                         } else { "" }
                         None => ""
                     }
@@ -152,6 +157,10 @@ impl EffectAnalyzer {
                     }
                 } else {
                     let rhead = effect_type_str_head(rty)
+                    if rhead.match("Wrapping" | "Saturating" | "ModInt")
+                        && en.text.match("rotate_left" | "rotate_right" | "pow" | "inv") {
+                        return rty
+                    }
                     if effect_is_bigint_ty(rhead) {
                         if en.text.match("abs" | "neg" | "add" | "sub" | "mul" | "div" | "rem" | "pow") {
                             return "BigInt"
@@ -160,6 +169,9 @@ impl EffectAnalyzer {
                         if en.text.match("to_text" | "display") { return "Text" }
                     }
                     let rargs = effect_type_str_args(rty)
+                    if !rhead.is_empty() && list_has_text(self.fn_tparams(fn_idx), rhead) {
+                        return self.lookup_tparam_bound_ret_ty(fn_idx, rhead, en.text)
+                    }
                     if !rhead.is_empty() {
                         var raw_ret = ""
                         let cidx = self.find_idx(rhead ++ "." ++ en.text)
@@ -207,7 +219,11 @@ impl EffectAnalyzer {
                     ""
                 }
             }
-            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
+            syntax.ExprKind.ExInt => {
+                let alg_c = alg_suffix_to_canon_type(en.text)
+                if !alg_c.is_empty() { alg_c } else { "" }
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
                 | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
                 | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
                 | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
@@ -456,8 +472,10 @@ impl EffectAnalyzer {
                         && env.lookup_var_ty(recv.text).is_empty()
                         && self.find_idx(recv.text) < 0
                     if recv_is_unshadowed
-                        && (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
-                        || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text))) {
+                        && ((((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
+                            || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
+                        || (recv.text.match("Wrapping" | "Saturating" | "ModInt")
+                            && mname.match("new" | "from_bits" | "try_from"))) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -487,6 +505,29 @@ impl EffectAnalyzer {
                                 depth
                             )
                         }
+                    }
+                } else if recv.kind.tag() == syntax.ExprKind.ExField.tag()
+                    && (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
+                    || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text))) {
+                    let qual_unshadowed = match arena_get_expr(arena, recv.lhs) {
+                        Some(qn) => qn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && !list_has_text(env.scope_vars, qn.text)
+                            && !list_has_text(outer_decls, qn.text)
+                            && env.lookup_var_ty(qn.text).is_empty()
+                        None => false
+                    }
+                    if qual_unshadowed {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            en.args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
+                        return res
                     }
                 }
             }
@@ -570,9 +611,35 @@ impl EffectAnalyzer {
         }
 
         // Known user type OR generic type parameter (`T`): match ONLY its own inherent impl,
-        // explicit trait impl (`Trait::X.m`), inherited trait default, or callable field —
-        // NEVER fall through to builtin `get`/`len`/`pop` whitelist!
+        // explicit trait impl (`Trait::X.m`), inherited trait default, bounded generic trait method,
+        // or callable field — NEVER fall through to builtin `get`/`len`/`pop` whitelist!
         if !recv_head.is_empty() {
+            // Bounded generic type parameter `[C Console]` (`DEF-241`): takes strict precedence over
+            // any unrelated global type of the same name and propagates trait effect contracts!
+            if list_has_text(self.fn_tparams(fn_idx), recv_head) {
+                match self.analyze_bounded_tparam_method_call(
+                    arena,
+                    en,
+                    recv_head,
+                    mname,
+                    fn_idx,
+                    has_l0,
+                    in_wrapping,
+                    env,
+                    outer_decls,
+                    depth
+                ) {
+                    Some(bres) => { return bres }
+                    None => {}
+                }
+                if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw") {
+                    return res
+                }
+                self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
+                effect_invalidate_mut_arg_idents(arena, en.args, env, outer_decls)
+                discard res.mask.union_with(EffectMask.all())
+                return res
+            }
             let short_head = match recv_head.rfind(".") {
                 Some(dp) => if dp + 1 < recv_head.len() { recv_head[dp + 1..recv_head.len()] } else { recv_head }
                 None => recv_head
@@ -675,6 +742,8 @@ impl EffectAnalyzer {
                 res.mask.heap_alloc = true; return res
             }
             if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
+                || (recv_head.match("Wrapping" | "Saturating" | "ModInt")
+                && mname.match("new" | "from_bits" | "try_from" | "rotate_left" | "rotate_right" | "pow" | "inv"))
                 || (mname == "name" && len(en.args) == 0 && list_has_text(self.enum_name_types, short_head))
                 || (recv_head.starts_with("syntax.") && mname.match("is_some" | "is_none" | "is_valid" | "is_dummy")) {
                 return res
@@ -1001,7 +1070,8 @@ impl EffectAnalyzer {
             discard res.mask.union_with(EffectMask.all())
             return res
         }
-        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max") {
+        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")
+            || effect_is_zero_heap_atomic_intrinsic(cname) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             return res
         }
@@ -1013,7 +1083,7 @@ impl EffectAnalyzer {
             res.mask.io = true
             return res
         }
-        if cname.match("alloc" | "List" | "Bytes") {
+        if cname.match("alloc" | "atomic_new" | "List" | "Bytes") {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             res.mask.heap_alloc = true
             return res
@@ -1311,93 +1381,4 @@ impl EffectAnalyzer {
         }
         res
     }
-}
-
-// ============================================================================
-// Parameterized Type-Alias Expansion & Generic Type-String Substitution Helpers
-// ============================================================================
-
-pure fn effect_is_builtin_container_ty(ty Text) Bool {
-    ty.match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Slice"
-        | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
-        | "Float" | "Float32" | "Float64" | "Bool" | "Char")
-}
-
-/// Returns the base type head before `[...]` (e.g. `"Box[dyn Run]"` -> `"Box"`, `"dyn Run"` -> `"dyn Run"`).
-pure fn effect_type_str_head(ty_str Text) Text {
-    if ty_str.is_empty() || ty_str == effect_unknown_alias_sentinel() || ty_str.starts_with("dyn ") {
-        return ty_str
-    }
-    let n = ty_str.len()
-    var i = 0
-    while i < n {
-        if ty_str.byte_at(i) == b'[' {
-            return ty_str[0..i]
-        }
-        i = v_inc(i)
-    }
-    ty_str
-}
-
-/// Extracts top-level comma-separated generic type arguments inside `[...]` (e.g. `"Box[dyn Run]"` -> `["dyn Run"]`).
-pure fn effect_type_str_args(ty_str Text) List[Text] {
-    var out List[Text] = []
-    let n = ty_str.len()
-    if n < 3 || ty_str.starts_with("dyn ") || ty_str == effect_unknown_alias_sentinel() {
-        return out
-    }
-    var lb = -1
-    var i = 0
-    while i < n {
-        if ty_str.byte_at(i) == b'[' {
-            lb = i
-            break
-        }
-        i = v_inc(i)
-    }
-    if lb < 0 || ty_str.byte_at(n - 1) != b']' {
-        return out
-    }
-    var start = v_inc(lb)
-    var bdepth = 0
-    var p = start
-    while p < n - 1 {
-        let ch = ty_str.byte_at(p)
-        if ch == b'[' {
-            bdepth = v_inc(bdepth)
-        } else if ch == b']' {
-            if bdepth > 0 { bdepth = v_dec(bdepth) }
-        } else if ch == b',' && bdepth == 0 {
-            if start >= 0 && start <= p && p <= n {
-                out.push(ty_str[start..p])
-            }
-            start = v_inc(p)
-        }
-        p = v_inc(p)
-    }
-    if start >= 0 && start <= n - 1 {
-        out.push(ty_str[start..n - 1])
-    }
-    out
-}
-
-pure fn effect_is_json_ty(h Text) Bool { h == "JsonValue" || h.ends_with(".JsonValue") }
-pure fn effect_is_json_method(m Text) Bool {
-    m.match("object" | "array" | "null" | "parse" | "stringify" | "get" | "get_str" | "get_int"
-        | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
-        | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
-        | "is_arr" | "is_obj" | "set" | "push" | "len" | "keys" | "has")
-}
-pure fn effect_is_text_builder_ty(h Text) Bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
-pure fn effect_is_text_builder_method(m Text) Bool {
-    m.match("new" | "with_capacity" | "push" | "push_line" | "push_int" | "push_byte"
-        | "push_char" | "finish" | "len" | "is_empty")
-}
-pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
-    (mod_nm == "sha256" && fn_nm.match("sha256_hex" | "sha256_bytes" | "sha256_text" | "hash"))
-        || (mod_nm == "crypto" && fn_nm.match(
-            "crypto_sha256_hex" | "crypto_sha256_bytes" | "crypto_bytes_to_hex" | "ct_eq"
-            | "sha256_hex" | "sha256_bytes"
-    ))
 }

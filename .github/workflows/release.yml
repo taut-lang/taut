@@ -34,43 +34,79 @@ permissions:
   contents: write
 
 jobs:
+  # Deconflict macos-latest release packaging dry-runs on PRs so release.yml never
+  # self-starves ci.yml's macOS runner pool; full 6-platform builds always run on
+  # v* tags and workflow_dispatch, while Linux/Windows PR dry-runs stay active.
+  prepare-matrix:
+    name: Plan Release Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.plan.outputs.include }}
+    steps:
+      - name: Compute platform matrix
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          entries = [
+              {
+                  "target": "aarch64-apple-darwin",
+                  "extra_targets": "x86_64-apple-darwin",
+                  "label": "aarch64 + x86_64-apple-darwin",
+                  "os": "macos-latest",
+                  "ext": "tar.gz",
+                  "linux_pkg": False,
+              },
+              {
+                  "target": "x86_64-unknown-linux-gnu",
+                  "os": "ubuntu-latest",
+                  "ext": "tar.gz",
+                  "linux_pkg": True,
+                  "deb_arch": "amd64",
+                  "rpm_arch": "x86_64",
+              },
+              {
+                  "target": "aarch64-unknown-linux-gnu",
+                  "os": "ubuntu-24.04-arm",
+                  "ext": "tar.gz",
+                  "linux_pkg": True,
+                  "deb_arch": "arm64",
+                  "rpm_arch": "aarch64",
+              },
+              {
+                  "target": "x86_64-pc-windows-msvc",
+                  "os": "windows-latest",
+                  "ext": "zip",
+                  "linux_pkg": False,
+              },
+              {
+                  "target": "aarch64-pc-windows-msvc",
+                  "os": "windows-11-arm",
+                  "ext": "zip",
+                  "linux_pkg": False,
+              },
+          ]
+
+          if os.environ.get("EVENT_NAME") == "pull_request":
+              entries = [e for e in entries if e["os"] != "macos-latest"]
+
+          print("include=" + json.dumps(entries, separators=(",", ":")))
+          PY
+
   build-archives:
     name: Package (${{ matrix.label || matrix.target }})
+    needs: prepare-matrix
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # macOS (64-bit ARM64 & Intel packaged from SHA-256-pinned Stage-0 + latest Pure-Taut std/packages)
-          - target: aarch64-apple-darwin
-            extra_targets: x86_64-apple-darwin
-            label: aarch64 + x86_64-apple-darwin
-            os: macos-latest
-            ext: tar.gz
-            linux_pkg: false
-          # Linux (64-bit AMD64 & ARM64)
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            ext: tar.gz
-            linux_pkg: true
-            deb_arch: amd64
-            rpm_arch: x86_64
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-            ext: tar.gz
-            linux_pkg: true
-            deb_arch: arm64
-            rpm_arch: aarch64
-          # Windows (64-bit AMD64 & ARM64)
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            ext: zip
-            linux_pkg: false
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-            ext: zip
-            linux_pkg: false
+        include: ${{ fromJSON(needs.prepare-matrix.outputs.include) }}
 
     steps:
       - name: Checkout repository
@@ -101,8 +137,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
-      - name: Setup Prebuilt Kova Backend (Unix, for standalone Pure-Taut `tautc-pure`)
-        if: runner.os != 'Windows'
+      - name: Setup Prebuilt Kova Backend (for standalone Pure-Taut `tautc`)
         uses: ./.github/actions/setup-kova
 
       - name: Install Linux native link & packaging tools
@@ -113,7 +148,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 clang lld rpm dpkg-dev
 
-      - name: Install macOS Z3 (for Pure-Taut `tautc-pure` verification)
+      - name: Install macOS Z3 (for Pure-Taut `tautc` verification)
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -121,6 +156,30 @@ jobs:
         shell: bash
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
+
+      - name: Cache Z3 binary on Windows
+        if: runner.os == 'Windows'
+        id: z3-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\taut-ci-z3
+          key: windows-z3-bin-v1-${{ runner.arch }}
+
+      - name: Install Windows Z3 (for Pure-Taut `tautc.exe` verification)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
+            choco install -y z3 --no-progress
+            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
+            New-Item -ItemType Directory -Force -Path "C:\taut-ci-z3" | Out-Null
+            Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
+          }
+          "C:\taut-ci-z3" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "C:\taut-ci-z3;$env:PATH"
+          z3 --version
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -143,7 +202,8 @@ jobs:
               --cache-dir "${CACHE_DIR}" \
               --install-bin "stage0-bins/${TARGET}/taut"
             cp "stage0-bins/${TARGET}/taut" "${PKG_DIR}/bin/taut"
-            chmod +x "${PKG_DIR}/bin/taut"
+            cp "stage0-bins/${TARGET}/taut" "${PKG_DIR}/bin/tautc-stage0"
+            chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/tautc-stage0"
 
             cp -R std "${PKG_DIR}/share/taut/std"
             if [ -d api ]; then
@@ -160,15 +220,24 @@ jobs:
             if [ "${IS_NATIVE}" = "true" ]; then
               TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
               TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
-              echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
+              echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc) via Kova..."
               # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
               # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
               env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
                 ./target/release/taut build --backend kova --opt O2 \
                 packages/taut-compiler/driver/cli.taut \
-                -o "${PKG_DIR}/bin/tautc-pure"
-              chmod +x "${PKG_DIR}/bin/tautc-pure"
-              "${PKG_DIR}/bin/tautc-pure" --self-test
+                -o "${PKG_DIR}/bin/tautc"
+              chmod +x "${PKG_DIR}/bin/tautc"
+              "${PKG_DIR}/bin/tautc" --self-test
+            elif [ "${TARGET}" = "x86_64-apple-darwin" ] && [ -x "taut-${TAG}-aarch64-apple-darwin/bin/tautc" ]; then
+              echo "Cross-building standalone Pure-Taut compiler (bin/tautc) for x86_64-apple-darwin via Kova..."
+              env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+                "./taut-${TAG}-aarch64-apple-darwin/bin/tautc" build --allow-partial-coverage --opt O2 \
+                --target x86_64-macos \
+                packages/taut-compiler/driver/cli.taut \
+                -o "${PKG_DIR}/bin/tautc"
+              chmod +x "${PKG_DIR}/bin/tautc"
+              file "${PKG_DIR}/bin/tautc" | grep -q "Mach-O 64-bit executable x86_64"
             fi
 
             tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
@@ -182,9 +251,11 @@ jobs:
             done
           fi
 
-      - name: Package archive (Windows)
+      - name: Package, build Pure-Taut `tautc.exe` & smoke-test archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAUT_KOVA_JOBS: "1"
         run: |
           $ErrorActionPreference = "Stop"
           $Tag = "${{ steps.meta.outputs.tag }}"
@@ -193,6 +264,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut\packages" | Out-Null
 
           Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
+          Copy-Item "target\release\taut.exe" "$PkgDir\bin\tautc-stage0.exe"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
@@ -206,6 +278,22 @@ jobs:
             throw "missing bundled share/taut/packages/taut-kernel/main.taut"
           }
           Copy-Item "LICENSE", "README.md" "$PkgDir\"
+
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
+          Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "C:\tc", "C:\t" | Out-Null
+          $env:TAUT_CACHE_DIR = "C:\tc"
+          $env:TEMP = "C:\t"
+          $env:TMP = "C:\t"
+          $env:TAUT_KOVA_NO_SPLIT = "1"
+          $env:TAUT_STD_DIR = (Join-Path $PWD "std")
+          & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }
+          & "$PkgDir\bin\tautc.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           & "$PkgDir\bin\taut.exe" --version
@@ -317,7 +405,7 @@ jobs:
           cat > release_notes.md <<EOF
           ## Taut ${TAG}
 
-          Multi-platform release of the **Taut** compiler toolchain (\`taut\`, Pure-Taut \`tautc-pure\`, and full \`std/\` library).
+          Multi-platform release of the **Taut** compiler toolchain (Pure-Taut \`tautc\`, frozen Stage-0 \`tautc-stage0\`, backwards-compat \`taut\`, and full \`std/\` library).
 
           ### Quick Install
           **Homebrew (macOS & Linux):**

@@ -6,6 +6,7 @@
 // `packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut` for parallel CI execution.
 
 import std.os.fs
+import taut_compiler.loader
 import taut_compiler_driver.spec
 
 @test
@@ -44,9 +45,11 @@ fn test_bootstrap_evidence_type_level_separation_and_temp_dir_isolation() {
             return
         }
     }
+    let tmp_base = driver_temp_base_dir()
+    let expected_pfx = loader.PathUtil.join(tmp_base, "tautc_iso_")
     assert d1 != d2
-    assert d1.starts_with("/tmp/tautc_iso_")
-    assert d2.starts_with("/tmp/tautc_iso_")
+    assert d1.starts_with(expected_pfx)
+    assert d2.starts_with(expected_pfx)
     assert fs.is_dir(d1)
     assert fs.is_dir(d2)
     remove_temp_dir_best_effort(d1)
@@ -54,7 +57,7 @@ fn test_bootstrap_evidence_type_level_separation_and_temp_dir_isolation() {
     assert !fs.is_dir(d1)
     assert !fs.is_dir(d2)
 
-    // Guard refuses non-`/tmp/tautc_` paths
-    remove_temp_dir_best_effort("/tmp/tautc_../should_never_touch")
-    assert fs.is_dir("/tmp")
+    // Guard refuses traversal or paths outside `<temp_dir>/tautc_`
+    remove_temp_dir_best_effort(loader.PathUtil.join(tmp_base, "tautc_../should_never_touch"))
+    assert fs.is_dir(tmp_base)
 }

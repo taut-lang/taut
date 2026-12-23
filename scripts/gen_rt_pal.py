@@ -923,6 +923,23 @@ def sanitize_ir_module(
         and "taut_rt_overflow_trap" not in defined_final
     ):
         used_decls.append("declare void @taut_rt_overflow_trap(i64) cold noreturn")
+        seen_decls.add("taut_rt_overflow_trap")
+
+    used_global_syms: set[str] = set()
+    for g in used_globals:
+        gm = re.match(r"^@([A-Za-z0-9_.$]+)\s*=", g)
+        if gm:
+            used_global_syms.add(gm.group(1))
+    code_refs: set[str] = set()
+    for ln in body_text.splitlines():
+        code_ln = re.sub(r'"[^"]*"', '""', ln.split(";", 1)[0])
+        code_refs.update(re.findall(r"@([A-Za-z0-9_.$]+)", code_ln))
+    unresolved = sorted(code_refs - defined_final - seen_decls - used_global_syms)
+    if unresolved:
+        raise RuntimeError(
+            f"[{tag}] FAIL-CLOSED: sanitized IR references undefined globals/symbols: {unresolved} "
+            f"(freestanding PAL IR forbids uncaptured .rodata globals such as `c\"...\"` literals)"
+        )
 
     used_attr_ids = set(re.findall(r"\s#(\d+)\s*\{", body_text))
     used_attrs = [

@@ -581,9 +581,11 @@ impl ComptimeEvaluator {
             if t.name == "unquote_ident" {
                 let valid = validate_ident_strict(raw_ty, t.span)?
                 let nargs = self.instantiate_type_args_list(t.args, env, ct_step_inc(depth))?
+                let ngargs = self.instantiate_generic_args_list(t.generic_args, env, ct_step_inc(depth))?
                 let nid = self.ctx.arena.alloc_node_id()
                 var nt = syntax.TypeNode.make(nid, t.kind, valid, t.span)
                 nt.args = nargs
+                nt.generic_args = ngargs
                 return Ok(self.ctx.arena.alloc_type(nt))
             }
             // `unquote_path(...)` in type position: validates qualified path or clean parameterized type path!
@@ -600,6 +602,7 @@ impl ComptimeEvaluator {
             // Merge any outer generic args e.g. `unquote_path("std.core.Option")[Int]`
             if len(t.args) > 0 && res_tid.is_some() {
                 let extra_args = self.instantiate_type_args_list(t.args, env, ct_step_inc(depth))?
+                let extra_gargs = self.instantiate_generic_args_list(t.generic_args, env, ct_step_inc(depth))?
                 let ridx = res_tid.raw() - 1
                 if ridx >= 0 && ridx < len(self.ctx.arena.types) {
                     var rn = self.ctx.arena.types[ridx]
@@ -607,6 +610,11 @@ impl ComptimeEvaluator {
                     while ai < len(extra_args) {
                         rn.args.push(extra_args[ai])
                         ai = ct_step_inc(ai)
+                    }
+                    var gi = 0
+                    while gi < len(extra_gargs) {
+                        rn.generic_args.push(extra_gargs[gi])
+                        gi = ct_step_inc(gi)
                     }
                     if ridx < len(self.ctx.arena.types) {
                         self.ctx.arena.types[ridx] = rn
@@ -616,6 +624,7 @@ impl ComptimeEvaluator {
             return Ok(res_tid)
         }
         let nargs = self.instantiate_type_args_list(t.args, env, ct_step_inc(depth))?
+        let ngargs = self.instantiate_generic_args_list(t.generic_args, env, ct_step_inc(depth))?
         let nret = self.instantiate_type(t.ret_ty, env, ct_step_inc(depth))?
         let nlen = if t.arr_len.is_some() {
             self.instantiate_expr(t.arr_len, env, ct_step_inc(depth))?
@@ -638,6 +647,7 @@ impl ComptimeEvaluator {
                 }
             }
             nt.args = nargs
+            nt.generic_args = ngargs
             nt.ret_ty = nret
             nt.arr_len = nlen
             self.ctx.arena.types[idx] = nt

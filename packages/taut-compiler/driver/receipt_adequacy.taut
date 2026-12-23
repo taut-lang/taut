@@ -1,0 +1,1081 @@
+// packages/taut-compiler/driver/receipt_adequacy.taut
+// Surface C — Informal Requirement & Specification Adequacy Auditor (`taut-receipt-v2`).
+// Evaluates independent requirement catalogs (e.g. sorting: `sorted_order`, `length_preserved`,
+// `multiset_element_preservation`), concrete non-vacuity positive witnesses, live verifier-backed
+// spec-bypass counterexamples (`all_zeros_fill`, `all_same_elem_fill`, `length_corrupt`),
+// unified AST-span mutation audits (`SpecAstSlicer` + `PccMutationAuditor`), explicit `unknown_gaps`,
+// and `TautologyExempt` / `NonApplicable` negative-control handling.
+
+import std.encoding.json
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_kernel
+import taut_verify_pure as tv
+
+// ============================================================================
+// 1. Surface C Requirement Catalog & Witness DTOs
+// ============================================================================
+
+pub record ExpectedRequirement {
+    pub name     Text
+    pub category Text
+}
+
+impl ExpectedRequirement {
+    pub pure fn new(name Text, category Text) ExpectedRequirement {
+        ExpectedRequirement { name, category }
+    }
+
+    /// Canonical 3-property sorting requirement catalog (Formal Review §3.17):
+    ///   1. `sorted_order` (output is non-decreasing)
+    ///   2. `length_preserved` (output cardinality equals input cardinality)
+    ///   3. `multiset_element_preservation` (output preserves the exact multiset / permutation of input elements)
+    pub pure fn sorting_catalog() List[ExpectedRequirement] {
+        [
+            ExpectedRequirement.new("sorted_order", "ordering"),
+            ExpectedRequirement.new("length_preserved", "cardinality"),
+            ExpectedRequirement.new("multiset_element_preservation", "element_preservation"),
+        ]
+    }
+}
+
+pub record RequirementAuditEntry {
+    pub name     Text
+    pub category Text
+    pub status   taut_kernel.RequirementStatus
+    pub evidence Text
+    pub witness  Text
+}
+
+impl RequirementAuditEntry {
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("name", json.JStr(self.name))
+        .set("category", json.JStr(self.category))
+        .set("status", json.JStr(self.status.label()))
+        .set("evidence", json.JStr(self.evidence))
+        .set("witness", json.JStr(self.witness))
+    }
+}
+
+pub record PositiveWitnessEntry {
+    pub input  Text
+    pub output Text
+    pub detail Text
+}
+
+impl PositiveWitnessEntry {
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("input", json.JStr(self.input))
+        .set("output", json.JStr(self.output))
+        .set("detail", json.JStr(self.detail))
+    }
+}
+
+pub record NegativeWitnessEntry {
+    pub kind            Text
+    pub mutant_id       Text
+    pub requirement     Text
+    pub input           Text
+    pub expected_output Text
+    pub bypass_output   Text
+    pub ast_span        Text
+    pub detail          Text
+}
+
+impl NegativeWitnessEntry {
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("kind", json.JStr(self.kind))
+        .set("mutant_id", json.JStr(self.mutant_id))
+        .set("requirement", json.JStr(self.requirement))
+        .set("input", json.JStr(self.input))
+        .set("expected_output", json.JStr(self.expected_output))
+        .set("bypass_output", json.JStr(self.bypass_output))
+        .set("ast_span", json.JStr(self.ast_span))
+        .set("detail", json.JStr(self.detail))
+    }
+}
+
+pub record MutantAuditRecord {
+    pub id       Text
+    pub op       Text
+    pub verdict  Text
+    pub ast_span Text
+    pub witness  Text
+}
+
+impl MutantAuditRecord {
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("id", json.JStr(self.id))
+        .set("op", json.JStr(self.op))
+        .set("verdict", json.JStr(self.verdict))
+        .set("ast_span", json.JStr(self.ast_span))
+        .set("witness", json.JStr(self.witness))
+    }
+}
+
+pub record TargetSurfaceC {
+    pub program_symbol           Text
+    pub adequacy_verdict         taut_kernel.SurfaceAdequacyVerdict
+    pub tautology_exempt         Bool
+    pub tautology_reason         Text
+    pub independent_requirements List[RequirementAuditEntry]
+    pub positive_witnesses       List[PositiveWitnessEntry]
+    pub negative_witnesses       List[NegativeWitnessEntry]
+    pub total_mutants            Int
+    pub killed_mutants           Int
+    pub survived_mutants         Int
+    pub equivalent_mutants       Int
+    pub skipped_mutants          Int
+    pub mutants                  List[MutantAuditRecord]
+    pub unknown_gaps             List[Text]
+}
+
+impl TargetSurfaceC {
+    pub pure fn find_requirement(self, name Text) Option[RequirementAuditEntry] {
+        var i = 0
+        while i < len(self.independent_requirements) {
+            if self.independent_requirements[i].name == name {
+                return Some(self.independent_requirements[i])
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        var reqs_j List[json.JsonValue] = []
+        var i = 0
+        while i < len(self.independent_requirements) {
+            reqs_j.push(self.independent_requirements[i].to_json_value())
+            i = d_inc(i)
+        }
+        var pos_j List[json.JsonValue] = []
+        i = 0
+        while i < len(self.positive_witnesses) {
+            pos_j.push(self.positive_witnesses[i].to_json_value())
+            i = d_inc(i)
+        }
+        var neg_j List[json.JsonValue] = []
+        i = 0
+        while i < len(self.negative_witnesses) {
+            neg_j.push(self.negative_witnesses[i].to_json_value())
+            i = d_inc(i)
+        }
+        var muts_j List[json.JsonValue] = []
+        i = 0
+        while i < len(self.mutants) {
+            muts_j.push(self.mutants[i].to_json_value())
+            i = d_inc(i)
+        }
+        var gaps_j List[json.JsonValue] = []
+        i = 0
+        while i < len(self.unknown_gaps) {
+            gaps_j.push(json.JStr(self.unknown_gaps[i]))
+            i = d_inc(i)
+        }
+        let ma = json.JsonValue.object()
+        .set("total", json.JInt(self.total_mutants))
+        .set("killed", json.JInt(self.killed_mutants))
+        .set("survived", json.JInt(self.survived_mutants))
+        .set("equivalent", json.JInt(self.equivalent_mutants))
+        .set("skipped", json.JInt(self.skipped_mutants))
+        .set("mutants", json.JArr(muts_j))
+        json.JsonValue.object()
+        .set("program_symbol", json.JStr(self.program_symbol))
+        .set("adequacy_verdict", json.JStr(self.adequacy_verdict.label()))
+        .set("tautology_exempt", json.JBool(self.tautology_exempt))
+        .set("tautology_reason", json.JStr(self.tautology_reason))
+        .set("independent_requirements", json.JArr(reqs_j))
+        .set("positive_witnesses", json.JArr(pos_j))
+        .set("negative_witnesses", json.JArr(neg_j))
+        .set("mutation_audit", ma)
+        .set("unknown_gaps", json.JArr(gaps_j))
+    }
+}
+
+// ============================================================================
+// 2. Surface C Specification Adequacy Auditor
+// ============================================================================
+
+pub record SurfaceCAdequacyAuditor {}
+
+impl SurfaceCAdequacyAuditor {
+    pub pure fn is_sorting_target(fn_name Text, sl AstFnBodySlice) Bool {
+        if fn_name.contains("sort") || fn_name.contains("Sort") {
+            return true
+        }
+        if sl.has_inout && (sl.inout_is_list || len(sl.inout_rec_fields) >= 2) {
+            var i = 0
+            while i < len(sl.ensures_texts) {
+                if sl.ensures_texts[i].contains("<=") || sl.ensures_texts[i].contains("is_sorted") {
+                    return true
+                }
+                i = d_inc(i)
+            }
+        }
+        false
+    }
+
+    pure fn strip_outer_parens(txt Text) Text {
+        var s = txt.trim()
+        var steps = 0
+        while steps < 16 && s.len() >= 2 && s.byte_at(0) == b'(' && s.byte_at(s.len() - 1) == b')' {
+            var depth = 0
+            var wraps_all = true
+            var i = 0
+            while i < s.len() {
+                let b = s.byte_at(i)
+                if b == b'(' {
+                    depth = d_inc(depth)
+                } else if b == b')' {
+                    depth = d_dec(depth)
+                    if depth == 0 && i < s.len() - 1 {
+                        wraps_all = false
+                        break
+                    }
+                }
+                i = d_inc(i)
+            }
+            if !wraps_all || depth != 0 {
+                break
+            }
+            s = s[1..s.len() - 1].trim()
+            steps = d_inc(steps)
+        }
+        s
+    }
+
+    pure fn is_reflexive_eq_expr(txt Text) Bool {
+        let t = SurfaceCAdequacyAuditor.strip_outer_parens(txt)
+        match t.find("==") {
+            Some(pos) => {
+                let lhs = SurfaceCAdequacyAuditor.strip_outer_parens(t[0..pos])
+                let rhs = SurfaceCAdequacyAuditor.strip_outer_parens(t[pos + 2..t.len()])
+                !lhs.is_empty() && lhs == rhs
+            }
+            None => false
+        }
+    }
+
+    pure fn is_tautology_ensures_text(txt Text) Bool {
+        let t = SurfaceCAdequacyAuditor.strip_outer_parens(txt)
+        if t == "true" || t == "result == true" {
+            return true
+        }
+        if SurfaceCAdequacyAuditor.is_reflexive_eq_expr(t) {
+            return true
+        }
+        match t.strip_prefix("result == ") {
+            Some(rhs) => {
+                let inner = SurfaceCAdequacyAuditor.strip_outer_parens(rhs)
+                if SurfaceCAdequacyAuditor.is_reflexive_eq_expr(inner) || inner == "true" {
+                    return true
+                }
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// Detects genuine Unit-return / tautological laws (e.g. `eq_refl`) WITHOUT ever
+    /// misclassifying stateful `inout` functions (like `sort(inout a Arr2)`).
+    pub pure fn detect_tautology_or_unit_exemption(sl AstFnBodySlice) (Bool, Bool, Text) {
+        if sl.has_inout {
+            return (false, false, "")
+        }
+        if sl.is_unit_ret {
+            if len(sl.ensures_texts) == 0 {
+                return (true, true, "Unit-return function without inout state or postcondition")
+            }
+            return (true, false, "pure Unit-return tautological law (stateless body; no mutable output to falsify)")
+        }
+        if len(sl.ensures_texts) > 0 {
+            var all_taut = true
+            var i = 0
+            while i < len(sl.ensures_texts) {
+                if !SurfaceCAdequacyAuditor.is_tautology_ensures_text(sl.ensures_texts[i]) {
+                    all_taut = false
+                    break
+                }
+                i = d_inc(i)
+            }
+            let btr = sl.body_text.trim()
+            if all_taut && (btr == "true" || SurfaceCAdequacyAuditor.is_reflexive_eq_expr(btr)) {
+                return (true, false, "pure reflexive Boolean tautology (always true; no failing counterexample exists)")
+            }
+        }
+        (false, false, "")
+    }
+
+    /// Finds concrete non-vacuous positive witnesses (`requires` satisfied, body executes cleanly, `ensures` hold).
+    pub pure fn find_positive_witnesses(
+        orig_mod mir.MirModule,
+        parsed syntax.ParseOutput,
+        src Text,
+        fn_name Text,
+        sl AstFnBodySlice
+    ) List[PositiveWitnessEntry] {
+        var out List[PositiveWitnessEntry] = []
+        let fidx = orig_mod.find_func(fn_name)
+        if fidx < 0 || fidx >= len(orig_mod.funcs) {
+            return out
+        }
+        let f = orig_mod.funcs[fidx]
+        let d = PccCexFinder.find_fn_decl(parsed.arena, parsed.program, fn_name) ?? return out
+        let (reqs, enss) = PccCexFinder.split_clauses(src, parsed.arena, d)
+
+        if len(f.params) == 0 {
+            let ev = PccCexFinder.eval_mir_func(f, [])
+            if ev.status.tag() == MirEvalStatus.EvOk.tag() {
+                let out_s = if sl.is_unit_ret { "()" } else { text.from_int(ev.ret_val) }
+                out.push(PositiveWitnessEntry {
+                        input = "()"
+                        output = out_s
+                        detail = "satisfies requires and all ensures clauses (non-vacuous)"
+                })
+            }
+            return out
+        }
+
+        // Case 1: Pure scalar parameters (1..3)
+        var all_scalar = len(f.params) >= 1 && len(f.params) <= 3
+        var pi = 0
+        while pi < len(f.params) {
+            if f.params[pi].is_inout
+                || !(f.params[pi].ty.kind.is_int() || f.params[pi].ty.kind.tag() == mir.MirTypeKind.MtBool.tag()) {
+                all_scalar = false
+            }
+            pi = d_inc(pi)
+        }
+        if all_scalar {
+            let c0 = PccCexFinder.candidates_for_param(f, f.params[0].ty)
+            let c1 = if len(f.params) >= 2 { PccCexFinder.candidates_for_param(f, f.params[1].ty) } else { [0] }
+            let c2 = if len(f.params) >= 3 { PccCexFinder.candidates_for_param(f, f.params[2].ty) } else { [0] }
+            var i = 0
+            while i < len(c0) && len(out) < 2 {
+                var j = 0
+                while j < len(c1) && len(out) < 2 {
+                    var k = 0
+                    while k < len(c2) && len(out) < 2 {
+                        let pvals = if len(f.params) == 1 { [c0[i]] } else if len(f.params) == 2 { [c0[i], c1[j]] } else { [c0[i], c1[j], c2[k]] }
+                        var bds List[(Text, Int)] = []
+                        let ib = text.TextBuilder.new()
+                        var bi = 0
+                        while bi < len(f.params) && bi < len(pvals) {
+                            bds.push((f.params[bi].name, pvals[bi]))
+                            if bi > 0 { ib.push(", ") }
+                            ib.push(f.params[bi].name); ib.push("="); ib.push_int(pvals[bi])
+                            bi = d_inc(bi)
+                        }
+                        if PccCexFinder.check_all_requires(parsed.arena, reqs, bds) {
+                            let ev = PccCexFinder.eval_mir_func(f, pvals)
+                            if ev.status.tag() == MirEvalStatus.EvOk.tag() {
+                                bds.push(("result", ev.ret_val))
+                                if !PccMutateFast.any_clause_false(parsed.arena, enss, bds, bds, [], []) {
+                                    let out_s = if sl.is_unit_ret {
+                                        "()"
+                                    } else if f.ret_ty.kind.tag() == mir.MirTypeKind.MtBool.tag() {
+                                        if ev.ret_val != 0 { "true" } else { "false" }
+                                    } else {
+                                        text.from_int(ev.ret_val)
+                                    }
+                                    out.push(PositiveWitnessEntry {
+                                            input = ib.finish()
+                                            output = out_s
+                                            detail = "satisfies requires and all ensures clauses (non-vacuous)"
+                                    })
+                                }
+                            }
+                        }
+                        k = d_inc(k)
+                    }
+                    j = d_inc(j)
+                }
+                i = d_inc(i)
+            }
+            return out
+        }
+
+        // Case 2: `inout` record function (`sort(inout a Arr2)`)
+        if len(f.params) >= 1 && len(f.params) <= 2 && f.params[0].is_inout
+            && f.params[0].ty.kind.tag() == mir.MirTypeKind.MtRecord.tag() {
+            let ridx = orig_mod.find_record(f.params[0].ty.name)
+            if ridx < 0 || ridx >= len(orig_mod.records) { return out }
+            let rec = orig_mod.records[ridx]
+            let rprobes = PccMutateFast.build_rec_probes(len(rec.field_names))
+            let sp = if len(f.params) == 2 { [1, 2] } else { [0] }
+            var ri = 0
+            while ri < len(rprobes) && len(out) < 2 {
+                let rv = rprobes[ri]
+                var si = 0
+                while si < len(sp) && len(out) < 2 {
+                    var old_bds List[(Text, Int)] = []
+                    var fi = 0
+                    while fi < len(rec.field_names) && fi < len(rv) {
+                        old_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], rv[fi]))
+                        fi = d_inc(fi)
+                    }
+                    let sargs = if len(f.params) == 2 {
+                        old_bds.push((f.params[1].name, sp[si]))
+                        [1, sp[si]]
+                    } else { [1] }
+                    if PccMutateFast.check_clauses_all_true(parsed.arena, reqs, old_bds, old_bds, [], []) {
+                        let ev = PccMutateFast.eval_mir_ext(orig_mod, f, sargs, rv, [], 0)
+                        if ev.status.tag() == MirEvalStatus.EvOk.tag() {
+                            var post_bds List[(Text, Int)] = []
+                            fi = 0
+                            while fi < len(rec.field_names) && fi < len(ev.rec_out) {
+                                post_bds.push((f.params[0].name ++ "." ++ rec.field_names[fi], ev.rec_out[fi]))
+                                fi = d_inc(fi)
+                            }
+                            if len(f.params) == 2 { post_bds.push((f.params[1].name, sp[si])) }
+                            post_bds.push(("result", ev.ret_val))
+                            if PccMutateFast.check_clauses_all_true(parsed.arena, enss, post_bds, old_bds, [], []) {
+                                let in_d = PccMutateFast.format_record_vals(rec, rv)
+                                out.push(PositiveWitnessEntry {
+                                        input = if len(f.params) == 2 { in_d ++ ", " ++ f.params[1].name ++ "=" ++ text.from_int(sp[si]) } else { in_d }
+                                        output = PccMutateFast.format_record_vals(rec, ev.rec_out)
+                                        detail = "satisfies requires and all ensures clauses (non-vacuous)"
+                                })
+                            }
+                        }
+                    }
+                    si = d_inc(si)
+                }
+                ri = d_inc(ri)
+            }
+            return out
+        }
+
+        // Case 3: `inout` `List[Int]` function (`sort_list(inout xs List[Int])`)
+        if len(f.params) >= 1 && len(f.params) <= 2 && f.params[0].ty.kind.tag() == mir.MirTypeKind.MtList.tag() {
+            let lprobes = PccMutateFast.build_list_probes()
+            var li = 0
+            while li < len(lprobes) && len(out) < 2 {
+                let lv = lprobes[li]
+                var old_bds List[(Text, Int)] = []
+                let sargs = if len(f.params) == 2 {
+                    old_bds.push((f.params[1].name, 1))
+                    [2, 1]
+                } else { [2] }
+                if PccMutateFast.check_clauses_all_true(parsed.arena, reqs, old_bds, old_bds, lv, lv) {
+                    let ev = PccMutateFast.eval_mir_ext(orig_mod, f, sargs, [], lv, 0)
+                    if ev.status.tag() == MirEvalStatus.EvOk.tag() {
+                        if PccMutateFast.check_clauses_all_true(parsed.arena, enss, old_bds, old_bds, ev.list_out, lv) {
+                            out.push(PositiveWitnessEntry {
+                                    input = PccMutateFast.format_int_list(lv)
+                                    output = PccMutateFast.format_int_list(ev.list_out)
+                                    detail = "satisfies requires and all ensures clauses (non-vacuous)"
+                            })
+                        }
+                    }
+                }
+                li = d_inc(li)
+            }
+        }
+        out
+    }
+
+    /// Evaluates a single spec-bypass candidate (`all_zeros_fill`, `all_same_elem_fill`, `length_corrupt`)
+    /// LIVE against the real verifier (L0 or `taut-lean --strict` PCC) and concrete MIR oracle.
+    fn evaluate_bypass_probe(
+        orig_mod mir.MirModule,
+        orig_parsed syntax.ParseOutput,
+        scoped_src Text,
+        fn_name Text,
+        probe AstMutant,
+        check_pcc Bool
+    ) Option[NegativeWitnessEntry] {
+        let mp = match syntax.Parser.parse_source(probe.mutated_source) {
+            Ok(p) => p
+            Err(_) => { return None }
+        }
+        let mmir = match mir.AstLowerer.lower_program_with_config(
+            fn_name ++ "_" ++ probe.id, mp.arena, mp.program, mir.MirLowerConfig.default()
+        ) {
+            Ok(m) => m
+            Err(_) => { return None }
+        }
+        if PccMutateFast.falsify_mutant_contract(mmir, fn_name, mp.arena, mp.program, probe.mutated_source).is_some() {
+            return None
+        }
+        if check_pcc {
+            // When High-MIR PCC (`taut-lean --strict`) is the proving layer for this target,
+            // test the bypass candidate directly against `taut-lean --strict`!
+            match mir.HighMirPccExporter.export_pre_rc_module(mmir, mp.arena, mp.program, probe.mutated_source) {
+                Ok(mbundle) => {
+                    let bv = PccKernelGate.verify_bundle_taut_lean(mbundle, false)
+                    if !bv.ok {
+                        return None
+                    }
+                }
+                Err(_) => { return None }
+            }
+        } else {
+            let mrep = tv.PureVerifier.check_parsed(mp, probe.mutated_source, false)
+            if !mrep.ok || !mrep.all_clauses_proved() {
+                return None
+            }
+        }
+        let wit = PccMutateFast.find_distinguishing_witness(
+            orig_mod, mmir, fn_name, orig_parsed.arena, orig_parsed.program, scoped_src
+        ) ?? return None
+        Some(NegativeWitnessEntry {
+                kind = "spec_bypass_counterexample"
+                mutant_id = probe.id
+                requirement = probe.requirement
+                input = wit.input_desc
+                expected_output = wit.orig_desc
+                bypass_output = wit.mut_desc
+                ast_span = probe.ast_span
+                detail = probe.description ++ " PASSES every `ensures` clause yet violates `" ++ probe.requirement ++ "`"
+        })
+    }
+
+    pure fn ensures_mentions_order(enss List[Text]) Bool {
+        var i = 0
+        while i < len(enss) {
+            let e = enss[i]
+            if e.contains("<=") || e.contains(">=") || e.contains("is_sorted") {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn ensures_mentions_length(enss List[Text]) Bool {
+        var i = 0
+        while i < len(enss) {
+            let e = enss[i]
+            if (e.contains(".length") || e.contains("len(")) && (e.contains("old(") || e.contains("==")) {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn ensures_mentions_multiset_or_perm(enss List[Text]) Bool {
+        var i = 0
+        while i < len(enss) {
+            let e = enss[i]
+            let has_perm_kw = e.contains("multiset") || e.contains("perm") || e.contains("count(")
+            let has_old_sum = e.contains("old(") && e.contains("+") && e.contains("==")
+            let has_old_swap = e.contains("old(") && e.contains("||") && e.contains("&&")
+            if has_perm_kw || has_old_sum || has_old_swap {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn find_ast_mutant_meta(ast_muts List[AstMutant], mid Text) (Text, Text, Text) {
+        var i = 0
+        while i < len(ast_muts) {
+            if ast_muts[i].id == mid {
+                return (ast_muts[i].op, ast_muts[i].requirement, ast_muts[i].ast_span)
+            }
+            i = d_inc(i)
+        }
+        ("body_mutant", "functional_behavior", "body:" ++ mid)
+    }
+
+    pure fn find_neg_witness_for_req(negs List[NegativeWitnessEntry], req_name Text) Option[NegativeWitnessEntry] {
+        // Prefer direct `spec_bypass_counterexample` witnesses (e.g. `all_zeros_fill`) over generic surviving mutants
+        var fallback Option[NegativeWitnessEntry] = None
+        var i = 0
+        while i < len(negs) {
+            if negs[i].requirement == req_name {
+                if negs[i].kind == "spec_bypass_counterexample" {
+                    return Some(negs[i])
+                }
+                if fallback.is_none() {
+                    fallback = Some(negs[i])
+                }
+            }
+            i = d_inc(i)
+        }
+        fallback
+    }
+
+    /// Audits Surface C specification adequacy for a single target function `fn_name`.
+    pub fn audit_target(
+        src Text,
+        parsed syntax.ParseOutput,
+        fn_name Text,
+        sa_all_green Bool,
+        sb_all_bound Bool,
+        pcc_ok Bool,
+        opts ThreeSurfaceOptions,
+        inout mut_cache MutationAuditCache
+    ) TargetSurfaceC {
+        let sl = match SpecAstSlicer.slice_fn_body_parsed(src, parsed, fn_name) {
+            Some(s) => s
+            None => {
+                let gaps = ["function `" ++ fn_name ++ "` AST body span unavailable"]
+                let v = taut_kernel.classify_three_surface_verdict(
+                    sa_all_green, sb_all_bound, opts.run_adequacy_audit, false, false, 0, 0, 0, 0, len(gaps), 0, 0
+                )
+                return TargetSurfaceC {
+                    program_symbol = fn_name
+                    adequacy_verdict = v
+                    tautology_exempt = false
+                    tautology_reason = ""
+                    independent_requirements = []
+                    positive_witnesses = []
+                    negative_witnesses = []
+                    total_mutants = 0
+                    killed_mutants = 0
+                    survived_mutants = 0
+                    equivalent_mutants = 0
+                    skipped_mutants = 0
+                    mutants = []
+                    unknown_gaps = gaps
+                }
+            }
+        }
+
+        // If Surface C adequacy auditing was NOT run (e.g. `--lock-specs` only!),
+        // report honestly with `unknown_gaps` and `Unknown` verdict (NEVER `Adequate`!).
+        if !opts.run_adequacy_audit {
+            var req_list = opts.requirements
+            if len(req_list) == 0 && SurfaceCAdequacyAuditor.is_sorting_target(fn_name, sl) {
+                req_list = ExpectedRequirement.sorting_catalog()
+            }
+            var req_entries List[RequirementAuditEntry] = []
+            var ri = 0
+            while ri < len(req_list) {
+                req_entries.push(RequirementAuditEntry {
+                        name = req_list[ri].name
+                        category = req_list[ri].category
+                        status = taut_kernel.RequirementStatus.Unknown
+                        evidence = "spec adequacy audit not run (only lock / verifier acceptance checked)"
+                        witness = ""
+                })
+                ri = d_inc(ri)
+            }
+            var gaps List[Text] = ["spec_adequacy_audit_not_run: Surface C requirement & mutation audit was skipped"]
+            var gi = 0
+            while gi < len(opts.extra_unknown_gaps) {
+                gaps.push(opts.extra_unknown_gaps[gi])
+                gi = d_inc(gi)
+            }
+            let v = taut_kernel.classify_three_surface_verdict(
+                sa_all_green, sb_all_bound, false, false, false, 0, len(req_entries), 0, 0, len(gaps), 0, 0
+            )
+            return TargetSurfaceC {
+                program_symbol = fn_name
+                adequacy_verdict = v
+                tautology_exempt = false
+                tautology_reason = ""
+                independent_requirements = req_entries
+                positive_witnesses = []
+                negative_witnesses = []
+                total_mutants = 0
+                killed_mutants = 0
+                survived_mutants = 0
+                equivalent_mutants = 0
+                skipped_mutants = 0
+                mutants = []
+                unknown_gaps = gaps
+            }
+        }
+
+        let scoped_src = SpecAstSlicer.extract_scoped_source(src, fn_name)
+        let scoped_parsed = match syntax.Parser.parse_source(scoped_src) {
+            Ok(p) => p
+            Err(_) => parsed
+        }
+        let orig_mir_opt = match mir.AstLowerer.lower_program_with_config(
+            fn_name, scoped_parsed.arena, scoped_parsed.program, mir.MirLowerConfig.default()
+        ) {
+            Ok(m) => Some(m)
+            Err(_) => None
+        }
+        let pos_wits = match orig_mir_opt {
+            Some(om) => SurfaceCAdequacyAuditor.find_positive_witnesses(om, scoped_parsed, scoped_src, fn_name, sl)
+            None => []
+        }
+
+        // Scenario 3: Legitimate Tautology / Unit-Return Negative Control (zero false rejection!)
+        let (is_taut, is_na, taut_reason) = SurfaceCAdequacyAuditor.detect_tautology_or_unit_exemption(sl)
+        if is_taut {
+            let req_st = if is_na {
+                taut_kernel.RequirementStatus.NonApplicable
+            } else {
+                taut_kernel.RequirementStatus.TautologyExempt
+            }
+            let req_nm = if is_na { "unit_return_behavior" } else { "tautological_law" }
+            let req_cat = if is_na { "unit_return" } else { "logical_identity" }
+            let req_e = RequirementAuditEntry {
+                name = req_nm
+                category = req_cat
+                status = req_st
+                evidence = taut_reason
+                witness = if len(pos_wits) > 0 { "in=(" ++ pos_wits[0].input ++ ") -> " ++ pos_wits[0].output } else { "" }
+            }
+            let v = taut_kernel.classify_three_surface_verdict(
+                sa_all_green, sb_all_bound, true, true, is_na, 0, 0, 0, 0, 0, 0, len(pos_wits)
+            )
+            return TargetSurfaceC {
+                program_symbol = fn_name
+                adequacy_verdict = v
+                tautology_exempt = true
+                tautology_reason = taut_reason
+                independent_requirements = [req_e]
+                positive_witnesses = pos_wits
+                negative_witnesses = []
+                total_mutants = 0
+                killed_mutants = 0
+                survived_mutants = 0
+                equivalent_mutants = 0
+                skipped_mutants = 0
+                mutants = []
+                unknown_gaps = []
+            }
+        }
+
+        // Run unified AST-span mutation audit (`SpecAstSlicer` + `PccMutationAuditor`)
+        let ast_muts = SpecAstSlicer.generate_ast_mutants(scoped_src, fn_name)
+        var mut_records List[MutantAuditRecord] = []
+        var neg_wits List[NegativeWitnessEntry] = []
+        var m_killed = 0
+        var m_survived = 0
+        var m_equiv = 0
+        var m_skipped = 0
+        var cond_neg_killed = false
+        var noop_killed = false
+
+        match PccMutationAuditor.audit_source_cached(scoped_src, fn_name, mut_cache) {
+            Ok(mrep) => {
+                var ei = 0
+                while ei < len(mrep.entries)
+                    invariant ei >= 0 && m_killed >= 0 && m_survived >= 0 && m_equiv >= 0 && m_skipped >= 0
+                {
+                    let e = mrep.entries[ei]
+                    let (mop, mreq, mspan) = SurfaceCAdequacyAuditor.find_ast_mutant_meta(ast_muts, e.id)
+                    let vlabel = match e.verdict {
+                        MutVerdict.MutKilled => {
+                            m_killed = d_inc(m_killed)
+                            if e.id == "cond_negate" { cond_neg_killed = true }
+                            if e.id == "noop_body" { noop_killed = true }
+                            "killed"
+                        }
+                        MutVerdict.MutEquivalent => {
+                            m_equiv = d_inc(m_equiv)
+                            "equivalent"
+                        }
+                        MutVerdict.MutSurvivedWeakSpec => {
+                            m_survived = d_inc(m_survived)
+                            neg_wits.push(NegativeWitnessEntry {
+                                    kind = "surviving_mutant"
+                                    mutant_id = e.id
+                                    requirement = mreq
+                                    input = e.witness
+                                    expected_output = "original behavior"
+                                    bypass_output = e.description
+                                    ast_span = mspan
+                                    detail = e.detail
+                            })
+                            "survived"
+                        }
+                    }
+                    mut_records.push(MutantAuditRecord {
+                            id = e.id
+                            op = mop
+                            verdict = vlabel
+                            ast_span = mspan
+                            witness = e.witness
+                    })
+                    ei = d_inc(ei)
+                }
+            }
+            Err(_) => {
+                m_skipped = len(ast_muts)
+            }
+        }
+
+        // Run targeted spec-bypass probes (`all_zeros_fill`, `all_same_elem_fill`, `length_corrupt`)
+        let bypass_probes = SpecAstSlicer.generate_spec_bypass_probes(scoped_src, fn_name)
+        var all_zeros_killed = true
+        var all_same_killed = true
+        var len_corrupt_killed = true
+        var bypass_probes_ran = 0
+        match orig_mir_opt {
+            Some(om) => {
+                var bi = 0
+                while bi < len(bypass_probes)
+                    invariant bi >= 0 && m_killed >= 0 && m_survived >= 0 && bypass_probes_ran >= 0
+                {
+                    let bp = bypass_probes[bi]
+                    bypass_probes_ran = d_inc(bypass_probes_ran)
+                    match SurfaceCAdequacyAuditor.evaluate_bypass_probe(
+                        om, scoped_parsed, scoped_src, fn_name, bp, pcc_ok
+                    ) {
+                        Some(nw) => {
+                            if bp.id == "all_zeros_fill" { all_zeros_killed = false }
+                            if bp.id == "all_same_elem_fill" { all_same_killed = false }
+                            if bp.id == "length_corrupt" { len_corrupt_killed = false }
+                            m_survived = d_inc(m_survived)
+                            mut_records.push(MutantAuditRecord {
+                                    id = bp.id
+                                    op = bp.op
+                                    verdict = "survived"
+                                    ast_span = bp.ast_span
+                                    witness = "in=(" ++ nw.input ++ ") orig=" ++ nw.expected_output ++ " bypass=" ++ nw.bypass_output
+                            })
+                            neg_wits.push(nw)
+                        }
+                        None => {
+                            m_killed = d_inc(m_killed)
+                            mut_records.push(MutantAuditRecord {
+                                    id = bp.id
+                                    op = bp.op
+                                    verdict = "killed"
+                                    ast_span = bp.ast_span
+                                    witness = ""
+                            })
+                        }
+                    }
+                    bi = d_inc(bi)
+                }
+            }
+            None => {}
+        }
+
+        // Evaluate Independent Requirements honestly!
+        var req_catalog = opts.requirements
+        if len(req_catalog) == 0 {
+            if SurfaceCAdequacyAuditor.is_sorting_target(fn_name, sl) {
+                req_catalog = ExpectedRequirement.sorting_catalog()
+            } else {
+                req_catalog = [ExpectedRequirement.new("functional_postcondition_adequacy", "functional")]
+            }
+        }
+
+        var req_entries List[RequirementAuditEntry] = []
+        var unknown_gaps List[Text] = []
+        var n_missing_cex = 0
+        var n_unknown_reqs = 0
+        var n_proven = 0
+
+        var rqi = 0
+        while rqi < len(req_catalog)
+            invariant rqi >= 0 && n_missing_cex >= 0 && n_unknown_reqs >= 0 && n_proven >= 0
+        {
+            let rq = req_catalog[rqi]
+            if rq.name == "sorted_order" {
+                match SurfaceCAdequacyAuditor.find_neg_witness_for_req(neg_wits, "sorted_order") {
+                    Some(nw) => {
+                        n_missing_cex = d_inc(n_missing_cex)
+                        req_entries.push(RequirementAuditEntry {
+                                name = rq.name
+                                category = rq.category
+                                status = taut_kernel.RequirementStatus.CounterexampleFound
+                                evidence = "ordering-breaking mutant `" ++ nw.mutant_id ++ "` passed all `ensures` clauses"
+                                witness = "in=(" ++ nw.input ++ ") orig=" ++ nw.expected_output ++ " bypass=" ++ nw.bypass_output
+                        })
+                    }
+                    None => {
+                        if SurfaceCAdequacyAuditor.ensures_mentions_order(sl.ensures_texts)
+                            && (cond_neg_killed || noop_killed) {
+                            n_proven = d_inc(n_proven)
+                            req_entries.push(RequirementAuditEntry {
+                                    name = rq.name
+                                    category = rq.category
+                                    status = taut_kernel.RequirementStatus.ProvenBySpec
+                                    evidence = "ordering postcondition verified and ordering-breaking mutants (`cond_negate`/`noop_body`) killed"
+                                    witness = ""
+                            })
+                        } else {
+                            n_missing_cex = d_inc(n_missing_cex)
+                            req_entries.push(RequirementAuditEntry {
+                                    name = rq.name
+                                    category = rq.category
+                                    status = taut_kernel.RequirementStatus.MissingFromSpec
+                                    evidence = "no ordering postcondition found in `ensures`"
+                                    witness = ""
+                            })
+                        }
+                    }
+                }
+            } else if rq.name == "length_preserved" {
+                match SurfaceCAdequacyAuditor.find_neg_witness_for_req(neg_wits, "length_preserved") {
+                    Some(nw) => {
+                        n_missing_cex = d_inc(n_missing_cex)
+                        req_entries.push(RequirementAuditEntry {
+                                name = rq.name
+                                category = rq.category
+                                status = taut_kernel.RequirementStatus.CounterexampleFound
+                                evidence = "length-corrupting bypass `" ++ nw.mutant_id ++ "` passed all `ensures` clauses"
+                                witness = "in=(" ++ nw.input ++ ") orig=" ++ nw.expected_output ++ " bypass=" ++ nw.bypass_output
+                        })
+                    }
+                    None => {
+                        if SurfaceCAdequacyAuditor.ensures_mentions_length(sl.ensures_texts) && len_corrupt_killed {
+                            n_proven = d_inc(n_proven)
+                            req_entries.push(RequirementAuditEntry {
+                                    name = rq.name
+                                    category = rq.category
+                                    status = taut_kernel.RequirementStatus.ProvenBySpec
+                                    evidence = "length preservation postcondition verified and `length_corrupt` bypass killed"
+                                    witness = ""
+                            })
+                        } else {
+                            n_missing_cex = d_inc(n_missing_cex)
+                            req_entries.push(RequirementAuditEntry {
+                                    name = rq.name
+                                    category = rq.category
+                                    status = taut_kernel.RequirementStatus.MissingFromSpec
+                                    evidence = "no length preservation postcondition found in `ensures`"
+                                    witness = ""
+                            })
+                        }
+                    }
+                }
+            } else if rq.name == "multiset_element_preservation" {
+                match SurfaceCAdequacyAuditor.find_neg_witness_for_req(neg_wits, "multiset_element_preservation") {
+                    Some(nw) => {
+                        n_missing_cex = d_inc(n_missing_cex)
+                        let wdesc = if nw.kind == "spec_bypass_counterexample" {
+                            "in=(" ++ nw.input ++ ") orig=" ++ nw.expected_output ++ " bypass=" ++ nw.bypass_output
+                        } else {
+                            nw.input
+                        }
+                        req_entries.push(RequirementAuditEntry {
+                                name = rq.name
+                                category = rq.category
+                                status = taut_kernel.RequirementStatus.CounterexampleFound
+                                evidence = "MISSING FROM SPEC: `" ++ nw.mutant_id ++ "` passes every `ensures` clause while corrupting element multiset"
+                                witness = wdesc
+                        })
+                        unknown_gaps.push("multiset_element_preservation: absent from `ensures`; concrete spec-bypass witness `" ++ nw.mutant_id ++ "` survived")
+                    }
+                    None => {
+                        if SurfaceCAdequacyAuditor.ensures_mentions_multiset_or_perm(sl.ensures_texts)
+                            && all_zeros_killed && all_same_killed && bypass_probes_ran > 0 {
+                            n_proven = d_inc(n_proven)
+                            req_entries.push(RequirementAuditEntry {
+                                    name = rq.name
+                                    category = rq.category
+                                    status = taut_kernel.RequirementStatus.ProvenBySpec
+                                    evidence = "element/permutation conservation enforced by `ensures`; `all_zeros_fill`, `all_same_elem_fill`, and `elem_overwrite` mutants all KILLED"
+                                    witness = ""
+                            })
+                        } else if !SurfaceCAdequacyAuditor.ensures_mentions_multiset_or_perm(sl.ensures_texts) {
+                            n_missing_cex = d_inc(n_missing_cex)
+                            req_entries.push(RequirementAuditEntry {
+                                    name = rq.name
+                                    category = rq.category
+                                    status = taut_kernel.RequirementStatus.MissingFromSpec
+                                    evidence = "no multiset/permutation element-preservation postcondition found in `ensures`"
+                                    witness = ""
+                            })
+                            unknown_gaps.push("multiset_element_preservation: not specified in `ensures`")
+                        } else {
+                            n_unknown_reqs = d_inc(n_unknown_reqs)
+                            req_entries.push(RequirementAuditEntry {
+                                    name = rq.name
+                                    category = rq.category
+                                    status = taut_kernel.RequirementStatus.Unknown
+                                    evidence = "element-preservation bypass probes could not execute concretely"
+                                    witness = ""
+                            })
+                            unknown_gaps.push("multiset_element_preservation: concrete bypass probe not executed")
+                        }
+                    }
+                }
+            } else if rq.name == "functional_postcondition_adequacy" {
+                if m_survived > 0 || len(neg_wits) > 0 {
+                    n_missing_cex = d_inc(n_missing_cex)
+                    let w0 = if len(neg_wits) > 0 { neg_wits[0].input } else { "" }
+                    req_entries.push(RequirementAuditEntry {
+                            name = rq.name
+                            category = rq.category
+                            status = taut_kernel.RequirementStatus.CounterexampleFound
+                            evidence = text.from_int(m_survived) ++ " non-equivalent mutant(s) survived `ensures` verification"
+                            witness = w0
+                    })
+                } else if len(sl.ensures_texts) > 0 && m_killed > 0 {
+                    n_proven = d_inc(n_proven)
+                    req_entries.push(RequirementAuditEntry {
+                            name = rq.name
+                            category = rq.category
+                            status = taut_kernel.RequirementStatus.ProvenBySpec
+                            evidence = "all non-equivalent body mutants killed by `ensures` specification"
+                            witness = ""
+                    })
+                } else {
+                    n_unknown_reqs = d_inc(n_unknown_reqs)
+                    req_entries.push(RequirementAuditEntry {
+                            name = rq.name
+                            category = rq.category
+                            status = taut_kernel.RequirementStatus.Unknown
+                            evidence = "no active mutants killed or missing `ensures`"
+                            witness = ""
+                    })
+                    unknown_gaps.push("functional_postcondition_adequacy: insufficient mutation evidence")
+                }
+            } else {
+                n_unknown_reqs = d_inc(n_unknown_reqs)
+                req_entries.push(RequirementAuditEntry {
+                        name = rq.name
+                        category = rq.category
+                        status = taut_kernel.RequirementStatus.Unknown
+                        evidence = "requirement `" ++ rq.name ++ "` not mechanically checked by current adequacy catalog"
+                        witness = ""
+                })
+                unknown_gaps.push(rq.name ++ ": unaudited requirement aspect")
+            }
+            rqi = d_inc(rqi)
+        }
+
+        if len(pos_wits) == 0 && len(sl.ensures_texts) > 0 {
+            unknown_gaps.push("non_vacuity: no concrete positive witness found for `" ++ fn_name ++ "`")
+        }
+        var egi = 0
+        while egi < len(opts.extra_unknown_gaps) {
+            unknown_gaps.push(opts.extra_unknown_gaps[egi])
+            egi = d_inc(egi)
+        }
+
+        let tot_m = d_add(d_add(m_killed, m_survived), d_add(m_equiv, m_skipped))
+        let tgt_v = taut_kernel.classify_three_surface_verdict(
+            sa_all_green,
+            sb_all_bound,
+            true,
+            false,
+            false,
+            receipt_clamp_nonneg(n_missing_cex),
+            receipt_clamp_nonneg(n_unknown_reqs),
+            receipt_clamp_nonneg(m_survived),
+            len(neg_wits),
+            len(unknown_gaps),
+            receipt_clamp_nonneg(n_proven),
+            len(pos_wits)
+        )
+        TargetSurfaceC {
+            program_symbol = fn_name
+            adequacy_verdict = tgt_v
+            tautology_exempt = false
+            tautology_reason = ""
+            independent_requirements = req_entries
+            positive_witnesses = pos_wits
+            negative_witnesses = neg_wits
+            total_mutants = tot_m
+            killed_mutants = m_killed
+            survived_mutants = m_survived
+            equivalent_mutants = m_equiv
+            skipped_mutants = m_skipped
+            mutants = mut_records
+            unknown_gaps = unknown_gaps
+        }
+    }
+}

@@ -99,6 +99,17 @@ pub pure fn refine_env_from_cond(
     if refine_repr_enum_cmp(arena, cn.lhs, cn.rhs, op_tag, env) || refine_old_len_cond(arena, cn, op_tag, env) {
         return
     }
+    // Reflexive `x != x` on discrete/non-NaN values is unsatisfiable (`unreachable`); fail closed for floats!
+    if op_tag == syntax.BinOpKind.BinNe.tag() && expr_struct_eq_pure(arena, cn.lhs, cn.rhs, env, 0) {
+        let is_reflexive = match expr_arr_key(arena, cn.lhs) {
+            Some(k) => !list_has_text(env.ext.non_int_vars, k) || env.is_non_nan_var(k)
+            None => expr_is_proven_int_in_env(arena, cn.lhs, env, 0)
+        }
+        if is_reflexive {
+            env.unreachable = true
+            return
+        }
+    }
     refine_env_parity_from_cond(arena, cn, op_tag, env)
 
     // Form 1: `ident op const_int`, unoverridden `ident.raw() op const_int`, or `a.b op const_int`
@@ -122,7 +133,12 @@ pub pure fn refine_env_from_cond(
                         }
                         env.set(lname, cur.intersect(Interval.point(c)))
                     }
-                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(lname, c) }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                        env.add_ne_const(lname, c)
+                        let next_ne = cur.refine_ne(c)
+                        env.set(lname, next_ne)
+                        if next_ne.empty { env.unreachable = true }
+                    }
                     // Propagate refined bounds on `lname` to any container with `lname == len(arr)`
                     let refined_l = env.get(lname)
                     var eqi = 0
@@ -240,7 +256,12 @@ pub pure fn refine_env_from_cond(
                         }
                         env.set(rname, cur.intersect(Interval.point(c)))
                     }
-                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(rname, c) }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                        env.add_ne_const(rname, c)
+                        let next_ne = cur.refine_ne(c)
+                        env.set(rname, next_ne)
+                        if next_ne.empty { env.unreachable = true }
+                    }
                     let refined_r = env.get(rname)
                     var eqi = 0
                     while eqi < len(env.eq_len) {
@@ -478,51 +499,6 @@ pub pure fn resolve_fn_type_param_inouts(
         }
     }
     []
-}
-
-/// Expands a type-parameter trait-bounds string transitively along `DkTrait.supertraits` (`trait U: T {}`).
-pub pure fn expand_trait_bounds_with_supertraits(arena syntax.AstArena, bounds Text) Text {
-    if bounds.is_empty() {
-        return bounds
-    }
-    var seen List[Text] = []
-    var pass = 0
-    while pass < 8 {
-        var changed = false
-        var di = 0
-        while di < len(arena.decls) {
-            let d = arena.decls[di]
-            if d.kind.tag() == syntax.DeclKind.DkTrait.tag()
-                && (text_contains_word(bounds, d.name) || list_has_text(seen, d.name)) {
-                var si = 0
-                while si < len(d.supertraits) {
-                    let st = d.supertraits[si]
-                    if !st.is_empty() && !text_contains_word(bounds, st) && !list_has_text(seen, st) {
-                        seen.push(st)
-                        changed = true
-                    }
-                    si = v_inc(si)
-                }
-            }
-            di = v_inc(di)
-        }
-        if !changed {
-            break
-        }
-        pass = v_inc(pass)
-    }
-    if len(seen) == 0 {
-        return bounds
-    }
-    let b = text.TextBuilder.new()
-    b.push(bounds)
-    var i = 0
-    while i < len(seen) {
-        b.push(" ")
-        b.push(seen[i])
-        i = v_inc(i)
-    }
-    b.finish()
 }
 
 /// Resolves a record `where` field reference — either `self.<path>` or bare `<field>[.<subpath>]`
@@ -796,6 +772,15 @@ pub pure fn eval_const_int_in_env(
         return None
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+            match expr_arr_key_in_env(arena, en.lhs, env) {
+                Some(ak) => {
+                    let liv = env.get_len(ak)
+                    if !liv.empty && liv.is_point() { return Some(liv.lo) }
+                }
+                None => {}
+            }
+        }
         return eval_enum_tag_const_in_env(arena, eid, env, depth)
     }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {

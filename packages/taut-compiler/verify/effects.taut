@@ -13,6 +13,7 @@ pub record EffectAnalyzer {
     record_fields    List[RecordFieldTyInfo]
     record_tparams   List[RecordTypeParams]
     trait_methods    List[TraitMethodInfo]
+    trait_supers     List[TraitSuperInfo]
     trait_impls      List[TraitImplMethodInfo]
     trait_impl_pairs List[TraitImplPair]
     type_aliases     List[TypeAliasInfo]
@@ -44,6 +45,7 @@ impl EffectAnalyzer {
             record_fields = []
             record_tparams = []
             trait_methods = []
+            trait_supers = []
             trait_impls = []
             trait_impl_pairs = []
             type_aliases = []
@@ -270,6 +272,14 @@ impl EffectAnalyzer {
             match arena_get_decl(arena, prog.decls[i1]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
+                        var ssi = 0
+                        while ssi < len(d.supertraits) {
+                            if !d.supertraits[ssi].is_empty() {
+                                self.trait_supers.push(TraitSuperInfo { trait_name = d.name, super_name = d.supertraits[ssi] })
+                            }
+                            ssi = v_inc(ssi)
+                        }
+                        let trait_tb = effect_collect_decl_tbounds(d)
                         var tmi = 0
                         while tmi < len(d.methods) {
                             let mdid = d.methods[tmi]
@@ -311,7 +321,8 @@ impl EffectAnalyzer {
                                                 qn,
                                                 l0_traps,
                                                 "dyn " ++ d.name,
-                                                d.type_params
+                                                d.type_params,
+                                                trait_tb
                                             )
                                         )
                                         decl_ids.push(mdid)
@@ -337,7 +348,7 @@ impl EffectAnalyzer {
                 Some(d) => {
                     match d.kind {
                         syntax.DeclKind.DkFn => {
-                            self.summaries.push(self.init_fn_summary(arena, d, d.name, l0_traps, "", d.type_params))
+                            self.summaries.push(self.init_fn_summary(arena, d, d.name, l0_traps, "", d.type_params, effect_collect_decl_tbounds(d)))
                             decl_ids.push(did)
                         }
                         syntax.DeclKind.DkImpl => {
@@ -364,7 +375,16 @@ impl EffectAnalyzer {
                                             } else {
                                                 self.lookup_record_tparams(owner)
                                             }
-                                            var sum = self.init_fn_summary(arena, md, qn, l0_traps, owner, impl_tp)
+                                            let impl_tb = if len(d.type_params) > 0 { effect_collect_decl_tbounds(d) } else { [] }
+                                            var sum = self.init_fn_summary(
+                                                arena,
+                                                md,
+                                                qn,
+                                                l0_traps,
+                                                owner,
+                                                impl_tp,
+                                                impl_tb
+                                            )
                                             if !trait_nm.is_empty() {
                                                 expl_methods.push(md.name)
                                                 self.add_trait_impl_unique(trait_nm, md.name, qn)
@@ -565,7 +585,8 @@ impl EffectAnalyzer {
         fn_name Text,
         l0_traps List[FnTrapInfo],
         owner_self_ty Text,
-        enclosing_tparams List[Text]
+        enclosing_tparams List[Text],
+        enclosing_tbounds List[Text]
     ) FnEffectSummary {
         var s = FnEffectSummary.new(fn_name, d.span)
         s.is_no_heap = attrs_has(d.attrs, "mem.no_heap")
@@ -573,15 +594,11 @@ impl EffectAnalyzer {
         s.is_pure = d.is_pure
         s.effect_params = d.effect_params
         s.declared_effects = d.effects
-        var all_tp = effect_clone_texts(enclosing_tparams)
-        var tpi = 0
-        while tpi < len(d.type_params) {
-            if !list_has_text(all_tp, d.type_params[tpi]) {
-                all_tp.push(d.type_params[tpi])
-            }
-            tpi = v_inc(tpi)
-        }
+        var all_tp List[Text] = []
+        var all_tb List[Text] = []
+        effect_merge_tparams_bounds(enclosing_tparams, enclosing_tbounds, d, all_tp, all_tb)
         s.fn_type_params = all_tp
+        s.fn_type_param_bounds = all_tb
         let tidx = self.l0_trap_idx.get(fn_name)
         if tidx >= 0 && tidx < len(l0_traps) {
             if l0_traps[tidx].may_trap { s.direct_effects.may_trap = true }

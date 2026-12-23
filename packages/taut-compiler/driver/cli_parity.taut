@@ -1,0 +1,1013 @@
+// packages/taut-compiler/driver/cli_parity.taut
+// Full Stage-0 CLI Parity Helpers (`v0.8.0`):
+//   1. `CompanionBuildHelper`: `--c-src`, `-l`/`-L`, `--linker`, `--sysroot`, `--strip`,
+//      `--emit-kir` (`kova decode`), and `--emit-asm` (`objdump -d`)
+//   2. `PinManifestAuditor`: fail-closed `--pins <file>` source-to-Lean-4 pin verification
+//   3. `RedundantCheckAuditor`: opt-in `--warn-redundant-checks` (`W0451`, non-fatal)
+//   4. `CliMultiPathRunner`: multi-path `fmt [--check]`, `check`, `test [--filter]`, `verify-proofs`
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+// ============================================================================
+// 1. Companion C/Native Build, Link, Strip & IR/Asm Dump Helper
+// ============================================================================
+
+pub record CompanionBuildHelper {}
+
+impl CompanionBuildHelper {
+    /// Fail-closed pre-flight validation that every `--c-src` file exists on disk.
+    pub fn validate_c_srcs_exist(c_srcs List[Text]) Result[Bool, Text] {
+        var i = 0
+        while i < len(c_srcs) {
+            let p = c_srcs[i]
+            if p.is_empty() || !fs.is_file(p) {
+                return Err("error: `--c-src` file not found: `" ++ p ++ "`")
+            }
+            i = d_inc(i)
+        }
+        Ok(true)
+    }
+
+    /// Resolves host C compiler (`CC` env var if non-empty, else `cc`).
+    pub fn find_cc_bin() Text {
+        let cc_env = (env.Env.get("CC") ?? "").trim()
+        if !cc_env.is_empty() { cc_env } else { "cc" }
+    }
+
+    /// Compiles all `--c-src` companion C/ObjC sources into `.o` objects inside `work_dir`.
+    pub fn compile_c_companions(
+        in_path Text,
+        target Text,
+        opts CompileOptions,
+        work_dir Text
+    ) Result[List[Text], Text] {
+        if len(opts.c_srcs) == 0 {
+            return Ok([])
+        }
+        discard CompanionBuildHelper.validate_c_srcs_exist(opts.c_srcs)?
+        let cc_bin = CompanionBuildHelper.find_cc_bin()
+        let is_mac = target.ends_with("-macos")
+        let is_win = target.ends_with("-windows")
+        let in_dir = if fs.is_dir(in_path) {
+            loader.PathUtil.normalize(in_path)
+        } else {
+            loader.PathUtil.parent_dir(loader.PathUtil.normalize(in_path))
+        }
+        var out_objs List[Text] = []
+        var i = 0
+        while i < len(opts.c_srcs) {
+            let c_path = opts.c_srcs[i]
+            let c_obj = loader.PathUtil.join(work_dir, "c_companion_" ++ text.from_int(i) ++ ".o")
+            var cc_args List[Text] = ["-c", opts.opt_level.cc_flag()]
+            if target == "x86_64-macos" {
+                cc_args.push("-arch")
+                cc_args.push("x86_64")
+            }
+            if opts.lib_kind == BuildLibKind.LibShared && !is_win {
+                cc_args.push("-fPIC")
+            }
+            if !opts.sysroot.is_empty() {
+                if is_mac {
+                    cc_args.push("-isysroot")
+                    cc_args.push(opts.sysroot)
+                } else {
+                    cc_args.push("--sysroot=" ++ opts.sysroot)
+                }
+            }
+            let c_dir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(c_path))
+            if !c_dir.is_empty() && fs.is_dir(c_dir) {
+                cc_args.push("-I" ++ c_dir)
+            }
+            if !in_dir.is_empty() && in_dir != c_dir && fs.is_dir(in_dir) {
+                cc_args.push("-I" ++ in_dir)
+            }
+            cc_args.push(c_path)
+            cc_args.push("-o")
+            cc_args.push(c_obj)
+            let res = process.Process.spawn_capture(cc_bin, cc_args)
+            if !res.is_ok() {
+                return Err(
+                    "C companion compile failed for `" ++ c_path ++ "` (exit="
+                    ++ text.from_int(res.exit_code) ++ "):\n" ++ res.stderr ++ res.stdout
+                )
+            }
+            out_objs.push(c_obj)
+            i = d_inc(i)
+        }
+        Ok(out_objs)
+    }
+
+    /// Appends pre-object linker flags (`--sysroot`, `--linker`).
+    pub pure fn append_pre_obj_link_flags(
+        inout cc_args List[Text],
+        target Text,
+        opts CompileOptions
+    ) {
+        if !opts.sysroot.is_empty() {
+            if target.ends_with("-macos") {
+                cc_args.push("-isysroot")
+                cc_args.push(opts.sysroot)
+            } else {
+                cc_args.push("--sysroot=" ++ opts.sysroot)
+            }
+        }
+        if !opts.linker.is_empty() {
+            cc_args.push("-fuse-ld=" ++ opts.linker)
+        }
+    }
+
+    /// Appends post-object linker search paths (`-L<dir>`) and libraries (`-l<lib>`).
+    pub pure fn append_post_obj_link_flags(inout cc_args List[Text], opts CompileOptions) {
+        var di = 0
+        while di < len(opts.link_dirs) {
+            cc_args.push("-L" ++ opts.link_dirs[di])
+            di = d_inc(di)
+        }
+        var li = 0
+        while li < len(opts.link_libs) {
+            cc_args.push("-l" ++ opts.link_libs[li])
+            li = d_inc(li)
+        }
+    }
+
+    /// Strips symbols from a built executable or shared library when `--strip` is requested.
+    pub fn strip_artifact(out_path Text, kind BuildLibKind, target Text) Result[Bool, Text] {
+        if target.ends_with("-windows") {
+            return Ok(true)
+        }
+        if kind.match(BuildLibKind.LibObj | BuildLibKind.LibStatic | BuildLibKind.LibUnknown) {
+            return Ok(true)
+        }
+        var sargs List[Text] = []
+        if kind == BuildLibKind.LibShared {
+            if target.ends_with("-macos") {
+                sargs.push("-x")
+            } else {
+                sargs.push("--strip-unneeded")
+            }
+        }
+        sargs.push(out_path)
+        let res = process.Process.spawn_capture("strip", sargs)
+        if !res.is_ok() {
+            return Err("`strip` failed on `" ++ out_path ++ "`: " ++ res.stderr ++ res.stdout)
+        }
+        Ok(true)
+    }
+
+    /// Decodes `.kbc` bytes via `kova decode` and writes canonical `.kir` to `kir_out_path`.
+    pub fn emit_kir_file(kova_bin Text, kbc_path Text, kir_out_path Text) Result[Bool, Text] {
+        let dec = process.Process.spawn_capture(kova_bin, ["decode", kbc_path])
+        if !dec.is_ok() {
+            return Err("`--emit-kir` failed (`kova decode`): " ++ dec.stderr ++ dec.stdout)
+        }
+        match fs.write(kir_out_path, dec.stdout) {
+            Ok(_) => Ok(true)
+            Err(e) => Err("failed to write `--emit-kir` `" ++ kir_out_path ++ "`: " ++ e.message())
+        }
+    }
+
+    /// Disassembles compiled `.o` via `objdump -d` (fallback `llvm-objdump -d`) into `asm_out_path`.
+    pub fn emit_asm_file(obj_path Text, asm_out_path Text) Result[Bool, Text] {
+        var dis = process.Process.spawn_capture("objdump", ["-d", obj_path])
+        if !dis.is_ok() {
+            dis = process.Process.spawn_capture("llvm-objdump", ["-d", obj_path])
+        }
+        if !dis.is_ok() || dis.stdout.trim().is_empty() {
+            return Err("`--emit-asm` failed (`objdump -d`): " ++ dis.stderr ++ dis.stdout)
+        }
+        match fs.write(asm_out_path, dis.stdout) {
+            Ok(_) => Ok(true)
+            Err(e) => Err("failed to write `--emit-asm` `" ++ asm_out_path ++ "`: " ++ e.message())
+        }
+    }
+}
+
+// ============================================================================
+// 2. Fail-Closed Source-to-Lean Pin Manifest Auditor (`--pins <file>`)
+// ============================================================================
+
+record ParsedPinEntry {
+    rel_file Text
+    fn_name  Text
+    sha_hex  Text
+    proof_ref Text
+    lean_file Text
+    thm_name  Text
+}
+
+pub record PinManifestAuditor {}
+
+impl PinManifestAuditor {
+    pure fn is_lower_hex_64(s Text) Bool {
+        if !spec.sha256_hex_len_ok(s.len()) {
+            return false
+        }
+        var i = 0
+        while i < s.len() {
+            let b = s.byte_at(i)
+            let ok = (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')
+            if !ok {
+                return false
+            }
+            i = d_inc(i)
+        }
+        true
+    }
+
+    pure fn split_ws_fields(line Text) List[Text] {
+        var out List[Text] = []
+        let n = line.len()
+        var i = 0
+        while i < n {
+            while i < n && line.byte_at(i).match(b' ' | b'\t' | b'\r') {
+                i = d_inc(i)
+            }
+            let st = i
+            while i < n && !line.byte_at(i).match(b' ' | b'\t' | b'\r') {
+                i = d_inc(i)
+            }
+            if i > st {
+                out.push(line[st..i])
+            }
+        }
+        out
+    }
+
+    pure fn has_path_traversal(p Text) Bool {
+        p.is_empty() || p.contains("..") || p.contains("\\") || p.starts_with("/")
+    }
+
+    fn resolve_pin_root(pins_path Text, root_override Text) Text {
+        if !root_override.is_empty() {
+            return loader.PathUtil.normalize(root_override)
+        }
+        let pdir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(pins_path))
+        if loader.PathUtil.file_name(pdir) == "proofs" {
+            return loader.PathUtil.parent_dir(pdir)
+        }
+        pdir
+    }
+
+    pure fn find_fn_verify_lean_attr(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        fn_name Text
+    ) Option[Text] {
+        var di = 0
+        while di < len(prog.decls) {
+            let did = prog.decls[di].raw()
+            if did > 0 && did <= len(arena.decls) {
+                let d = arena.decls[did - 1]
+                if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
+                    return PinManifestAuditor.extract_verify_lean_str(arena, d.attrs)
+                }
+                if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                    var mi = 0
+                    while mi < len(d.methods) {
+                        let mdid = d.methods[mi].raw()
+                        if mdid > 0 && mdid <= len(arena.decls) {
+                            let md = arena.decls[mdid - 1]
+                            let qn_dot = if !d.name.is_empty() { d.name ++ "." ++ md.name } else { md.name }
+                            let qn_col = if !d.name.is_empty() { d.name ++ "::" ++ md.name } else { md.name }
+                            if md.name == fn_name || qn_dot == fn_name || qn_col == fn_name {
+                                return PinManifestAuditor.extract_verify_lean_str(arena, md.attrs)
+                            }
+                        }
+                        mi = d_inc(mi)
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+        None
+    }
+
+    pure fn extract_verify_lean_str(arena syntax.AstArena, attrs List[syntax.AttrNode]) Option[Text] {
+        var ai = 0
+        while ai < len(attrs) {
+            if attrs[ai].path == "verify.lean" && len(attrs[ai].args) >= 1 {
+                let eid = attrs[ai].args[0].raw()
+                if eid > 0 && eid <= len(arena.exprs) {
+                    let en = arena.exprs[eid - 1]
+                    if en.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                        return Some(en.text)
+                    }
+                }
+            }
+            ai = d_inc(ai)
+        }
+        None
+    }
+
+    /// Audits a `pins.txt` manifest fail-closed:
+    ///   - Returns `Err((2, msg))` when `--pins` file is missing
+    ///   - Returns `Err((1, msg))` on vacuous (0-entry), malformed, path-traversal, missing source,
+    ///     drifted `@verify.lean` attribute, missing/tainted Lean file, or missing theorem!
+    pub fn audit_pins_file(
+        pins_path Text,
+        root_override Text,
+        scan_override Text
+    ) Result[(Int, Text), (Int, Text)] {
+        if pins_path.is_empty() || !fs.is_file(pins_path) {
+            return Err((2, "error: `--pins` file not found: `" ++ pins_path ++ "`"))
+        }
+        let raw = match fs.read(pins_path) {
+            Ok(s) => s
+            Err(e) => { return Err((1, "error: failed to read `--pins` `" ++ pins_path ++ "`: " ++ e.message())) }
+        }
+        let root = PinManifestAuditor.resolve_pin_root(pins_path, root_override)
+        var entries List[ParsedPinEntry] = []
+        let lines = raw.lines()
+        var li = 0
+        while li < len(lines) {
+            let tr = lines[li].trim()
+            if !tr.is_empty() && !tr.starts_with("#") {
+                let cols = PinManifestAuditor.split_ws_fields(tr)
+                if len(cols) != 3 {
+                    return Err((
+                            1,
+                            "FAIL-CLOSED `--pins` malformed line " ++ text.from_int(d_inc(li))
+                            ++ " in `" ++ pins_path ++ "` (expected `<file>::<fn> <sha256> <lean>#<thm>`)"
+                    ))
+                }
+                let lhs = cols[0]
+                let sha = cols[1]
+                let pref = cols[2]
+                let sep_i = match lhs.find("::") {
+                    Some(p) => p
+                    None => { return Err((1, "FAIL-CLOSED `--pins` missing `::` on line " ++ text.from_int(d_inc(li)))) }
+                }
+                let rel_file = lhs[0..sep_i]
+                let fn_name = if d_add(sep_i, 2) < lhs.len() { lhs[d_add(sep_i, 2)..lhs.len()] } else { "" }
+                if PinManifestAuditor.has_path_traversal(rel_file) || fn_name.is_empty() {
+                    return Err((1, "FAIL-CLOSED `--pins` invalid source target `" ++ lhs ++ "`"))
+                }
+                if !PinManifestAuditor.is_lower_hex_64(sha) {
+                    return Err((1, "FAIL-CLOSED `--pins` invalid 64-hex sha256 `" ++ sha ++ "` for `" ++ lhs ++ "`"))
+                }
+                let hash_i = match pref.find("#") {
+                    Some(p) => p
+                    None => { return Err((1, "FAIL-CLOSED `--pins` missing `#theorem` in `" ++ pref ++ "`")) }
+                }
+                let lean_file = pref[0..hash_i]
+                let thm_name = if d_inc(hash_i) < pref.len() { pref[d_inc(hash_i)..pref.len()] } else { "" }
+                if PinManifestAuditor.has_path_traversal(lean_file) || thm_name.is_empty() {
+                    return Err((1, "FAIL-CLOSED `--pins` invalid Lean proof ref `" ++ pref ++ "`"))
+                }
+                entries.push(ParsedPinEntry { rel_file, fn_name, sha_hex = sha, proof_ref = pref, lean_file, thm_name })
+            }
+            li = d_inc(li)
+        }
+        if len(entries) == 0 {
+            return Err((1, "FAIL-CLOSED `--pins`: vacuous 0-entry pin manifest `" ++ pins_path ++ "`"))
+        }
+
+        // Verify every pin binds to a real `.taut` `@verify.lean` decl AND a clean Lean 4 theorem!
+        var checked_lean_paths List[Text] = []
+        var checked_lean_toks List[List[LeanLexTok]] = []
+        var ei = 0
+        while ei < len(entries) {
+            let ent = entries[ei]
+            let src_full = loader.PathUtil.join(root, ent.rel_file)
+            if !fs.is_file(src_full) {
+                return Err((1, "FAIL-CLOSED `--pins`: missing source file `" ++ src_full ++ "`"))
+            }
+            let src_txt = match fs.read(src_full) {
+                Ok(s) => s
+                Err(e) => { return Err((1, "FAIL-CLOSED `--pins`: cannot read `" ++ src_full ++ "`: " ++ e.message())) }
+            }
+            let parsed = match syntax.Parser.parse_source(src_txt) {
+                Ok(p) => p
+                Err(pe) => { return Err((1, "FAIL-CLOSED `--pins`: parse error in `" ++ src_full ++ "`: " ++ pe.message)) }
+            }
+            match PinManifestAuditor.find_fn_verify_lean_attr(parsed.arena, parsed.program, ent.fn_name) {
+                None => {
+                    return Err((
+                            1,
+                            "FAIL-CLOSED `--pins`: `" ++ ent.rel_file ++ "::" ++ ent.fn_name
+                            ++ "` missing `@verify.lean` declaration"
+                    ))
+                }
+                Some(got_ref) => {
+                    if got_ref != ent.proof_ref {
+                        return Err((
+                                1,
+                                "FAIL-CLOSED `--pins`: pin drift on `" ++ ent.rel_file ++ "::" ++ ent.fn_name
+                                ++ "` (manifest=`" ++ ent.proof_ref ++ "`, source=`" ++ got_ref ++ "`)"
+                        ))
+                    }
+                }
+            }
+            let lean_full = loader.PathUtil.join(root, ent.lean_file)
+            var found_idx = -1
+            var ci = 0
+            while ci < len(checked_lean_paths) {
+                if checked_lean_paths[ci] == lean_full {
+                    found_idx = ci
+                    break
+                }
+                ci = d_inc(ci)
+            }
+            var ltoks List[LeanLexTok] = []
+            if found_idx >= 0 && found_idx < len(checked_lean_toks) {
+                ltoks = checked_lean_toks[found_idx]
+            } else {
+                if !fs.is_file(lean_full) {
+                    return Err((1, "FAIL-CLOSED `--pins`: missing Lean 4 proof file `" ++ lean_full ++ "`"))
+                }
+                let lsrc = match fs.read(lean_full) {
+                    Ok(s) => s
+                    Err(e) => { return Err((1, "FAIL-CLOSED `--pins`: cannot read `" ++ lean_full ++ "`: " ++ e.message())) }
+                }
+                ltoks = match LeanStaticAuditor.tokenize(lsrc) {
+                    Ok(ts) => ts
+                    Err(e) => { return Err((1, "FAIL-CLOSED `--pins`: Lean tokenize error in `" ++ lean_full ++ "`: " ++ e)) }
+                }
+                match LeanStaticAuditor.scan_forbidden_tokens(ltoks) {
+                    Some(bad) => {
+                        return Err((1, "FAIL-CLOSED `--pins`: Lean file `" ++ ent.lean_file ++ "` rejected: " ++ bad))
+                    }
+                    None => {}
+                }
+                checked_lean_paths.push(lean_full)
+                checked_lean_toks.push(ltoks)
+            }
+            match LeanStaticAuditor.extract_theorem_prop_from_tokens(ltoks, ent.thm_name) {
+                Ok(_) => {}
+                Err(e) => {
+                    return Err((
+                            1,
+                            "FAIL-CLOSED `--pins`: theorem `" ++ ent.thm_name
+                            ++ "` missing/invalid in `" ++ ent.lean_file ++ "`: " ++ e
+                    ))
+                }
+            }
+            ei = d_inc(ei)
+        }
+
+        // Optional `--scan <path>` check: fail closed if scan path is missing.
+        if !scan_override.is_empty() {
+            let scan_full = if scan_override.starts_with("/") {
+                scan_override
+            } else {
+                loader.PathUtil.join(root, scan_override)
+            }
+            if !fs.is_file(scan_full) && !fs.is_dir(scan_full) {
+                return Err((1, "FAIL-CLOSED `--pins`: `--scan` path not found: `" ++ scan_full ++ "`"))
+            }
+        }
+
+        let msg = "VERIFY-PINS PASS (" ++ text.from_int(len(entries)) ++ "/" ++ text.from_int(len(entries))
+            ++ " pins verified, " ++ text.from_int(len(checked_lean_paths)) ++ " Lean 4 file(s) clean)"
+        Ok((len(entries), msg))
+    }
+}
+
+// ============================================================================
+// 3. Opt-In Redundant Check Reporter (`--warn-redundant-checks`, W0451)
+// ============================================================================
+
+record RefinedBoundInfo {
+    ty_name  Text
+    has_ge0  Bool
+    has_gt0  Bool
+}
+
+pub record RedundantCheckAuditor {}
+
+impl RedundantCheckAuditor {
+    pure fn expr_is_zero(arena syntax.AstArena, eid syntax.ExprId) Bool {
+        let id = eid.raw()
+        if id <= 0 || id > len(arena.exprs) {
+            return false
+        }
+        let en = arena.exprs[id - 1]
+        en.kind.tag() == syntax.ExprKind.ExInt.tag() && en.text.match("0" | "0i64" | "0i32" | "0u64" | "0u32")
+    }
+
+    pure fn expr_ident_name(arena syntax.AstArena, eid syntax.ExprId) Text {
+        let id = eid.raw()
+        if id <= 0 || id > len(arena.exprs) {
+            return ""
+        }
+        let en = arena.exprs[id - 1]
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return en.text
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+            return RedundantCheckAuditor.expr_ident_name(arena, en.lhs)
+        }
+        ""
+    }
+
+    pure fn analyze_where_pred(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout has_ge0 Bool,
+        inout has_gt0 Bool,
+        depth Int
+    ) {
+        if depth > 12 {
+            return
+        }
+        let id = eid.raw()
+        if id <= 0 || id > len(arena.exprs) {
+            return
+        }
+        let en = arena.exprs[id - 1]
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+            return
+        }
+        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            RedundantCheckAuditor.analyze_where_pred(arena, en.lhs, has_ge0, has_gt0, d_inc(depth))
+            RedundantCheckAuditor.analyze_where_pred(arena, en.rhs, has_ge0, has_gt0, d_inc(depth))
+            return
+        }
+        let lname = RedundantCheckAuditor.expr_ident_name(arena, en.lhs)
+        if lname == "self" && RedundantCheckAuditor.expr_is_zero(arena, en.rhs) {
+            if en.bin_op.tag() == syntax.BinOpKind.BinGe.tag() {
+                has_ge0 = true
+            } else if en.bin_op.tag() == syntax.BinOpKind.BinGt.tag() {
+                has_ge0 = true
+                has_gt0 = true
+            }
+        }
+    }
+
+    pure fn has_allow_redundant(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
+        var i = 0
+        while i < len(attrs) {
+            if attrs[i].path == "allow" {
+                var ai = 0
+                while ai < len(attrs[i].args) {
+                    let eid = attrs[i].args[ai].raw()
+                    if eid > 0 && eid <= len(arena.exprs) && arena.exprs[eid - 1].text == "redundant_check" {
+                        return true
+                    }
+                    ai = d_inc(ai)
+                }
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn find_refined_bound(bounds List[RefinedBoundInfo], ty_name Text) Option[RefinedBoundInfo] {
+        var i = 0
+        while i < len(bounds) {
+            if bounds[i].ty_name == ty_name {
+                return Some(bounds[i])
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    /// Scans a parsed program for `if` checks redundantly implied/contradicted by nominal
+    /// `type ... where` / `alias ... where` parameter invariants, printing non-fatal `W0451`.
+    pub fn scan_and_warn(file Text, parsed syntax.ParseOutput) Int {
+        let arena = parsed.arena
+        var bounds List[RefinedBoundInfo] = []
+        var di = 0
+        while di < len(parsed.program.decls) {
+            let did = parsed.program.decls[di].raw()
+            if did > 0 && did <= len(arena.decls) {
+                let d = arena.decls[did - 1]
+                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && len(d.clauses) > 0 {
+                    var ge0 = false
+                    var gt0 = false
+                    var ci = 0
+                    while ci < len(d.clauses) {
+                        RedundantCheckAuditor.analyze_where_pred(arena, d.clauses[ci], ge0, gt0, 0)
+                        ci = d_inc(ci)
+                    }
+                    if ge0 || gt0 {
+                        bounds.push(RefinedBoundInfo { ty_name = d.name, has_ge0 = ge0, has_gt0 = gt0 })
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+        if len(bounds) == 0 {
+            return 0
+        }
+        var warnings = 0
+        di = 0
+        while di < len(parsed.program.decls) {
+            let did = parsed.program.decls[di].raw()
+            if did > 0 && did <= len(arena.decls) {
+                let d = arena.decls[did - 1]
+                if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                    && !d.is_unsafe && !d.is_ghost && !d.is_proof && !d.is_comptime
+                    && len(d.type_params) == 0
+                    && !taut_verify_pure.attrs_has(d.attrs, "test")
+                    && !taut_verify_pure.attrs_has(d.attrs, "ffi.export")
+                    && !taut_verify_pure.attrs_has(d.attrs, "verify.model_check")
+                    && !RedundantCheckAuditor.has_allow_redundant(arena, d.attrs) {
+                    var pnames List[Text] = []
+                    var pbounds List[RefinedBoundInfo] = []
+                    var pi = 0
+                    while pi < len(d.params) {
+                        let tid = d.params[pi].ty.raw()
+                        if tid > 0 && tid <= len(arena.types) {
+                            let tname = arena.types[tid - 1].name
+                            match RedundantCheckAuditor.find_refined_bound(bounds, tname) {
+                                Some(rb) => {
+                                    pnames.push(d.params[pi].name)
+                                    pbounds.push(rb)
+                                }
+                                None => {}
+                            }
+                        }
+                        pi = d_inc(pi)
+                    }
+                    if len(pnames) > 0 {
+                        let ds = d.span.start.raw()
+                        let de = d.span.end.raw()
+                        var ei = 0
+                        while ei < len(arena.exprs) {
+                            let en = arena.exprs[ei]
+                            let es = en.span.start.raw()
+                            if en.kind.tag() == syntax.ExprKind.ExIf.tag() && es >= ds && es <= de {
+                                let cid = en.cond.raw()
+                                if cid > 0 && cid <= len(arena.exprs) {
+                                    let cen = arena.exprs[cid - 1]
+                                    if cen.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                        && RedundantCheckAuditor.expr_is_zero(arena, cen.rhs) {
+                                        let vnm = RedundantCheckAuditor.expr_ident_name(arena, cen.lhs)
+                                        var ki = 0
+                                        while ki < len(pnames) && ki < len(pbounds) {
+                                            if pnames[ki] == vnm {
+                                                let rb = pbounds[ki]
+                                                let op = cen.bin_op.tag()
+                                                let always_true = (rb.has_ge0 && op == syntax.BinOpKind.BinGe.tag())
+                                                    || (rb.has_gt0 && op == syntax.BinOpKind.BinGt.tag())
+                                                let always_false = (rb.has_ge0 && op == syntax.BinOpKind.BinLt.tag())
+                                                    || (rb.has_gt0 && op == syntax.BinOpKind.BinLe.tag())
+                                                if always_true || always_false {
+                                                    let kind_s = if always_true { "always true" } else { "always false" }
+                                                    io.eprintln(
+                                                        "warning[W0451] " ++ file ++ ":" ++ text.from_int(en.span.line)
+                                                        ++ ": redundant check on `" ++ vnm ++ "` is " ++ kind_s
+                                                        ++ " by refinement `" ++ rb.ty_name
+                                                        ++ "` (suppress with `@allow(redundant_check)`)"
+                                                    )
+                                                    warnings = d_inc(warnings)
+                                                }
+                                            }
+                                            ki = d_inc(ki)
+                                        }
+                                    }
+                                }
+                            }
+                            ei = d_inc(ei)
+                        }
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+        warnings
+    }
+
+    pub fn warn_path(path Text, opts CompileOptions) Int {
+        discard opts
+        if fs.is_dir(path) {
+            let files = cov_discover_dir_taut_files(path)
+            var tot = 0
+            var i = 0
+            while i < len(files) {
+                tot = d_add(tot, RedundantCheckAuditor.warn_path(files[i], opts))
+                i = d_inc(i)
+            }
+            return tot
+        }
+        if !fs.is_file(path) {
+            return 0
+        }
+        let src = match fs.read(path) {
+            Ok(s) => s
+            // @allow(silent_err_swallow: advisory W0451 scan; primary check reports I/O errors fail-closed)
+            Err(_) => { return 0 }
+        }
+        match syntax.Parser.parse_source(src) {
+            Ok(p) => RedundantCheckAuditor.scan_and_warn(path, p)
+            // @allow(silent_err_swallow: advisory W0451 scan; primary check reports parse errors fail-closed)
+            Err(_) => 0
+        }
+    }
+}
+
+// ============================================================================
+// 4. Multi-Path CLI Runners (`fmt`, `check`, `test`, `verify-proofs`)
+// ============================================================================
+
+pub record CliMultiPathRunner {}
+
+impl CliMultiPathRunner {
+    pure fn is_skip_fmt_dir(name Text) Bool {
+        name.is_empty()
+            || name.starts_with(".")
+            || name.match("target" | "build" | "dist" | "node_modules")
+    }
+
+    fn discover_fmt_files_rec(cur_dir Text, depth Int, inout out List[Text]) {
+        if depth > 16 || len(out) >= 2048 {
+            return
+        }
+        let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var i = 0
+        while i < len(ents) && len(out) < 2048 {
+            let nm = ents[i]
+            let full = loader.PathUtil.join(cur_dir, nm)
+            if fs.is_dir(full) {
+                if !CliMultiPathRunner.is_skip_fmt_dir(nm) {
+                    CliMultiPathRunner.discover_fmt_files_rec(full, d_inc(depth), out)
+                }
+            } else if nm.ends_with(".taut") && fs.is_file(full) {
+                out.push(full)
+            }
+            i = d_inc(i)
+        }
+    }
+
+    /// Expands one or more file/directory arguments into a deduplicated list of `.taut` files.
+    pub fn discover_fmt_targets(paths List[Text]) Result[List[Text], Text] {
+        var out List[Text] = []
+        var pi = 0
+        while pi < len(paths) {
+            let p = paths[pi]
+            if fs.is_file(p) {
+                if !ws_text_list_has(out, p) {
+                    out.push(p)
+                }
+            } else if fs.is_dir(p) {
+                var found List[Text] = []
+                CliMultiPathRunner.discover_fmt_files_rec(loader.PathUtil.normalize(p), 0, found)
+                if len(found) == 0 {
+                    return Err("error: no `.taut` files found in directory `" ++ p ++ "`")
+                }
+                var fi = 0
+                while fi < len(found) {
+                    if !ws_text_list_has(out, found[fi]) {
+                        out.push(found[fi])
+                    }
+                    fi = d_inc(fi)
+                }
+            } else {
+                return Err("error: path not found: `" ++ p ++ "`")
+            }
+            pi = d_inc(pi)
+        }
+        Ok(out)
+    }
+
+    /// Executes `tautc fmt [--check] <path1> [path2 ...]` across files and directories.
+    pub fn run_fmt(paths List[Text], check_only Bool) Int {
+        if len(paths) == 0 {
+            io.eprintln("error: `fmt` requires <file-or-dir>...")
+            return 2
+        }
+        let files = match CliMultiPathRunner.discover_fmt_targets(paths) {
+            Ok(fs_list) => fs_list
+            Err(e) => {
+                io.eprintln(e)
+                return 1
+            }
+        }
+        var diff_count = 0
+        var err_count = 0
+        var fi = 0
+        while fi < len(files) {
+            let fp = files[fi]
+            match CompilerPipeline.format_file(fp, check_only) {
+                Ok(res) => {
+                    if check_only {
+                        if res.0 {
+                            io.println("FMT CHECK OK: " ++ fp)
+                        } else {
+                            io.eprintln("FMT CHECK DIFF: " ++ fp)
+                            diff_count = d_inc(diff_count)
+                        }
+                    } else {
+                        io.println("FORMATTED: " ++ fp)
+                    }
+                }
+                Err(e) => {
+                    io.eprintln(fp ++ ": " ++ e)
+                    err_count = d_inc(err_count)
+                }
+            }
+            fi = d_inc(fi)
+        }
+        if diff_count == 0 && err_count == 0 { 0 } else { 1 }
+    }
+
+    /// Executes `tautc check [flags] <path1> <path2> ...` across multiple files/directories.
+    pub fn run_check_multi(paths List[Text], opts CompileOptions) Int {
+        var all_ok = true
+        var agg_prof = VerifyProfileReport.empty("multi", "target=any", false)
+        var has_prof = false
+        var pi = 0
+        while pi < len(paths) {
+            let p = paths[pi]
+            if opts.warn_redundant_checks {
+                discard RedundantCheckAuditor.warn_path(p, opts)
+            }
+            if fs.is_dir(p) {
+                let (
+                    summary,
+                    warn,
+                    _,
+                    prof
+                ) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(p, opts)
+                if !has_prof {
+                    agg_prof = prof
+                    has_prof = true
+                } else {
+                    agg_prof.merge_into(prof)
+                }
+                if !warn.is_empty() && !opts.ai_json { io.eprintln(warn) }
+                if opts.ai_json {
+                    io.println(AiDiagEmitter.from_check_summary(p, summary))
+                } else if opts.json_output {
+                    io.println(summary.json_body)
+                } else {
+                    io.println(p ++ ": " ++ summary.format_human())
+                }
+                if !summary.ok { all_ok = false }
+            } else {
+                let (summary, cov_opt, warn, _, prof) = VerifyFineCache.check_file_with_policy_and_profile(p, opts)
+                if !has_prof {
+                    agg_prof = prof
+                    has_prof = true
+                } else {
+                    agg_prof.merge_into(prof)
+                }
+                if !warn.is_empty() && !opts.ai_json { io.eprintln(warn) }
+                if opts.ai_json {
+                    io.println(AiDiagEmitter.from_check_summary(p, summary))
+                } else if opts.json_output {
+                    io.println(summary.json_body)
+                } else {
+                    io.println(p ++ ": " ++ summary.format_human())
+                    if summary.ok {
+                        match cov_opt {
+                            Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }
+                            None => {}
+                        }
+                    }
+                }
+                if !summary.ok { all_ok = false }
+            }
+            pi = d_inc(pi)
+        }
+        if has_prof && (opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty()) {
+            match VerifyFineCache.emit_profile_outputs(agg_prof, opts) {
+                Ok(_) => {}
+                Err(e) => {
+                    io.eprintln(e)
+                    return 1
+                }
+            }
+        }
+        if all_ok { 0 } else { 1 }
+    }
+
+    /// Filters discovered `@test` function names by `--filter` (substring or `--exact`).
+    pub pure fn filter_test_names(all_tests List[Text], filter_pat Text, exact Bool) List[Text] {
+        if filter_pat.is_empty() {
+            return all_tests
+        }
+        var out List[Text] = []
+        var i = 0
+        while i < len(all_tests) {
+            let tn = all_tests[i]
+            let matched = if exact { tn == filter_pat } else { tn.contains(filter_pat) }
+            if matched {
+                out.push(tn)
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Generates deterministic native `@test` harness `pub fn main() Int` source.
+    pub pure fn build_test_harness(base_no_main Text, tests List[Text], filtered_out Int) Text {
+        let hb = text.TextBuilder.new()
+        hb.push_line(base_no_main)
+        hb.push_line("")
+        hb.push_line("pub fn main() Int {")
+        var ti = 0
+        while ti < len(tests) {
+            let tn = tests[ti]
+            hb.push("    ")
+            hb.push(tn)
+            hb.push_line("()")
+            hb.push("    println(\"  test ")
+            hb.push(tn)
+            hb.push_line(" ... ok\")")
+            ti = d_inc(ti)
+        }
+        hb.push("    println(\"test result: ok. ")
+        hb.push_int(len(tests))
+        hb.push(" passed; 0 failed")
+        if filtered_out > 0 {
+            hb.push("; ")
+            hb.push_int(filtered_out)
+            hb.push(" filtered out")
+        }
+        hb.push_line("\")")
+        hb.push_line("    0")
+        hb.push_line("}")
+        hb.finish()
+    }
+
+    /// Executes `tautc test [flags] <path1> [path2 ...]` cleanly.
+    pub fn run_test_multi(paths List[Text], opts CompileOptions) Int {
+        if len(paths) == 0 {
+            io.eprintln("error: `test` requires <file|pkg>")
+            return 2
+        }
+        var final_rc = 0
+        var pi = 0
+        while pi < len(paths) {
+            match CompilerPipeline.test_path(paths[pi], opts) {
+                Ok(res) => {
+                    if !res.2.is_empty() { io.print(res.2) }
+                    if !res.3.is_empty() { io.eprint(res.3) }
+                    if res.0 != 0 && final_rc == 0 {
+                        final_rc = res.0
+                    }
+                }
+                Err(e) => {
+                    io.eprintln(e)
+                    if final_rc == 0 {
+                        final_rc = 1
+                    }
+                }
+            }
+            pi = d_inc(pi)
+        }
+        final_rc
+    }
+
+    /// Executes `tautc verify-proofs [<dir>] [--pins <file>] [--solver ...] [--json]`.
+    pub fn run_verify_proofs(target Text, opts CompileOptions) Int {
+        if !opts.pins_path.is_empty() {
+            match PinManifestAuditor.audit_pins_file(opts.pins_path, opts.pins_root, opts.pins_scan) {
+                Err((rc, msg)) => {
+                    if opts.json_output {
+                        io.println(
+                            json.JsonValue.object()
+                            .set("ok", json.JBool(false))
+                            .set("pins", json.JStr(opts.pins_path))
+                            .set("detail", json.JStr(msg))
+                            .stringify()
+                        )
+                    } else {
+                        io.eprintln(msg)
+                    }
+                    return rc
+                }
+                Ok((cnt, msg)) => {
+                    if opts.json_output && target.is_empty() {
+                        io.println(
+                            json.JsonValue.object()
+                            .set("ok", json.JBool(true))
+                            .set("pins", json.JStr(opts.pins_path))
+                            .set("pins_verified", json.JInt(cnt))
+                            .set("detail", json.JStr(msg))
+                            .stringify()
+                        )
+                    } else if !opts.json_output {
+                        io.println(msg)
+                    }
+                    if target.is_empty() {
+                        return 0
+                    }
+                }
+            }
+        }
+        if target.is_empty() {
+            io.eprintln("error: `verify-proofs` requires <dir> or `--pins <file>`")
+            return 2
+        }
+        let rep = CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
+        if opts.json_output {
+            io.println(rep.to_json())
+        } else {
+            io.println(rep.format_human())
+        }
+        if rep.ok { 0 } else { 1 }
+    }
+}

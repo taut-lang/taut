@@ -1,0 +1,901 @@
+// packages/taut-compiler/mir/kbc_mcu32_emit.taut
+// 32-Bit Freestanding MCU (`KbcFnBuf`) Native Scalar Coercion, 16-Byte-Header POD & Stack-SRET Copy,
+// Inline Zero-Extern MMIO/Ptr/Blob Intrinsics, and Native 32-Bit Instruction/Switch Emission.
+
+import std.text
+
+impl KbcFnBuf {
+    pure fn ptr_off_32(inout self, ptr_v Int, off Int) Int {
+        if off == 0 {
+            return ptr_v
+        }
+        let ov = self.const_int(K_TY_I32, off)
+        self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
+    }
+
+    pure fn load_off_32(inout self, ptr_v Int, off Int, kty Int, al Int) Int {
+        let p = self.ptr_off_32(ptr_v, off)
+        self.emit(K_OP_LOAD, K_FLAG_NONE, kty, al, p, 0, MK_A0_VID)
+    }
+
+    pure fn store_off_32(inout self, ptr_v Int, off Int, val Int, al Int) {
+        let p = self.ptr_off_32(ptr_v, off)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, al, p, val, MK_A0_A1_VID)
+    }
+
+    pure fn icmp_imm_32(inout self, pred Int, lhs Int, imm Int) Int {
+        let c = self.const_int(K_TY_I32, imm)
+        self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, lhs, c, MK_A0_A1_VID)
+    }
+
+    pure fn coerce_to_i32_mir(inout self, vid Int, vty Int, mty MirType) Int {
+        if vty == K_TY_I32 {
+            vid
+        } else if vty == K_TY_I8 || vty == K_TY_I16 {
+            let ext_op = if mty.kind.is_signed_int() { K_OP_SEXT } else { K_OP_ZEXT }
+            self.emit(ext_op, K_FLAG_NONE, K_TY_I32, 0, vid, 0, MK_A0_VID)
+        } else if vty == K_TY_I1 {
+            self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I32, 0, vid, 0, MK_A0_VID)
+        } else if vty == K_TY_I64 {
+            self.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, vid, 0, MK_A0_VID)
+        } else if vty == K_TY_PTR {
+            let as64 = self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, vid, 0, MK_A0_VID)
+            self.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, as64, 0, MK_A0_VID)
+        } else {
+            vid
+        }
+    }
+
+    pure fn coerce_from_i32(inout self, vid Int, target_ty Int, signed Bool) Int {
+        if target_ty == K_TY_I32 || target_ty == K_TY_VOID {
+            vid
+        } else if target_ty.match(K_TY_I1 | K_TY_I8 | K_TY_I16) {
+            self.emit(K_OP_TRUNC, K_FLAG_NONE, target_ty, 0, vid, 0, MK_A0_VID)
+        } else if target_ty == K_TY_I64 {
+            let ext_op = if signed { K_OP_SEXT } else { K_OP_ZEXT }
+            self.emit(ext_op, K_FLAG_NONE, K_TY_I64, 0, vid, 0, MK_A0_VID)
+        } else if target_ty == K_TY_PTR {
+            let as64 = self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, vid, 0, MK_A0_VID)
+            self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, as64, 0, MK_A0_VID)
+        } else {
+            vid
+        }
+    }
+
+    /// Native 32-bit value coercion keeping all `<= 32`-bit conversions strictly within 32-bit KBC types.
+    pub pure fn coerce_val_mir_32(inout self, vid Int, from_ty Int, from_mty MirType, to_ty Int) Int {
+        if from_ty == to_ty || to_ty == K_TY_VOID {
+            return vid
+        }
+        if to_ty == K_TY_I64 {
+            return kbc_coerce_to_i64_mir(self, vid, from_ty, from_mty)
+        }
+        if from_ty == K_TY_I64 {
+            return kbc_coerce_from_i64(self, vid, to_ty)
+        }
+        let as32 = self.coerce_to_i32_mir(vid, from_ty, from_mty)
+        self.coerce_from_i32(as32, to_ty, from_mty.kind.is_signed_int())
+    }
+
+    pure fn coerce_val_for_width(inout self, vid Int, from_ty Int, from_mty MirType, to_ty Int, is_32 Bool) Int {
+        if is_32 {
+            self.coerce_val_mir_32(vid, from_ty, from_mty, to_ty)
+        } else {
+            KbcEmitter.coerce_val_mir(self, vid, from_ty, from_mty, to_ty)
+        }
+    }
+
+    /// Coerces CFG edge arguments for a 32-bit target without widening narrow integers through `K_TY_I64`.
+    pub pure fn coerce_block_args_32(
+        inout self,
+        mf MirFunc,
+        target_bb Int,
+        args List[MirValId],
+        m2k List[Int],
+        m2k_ty List[Int],
+        m2k_mty List[MirType]
+    ) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        while i < len(args) {
+            let v = kbc_map_v(m2k, args[i].raw())
+            let vt = kbc_map_v(m2k_ty, args[i].raw())
+            let vmt = kbc_map_mty(m2k_mty, args[i].raw())
+            if target_bb >= 0 && target_bb < len(mf.blocks) && i < len(mf.blocks[target_bb].params) {
+                let exp_ty = kbc_type_of_mir(mf.blocks[target_bb].params[i].ty)
+                let cv = self.coerce_val_mir_32(v, vt, vmt, exp_ty)
+                out.push(cv)
+            } else {
+                out.push(v)
+            }
+            i = mir_inc(i)
+        }
+        out
+    }
+
+    /// Returns address of immortal 32-bit `.rodata` unit-enum singleton `t` (`16`-byte stride, `K_TY_I32` offset).
+    pub pure fn emit_unit_enum_addr_32(inout self, blob_idx Int, tag Int) Int {
+        let tbl_p = self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, blob_idx, 0, 0, MK_RAW)
+        self.ptr_off_32(tbl_p, wrapping { tag * 16 })
+    }
+
+    /// Writes the compact 16-byte 32-bit KBC object header `{ rc, meta, mask_lo, w3 }` at `ptr_v` (`4 x i32`, align 4).
+    pub pure fn emit_rc_hdr16_val(inout self, ptr_v Int, rc_init Int, meta Int, mlo Int, w3 Int) {
+        let rv = self.const_int(K_TY_I32, rc_init)
+        let mv = self.const_int(K_TY_I32, meta)
+        let lv = self.const_int(K_TY_I32, mlo)
+        let wv = self.const_int(K_TY_I32, w3)
+        self.store_off_32(ptr_v, 0, rv, 4)
+        self.store_off_32(ptr_v, 4, mv, 4)
+        self.store_off_32(ptr_v, 8, lv, 4)
+        self.store_off_32(ptr_v, 12, wv, 4)
+    }
+
+    /// Zero-libc word-by-word 32-bit stack copy of a flat POD composite (`16 + slots * stride` bytes).
+    pub pure fn emit_copy_pod_words_32(
+        inout self,
+        m MirModule,
+        pod_ty MirType,
+        dst_p Int,
+        src_p Int,
+        slots Int,
+        stride Int,
+        is_enum Bool
+    ) {
+        let imm_rc = self.const_int(K_TY_I32, -1)
+        let meta = self.load_off_32(src_p, 4, K_TY_I32, 4)
+        let w2 = self.load_off_32(src_p, 8, K_TY_I32, 4)
+        let w3 = self.load_off_32(src_p, 12, K_TY_I32, 4)
+        self.store_off_32(dst_p, 0, imm_rc, 4)
+        self.store_off_32(dst_p, 4, meta, 4)
+        self.store_off_32(dst_p, 8, w2, 4)
+        self.store_off_32(dst_p, 12, w3, 4)
+        if slots <= 0 {
+            return
+        }
+        if !is_enum {
+            var fi = 0
+            while fi < slots {
+                let off = 16 + fi * stride
+                let f_kty = m.pod_field_kty_32(pod_ty, fi)
+                let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
+                let fv = self.load_off_32(src_p, off, f_kty, f_al)
+                self.store_off_32(dst_p, off, fv, f_al)
+                fi = mir_inc(fi)
+            }
+            return
+        }
+        let nf_mask = self.const_int(K_TY_I32, KBC32_OBJ_NF_MASK)
+        let npay = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I32, 0, meta, nf_mask, MK_A0_A1_VID)
+        let z32 = self.const_int(K_TY_I32, 0)
+        let has_pay = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, npay, z32, MK_A0_A1_VID)
+        let hp32 = self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I32, 0, has_pay, 0, MK_A0_VID)
+        let pay_mask = self.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I32, 0, z32, hp32, MK_A0_A1_VID)
+        let p_kty = if stride == 4 { K_TY_I32 } else { K_TY_I64 }
+        let p_al = if stride == 4 { 4 } else { 8 }
+        var pi = 0
+        while pi < slots {
+            let off = 16 + pi * stride
+            let ov = self.const_int(K_TY_I32, off)
+            let safe_off = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I32, 0, ov, pay_mask, MK_A0_A1_VID)
+            let sp = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, src_p, safe_off, MK_A0_A1_VID)
+            let raw_v = self.emit(K_OP_LOAD, K_FLAG_NONE, p_kty, p_al, sp, 0, MK_A0_VID)
+            if p_kty == K_TY_I32 {
+                let clean_v = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I32, 0, raw_v, pay_mask, MK_A0_A1_VID)
+                self.store_off_32(dst_p, off, clean_v, 4)
+            } else {
+                let pm64 = self.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, pay_mask, 0, MK_A0_VID)
+                let clean_v = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, raw_v, pm64, MK_A0_A1_VID)
+                self.store_off_32(dst_p, off, clean_v, 8)
+            }
+            pi = mir_inc(pi)
+        }
+    }
+
+    /// Lowers freestanding inline MMIO, raw-pointer, and static-blob intrinsics directly to KBC ops (0 extern syms!).
+    pub pure fn emit_freestanding_intrinsic(
+        inout self,
+        m MirModule,
+        cname Text,
+        args List[MirValId],
+        m2k List[Int],
+        m2k_ty List[Int],
+        m2k_mty List[MirType],
+        is_32 Bool
+    ) Result[Int, Text] {
+        let bname = mir_intrinsic_blob_name(cname)
+        if !bname.is_empty() {
+            let Some(bidx) = m.find_data_blob(bname) else {
+                return Err("freestanding --no-runtime fail-closed: unresolved data blob `" ++ bname ++ "`")
+            }
+            return Ok(self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW))
+        }
+        let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" |
+            "__mir_ptr_write32")
+        let is_read = cname.match("__mir_mmio_read8" | "__mir_mmio_read32" | "__mir_ptr_read8" | "__mir_ptr_read32")
+        if !is_write && !is_read {
+            return Err("freestanding --no-runtime fail-closed: unknown freestanding intrinsic `" ++ cname ++ "`")
+        }
+        let exp_argc = if is_write { 3 } else { 2 }
+        if len(args) != exp_argc {
+            return Err("freestanding --no-runtime fail-closed: invalid arg count for `" ++ cname ++ "`")
+        }
+        let flags = if cname.starts_with("__mir_mmio_") { K_FLAG_VOLATILE } else { K_FLAG_NONE }
+        let is_byte = cname.ends_with("8")
+        let mem_ty = if is_byte { K_TY_I8 } else { K_TY_I32 }
+        let mem_al = if is_byte { 1 } else { 4 }
+        let off_kty = if is_32 { K_TY_I32 } else { K_TY_I64 }
+        let base_p = self.coerce_val_for_width(
+            kbc_map_v(m2k, args[0].raw()),
+            kbc_map_v(m2k_ty, args[0].raw()),
+            kbc_map_mty(m2k_mty, args[0].raw()),
+            K_TY_PTR,
+            is_32
+        )
+        let off_v = self.coerce_val_for_width(
+            kbc_map_v(m2k, args[1].raw()),
+            kbc_map_v(m2k_ty, args[1].raw()),
+            kbc_map_mty(m2k_mty, args[1].raw()),
+            off_kty,
+            is_32
+        )
+        let addr_p = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, off_v, MK_A0_A1_VID)
+        if is_write {
+            if len(args) < 3 {
+                return Err("freestanding MMIO/ptr write intrinsic requires 3 arguments")
+            }
+            let val_v = self.coerce_val_for_width(
+                kbc_map_v(m2k, args[2].raw()),
+                kbc_map_v(m2k_ty, args[2].raw()),
+                kbc_map_mty(m2k_mty, args[2].raw()),
+                mem_ty,
+                is_32
+            )
+            discard self.emit(K_OP_STORE, flags, K_TY_VOID, mem_al, addr_p, val_v, MK_A0_A1_VID)
+            return Ok(0)
+        }
+        Ok(self.emit(K_OP_LOAD, flags, mem_ty, mem_al, addr_p, 0, MK_A0_VID))
+    }
+
+    pure fn emit_checked_int_binop_32(inout self, op MirOpKind, meta MirIntMeta, v0 Int, v1 Int) Result[Int, Text] {
+        let pflag = kbc_checked_or_proved_flag(meta, "emit_checked_int_binop_32")?
+        let kty = kbc_width_ty(meta.width, "emit_checked_int_binop_32")?
+        let bits = kbc_width_bits(meta.width, "emit_checked_int_binop_32")?
+        let signed = kbc_sign_is_signed(meta.sign, "emit_checked_int_binop_32")?
+        let kop = if op.tag() == MirOpKind.OpAddOvf.tag() { K_OP_ADD } else if op.tag() == MirOpKind.OpSubOvf.tag() { K_OP_SUB } else { K_OP_MUL }
+        if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+            let raw = self.emit(kop, pflag, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+            return Ok(self.coerce_from_i32(raw, kty, signed))
+        }
+        if bits == 32 && signed {
+            return Ok(self.emit(kop, K_FLAG_OVF, K_TY_I32, 0, v0, v1, MK_A0_A1_VID))
+        }
+        if bits == 32 && !signed {
+            if kop == K_OP_ADD {
+                let res = self.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+                let ovf = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, res, v0, MK_A0_A1_VID)
+                kbc_emit_trap_if(self, ovf)
+                return Ok(res)
+            }
+            if kop == K_OP_SUB {
+                let und = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, v0, v1, MK_A0_A1_VID)
+                kbc_emit_trap_if(self, und)
+                return Ok(self.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID))
+            }
+            let prod = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+            let nz = self.icmp_imm_32(K_ICMP_NE, v0, 0)
+            let chk_bb = self.alloc_bb()
+            let ok_bb = self.alloc_bb()
+            self.emit_br(nz, chk_bb, [], ok_bb, [])
+            self.switch_to(chk_bb)
+            let q = self.emit(K_OP_UDIV, K_FLAG_NONE, K_TY_I32, 0, prod, v0, MK_A0_A1_VID)
+            let bad = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, q, v1, MK_A0_A1_VID)
+            kbc_emit_trap_if(self, bad)
+            self.emit_jmp(ok_bb, [])
+            self.switch_to(ok_bb)
+            return Ok(prod)
+        }
+        if !signed {
+            if kop == K_OP_SUB {
+                let und = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, v0, v1, MK_A0_A1_VID)
+                kbc_emit_trap_if(self, und)
+                let diff = self.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+                return Ok(self.coerce_from_i32(diff, kty, false))
+            }
+            let raw = self.emit(kop, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+            let over = self.icmp_imm_32(K_ICMP_UGT, raw, meta.max_i64())
+            kbc_emit_trap_if(self, over)
+            return Ok(self.coerce_from_i32(raw, kty, false))
+        }
+        let raw = self.emit(kop, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+        let under = self.icmp_imm_32(K_ICMP_SLT, raw, meta.min_i64())
+        let over = self.icmp_imm_32(K_ICMP_SGT, raw, meta.max_i64())
+        let bad = self.emit(K_OP_OR, K_FLAG_NONE, K_TY_I1, 0, under, over, MK_A0_A1_VID)
+        kbc_emit_trap_if(self, bad)
+        Ok(self.coerce_from_i32(raw, kty, true))
+    }
+
+    pure fn emit_checked_div_rem_32(
+        inout self,
+        meta MirIntMeta,
+        v0 Int,
+        v1 Int,
+        u_op Int,
+        s_op Int,
+        ctx Text
+    ) Result[Int, Text] {
+        let pflag = kbc_checked_or_proved_flag(meta, ctx)?
+        let wty = kbc_width_ty(meta.width, ctx)?
+        let signed = kbc_sign_is_signed(meta.sign, ctx)?
+        if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+            let dop = if signed { s_op } else { u_op }
+            let raw = self.emit(dop, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+            return Ok(self.coerce_from_i32(raw, wty, signed))
+        }
+        let is_z = self.icmp_imm_32(K_ICMP_EQ, v1, 0)
+        kbc_emit_trap_if(self, is_z)
+        if !signed {
+            let raw = self.emit(u_op, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+            return Ok(self.coerce_from_i32(raw, wty, false))
+        }
+        let is_min = self.icmp_imm_32(K_ICMP_EQ, v0, meta.min_i64())
+        let is_m1 = self.icmp_imm_32(K_ICMP_EQ, v1, -1)
+        let bad = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, is_min, is_m1, MK_A0_A1_VID)
+        kbc_emit_trap_if(self, bad)
+        let raw = self.emit(s_op, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+        Ok(self.coerce_from_i32(raw, wty, true))
+    }
+
+    pure fn emit_int_cast_checked_32(inout self, a0 Int, a0_ty Int, a0_mty MirType, dst_ty MirType, kty Int) Int {
+        let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+        let s_signed = a0_mty.kind.is_signed_int()
+        let s_bits = a0_mty.kind.int_bits()
+        let d_signed = dst_ty.kind.is_signed_int()
+        let d_bits = dst_ty.kind.int_bits()
+        if s_signed && !d_signed {
+            let neg = self.icmp_imm_32(K_ICMP_SLT, v0, 0)
+            if d_bits < s_bits {
+                let over = self.icmp_imm_32(K_ICMP_SGT, v0, dst_ty.kind.int_max_i64())
+                let bad = self.emit(K_OP_OR, K_FLAG_NONE, K_TY_I1, 0, neg, over, MK_A0_A1_VID)
+                kbc_emit_trap_if(self, bad)
+            } else {
+                kbc_emit_trap_if(self, neg)
+            }
+        } else if (!s_signed && !d_signed && d_bits < s_bits) || (!s_signed && d_signed && d_bits <= s_bits) {
+            let over = self.icmp_imm_32(K_ICMP_UGT, v0, dst_ty.kind.int_max_i64())
+            kbc_emit_trap_if(self, over)
+        } else if s_signed && d_signed && d_bits < s_bits {
+            let under = self.icmp_imm_32(K_ICMP_SLT, v0, dst_ty.kind.int_min_i64())
+            let over = self.icmp_imm_32(K_ICMP_SGT, v0, dst_ty.kind.int_max_i64())
+            let bad = self.emit(K_OP_OR, K_FLAG_NONE, K_TY_I1, 0, under, over, MK_A0_A1_VID)
+            kbc_emit_trap_if(self, bad)
+        }
+        self.coerce_from_i32(v0, kty, d_signed)
+    }
+
+    /// Native 32-bit `TermSwitch` emission avoiding unnecessary `K_TY_I64` widening on 32-bit scrutinees.
+    pub pure fn emit_switch_term_32(
+        inout self,
+        mf MirFunc,
+        tm MirTerm,
+        m2k List[Int],
+        m2k_ty List[Int],
+        m2k_mty List[MirType]
+    ) Result[Bool, Text] {
+        if !tm.cond.is_some() {
+            return Err("KBC32 emit fail-closed: TermSwitch missing scrutinee")
+        }
+        let sr = tm.cond.raw()
+        let raw_sv = kbc_map_v(m2k, sr)
+        let raw_sty = kbc_map_v(m2k_ty, sr)
+        let scrut_mty = kbc_map_mty(m2k_mty, sr)
+        if raw_sty == K_TY_I64 {
+            return KbcEmitter.emit_switch_term(self, mf, tm, m2k, m2k_ty, m2k_mty)
+        }
+        if !scrut_mty.kind.is_int() && scrut_mty.kind.tag() != MirTypeKind.MtBool.tag() {
+            return Err("KBC32 emit fail-closed: TermSwitch unsupported scrutinee type `" ++ scrut_mty.name ++ "`")
+        }
+        let def_tgt = tm.target.raw()
+        if def_tgt < 0 || def_tgt >= len(mf.blocks) || len(mf.blocks[def_tgt].params) != 0 {
+            return Err("KBC32 emit fail-closed: TermSwitch invalid default target")
+        }
+        var ci = 0
+        while ci < len(tm.cases) {
+            let ct = tm.cases[ci].target.raw()
+            if ct < 0 || ct >= len(mf.blocks) || len(mf.blocks[ct].params) != 0
+                || !MirModule.switch_key_in_range(scrut_mty, tm.cases[ci].tag) {
+                return Err("KBC32 emit fail-closed: TermSwitch invalid case target or key")
+            }
+            var pj = 0
+            while pj < ci && pj < len(tm.cases) {
+                if tm.cases[pj].tag == tm.cases[ci].tag {
+                    return Err("KBC32 emit fail-closed: TermSwitch duplicate case key")
+                }
+                pj = mir_inc(pj)
+            }
+            ci = mir_inc(ci)
+        }
+        if len(tm.cases) == 0 {
+            self.emit_jmp(def_tgt, [])
+            return Ok(true)
+        }
+        let scrut32 = self.coerce_to_i32_mir(raw_sv, raw_sty, scrut_mty)
+        ci = 0
+        while ci < len(tm.cases) {
+            let eq = self.icmp_imm_32(K_ICMP_EQ, scrut32, tm.cases[ci].tag)
+            let ctgt = tm.cases[ci].target.raw()
+            if mir_inc(ci) == len(tm.cases) {
+                self.emit_br(eq, ctgt, [], def_tgt, [])
+            } else {
+                let nxt_bb = self.alloc_bb()
+                self.emit_br(eq, ctgt, [], nxt_bb, [])
+                self.switch_to(nxt_bb)
+            }
+            ci = mir_inc(ci)
+        }
+        Ok(true)
+    }
+
+    /// Native 32-bit freestanding instruction lowering (zero `K_TY_I64` on 32-bit MCU types, 0 closed-enum `_ =>`).
+    pub pure fn emit_inst_32(
+        inout self,
+        m MirModule,
+        mf MirFunc,
+        ins MirInst,
+        m2k List[Int],
+        m2k_ty List[Int],
+        m2k_mty List[MirType],
+        loc_slots List[Int],
+        loc_pod_bufs List[Int],
+        loc_pod_slots List[Int],
+        site_slot Int,
+        site_eslots Int,
+        fn_sret_slots List[Int],
+        fn_to_kbc List[Int],
+        rt KbcRtSyms
+    ) Result[(Int, Int), Text] {
+        let kty = kbc_type_of_mir(ins.ty)
+        let a0 = kbc_map_v(m2k, ins.a0.raw())
+        let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())
+        let a0_mty = kbc_map_mty(m2k_mty, ins.a0.raw())
+        let a1 = kbc_map_v(m2k, ins.a1.raw())
+        let a1_ty = kbc_map_v(m2k_ty, ins.a1.raw())
+        let a1_mty = kbc_map_mty(m2k_mty, ins.a1.raw())
+        let def_kty = KbcEmitter.inst_result_kty(m, ins, m2k_ty)
+
+        match ins.op {
+            MirOpKind.OpConstInt => {
+                let cty = kbc_width_ty(ins.int_meta.width, "OpConstInt")?
+                discard kbc_sign_is_signed(ins.int_meta.sign, "OpConstInt")?
+                let cv = kbc_mask_imm(ins.int_meta.width, ins.imm_int, "OpConstInt")?
+                Ok((self.const_int(cty, cv), cty))
+            }
+            MirOpKind.OpConstBool => Ok((self.const_int(K_TY_I1, if ins.imm_int != 0 { 1 } else { 0 }), K_TY_I1))
+            MirOpKind.OpConstStr => {
+                if ins.imm_int < 0 {
+                    let Some(bidx) = m.find_data_blob(ins.imm_str) else {
+                        return Err("KBC32 emit fail-closed: unresolved data blob `" ++ ins.imm_str ++ "`")
+                    }
+                    Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW), K_TY_PTR))
+                } else {
+                    Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW), K_TY_PTR))
+                }
+            }
+            MirOpKind.OpConstUnit => Ok((0, K_TY_I32))
+            MirOpKind.OpCopy => Ok((a0, a0_ty))
+            MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul => {
+                if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() || ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                discard kbc_require_mode(ins.int_meta.mode, MirArithMode.AmWrapping, ins.op.name())?
+                let wty = kbc_width_ty(ins.int_meta.width, ins.op.name())?
+                let signed = kbc_sign_is_signed(ins.int_meta.sign, ins.op.name())?
+                let kop = if ins.op.tag() == MirOpKind.OpAdd.tag() { K_OP_ADD } else if ins.op.tag() == MirOpKind.OpSub.tag() { K_OP_SUB } else { K_OP_MUL }
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let v1 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                let raw = self.emit(kop, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+                Ok((self.coerce_from_i32(raw, wty, signed), wty))
+            }
+            MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf => {
+                if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() || ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                let wty = kbc_width_ty(ins.int_meta.width, ins.op.name())?
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let v1 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                let res = self.emit_checked_int_binop_32(ins.op, ins.int_meta, v0, v1)?
+                Ok((res, wty))
+            }
+            MirOpKind.OpDiv | MirOpKind.OpRem => {
+                if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() || ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                let wty = kbc_width_ty(ins.int_meta.width, ins.op.name())?
+                let u_op = if ins.op.tag() == MirOpKind.OpDiv.tag() { K_OP_UDIV } else { K_OP_UREM }
+                let s_op = if ins.op.tag() == MirOpKind.OpDiv.tag() { K_OP_SDIV } else { K_OP_SREM }
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let v1 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                let res = self.emit_checked_div_rem_32(ins.int_meta, v0, v1, u_op, s_op, ins.op.name())?
+                Ok((res, wty))
+            }
+            MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor => {
+                if ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                let wty = kbc_width_ty(ins.int_meta.width, ins.op.name())?
+                let kop = if ins.op.tag() == MirOpKind.OpBitAnd.tag() { K_OP_AND } else if ins.op.tag() == MirOpKind.OpBitOr.tag() { K_OP_OR } else { K_OP_XOR }
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let v1 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                let raw = self.emit(kop, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+                Ok((self.coerce_from_i32(raw, wty, false), wty))
+            }
+            MirOpKind.OpShl | MirOpKind.OpShr => {
+                if ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                let wty = kbc_width_ty(ins.int_meta.width, ins.op.name())?
+                let bits = kbc_width_bits(ins.int_meta.width, ins.op.name())?
+                let signed = kbc_sign_is_signed(ins.int_meta.sign, ins.op.name())?
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let v1 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                if !ins.proved_safe {
+                    let bad = self.icmp_imm_32(K_ICMP_UGE, v1, bits)
+                    kbc_emit_trap_if(self, bad)
+                }
+                let shop = if ins.op.tag() == MirOpKind.OpShl.tag() { K_OP_SHL } else if signed { K_OP_ASHR } else { K_OP_LSHR }
+                let shv = self.emit(shop, K_FLAG_NONE, K_TY_I32, 0, v0, v1, MK_A0_A1_VID)
+                Ok((self.coerce_from_i32(shv, wty, signed), wty))
+            }
+            MirOpKind.OpNeg => {
+                if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() || ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                discard kbc_require_mode(ins.int_meta.mode, MirArithMode.AmWrapping, "OpNeg")?
+                let wty = kbc_width_ty(ins.int_meta.width, "OpNeg")?
+                let signed = kbc_sign_is_signed(ins.int_meta.sign, "OpNeg")?
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let raw = self.emit(K_OP_NEG, K_FLAG_NONE, K_TY_I32, 0, v0, 0, MK_A0_VID)
+                Ok((self.coerce_from_i32(raw, wty, signed), wty))
+            }
+            MirOpKind.OpNegOvf => {
+                if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() || ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                let pflag = kbc_checked_or_proved_flag(ins.int_meta, "OpNegOvf")?
+                let wty = kbc_width_ty(ins.int_meta.width, "OpNegOvf")?
+                let bits = kbc_width_bits(ins.int_meta.width, "OpNegOvf")?
+                let signed = kbc_sign_is_signed(ins.int_meta.sign, "OpNegOvf")?
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                if pflag == K_FLAG_NSW {
+                    let raw = self.emit(K_OP_NEG, K_FLAG_NSW, K_TY_I32, 0, v0, 0, MK_A0_VID)
+                    return Ok((self.coerce_from_i32(raw, wty, true), wty))
+                }
+                if pflag == K_FLAG_NUW {
+                    let z32 = self.const_int(K_TY_I32, 0)
+                    return Ok((self.coerce_from_i32(z32, wty, false), wty))
+                }
+                if !signed {
+                    let z32 = self.const_int(K_TY_I32, 0)
+                    let nz = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, v0, z32, MK_A0_A1_VID)
+                    kbc_emit_trap_if(self, nz)
+                    return Ok((self.coerce_from_i32(z32, wty, false), wty))
+                }
+                if bits < 32 {
+                    let is_min = self.icmp_imm_32(K_ICMP_EQ, v0, ins.int_meta.min_i64())
+                    kbc_emit_trap_if(self, is_min)
+                    let raw = self.emit(K_OP_NEG, K_FLAG_NONE, K_TY_I32, 0, v0, 0, MK_A0_VID)
+                    return Ok((self.coerce_from_i32(raw, wty, true), wty))
+                }
+                Ok((self.emit(K_OP_NEG, K_FLAG_OVF, K_TY_I32, 0, v0, 0, MK_A0_VID), K_TY_I32))
+            }
+            MirOpKind.OpNot => {
+                let b0 = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_I1)
+                let c1 = self.const_int(K_TY_I1, 1)
+                Ok((self.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I1, 0, b0, c1, MK_A0_A1_VID), K_TY_I1))
+            }
+            MirOpKind.OpBitNot => {
+                if ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                let wty = kbc_width_ty(ins.int_meta.width, "OpBitNot")?
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let m1 = self.const_int(K_TY_I32, -1)
+                let raw = self.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I32, 0, v0, m1, MK_A0_A1_VID)
+                Ok((self.coerce_from_i32(raw, wty, false), wty))
+            }
+            MirOpKind.OpEq | MirOpKind.OpNe => {
+                let pred = if ins.op.tag() == MirOpKind.OpEq.tag() { K_ICMP_EQ } else { K_ICMP_NE }
+                if a0_ty == K_TY_PTR && a1_ty == K_TY_PTR {
+                    return Ok((self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, a0, a1, MK_A0_A1_VID), K_TY_I1))
+                }
+                if a0_ty == K_TY_I64 || a1_ty == K_TY_I64 {
+                    let v0 = kbc_coerce_to_i64_mir(self, a0, a0_ty, a0_mty)
+                    let v1 = kbc_coerce_to_i64_mir(self, a1, a1_ty, a1_mty)
+                    return Ok((self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, v0, v1, MK_A0_A1_VID), K_TY_I1))
+                }
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let v1 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                Ok((self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, v0, v1, MK_A0_A1_VID), K_TY_I1))
+            }
+            MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe => {
+                if a0_mty.kind.tag() == MirTypeKind.MtText.tag() || a1_mty.kind.tag() == MirTypeKind.MtText.tag() {
+                    return Err("freestanding --no-runtime forbids heap/runtime call: strcmp")
+                }
+                if a0_ty == K_TY_I64 || a1_ty == K_TY_I64 || ins.int_meta.width.bits() > 32 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, K_TY_I1))
+                }
+                discard kbc_width_ty(ins.int_meta.width, ins.op.name())?
+                let signed = kbc_sign_is_signed(ins.int_meta.sign, ins.op.name())?
+                let pred = if ins.op.tag() == MirOpKind.OpLt.tag() {
+                    if signed { K_ICMP_SLT } else { K_ICMP_ULT }
+                } else if ins.op.tag() == MirOpKind.OpLe.tag() {
+                    if signed { K_ICMP_SLE } else { K_ICMP_ULE }
+                } else if ins.op.tag() == MirOpKind.OpGt.tag() {
+                    if signed { K_ICMP_SGT } else { K_ICMP_UGT }
+                } else if signed {
+                    K_ICMP_SGE
+                } else {
+                    K_ICMP_UGE
+                }
+                let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                let v1 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                Ok((self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, v0, v1, MK_A0_A1_VID), K_TY_I1))
+            }
+            MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked => {
+                if a0_ty == K_TY_PTR || kty == K_TY_PTR {
+                    let to_kty = if kty == K_TY_VOID { K_TY_I32 } else { kty }
+                    return Ok((self.coerce_val_mir_32(a0, a0_ty, a0_mty, to_kty), to_kty))
+                }
+                let src_narrow = a0_mty.kind.is_int() && a0_mty.kind.int_bits() <= 32 && a0_ty != K_TY_I64
+                let dst_narrow = (ins.ty.kind.is_int() && ins.ty.kind.int_bits() <= 32)
+                    || ins.ty.kind.tag() == MirTypeKind.MtBool.tag()
+                if !src_narrow || !dst_narrow {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+                }
+                if ins.ty.kind.tag() == MirTypeKind.MtBool.tag() {
+                    let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                    return Ok((self.icmp_imm_32(K_ICMP_NE, v0, 0), K_TY_I1))
+                }
+                let wty = kbc_width_ty(ins.int_meta.width, ins.op.name())?
+                let d_signed = kbc_sign_is_signed(ins.int_meta.sign, ins.op.name())?
+                if ins.op.tag() == MirOpKind.OpIntCast.tag() {
+                    discard kbc_require_mode(ins.int_meta.mode, MirArithMode.AmWrapping, "OpIntCast")?
+                    let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                    return Ok((self.coerce_from_i32(v0, wty, d_signed), wty))
+                }
+                let pflag = kbc_checked_or_proved_flag(ins.int_meta, "OpIntCastChecked")?
+                if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+                    let v0 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                    return Ok((self.coerce_from_i32(v0, wty, d_signed), wty))
+                }
+                Ok((self.emit_int_cast_checked_32(a0, a0_ty, a0_mty, ins.ty, wty), wty))
+            }
+            MirOpKind.OpLocalLoad => {
+                let slot = kbc_map_v(loc_slots, ins.local_id.raw())
+                let ld_ty = if kty == K_TY_VOID { K_TY_I32 } else { kty }
+                if ld_ty == K_TY_PTR {
+                    return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot, 0, MK_A0_VID), K_TY_PTR))
+                }
+                if ld_ty == K_TY_I64 {
+                    return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot, 0, MK_A0_VID), K_TY_I64))
+                }
+                let raw = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, slot, 0, MK_A0_VID)
+                Ok((self.coerce_from_i32(raw, ld_ty, ins.ty.kind.is_signed_int()), ld_ty))
+            }
+            MirOpKind.OpLocalStore => {
+                let lid = ins.local_id.raw()
+                let slot = kbc_map_v(loc_slots, lid)
+                let pbuf = if lid >= 0 && lid < len(loc_pod_bufs) { loc_pod_bufs[lid] } else { -1 }
+                let pslots = if lid >= 0 && lid < len(loc_pod_slots) { loc_pod_slots[lid] } else { 0 }
+                let lty = if lid >= 0 && lid < len(mf.locals) { mf.locals[lid].ty } else { ins.ty }
+                let is_enum = lty.kind.tag() == MirTypeKind.MtEnum.tag()
+                let stride = m.pod_slot_stride(lty, 4)
+                if pbuf >= 0 && pslots > 0 {
+                    let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                    self.emit_copy_pod_words_32(m, lty, pbuf, src_p, pslots, stride, is_enum)
+                    discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pbuf, MK_A0_A1_VID)
+                } else if lid >= 0 && lid < len(mf.locals) && mf.locals[lid].is_inout && pslots > 0 {
+                    let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                    let dst_p = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot, 0, MK_A0_VID)
+                    self.emit_copy_pod_words_32(m, lty, dst_p, src_p, pslots, stride, is_enum)
+                } else {
+                    let lkty = kbc_type_of_mir(lty)
+                    if lkty == K_TY_PTR {
+                        let pv = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pv, MK_A0_A1_VID)
+                    } else if lkty == K_TY_I64 {
+                        let v64 = kbc_coerce_to_i64_mir(self, a0, a0_ty, a0_mty)
+                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, v64, MK_A0_A1_VID)
+                    } else {
+                        let v32 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, v32, MK_A0_A1_VID)
+                    }
+                }
+                Ok((0, K_TY_I32))
+            }
+            MirOpKind.OpAllocRecord => {
+                let nf = len(ins.args)
+                if nf > 128 || site_slot < 0 {
+                    return Err("freestanding32 fail-closed: invalid OpAllocRecord stack slot in `" ++ mf.name ++ "`")
+                }
+                let stride = m.pod_slot_stride(ins.ty, 4)
+                var fi = 0
+                while fi < nf {
+                    let f_kty = m.pod_field_kty_32(ins.ty, fi)
+                    let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
+                    let fv = self.coerce_val_mir_32(
+                        kbc_map_v(m2k, ins.args[fi].raw()),
+                        kbc_map_v(m2k_ty, ins.args[fi].raw()),
+                        kbc_map_mty(m2k_mty, ins.args[fi].raw()),
+                        f_kty
+                    )
+                    self.store_off_32(site_slot, 16 + fi * stride, fv, f_al)
+                    fi = mir_inc(fi)
+                }
+                if nf == 0 {
+                    let z32 = self.const_int(K_TY_I32, 0)
+                    self.store_off_32(site_slot, 16, z32, 4)
+                }
+                self.emit_rc_hdr16_val(site_slot, -1, nf, 0, 0)
+                Ok((site_slot, K_TY_PTR))
+            }
+            MirOpKind.OpFieldGet => {
+                if ins.imm_int < 0 || ins.imm_int > 100000 {
+                    return Err("KBC32 freestanding error: field slot index out of range")
+                }
+                let base_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                let f_kty = m.pod_field_kty_32(a0_mty, ins.imm_int)
+                let ld_ty = if kty == K_TY_VOID { f_kty } else { kty }
+                let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
+                let raw = self.load_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4), f_kty, f_al)
+                Ok((self.coerce_val_mir_32(raw, f_kty, ins.ty, ld_ty), ld_ty))
+            }
+            MirOpKind.OpFieldSet => {
+                discard kbc_require_cow_guard(ins.cow_guard, "OpFieldSet")?
+                if ins.imm_int < 0 || ins.imm_int > 100000 {
+                    return Err("KBC32 freestanding error: field slot index out of range")
+                }
+                let base_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                let f_kty = m.pod_field_kty_32(a0_mty, ins.imm_int)
+                let fv = self.coerce_val_mir_32(a1, a1_ty, a1_mty, f_kty)
+                let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
+                self.store_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4), fv, f_al)
+                Ok((0, K_TY_I32))
+            }
+            MirOpKind.OpFieldAddr => {
+                if ins.imm_int < 0 || ins.imm_int > 100000 {
+                    return Err("KBC32 freestanding error: field slot index out of range")
+                }
+                let base_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                Ok((self.ptr_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4)), K_TY_PTR))
+            }
+            MirOpKind.OpEnumNew => {
+                let n_pay = len(ins.args)
+                if n_pay == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
+                    if rt.unit_enum_blob < 0 {
+                        return Err("freestanding32 fail-closed: missing unit-enum .rodata blob")
+                    }
+                    return Ok((self.emit_unit_enum_addr_32(rt.unit_enum_blob, ins.imm_int), K_TY_PTR))
+                }
+                if n_pay > 64 || site_slot < 0 {
+                    return Err("freestanding32 fail-closed: invalid OpEnumNew stack slot in `" ++ mf.name ++ "`")
+                }
+                let stride = m.pod_slot_stride(ins.ty, 4)
+                let p_kty = if stride == 4 { K_TY_I32 } else { K_TY_I64 }
+                let p_al = if stride == 4 { 4 } else { 8 }
+                var pi = 0
+                while pi < n_pay {
+                    let pv = self.coerce_val_mir_32(
+                        kbc_map_v(m2k, ins.args[pi].raw()),
+                        kbc_map_v(m2k_ty, ins.args[pi].raw()),
+                        kbc_map_mty(m2k_mty, ins.args[pi].raw()),
+                        p_kty
+                    )
+                    self.store_off_32(site_slot, 16 + pi * stride, pv, p_al)
+                    pi = mir_inc(pi)
+                }
+                let zp = self.const_int(p_kty, 0)
+                var zi = n_pay
+                while zi < site_eslots {
+                    self.store_off_32(site_slot, 16 + zi * stride, zp, p_al)
+                    zi = mir_inc(zi)
+                }
+                self.emit_rc_hdr16_val(site_slot, -1, KBC32_OBJ_META_ENUM | n_pay, 0, ins.imm_int)
+                Ok((site_slot, K_TY_PTR))
+            }
+            MirOpKind.OpEnumTag => {
+                let ep = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                Ok((self.load_off_32(ep, 12, K_TY_I32, 4), K_TY_I32))
+            }
+            MirOpKind.OpEnumPayload => {
+                if ins.imm_int < 0 || ins.imm_int > 100000 {
+                    return Err("KBC32 freestanding error: enum payload slot index out of range")
+                }
+                let ep = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                let stride = m.pod_slot_stride(a0_mty, 4)
+                let p_kty = if stride == 4 { K_TY_I32 } else { K_TY_I64 }
+                let p_al = if stride == 4 { 4 } else { 8 }
+                let ld_ty = if kty == K_TY_VOID { p_kty } else { kty }
+                let raw = self.load_off_32(ep, 16 + ins.imm_int * stride, p_kty, p_al)
+                Ok((self.coerce_val_mir_32(raw, p_kty, ins.ty, ld_ty), ld_ty))
+            }
+            MirOpKind.OpTextByteAt => {
+                let t0 = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                let idx32 = self.coerce_to_i32_mir(a1, a1_ty, a1_mty)
+                let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, t0, idx32, MK_A0_A1_VID)
+                let b8 = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
+                Ok((self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I32, 0, b8, 0, MK_A0_VID), K_TY_I32))
+            }
+            MirOpKind.OpCowEnsureUnique => {
+                let slot_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+                Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot_p, 0, MK_A0_VID), K_TY_PTR))
+            }
+            MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal => Ok((0, K_TY_I32))
+            MirOpKind.OpLocalAddr => Ok((kbc_map_v(loc_slots, ins.local_id.raw()), K_TY_PTR))
+            MirOpKind.OpTrap => {
+                discard self.emit(K_OP_TRAP, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)
+                Ok((0, K_TY_I32))
+            }
+            MirOpKind.OpCall => {
+                let cidx = ins.imm_int
+                if cidx < 0 || cidx >= len(m.funcs) {
+                    return Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.imm_str)
+                }
+                let callee = m.funcs[cidx]
+                if callee.is_extern && mir_is_freestanding_intrinsic(callee.name) {
+                    let kv = self.emit_freestanding_intrinsic(m, callee.name, ins.args, m2k, m2k_ty, m2k_mty, true)?
+                    let r_kty = kbc_type_of_mir(callee.ret_ty)
+                    return Ok((kv, if r_kty == K_TY_VOID { K_TY_I32 } else { r_kty }))
+                }
+                if mir_is_forbidden_freestanding_sym(callee.name) {
+                    return Err("freestanding --no-runtime forbids heap/runtime call: " ++ callee.name)
+                }
+                let kbc_cidx = if cidx < len(fn_to_kbc) { fn_to_kbc[cidx] } else { -1 }
+                if kbc_cidx < 0 {
+                    return Err("freestanding32 fail-closed: unmapped callee `" ++ callee.name ++ "`")
+                }
+                let callee_sret = if cidx < len(fn_sret_slots) { fn_sret_slots[cidx] } else { 0 }
+                var cargs List[Int] = []
+                if callee_sret > 0 {
+                    if site_slot < 0 {
+                        return Err("freestanding32 fail-closed: missing SRET stack slot for `" ++ callee.name ++ "`")
+                    }
+                    cargs.push(site_slot)
+                }
+                var ai = 0
+                while ai < len(ins.args) {
+                    let av = kbc_map_v(m2k, ins.args[ai].raw())
+                    let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
+                    let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
+                    if ai < len(callee.params) {
+                        let exp_ty = if callee.params[ai].is_inout { K_TY_PTR } else { kbc_type_of_mir(callee.params[ai].ty) }
+                        let ca = self.coerce_val_mir_32(av, at, amt, exp_ty)
+                        cargs.push(ca)
+                    } else {
+                        cargs.push(av)
+                    }
+                    ai = mir_inc(ai)
+                }
+                if callee_sret > 0 {
+                    discard self.emit_call(kbc_cidx, K_TY_VOID, cargs)
+                    return Ok((site_slot, K_TY_PTR))
+                }
+                let call_rty = kbc_type_of_mir(callee.ret_ty)
+                let cv = self.emit_call(kbc_cidx, call_rty, cargs)
+                Ok((cv, if call_rty == K_TY_VOID { K_TY_I32 } else { call_rty }))
+            }
+            MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits => {
+                Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+            }
+            MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc => Ok((0, def_kty))
+            MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
+                | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr | MirOpKind.OpBytesNew
+                | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpBytesSet
+                | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpTextLen | MirOpKind.OpTextConcat
+                | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTextFromFloat
+                | MirOpKind.OpFloatParse | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
+                Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.op.name())
+            }
+        }
+    }
+}

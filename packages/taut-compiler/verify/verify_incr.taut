@@ -1,0 +1,652 @@
+// packages/taut-compiler/verify/verify_incr.taut
+// Pure incremental per-function `L0Verifier` & `PureVerifier` session hooks (`Step 2a` + `Step 2c`).
+// Enables selective per-function cache replay and zero-overhead opt-in wall-clock profiling
+// while keeping `taut_verify_pure` 100% pure and self-hostable.
+
+import std.text
+import taut_compiler.syntax
+
+/// Restorable per-function verification proof summary for sound fine-grained cache hits.
+pub record CachedFnProofSeed {
+    pub fn_name                 Text
+    pub l0_proved               Int
+    pub farkas_certified        Int
+    pub bv_certified            Int
+    pub clauses_proved          Int
+    pub l1_z3_queries           Int
+    pub may_trap                Bool
+    pub ensures_verified        Bool
+    pub has_safety_proof        Bool
+    pub best_tier_tag           Int
+    pub auto_loop_rel_lines     List[Int]
+    pub auto_rec_proved         Bool
+    pub proved_clause_rel_lines List[Int]
+}
+
+impl CachedFnProofSeed {
+    pub pure fn tier_from_tag(tag Int) ProofTier {
+        if tag == ProofTier.TierKernelFarkas.tag().as(Int) {
+            ProofTier.TierKernelFarkas
+        } else if tag == ProofTier.TierKernelBvBounds.tag().as(Int) {
+            ProofTier.TierKernelBvBounds
+        } else {
+            ProofTier.TierL0Interval
+        }
+    }
+}
+
+pub record IncrVerifySession {
+    pub diags      List[Diag]
+    pub hir        VerifiedHir
+    pub l0         L0Verifier
+    pub types_idx  TypeTable
+}
+
+impl L0Verifier {
+    /// Initializes all program-level lookup tables & summaries identically to `verify_program`.
+    pub pure fn init_program_state(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable
+    ) TypeTable {
+        var types_idx = types
+        if !types_idx.alias_indexed || !types_idx.rec_arena_indexed {
+            types_idx.index_arena(arena)
+        }
+        let site_cap = v_inc(len(arena.exprs))
+        self.proved_bits = List.filled(site_cap, 0)
+        self.tainted_bits = List.filled(site_cap, 0)
+        self.float_proved_bits = List.filled(site_cap, 0)
+        self.float_tainted_bits = List.filled(site_cap, 0)
+        self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
+        self.unit_inc_fns = precompute_verified_unit_inc_fns(arena)
+        self.pure_bool_fns = precompute_pure_bool_helper_decls(arena)
+        let mut_tbl = precompute_call_mut_tables(arena)
+        self.non_inout_fns = mut_tbl.0
+        self.has_inout_fns = mut_tbl.1
+        self.any_record_where = false
+        var rwi = 0
+        while rwi < len(types_idx.records) {
+            if len(types_idx.records[rwi].where_exprs) > 0 {
+                self.any_record_where = true
+                break
+            }
+            rwi = v_inc(rwi)
+        }
+        if len(self.frame_summaries) == 0 {
+            self.frame_summaries = FrameAnalyzer.compute_program_frames(arena, prog)
+        }
+        if len(self.private_summaries) == 0 {
+            self.private_summaries = FnSummaryAnalyzer.compute_program_summaries(
+                arena,
+                prog,
+                types_idx,
+                self.frame_summaries,
+                self.source
+            )
+        }
+        self.frame_index = L0FrameIndex.build(self.frame_summaries)
+        self.priv_sum_idx = StrIndex.with_capacity(len(self.private_summaries))
+        var psi = 0
+        while psi < len(self.private_summaries) {
+            self.priv_sum_idx.insert_if_absent(self.private_summaries[psi].qualified_name, psi)
+            psi = v_inc(psi)
+        }
+        self.fn_decl_idx = StrIndex.with_capacity(len(types_idx.fns))
+        var fdi = 0
+        while fdi < len(arena.decls) {
+            if arena.decls[fdi].kind.tag() == syntax.DeclKind.DkFn.tag() {
+                self.fn_decl_idx.insert_if_absent(arena.decls[fdi].name, fdi)
+            }
+            fdi = v_inc(fdi)
+        }
+        self.has_user_raw_ov = program_has_user_raw_method(self.frame_summaries, types_idx)
+        self.nominal_from_cache = []
+        self.nominal_raw_idx = StrIndex.with_capacity(len(types_idx.distincts))
+        var ndi = 0
+        while ndi < len(types_idx.distincts) {
+            let di_ent = types_idx.distincts[ndi]
+            let tn = di_ent.name
+            if types_idx.find_method(tn, "from").is_none() && self.find_frame_summary(tn ++ ".from").is_none() {
+                self.nominal_from_cache.push(tn)
+            }
+            if di_ent.is_distinct && types_idx.find_method(tn, "raw").is_none()
+                && self.find_frame_summary(tn ++ ".raw").is_none() {
+                self.nominal_raw_idx.insert_if_absent(tn, ndi)
+            }
+            ndi = v_inc(ndi)
+        }
+        var ci = 0
+        while ci < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[ci]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                        self.const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
+                    }
+                }
+                None => {}
+            }
+            ci = v_inc(ci)
+        }
+        if !self.trait_state.registry.built {
+            let tlaws = TraitLawRegistry.build(arena, prog, types_idx)
+            var tldi = 0
+            while tldi < len(tlaws.diagnostics) {
+                self.diagnostics.push(tlaws.diagnostics[tldi])
+                tldi = v_inc(tldi)
+            }
+            self.trait_state.registry = tlaws
+        }
+        self.const_table = L0ConstTable.build(arena, self.const_inits)
+        self.const_table.populate_fn_meta(arena, self.non_inout_fns, self.has_inout_fns)
+        self.repr_enum_index = L0ReprEnumIndex.build(arena)
+        self.audit_embed_attrs(arena, prog)
+        types_idx
+    }
+
+    /// Runs `verify_fn_decl` for a single function or impl method, returning its extracted cache seed
+    /// iff verification succeeded cleanly with zero diagnostics / refuted / unsupported clauses.
+    pub pure fn verify_single_fn_incremental(
+        inout self,
+        arena syntax.AstArena,
+        self_ty Text,
+        d syntax.DeclNode,
+        types_idx TypeTable,
+        has_ensures Bool
+    ) Option[CachedFnProofSeed] {
+        let p_start = len(self.proofs)
+        let c_start = len(self.clause_outcomes)
+        let d_start = len(self.diagnostics)
+        let r_start = self.clauses_refuted
+        let u_start = self.clauses_unsupported
+        let l0_start = self.l0_proofs
+        let fk_start = self.farkas_certified
+        let bv_start = self.bv_certified
+        let cp_start = self.clauses_proved
+        let qn = if self_ty.is_empty() { d.name } else { self_ty ++ "." ++ d.name }
+
+        self.active_self_ty = self_ty
+        self.verify_fn_decl(arena, d, types_idx)
+        self.active_self_ty = ""
+
+        // Fail-closed: NEVER cache functions with diagnostics, refuted clauses, or unsupported clauses!
+        if len(self.diagnostics) > d_start || self.clauses_refuted > r_start || self.clauses_unsupported > u_start {
+            return None
+        }
+        let fn_l0 = if self.l0_proofs >= l0_start { self.l0_proofs - l0_start } else { 0 }
+        let fn_fk = if self.farkas_certified >= fk_start { self.farkas_certified - fk_start } else { 0 }
+        let fn_bv = if self.bv_certified >= bv_start { self.bv_certified - bv_start } else { 0 }
+        let fn_cp = if self.clauses_proved >= cp_start { self.clauses_proved - cp_start } else { 0 }
+        var fn_z3 = 0
+        if len(self.fn_metrics) > 0 {
+            let m_idx = v_dec(len(self.fn_metrics))
+            if m_idx >= 0 && m_idx < len(self.fn_metrics) {
+                let last_m = self.fn_metrics[m_idx]
+                if last_m.fn_name == qn { fn_z3 = last_m.l1_z3_queries }
+            }
+        }
+        var may_t = false
+        if len(self.fn_may_trap) > 0 {
+            let t_idx = v_dec(len(self.fn_may_trap))
+            if t_idx >= 0 && t_idx < len(self.fn_may_trap) {
+                let last_t = self.fn_may_trap[t_idx]
+                if last_t.fn_name == qn { may_t = last_t.may_trap }
+            }
+        }
+        var has_sp = false
+        var best_t = ProofTier.TierL0Interval.tag().as(Int)
+        if len(self.fn_safety_summaries) > 0 {
+            let s_idx = v_dec(len(self.fn_safety_summaries))
+            if s_idx >= 0 && s_idx < len(self.fn_safety_summaries) {
+                let last_s = self.fn_safety_summaries[s_idx]
+                if last_s.fn_name == qn {
+                    has_sp = last_s.has_safety_proof
+                    best_t = last_s.best_tier.tag().as(Int)
+                }
+            }
+        }
+        var loop_rels List[Int] = []
+        var auto_rec = false
+        var pi = p_start
+        while pi < len(self.proofs) {
+            let det = self.proofs[pi].detail
+            if det.starts_with("auto-counted loop ") {
+                let rel = self.proofs[pi].line - d.span.line
+                loop_rels.push(rel)
+            } else if det.starts_with("auto-bounded recursion `") {
+                auto_rec = true
+            }
+            pi = v_inc(pi)
+        }
+        var cl_rels List[Int] = []
+        var ci = c_start
+        while ci < len(self.clause_outcomes) {
+            if self.clause_outcomes[ci].status.tag() == ClauseStatus.Proved.tag() {
+                cl_rels.push(self.clause_outcomes[ci].line - d.span.line)
+            }
+            ci = v_inc(ci)
+        }
+        let ens_ok = has_ensures && list_has_text(self.verified_ensures_fns, qn)
+        Some(CachedFnProofSeed {
+                fn_name = qn
+                l0_proved = fn_l0
+                farkas_certified = fn_fk
+                bv_certified = fn_bv
+                clauses_proved = fn_cp
+                l1_z3_queries = fn_z3
+                may_trap = may_t
+                ensures_verified = ens_ok
+                has_safety_proof = has_sp
+                best_tier_tag = best_t
+                auto_loop_rel_lines = loop_rels
+                auto_rec_proved = auto_rec
+                proved_clause_rel_lines = cl_rels
+        })
+    }
+
+    /// Replays a cryptographically verified cached proof seed for `d` WITHOUT re-running `verify_fn_decl`.
+    pub pure fn apply_cached_fn_seed(
+        inout self,
+        d syntax.DeclNode,
+        seed CachedFnProofSeed
+    ) {
+        let qn = seed.fn_name
+        if seed.l0_proved > 0 && self.l0_proofs <= VERIFY_I64_MAX - seed.l0_proved {
+            self.l0_proofs = self.l0_proofs + seed.l0_proved
+        }
+        if seed.farkas_certified > 0 && self.farkas_certified <= VERIFY_I64_MAX - seed.farkas_certified {
+            self.farkas_certified = self.farkas_certified + seed.farkas_certified
+        }
+        if seed.bv_certified > 0 && self.bv_certified <= VERIFY_I64_MAX - seed.bv_certified {
+            self.bv_certified = self.bv_certified + seed.bv_certified
+        }
+        if seed.clauses_proved > 0 && self.clauses_proved <= VERIFY_I64_MAX - seed.clauses_proved {
+            self.clauses_proved = self.clauses_proved + seed.clauses_proved
+        }
+        self.fn_may_trap.push(FnTrapInfo { fn_name = qn, may_trap = seed.may_trap })
+        self.fn_safety_summaries.push(FnSafetySummary {
+                fn_name = qn
+                has_safety_proof = seed.has_safety_proof
+                best_tier = CachedFnProofSeed.tier_from_tag(seed.best_tier_tag)
+                has_diag = false
+                has_safety_diag = false
+        })
+        let exceeded = self.max_z3_per_fn > 0 && seed.l1_z3_queries > self.max_z3_per_fn
+        self.fn_metrics.push(FnVerifyMetric {
+                fn_name = qn
+                l0_proved = seed.l0_proved
+                l1_z3_queries = seed.l1_z3_queries
+                max_z3_per_fn = self.max_z3_per_fn
+                budget_exceeded = exceeded
+        })
+        if exceeded {
+            self.add_diag(
+                DiagCode.E0796,
+                "VerifiabilityBudgetExceeded: function `" ++ qn ++ "` required "
+                ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                ++ text.from_int(self.max_z3_per_fn),
+                "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
+                d.span
+            )
+        }
+        if seed.ensures_verified && !list_has_text(self.verified_ensures_fns, qn) {
+            self.verified_ensures_fns.push(qn)
+        }
+        var li = 0
+        while li < len(seed.auto_loop_rel_lines) {
+            let ln = d.span.line + seed.auto_loop_rel_lines[li]
+            let oid = ObligId.from(len(self.proofs))
+            self.proofs.push(ProofEntry {
+                    id = oid
+                    tier = ProofTier.TierL0Interval
+                    detail = "auto-counted loop (cached)"
+                    line = if ln > 0 { ln } else { d.span.line }
+            })
+            li = v_inc(li)
+        }
+        if seed.auto_rec_proved {
+            let oid = ObligId.from(len(self.proofs))
+            self.proofs.push(ProofEntry {
+                    id = oid
+                    tier = ProofTier.TierL0Interval
+                    detail = "auto-bounded recursion `" ++ d.name ++ "` (cached)"
+                    line = d.span.line
+            })
+        }
+        var ci = 0
+        while ci < len(seed.proved_clause_rel_lines) {
+            let ln = d.span.line + seed.proved_clause_rel_lines[ci]
+            self.clause_outcomes.push(ClauseOutcome {
+                    fn_name = d.name
+                    kind = ClauseKind.ClauseEnsures
+                    status = ClauseStatus.Proved
+                    detail = "cached proof"
+                    line = if ln > 0 { ln } else { d.span.line }
+            })
+            ci = v_inc(ci)
+        }
+    }
+
+    pub pure fn finish_program_incremental(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types_idx TypeTable
+    ) {
+        self.verify_trait_impl_obligations(arena, prog, types_idx)
+    }
+
+    /// Outlined `StLet | StVar` statement handler (keeps `eval_stmt_list` recursive stack frame well below 2048B).
+    pure fn eval_stmt_let_var(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) {
+        let iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+        let pre_bind_env = env.clone_env()
+        if !st.name.is_empty() {
+            let init_lin = if !self.in_wrapping {
+                match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                    Some(sl) => Some(sl)
+                    None => if self.has_last_call_lin
+                        && self.last_call_eid.raw() == st.expr.raw() {
+                        Some(self.last_call_lin)
+                    } else {
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+            let self_rebind = match arena_get_expr(arena, st.expr) {
+                Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text == st.name
+                None => false
+            }
+            if self.is_active_param(st.name) {
+                env.mark_mutated(st.name)
+            } else {
+                if env.is_mutated(st.name) || env.has_binding(st.name) {
+                    env.mark_mutated(st.name)
+                } else {
+                    env.clear_sym_lin(st.name)
+                }
+                match init_lin {
+                    Some(sl) => { env.set_sym_lin(st.name, sl) }
+                    None => {}
+                }
+            }
+            if !self_rebind {
+                env.clear_var_len_bounds(st.name)
+                env.reset_len_under(st.name)
+            }
+            self.mark_shadowed_if_inout(env, st.name)
+            env.set(st.name, iv)
+            self.apply_last_call_rels_to_target(st.expr, st.name, env)
+            self.seed_binding_lengths(arena, st.name, st.expr, env)
+            self.seed_nonneg_add_rels(arena, st.name, st.expr, env, types)
+            self.seed_record_lit_fields(arena, st.name, st.expr, pre_bind_env, env, types, 0)
+            let ann_id = if st.ty.is_some() {
+                let tid_full = types.lookup_ast_type(arena, st.ty, 0)
+                if tid_full.raw() > 0 { tid_full } else { self.resolve_param_ty(arena, st.ty, types) }
+            } else {
+                types.ty_unknown()
+            }
+            let ann_ty = types.get(ann_id)
+            let ann_elem = self.ast_type_first_arg_name(arena, st.ty)
+            var bound_ty_name = ""
+            if !ann_ty.name.is_empty() && ann_ty.name != "Any" {
+                bound_ty_name = ann_ty.name
+                self.set_active_var_tid(st.name, ann_id, types)
+            } else if st.expr.is_some() {
+                let narrow_inf = self.infer_narrow_int_head(arena, st.expr, types, 0)
+                if is_narrow_int_type_head(narrow_inf) {
+                    bound_ty_name = narrow_inf
+                    self.set_active_var_ty(st.name, narrow_inf)
+                } else {
+                    let inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                    let inf_ty = types.get(inf_tid)
+                    if !inf_ty.name.is_empty() && inf_ty.name != "Any" {
+                        bound_ty_name = inf_ty.name
+                        self.set_active_var_tid(st.name, inf_tid, types)
+                    } else {
+                        var filled_elem = ""
+                        let prim_ty = match arena_get_expr(arena, st.expr) {
+                            Some(ie) => if ie.kind.tag() == syntax.ExprKind.ExInt.tag() { "Int" }
+                            else if ie.kind.tag() == syntax.ExprKind.ExBool.tag() { "Bool" }
+                            else if ie.kind.tag() == syntax.ExprKind.ExFloat.tag() { "Float" }
+                            else if ie.kind.tag() == syntax.ExprKind.ExStr.tag() { "Text" }
+                            else if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                let src_ty = self.lookup_active_var_ty(ie.text)
+                                if !src_ty.is_empty() { src_ty } else { "Any" }
+                            }
+                            else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && ie.text == "from" && len(ie.args) == 1
+                                && env.allows_nominal_from_identity(arena, ie.lhs) {
+                                match arena_get_expr(arena, ie.lhs) { Some(tn) => tn.text, None => "Any" }
+                            }
+                            else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && ie.text == "filled" && len(ie.args) == 2
+                                && expr_is_ident_named(arena, ie.lhs, "List")
+                                && self.lookup_active_var_ty("List").is_empty()
+                                && types.find_distinct("List").is_none() {
+                                let fel_tid = self.infer_l0_ty_id(arena, ie.args[1], types, 0)
+                                let fel_tn = types.get(fel_tid).name
+                                if !fel_tn.is_empty() && fel_tn != "Any" {
+                                    filled_elem = fel_tn
+                                }
+                                "List"
+                            }
+                            else if self.is_float_expr(arena, st.expr, types, 0) { "Float" }
+                            else {
+                                let exact_int = self.infer_exact_int_head(arena, st.expr, types, 0)
+                                if !exact_int.is_empty() { exact_int } else { "Any" }
+                            }
+                            None => "Any"
+                        }
+                        bound_ty_name = prim_ty
+                        self.set_active_var_ty(st.name, prim_ty)
+                        if !filled_elem.is_empty() {
+                            self.set_active_var_elem(st.name, filled_elem)
+                        }
+                    }
+                    if inf_ty.kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult)
+                        && inf_ty.elem.raw() > 0 {
+                        let el_name = types.get(inf_ty.elem).name
+                        if !el_name.is_empty() && el_name != "Any" {
+                            self.set_active_var_elem(st.name, el_name)
+                        }
+                    }
+                }
+            }
+            env.remove_nominal_raw_var(st.name)
+            if !bound_ty_name.is_empty()
+                && self.is_unoverridden_nominal_raw_fast(bound_ty_name, types) {
+                env.add_nominal_raw_var(st.name)
+            }
+            let b_under = unwrap_underlying_int_head_name(arena, types, bound_ty_name, 0)
+            let b_unknown = b_under.is_empty() || b_under == "Any"
+            let b_is_int = is_scalar_int_type_head(b_under, types)
+                || is_repr_unit_enum_name(bound_ty_name, types)
+                || (b_unknown && st.expr.is_some()
+                && expr_is_proven_int_in_env(arena, st.expr, pre_bind_env, 0))
+            let b_is_i64 = b_under == "Int" || b_under == "Int64"
+                || (b_unknown && st.expr.is_some()
+                && expr_is_proven_i64_in_env(arena, st.expr, pre_bind_env, 0))
+            let b_el = if !ann_elem.is_empty() { ann_elem } else { self.lookup_active_var_elem(st.name) }
+            let b_is_int_arr = bound_ty_name == "Bytes"
+                || (bound_ty_name == "List" && is_scalar_int_type_head(b_el, types))
+            let b_is_non_int = bound_ty_name.match("Float" | "Float32" | "Float64")
+                || float_ag_oblig_for_name_elem(arena, bound_ty_name, b_el, types, 0).active
+            env.record_var_type_tags(st.name, b_is_int, b_is_i64, b_is_int_arr, b_is_non_int)
+            if b_is_int && st.expr.is_some() {
+                match extract_field_path_key(arena, st.expr) {
+                    Some(fp) => {
+                        env.add_rel_le(st.name, fp.key, 0)
+                        env.add_rel_le(fp.key, st.name, 0)
+                        env.add_local_rel_le(st.name, fp.key, 0)
+                        env.add_local_rel_le(fp.key, st.name, 0)
+                    }
+                    None => match extract_ident_or_raw_in_env(arena, st.expr, pre_bind_env) {
+                        Some(src_k) => if src_k != st.name {
+                            env.add_rel_le(st.name, src_k, 0)
+                            env.add_rel_le(src_k, st.name, 0)
+                            env.add_local_rel_le(st.name, src_k, 0)
+                            env.add_local_rel_le(src_k, st.name, 0)
+                        }
+                        None => {}
+                    }
+                }
+            }
+            if !bound_ty_name.is_empty() && types.find_record(bound_ty_name).is_some() {
+                self.seed_record_field_type_tags(arena, types, bound_ty_name, st.name, env, 0)
+            }
+            if st.ty.is_some() {
+                let st_fn_inouts = resolve_fn_type_param_inouts(arena, st.ty, 0)
+                if len(st_fn_inouts) > 0 {
+                    self.active_fn_inouts.push(FnParamInoutEntry {
+                            name = st.name
+                            inouts = st_fn_inouts
+                    })
+                }
+            } else if st.expr.is_some() {
+                match arena_get_expr(arena, st.expr) {
+                    Some(ie) => {
+                        if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            match self.lookup_active_fn_inouts(ie.text) {
+                                Some(ios) => {
+                                    self.active_fn_inouts.push(FnParamInoutEntry {
+                                            name = st.name
+                                            inouts = ios
+                                    })
+                                }
+                                None => match types.find_fn(ie.text) {
+                                    Some(fs) => {
+                                        if len(fs.param_inout) > 0 {
+                                            self.active_fn_inouts.push(FnParamInoutEntry {
+                                                    name = st.name
+                                                    inouts = fs.param_inout
+                                            })
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if !ann_elem.is_empty() {
+                self.set_active_var_elem(st.name, ann_elem)
+            }
+            self.check_and_seed_let_ag(arena, st, iv, pre_bind_env, env, types)
+        } else if st.pat.is_some() {
+            let pat_binds = collect_pat_bound_names(arena, st.pat, 0)
+            var pbi = 0
+            while pbi < len(pat_binds) {
+                let bn = pat_binds[pbi]
+                if self.is_active_param(bn) {
+                    env.invalidate_var(bn)
+                } else {
+                    env.reset_local_binding(bn)
+                }
+                env.remove_nominal_raw_var(bn)
+                self.mark_shadowed_if_inout(env, bn)
+                env.set(bn, Interval.top())
+                pbi = v_inc(pbi)
+            }
+            if st.expr.is_some() {
+                match arena_get_pat(arena, st.pat) {
+                    Some(tpn) => {
+                        if tpn.kind.tag() == syntax.PatKind.PatTuple.tag()
+                            && len(tpn.sub_pats) == 2 {
+                            let r_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                            let r_ty = types.get(r_tid)
+                            var elem_tids List[SemTypeId] = []
+                            if r_ty.kind.tag() == TyKind.TyTuple.tag() {
+                                elem_tids.push(r_ty.elem)
+                                elem_tids.push(r_ty.extra)
+                            } else {
+                                match arena_get_expr(arena, st.expr) {
+                                    Some(te) => {
+                                        if te.kind.tag() == syntax.ExprKind.ExTuple.tag()
+                                            && len(te.args) == 2 {
+                                            elem_tids.push(self.infer_l0_ty_id(arena, te.args[0], types, 0))
+                                            elem_tids.push(self.infer_l0_ty_id(arena, te.args[1], types, 0))
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            var ti = 0
+                            while ti < len(elem_tids) && ti < len(tpn.sub_pats) {
+                                match arena_get_pat(arena, tpn.sub_pats[ti]) {
+                                    Some(sp) => {
+                                        if sp.kind.tag() == syntax.PatKind.PatIdent.tag()
+                                            && pat_ident_is_var_name(sp.name) {
+                                            let ety = types.get(elem_tids[ti])
+                                            if !ety.name.is_empty() && ety.name != "Any" {
+                                                self.set_active_var_tid(
+                                                    sp.name,
+                                                    elem_tids[ti],
+                                                    types
+                                                )
+                                                env.set(
+                                                    sp.name,
+                                                    self.initial_interval_for_ty(ety, types)
+                                                )
+                                                let eu = unwrap_underlying_int_head_name(
+                                                    arena,
+                                                    types,
+                                                    ety.name,
+                                                    0
+                                                )
+                                                let ei_int = ety.is_int_scalar()
+                                                    || is_scalar_int_type_head(eu, types)
+                                                let ei_i64 = eu == "Int" || eu == "Int64"
+                                                    || (eu.is_empty() && ety.kind.match(TyKind.TyInt | TyKind.TyInt64))
+                                                let ei_non = ety.kind.is_float_scalar()
+                                                env.record_var_type_tags(
+                                                    sp.name,
+                                                    ei_int,
+                                                    ei_i64,
+                                                    false,
+                                                    ei_non
+                                                )
+                                                if self.is_unoverridden_nominal_raw_fast(ety.name, types) {
+                                                    env.add_nominal_raw_var(sp.name)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                ti = v_inc(ti)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        if len(st.else_body) > 0 {
+            var else_env = pre_bind_env.clone_env()
+            discard self.eval_stmt_list(arena, st.else_body, else_env, types, v_inc(depth))
+            if !stmt_list_diverges_all_paths(arena, st.else_body, 0) && !else_env.is_unreachable() {
+                let el_locals = collect_block_local_decls(arena, st.else_body)
+                let el_writes = collect_outer_write_paths_stmts(arena, st.else_body, [], 0)
+                var else_out = pre_bind_env.clone_env()
+                else_out.commit_block_scope(else_env, el_locals, el_writes)
+                env = env.join(else_out)
+            } else if st.pat.is_some() {
+                self.narrow_let_else_pat(arena, st.pat, st.expr, pre_bind_env, env, types)
+            }
+        } else if st.pat.is_some() {
+            self.narrow_let_else_pat(arena, st.pat, st.expr, pre_bind_env, env, types)
+        }
+    }
+}

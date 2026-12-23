@@ -1,0 +1,1199 @@
+// packages/taut-compiler/verify/generic_bind.taut
+// Wave L1-Part B: Unified Generic Instantiation, Defaulting vs Inference Precedence (Rule 2),
+// Declaration-Site Generic Default Non-Circularity, and Canonical Generic Type Identity (Rule 4).
+//
+// Canonical Equivalence Table enforced by construction:
+//   - EQUAL:    Matrix[3, 4] == Matrix[3, 4, Float32] == Matrix[3, 4, DType = Float32]
+//   - EQUAL:    Matrix[3, 4, Float16] == Matrix[3, 4, DType = Float16]
+//   - DISTINCT: Matrix[3, 4] (Float32) != Matrix[3, 4, DType = Float16] != Matrix[3, 4, DType = BFloat16]
+//
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Metadata for a generic type declaration (`record`, `enum`, `type`/`alias`) indexed on `TypeTable`.
+pub record GenericDeclEntry {
+    pub name    Text
+    pub kind    TyKind
+    pub base_ty SemTypeId
+    pub decl_id syntax.DeclId
+}
+
+/// One substitution entry binding a generic parameter `name` to a canonical string key + `SemTypeId`.
+pub record GenericSubstEntry {
+    pub name      Text
+    pub kind      syntax.ParamKind
+    pub canon_key Text
+    pub ty_id     SemTypeId
+}
+
+pub record GenericSubst {
+    pub entries List[GenericSubstEntry]
+}
+
+impl GenericSubst {
+    pub pure fn empty() GenericSubst {
+        GenericSubst { entries = [] }
+    }
+
+    pub pure fn find(self, name Text) Option[GenericSubstEntry] {
+        var i = 0
+        while i < len(self.entries) {
+            if self.entries[i].name == name {
+                return Some(self.entries[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn set(inout self, name Text, kind syntax.ParamKind, canon_key Text, ty_id SemTypeId) {
+        var i = 0
+        while i < len(self.entries) {
+            if self.entries[i].name == name {
+                self.entries[i] = GenericSubstEntry {
+                    name = name
+                    kind = kind
+                    canon_key = canon_key
+                    ty_id = ty_id
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.entries.push(GenericSubstEntry {
+                name = name
+                kind = kind
+                canon_key = canon_key
+                ty_id = ty_id
+        })
+    }
+}
+
+/// Strips `[...]` generic suffix from a canonical instantiated type name (`"Matrix[3, 4, Float32]"` -> `"Matrix"`).
+pub pure fn strip_generic_inst_args(name Text) Text {
+    match name.find("[") {
+        Some(pos) => if pos > 0 { name.slice(0, pos) } else { name }
+        None => name
+    }
+}
+
+/// Splits top-level comma-separated arguments inside `Name[arg0, arg1, ...]`, returning `[]` if non-generic.
+pub pure fn split_canonical_generic_args(canon_name Text) List[Text] {
+    var out List[Text] = []
+    let open = match canon_name.find("[") {
+        Some(p) => p
+        None => { return out }
+    }
+    let n = canon_name.len()
+    if open + 1 >= n || canon_name.byte_at(v_dec(n)) != b']' {
+        return out
+    }
+    let inner = canon_name.slice(v_inc(open), v_dec(n))
+    let in_len = inner.len()
+    var depth = 0
+    var start = 0
+    var i = 0
+    while i <= in_len {
+        let at_end = i == in_len
+        var hit = at_end
+        if !at_end {
+            let ch = inner.byte_at(i)
+            if ch == b'[' || ch == b'(' {
+                depth = v_inc(depth)
+            } else if (ch == b']' || ch == b')') && depth > 0 {
+                depth = v_dec(depth)
+            } else if ch == b',' && depth == 0 {
+                hit = true
+            }
+        }
+        if hit {
+            if start >= 0 && i > start && i <= in_len {
+                out.push(inner.slice(start, i).trim())
+            } else {
+                out.push("")
+            }
+            start = v_inc(i)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Collects all named type references inside `tid` for declaration-site generic default cycle detection.
+pure fn collect_type_id_names(arena syntax.AstArena, tid syntax.TypeId, inout out List[Text], depth Int) {
+    if depth > 16 || !tid.is_some() {
+        return
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return
+    }
+    let tn = arena.types[idx]
+    if !tn.name.is_empty() && !list_has_text(out, tn.name) {
+        out.push(tn.name)
+    }
+    var i = 0
+    while i < len(tn.args) {
+        collect_type_id_names(arena, tn.args[i], out, v_inc(depth))
+        i = v_inc(i)
+    }
+    var gi = 0
+    while gi < len(tn.generic_args) {
+        collect_type_id_names(arena, tn.generic_args[gi].ty, out, v_inc(depth))
+        collect_default_expr_idents(arena, tn.generic_args[gi].const_expr, out, v_inc(depth))
+        gi = v_inc(gi)
+    }
+    collect_type_id_names(arena, tn.ret_ty, out, v_inc(depth))
+    collect_default_expr_idents(arena, tn.arr_len, out, v_inc(depth))
+}
+
+impl TypeTable {
+    /// Registers a generic type declaration (`record`, `enum`, `type`/`alias`) for canonical instantiation.
+    pub pure fn register_generic_decl(
+        inout self,
+        name Text,
+        kind TyKind,
+        base_ty SemTypeId,
+        decl_id syntax.DeclId
+    ) {
+        var i = 0
+        while i < len(self.generic_decls) {
+            if self.generic_decls[i].name == name {
+                self.generic_decls[i] = GenericDeclEntry {
+                    name = name
+                    kind = kind
+                    base_ty = base_ty
+                    decl_id = decl_id
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.generic_decls.push(GenericDeclEntry {
+                name = name
+                kind = kind
+                base_ty = base_ty
+                decl_id = decl_id
+        })
+    }
+
+    pub pure fn find_generic_decl(self, name Text) Option[GenericDeclEntry] {
+        var i = 0
+        while i < len(self.generic_decls) {
+            if self.generic_decls[i].name == name {
+                return Some(self.generic_decls[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Interns a canonical generic type instantiation (`"Matrix[3, 4, Float32]"`).
+    /// Equal canonical names ALWAYS return the exact same `SemTypeId`; distinct names return distinct IDs!
+    pub pure fn intern_generic_inst(
+        inout self,
+        base_kind TyKind,
+        canonical_name Text,
+        base_ty SemTypeId
+    ) SemTypeId {
+        var i = 0
+        while i < len(self.types) {
+            let t = self.types[i]
+            if !t.has_ref && t.kind.tag() == base_kind.tag() && t.name == canonical_name {
+                return t.id
+            }
+            i = v_inc(i)
+        }
+        let id = SemTypeId.from(len(self.types))
+        self.types.push(Ty {
+                id = id
+                kind = base_kind
+                name = canonical_name
+                elem = base_ty
+                extra = SemTypeId.from(0)
+                has_ref = false
+                ref_lo = VERIFY_I64_MIN
+                ref_hi = VERIFY_I64_MAX
+        })
+        id
+    }
+}
+
+impl Resolver {
+    /// Checks declaration-site generic parameter defaults for self-circular or forward references (`E0201`).
+    pub pure fn check_generic_decl_defaults(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        var gi = 0
+        while gi < len(d.generic_params) {
+            let gp = d.generic_params[gi]
+            if gp.has_def {
+                var refs List[Text] = []
+                if gp.def_type.is_some() {
+                    collect_type_id_names(arena, gp.def_type, refs, 0)
+                }
+                if gp.def_expr.is_some() {
+                    collect_default_expr_idents(arena, gp.def_expr, refs, 0)
+                }
+                var ri = 0
+                while ri < len(refs) {
+                    let rname = refs[ri]
+                    var gj = gi
+                    while gj < len(d.generic_params) {
+                        if d.generic_params[gj].name == rname {
+                            let msg = if gj == gi {
+                                "default for generic parameter `" ++ gp.name ++ "` of `" ++ d.name
+                                    ++ "` cannot reference itself (circular default)"
+                            } else {
+                                "default for generic parameter `" ++ gp.name ++ "` of `" ++ d.name
+                                    ++ "` cannot reference later generic parameter `" ++ rname ++ "`"
+                            }
+                            self.add_diag(
+                                DiagCode.E0201,
+                                msg,
+                                "generic defaults may reference only earlier generic parameters in declaration order",
+                                gp.span
+                            )
+                            break
+                        }
+                        gj = v_inc(gj)
+                    }
+                    ri = v_inc(ri)
+                }
+            }
+            gi = v_inc(gi)
+        }
+    }
+
+    /// Evaluates a const generic expression/identifier into its canonical string key (e.g. `"3"`, `"-1"`),
+    /// resolving preceding const generic params in `subst` and module `const` declarations.
+    pure fn eval_const_generic_arg_key(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        subst GenericSubst
+    ) Option[Text] {
+        if !eid.is_some() {
+            return None
+        }
+        match eval_const_int_expr(arena, eid, 0) {
+            Some(v) => { return Some(text.from_int(v)) }
+            None => {}
+        }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match subst.find(en.text) {
+                        Some(se) => { return Some(se.canon_key) }
+                        None => {}
+                    }
+                    let cinit = self.find_const_init(en.text)
+                    if cinit.is_some() {
+                        match eval_const_int_expr(arena, cinit, 0) {
+                            Some(cv) => { return Some(text.from_int(cv)) }
+                            None => {}
+                        }
+                    }
+                    return Some(en.text)
+                }
+                if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                    return Some(en.text)
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Resolves a single `GenericArgNode` against a formal `GenericParamNode` (validating Const vs Type kind!).
+    pure fn resolve_single_generic_arg(
+        inout self,
+        arena syntax.AstArena,
+        gp syntax.GenericParamNode,
+        ga syntax.GenericArgNode,
+        subst GenericSubst,
+        sp syntax.Span
+    ) Result[(Text, SemTypeId), Bool] {
+        match gp.kind {
+            syntax.GenericParamKind.GpConst => {
+                match ga.kind {
+                    syntax.GenericArgKind.GaConst => {
+                        match self.eval_const_generic_arg_key(arena, ga.const_expr, subst) {
+                            Some(ck) => { return Ok((ck, self.types.ty_int())) }
+                            None => {
+                                let txt = syntax.SyntaxFmt.type_to_text(arena, ga.ty)
+                                return Ok((txt, self.types.ty_int()))
+                            }
+                        }
+                    }
+                    syntax.GenericArgKind.GaType => {
+                        // Identifier const generic arg (`M` or module `const N`), OR type-into-const error!
+                        let tidx = ga.ty.raw() - 1
+                        if tidx >= 0 && tidx < len(arena.types) {
+                            let tn = arena.types[tidx]
+                            if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && len(tn.args) == 0
+                                && len(tn.generic_args) == 0 {
+                                match subst.find(tn.name) {
+                                    Some(se) => {
+                                        if se.kind.tag() == syntax.ParamKind.PkConst.tag() {
+                                            return Ok((se.canon_key, self.types.ty_int()))
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                let cinit = self.find_const_init(tn.name)
+                                if cinit.is_some() {
+                                    match eval_const_int_expr(arena, cinit, 0) {
+                                        Some(cv) => { return Ok((text.from_int(cv), self.types.ty_int())) }
+                                        None => {}
+                                    }
+                                }
+                                match parse_int_lit(tn.name) {
+                                    Some(iv) => { return Ok((text.from_int(iv), self.types.ty_int())) }
+                                    None => {}
+                                }
+                                // Reject concrete type names (e.g. `Float16`, `Int`, `Text`, records/enums) in const slot!
+                                if self.types.is_known_type_name(tn.name) {
+                                    self.add_diag(
+                                        DiagCode.E0205,
+                                        "const generic parameter `" ++ gp.name ++ "` expects a const value, found type `" ++ tn.name ++ "`",
+                                        "pass a const value or pass named type arguments explicitly (e.g. `DType = " ++ tn.name ++ "`)",
+                                        sp
+                                    )
+                                    return Err(false)
+                                }
+                                return Ok((tn.name, self.types.ty_int()))
+                            }
+                        }
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "const generic parameter `" ++ gp.name ++ "` expects a const value, found type `"
+                            ++ syntax.SyntaxFmt.type_to_text(arena, ga.ty) ++ "`",
+                            "",
+                            sp
+                        )
+                        Err(false)
+                    }
+                    syntax.GenericArgKind.GaPackSpread => {
+                        let txt = syntax.SyntaxFmt.type_to_text(arena, ga.ty)
+                        Ok(("..." ++ txt, self.types.ty_unknown()))
+                    }
+                    syntax.GenericArgKind.GaComptimeSplice => Ok(("_", self.types.ty_unknown()))
+                }
+            }
+            syntax.GenericParamKind.GpType | syntax.GenericParamKind.GpEffect => {
+                match ga.kind {
+                    syntax.GenericArgKind.GaConst => {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "type generic parameter `" ++ gp.name ++ "` expects a type argument, found const value",
+                            "",
+                            sp
+                        )
+                        Err(false)
+                    }
+                    syntax.GenericArgKind.GaType => {
+                        let (ck, tid) = self.canonicalize_type_under_subst(arena, ga.ty, subst, 0)
+                        Ok((ck, tid))
+                    }
+                    syntax.GenericArgKind.GaPackSpread => {
+                        let (ck, tid) = self.canonicalize_type_under_subst(arena, ga.ty, subst, 0)
+                        Ok(("..." ++ ck, tid))
+                    }
+                    syntax.GenericArgKind.GaComptimeSplice => Ok(("_", self.types.ty_unknown()))
+                }
+            }
+        }
+    }
+
+    /// Canonicalizes an AST `TypeId` under `subst` into `(canonical_key, SemTypeId)`, applying
+    /// declared defaults for generic records/enums/aliases (Rule 4) and unfolding transparent aliases!
+    pub pure fn canonicalize_type_under_subst(
+        inout self,
+        arena syntax.AstArena,
+        tid syntax.TypeId,
+        subst GenericSubst,
+        depth Int
+    ) (Text, SemTypeId) {
+        if depth > 16 || !tid.is_some() {
+            return ("Any", self.types.ty_unknown())
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return ("Any", self.types.ty_unknown())
+        }
+        let tn = arena.types[idx]
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                // 1. Check substitution map for generic type/const parameter
+                if len(tn.args) == 0 && len(tn.generic_args) == 0 {
+                    match subst.find(tn.name) {
+                        Some(se) => { return (se.canon_key, se.ty_id) }
+                        None => {}
+                    }
+                }
+                // 2. Unfold transparent `alias` (non-nominal `is_distinct == false`) for canonical type identity
+                match self.types.find_distinct(tn.name) {
+                    Some(di) => {
+                        if !di.is_distinct && !di.has_bounds && len(tn.args) == 0 && len(tn.generic_args) == 0 {
+                            let bt = self.types.get(di.base_ty)
+                            if bt.kind.tag() != TyKind.TyUnknown.tag() {
+                                return (bt.display_name(), di.base_ty)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                // 3. Built-in generic containers
+                if tn.name == "List" && len(tn.args) >= 1 {
+                    let (ek, etid) = self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
+                    let cid = self.types.intern_compound(TyKind.TyList, "List", etid, self.types.ty_unknown())
+                    return ("List[" ++ ek ++ "]", cid)
+                }
+                if tn.name == "Option" && len(tn.args) >= 1 {
+                    let (ek, etid) = self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
+                    let cid = self.types.intern_compound(TyKind.TyOption, "Option", etid, self.types.ty_unknown())
+                    return ("Option[" ++ ek ++ "]", cid)
+                }
+                if tn.name == "Result" && len(tn.args) >= 2 {
+                    let (ok_k, ok_t) = self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
+                    let (er_k, er_t) = self.canonicalize_type_under_subst(arena, tn.args[1], subst, v_inc(depth))
+                    let cid = self.types.intern_compound(TyKind.TyResult, "Result", ok_t, er_t)
+                    return ("Result[" ++ ok_k ++ ", " ++ er_k ++ "]", cid)
+                }
+                if tn.name.match("Wrapping" | "Saturating" | "ModInt") {
+                    return self.resolve_alg_type_node(arena, tn, subst, v_inc(depth))
+                }
+                // 4. User generic `record` / `enum` / `type` / `alias` with structured `generic_params`!
+                let gargs = if len(tn.generic_args) > 0 {
+                    tn.generic_args
+                } else {
+                    Resolver.synth_generic_args_from_types(arena, tn.args)
+                }
+                match self.types.find_generic_decl(tn.name) {
+                    Some(gde) => {
+                        if len(gargs) > 0 {
+                            match arena_get_decl(arena, gde.decl_id) {
+                                Some(gd) => {
+                                    if len(gd.generic_params) > 0 {
+                                        return self.instantiate_generic_type_decl(
+                                            arena, gde, gd, gargs, subst, tn.span, v_inc(depth)
+                                        )
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                let base_tid = self.types.resolve_ast_type(arena, tid)
+                let base_name = if base_tid.raw() > 0 {
+                    self.types.get(base_tid).display_name()
+                } else {
+                    tn.name
+                }
+                (base_name, base_tid)
+            }
+            syntax.TypeKind.TyTuple => {
+                let b = text.TextBuilder.new()
+                b.push("(")
+                var e0 = self.types.ty_unknown()
+                var e1 = self.types.ty_unknown()
+                var ti = 0
+                while ti < len(tn.args) {
+                    if ti > 0 { b.push(", ") }
+                    let (ek, et) = self.canonicalize_type_under_subst(arena, tn.args[ti], subst, v_inc(depth))
+                    b.push(ek)
+                    if ti == 0 { e0 = et }
+                    if ti == 1 { e1 = et }
+                    ti = v_inc(ti)
+                }
+                b.push(")")
+                let cid = self.types.intern_compound(TyKind.TyTuple, "Tuple", e0, e1)
+                (b.finish(), cid)
+            }
+            syntax.TypeKind.TyArray => {
+                let (ek, et) = if len(tn.args) >= 1 {
+                    self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
+                } else {
+                    ("Any", self.types.ty_unknown())
+                }
+                let lk = self.eval_const_generic_arg_key(arena, tn.arr_len, subst) ?? "_"
+                let cid = self.types.intern_compound(TyKind.TyList, "Array", et, self.types.ty_unknown())
+                ("[" ++ ek ++ "; " ++ lk ++ "]", cid)
+            }
+            syntax.TypeKind.TyFn => ("Fn", self.types.intern_compound(TyKind.TyFn, "Fn", self.types.ty_unknown(), self.types.ty_unknown()))
+            syntax.TypeKind.TyDyn => ("dyn " ++ tn.name, self.types.ty_unknown())
+            syntax.TypeKind.TyInferred => ("_", self.types.ty_unknown())
+        }
+    }
+
+    pure fn synth_generic_args_from_types(arena syntax.AstArena, tids List[syntax.TypeId]) List[syntax.GenericArgNode] {
+        var out List[syntax.GenericArgNode] = []
+        var i = 0
+        while i < len(tids) {
+            let tid = tids[i]
+            let tidx = tid.raw() - 1
+            let sp = if tid.is_some() && tidx >= 0 && tidx < len(arena.types) {
+                arena.types[tidx].span
+            } else {
+                syntax.Span.zero()
+            }
+            out.push(syntax.GenericArgNode {
+                    label = None
+                    kind = syntax.GenericArgKind.GaType
+                    ty = tid
+                    const_expr = syntax.ExprId.none()
+                    span = sp
+            })
+            i = v_inc(i)
+        }
+        out
+    }
+
+    /// Instantiates a generic type declaration (`Matrix[3, 4]`, `Matrix[3, 4, DType = Float16]`,
+    /// `Tensor[3, 4, DType = Float16]`) using the shared `syntax.CallParamBinder` engine, applying
+    /// defaults in declaration order and interning the exact canonical `SemTypeId` (Rule 4).
+    pub pure fn instantiate_generic_type_decl(
+        inout self,
+        arena syntax.AstArena,
+        gde GenericDeclEntry,
+        gd syntax.DeclNode,
+        gargs List[syntax.GenericArgNode],
+        outer_subst GenericSubst,
+        sp syntax.Span,
+        depth Int
+    ) (Text, SemTypeId) {
+        if depth > 16 {
+            return (gde.name, gde.base_ty)
+        }
+        let plan = match syntax.CallParamBinder.bind_generic_args(gd, gargs, false) {
+            Ok(p) => p
+            Err(be) => {
+                self.add_diag(
+                    DiagCode.E0202,
+                    "invalid generic arguments for `" ++ gd.name ++ "`: " ++ be.message,
+                    "check positional, variadic, `, *,` keyword-only, and required generic parameters",
+                    sp
+                )
+                return (gd.name, self.types.ty_error())
+            }
+        }
+        var local_subst = outer_subst
+        var slot_keys List[Text] = []
+        var si = 0
+        while si < len(plan.slots) && si < len(gd.generic_params) {
+            let gp = gd.generic_params[si]
+            let sl = plan.slots[si]
+            let pkind = match gp.kind {
+                syntax.GenericParamKind.GpType => syntax.ParamKind.PkType
+                syntax.GenericParamKind.GpConst => syntax.ParamKind.PkConst
+                syntax.GenericParamKind.GpEffect => syntax.ParamKind.PkEffect
+            }
+            match sl.source {
+                syntax.SlotSourceKind.SrcExplicit => {
+                    let ai = sl.arg_index
+                    if ai >= 0 && ai < len(gargs) {
+                        match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp) {
+                            Ok((ck, ctid)) => {
+                                slot_keys.push(ck)
+                                local_subst.set(gp.name, pkind, ck, ctid)
+                            }
+                            Err(_) => {
+                                return (gd.name, self.types.ty_error())
+                            }
+                        }
+                    } else {
+                        slot_keys.push("_")
+                    }
+                }
+                syntax.SlotSourceKind.SrcPack => {
+                    let pb = text.TextBuilder.new()
+                    pb.push("(")
+                    var pi = 0
+                    while pi < len(sl.pack_indices) {
+                        let ai = sl.pack_indices[pi]
+                        if pi > 0 { pb.push(", ") }
+                        if ai >= 0 && ai < len(gargs) {
+                            match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp) {
+                                Ok((ck, _)) => { pb.push(ck) }
+                                Err(_) => {
+                                    discard pb.finish()
+                                    return (gd.name, self.types.ty_error())
+                                }
+                            }
+                        }
+                        pi = v_inc(pi)
+                    }
+                    pb.push(")")
+                    let pk = pb.finish()
+                    slot_keys.push(pk)
+                    local_subst.set(gp.name, pkind, pk, self.types.ty_unknown())
+                }
+                syntax.SlotSourceKind.SrcDefault => {
+                    if gp.kind.tag() == syntax.GenericParamKind.GpConst.tag() {
+                        let ck = match self.eval_const_generic_arg_key(arena, gp.def_expr, local_subst) {
+                            Some(k) => k
+                            None => if gp.def_type.is_some() {
+                                syntax.SyntaxFmt.type_to_text(arena, gp.def_type)
+                            } else {
+                                "_"
+                            }
+                        }
+                        slot_keys.push(ck)
+                        local_subst.set(gp.name, pkind, ck, self.types.ty_int())
+                    } else {
+                        let (ck, ctid) = self.canonicalize_type_under_subst(
+                            arena, gp.def_type, local_subst, v_inc(depth)
+                        )
+                        slot_keys.push(ck)
+                        local_subst.set(gp.name, pkind, ck, ctid)
+                    }
+                }
+                syntax.SlotSourceKind.SrcUnbound => {
+                    slot_keys.push("_")
+                }
+            }
+            si = v_inc(si)
+        }
+        let cb = text.TextBuilder.new()
+        cb.push(gd.name)
+        cb.push("[")
+        var ki = 0
+        while ki < len(slot_keys) {
+            if ki > 0 { cb.push(", ") }
+            cb.push(slot_keys[ki])
+            ki = v_inc(ki)
+        }
+        cb.push("]")
+        let canon_name = cb.finish()
+        let inst_tid = self.types.intern_generic_inst(gde.kind, canon_name, gde.base_ty)
+        (canon_name, inst_tid)
+    }
+
+    /// Resolves an AST `TypeId` using full canonical generic instantiation (Rule 4).
+    pub pure fn resolve_ast_type_in_resolver(inout self, arena syntax.AstArena, tid syntax.TypeId) SemTypeId {
+        if !tid.is_some() {
+            return self.types.ty_unknown()
+        }
+        let (_, sem_id) = self.canonicalize_type_under_subst(arena, tid, GenericSubst.empty(), 0)
+        sem_id
+    }
+
+    /// Strict type equality check for generic type parameter inference conflict detection (Rule 2):
+    /// distinguishes `Int` vs `Text`, `Bool` vs `Int`, `Matrix[3, 4, Float32]` vs `Matrix[3, 4, Float16]`,
+    /// while treating `Any`/`Error` as non-conflicting.
+    pure fn generic_inferred_types_match(self, prev_key Text, prev_ty SemTypeId, cur_key Text, cur_ty SemTypeId) Bool {
+        if prev_key == "Any" || cur_key == "Any" || prev_key == "_" || cur_key == "_" {
+            return true
+        }
+        let pt = self.types.get(prev_ty)
+        let ct = self.types.get(cur_ty)
+        if pt.kind.tag() == TyKind.TyUnknown.tag() || ct.kind.tag() == TyKind.TyUnknown.tag()
+            || pt.kind.tag() == TyKind.TyError.tag() || ct.kind.tag() == TyKind.TyError.tag() {
+            return prev_key == cur_key || prev_key == "Any" || cur_key == "Any"
+        }
+        if prev_key == cur_key {
+            return true
+        }
+        // Distinct named float widths (`Float16` vs `BFloat16` vs `Float32`) MUST NOT silently unify!
+        if pt.kind.is_float_scalar() && ct.kind.is_float_scalar() {
+            return false
+        }
+        self.types_compatible(prev_ty, cur_ty)
+    }
+
+    /// Resolves a record literal `Matrix[3, 4] { ... }` or `mod.Matrix[3, 4] { ... }` (including
+    /// `, *,` keyword-only validation and canonical generic `SemTypeId` interning!).
+    pub pure fn check_generic_record_lit_type(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode
+    ) (Text, SemTypeId) {
+        var base_name = en.text
+        var gargs = en.generic_args
+        if base_name.is_empty() && en.lhs.is_some() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        || ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                        base_name = ln.text
+                        if len(gargs) == 0 {
+                            gargs = ln.generic_args
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if len(gargs) > 0 {
+            match self.types.find_generic_decl(base_name) {
+                Some(gde) => {
+                    match arena_get_decl(arena, gde.decl_id) {
+                        Some(gd) => {
+                            if len(gd.generic_params) > 0 {
+                                let (_, inst_tid) = self.instantiate_generic_type_decl(
+                                    arena, gde, gd, gargs, GenericSubst.empty(), en.span, 0
+                                )
+                                return (base_name, inst_tid)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        (base_name, self.types.ty_unknown())
+    }
+
+    /// Structurally unifies a formal AST type `formal_tid` against an actual `SemTypeId` to infer
+    /// unbound generic parameters in `subst`, reporting fail-closed `E0205` on inference conflicts
+    /// (Rule 2: NEVER masks an inference conflict with a declared default!).
+    pure fn unify_generic_param_from_ty(
+        inout self,
+        arena syntax.AstArena,
+        fn_name Text,
+        gparams List[syntax.GenericParamNode],
+        formal_tid syntax.TypeId,
+        actual_tid SemTypeId,
+        inout subst GenericSubst,
+        inout had_conflict Bool,
+        sp syntax.Span,
+        depth Int
+    ) {
+        if depth > 12 || !formal_tid.is_some() {
+            return
+        }
+        let at = self.types.get(actual_tid)
+        if at.kind.tag() == TyKind.TyUnknown.tag() || at.kind.tag() == TyKind.TyError.tag() {
+            return
+        }
+        let fidx = formal_tid.raw() - 1
+        if fidx < 0 || fidx >= len(arena.types) {
+            return
+        }
+        let ftn = arena.types[fidx]
+        if ftn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+            return
+        }
+        // 1. Direct match against a generic type parameter `T`
+        if len(ftn.args) == 0 && len(ftn.generic_args) == 0 {
+            var gi = 0
+            while gi < len(gparams) {
+                if gparams[gi].name == ftn.name && gparams[gi].kind.tag() == syntax.GenericParamKind.GpType.tag() {
+                    let cur_key = at.display_name()
+                    match subst.find(ftn.name) {
+                        Some(prev) => {
+                            if !self.generic_inferred_types_match(prev.canon_key, prev.ty_id, cur_key, actual_tid) {
+                                had_conflict = true
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "generic type inference conflict for `" ++ ftn.name ++ "` in call to `"
+                                    ++ fn_name ++ "`: inferred conflicting types `" ++ prev.canon_key
+                                    ++ "` and `" ++ cur_key ++ "`",
+                                    "pass matching argument types or specify `[" ++ ftn.name ++ " = ...]` explicitly",
+                                    sp
+                                )
+                            }
+                        }
+                        None => {
+                            subst.set(ftn.name, syntax.ParamKind.PkType, cur_key, actual_tid)
+                        }
+                    }
+                    return
+                }
+                gi = v_inc(gi)
+            }
+        }
+        // 2. Built-in container recursion (`List[T]`, `Option[T]`, `Result[T, E]`)
+        if ftn.name == "List" && at.kind.tag() == TyKind.TyList.tag() && len(ftn.args) >= 1 {
+            self.unify_generic_param_from_ty(
+                arena, fn_name, gparams, ftn.args[0], at.elem, subst, had_conflict, sp, v_inc(depth)
+            )
+            return
+        }
+        if ftn.name == "Option" && at.kind.tag() == TyKind.TyOption.tag() && len(ftn.args) >= 1 {
+            self.unify_generic_param_from_ty(
+                arena, fn_name, gparams, ftn.args[0], at.elem, subst, had_conflict, sp, v_inc(depth)
+            )
+            return
+        }
+        if ftn.name == "Result" && at.kind.tag() == TyKind.TyResult.tag() {
+            if len(ftn.args) >= 1 {
+                self.unify_generic_param_from_ty(
+                    arena, fn_name, gparams, ftn.args[0], at.elem, subst, had_conflict, sp, v_inc(depth)
+                )
+            }
+            if len(ftn.args) >= 2 {
+                self.unify_generic_param_from_ty(
+                    arena, fn_name, gparams, ftn.args[1], at.extra, subst, had_conflict, sp, v_inc(depth)
+                )
+            }
+            return
+        }
+        // 3. Instantiated generic record/enum (`Matrix[M, N, DType]` vs `"Matrix[3, 4, Float16]"`)
+        let actual_head = strip_generic_inst_args(at.name)
+        if actual_head == ftn.name && at.name.contains("[") {
+            let actual_parts = split_canonical_generic_args(at.name)
+            var ai = 0
+            while ai < len(ftn.args) && ai < len(actual_parts) {
+                let fa_idx = ftn.args[ai].raw() - 1
+                if fa_idx >= 0 && fa_idx < len(arena.types) {
+                    let fan = arena.types[fa_idx]
+                    if fan.kind.tag() == syntax.TypeKind.TyNamed.tag() && len(fan.args) == 0 {
+                        var gi = 0
+                        while gi < len(gparams) {
+                            if gparams[gi].name == fan.name {
+                                let pk = match gparams[gi].kind {
+                                    syntax.GenericParamKind.GpType => syntax.ParamKind.PkType
+                                    syntax.GenericParamKind.GpConst => syntax.ParamKind.PkConst
+                                    syntax.GenericParamKind.GpEffect => syntax.ParamKind.PkEffect
+                                }
+                                let p_str = actual_parts[ai]
+                                let p_tid = if pk.tag() == syntax.ParamKind.PkConst.tag() {
+                                    self.types.ty_int()
+                                } else {
+                                    self.types.lookup_named_type(p_str)
+                                }
+                                match subst.find(fan.name) {
+                                    Some(prev) => {
+                                        if prev.canon_key != p_str {
+                                            had_conflict = true
+                                            self.add_diag(
+                                                DiagCode.E0205,
+                                                "generic inference conflict for `" ++ fan.name ++ "` in call to `"
+                                                ++ fn_name ++ "`: `" ++ prev.canon_key ++ "` vs `" ++ p_str ++ "`",
+                                                "",
+                                                sp
+                                            )
+                                        }
+                                    }
+                                    None => {
+                                        subst.set(fan.name, pk, p_str, p_tid)
+                                    }
+                                }
+                                break
+                            }
+                            gi = v_inc(gi)
+                        }
+                    }
+                }
+                ai = v_inc(ai)
+            }
+        }
+    }
+
+    /// Rule 2 Generic Function Call Resolver (strict 3-step precedence):
+    ///   1. Bind explicit generic arguments via `CallParamBinder.bind_generic_args(..., allow_infer = true)`
+    ///   2. Infer remaining unbound params from value arguments + expected return type (fail closed on conflict!)
+    ///   3. Apply declared defaults ONLY to generic params still undetermined (NEVER mask a conflict!)
+    /// Returns substituted return `SemTypeId` (or `base_ret_ty` if non-generic).
+    pub pure fn resolve_generic_call_site(
+        inout self,
+        arena syntax.AstArena,
+        fd syntax.DeclNode,
+        param_offset Int,
+        call_gargs List[syntax.GenericArgNode],
+        val_plan syntax.BindingPlan,
+        arg_tys List[SemTypeId],
+        expected_ret_ty SemTypeId,
+        base_ret_ty SemTypeId,
+        sp syntax.Span
+    ) SemTypeId {
+        if len(fd.generic_params) == 0 {
+            return base_ret_ty
+        }
+        // Step 1: Bind explicit generic args (enforcing `, *,`, unknown names, duplicates, pos-after-named!)
+        let gplan = match syntax.CallParamBinder.bind_generic_args(fd, call_gargs, true) {
+            Ok(p) => p
+            Err(be) => {
+                self.add_diag(
+                    DiagCode.E0202,
+                    "invalid generic arguments for `" ++ fd.name ++ "`: " ++ be.message,
+                    "check positional, variadic, `, *,` keyword-only, and named generic parameters",
+                    sp
+                )
+                return self.types.ty_error()
+            }
+        }
+        var subst = GenericSubst.empty()
+        var si = 0
+        while si < len(gplan.slots) && si < len(fd.generic_params) {
+            let gp = fd.generic_params[si]
+            let sl = gplan.slots[si]
+            let pk = match gp.kind {
+                syntax.GenericParamKind.GpType => syntax.ParamKind.PkType
+                syntax.GenericParamKind.GpConst => syntax.ParamKind.PkConst
+                syntax.GenericParamKind.GpEffect => syntax.ParamKind.PkEffect
+            }
+            match sl.source {
+                syntax.SlotSourceKind.SrcExplicit => {
+                    let ai = sl.arg_index
+                    if ai >= 0 && ai < len(call_gargs) {
+                        match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp) {
+                            Ok((ck, ctid)) => { subst.set(gp.name, pk, ck, ctid) }
+                            Err(_) => { return self.types.ty_error() }
+                        }
+                    }
+                }
+                syntax.SlotSourceKind.SrcPack => {
+                    let pb = text.TextBuilder.new()
+                    pb.push("(")
+                    var pi = 0
+                    while pi < len(sl.pack_indices) {
+                        let ai = sl.pack_indices[pi]
+                        if pi > 0 { pb.push(", ") }
+                        if ai >= 0 && ai < len(call_gargs) {
+                            match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp) {
+                                Ok((ck, _)) => { pb.push(ck) }
+                                Err(_) => {
+                                    discard pb.finish()
+                                    return self.types.ty_error()
+                                }
+                            }
+                        }
+                        pi = v_inc(pi)
+                    }
+                    pb.push(")")
+                    subst.set(gp.name, pk, pb.finish(), self.types.ty_unknown())
+                }
+                syntax.SlotSourceKind.SrcDefault | syntax.SlotSourceKind.SrcUnbound => {}
+            }
+            si = v_inc(si)
+        }
+
+        // Step 2: Infer remaining unbound generic params from value arguments + expected return type
+        var had_conflict = false
+        let off = if param_offset < 0 { 0 } else { param_offset }
+        var vi = 0
+        while vi < len(val_plan.slots) {
+            let vsl = val_plan.slots[vi]
+            let fp_idx = off + vi
+            if vsl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
+                && vsl.arg_index >= 0 && vsl.arg_index < len(arg_tys)
+                && fp_idx >= 0 && fp_idx < len(fd.params) {
+                self.unify_generic_param_from_ty(
+                    arena,
+                    fd.name,
+                    fd.generic_params,
+                    fd.params[fp_idx].ty,
+                    arg_tys[vsl.arg_index],
+                    subst,
+                    had_conflict,
+                    sp,
+                    0
+                )
+            }
+            vi = v_inc(vi)
+        }
+        if expected_ret_ty.raw() > 0 && fd.ret_ty.is_some() {
+            self.unify_generic_param_from_ty(
+                arena,
+                fd.name,
+                fd.generic_params,
+                fd.ret_ty,
+                expected_ret_ty,
+                subst,
+                had_conflict,
+                sp,
+                0
+            )
+        }
+        if had_conflict {
+            // NEVER mask an inference conflict with a default!
+            return self.types.ty_error()
+        }
+
+        // Step 3: Apply declared defaults ONLY to generic parameters still undetermined!
+        var di = 0
+        while di < len(fd.generic_params) {
+            let gp = fd.generic_params[di]
+            if subst.find(gp.name).is_none() && gp.has_def {
+                let pk = match gp.kind {
+                    syntax.GenericParamKind.GpType => syntax.ParamKind.PkType
+                    syntax.GenericParamKind.GpConst => syntax.ParamKind.PkConst
+                    syntax.GenericParamKind.GpEffect => syntax.ParamKind.PkEffect
+                }
+                if gp.kind.tag() == syntax.GenericParamKind.GpConst.tag() {
+                    let ck = self.eval_const_generic_arg_key(arena, gp.def_expr, subst) ?? "_"
+                    subst.set(gp.name, pk, ck, self.types.ty_int())
+                } else {
+                    let (ck, ctid) = self.canonicalize_type_under_subst(arena, gp.def_type, subst, 0)
+                    subst.set(gp.name, pk, ck, ctid)
+                }
+            }
+            di = v_inc(di)
+        }
+
+        // Step 4: Verify bound value argument types against substituted formal parameter types
+        vi = 0
+        while vi < len(val_plan.slots) {
+            let vsl = val_plan.slots[vi]
+            let fp_idx = off + vi
+            if vsl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
+                && vsl.arg_index >= 0 && vsl.arg_index < len(arg_tys)
+                && fp_idx >= 0 && fp_idx < len(fd.params) && fd.params[fp_idx].ty.is_some() {
+                let (_, exp_ty) = self.canonicalize_type_under_subst(arena, fd.params[fp_idx].ty, subst, 0)
+                if !self.types_compatible(exp_ty, arg_tys[vsl.arg_index]) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "argument `" ++ fd.params[fp_idx].name ++ "` of `" ++ fd.name
+                        ++ "` expects `" ++ self.types.get(exp_ty).display_name()
+                        ++ "`, found `" ++ self.types.get(arg_tys[vsl.arg_index]).display_name() ++ "`",
+                        "",
+                        sp
+                    )
+                }
+            }
+            vi = v_inc(vi)
+        }
+
+        if fd.ret_ty.is_some() {
+            let (_, ret_sem) = self.canonicalize_type_under_subst(arena, fd.ret_ty, subst, 0)
+            if ret_sem.raw() > 0 {
+                return ret_sem
+            }
+        }
+        base_ret_ty
+    }
+
+    /// Unified call-target checker for free functions, module-qualified calls, static methods,
+    /// and instance methods: binds arguments via `bind_callee_call_args`, records `CallBindingEntry`
+    /// in `VerifiedHir`, runs Rule 2 generic call resolution when callee is generic, and validates
+    /// argument types against formal parameter slots.
+    pub pure fn check_bound_call_target(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        callee_name Text,
+        owner_type Text,
+        has_self Bool,
+        decl_id syntax.DeclId,
+        param_names List[Text],
+        param_tys List[SemTypeId],
+        base_ret_ty SemTypeId,
+        call_gargs List[syntax.GenericArgNode],
+        arg_count Int,
+        arg_names List[Text],
+        arg_tys List[SemTypeId],
+        expected_ret_ty SemTypeId,
+        sp syntax.Span
+    ) SemTypeId {
+        let offset = if has_self { 1 } else { 0 }
+        let plan = match bind_callee_call_args(arena, decl_id, param_names, offset, arg_count, arg_names) {
+            Ok(p) => p
+            Err(be) => {
+                self.add_diag(
+                    DiagCode.E0202,
+                    "invalid call to `" ++ callee_name ++ "`: " ++ be.message,
+                    "check positional, `, *,` keyword-only, named, and required parameters",
+                    sp
+                )
+                return base_ret_ty
+            }
+        }
+        self.hir.record_call_binding(
+            CallBindingEntry.from_plan(eid, callee_name, owner_type, has_self, decl_id, plan)
+        )
+        match arena_get_decl(arena, decl_id) {
+            Some(fd) => {
+                if len(fd.generic_params) > 0 {
+                    return self.resolve_generic_call_site(
+                        arena, fd, offset, call_gargs, plan, arg_tys, expected_ret_ty, base_ret_ty, sp
+                    )
+                }
+                if len(call_gargs) > 0 && len(fd.type_params) == 0 {
+                    self.add_diag(
+                        DiagCode.E0202,
+                        "function `" ++ callee_name ++ "` does not accept generic arguments",
+                        "",
+                        sp
+                    )
+                }
+            }
+            None => {}
+        }
+        var si = 0
+        while si < len(plan.slots) {
+            let sl = plan.slots[si]
+            let pi = offset + si
+            if sl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
+                && sl.arg_index >= 0 && sl.arg_index < len(arg_tys)
+                && pi >= 0 && pi < len(param_tys) && pi < len(param_names) {
+                if !self.types_compatible(param_tys[pi], arg_tys[sl.arg_index]) {
+                    if !self.emit_alg_mismatch_if_needed(
+                        param_tys[pi], arg_tys[sl.arg_index],
+                        "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "`", sp
+                    ) {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
+                            ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
+                            ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
+                            "",
+                            sp
+                        )
+                    }
+                }
+            }
+            si = v_inc(si)
+        }
+        base_ret_ty
+    }
+
+    /// Substitutes owner generic parameters (e.g. `T -> UInt8` for `Span[UInt8].empty()` or
+    /// `s.subspan(...)`) into a method's return type AST so concrete instantiated types propagate!
+    pub pure fn subst_method_ret_for_owner_inst(
+        inout self,
+        arena syntax.AstArena,
+        owner_name Text,
+        inst_ty_id SemTypeId,
+        decl_id syntax.DeclId,
+        fallback_ret_ty SemTypeId
+    ) SemTypeId {
+        if inst_ty_id.raw() <= 0 {
+            return fallback_ret_ty
+        }
+        let inst_name = self.types.get(inst_ty_id).name
+        if !inst_name.contains("[") {
+            return fallback_ret_ty
+        }
+        let gde = match self.types.find_generic_decl(owner_name) {
+            Some(g) => g
+            None => { return fallback_ret_ty }
+        }
+        let gd = match arena_get_decl(arena, gde.decl_id) {
+            Some(d) => d
+            None => { return fallback_ret_ty }
+        }
+        let md = match arena_get_decl(arena, decl_id) {
+            Some(d) => d
+            None => { return fallback_ret_ty }
+        }
+        if !md.ret_ty.is_some() || len(gd.generic_params) == 0 {
+            return fallback_ret_ty
+        }
+        let parts = split_canonical_generic_args(inst_name)
+        var subst = GenericSubst.empty()
+        var i = 0
+        while i < len(gd.generic_params) && i < len(parts) {
+            let gp = gd.generic_params[i]
+            let pk = match gp.kind {
+                syntax.GenericParamKind.GpType => syntax.ParamKind.PkType
+                syntax.GenericParamKind.GpConst => syntax.ParamKind.PkConst
+                syntax.GenericParamKind.GpEffect => syntax.ParamKind.PkEffect
+            }
+            let ptid = if pk.tag() == syntax.ParamKind.PkConst.tag() {
+                self.types.ty_int()
+            } else {
+                self.types.lookup_named_type(parts[i])
+            }
+            subst.set(gp.name, pk, parts[i], ptid)
+            i = v_inc(i)
+        }
+        let (_, sub_ret) = self.canonicalize_type_under_subst(arena, md.ret_ty, subst, 0)
+        if sub_ret.raw() > 0 { sub_ret } else { fallback_ret_ty }
+    }
+}

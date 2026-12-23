@@ -1,0 +1,1061 @@
+// packages/taut-compiler/modelcheck/mc_liveness.taut
+// Iterative O(V + E) Tarjan SCC decomposition (ZERO recursion!) and exact TLA+/Streett
+// temporal liveness (`eventually`, `leads_to`) checker with Weak Fairness (`WF`),
+// Strong Fairness (`SF`), parameterized `each(Action)` fairness, TLA+ `<STUTTER>` detection,
+// iterative SF sub-SCC node pruning, and exact stem + fair lasso cycle witness extraction.
+
+import std.collections as collections
+import std.ffi
+import taut_compiler.syntax
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum SccFairStatus {
+    Fair = 0
+    UnfairDiscard = 1
+    PruneNodes = 2
+}
+
+pub record SccFairEval {
+    pub status          SccFairStatus
+    pub prune_nodes     List[Int]
+    pub req_edges       List[EdgeId]
+    pub req_states      List[Int]
+}
+
+impl SccFairEval {
+    pub pure fn fair(req_edges List[EdgeId], req_states List[Int]) SccFairEval {
+        SccFairEval {
+            status = SccFairStatus.Fair
+            prune_nodes = []
+            req_edges = req_edges
+            req_states = req_states
+        }
+    }
+
+    pub pure fn discard_unfair() SccFairEval {
+        SccFairEval {
+            status = SccFairStatus.UnfairDiscard
+            prune_nodes = []
+            req_edges = []
+            req_states = []
+        }
+    }
+
+    pub pure fn prune(nodes List[Int]) SccFairEval {
+        SccFairEval {
+            status = SccFairStatus.PruneNodes
+            prune_nodes = nodes
+            req_edges = []
+            req_states = []
+        }
+    }
+}
+
+pub record BadReachability {
+    pub nodes        List[Int]
+    pub in_bad       List[Bool]
+    pub bad_parent   List[Option[Int]]
+    pub bad_edge     List[Option[EdgeId]]
+    pub stem_len     List[Int]
+}
+
+impl BadReachability {
+    pub pure fn new(
+        nodes List[Int],
+        in_bad List[Bool],
+        bad_parent List[Option[Int]],
+        bad_edge List[Option[EdgeId]],
+        stem_len List[Int]
+    ) BadReachability {
+        BadReachability {
+            nodes = nodes
+            in_bad = in_bad
+            bad_parent = bad_parent
+            bad_edge = bad_edge
+            stem_len = stem_len
+        }
+    }
+}
+
+pub record McLivenessChecker {
+    pub graph McGraph
+}
+
+impl McLivenessChecker {
+    pub pure fn new(graph McGraph) McLivenessChecker {
+        McLivenessChecker { graph = graph }
+    }
+
+    pure fn make_bool_vec(n Int, val Bool) List[Bool] {
+        var out List[Bool] = []
+        var i = 0
+        while i < n {
+            out.push(val)
+            i = mc_step_inc(i)
+        }
+        out
+    }
+
+    pure fn make_int_vec(n Int, val Int) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        while i < n {
+            out.push(val)
+            i = mc_step_inc(i)
+        }
+        out
+    }
+
+    pure fn make_opt_int_vec(n Int) List[Option[Int]] {
+        var out List[Option[Int]] = []
+        var i = 0
+        while i < n {
+            out.push(None)
+            i = mc_step_inc(i)
+        }
+        out
+    }
+
+    pure fn make_opt_edge_vec(n Int) List[Option[EdgeId]] {
+        var out List[Option[EdgeId]] = []
+        var i = 0
+        while i < n {
+            out.push(None)
+            i = mc_step_inc(i)
+        }
+        out
+    }
+
+    pure fn out_edges_of(self, u Int) List[EdgeId] {
+        if u >= 0 && u < len(self.graph.out_edges) { self.graph.out_edges[u] } else { [] }
+    }
+
+    pure fn edge_dst_raw(self, eid EdgeId) Int {
+        let ei = eid.raw()
+        if ei >= 0 && ei < len(self.graph.edges) { self.graph.edges[ei].dst.raw() } else { -1 }
+    }
+
+    pure fn state_depth_of(self, u Int) Int {
+        if u >= 0 && u < len(self.graph.state_depths) { self.graph.state_depths[u] } else { MAX_MC_INT }
+    }
+
+    pure fn bool_at(xs List[Bool], idx Int) Bool {
+        idx >= 0 && idx < len(xs) && xs[idx]
+    }
+
+    pure fn int_at(xs List[Int], idx Int, fallback Int) Int {
+        if idx >= 0 && idx < len(xs) { xs[idx] } else { fallback }
+    }
+
+    pure fn opt_int_at(xs List[Option[Int]], idx Int) Option[Int] {
+        if idx >= 0 && idx < len(xs) { xs[idx] } else { None }
+    }
+
+    pure fn opt_edge_at(xs List[Option[EdgeId]], idx Int) Option[EdgeId] {
+        if idx >= 0 && idx < len(xs) { xs[idx] } else { None }
+    }
+
+    pure fn set_bool(inout xs List[Bool], idx Int, val Bool) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
+    pure fn set_int(inout xs List[Int], idx Int, val Int) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
+    pure fn set_opt_int(inout xs List[Option[Int]], idx Int, val Option[Int]) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
+    pure fn set_opt_edge(inout xs List[Option[EdgeId]], idx Int, val Option[EdgeId]) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
+    /// Strictly iterative O(|V_sub| + |E_sub|) Tarjan SCC decomposition over `active_nodes`.
+    /// Uses an explicit frame stack (`dfs_nodes`, `dfs_edge_pos`) — zero recursion!
+    pub pure fn tarjan_sccs(
+        self,
+        active_nodes List[Int],
+        in_subset List[Bool]
+    ) List[List[Int]] {
+        let n = len(self.graph.states)
+        var disc = McLivenessChecker.make_opt_int_vec(n)
+        var low = McLivenessChecker.make_int_vec(n, 0)
+        var on_stack = McLivenessChecker.make_bool_vec(n, false)
+        var tarjan_stack List[Int] = []
+        var dfs_nodes List[Int] = []
+        var dfs_edge_pos List[Int] = []
+        var timer = 0
+        var sccs List[List[Int]] = []
+
+        var ai = 0
+        while ai < len(active_nodes) {
+            let start = active_nodes[ai]
+            ai = mc_step_inc(ai)
+            if start < 0 || start >= n
+                || !McLivenessChecker.bool_at(in_subset, start)
+                || McLivenessChecker.opt_int_at(disc, start).is_some() {
+                continue
+            }
+            McLivenessChecker.set_opt_int(disc, start, Some(timer))
+            McLivenessChecker.set_int(low, start, timer)
+            timer = mc_step_inc(timer)
+            tarjan_stack.push(start)
+            McLivenessChecker.set_bool(on_stack, start, true)
+            dfs_nodes.push(start)
+            dfs_edge_pos.push(0)
+
+            while len(dfs_nodes) > 0 && len(dfs_edge_pos) > 0 {
+                let top = len(dfs_nodes) - 1
+                if top >= len(dfs_edge_pos) {
+                    break
+                }
+                let u = dfs_nodes[top]
+                let ei = dfs_edge_pos[top]
+                let outs = self.out_edges_of(u)
+                if ei >= 0 && ei < len(outs) {
+                    dfs_edge_pos[top] = mc_step_inc(ei)
+                    let v = self.edge_dst_raw(outs[ei])
+                    if v < 0 || v >= n || !McLivenessChecker.bool_at(in_subset, v) {
+                        continue
+                    }
+                    match McLivenessChecker.opt_int_at(disc, v) {
+                        None => {
+                            McLivenessChecker.set_opt_int(disc, v, Some(timer))
+                            McLivenessChecker.set_int(low, v, timer)
+                            timer = mc_step_inc(timer)
+                            tarjan_stack.push(v)
+                            McLivenessChecker.set_bool(on_stack, v, true)
+                            dfs_nodes.push(v)
+                            dfs_edge_pos.push(0)
+                        }
+                        Some(dv) => {
+                            if McLivenessChecker.bool_at(on_stack, v)
+                                && dv < McLivenessChecker.int_at(low, u, MAX_MC_INT) {
+                                McLivenessChecker.set_int(low, u, dv)
+                            }
+                        }
+                    }
+                } else {
+                    discard dfs_nodes.pop()
+                    discard dfs_edge_pos.pop()
+                    if len(dfs_nodes) > 0 {
+                        let p = dfs_nodes[len(dfs_nodes) - 1]
+                        let lu = McLivenessChecker.int_at(low, u, MAX_MC_INT)
+                        if lu < McLivenessChecker.int_at(low, p, MAX_MC_INT) {
+                            McLivenessChecker.set_int(low, p, lu)
+                        }
+                    }
+                    match McLivenessChecker.opt_int_at(disc, u) {
+                        Some(du) => {
+                            if McLivenessChecker.int_at(low, u, -1) == du {
+                                var comp List[Int] = []
+                                while len(tarjan_stack) > 0 {
+                                    match tarjan_stack.pop() {
+                                        Some(w) => {
+                                            McLivenessChecker.set_bool(on_stack, w, false)
+                                            comp.push(w)
+                                            if w == u {
+                                                break
+                                            }
+                                        }
+                                        None => { break }
+                                    }
+                                }
+                                sccs.push(comp)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        sccs
+    }
+
+    pure fn is_nontrivial_scc(self, comp List[Int]) Bool {
+        if len(comp) > 1 {
+            return true
+        }
+        if len(comp) == 0 {
+            return false
+        }
+        let u = comp[0]
+        let outs = self.out_edges_of(u)
+        var i = 0
+        while i < len(outs) {
+            if self.edge_dst_raw(outs[i]) == u {
+                return true
+            }
+            i = mc_step_inc(i)
+        }
+        false
+    }
+
+    /// True iff action `act_name` is enabled on at least one outgoing edge of `sid` in the FULL graph.
+    pure fn state_enables_action(self, sid Int, act_name Text) Bool {
+        let outs = self.out_edges_of(sid)
+        var i = 0
+        while i < len(outs) {
+            let eidx = outs[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) && self.graph.edges[eidx].event_variant == act_name {
+                return true
+            }
+            i = mc_step_inc(i)
+        }
+        false
+    }
+
+    /// True iff concrete event key `ekey` is enabled on at least one outgoing edge of `sid` in the FULL graph.
+    pure fn state_enables_event_key(self, sid Int, ekey Text) Bool {
+        let outs = self.out_edges_of(sid)
+        var i = 0
+        while i < len(outs) {
+            let eidx = outs[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) && self.graph.edges[eidx].event_key == ekey {
+                return true
+            }
+            i = mc_step_inc(i)
+        }
+        false
+    }
+
+    /// Returns distinct concrete `event_key`s with variant `act_name` enabled at `sid` in the FULL graph.
+    pure fn state_enabled_action_keys(self, sid Int, act_name Text) List[Text] {
+        var seen collections.Map[Text, Bool] = collections.Map.new()
+        var out List[Text] = []
+        let outs = self.out_edges_of(sid)
+        var i = 0
+        while i < len(outs) {
+            let eidx = outs[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) {
+                let e = self.graph.edges[eidx]
+                if e.event_variant == act_name && !(seen.get(e.event_key) ?? false) {
+                    seen.set(e.event_key, true)
+                    out.push(e.event_key)
+                }
+            }
+            i = mc_step_inc(i)
+        }
+        out
+    }
+
+    /// TLA+ stuttering at `sid` (`sid -> <STUTTER>`) is fair iff NO `WF` or `SF` action is enabled at `sid`.
+    pure fn is_stutter_fair(self, sid Int, fairness List[McFairAction]) Bool {
+        var i = 0
+        while i < len(fairness) {
+            if self.state_enables_action(sid, fairness[i].action_name) {
+                return false
+            }
+            i = mc_step_inc(i)
+        }
+        true
+    }
+
+    /// Evaluates all `WF` and `SF` constraints (including `each(Action)`) on a non-trivial SCC `comp`.
+    /// Returns:
+    ///   - `Fair` (with witness edges/disabling states needed to synthesize a fair lasso cycle),
+    ///   - `UnfairDiscard` (a `WF` action is continuously enabled throughout `comp` yet never taken), or
+    ///   - `PruneNodes` (an `SF` action is enabled at some states of `comp` yet never taken -> prune them!).
+    @deny(wildcard_match)
+    pure fn eval_scc_fairness(
+        self,
+        comp List[Int],
+        in_scc List[Bool],
+        fairness List[McFairAction]
+    ) SccFairEval {
+        // Index one representative internal edge per taken action variant & per taken concrete event key
+        var taken_act_edge collections.Map[Text, EdgeId] = collections.Map.new()
+        var taken_key_edge collections.Map[Text, EdgeId] = collections.Map.new()
+        var ci = 0
+        while ci < len(comp) {
+            let u = comp[ci]
+            let outs = self.out_edges_of(u)
+            var ei = 0
+            while ei < len(outs) {
+                let eid = outs[ei]
+                let eidx = eid.raw()
+                if eidx >= 0 && eidx < len(self.graph.edges) {
+                    let e = self.graph.edges[eidx]
+                    if McLivenessChecker.bool_at(in_scc, e.dst.raw()) {
+                        if taken_act_edge.get(e.event_variant).is_none() {
+                            taken_act_edge.set(e.event_variant, eid)
+                        }
+                        if taken_key_edge.get(e.event_key).is_none() {
+                            taken_key_edge.set(e.event_key, eid)
+                        }
+                    }
+                }
+                ei = mc_step_inc(ei)
+            }
+            ci = mc_step_inc(ci)
+        }
+
+        var req_edges List[EdgeId] = []
+        var req_states List[Int] = []
+        var fi = 0
+        while fi < len(fairness) {
+            let fa = fairness[fi]
+            match fa.kind {
+                WeakFair => {
+                    if !fa.per_event {
+                        match taken_act_edge.get(fa.action_name) {
+                            Some(eid) => {
+                                req_edges.push(eid)
+                            }
+                            None => {
+                                // Check whether some state in `comp` disables `fa.action_name`
+                                var disabler Option[Int] = None
+                                var k = 0
+                                while k < len(comp) {
+                                    if !self.state_enables_action(comp[k], fa.action_name) {
+                                        disabler = Some(comp[k])
+                                        break
+                                    }
+                                    k = mc_step_inc(k)
+                                }
+                                match disabler {
+                                    Some(ds) => { req_states.push(ds) }
+                                    None => { return SccFairEval.discard_unfair() }
+                                }
+                            }
+                        }
+                    } else {
+                        // Parameterized `WF(each(Action))`: collect every concrete key enabled anywhere in `comp`
+                        // so both soundness AND synthesized fair-cycle witness completeness hold across all `each` instances.
+                        var seen_wk collections.Map[Text, Bool] = collections.Map.new()
+                        var cand_keys List[Text] = []
+                        var ck = 0
+                        while ck < len(comp) {
+                            let ks = self.state_enabled_action_keys(comp[ck], fa.action_name)
+                            var j = 0
+                            while j < len(ks) {
+                                if !(seen_wk.get(ks[j]) ?? false) {
+                                    seen_wk.set(ks[j], true)
+                                    cand_keys.push(ks[j])
+                                }
+                                j = mc_step_inc(j)
+                            }
+                            ck = mc_step_inc(ck)
+                        }
+                        var ki = 0
+                        while ki < len(cand_keys) {
+                            let ekey = cand_keys[ki]
+                            match taken_key_edge.get(ekey) {
+                                Some(eid) => {
+                                    req_edges.push(eid)
+                                }
+                                None => {
+                                    var disabler Option[Int] = None
+                                    var k = 0
+                                    while k < len(comp) {
+                                        if !self.state_enables_event_key(comp[k], ekey) {
+                                            disabler = Some(comp[k])
+                                            break
+                                        }
+                                        k = mc_step_inc(k)
+                                    }
+                                    match disabler {
+                                        Some(ds) => { req_states.push(ds) }
+                                        None => { return SccFairEval.discard_unfair() }
+                                    }
+                                }
+                            }
+                            ki = mc_step_inc(ki)
+                        }
+                    }
+                }
+                StrongFair => {
+                    if !fa.per_event {
+                        match taken_act_edge.get(fa.action_name) {
+                            Some(eid) => {
+                                req_edges.push(eid)
+                            }
+                            None => {
+                                var bad_nodes List[Int] = []
+                                var k = 0
+                                while k < len(comp) {
+                                    if self.state_enables_action(comp[k], fa.action_name) {
+                                        bad_nodes.push(comp[k])
+                                    }
+                                    k = mc_step_inc(k)
+                                }
+                                if len(bad_nodes) > 0 {
+                                    return SccFairEval.prune(bad_nodes)
+                                }
+                            }
+                        }
+                    } else {
+                        // Parameterized `SF(each(Action))`: collect every concrete key enabled anywhere in `comp`
+                        var seen_k collections.Map[Text, Bool] = collections.Map.new()
+                        var all_keys List[Text] = []
+                        var k = 0
+                        while k < len(comp) {
+                            let ks = self.state_enabled_action_keys(comp[k], fa.action_name)
+                            var j = 0
+                            while j < len(ks) {
+                                if !(seen_k.get(ks[j]) ?? false) {
+                                    seen_k.set(ks[j], true)
+                                    all_keys.push(ks[j])
+                                }
+                                j = mc_step_inc(j)
+                            }
+                            k = mc_step_inc(k)
+                        }
+                        var bad_marked = McLivenessChecker.make_bool_vec(len(self.graph.states), false)
+                        var bad_nodes List[Int] = []
+                        var ki = 0
+                        while ki < len(all_keys) {
+                            let ekey = all_keys[ki]
+                            match taken_key_edge.get(ekey) {
+                                Some(eid) => {
+                                    req_edges.push(eid)
+                                }
+                                None => {
+                                    var s = 0
+                                    while s < len(comp) {
+                                        let sid = comp[s]
+                                        if !McLivenessChecker.bool_at(bad_marked, sid)
+                                            && self.state_enables_event_key(sid, ekey) {
+                                            McLivenessChecker.set_bool(bad_marked, sid, true)
+                                            bad_nodes.push(sid)
+                                        }
+                                        s = mc_step_inc(s)
+                                    }
+                                }
+                            }
+                            ki = mc_step_inc(ki)
+                        }
+                        if len(bad_nodes) > 0 {
+                            return SccFairEval.prune(bad_nodes)
+                        }
+                    }
+                }
+            }
+            fi = mc_step_inc(fi)
+        }
+        SccFairEval.fair(req_edges, req_states)
+    }
+
+    /// Shortest path inside `in_scc` from `src` to `dst` (`require_non_empty` forces >= 1 edge when `src == dst`).
+    pure fn bfs_path_in_scc(
+        self,
+        src Int,
+        dst Int,
+        in_scc List[Bool],
+        require_non_empty Bool
+    ) List[EdgeId] {
+        if src == dst && !require_non_empty {
+            return []
+        }
+        let n = len(self.graph.states)
+        var visited = McLivenessChecker.make_bool_vec(n, false)
+        var parent_s = McLivenessChecker.make_opt_int_vec(n)
+        var parent_e = McLivenessChecker.make_opt_edge_vec(n)
+        var queue List[Int] = []
+        var qh = 0
+
+        if require_non_empty && src == dst {
+            let outs = self.out_edges_of(src)
+            var i = 0
+            while i < len(outs) {
+                let eid = outs[i]
+                let v = self.edge_dst_raw(eid)
+                if McLivenessChecker.bool_at(in_scc, v) {
+                    if v == dst {
+                        return [eid]
+                    }
+                    if !McLivenessChecker.bool_at(visited, v) {
+                        McLivenessChecker.set_bool(visited, v, true)
+                        McLivenessChecker.set_opt_int(parent_s, v, Some(src))
+                        McLivenessChecker.set_opt_edge(parent_e, v, Some(eid))
+                        queue.push(v)
+                    }
+                }
+                i = mc_step_inc(i)
+            }
+        } else {
+            McLivenessChecker.set_bool(visited, src, true)
+            queue.push(src)
+        }
+
+        var found = false
+        while qh < len(queue) {
+            let u = queue[qh]
+            qh = mc_step_inc(qh)
+            let outs = self.out_edges_of(u)
+            var i = 0
+            while i < len(outs) {
+                let eid = outs[i]
+                let v = self.edge_dst_raw(eid)
+                if McLivenessChecker.bool_at(in_scc, v) {
+                    if v == dst {
+                        McLivenessChecker.set_opt_int(parent_s, v, Some(u))
+                        McLivenessChecker.set_opt_edge(parent_e, v, Some(eid))
+                        found = true
+                        break
+                    }
+                    if !McLivenessChecker.bool_at(visited, v) {
+                        McLivenessChecker.set_bool(visited, v, true)
+                        McLivenessChecker.set_opt_int(parent_s, v, Some(u))
+                        McLivenessChecker.set_opt_edge(parent_e, v, Some(eid))
+                        queue.push(v)
+                    }
+                }
+                i = mc_step_inc(i)
+            }
+            if found {
+                break
+            }
+        }
+        if !found {
+            return []
+        }
+        var rev List[EdgeId] = []
+        var cur = dst
+        var guard = 0
+        let lim = mc_step_inc(n)
+        while guard < lim {
+            match McLivenessChecker.opt_edge_at(parent_e, cur) {
+                Some(eid) => {
+                    rev.push(eid)
+                    match McLivenessChecker.opt_int_at(parent_s, cur) {
+                        Some(p) => {
+                            cur = p
+                            if cur == src {
+                                break
+                            }
+                        }
+                        None => { break }
+                    }
+                }
+                None => { break }
+            }
+            guard = mc_step_inc(guard)
+        }
+        var out List[EdgeId] = []
+        var k = len(rev)
+        while k > 0 {
+            k = mc_step_dec(k)
+            out.push(rev[k])
+        }
+        out
+    }
+
+    /// Synthesizes a closed fair cycle starting and ending at `entry` inside `in_scc`,
+    /// visiting every required fairness edge (`req_edges`) and disabling state (`req_states`).
+    pure fn extract_fair_cycle(
+        self,
+        entry Int,
+        in_scc List[Bool],
+        req_edges List[EdgeId],
+        req_states List[Int]
+    ) List[EdgeId] {
+        var cycle List[EdgeId] = []
+        var cur = entry
+        var visited_states = McLivenessChecker.make_bool_vec(len(self.graph.states), false)
+        var visited_edges = McLivenessChecker.make_bool_vec(len(self.graph.edges), false)
+        McLivenessChecker.set_bool(visited_states, entry, true)
+
+        // Visit every required witness edge
+        var ei = 0
+        while ei < len(req_edges) {
+            let target_eid = req_edges[ei]
+            let te_idx = target_eid.raw()
+            if !McLivenessChecker.bool_at(visited_edges, te_idx) && te_idx >= 0 && te_idx < len(self.graph.edges) {
+                let te = self.graph.edges[te_idx]
+                let leg = self.bfs_path_in_scc(cur, te.src.raw(), in_scc, false)
+                var li = 0
+                while li < len(leg) {
+                    let le = leg[li]
+                    cycle.push(le)
+                    McLivenessChecker.set_bool(visited_edges, le.raw(), true)
+                    McLivenessChecker.set_bool(visited_states, self.edge_dst_raw(le), true)
+                    li = mc_step_inc(li)
+                }
+                cycle.push(target_eid)
+                McLivenessChecker.set_bool(visited_edges, te_idx, true)
+                cur = te.dst.raw()
+                McLivenessChecker.set_bool(visited_states, cur, true)
+            }
+            ei = mc_step_inc(ei)
+        }
+
+        // Visit every required disabling state
+        var si = 0
+        while si < len(req_states) {
+            let target_s = req_states[si]
+            if !McLivenessChecker.bool_at(visited_states, target_s) {
+                let leg = self.bfs_path_in_scc(cur, target_s, in_scc, false)
+                var li = 0
+                while li < len(leg) {
+                    let le = leg[li]
+                    cycle.push(le)
+                    McLivenessChecker.set_bool(visited_edges, le.raw(), true)
+                    McLivenessChecker.set_bool(visited_states, self.edge_dst_raw(le), true)
+                    li = mc_step_inc(li)
+                }
+                cur = target_s
+                McLivenessChecker.set_bool(visited_states, cur, true)
+            }
+            si = mc_step_inc(si)
+        }
+
+        // Close the loop back to `entry` (guaranteeing >= 1 edge in the cycle)
+        let need_non_empty = len(cycle) == 0
+        let back = self.bfs_path_in_scc(cur, entry, in_scc, need_non_empty)
+        var bi = 0
+        while bi < len(back) {
+            cycle.push(back[bi])
+            bi = mc_step_inc(bi)
+        }
+        cycle
+    }
+
+    pure fn build_bad_reachability(
+        self,
+        seeds List[Int],
+        allowed List[Bool]
+    ) BadReachability {
+        let n = len(self.graph.states)
+        var in_bad = McLivenessChecker.make_bool_vec(n, false)
+        var bad_parent = McLivenessChecker.make_opt_int_vec(n)
+        var bad_edge = McLivenessChecker.make_opt_edge_vec(n)
+        var stem_len = McLivenessChecker.make_int_vec(n, MAX_MC_INT)
+        var nodes List[Int] = []
+        var queue List[Int] = []
+
+        // Sort seeds by shortest depth from `Init` so minimal stems are explored first
+        var ordered_seeds = seeds
+        var j = 1
+        while j < len(ordered_seeds) {
+            let cur = ordered_seeds[j]
+            let cur_d = self.state_depth_of(cur)
+            var k = j
+            while k > 0 && cur_d < self.state_depth_of(ordered_seeds[k - 1]) {
+                ordered_seeds[k] = ordered_seeds[k - 1]
+                k = mc_step_dec(k)
+            }
+            ordered_seeds[k] = cur
+            j = mc_step_inc(j)
+        }
+
+        var si = 0
+        while si < len(ordered_seeds) {
+            let s = ordered_seeds[si]
+            if s >= 0 && s < n && McLivenessChecker.bool_at(allowed, s)
+                && !McLivenessChecker.bool_at(in_bad, s) {
+                McLivenessChecker.set_bool(in_bad, s, true)
+                McLivenessChecker.set_int(stem_len, s, self.state_depth_of(s))
+                nodes.push(s)
+                queue.push(s)
+            }
+            si = mc_step_inc(si)
+        }
+
+        var qh = 0
+        while qh < len(queue) {
+            let u = queue[qh]
+            qh = mc_step_inc(qh)
+            let outs = self.out_edges_of(u)
+            var ei = 0
+            while ei < len(outs) {
+                let eid = outs[ei]
+                let v = self.edge_dst_raw(eid)
+                if v >= 0 && v < n && McLivenessChecker.bool_at(allowed, v)
+                    && !McLivenessChecker.bool_at(in_bad, v) {
+                    McLivenessChecker.set_bool(in_bad, v, true)
+                    McLivenessChecker.set_opt_int(bad_parent, v, Some(u))
+                    McLivenessChecker.set_opt_edge(bad_edge, v, Some(eid))
+                    McLivenessChecker.set_int(
+                        stem_len,
+                        v,
+                        mc_step_inc(McLivenessChecker.int_at(stem_len, u, MAX_MC_INT))
+                    )
+                    nodes.push(v)
+                    queue.push(v)
+                }
+                ei = mc_step_inc(ei)
+            }
+        }
+        BadReachability.new(nodes, in_bad, bad_parent, bad_edge, stem_len)
+    }
+
+    pure fn reconstruct_bad_stem(self, reach BadReachability, target Int) List[EdgeId] {
+        var suffix_rev List[EdgeId] = []
+        var cur = target
+        var guard = 0
+        let lim = mc_step_inc(len(self.graph.states))
+        while guard < lim {
+            if cur < 0 || cur >= len(reach.bad_edge) || cur >= len(reach.bad_parent) {
+                break
+            }
+            match reach.bad_edge[cur] {
+                Some(eid) => {
+                    suffix_rev.push(eid)
+                    match reach.bad_parent[cur] {
+                        Some(p) => { cur = p }
+                        None => { break }
+                    }
+                }
+                None => { break }
+            }
+            guard = mc_step_inc(guard)
+        }
+        // `cur` is now a seed state; prepend shortest path from `Init` to `cur`
+        var full = if cur >= 0 { self.graph.stem_edges_to(StateId.at(cur)) } else { [] }
+        var k = len(suffix_rev)
+        while k > 0 {
+            k = mc_step_dec(k)
+            full.push(suffix_rev[k])
+        }
+        full
+    }
+
+    pure fn format_liveness_violation(
+        self,
+        vals McValArena,
+        kind McViolationKind,
+        violated_name Text,
+        reason Text,
+        stem_edges List[EdgeId],
+        cycle_edges List[EdgeId],
+        is_stutter Bool
+    ) McExploreViolation {
+        var trace List[Text] = ["Init"]
+        var events List[Text] = []
+        var cyc_events List[Text] = []
+        var states_fmt List[Text] = []
+        if len(self.graph.states) > 0 {
+            states_fmt.push(vals.format_val(self.graph.states[0]))
+        }
+        var i = 0
+        while i < len(stem_edges) {
+            let eidx = stem_edges[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) {
+                let e = self.graph.edges[eidx]
+                trace.push(e.event_display)
+                events.push(e.event_display)
+                let dst_i = e.dst.raw()
+                if dst_i >= 0 && dst_i < len(self.graph.states) {
+                    states_fmt.push(vals.format_val(self.graph.states[dst_i]))
+                }
+            }
+            i = mc_step_inc(i)
+        }
+        if is_stutter {
+            trace.push("<STUTTER>")
+        } else {
+            trace.push("<CYCLE_START>")
+            var ci = 0
+            while ci < len(cycle_edges) {
+                let eidx = cycle_edges[ci].raw()
+                if eidx >= 0 && eidx < len(self.graph.edges) {
+                    let e = self.graph.edges[eidx]
+                    trace.push(e.event_display)
+                    cyc_events.push(e.event_display)
+                    let dst_i = e.dst.raw()
+                    if dst_i >= 0 && dst_i < len(self.graph.states) {
+                        states_fmt.push(vals.format_val(self.graph.states[dst_i]))
+                    }
+                }
+                ci = mc_step_inc(ci)
+            }
+            trace.push("<CYCLE_END>")
+        }
+        McExploreViolation.new(kind, violated_name, reason, trace, events, cyc_events, states_fmt)
+    }
+
+    /// Core bad-subgraph fair liveness search: checks BOTH TLA+ fair stuttering states AND
+    /// iterative Tarjan SCC + Streett SF-pruning fair lasso cycles inside `reach`.
+    @deny(wildcard_match)
+    pure fn find_fair_bad_lasso(
+        self,
+        vals McValArena,
+        kind McViolationKind,
+        violated_name Text,
+        reason Text,
+        reach BadReachability,
+        fairness List[McFairAction]
+    ) Option[McExploreViolation] {
+        let n = len(self.graph.states)
+        if len(reach.nodes) == 0 {
+            return None
+        }
+
+        // 1. Check for minimal-stem fair stuttering state (`u -> <STUTTER>`)
+        var best_stutter Option[Int] = None
+        var best_stutter_len = MAX_MC_INT
+        var si = 0
+        while si < len(reach.nodes) {
+            let u = reach.nodes[si]
+            if self.is_stutter_fair(u, fairness) {
+                let d = McLivenessChecker.int_at(reach.stem_len, u, MAX_MC_INT)
+                if d < best_stutter_len {
+                    best_stutter_len = d
+                    best_stutter = Some(u)
+                }
+            }
+            si = mc_step_inc(si)
+        }
+
+        // 2. Iterative Tarjan SCC + Streett SF-pruning worklist for non-trivial fair cycles
+        var best_cycle_entry Option[Int] = None
+        var best_cycle_len = MAX_MC_INT
+        var best_cycle_edges List[EdgeId] = []
+
+        var worklist List[List[Int]] = [reach.nodes]
+        while len(worklist) > 0 {
+            let subset = match worklist.pop() {
+                Some(xs) => xs
+                None => { break }
+            }
+            var in_sub = McLivenessChecker.make_bool_vec(n, false)
+            var ui = 0
+            while ui < len(subset) {
+                McLivenessChecker.set_bool(in_sub, subset[ui], true)
+                ui = mc_step_inc(ui)
+            }
+            let sccs = self.tarjan_sccs(subset, in_sub)
+            var ci = 0
+            while ci < len(sccs) {
+                let comp = sccs[ci]
+                ci = mc_step_inc(ci)
+                if len(comp) == 0 || !self.is_nontrivial_scc(comp) {
+                    continue
+                }
+                var in_scc = McLivenessChecker.make_bool_vec(n, false)
+                var k = 0
+                while k < len(comp) {
+                    McLivenessChecker.set_bool(in_scc, comp[k], true)
+                    k = mc_step_inc(k)
+                }
+                let fev = self.eval_scc_fairness(comp, in_scc, fairness)
+                match fev.status {
+                    Fair => {
+                        // Pick entry state in `comp` with shortest stem from `Init`
+                        var entry = comp[0]
+                        var entry_len = McLivenessChecker.int_at(reach.stem_len, entry, MAX_MC_INT)
+                        var m = 1
+                        while m < len(comp) {
+                            let cand = comp[m]
+                            let cand_len = McLivenessChecker.int_at(reach.stem_len, cand, MAX_MC_INT)
+                            if cand_len < entry_len {
+                                entry = cand
+                                entry_len = cand_len
+                            }
+                            m = mc_step_inc(m)
+                        }
+                        if entry_len < best_cycle_len {
+                            let cyc = self.extract_fair_cycle(entry, in_scc, fev.req_edges, fev.req_states)
+                            if len(cyc) > 0 {
+                                best_cycle_entry = Some(entry)
+                                best_cycle_len = entry_len
+                                best_cycle_edges = cyc
+                            }
+                        }
+                    }
+                    UnfairDiscard => {}
+                    PruneNodes => {
+                        // Remove SF-violating enabling states and re-decompose remaining sub-graph!
+                        var pruned = McLivenessChecker.make_bool_vec(n, false)
+                        var pi = 0
+                        while pi < len(fev.prune_nodes) {
+                            McLivenessChecker.set_bool(pruned, fev.prune_nodes[pi], true)
+                            pi = mc_step_inc(pi)
+                        }
+                        var rem List[Int] = []
+                        var ri = 0
+                        while ri < len(comp) {
+                            if !McLivenessChecker.bool_at(pruned, comp[ri]) {
+                                rem.push(comp[ri])
+                            }
+                            ri = mc_step_inc(ri)
+                        }
+                        if len(rem) > 0 {
+                            worklist.push(rem)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prefer whichever fair counterexample has the shorter stem (stuttering wins ties)
+        match best_stutter {
+            Some(su) => {
+                if best_cycle_entry.is_none() || best_stutter_len <= best_cycle_len {
+                    let stem = self.reconstruct_bad_stem(reach, su)
+                    return Some(self.format_liveness_violation(vals, kind, violated_name, reason, stem, [], true))
+                }
+            }
+            None => {}
+        }
+        match best_cycle_entry {
+            Some(cu) => {
+                let stem = self.reconstruct_bad_stem(reach, cu)
+                return Some(self.format_liveness_violation(vals, kind, violated_name, reason, stem, best_cycle_edges, false))
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Checks `eventually = [pred]` (`◇pred`): negation is a fair path from `Init` staying in `!pred`.
+    pub pure fn check_eventually(
+        self,
+        vals McValArena,
+        pred_name Text,
+        pred_holds List[Bool],
+        fairness List[McFairAction]
+    ) Option[McExploreViolation] {
+        let n = len(self.graph.states)
+        if n == 0 || len(pred_holds) != n || pred_holds[0] {
+            return None
+        }
+        var allowed List[Bool] = []
+        var i = 0
+        while i < n {
+            allowed.push(!pred_holds[i])
+            i = mc_step_inc(i)
+        }
+        let reach = self.build_bad_reachability([0], allowed)
+        let vname = "eventually::" ++ pred_name
+        let reason = "liveness property `eventually(" ++ pred_name ++ ")` violated"
+        self.find_fair_bad_lasso(vals, McViolationKind.EventuallyLiveness, vname, reason, reach, fairness)
+    }
+
+    /// Checks `leads_to = [(p, q)]` (`□(p → ◇q)`): negation is reaching `p && !q` followed by
+    /// an infinite fair path staying forever in `!q`.
+    pub pure fn check_leads_to(
+        self,
+        vals McValArena,
+        lt McLeadsTo,
+        p_holds List[Bool],
+        q_holds List[Bool],
+        fairness List[McFairAction]
+    ) Option[McExploreViolation] {
+        let n = len(self.graph.states)
+        if n == 0 || len(p_holds) != n || len(q_holds) != n {
+            return None
+        }
+        var seeds List[Int] = []
+        var allowed List[Bool] = []
+        var i = 0
+        while i < n {
+            let not_q = !q_holds[i]
+            allowed.push(not_q)
+            if p_holds[i] && not_q {
+                seeds.push(i)
+            }
+            i = mc_step_inc(i)
+        }
+        if len(seeds) == 0 {
+            return None
+        }
+        let reach = self.build_bad_reachability(seeds, allowed)
+        let vname = lt.violation_name()
+        let reason = "liveness property `" ++ lt.trigger_fn ++ " ~> " ++ lt.target_fn ++ "` violated"
+        self.find_fair_bad_lasso(vals, McViolationKind.LeadsToLiveness, vname, reason, reach, fairness)
+    }
+}

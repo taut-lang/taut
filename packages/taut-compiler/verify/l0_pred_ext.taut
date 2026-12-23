@@ -146,7 +146,7 @@ pub pure fn refine_env_from_cond_subst(
     inout env L0Env,
     depth Int
 ) {
-    if depth > 12 || !cond_id.is_some() {
+    if depth > 36 || !cond_id.is_some() {
         return
     }
     let eff_eid = resolve_subst_expr(arena, cond_id, snames, sexprs)
@@ -513,29 +513,17 @@ pub pure fn refine_env_from_cond_subst(
             None => {}
         }
     }
-    // Record sound multi-variable linear inequality fact strictly on proven integer domain!
+    // Record sound multi-variable/scaled linear inequality/equality facts strictly on proven integer domain!
     if both_int && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
-        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
+        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
+        || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
         match eval_subst_lin(arena, cn.lhs, eff_snames, eff_sexprs, env, 0) {
             Some(ll) => match eval_subst_lin(arena, cn.rhs, eff_snames, eff_sexprs, env, 0) {
-                Some(rl) => {
-                    let norm_opt = if op_tag == syntax.BinOpKind.BinLe.tag() {
-                        ll.sub(rl)
-                    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
-                        match ll.sub(rl) { Some(d) => d.add(LinExpr.constant(1)), None => None }
-                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
-                        rl.sub(ll)
-                    } else {
-                        match rl.sub(ll) { Some(d) => d.add(LinExpr.constant(1)), None => None }
+                Some(rl) => match ll.sub(rl) {
+                    Some(diff) => if len(diff.terms) >= 2 && diff.as_diff_pair().is_none() {
+                        diff.refine_general_cmp(op_tag, env)
                     }
-                    match norm_opt {
-                        Some(nf) => {
-                            if len(nf.terms) >= 3 {
-                                env.add_lin_le_fact(nf)
-                            }
-                        }
-                        None => {}
-                    }
+                    None => {}
                 }
                 None => {}
             }
@@ -975,9 +963,13 @@ impl L0Verifier {
                             ri = v_inc(ri)
                         }
                         b_env.ext.assumed_disjs = rest_ads
-                        refine_env_from_cond_subst(
-                            arena, branches[bi], ad.polarity, ad.subst_names, ad.subst_exprs, self.active_var_names, [], b_env, 0
-                        )
+                        if !ad.self_var.is_empty() {
+                            seed_self_where_into_env(arena, branches[bi], ad.self_var, b_env, 0)
+                        } else {
+                            refine_env_from_cond_subst(
+                                arena, branches[bi], ad.polarity, ad.subst_names, ad.subst_exprs, self.active_var_names, [], b_env, 0
+                            )
+                        }
                         if !b_env.is_unreachable() {
                             b_env.propagate_sym_lin_intervals()
                             let bres = if len(goal_snames) == 0 {
@@ -1378,5 +1370,80 @@ pure fn expr_is_bool_compound(arena syntax.AstArena, eid syntax.ExprId) Bool {
             false
         }
         None => false
+    }
+}
+
+impl L0Verifier {
+    /// For `e = ((numer) / d) * d`, `x - (x % k)`, or `((numer) / k) * m` (`m >= k`), returns `(lo_lin, hi_lin)`.
+    pure fn extract_div_mul_bounds(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Option[(LinExpr, LinExpr)] {
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return None }
+        }
+        if !self.in_wrapping && en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+            return extract_sub_rem_bounds(arena, en.lhs, en.rhs, env)
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag()
+            || en.bin_op.tag() != syntax.BinOpKind.BinMul.tag() {
+            return None
+        }
+        var q_eid = syntax.ExprId.none()
+        var d = 0
+        match eval_const_int_in_env(arena, en.rhs, env, 0) {
+            Some(c) => { if c > 0 { q_eid = en.lhs; d = c } }
+            None => match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                Some(c) => { if c > 0 { q_eid = en.rhs; d = c } }
+                None => {}
+            }
+        }
+        if d <= 0 || !q_eid.is_some() {
+            return None
+        }
+        match self.extract_nonneg_div_numer(arena, q_eid, d, env, types) {
+            Some(numer_lin) => {
+                let dm1 = d - 1
+                match numer_lin.sub(LinExpr.constant(dm1)) {
+                    Some(lo_lin) => Some((lo_lin, numer_lin))
+                    None => None
+                }
+            }
+            None => extract_scaled_div_mul_bounds(arena, q_eid, d, env)
+        }
+    }
+
+    /// Soundness guard for implication refutation (`DEF-243`): since `refine_env_from_cond_subst`
+    /// over-approximates `env ∧ ant`, refuting `cons` under `env ∧ ant` is ONLY a sound refutation
+    /// of `ant => cons` when `ant` itself is proved true on EVERY state in `env`! Otherwise downgrade
+    /// `Refuted` to `Unsupported` (still fail-closed `E0411`, zero false-positive `E0414`).
+    pub pure fn finalize_implication_refutation(
+        inout self,
+        arena syntax.AstArena,
+        res AtomicCheckRes,
+        ant_eid syntax.ExprId,
+        ant_pol Bool,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if res.status.tag() != ClauseStatus.Refuted.tag() {
+            return res
+        }
+        let ant_chk = self.verify_pred_expr(
+            arena, ant_eid, ant_pol, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+        )
+        if ant_chk.status.tag() == ClauseStatus.Proved.tag() {
+            return res
+        }
+        AtomicCheckRes.unsupported("implication antecedent not proved on path: " ++ res.detail)
     }
 }

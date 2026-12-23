@@ -22,12 +22,7 @@ pub pure fn pkg_root_name(pkg Text) Text {
 }
 
 pub pure fn scalar_size_align(ty_name Text) (Int, Int) {
-    match ty_name {
-        "Bool" | "Int8" | "UInt8" | "Byte" => (1, 1)
-        "Int16" | "UInt16" | "Float16" | "BFloat16" => (2, 2)
-        "Int32" | "UInt32" | "Float32" | "CInt" | "CUInt" => (4, 4)
-        _ => (8, 8)
-    }
+    target_scalar_size_align(ty_name, 8)
 }
 
 pub pure fn arena_type_to_str(arena syntax.AstArena, tid syntax.TypeId) Text {

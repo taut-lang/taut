@@ -5,6 +5,61 @@
 import std.text
 import taut_compiler.syntax
 
+/// Returns the integer scalar type name (e.g. `"UInt32"`) for an `@ffi.repr(<Int>)` bitfield record.
+pub pure fn bitfield_record_repr_name(arena syntax.AstArena, rec_name Text) Text {
+    if rec_name.is_empty() { return "" }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+            var has_bit = false
+            var fi = 0
+            while fi < len(d.fields) {
+                if d.fields[fi].bit_w > 0 {
+                    has_bit = true
+                    break
+                }
+                fi = v_inc(fi)
+            }
+            if !has_bit { return "" }
+            var ai = 0
+            while ai < len(d.attrs) {
+                let a = d.attrs[ai]
+                if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && len(a.args) > 0 {
+                    match arena_get_expr(arena, a.args[0]) {
+                        Some(en) => {
+                            let tn = en.text.trim()
+                            if tn.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" |
+                                "Int64") {
+                                return tn
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ai = v_inc(ai)
+            }
+            return ""
+        }
+        di = v_inc(di)
+    }
+    ""
+}
+
+pub pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var i = 0
+            while i < len(lens) {
+                if lens[i].name == ln.text { return true }
+                i = v_inc(i)
+            }
+            false
+        } else { false }
+        None => false
+    }
+}
+
 pure fn int_lit_suffix_type_head(raw Text) Text {
     if raw.ends_with("isize") {
         return "ISize"
@@ -41,6 +96,8 @@ pure fn int_lit_suffix_type_head(raw Text) Text {
 
 impl Resolver {
     pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) SemTypeId {
+        let outer_expected_ty = self.expected_call_ty
+        self.expected_call_ty = SemTypeId.from(0)
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }
@@ -50,14 +107,15 @@ impl Resolver {
         }
         var res = self.types.ty_unknown()
         if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-            let suf = int_lit_suffix_type_head(en.text)
-            res = if !suf.is_empty() { self.types.lookup_named_type(suf) } else { self.types.ty_int() }
+            res = self.check_alg_int_lit(en, outer_expected_ty)
         } else if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
             res = self.types.ty_float()
         } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
             res = self.types.ty_bool()
         } else if en.kind.tag() == syntax.ExprKind.ExStr.tag() {
             res = self.types.ty_text()
+        } else if en.kind.tag() == syntax.ExprKind.ExCStr.tag() {
+            res = self.types.lookup_named_type("CStr")
         } else if en.kind.tag() == syntax.ExprKind.ExFStr.tag() {
             var fi = 0
             while fi < len(en.args) {
@@ -103,75 +161,81 @@ impl Resolver {
                 }
             }
         } else if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
-            let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            res = if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() { self.types.ty_bool() } else { inner }
+            res = self.check_alg_unary(arena, owner, eid, en, outer_expected_ty, depth)
         } else if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-            let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            let rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
-            let op = en.bin_op.tag()
-            if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
-                || op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
-                || op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
-                || op == syntax.BinOpKind.BinAnd.tag() || op == syntax.BinOpKind.BinOr.tag() {
-                let lt_info = self.types.get(lt)
-                let rt_info = self.types.get(rt)
-                let l_enum = lt_info.kind.tag() == TyKind.TyEnum.tag()
-                let r_enum = rt_info.kind.tag() == TyKind.TyEnum.tag()
-                let l_known = lt_info.kind.tag() != TyKind.TyUnknown.tag() && lt_info.kind.tag() != TyKind.TyError.tag()
-                let r_known = rt_info.kind.tag() != TyKind.TyUnknown.tag() && rt_info.kind.tag() != TyKind.TyError.tag()
-                if (l_enum || r_enum) && l_known && r_known {
-                    let is_eq_ne = op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
-                    if !is_eq_ne {
-                        self.add_diag(
-                            DiagCode.E0205,
-                            "cannot apply ordered comparison to enum `" ++ (if l_enum { lt_info.display_name() } else { rt_info.display_name() }) ++ "`",
-                            "use `.tag()` explicitly for numeric ordering or `==`/`!=` for equality",
-                            en.span
-                        )
-                    } else if !l_enum || !r_enum || lt_info.name != rt_info.name {
-                        self.add_diag(
-                            DiagCode.E0205,
-                            "cannot compare `" ++ lt_info.display_name() ++ "` and `" ++ rt_info.display_name() ++ "` with `==`/`!=`",
-                            "compare values of the same enum type or extract `.tag()` explicitly",
-                            en.span
-                        )
-                    }
-                }
-                res = self.types.ty_bool()
-            } else if op == syntax.BinOpKind.BinConcat.tag() {
-                res = self.types.ty_text()
+            let alg_b = self.check_alg_binary(arena, owner, en, outer_expected_ty, depth)
+            if alg_b.handled {
+                res = alg_b.res_ty
             } else {
-                if !self.types_compatible(lt, rt) {
-                    self.add_diag(
-                        DiagCode.E0205,
-                        "binary operand type mismatch: `" ++ self.types.get(lt).display_name() ++ "` vs `" ++ self.types.get(rt).display_name() ++ "`",
-                        "",
-                        en.span
-                    )
-                }
-                let is_shift = op == syntax.BinOpKind.BinShl.tag() || op == syntax.BinOpKind.BinShr.tag()
-                let lt_info = self.types.get(lt)
-                let rt_info = self.types.get(rt)
-                let lhs_is_unsuffixed_lit = match arena_get_expr(arena, en.lhs) {
-                    Some(ln) => ln.kind.tag() == syntax.ExprKind.ExInt.tag()
-                        && int_lit_suffix_type_head(ln.text).is_empty()
-                    None => false
-                }
-                let rhs_is_unsuffixed_lit = match arena_get_expr(arena, en.rhs) {
-                    Some(rn) => rn.kind.tag() == syntax.ExprKind.ExInt.tag()
-                        && int_lit_suffix_type_head(rn.text).is_empty()
-                    None => false
-                }
-                if !is_shift && lhs_is_unsuffixed_lit && lt_info.kind.tag() == TyKind.TyInt.tag()
-                    && rt_info.is_int_scalar() && rt_info.kind.tag() != TyKind.TyInt.tag() {
-                    self.hir.record_expr_ty(en.lhs, rt)
-                    res = rt
-                } else {
-                    if !is_shift && rhs_is_unsuffixed_lit && rt_info.kind.tag() == TyKind.TyInt.tag()
-                        && lt_info.is_int_scalar() && lt_info.kind.tag() != TyKind.TyInt.tag() {
-                        self.hir.record_expr_ty(en.rhs, lt)
+                let lt = alg_b.lt
+                let rt = alg_b.rt
+                let op = en.bin_op.tag()
+                if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
+                    || op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
+                    || op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
+                    || op == syntax.BinOpKind.BinAnd.tag() || op == syntax.BinOpKind.BinOr.tag() {
+                    let lt_info = self.types.get(lt)
+                    let rt_info = self.types.get(rt)
+                    let l_enum = lt_info.kind.tag() == TyKind.TyEnum.tag()
+                    let r_enum = rt_info.kind.tag() == TyKind.TyEnum.tag()
+                    let l_known = lt_info.kind.tag() != TyKind.TyUnknown.tag()
+                        && lt_info.kind.tag() != TyKind.TyError.tag()
+                    let r_known = rt_info.kind.tag() != TyKind.TyUnknown.tag()
+                        && rt_info.kind.tag() != TyKind.TyError.tag()
+                    if (l_enum || r_enum) && l_known && r_known {
+                        let is_eq_ne = op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
+                        if !is_eq_ne {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "cannot apply ordered comparison to enum `" ++ (if l_enum { lt_info.display_name() } else { rt_info.display_name() }) ++ "`",
+                                "use `.tag()` explicitly for numeric ordering or `==`/`!=` for equality",
+                                en.span
+                            )
+                        } else if !l_enum || !r_enum || lt_info.name != rt_info.name {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "cannot compare `" ++ lt_info.display_name() ++ "` and `" ++ rt_info.display_name() ++ "` with `==`/`!=`",
+                                "compare values of the same enum type or extract `.tag()` explicitly",
+                                en.span
+                            )
+                        }
                     }
-                    res = lt
+                    res = self.types.ty_bool()
+                } else if op == syntax.BinOpKind.BinConcat.tag() {
+                    res = self.types.ty_text()
+                } else {
+                    if !self.types_compatible(lt, rt) {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "binary operand type mismatch: `" ++ self.types.get(lt).display_name() ++ "` vs `" ++ self.types.get(rt).display_name() ++ "`",
+                            "",
+                            en.span
+                        )
+                    }
+                    let is_shift = op == syntax.BinOpKind.BinShl.tag() || op == syntax.BinOpKind.BinShr.tag()
+                    let lt_info = self.types.get(lt)
+                    let rt_info = self.types.get(rt)
+                    let lhs_is_unsuffixed_lit = match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExInt.tag()
+                            && int_lit_suffix_type_head(ln.text).is_empty()
+                        None => false
+                    }
+                    let rhs_is_unsuffixed_lit = match arena_get_expr(arena, en.rhs) {
+                        Some(rn) => rn.kind.tag() == syntax.ExprKind.ExInt.tag()
+                            && int_lit_suffix_type_head(rn.text).is_empty()
+                        None => false
+                    }
+                    if !is_shift && lhs_is_unsuffixed_lit && lt_info.kind.tag() == TyKind.TyInt.tag()
+                        && rt_info.is_int_scalar() && rt_info.kind.tag() != TyKind.TyInt.tag() {
+                        self.hir.record_expr_ty(en.lhs, rt)
+                        res = rt
+                    } else {
+                        if !is_shift && rhs_is_unsuffixed_lit && rt_info.kind.tag() == TyKind.TyInt.tag()
+                            && lt_info.is_int_scalar() && lt_info.kind.tag() != TyKind.TyInt.tag() {
+                            self.hir.record_expr_ty(en.rhs, lt)
+                        }
+                        res = lt
+                    }
                 }
             }
         } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -197,8 +261,7 @@ impl Resolver {
                         if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.text == "type" {
                             is_dot_type_prop = true
                             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
-                            if en.text == "size" || en.text == "size_bytes" || en.text == "align"
-                                || en.text == "align_bytes" {
+                            if en.text.match("size" | "size_bytes" | "align" | "align_bytes") {
                                 res = self.types.ty_int()
                             } else if en.text == "name" {
                                 res = self.types.ty_text()
@@ -213,7 +276,7 @@ impl Resolver {
                     let rty_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
                     let rty = self.types.get(rty_id)
                     if rty.kind.tag() == TyKind.TyRecord.tag() {
-                        match self.types.find_record(rty.name) {
+                        match self.types.find_record(strip_generic_inst_args(rty.name)) {
                             Some(rec) => {
                                 var found = false
                                 var fi = 0
@@ -271,13 +334,17 @@ impl Resolver {
                 tgt_t.elem
             } else if tgt_t.kind.tag() == TyKind.TyBytes.tag() {
                 self.types.lookup_named_type("UInt8")
+            } else if tgt_t.name == "Span" || tgt_t.name.starts_with("Span[")
+                || tgt_t.name == "MutSpan" || tgt_t.name.starts_with("MutSpan[") {
+                if tgt_t.elem.raw() > 0 { tgt_t.elem } else { self.types.lookup_named_type("UInt8") }
             } else {
                 self.types.ty_unknown()
             }
         } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
-            match self.types.find_record(en.text) {
+            let (rec_base_name, inst_ty) = self.check_generic_record_lit_type(arena, en)
+            match self.types.find_record(rec_base_name) {
                 Some(rec) => {
-                    res = rec.ty_id
+                    res = if inst_ty.raw() > 0 { inst_ty } else { rec.ty_id }
                     // D-63 E0235: reject struct literal construction of external record with private fields
                     if rec.is_external && owner != rec.name {
                         var fi = 0
@@ -296,7 +363,7 @@ impl Resolver {
                     }
                 }
                 None => {
-                    res = self.types.lookup_named_type(en.text)
+                    res = if inst_ty.raw() > 0 { inst_ty } else { self.types.lookup_named_type(rec_base_name) }
                 }
             }
             var ai = 0
@@ -314,9 +381,9 @@ impl Resolver {
             }
             res = self.types.intern_compound(TyKind.TyList, "List", elem_t, self.types.ty_unknown())
         } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
-            res = self.check_method_call(arena, owner, eid, en, v_inc(depth))
+            res = self.check_method_call(arena, owner, eid, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
-            res = self.check_fn_call(arena, owner, eid, en, v_inc(depth))
+            res = self.check_fn_call(arena, owner, eid, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
             discard self.check_expr(arena, owner, en.cond, v_inc(depth))
             let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
@@ -397,7 +464,7 @@ impl Resolver {
             res = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            let target_ty = self.types.resolve_ast_type(arena, en.ty)
+            let target_ty = self.resolve_ast_type_in_resolver(arena, en.ty)
             res = if en.text == ".as?" {
                 self.types.intern_compound(TyKind.TyOption, "Option", target_ty, self.types.ty_unknown())
             } else if en.text == "as?" {
@@ -517,8 +584,10 @@ impl Resolver {
         owner Text,
         eid syntax.ExprId,
         en syntax.ExprNode,
+        expected_ret_ty SemTypeId,
         depth Int
     ) SemTypeId {
+        match self.check_alg_method_call(arena, owner, eid, en, expected_ret_ty, depth) { Some(at) => { return at } None => {} }
         if en.text == "offset_of" {
             match arena_get_expr(arena, en.lhs) {
                 Some(rn) => {
@@ -539,12 +608,27 @@ impl Resolver {
         // Determine whether receiver is a static type qualifier (`Type.method(...)` or `mod.Type.method(...)`) or module call (`mod.fn(...)`)
         var is_type_qual = false
         var type_qual_name = ""
+        var type_qual_inst_ty = self.types.ty_unknown()
         match arena_get_expr(arena, en.lhs) {
             Some(rn) => {
                 if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     if self.syms.lookup(rn.text).is_none() && self.types.is_known_type_name(rn.text) {
                         is_type_qual = true
                         type_qual_name = rn.text
+                        if len(rn.generic_args) > 0 {
+                            match self.types.find_generic_decl(rn.text) {
+                                Some(gde) => match arena_get_decl(arena, gde.decl_id) {
+                                    Some(gd) => if len(gd.generic_params) > 0 {
+                                        let (_, itid) = self.instantiate_generic_type_decl(
+                                            arena, gde, gd, rn.generic_args, GenericSubst.empty(), rn.span, 0
+                                        )
+                                        type_qual_inst_ty = itid
+                                    }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                        }
                     } else if self.syms.lookup(rn.text).is_none() && list_has_text(self.imported_mods, rn.text) {
                         if rn.text == "text" && en.text == "from_int" {
                             return self.types.ty_text()
@@ -552,7 +636,11 @@ impl Resolver {
                         match self.types.find_fn(en.text) {
                             Some(fsig) => {
                                 self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, en.text, "")
-                                return fsig.ret_ty
+                                return self.check_bound_call_target(
+                                    arena, eid, en.text, "", false, fsig.decl_id, fsig.param_names, fsig.param_tys,
+                                    fsig.ret_ty, en.generic_args, len(en.args), en.arg_names, arg_tys,
+                                    expected_ret_ty, en.span
+                                )
                             }
                             None => { return self.types.ty_unknown() }
                         }
@@ -583,7 +671,7 @@ impl Resolver {
                     while vi < len(ei.variants) {
                         if ei.variants[vi] == en.text {
                             self.hir.record_resolved_call(eid, ResolvedCallKind.RcEnumCtor, en.text, type_qual_name)
-                            return ei.ty_id
+                            return if type_qual_inst_ty.raw() > 0 { type_qual_inst_ty } else { ei.ty_id }
                         }
                         vi = v_inc(vi)
                     }
@@ -608,7 +696,18 @@ impl Resolver {
             match self.types.find_method(type_qual_name, en.text) {
                 Some(mi) => {
                     self.hir.record_resolved_call(eid, ResolvedCallKind.RcStaticMethod, en.text, type_qual_name)
-                    return mi.ret_ty
+                    let rty = self.check_bound_call_target(
+                        arena, eid, type_qual_name ++ "." ++ en.text, type_qual_name, false, mi.decl_id,
+                        mi.param_names, mi.param_tys, mi.ret_ty, en.generic_args, len(en.args), en.arg_names,
+                        arg_tys, expected_ret_ty, en.span
+                    )
+                    let sub_rty = self.subst_method_ret_for_owner_inst(
+                        arena, type_qual_name, type_qual_inst_ty, mi.decl_id, rty
+                    )
+                    if type_qual_inst_ty.raw() > 0 && self.types.get(sub_rty).name == type_qual_name {
+                        return type_qual_inst_ty
+                    }
+                    return sub_rty
                 }
                 None => {
                     if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map") {
@@ -653,6 +752,7 @@ impl Resolver {
 
         // Instance receiver `recv.method(args)`
         let recv_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        match self.check_alg_instance_method(eid, en, recv_id, arg_tys) { Some(at) => { return at } None => {} }
         let recv_t = self.types.get(recv_id)
         if en.text == "raw" && recv_t.is_distinct() {
             match self.types.find_distinct(recv_t.name) {
@@ -660,12 +760,41 @@ impl Resolver {
                 None => { return self.types.ty_int() }
             }
         }
+        if en.text == "raw" && len(en.args) == 0 && recv_t.kind.tag() == TyKind.TyRecord.tag() {
+            let bf_repr = bitfield_record_repr_name(arena, recv_t.name)
+            if !bf_repr.is_empty() {
+                return self.types.lookup_named_type(bf_repr)
+            }
+        }
         if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() {
             return self.types.ty_int()
         }
         if en.text == "len"
-            && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag() || recv_t.kind.tag() == TyKind.TyBytes.tag()) {
+            && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag()
+            || recv_t.kind.tag() == TyKind.TyBytes.tag()
+            || recv_t.name == "Span" || recv_t.name.starts_with("Span[")
+            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
             return self.types.ty_int()
+        }
+        if en.text.match("read" | "read_volatile") && len(en.args) == 0
+            && (recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[") || recv_t.name.starts_with("MutPtr[")) {
+            if recv_t.elem.raw() > 0 { return recv_t.elem }
+            if recv_t.name.contains("[UInt8]") || recv_t.name.contains("[Byte]") {
+                return self.types.lookup_named_type("UInt8")
+            }
+            if recv_t.name.contains("[UInt32]") { return self.types.lookup_named_type("UInt32") }
+            if recv_t.name.contains("[UInt16]") { return self.types.lookup_named_type("UInt16") }
+            if recv_t.name.contains("[UInt64]") { return self.types.lookup_named_type("UInt64") }
+            return self.types.ty_int()
+        }
+        if en.text.match("write" | "write_volatile") && len(en.args) == 1
+            && (recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[") || recv_t.name.starts_with("MutPtr[")) {
+            return self.types.ty_unit()
+        }
+        if en.text == "as_ptr" && len(en.args) == 0
+            && (recv_t.name == "Span" || recv_t.name.starts_with("Span[")
+            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
+            return self.types.lookup_named_type("CStr")
         }
         if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() {
             return self.types.ty_unit()
@@ -704,19 +833,25 @@ impl Resolver {
             return recv_id
         }
         // Check `impl` methods on receiver type — enforce DEF-137!
-        match self.types.find_method(recv_t.name, en.text) {
+        let recv_owner = strip_generic_inst_args(recv_t.name)
+        match self.types.find_method(recv_owner, en.text) {
             Some(mi) => {
                 if !mi.has_self {
                     self.add_diag(
                         DiagCode.E0205,
-                        "associated function `" ++ recv_t.name ++ "." ++ en.text ++ "` has no `self` parameter; call it as `" ++ recv_t.name ++ "." ++ en.text ++ "(...)` instead of on an instance",
-                        "call `" ++ recv_t.name ++ "." ++ en.text ++ "(...)` on the type name",
+                        "associated function `" ++ recv_owner ++ "." ++ en.text ++ "` has no `self` parameter; call it as `" ++ recv_owner ++ "." ++ en.text ++ "(...)` instead of on an instance",
+                        "call `" ++ recv_owner ++ "." ++ en.text ++ "(...)` on the type name",
                         en.span
                     )
                     return self.types.ty_error()
                 }
-                self.hir.record_resolved_call(eid, ResolvedCallKind.RcInstanceMethod, en.text, recv_t.name)
-                return mi.ret_ty
+                self.hir.record_resolved_call(eid, ResolvedCallKind.RcInstanceMethod, en.text, recv_owner)
+                let rty = self.check_bound_call_target(
+                    arena, eid, recv_owner ++ "." ++ en.text, recv_owner, true, mi.decl_id, mi.param_names,
+                    mi.param_tys, mi.ret_ty, en.generic_args, len(en.args), en.arg_names, arg_tys,
+                    expected_ret_ty, en.span
+                )
+                return self.subst_method_ret_for_owner_inst(arena, recv_owner, recv_id, mi.decl_id, rty)
             }
             None => {}
         }
@@ -729,14 +864,10 @@ impl Resolver {
         owner Text,
         eid syntax.ExprId,
         en syntax.ExprNode,
+        expected_ret_ty SemTypeId,
         depth Int
     ) SemTypeId {
-        var arg_tys List[SemTypeId] = []
-        var ai = 0
-        while ai < len(en.args) {
-            arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
-            ai = v_inc(ai)
-        }
+        let arg_tys = self.check_alg_call_args(arena, owner, en, depth)
         match arena_get_expr(arena, en.lhs) {
             Some(cn) => {
                 if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -771,34 +902,21 @@ impl Resolver {
                         self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "len", "")
                         return self.types.ty_int()
                     }
+                    if cn.text == "is_prime" {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "is_prime", "")
+                        return self.types.ty_bool()
+                    }
                     if cn.text == "yield_val" || cn.text == "block_on" {
                         return if len(arg_tys) >= 1 { arg_tys[0] } else { self.types.ty_int() }
                     }
                     match self.types.find_fn(cn.text) {
                         Some(fsig) => {
                             self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, cn.text, "")
-                            if len(arg_tys) != len(fsig.param_tys) {
-                                self.add_diag(
-                                    DiagCode.E0202,
-                                    "function `" ++ cn.text ++ "` expects " ++ text.from_int(len(fsig.param_tys)) ++ " argument(s), found " ++ text.from_int(len(arg_tys)),
-                                    "",
-                                    en.span
-                                )
-                            } else {
-                                var pi = 0
-                                while pi < len(arg_tys) && pi < len(fsig.param_tys) && pi < len(fsig.param_names) {
-                                    if !self.types_compatible(fsig.param_tys[pi], arg_tys[pi]) {
-                                        self.add_diag(
-                                            DiagCode.E0205,
-                                            "argument `" ++ fsig.param_names[pi] ++ "` of `" ++ cn.text ++ "` expects `" ++ self.types.get(fsig.param_tys[pi]).display_name() ++ "`, found `" ++ self.types.get(arg_tys[pi]).display_name() ++ "`",
-                                            "",
-                                            en.span
-                                        )
-                                    }
-                                    pi = v_inc(pi)
-                                }
-                            }
-                            return fsig.ret_ty
+                            return self.check_bound_call_target(
+                                arena, eid, cn.text, "", false, fsig.decl_id, fsig.param_names, fsig.param_tys,
+                                fsig.ret_ty, cn.generic_args, len(en.args), en.arg_names, arg_tys,
+                                expected_ret_ty, en.span
+                            )
                         }
                         None => {}
                     }
@@ -1033,9 +1151,13 @@ impl Resolver {
                     && (qual_prefix.is_empty() || qual_prefix == "Result")
                 let is_builtin_opt = !scrut_owns_short && (short_v == "Some" || short_v == "None")
                     && (qual_prefix.is_empty() || qual_prefix == "Option")
-                let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
-                    || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some()
-                if is_var_pat {
+                let is_const_pat = !scrut_owns_short && len(pn.sub_pats) == 0 && qual_prefix.is_empty()
+                    && self.find_const_init(pn.name).is_some()
+                let is_var_pat = !is_const_pat && (pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
+                    || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some())
+                if is_const_pat {
+                    // Named immutable `const` pattern (`D-76`: `x.match(K_A | K_B)` / `match x { K_A => ... }`)
+                } else if is_var_pat {
                     if is_builtin_res {
                         if scrut_t.kind.tag() != TyKind.TyResult.tag()
                             && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {

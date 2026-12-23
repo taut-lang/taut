@@ -602,7 +602,8 @@ impl ApiBaseline {
 
     pub pure fn insert_effective(inout self, entry ApiEntry) {
         match self.effective_idx.get(entry.key_str) {
-            Some(idx) => {
+            Some(idx_v) => {
+                let idx Int = idx_v
                 if idx >= 0 && idx < self.effective.len() {
                     self.effective[idx] = entry
                 }

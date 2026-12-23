@@ -846,6 +846,7 @@ pub pure fn project_assumed_disjs_to_call_env(
                                         polarity = ad.polarity
                                         subst_names = []
                                         subst_exprs = []
+                                        self_var = ""
                                         vars = [pnames[pi]]
                                         has_unknown = false
                                 })
@@ -890,6 +891,41 @@ pub pure fn project_assumed_disjs_to_call_env(
                     }
                 }
                 None => {}
+            }
+        } else if !ad.has_unknown && !ad.self_var.is_empty() {
+            let src_k = ad.self_var
+            let src_root = key_root_ident(src_k)
+            var pi = 0
+            while pi < len(arg_keys) && pi < len(pnames) {
+                let ak = arg_keys[pi]
+                let matches_direct = !ak.is_empty() && ak == src_k
+                let matches_sym = if !ak.is_empty() && !matches_direct {
+                    match env.get_sym_lin(ak) {
+                        Some(sl) => match sl.single_term() {
+                            Some(t) => t.coeff == 1 && sl.const_val == 0
+                                && (t.name == src_k
+                                || (t.name == "old(" ++ src_k ++ ")"
+                                    && !env.is_path_mutated(src_root, src_k)))
+                            None => false
+                        }
+                        None => false
+                    }
+                } else {
+                    false
+                }
+                if matches_direct || matches_sym {
+                    call_env.ext.assumed_disjs.push(AssumedDisj {
+                            expr = ad.expr
+                            polarity = ad.polarity
+                            subst_names = []
+                            subst_exprs = []
+                            self_var = pnames[pi]
+                            vars = [pnames[pi]]
+                            has_unknown = false
+                    })
+                    break
+                }
+                pi = v_inc(pi)
             }
         }
         ai = v_inc(ai)
@@ -1071,38 +1107,14 @@ impl L0Verifier {
                 let off = if mi.has_self { 1 } else { 0 }
                 var ord_args List[syntax.ExprId] = en.args
                 var ord_ivs List[Interval] = arg_ivs
-                if call_has_named_args(en.arg_names) {
-                    match order_call_arg_indices(en.args, en.arg_names, mi.param_names, off) {
-                        Ok(perm) => {
-                            var na List[syntax.ExprId] = []
-                            var niv List[Interval] = []
-                            var pk = 0
-                            while pk < len(perm) {
-                                let ci_idx = perm[pk]
-                                if ci_idx >= 0 && ci_idx < len(en.args) && ci_idx < len(arg_ivs) {
-                                    na.push(en.args[ci_idx])
-                                    niv.push(arg_ivs[ci_idx])
-                                } else {
-                                    na.push(syntax.ExprId.none())
-                                    niv.push(Interval.top())
-                                }
-                                pk = v_inc(pk)
-                            }
-                            ord_args = na
-                            ord_ivs = niv
-                        }
-                        Err(msg) => {
-                            self.add_diag(
-                                DiagCode.E0411,
-                                "invalid method call arguments to `" ++ owner_tn ++ "." ++ en.text ++ "`: " ++ msg,
-                                "place all positional arguments before named arguments and match declared parameter names",
-                                en.span
-                            )
-                            self.invalidate_single_arg(arena, en.lhs, env)
-                            self.invalidate_all_call_args(arena, en.args, env)
-                            return false
-                        }
-                    }
+                var ord_names List[Text] = en.arg_names
+                if !self.bind_call_args_l0(
+                    arena, owner_tn ++ "." ++ en.text, mi.decl_id, mi.param_names, off, en.args, en.arg_names,
+                    arg_ivs, ord_args, ord_ivs, ord_names, env, types, en.span
+                ) {
+                    self.invalidate_single_arg(arena, en.lhs, env)
+                    self.invalidate_all_call_args(arena, en.args, env)
+                    return false
                 }
                 if mi.has_self {
                     self.check_escaped_record_wheres(arena, en.lhs, env, types, en.span)
@@ -1198,6 +1210,7 @@ impl L0Verifier {
             )
             cni = v_inc(cni)
         }
+        self.seed_embed_lens_in_env(call_env)
         var self_key = ""
         if self_eid.is_some() {
             call_env.set("self", self_iv)

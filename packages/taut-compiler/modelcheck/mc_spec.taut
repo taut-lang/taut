@@ -1,0 +1,754 @@
+// packages/taut-compiler/modelcheck/mc_spec.taut
+// Spec discovery, attribute parsing, strict validation (`E0951`), nominal IDs (`D-54`),
+// and closed `@ffi.repr(UInt8)` verdict/violation/fairness enums (`D-60`, `@deny(wildcard_match)`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const MAX_MC_INT Int = 9223372036854775807
+pub const DEFAULT_MAX_STATES Int = 10000
+
+/// Checked saturating non-negative increment for bounded loop counters.
+pub pure fn mc_step_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < MAX_MC_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Checked non-negative decrement bounded below by 0.
+pub pure fn mc_step_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+// ============================================================================
+// Nominal Zero-Cost IDs (D-54)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type StateId = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type EdgeId = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type McValId = Int where self >= 0
+
+impl StateId {
+    pub pure fn init() StateId {
+        StateId.from(0)
+    }
+
+    pub pure fn at(idx Int) StateId
+        requires idx >= 0
+    {
+        StateId.from(idx)
+    }
+}
+
+impl EdgeId {
+    pub pure fn at(idx Int) EdgeId
+        requires idx >= 0
+    {
+        EdgeId.from(idx)
+    }
+}
+
+impl McValId {
+    pub pure fn none() McValId {
+        McValId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+// ============================================================================
+// Closed `@ffi.repr(UInt8)` Model-Checker Enums (0 `_ =>` wildcards)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum McVerdict {
+    ExhaustiveInModel = 0
+    CounterexampleFound = 1
+    Unknown = 2
+    SpecError = 3
+}
+
+impl McVerdict {
+    @deny(wildcard_match)
+    pub pure fn is_exhaustive(self) Bool {
+        match self {
+            ExhaustiveInModel => true
+            CounterexampleFound | Unknown | SpecError => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_counterexample(self) Bool {
+        match self {
+            CounterexampleFound => true
+            ExhaustiveInModel | Unknown | SpecError => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_unknown(self) Bool {
+        match self {
+            Unknown => true
+            ExhaustiveInModel | CounterexampleFound | SpecError => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            ExhaustiveInModel => "ExhaustiveInModel"
+            CounterexampleFound => "CounterexampleFound"
+            Unknown => "Unknown"
+            SpecError => "SpecError"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum McViolationKind {
+    SafetyInvariant = 0
+    TransitionInvariant = 1
+    Deadlock = 2
+    WitnessUnreachable = 3
+    EventuallyLiveness = 4
+    LeadsToLiveness = 5
+    BoundExceeded = 6
+    EvalFailure = 7
+    VacuousNegativeControl = 8
+}
+
+impl McViolationKind {
+    @deny(wildcard_match)
+    pub pure fn is_liveness(self) Bool {
+        match self {
+            EventuallyLiveness | LeadsToLiveness => true
+            SafetyInvariant | TransitionInvariant | Deadlock | WitnessUnreachable | BoundExceeded | EvalFailure
+                | VacuousNegativeControl => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            SafetyInvariant => "SafetyInvariant"
+            TransitionInvariant => "TransitionInvariant"
+            Deadlock => "Deadlock"
+            WitnessUnreachable => "WitnessUnreachable"
+            EventuallyLiveness => "EventuallyLiveness"
+            LeadsToLiveness => "LeadsToLiveness"
+            BoundExceeded => "BoundExceeded"
+            EvalFailure => "EvalFailure"
+            VacuousNegativeControl => "VacuousNegativeControl"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum McFairnessKind {
+    WeakFair = 0
+    StrongFair = 1
+}
+
+impl McFairnessKind {
+    @deny(wildcard_match)
+    pub pure fn is_strong(self) Bool {
+        match self {
+            StrongFair => true
+            WeakFair => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            WeakFair => "WF"
+            StrongFair => "SF"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum McValKind {
+    MvUnit = 0
+    MvInt = 1
+    MvFloat = 2
+    MvBool = 3
+    MvText = 4
+    MvBytes = 5
+    MvList = 6
+    MvTuple = 7
+    MvRecord = 8
+    MvEnum = 9
+}
+
+// ============================================================================
+// Parsed `@verify.model_check(...)` Specification Records
+// ============================================================================
+
+pub record McFairAction {
+    pub kind        McFairnessKind
+    pub action_name Text
+    pub per_event   Bool
+}
+
+impl McFairAction {
+    pub pure fn new(kind McFairnessKind, action_name Text, per_event Bool) McFairAction {
+        McFairAction {
+            kind = kind
+            action_name = action_name
+            per_event = per_event
+        }
+    }
+}
+
+pub record McLeadsTo {
+    pub trigger_fn Text
+    pub target_fn  Text
+}
+
+impl McLeadsTo {
+    pub pure fn new(trigger_fn Text, target_fn Text) McLeadsTo {
+        McLeadsTo {
+            trigger_fn = trigger_fn
+            target_fn = target_fn
+        }
+    }
+
+    pub pure fn violation_name(self) Text {
+        "leads_to::" ++ self.trigger_fn ++ "~>" ++ self.target_fn
+    }
+}
+
+pub record McSpec {
+    pub protocol         Text
+    pub case_name        Text
+    pub init_fn          Text
+    pub events_fn        Text
+    pub step_fn          Text
+    pub is_fault_step    Bool
+    pub invariants       List[Text]
+    pub witnesses        List[Text]
+    pub eventually       List[Text]
+    pub leads_to         List[McLeadsTo]
+    pub fairness         List[McFairAction]
+    pub max_states       Int
+    pub max_depth        Option[Int]
+    pub deadlock_free    Bool
+    pub expect_violation Option[Text]
+    pub baseline         Option[Text]
+    pub fault_action     Option[Text]
+    pub span             syntax.Span
+}
+
+impl McSpec {
+    pub pure fn has_liveness(self) Bool {
+        len(self.eventually) > 0 || len(self.leads_to) > 0
+    }
+
+    pub pure fn expects_failure(self) Bool {
+        self.expect_violation.is_some()
+    }
+}
+
+// ============================================================================
+// Spec Extractor & Strict Validator (`E0951`)
+// ============================================================================
+
+pub record McSpecExtractor {
+    pub arena syntax.AstArena
+}
+
+impl McSpecExtractor {
+    pub pure fn new(arena syntax.AstArena) McSpecExtractor {
+        McSpecExtractor { arena = arena }
+    }
+
+    pub pure fn is_valid_mc_key(k Text) Bool {
+        k.match(
+            "machine" | "name" | "case" | "init" | "events" | "step" | "fault_step" | "invariants" | "witnesses"
+            | "eventually" | "leads_to" | "weak_fair" | "wf" | "strong_fair" | "sf" | "max_states" | "max_depth"
+            | "deadlock_free" | "expect_violation" | "baseline" | "fault_action"
+        )
+    }
+
+    pub pure fn is_model_check_attr(path Text) Bool {
+        path.match("verify.model_check" | "std.verify.model_check" | "model_check")
+            || path.ends_with(".model_check")
+    }
+
+    pub pure fn leaf_name(path Text) Text {
+        match path.rfind(".") {
+            Some(dot) => path[mc_step_inc(dot)..path.len()]
+            None => path
+        }
+    }
+
+    pure fn get_expr(self, eid syntax.ExprId) Option[syntax.ExprNode] {
+        if !eid.is_some() {
+            return None
+        }
+        let idx = eid.raw() - 1
+        if idx >= 0 && idx < len(self.arena.exprs) {
+            Some(self.arena.exprs[idx])
+        } else {
+            None
+        }
+    }
+
+    pure fn get_decl(self, did syntax.DeclId) Option[syntax.DeclNode] {
+        if !did.is_some() {
+            return None
+        }
+        let idx = did.raw() - 1
+        if idx >= 0 && idx < len(self.arena.decls) {
+            Some(self.arena.decls[idx])
+        } else {
+            None
+        }
+    }
+
+    pure fn get_type(self, tid syntax.TypeId) Option[syntax.TypeNode] {
+        if !tid.is_some() {
+            return None
+        }
+        let idx = tid.raw() - 1
+        if idx >= 0 && idx < len(self.arena.types) {
+            Some(self.arena.types[idx])
+        } else {
+            None
+        }
+    }
+
+    pure fn expr_path_text(self, eid syntax.ExprId) Text {
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return "" }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExStr.tag() || e.kind.tag() == syntax.ExprKind.ExIdent.tag()
+            || e.kind.tag() == syntax.ExprKind.ExInt.tag() || e.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            return e.text
+        }
+        if e.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let base = self.expr_path_text(e.lhs)
+            if base.is_empty() {
+                return e.text
+            }
+            return base ++ "." ++ e.text
+        }
+        let b = text.TextBuilder.new()
+        syntax.SyntaxFmt.fmt_expr(self.arena, eid, b, 0)
+        b.finish()
+    }
+
+    pure fn parse_pos_int_expr(self, eid syntax.ExprId, key Text) Result[Int, Text] {
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return Err("E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer (>= 1)") }
+        }
+        if e.kind.tag() != syntax.ExprKind.ExInt.tag() {
+            return Err(
+                "E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer literal (>= 1), got `"
+                ++ self.expr_path_text(eid) ++ "`"
+            )
+        }
+        let s = e.text.trim()
+        let n = s.len()
+        if n == 0 {
+            return Err("E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer literal (>= 1)")
+        }
+        var acc = 0
+        var i = 0
+        while i < n {
+            let ch = s.byte_at(i)
+            if ch == b'_' {
+                i = mc_step_inc(i)
+                continue
+            }
+            if ch < b'0' || ch > b'9' {
+                return Err(
+                    "E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer literal (>= 1), got `"
+                    ++ s ++ "`"
+                )
+            }
+            let digit = ch - b'0'
+            if acc > (MAX_MC_INT - digit) / 10 {
+                return Err("E0951: `" ++ key ++ "` in `@verify.model_check` exceeds Int range")
+            }
+            acc = acc * 10 + digit
+            i = mc_step_inc(i)
+        }
+        if acc < 1 {
+            return Err(
+                "E0951: `" ++ key ++ "` in `@verify.model_check` must be a positive integer literal (>= 1), got `"
+                ++ s ++ "`"
+            )
+        }
+        Ok(acc)
+    }
+
+    pure fn parse_ident_list_expr(self, eid syntax.ExprId, key Text) Result[List[Text], Text] {
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return Err("E0951: `" ++ key ++ "` requires a list expression") }
+        }
+        if e.kind.tag() != syntax.ExprKind.ExList.tag() {
+            let single = self.expr_path_text(eid).trim()
+            if !single.is_empty() {
+                return Ok([single])
+            }
+            return Err("E0951: `" ++ key ++ "` in `@verify.model_check` expects a list `[...]`")
+        }
+        var out List[Text] = []
+        var i = 0
+        while i < len(e.args) {
+            let nm = self.expr_path_text(e.args[i]).trim()
+            if nm.is_empty() {
+                return Err("E0951: empty entry in `@verify.model_check` `" ++ key ++ "`")
+            }
+            out.push(nm)
+            i = mc_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    pure fn parse_leads_to_expr(self, eid syntax.ExprId) Result[List[McLeadsTo], Text] {
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return Err("E0951: `leads_to` requires a list of `(pred, target)` pairs") }
+        }
+        if e.kind.tag() != syntax.ExprKind.ExList.tag() {
+            return Err("E0951: `leads_to` in `@verify.model_check` expects `[(p, q), ...]`")
+        }
+        var out List[McLeadsTo] = []
+        var i = 0
+        while i < len(e.args) {
+            let item = match self.get_expr(e.args[i]) {
+                Some(x) => x
+                None => { return Err("E0951: invalid `leads_to` entry") }
+            }
+            if item.kind.tag() != syntax.ExprKind.ExTuple.tag() || len(item.args) != 2 {
+                return Err("E0951: every `leads_to` entry must be a 2-tuple `(trigger_pred, target_pred)`")
+            }
+            let p = self.expr_path_text(item.args[0]).trim()
+            let q = self.expr_path_text(item.args[1]).trim()
+            if p.is_empty() || q.is_empty() {
+                return Err("E0951: empty predicate in `leads_to` pair")
+            }
+            out.push(McLeadsTo.new(p, q))
+            i = mc_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    pure fn parse_fairness_expr(
+        self,
+        eid syntax.ExprId,
+        kind McFairnessKind,
+        key Text
+    ) Result[List[McFairAction], Text] {
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return Err("E0951: `" ++ key ++ "` requires a list of action names") }
+        }
+        if e.kind.tag() != syntax.ExprKind.ExList.tag() {
+            return Err("E0951: `" ++ key ++ "` in `@verify.model_check` expects `[Action, each(ParamAction), ...]`")
+        }
+        var out List[McFairAction] = []
+        var i = 0
+        while i < len(e.args) {
+            let item = match self.get_expr(e.args[i]) {
+                Some(x) => x
+                None => { return Err("E0951: invalid fairness entry in `" ++ key ++ "`") }
+            }
+            if item.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                let callee = self.expr_path_text(item.lhs).trim()
+                if callee == "each" && len(item.args) == 1 {
+                    let act = McSpecExtractor.leaf_name(self.expr_path_text(item.args[0]).trim())
+                    if act.is_empty() {
+                        return Err("E0951: empty `each(...)` action in `" ++ key ++ "`")
+                    }
+                    out.push(McFairAction.new(kind, act, true))
+                } else {
+                    return Err("E0951: unsupported call `" ++ callee ++ "(...)` in `" ++ key ++ "` (expected `each(Action)`)")
+                }
+            } else {
+                let act = McSpecExtractor.leaf_name(self.expr_path_text(e.args[i]).trim())
+                if act.is_empty() {
+                    return Err("E0951: empty action name in `" ++ key ++ "`")
+                }
+                out.push(McFairAction.new(kind, act, false))
+            }
+            i = mc_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    pure fn infer_init_return_type(self, prog syntax.ProgramNode, init_fn Text) Text {
+        let leaf = McSpecExtractor.leaf_name(init_fn)
+        var i = 0
+        while i < len(prog.decls) {
+            match self.get_decl(prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == leaf {
+                        match self.get_type(d.ret_ty) {
+                            Some(tn) => {
+                                if !tn.name.is_empty() {
+                                    return McSpecExtractor.leaf_name(tn.name)
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = mc_step_inc(i)
+        }
+        ""
+    }
+
+    pure fn parse_single_attr(
+        self,
+        prog syntax.ProgramNode,
+        a syntax.AttrNode,
+        default_machine Text,
+        default_case Text,
+        allow_defaults Bool
+    ) Result[McSpec, Text] {
+        var machine = default_machine
+        var case_name = ""
+        var init_fn = ""
+        var events_fn = ""
+        var step_fn = ""
+        var is_fault_step = false
+        var invariants List[Text] = []
+        var witnesses List[Text] = []
+        var eventually List[Text] = []
+        var leads_to List[McLeadsTo] = []
+        var fairness List[McFairAction] = []
+        var max_states = DEFAULT_MAX_STATES
+        var max_depth Option[Int] = None
+        var deadlock_free = false
+        var expect_violation Option[Text] = None
+        var baseline Option[Text] = None
+        var fault_action Option[Text] = None
+        var has_machine_arg = false
+
+        var i = 0
+        while i < len(a.args) {
+            let key = if i < len(a.arg_names) { a.arg_names[i] } else { "" }
+            if key.is_empty() {
+                return Err("E0951: `@verify.model_check` requires named arguments (`init = ..., events = ...`)")
+            }
+            if !McSpecExtractor.is_valid_mc_key(key) {
+                return Err("E0951: unknown `@verify.model_check` argument `" ++ key ++ "`")
+            }
+            let val_eid = a.args[i]
+            if key == "machine" {
+                machine = McSpecExtractor.leaf_name(self.expr_path_text(val_eid).trim())
+                has_machine_arg = true
+            } else if key == "name" || key == "case" {
+                case_name = self.expr_path_text(val_eid).trim()
+            } else if key == "init" {
+                init_fn = self.expr_path_text(val_eid).trim()
+            } else if key == "events" {
+                events_fn = self.expr_path_text(val_eid).trim()
+            } else if key == "step" {
+                if !is_fault_step {
+                    step_fn = self.expr_path_text(val_eid).trim()
+                }
+            } else if key == "fault_step" {
+                step_fn = self.expr_path_text(val_eid).trim()
+                is_fault_step = true
+            } else if key == "invariants" {
+                invariants = self.parse_ident_list_expr(val_eid, key)?
+            } else if key == "witnesses" {
+                witnesses = self.parse_ident_list_expr(val_eid, key)?
+            } else if key == "eventually" {
+                eventually = self.parse_ident_list_expr(val_eid, key)?
+            } else if key == "leads_to" {
+                leads_to = self.parse_leads_to_expr(val_eid)?
+            } else if key == "weak_fair" || key == "wf" {
+                let wf = self.parse_fairness_expr(val_eid, McFairnessKind.WeakFair, key)?
+                var wi = 0
+                while wi < len(wf) {
+                    fairness.push(wf[wi])
+                    wi = mc_step_inc(wi)
+                }
+            } else if key == "strong_fair" || key == "sf" {
+                let sf = self.parse_fairness_expr(val_eid, McFairnessKind.StrongFair, key)?
+                var si = 0
+                while si < len(sf) {
+                    fairness.push(sf[si])
+                    si = mc_step_inc(si)
+                }
+            } else if key == "max_states" {
+                max_states = self.parse_pos_int_expr(val_eid, "max_states")?
+            } else if key == "max_depth" {
+                max_depth = Some(self.parse_pos_int_expr(val_eid, "max_depth")?)
+            } else if key == "deadlock_free" {
+                let btxt = self.expr_path_text(val_eid).trim()
+                if btxt == "true" {
+                    deadlock_free = true
+                } else if btxt == "false" {
+                    deadlock_free = false
+                } else {
+                    return Err("E0951: `deadlock_free` in `@verify.model_check` must be `true` or `false`")
+                }
+            } else if key == "expect_violation" {
+                let ev_node = self.get_expr(val_eid)
+                match ev_node {
+                    Some(en) => {
+                        if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                            if en.text == "true" {
+                                expect_violation = Some("")
+                            } else {
+                                expect_violation = None
+                            }
+                        } else {
+                            expect_violation = Some(self.expr_path_text(val_eid).trim())
+                        }
+                    }
+                    None => {
+                        return Err("E0951: invalid `expect_violation` argument")
+                    }
+                }
+            } else if key == "baseline" {
+                let b = self.expr_path_text(val_eid).trim()
+                if b.is_empty() {
+                    return Err("E0951: `baseline` in `@verify.model_check` cannot be empty")
+                }
+                baseline = Some(b)
+            } else if key == "fault_action" {
+                let fa = McSpecExtractor.leaf_name(self.expr_path_text(val_eid).trim())
+                if fa.is_empty() {
+                    return Err("E0951: `fault_action` in `@verify.model_check` cannot be empty")
+                }
+                fault_action = Some(fa)
+            }
+            i = mc_step_inc(i)
+        }
+
+        // Strict E0951 pairing & required-key validation (1-to-1 with `std/verify/verify.taut`)
+        let has_machine_ctx = allow_defaults || has_machine_arg
+        if !has_machine_ctx {
+            if init_fn.is_empty() {
+                return Err("E0951: `@verify.model_check` requires `init = <pure_fn>`")
+            }
+            if events_fn.is_empty() {
+                return Err("E0951: `@verify.model_check` requires `events = <pure_fn>`")
+            }
+        }
+        if fault_action.is_some() && baseline.is_none() {
+            return Err("E0951: `fault_action` in `@verify.model_check` requires a paired `baseline = <safe_case>`")
+        }
+        if baseline.is_some() && expect_violation.is_none() {
+            return Err(
+                "E0951: `baseline` in `@verify.model_check` is for paired fault negative controls and requires `expect_violation = ...`"
+            )
+        }
+
+        if machine.is_empty() && !init_fn.is_empty() {
+            machine = self.infer_init_return_type(prog, init_fn)
+        }
+        if init_fn.is_empty() && !machine.is_empty() {
+            init_fn = machine ++ ".init"
+        }
+        if events_fn.is_empty() && !machine.is_empty() {
+            events_fn = machine ++ ".events"
+        }
+        if case_name.is_empty() {
+            case_name = if !default_case.is_empty() {
+                default_case
+            } else if !machine.is_empty() {
+                machine
+            } else {
+                init_fn
+            }
+        }
+        if machine.is_empty() {
+            machine = case_name
+        }
+
+        Ok(McSpec {
+                protocol = machine
+                case_name = case_name
+                init_fn = init_fn
+                events_fn = events_fn
+                step_fn = step_fn
+                is_fault_step = is_fault_step
+                invariants = invariants
+                witnesses = witnesses
+                eventually = eventually
+                leads_to = leads_to
+                fairness = fairness
+                max_states = max_states
+                max_depth = max_depth
+                deadlock_free = deadlock_free
+                expect_violation = expect_violation
+                baseline = baseline
+                fault_action = fault_action
+                span = a.span
+        })
+    }
+
+    /// Extracts and validates every `@verify.model_check(...)` specification from `prog`.
+    @deny(wildcard_match)
+    pub pure fn extract_specs(self, prog syntax.ProgramNode) Result[List[McSpec], Text] {
+        var specs List[McSpec] = []
+        var di = 0
+        while di < len(prog.decls) {
+            match self.get_decl(prog.decls[di]) {
+                Some(d) => {
+                    let (allow_defaults, def_machine, def_case) = match d.kind {
+                        DkImpl | DkRecord => (true, McSpecExtractor.leaf_name(d.name), "")
+                        DkFn => (false, "", d.name)
+                        DkImport | DkEnum | DkUnion | DkTrait | DkTypeAlias | DkConst | DkStaticVar | DkExtern
+                            | DkMacro | DkAttr | DkComptime | DkMacroCall => (false, "", "")
+                    }
+                    var ai = 0
+                    while ai < len(d.attrs) {
+                        let a = d.attrs[ai]
+                        if McSpecExtractor.is_model_check_attr(a.path) {
+                            let fallback_case = if def_case.is_empty() {
+                                if def_machine.is_empty() {
+                                    "mc_case_" ++ text.from_int(len(specs))
+                                } else {
+                                    def_machine ++ "_" ++ text.from_int(len(specs))
+                                }
+                            } else {
+                                def_case
+                            }
+                            let spec = self.parse_single_attr(prog, a, def_machine, fallback_case, allow_defaults)?
+                            specs.push(spec)
+                        }
+                        ai = mc_step_inc(ai)
+                    }
+                }
+                None => {}
+            }
+            di = mc_step_inc(di)
+        }
+        Ok(specs)
+    }
+}

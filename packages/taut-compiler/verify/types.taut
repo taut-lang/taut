@@ -18,37 +18,17 @@ pub const VERIFY_MAX_DEPTH Int = 48
 pub pure fn v_inc(i Int) Int
     ensures result >= 0
 {
-    if i < 0 {
-        0
-    } else if i < VERIFY_I64_MAX {
-        i + 1
-    } else {
-        i
-    }
+    if i < 0 { 0 } else if i < VERIFY_I64_MAX { i + 1 } else { i }
 }
 
 /// Safe signed 64-bit integer division (`b != 0`, `I64_MIN / -1` guarded).
 pub pure fn safe_i64_div(a Int, b Int) Int {
-    if b >= 1 {
-        a / b
-    } else if b <= -2 {
-        a / b
-    } else if b == -1 {
-        if a > VERIFY_I64_MIN { 0 - a } else { a }
-    } else {
-        0
-    }
+    if b == 0 { 0 } else if b == -1 { if a > VERIFY_I64_MIN { 0 - a } else { a } } else { a / b }
 }
 
 /// Safe signed 64-bit integer remainder (`b != 0`, `I64_MIN % -1` guarded).
 pub pure fn safe_i64_rem(a Int, b Int) Int {
-    if b >= 1 {
-        a % b
-    } else if b <= -2 {
-        a % b
-    } else {
-        0
-    }
+    if b == 0 || b == -1 { 0 } else { a % b }
 }
 
 /// Checked non-negative decrement bounded below by 0.
@@ -179,8 +159,8 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
             i = v_inc(i)
             continue
         }
-        // Stop at type suffix like `u64` / `i32`
-        if ch == b'i' || ch == b'u' || ch == b'I' || ch == b'U' {
+        // Stop at type suffix like `u64` / `i32` / `wu32` / `su8`
+        if ch.match(b'i' | b'u' | b'w' | b's' | b'I' | b'U' | b'W' | b'S') {
             break
         }
         let d = if ch >= b'0' && ch <= b'9' {
@@ -318,6 +298,8 @@ pub enum DiagCode {
     E0884 = 24
     E0885 = 25
     E0886 = 26
+    E0860 = 27
+    E0796 = 28
 }
 
 impl DiagCode {
@@ -350,6 +332,8 @@ impl DiagCode {
             E0884 => "E0884"
             E0885 => "E0885"
             E0886 => "E0886"
+            E0860 => "E0860"
+            E0796 => "E0796"
         }
     }
 }
@@ -605,6 +589,7 @@ pub record TypeTable {
     pub distincts          List[DistinctInfo]
     pub methods            List[MethodInfo]
     pub fns                List[FnSigInfo]
+    pub generic_decls      List[GenericDeclEntry]
     record_idx             StrIndex
     enum_idx               StrIndex
     distinct_idx           StrIndex
@@ -627,6 +612,7 @@ impl TypeTable {
             distincts = []
             methods = []
             fns = []
+            generic_decls = []
             record_idx = StrIndex.new()
             enum_idx = StrIndex.new()
             distinct_idx = StrIndex.new()
@@ -659,6 +645,8 @@ impl TypeTable {
         discard tbl.intern_prim(TyKind.TyError, "<error>")
         discard tbl.intern_prim(TyKind.TyInt64, "ISize")
         discard tbl.intern_prim(TyKind.TyUInt64, "USize")
+        discard tbl.intern_prim(TyKind.TyFloat32, "Float16")
+        discard tbl.intern_prim(TyKind.TyFloat32, "BFloat16")
         tbl
     }
 
@@ -743,6 +731,7 @@ impl TypeTable {
                     let err_t = self.lookup_ast_type(arena, tn.args[1], v_inc(depth))
                     return self.find_compound(TyKind.TyResult, ok_t, err_t)
                 }
+                if tn.name.match("Wrapping" | "Saturating" | "ModInt") { return self.lookup_alg_ast_type(arena, tn) }
                 self.lookup_named_type(tn.name)
             }
             TyTuple => {
@@ -787,11 +776,16 @@ impl TypeTable {
     pub pure fn find_record(self, name Text) Option[RecordInfo] {
         let hit = self.record_idx.get(name)
         if hit >= 0 && hit < len(self.records) { return Some(self.records[hit]) }
-        if self.record_idx.indexed_len == len(self.records) { return None }
-        var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
-        while i < len(self.records) {
-            if self.records[i].name == name { return Some(self.records[i]) }
-            i = v_inc(i)
+        if self.record_idx.indexed_len < len(self.records) {
+            var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
+            while i < len(self.records) {
+                if self.records[i].name == name { return Some(self.records[i]) }
+                i = v_inc(i)
+            }
+        }
+        if name.contains("[") {
+            let base = strip_generic_inst_args(name)
+            if base != name { return self.find_record(base) }
         }
         None
     }
@@ -815,11 +809,16 @@ impl TypeTable {
     pub pure fn find_enum(self, name Text) Option[EnumInfo] {
         let hit = self.enum_idx.get(name)
         if hit >= 0 && hit < len(self.enums) { return Some(self.enums[hit]) }
-        if self.enum_idx.indexed_len == len(self.enums) { return None }
-        var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
-        while i < len(self.enums) {
-            if self.enums[i].name == name { return Some(self.enums[i]) }
-            i = v_inc(i)
+        if self.enum_idx.indexed_len < len(self.enums) {
+            var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
+            while i < len(self.enums) {
+                if self.enums[i].name == name { return Some(self.enums[i]) }
+                i = v_inc(i)
+            }
+        }
+        if name.contains("[") {
+            let base = strip_generic_inst_args(name)
+            if base != name { return self.find_enum(base) }
         }
         None
     }
@@ -851,23 +850,27 @@ impl TypeTable {
     pub pure fn find_method(self, owner Text, mname Text) Option[MethodInfo] {
         let hit = self.method_idx.get(owner, mname)
         if hit >= 0 && hit < len(self.methods) { return Some(self.methods[hit]) }
-        if self.method_idx.indexed_len == len(self.methods) { return None }
-        var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
-        while i < len(self.methods) {
-            if self.methods[i].owner == owner && self.methods[i].name == mname { return Some(self.methods[i]) }
-            i = v_inc(i)
+        if self.method_idx.indexed_len < len(self.methods) {
+            var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
+            while i < len(self.methods) {
+                if self.methods[i].owner == owner && self.methods[i].name == mname { return Some(self.methods[i]) }
+                i = v_inc(i)
+            }
+        }
+        if owner.contains("[") {
+            let base = strip_generic_inst_args(owner)
+            if base != owner { return self.find_method(base, mname) }
         }
         None
     }
 
     pub pure fn is_known_type_name(self, name Text) Bool {
-        if name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "Int64"
-            || name == "UInt8" || name == "Byte" || name == "UInt16" || name == "UInt32" || name == "UInt64"
-            || name == "ISize" || name == "USize"
-            || name == "Float" || name == "Float32" || name == "Float64" || name == "Bool"
-            || name == "Text" || name == "Bytes" || name == "Unit" || name == "List" || name == "Map"
-            || name == "Option" || name == "Result" || name == "GhostSeq" || name == "GhostMap"
-            || name == "GhostSet" || name == "GhostMultiset" {
+        if name.match(
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
+            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool"
+            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Option" | "Result"
+            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
+        ) {
             return true
         }
         if self.find_record(name).is_some() { return true }
@@ -892,7 +895,7 @@ impl TypeTable {
 
     pub pure fn is_ghost_type(self, id SemTypeId) Bool {
         let t = self.get(id)
-        if t.name == "GhostSeq" || t.name == "GhostMap" || t.name == "GhostSet" || t.name == "GhostMultiset" {
+        if t.name.match("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset") {
             return true
         }
         if t.kind.tag() == TyKind.TyRecord.tag() {
@@ -920,6 +923,8 @@ impl TypeTable {
         if name == "USize" { return SemTypeId.from(18) }
         if name == "Float" || name == "Float64" { return SemTypeId.from(12) }
         if name == "Float32" { return SemTypeId.from(13) }
+        if name == "Float16" { return SemTypeId.from(19) }
+        if name == "BFloat16" { return SemTypeId.from(20) }
         if name == "Text" { return SemTypeId.from(14) }
         if name == "Bytes" { return SemTypeId.from(15) }
         match self.find_record(name) {
@@ -987,8 +992,7 @@ impl TypeTable {
                     let err_t = if len(tn.args) >= 2 { self.resolve_ast_type(arena, tn.args[1]) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyResult, "Result", ok_t, err_t)
                 }
-                if tn.name == "NonNegative" || tn.name == "Positive" || tn.name == "NonZero"
-                    || tn.name == "Finite" || tn.name == "UnitInterval" {
+                if tn.name.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
                     let inner_id = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
                     let inner_ty = self.get(inner_id)
                     let base_kind = if inner_ty.kind.tag() != TyKind.TyUnknown.tag() {
@@ -1013,10 +1017,21 @@ impl TypeTable {
                     })
                     return tid
                 }
-                if tn.name == "GhostSeq" || tn.name == "GhostMap" || tn.name == "GhostSet"
-                    || tn.name == "GhostMultiset" {
+                if tn.name.match("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset") {
                     let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
+                }
+                if tn.name.match("Ptr" | "MutPtr" | "Span" | "MutSpan") {
+                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                    return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
+                }
+                if tn.name == "CStr" {
+                    return self.intern_compound(
+                        TyKind.TyRecord,
+                        "CStr",
+                        self.lookup_named_type("UInt8"),
+                        self.ty_unknown()
+                    )
                 }
                 self.lookup_named_type(tn.name)
             }
@@ -1228,11 +1243,15 @@ pub record VerifiedHir {
     pub types               TypeTable
     pub expr_types          List[ExprTypeEntry]
     pub resolved_calls      List[ResolvedCallEntry]
+    pub call_bindings       List[CallBindingEntry]
     pub proved_sites        List[ProvedSiteEntry]
+    pub float_sites         List[FloatSafetySiteEntry]
     pub frames              List[FnFrameSummary]
     pub effects             List[FnEffectSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub fn_safety           List[FnSafetySummary]
+    pub fn_metrics          List[FnVerifyMetric]
+    pub trait_laws          TraitLawRegistry
     pub expr_ty_map         List[Int]
     pub expr_ty_indexed_len Int
 }
@@ -1243,11 +1262,15 @@ impl VerifiedHir {
             types = types
             expr_types = []
             resolved_calls = []
+            call_bindings = []
             proved_sites = []
+            float_sites = []
             frames = []
             effects = []
             private_summaries = []
             fn_safety = []
+            fn_metrics = []
+            trait_laws = TraitLawRegistry.new()
             expr_ty_map = []
             expr_ty_indexed_len = 0
         }
@@ -1313,6 +1336,7 @@ impl VerifiedHir {
 pub record VerifyReport {
     pub ok                  Bool
     pub diagnostics         List[Diag]
+    pub warnings            List[Text]
     pub proofs              List[ProofEntry]
     pub clause_outcomes     List[ClauseOutcome]
     pub l0_proofs           Int

@@ -269,6 +269,89 @@ impl ComptimeEvaluator {
         Ok(out)
     }
 
+    /// Instantiates structured `GenericArgNode` lists (expanding `GaComptimeSplice` and instantiating
+    /// both `ty` and `const_expr` in sync with `instantiate_type_args_list`).
+    pub pure fn instantiate_generic_args_list(
+        inout self,
+        gargs List[syntax.GenericArgNode],
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.GenericArgNode], ComptimeError] {
+        var out List[syntax.GenericArgNode] = []
+        var i = 0
+        while i < len(gargs) {
+            let ga = gargs[i]
+            if ga.kind.tag() == syntax.GenericArgKind.GaComptimeSplice.tag() && ga.const_expr.is_some() {
+                match self.ctx.get_expr(ga.const_expr) {
+                    Some(ce) => {
+                        if ce.text == "comptime_for_type_args" && len(ce.stmts) == 1 {
+                            match self.ctx.get_stmt(ce.stmts[0]) {
+                                Some(fs) => {
+                                    let items = self.eval_iter_list(fs.expr, env, fs.span)?
+                                    var k = 0
+                                    while k < len(items) {
+                                        env.push_scope()
+                                        self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k])
+                                        let sub = self.extract_type_args_from_stmts(fs.body, env, ct_step_inc(depth))?
+                                        env.pop_scope()
+                                        var si = 0
+                                        while si < len(sub) {
+                                            out.push(syntax.GenericArgNode {
+                                                    label = None
+                                                    kind = syntax.GenericArgKind.GaType
+                                                    ty = sub[si]
+                                                    const_expr = syntax.ExprId.none()
+                                                    span = ga.span
+                                            })
+                                            si = ct_step_inc(si)
+                                        }
+                                        k = ct_step_inc(k)
+                                    }
+                                }
+                                None => {}
+                            }
+                        } else if ce.text == "comptime_if_type_args" || ce.text == "comptime_match_type_args" {
+                            let selected = self.select_comptime_branch_stmts(ce, env, ct_step_inc(depth))?
+                            let sub = self.extract_type_args_from_stmts(selected, env, ct_step_inc(depth))?
+                            var si = 0
+                            while si < len(sub) {
+                                out.push(syntax.GenericArgNode {
+                                        label = None
+                                        kind = syntax.GenericArgKind.GaType
+                                        ty = sub[si]
+                                        const_expr = syntax.ExprId.none()
+                                        span = ga.span
+                                })
+                                si = ct_step_inc(si)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            } else {
+                let nty = if ga.ty.is_some() {
+                    self.instantiate_type(ga.ty, env, ct_step_inc(depth))?
+                } else {
+                    syntax.TypeId.none()
+                }
+                let nce = if ga.const_expr.is_some() {
+                    self.instantiate_expr(ga.const_expr, env, ct_step_inc(depth))?
+                } else {
+                    syntax.ExprId.none()
+                }
+                out.push(syntax.GenericArgNode {
+                        label = ga.label
+                        kind = ga.kind
+                        ty = nty
+                        const_expr = nce
+                        span = ga.span
+                })
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+
     /// Expands the body of a `comptime for`/`comptime if`/`comptime match` inside `match { ... }`,
     /// supporting BOTH direct match-arm syntax (`__match_arms_splice` with nested `comptime` arms!)
     /// AND procedural statement blocks evaluating to `CvQuoteMatchArms` (`quote match_arms { ... }`).
@@ -440,6 +523,11 @@ impl ComptimeEvaluator {
             self.rewrite_def_site_imports_in_type(d.params[pi].ty, ct_step_inc(depth))
             self.rewrite_def_site_imports_in_expr(d.params[pi].def_expr, locals, ct_step_inc(depth))
             locals.push(d.params[pi].name)
+            if d.params[pi].where_expr.is_some() {
+                var w_locals = locals
+                w_locals.push("self")
+                self.rewrite_def_site_imports_in_expr(d.params[pi].where_expr, w_locals, ct_step_inc(depth))
+            }
             pi = ct_step_inc(pi)
         }
         self.rewrite_def_site_imports_in_type(d.ret_ty, ct_step_inc(depth))

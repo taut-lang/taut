@@ -54,11 +54,16 @@ pub record ComptimeContext {
     pub active_file       Text
     pub active_imports    List[ImportBinding]
     pub active_attr_scope List[AttrScopeEntry]
+    pub target            ComptimeTarget
     pub hygiene_counter   Int
 }
 
 impl ComptimeContext {
     pub pure fn new() ComptimeContext {
+        ComptimeContext.with_target(ComptimeTarget.host_default())
+    }
+
+    pub pure fn with_target(target ComptimeTarget) ComptimeContext {
         ComptimeContext {
             arena = syntax.AstArena.new()
             fn_decls = []
@@ -79,6 +84,7 @@ impl ComptimeContext {
             active_file = ""
             active_imports = []
             active_attr_scope = []
+            target = target
             hygiene_counter = 0
         }
     }
@@ -263,31 +269,34 @@ impl ComptimeContext {
     /// Returns true strictly if `name` is a known built-in primitive or declared record/enum/alias
     /// (excludes package/module aliases so `missing.type.size` and `x.as?(NotAType)` fail closed!).
     pub pure fn is_known_type_strict(self, name Text) Bool {
-        if name.match(
+        let (head, _) = split_generic_type_parts(name)
+        if head.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-            | "USize" | "Byte" | "Float" | "Float32" | "Float64" | "Bool" | "Text" | "Bytes" | "Unit" | "List"
+            | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+            | "Bool" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
             | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
             | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
+            | "TargetProfile"
         ) {
             return true
         }
-        match name.rfind(".") {
+        match head.rfind(".") {
             Some(dot) => {
-                let qpkg = name[0..dot]
-                let leaf = name[ct_step_inc(dot)..name.len()]
+                let qpkg = head[0..dot]
+                let leaf = head[ct_step_inc(dot)..head.len()]
                 match self.resolve_imported_pkg(qpkg) {
                     Some(rp) => {
                         return self.lookup_record_in_scope(rp, leaf).is_some()
                             || self.lookup_enum_in_scope(rp, leaf).is_some()
-                            || self.lookup_alias_decl(name).is_some()
+                            || self.lookup_alias_decl(head).is_some()
                     }
                     None => { return false }
                 }
             }
             None => {}
         }
-        if self.lookup_record_in_scope("", name).is_some() || self.lookup_enum_in_scope("", name).is_some()
-            || self.lookup_alias_decl(name).is_some() {
+        if self.lookup_record_in_scope("", head).is_some() || self.lookup_enum_in_scope("", head).is_some()
+            || self.lookup_alias_decl(head).is_some() {
             return true
         }
         false

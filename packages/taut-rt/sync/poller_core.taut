@@ -44,18 +44,18 @@ fn poller_ensure_mu() {
 }
 
 @mem.no_heap
-fn poller_unlink_fd_locked(target Int) Bool {
-    var prev = 0
-    var cur = unsafe { g_poller_fd_head }
-    while cur != 0 {
-        let nxt = s_rd(cur + TASK_OFF_NEXT_WAIT)
+fn poller_unlink_fd_locked(target TaskPtr) Bool {
+    var prev = NULL_TASK_PTR
+    var cur = TaskPtr.from(unsafe { g_poller_fd_head })
+    while !cur.is_null() {
+        let nxt = TaskPtr.from(cur.field_addr(TASK_OFF_NEXT_WAIT).rd())
         if cur == target {
-            if prev == 0 {
-                unsafe { g_poller_fd_head = nxt }
+            if prev.is_null() {
+                unsafe { g_poller_fd_head = nxt.raw() }
             } else {
-                s_wr(prev + TASK_OFF_NEXT_WAIT, nxt)
+                prev.field_addr(TASK_OFF_NEXT_WAIT).wr(nxt.raw())
             }
-            s_wr(cur + TASK_OFF_NEXT_WAIT, 0)
+            cur.field_addr(TASK_OFF_NEXT_WAIT).wr(0)
             return true
         }
         prev = cur
@@ -65,12 +65,12 @@ fn poller_unlink_fd_locked(target Int) Bool {
 }
 
 @mem.no_heap
-fn poller_wake_list(list_head Int) {
+fn poller_wake_list(list_head TaskPtr) {
     var cur = list_head
-    while cur != 0 {
-        let nxt = s_rd(cur + TASK_OFF_NEXT_WAIT)
-        s_wr(cur + TASK_OFF_NEXT_WAIT, 0)
-        rt_sched_wake_async_task_abi(cur)
+    while !cur.is_null() {
+        let nxt = TaskPtr.from(cur.field_addr(TASK_OFF_NEXT_WAIT).rd())
+        cur.field_addr(TASK_OFF_NEXT_WAIT).wr(0)
+        rt_sched_wake_async_task_abi(cur.raw())
         cur = nxt
     }
 }
@@ -158,7 +158,7 @@ fn poller_loop(arg Int) Int {
             continue
         }
         unsafe { taut_os_mu_unlock(mu) }
-        poller_wake_list(ready_list)
+        poller_wake_list(TaskPtr.from(ready_list))
 
         if has_fds && rfd >= 0 {
             var wait_ms = 10
@@ -172,17 +172,17 @@ fn poller_loop(arg Int) Int {
                 unsafe { taut_os_mu_lock(mu) }
                 var i = 0
                 while i < n {
-                    let t_tok = s_rd(out_p + i * 8)
-                    if t_tok != 0 && poller_unlink_fd_locked(t_tok) {
-                        let fd = unsafe { ptr_read((t_tok + TASK_OFF_WAIT_FD).as(Ptr[Int32])).as(Int) }
+                    let t_tok = TaskPtr.from(s_rd(out_p + i * 8))
+                    if !t_tok.is_null() && poller_unlink_fd_locked(t_tok) {
+                        let fd = unsafe { ptr_read(t_tok.field_addr(TASK_OFF_WAIT_FD).raw().as(Ptr[Int32])).as(Int) }
                         if fd >= 0 { unsafe { discard taut_reactor_del(rfd, fd) } }
-                        s_wr(t_tok + TASK_OFF_NEXT_WAIT, fd_ready)
-                        fd_ready = t_tok
+                        t_tok.field_addr(TASK_OFF_NEXT_WAIT).wr(fd_ready)
+                        fd_ready = t_tok.raw()
                     }
                     i = i + 1
                 }
                 unsafe { taut_os_mu_unlock(mu) }
-                poller_wake_list(fd_ready)
+                poller_wake_list(TaskPtr.from(fd_ready))
             }
         }
     }
@@ -201,9 +201,9 @@ fn poller_ensure_started_locked() {
     }
 }
 
-pub fn rt_poller_park_timer(t Int, deadline_ms Int) {
+fn rt_poller_park_timer(t TaskPtr, deadline_ms Int) {
     if deadline_ms <= poller_mono_ms() {
-        rt_sched_wake_async_task_abi(t)
+        rt_sched_wake_async_task_abi(t.raw())
         return
     }
     poller_ensure_mu()
@@ -211,16 +211,16 @@ pub fn rt_poller_park_timer(t Int, deadline_ms Int) {
     let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
     unsafe { taut_os_mu_lock(mu) }
     poller_ensure_started_locked()
-    s_wr(t + TASK_OFF_WAIT_DL, deadline_ms)
-    s_wr(t + TASK_OFF_NEXT_WAIT, unsafe { g_poller_timer_head })
+    t.field_addr(TASK_OFF_WAIT_DL).wr(deadline_ms)
+    t.field_addr(TASK_OFF_NEXT_WAIT).wr(unsafe { g_poller_timer_head })
     unsafe {
-        g_poller_timer_head = t
+        g_poller_timer_head = t.raw()
         taut_os_cv_signal(cv)
         taut_os_mu_unlock(mu)
     }
 }
 
-pub fn rt_poller_park_fd(t Int, fd Int, is_write Int) {
+fn rt_poller_park_fd(t TaskPtr, fd Int32, is_write Int) {
     poller_ensure_mu()
     let mu = OsMutexPtr.from(unsafe { g_poller_mu })
     let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
@@ -228,18 +228,19 @@ pub fn rt_poller_park_fd(t Int, fd Int, is_write Int) {
     poller_ensure_started_locked()
     let rfd = unsafe { g_poller_rfd }
     unsafe {
-        ptr_write((t + TASK_OFF_WAIT_FD).as(MutPtr[Int32]), fd.as!(Int32))
-        ptr_write((t + TASK_OFF_WAIT_IS_WRITE).as(MutPtr[Int32]), is_write.as!(Int32))
+        ptr_write(t.field_addr(TASK_OFF_WAIT_FD).raw().as(MutPtr[Int32]), fd)
+        ptr_write(t.field_addr(TASK_OFF_WAIT_IS_WRITE).raw().as(MutPtr[Int32]), is_write.as!(Int32))
     }
-    s_wr(t + TASK_OFF_WAIT_DL, poller_mono_ms() + 50)
-    s_wr(t + TASK_OFF_NEXT_WAIT, unsafe { g_poller_fd_head })
-    unsafe { g_poller_fd_head = t }
+    t.field_addr(TASK_OFF_WAIT_DL).wr(poller_mono_ms() + 50)
+    t.field_addr(TASK_OFF_NEXT_WAIT).wr(unsafe { g_poller_fd_head })
+    unsafe { g_poller_fd_head = t.raw() }
     let mask = if is_write != 0 { 2 } else { 1 }
-    let added = if rfd >= 0 && fd >= 0 { unsafe { taut_reactor_add(rfd, fd, mask, t) } } else { 0 }
+    let fd_i = fd.as(Int)
+    let added = if rfd >= 0 && fd_i >= 0 { unsafe { taut_reactor_add(rfd, fd_i, mask, t.raw()) } } else { 0 }
     if added == 0 {
         discard poller_unlink_fd_locked(t)
         unsafe { taut_os_mu_unlock(mu) }
-        rt_sched_wake_async_task_abi(t)
+        rt_sched_wake_async_task_abi(t.raw())
         return
     }
     unsafe {

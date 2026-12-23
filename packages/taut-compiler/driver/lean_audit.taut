@@ -57,6 +57,29 @@ pure fn utf8_decode_cp(src Text, i Int) (Int, Int) {
     (b0, 1)
 }
 
+pure fn utf8_prev_cp(src Text, i Int) Int {
+    if i <= 0 || i > src.len() {
+        return 0
+    }
+    var p = d_dec(i)
+    var back = 0
+    while p > 0 && back < 3 {
+        let b = src.byte_at(p)
+        if b >= 128 && b <= 191 {
+            p = d_dec(p)
+            back = d_inc(back)
+        } else {
+            break
+        }
+    }
+    let (cp, _) = utf8_decode_cp(src, p)
+    cp
+}
+
+pure fn lean_is_hex_digit(b Int) Bool {
+    (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F')
+}
+
 pure fn lean_is_ident_cp_start(cp Int) Bool {
     (cp >= b'a' && cp <= b'z')
         || (cp >= b'A' && cp <= b'Z')
@@ -68,6 +91,7 @@ pure fn lean_is_ident_cp_start(cp Int) Bool {
         || (cp >= 1024 && cp <= 8191)
         || (cp >= 8448 && cp <= 8527)
         || (cp >= 19968 && cp <= 40959)
+        || (cp >= 119808 && cp <= 120831)
 }
 
 pure fn lean_is_ident_cp_cont(cp Int) Bool {
@@ -75,6 +99,17 @@ pure fn lean_is_ident_cp_cont(cp Int) Bool {
         || (cp >= b'0' && cp <= b'9')
         || cp.match(b'\'' | 178 | 179 | 185)
         || (cp >= 8304 && cp <= 8348)
+}
+
+/// Returns `true` when a `'` at byte index `i` is a Lean 4 identifier prime suffix or
+/// dependent indexing proof-subscript (`xs[i]'hlt`, `(f x)'h`, `x'`, `α'`, `⟨x⟩'h`)
+/// rather than the start of a character literal `'c'`.
+pure fn lean_prev_allows_prime(src Text, i Int) Bool {
+    if i <= 0 {
+        return false
+    }
+    let prev_cp = utf8_prev_cp(src, i)
+    lean_is_ident_cp_cont(prev_cp) || prev_cp.match(b']' | b')' | 10217 | 10219)
 }
 
 pure fn is_forbidden_lean_token(tok Text) Bool {
@@ -184,28 +219,57 @@ impl LeanStaticAuditor {
                 toks.push(LeanLexTok { is_ident = false, text = src[start..i] })
                 continue
             }
-            // Char literal `'c'`, `'"'`, `'\''`, `'\\'` (outside identifier suffix)
+            // Lean 4 prime suffix (`xs[i]'hlt`, `(f x)'h`, `c'`) vs char literal (`'c'`, `'"'`, `'\''`, `'\n'`, `'\xNN'`, `'\uNNNN'`)
             if b == b'\'' {
+                if lean_prev_allows_prime(src, i) {
+                    toks.push(LeanLexTok { is_ident = false, text = "'" })
+                    i = d_inc(i)
+                    continue
+                }
                 let start = i
                 i = d_inc(i)
                 var closed = false
                 if i < n && src.byte_at(i) == b'\\' {
                     i = d_inc(i)
-                    if i < n && src.byte_at(i) != b'\n' && src.byte_at(i) != b'\r' {
-                        i = d_inc(i)
-                        var scan_lim = 0
-                        while i < n && scan_lim < 10 {
-                            let cb = src.byte_at(i)
-                            if cb == b'\'' {
+                    if i < n {
+                        let esc = src.byte_at(i)
+                        if esc.match(b'n' | b'r' | b't' | b'\\' | b'\'' | b'"' | b'0') {
+                            i = d_inc(i)
+                            if i < n && src.byte_at(i) == b'\'' {
                                 i = d_inc(i)
                                 closed = true
-                                break
                             }
-                            if cb == b'\n' || cb == b'\r' {
-                                break
-                            }
+                        } else if esc == b'x' {
                             i = d_inc(i)
-                            scan_lim = d_inc(scan_lim)
+                            if d_add(i, 2) < n && lean_is_hex_digit(src.byte_at(i))
+                                && lean_is_hex_digit(src.byte_at(d_inc(i)))
+                                && src.byte_at(d_add(i, 2)) == b'\'' {
+                                i = d_add(i, 3)
+                                closed = true
+                            }
+                        } else if esc == b'u' {
+                            i = d_inc(i)
+                            if i < n && src.byte_at(i) == b'{' {
+                                i = d_inc(i)
+                                var hd = 0
+                                while i < n && hd < 6 && lean_is_hex_digit(src.byte_at(i)) {
+                                    i = d_inc(i)
+                                    hd = d_inc(hd)
+                                }
+                                if hd >= 1 && d_inc(i) < n && src.byte_at(i) == b'}'
+                                    && src.byte_at(d_inc(i)) == b'\'' {
+                                    i = d_add(i, 2)
+                                    closed = true
+                                }
+                            } else if d_add(i, 4) < n
+                                && lean_is_hex_digit(src.byte_at(i))
+                                && lean_is_hex_digit(src.byte_at(d_inc(i)))
+                                && lean_is_hex_digit(src.byte_at(d_add(i, 2)))
+                                && lean_is_hex_digit(src.byte_at(d_add(i, 3)))
+                                && src.byte_at(d_add(i, 4)) == b'\'' {
+                                i = d_add(i, 5)
+                                closed = true
+                            }
                         }
                     }
                 } else if i < n && src.byte_at(i) != b'\n' && src.byte_at(i) != b'\r' && src.byte_at(i) != b'\'' {

@@ -124,13 +124,9 @@ impl L0Env {
     }
 
     pub pure fn add_where_preserved(inout self, prefix Text, rec_nm Text) {
-        if prefix.is_empty() || rec_nm.is_empty() {
-            return
-        }
+        if prefix.is_empty() || rec_nm.is_empty() { return }
         let tag = prefix ++ ":" ++ rec_nm
-        if !list_has_text(self.where_preserved, tag) {
-            self.where_preserved.push(tag)
-        }
+        if !list_has_text(self.where_preserved, tag) { self.where_preserved.push(tag) }
     }
 
     pub pure fn is_where_preserved(self, prefix Text, rec_nm Text) Bool {
@@ -144,9 +140,7 @@ impl L0Env {
             let tag = self.where_preserved[i]
             let colon = tag.find(":") ?? -1
             let pfx = if colon > 0 { tag.slice(0, colon) } else { tag }
-            if !env_key_is_or_under(target, pfx) && !env_key_is_or_under(pfx, target) {
-                kept.push(tag)
-            }
+            if !env_key_is_or_under(target, pfx) && !env_key_is_or_under(pfx, target) { kept.push(tag) }
             i = v_inc(i)
         }
         self.where_preserved = kept
@@ -376,6 +370,69 @@ impl L0Env {
                 }
             }
             fi = v_inc(fi)
+        }
+        var nni = 0
+        while nni < len(self.ext.floats.non_nan_vars) {
+            let nn = self.ext.floats.non_nan_vars[nni]
+            out.add_non_nan(nn)
+            if nn == prefix {
+                out.add_non_nan("self")
+            } else if nn.starts_with(dot_pfx) {
+                let tail = text_tail_from(nn, pfx_len)
+                out.add_non_nan("self" ++ tail)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) {
+                        out.add_non_nan(bare)
+                    }
+                }
+            }
+            nni = v_inc(nni)
+        }
+        var f32i = 0
+        while f32i < len(self.ext.floats.finite_f32_vars) {
+            let fv = self.ext.floats.finite_f32_vars[f32i]
+            out.add_finite_f32(fv)
+            if fv == prefix { out.add_finite_f32("self") }
+            else if fv.starts_with(dot_pfx) {
+                let tail = text_tail_from(fv, pfx_len)
+                out.add_finite_f32("self" ++ tail)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) { out.add_finite_f32(bare) }
+                }
+            }
+            f32i = v_inc(f32i)
+        }
+        var fbi = 0
+        while fbi < len(self.ext.floats.bounds) {
+            let fb = self.ext.floats.bounds[fbi]
+            out.ext.floats.set_bound(fb.name, fb.iv)
+            if fb.name == prefix { out.ext.floats.set_bound("self", fb.iv) }
+            else if fb.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(fb.name, pfx_len)
+                out.ext.floats.set_bound("self" ++ tail, fb.iv)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) { out.ext.floats.set_bound(bare, fb.iv) }
+                }
+            }
+            fbi = v_inc(fbi)
+        }
+        var fmi = 0
+        while fmi < len(self.ext.floats.fmts) {
+            let fm = self.ext.floats.fmts[fmi]
+            out.ext.floats.set_fmt(fm.name, fm.fmt)
+            if fm.name == prefix { out.ext.floats.set_fmt("self", fm.fmt) }
+            else if fm.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(fm.name, pfx_len)
+                out.ext.floats.set_fmt("self" ++ tail, fm.fmt)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) { out.ext.floats.set_fmt(bare, fm.fmt) }
+                }
+            }
+            fmi = v_inc(fmi)
         }
         out
     }
@@ -995,6 +1052,21 @@ impl L0Env {
             j = v_inc(j)
         }
         self.invalidate_arr_len_bounds(root)
+        if len(self.finite_vars) > 0 {
+            var kept List[Text] = []
+            var fi = 0
+            while fi < len(self.finite_vars) {
+                let nm = self.finite_vars[fi]
+                if !nm.starts_with(dot_pfx) && !nm.starts_with(brk_pfx) {
+                    kept.push(nm)
+                }
+                fi = v_inc(fi)
+            }
+            self.finite_vars = kept
+        }
+        if self.ext.floats.has_any() {
+            self.ext.clear_floats_nested(root)
+        }
     }
 
     /// Soundly invalidates a single dotted field path (`"acc.balance"`, `"s.inner.pos"`) and any
@@ -1204,6 +1276,29 @@ impl L0Env {
         out
     }
 
+    pub pure fn merge_where_preserved(self, other L0Env) List[Text] {
+        var out List[Text] = []
+        var pass = 0
+        while pass < 2 {
+            let src = if pass == 0 { self.where_preserved } else { other.where_preserved }
+            var i = 0
+            while i < len(src) {
+                let tag = src[i]
+                if !list_has_text(out, tag) {
+                    let colon = tag.find(":") ?? -1
+                    let pfx = if colon > 0 { tag.slice(0, colon) } else { tag }
+                    if (list_has_text(self.where_preserved, tag) || !self.has_any_mutation_under(pfx))
+                        && (list_has_text(other.where_preserved, tag) || !other.has_any_mutation_under(pfx)) {
+                        out.push(tag)
+                    }
+                }
+                i = v_inc(i)
+            }
+            pass = v_inc(pass)
+        }
+        out
+    }
+
     pub pure fn join(self, other L0Env) L0Env {
         if self.is_unreachable() {
             return other.clone_env()
@@ -1245,7 +1340,7 @@ impl L0Env {
         out.defers = merge_defer_entries(self.defers, other.defers)
         out.has_user_raw_override = self.has_user_raw_override || other.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, other.nominal_raw_vars)
-        out.where_preserved = intersect_text_lists(self.where_preserved, other.where_preserved)
+        out.where_preserved = self.merge_where_preserved(other)
         out.ext = self.ext.join(other.ext, out.mutated_vars)
         out.unreachable = false
         out
@@ -1289,7 +1384,7 @@ impl L0Env {
         out.defers = merge_defer_entries(self.defers, next.defers)
         out.has_user_raw_override = self.has_user_raw_override || next.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, next.nominal_raw_vars)
-        out.where_preserved = intersect_text_lists(self.where_preserved, next.where_preserved)
+        out.where_preserved = self.merge_where_preserved(next)
         out.ext = self.ext.join(next.ext, out.mutated_vars)
         out.ext.floats = self.ext.floats.widen(next.ext.floats, out.mutated_vars)
         out.unreachable = self.unreachable && next.unreachable

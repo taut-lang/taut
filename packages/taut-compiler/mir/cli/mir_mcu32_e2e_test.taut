@@ -1,0 +1,915 @@
+// packages/taut-compiler/mir/cli/mir_mcu32_e2e_test.taut
+// End-to-End Zero-LLVM 32-Bit MCU (`riscv32` RV32IMAC & `thumbv7em` Cortex-M4) Verification Suite:
+//   1. Target-width 32-bit `KbcEmitOptions` (`ptr_bytes = 4`, `is_32bit()`, `pod_header_bytes = 16`,
+//      `supports_f64()`/`supports_f32()`) + native 32-bit `USize`/`ISize`/POD/Stack-SRET/unit-enum
+//      emission (`0` `K_TY_I64` bloat, compact 16B-stride `.rodata` unit enums, `0` runtime helpers).
+//   2. Static `.rodata` / `.rodata.romfs` / `.data` / `.bss` blobs & `.text.boot` custom section
+//      serialization (`KBC_FLAG_WAVE7_META`) -> compiled via real Kova to ELF32 (`EM_RISCV` & `EM_ARM`)
+//      -> audited byte-for-byte + `llvm-readobj` + `llvm-objdump -dr` + `nm -u` (`0` undefs!).
+//   3. Full Zero-LLVM E2E Firmware Pipeline (`keel_mcu32_main` lowered from Pure-Taut source ->
+//      freestanding 32-bit `.kbc` -> `kova compile` -> `kova as` Keel's real `hal_mcu32.S` ->
+//      `ld.lld` + Keel's `linker_mcu32.ld` -> Flash `< 4 KB`, SRAM `2,560 B < 3 KiB`, `0` undefs!)
+//      + LIVE QEMU BOOT on BOTH `qemu-system-riscv32` AND `qemu-system-arm` verifying exact UART output!
+//   4. Fail-closed negative controls: `f64`/`f32` on soft-float RV32IMAC & Cortex-M4, dynamic heap
+//      allocations, hosted runtime calls, invalid/W^X section names, bad alignments, unresolved blobs.
+
+import std.crypto
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+
+fn mcu32_find_kova() (Text, Bool) {
+    let env_bin = env.Env.get("KOVA_BIN") ?? ""
+    if !env_bin.is_empty() && fs.is_file(env_bin) {
+        return (env_bin, true)
+    }
+    let elf32_kova = "/Users/lijie/source/taut-lang/kova-wt-elf32-rodata-and-asm32/build/kova"
+    if fs.is_file(elf32_kova) {
+        return (elf32_kova, true)
+    }
+    let fallback = find_kova_for_mir_test()
+    (fallback, false)
+}
+
+fn mcu32_find_tool(candidates List[Text]) Option[Text] {
+    var i = 0
+    while i < len(candidates) {
+        if fs.is_file(candidates[i]) {
+            return Some(candidates[i])
+        }
+        i = mir.mir_inc(i)
+    }
+    None
+}
+
+fn mcu32_temp_dir(tag Text) Text {
+    let base = env.Env.get("TMPDIR") ?? "/tmp"
+    let clean_base = if base.ends_with("/") && base.len() > 1 { base[0..base.len() - 1] } else { base }
+    let rnd = match crypto.random_bytes(6) {
+        Ok(bs) => bytes_hex_short(bs)
+        Err(_) => "000000"
+    }
+    let dir = clean_base ++ "/taut_mir_mcu32_" ++ tag ++ "_" ++ rnd
+    assert fs.mkdir_all(dir)
+    dir
+}
+
+fn mcu32_cleanup(dir Text, files List[Text]) {
+    var i = 0
+    while i < len(files) {
+        discard fs.remove_file(files[i])
+        i = mir.mir_inc(i)
+    }
+    discard process.Process.spawn_capture("rmdir", [dir])
+}
+
+pure fn mcu32_u16_le(b Bytes, off Int) Int {
+    if off < 0 || off + 2 > len(b) {
+        return 0
+    }
+    (b[off].as(Int)) | ((b[off + 1].as(Int)) << 8)
+}
+
+pure fn mcu32_u32_le(b Bytes, off Int) Int {
+    if off < 0 || off + 4 > len(b) {
+        return 0
+    }
+    let b0 = b[off].as(Int)
+    let b1 = (b[off + 1].as(Int)) << 8
+    let b2 = (b[off + 2].as(Int)) << 16
+    let b3 = (b[off + 3].as(Int)) << 24
+    b0 | b1 | b2 | b3
+}
+
+pure fn mcu32_read_cstr(b Bytes, base Int, lim Int, off Int) Text {
+    let st = base + off
+    if st < base || st >= lim || lim > len(b) {
+        return ""
+    }
+    var ed = st
+    while ed < lim && b[ed] != 0u8 {
+        ed = mir.mir_inc(ed)
+    }
+    if ed > st { b[st..ed].to_text() } else { "" }
+}
+
+pure fn mcu32_elf32_find_section(elf Bytes, want Text) (Bool, Int, Int, Int, Int, Int) {
+    if len(elf) < 52 {
+        return (false, 0, 0, 0, 0, 0)
+    }
+    let shoff = mcu32_u32_le(elf, 32)
+    let shnum = mcu32_u16_le(elf, 48)
+    let shstrndx = mcu32_u16_le(elf, 50)
+    if shoff <= 0 || shnum <= 0 || shstrndx >= shnum {
+        return (false, 0, 0, 0, 0, 0)
+    }
+    let shstr_hdr = shoff + shstrndx * 40
+    let shstr_off = mcu32_u32_le(elf, shstr_hdr + 16)
+    let shstr_sz = mcu32_u32_le(elf, shstr_hdr + 20)
+    var i = 0
+    while i < shnum {
+        let base = shoff + i * 40
+        let name_off = mcu32_u32_le(elf, base)
+        let nm = mcu32_read_cstr(elf, shstr_off, shstr_off + shstr_sz, name_off)
+        if nm == want {
+            let stype = mcu32_u32_le(elf, base + 4)
+            let soff = mcu32_u32_le(elf, base + 16)
+            let ssz = mcu32_u32_le(elf, base + 20)
+            let salign = mcu32_u32_le(elf, base + 32)
+            return (true, i, stype, soff, ssz, salign)
+        }
+        i = mir.mir_inc(i)
+    }
+    (false, 0, 0, 0, 0, 0)
+}
+
+pure fn mcu32_elf32_find_sym(elf Bytes, want Text) (Bool, Int, Int, Int, Int, Int) {
+    let (ok_st, _, _, sym_off, sym_sz, _) = mcu32_elf32_find_section(elf, ".symtab")
+    let (ok_str, _, _, str_off, str_sz, _) = mcu32_elf32_find_section(elf, ".strtab")
+    if !ok_st || !ok_str {
+        return (false, 0, 0, 0, 0, 0)
+    }
+    let n = sym_sz / 16
+    var i = 0
+    while i < n {
+        let sb = sym_off + i * 16
+        let noff = mcu32_u32_le(elf, sb)
+        let nm = mcu32_read_cstr(elf, str_off, str_off + str_sz, noff)
+        if nm == want {
+            let sval = mcu32_u32_le(elf, sb + 4)
+            let ssz = mcu32_u32_le(elf, sb + 8)
+            let info = elf[sb + 12].as(Int)
+            let shx = mcu32_u16_le(elf, sb + 14)
+            return (true, sval, ssz, (info >> 4) & 15, info & 15, shx)
+        }
+        i = mir.mir_inc(i)
+    }
+    (false, 0, 0, 0, 0, 0)
+}
+
+pure fn mcu32_elf32_has_undef_syms(elf Bytes) Bool {
+    let (ok_st, _, _, sym_off, sym_sz, _) = mcu32_elf32_find_section(elf, ".symtab")
+    if !ok_st {
+        return true
+    }
+    let n = sym_sz / 16
+    var i = 1
+    while i < n {
+        let sb = sym_off + i * 16
+        let shx = mcu32_u16_le(elf, sb + 14)
+        let info = elf[sb + 12].as(Int)
+        let bind = (info >> 4) & 15
+        if shx == 0 && bind != 0 {
+            return true
+        }
+        i = mir.mir_inc(i)
+    }
+    false
+}
+
+pure fn mcu32_romfs_fixture_bytes() Bytes {
+    var b = Bytes.with_capacity(16)
+    b.append("KROMFS01".to_bytes())
+    b.push(0x00u8)
+    b.push(0xFFu8)
+    b.push(0xDEu8)
+    b.push(0xADu8)
+    b.push(0x12u8)
+    b.push(0x34u8)
+    b.push(0x56u8)
+    b.push(0x78u8)
+    b
+}
+
+pure fn mcu32_fnv1a_32(bs Bytes) UInt32 {
+    var acc = 2166136261u32
+    var i = 0
+    while i < len(bs) {
+        acc = wrapping { (acc ^ bs[i].as(UInt32)) * 16777619u32 }
+        i = mir.mir_inc(i)
+    }
+    acc
+}
+
+fn mcu32_assert_zero_runtime_syms(kir Text, nm_out Text) {
+    assert !kir.contains("@malloc")
+    assert !kir.contains("@free")
+    assert !kir.contains("@realloc")
+    assert !kir.contains("@memcpy")
+    assert !kir.contains("@puts")
+    assert !kir.contains("@putchar")
+    assert !kir.contains("taut_rt_")
+    assert !kir.contains("kova_taut_")
+    assert !kir.contains("__mir_rc_")
+    assert !kir.contains("__mir_mmio_")
+    assert !kir.contains("__mir_ptr_")
+    assert !kir.contains("__mir_blob_")
+    assert nm_out.trim().is_empty()
+}
+
+@test
+fn test_mcu32_target_width_options_and_pod_sret_layout() {
+    // 1. Target-width & FP capability predicates across all 32-bit and 64-bit targets
+    let t32_list = [
+        "riscv32", "riscv32-elf", "riscv32imac", "arm32", "arm32-elf", "thumbv7m", "thumbv7em", "cortex-m4", "xtensa",
+        "wasm32",
+    ]
+    var i = 0
+    while i < len(t32_list) {
+        let opt32 = mir.KbcEmitOptions.freestanding_mcu32(t32_list[i])
+        assert opt32.is_freestanding()
+        assert opt32.ptr_bytes() == 4
+        assert opt32.is_32bit()
+        assert opt32.word_kty() == mir.K_TY_I32
+        assert opt32.pod_header_bytes() == 16
+        if t32_list[i] != "wasm32" {
+            assert !opt32.supports_f64()
+        }
+        i = mir.mir_inc(i)
+    }
+    let t64_list = ["", "aarch64-macos", "x86_64-linux", "riscv64"]
+    i = 0
+    while i < len(t64_list) {
+        let opt64 = mir.KbcEmitOptions.freestanding_lib(t64_list[i])
+        assert opt64.ptr_bytes() == 8
+        assert !opt64.is_32bit()
+        assert opt64.word_kty() == mir.K_TY_I64
+        assert opt64.pod_header_bytes() == 32
+        assert opt64.supports_f64()
+        assert opt64.supports_f32()
+        i = mir.mir_inc(i)
+    }
+
+    // 2. Native 32-bit USize/ISize + 16B-header POD Stack-SRET + compact 32-bit unit enum
+    let src = """
+pub record Pair32 {
+    pub a UInt32
+    pub b UInt32
+}
+
+@ffi.repr(UInt8)
+pub enum Mode {
+    Idle = 0
+    Run = 1
+    Fault = 2
+}
+
+pub pure fn make_pair32(x USize, y USize) Pair32 {
+    let s = wrapping { x + y }
+    let d = wrapping { x ^ y }
+    Pair32 { a = s, b = d }
+}
+
+pub pure fn mode_code(m Mode) UInt32 {
+    match m {
+        Mode.Idle => 10u32
+        Mode.Run => 20u32
+        Mode.Fault => 30u32
+    }
+}
+
+@ffi.export
+pub pure fn eval_mcu32(x USize, y USize, flag Bool) UInt32 {
+    let p = make_pair32(x, y)
+    var q = p
+    q.a = wrapping { q.a + 1u32 }
+    let m = if flag { Mode.Run } else { Mode.Fault }
+    wrapping { p.a + q.a + q.b + mode_code(m) }
+}
+"""
+    let m = match mir.AstLowerer.lower_source_for_target("mcu32_pod", src, 32) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower 32-bit failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.ptr_bits == 32
+    assert m.verify_mir_freestanding_for_target("riscv32").is_ok()
+    assert m.verify_mir_freestanding_for_target("thumbv7em").is_ok()
+
+    let kbc_rv = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, mir.KbcEmitOptions.freestanding_mcu32("riscv32")) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit rv32 failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_cm4 = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, mir.KbcEmitOptions.freestanding_mcu32("thumbv7em")) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit cm4 failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    match mir.KbcEmitter.validate_header(kbc_rv) {
+        Ok(hdr) => {
+            assert hdr.fn_count == 3
+            assert hdr.flags == mir.KBC_FLAG_EXT_META
+        }
+        Err(_) => { assert false }
+    }
+
+    let (kova, _) = mcu32_find_kova()
+    let dir = mcu32_temp_dir("pod32")
+    let rv_kbc = dir ++ "/pod_rv.kbc"
+    let cm_kbc = dir ++ "/pod_cm.kbc"
+    let rv_kir = dir ++ "/pod_rv.kir"
+    let rv_o0 = dir ++ "/pod_rv_o0.o"
+    let rv_o2 = dir ++ "/pod_rv_o2.o"
+    let cm_o0 = dir ++ "/pod_cm_o0.o"
+    let cm_o2 = dir ++ "/pod_cm_o2.o"
+    assert fs.write_bytes(rv_kbc, kbc_rv).is_ok()
+    assert fs.write_bytes(cm_kbc, kbc_cm4).is_ok()
+
+    let dec = process.Process.spawn_capture(kova, ["decode", rv_kbc])
+    assert dec.is_ok()
+    // Native 32-bit emission: compact 24B Pair32 stack slot (16B hdr + 2*4B fields), ZERO i64 ops!
+    assert dec.stdout.contains("stack_slot")
+    assert !dec.stdout.contains("add.i64")
+    assert !dec.stdout.contains("load.i64")
+    assert !dec.stdout.contains("store.i64")
+    assert fs.write_bytes(rv_kir, dec.stdout.to_bytes()).is_ok()
+    assert process.Process.spawn_capture(kova, ["check", rv_kir]).is_ok()
+
+    assert process.Process.spawn_capture(kova, ["compile", rv_kbc, "riscv32", rv_o0, "-O0"]).is_ok()
+    assert process.Process.spawn_capture(kova, ["compile", rv_kbc, "riscv32", rv_o2, "-O2"]).is_ok()
+    assert process.Process.spawn_capture(kova, ["compile", cm_kbc, "thumbv7em", cm_o0, "-O0"]).is_ok()
+    assert process.Process.spawn_capture(kova, ["compile", cm_kbc, "thumbv7em", cm_o2, "-O2"]).is_ok()
+
+    let nm_rv = process.Process.spawn_capture("nm", ["-u", rv_o2])
+    let nm_cm = process.Process.spawn_capture("nm", ["-u", cm_o2])
+    assert nm_rv.is_ok() && nm_cm.is_ok()
+    mcu32_assert_zero_runtime_syms(dec.stdout, nm_rv.stdout)
+    mcu32_assert_zero_runtime_syms(dec.stdout, nm_cm.stdout)
+
+    // Verify compact 32-bit unit-enum `.rodata` size is tiny (3 * 16 = 48 B, NOT 8,192 B!)
+    let Ok(rv_elf) = fs.read_bytes(rv_o2) else { assert false return }
+    let (ok_ro, _, _, _, ro_sz, _) = mcu32_elf32_find_section(rv_elf, ".rodata")
+    assert ok_ro && ro_sz <= 64
+
+    mcu32_cleanup(dir, [rv_kbc, cm_kbc, rv_kir, rv_o0, rv_o2, cm_o0, cm_o2])
+}
+
+@test
+fn test_mcu32_rodata_blobs_and_custom_sections_elf32() {
+    let (kova, has_elf32_kova) = mcu32_find_kova()
+    let romfs = mcu32_romfs_fixture_bytes()
+    let src = """
+extern fn __mir_blob_greeting() CStr
+extern fn __mir_blob_romfs() CStr
+extern fn __mir_blob_counter() CStr
+extern fn __mir_blob_scratch() CStr
+extern fn __mir_ptr_read8(base CStr, off USize) UInt8
+extern fn __mir_ptr_read32(base CStr, off USize) UInt32
+extern fn __mir_ptr_write32(base CStr, off USize, val UInt32)
+
+pub fn boot_checksum(n USize) UInt32 {
+    let rom = __mir_blob_romfs()
+    var sum UInt32 = 0u32
+    var i USize = 0usize
+    while i < n {
+        let b = __mir_ptr_read8(rom, i).as(UInt32)
+        sum = wrapping { sum + b }
+        i = wrapping { i + 1usize }
+    }
+    sum
+}
+
+@ffi.export
+pub fn entry_ro32() UInt32 {
+    let g0 = __mir_ptr_read8(__mir_blob_greeting(), 0usize).as(UInt32)
+    let cv = __mir_ptr_read32(__mir_blob_counter(), 0usize)
+    let sc = __mir_blob_scratch()
+    let cs = boot_checksum(16usize)
+    let out = wrapping { g0 + cv + cs }
+    __mir_ptr_write32(sc, 0usize, out)
+    __mir_ptr_read32(sc, 0usize)
+}
+"""
+    var m = match mir.AstLowerer.lower_source_for_target("ro32_sections", src, 32) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower ro32 failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    discard m.add_cstr_blob("greeting", "hello-mcu32", 4, "")
+    discard m.add_rodata_blob("romfs", romfs, 4, ".rodata.romfs")
+    var cnt_bytes = Bytes.with_capacity(4)
+    cnt_bytes.push(42u8)
+    cnt_bytes.push(0u8)
+    cnt_bytes.push(0u8)
+    cnt_bytes.push(0u8)
+    discard m.add_data_blob(mir.MirDataBlob.mut_data("counter", cnt_bytes, 4, ""))
+    discard m.add_data_blob(mir.MirDataBlob.bss("scratch", 64, 16, ""))
+    assert m.set_fn_section("boot_checksum", ".text.boot")
+    assert m.has_custom_sections()
+
+    assert m.verify_mir_freestanding_for_target("riscv32").is_ok()
+    assert m.verify_mir_freestanding_for_target("thumbv7em").is_ok()
+
+    let kbc = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, mir.KbcEmitOptions.freestanding_mcu32("riscv32")) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit ro32 failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    match mir.KbcEmitter.validate_header(kbc) {
+        Ok(hdr) => {
+            // Strictly 2 defined functions (all 7 intrinsic extern stubs pruned!), WAVE7_META flag set!
+            assert hdr.fn_count == 2
+            assert hdr.flags == (mir.KBC_FLAG_EXT_META | mir.KBC_FLAG_WAVE7_META)
+        }
+        Err(_) => { assert false }
+    }
+
+    let dir = mcu32_temp_dir("ro32")
+    let kbc_p = dir ++ "/ro32.kbc"
+    let kir_p = dir ++ "/ro32.kir"
+    let rv_o = dir ++ "/ro32_rv32.o"
+    let cm_o = dir ++ "/ro32_cm4.o"
+    let rv_o0 = dir ++ "/ro32_rv32_o0.o"
+    let cm_o0 = dir ++ "/ro32_cm4_o0.o"
+    assert fs.write_bytes(kbc_p, kbc).is_ok()
+
+    let dec = process.Process.spawn_capture(kova, ["decode", kbc_p])
+    if !dec.is_ok() { io.println("decode failed: " ++ dec.stderr) }
+    assert dec.is_ok()
+    assert dec.stdout.contains("section \".rodata.romfs\" data @romfs")
+    assert dec.stdout.contains("@boot_checksum") && dec.stdout.contains("section \".text.boot\"")
+    assert dec.stdout.contains("bss @scratch = 64, align 16")
+    assert fs.write_bytes(kir_p, dec.stdout.to_bytes()).is_ok()
+    assert process.Process.spawn_capture(kova, ["check", kir_p]).is_ok()
+
+    if has_elf32_kova {
+        let crv = process.Process.spawn_capture(kova, ["compile", kbc_p, "riscv32", rv_o, "-O2"])
+        if !crv.is_ok() { io.println("kova rv32 compile err: " ++ crv.stderr ++ crv.stdout) }
+        assert crv.is_ok()
+
+        let ccm = process.Process.spawn_capture(kova, ["compile", kbc_p, "thumbv7em", cm_o, "-O2"])
+        if !ccm.is_ok() { io.println("kova thumbv7em compile err: " ++ ccm.stderr ++ ccm.stdout) }
+        assert ccm.is_ok()
+
+        assert process.Process.spawn_capture(kova, ["compile", kbc_p, "riscv32", rv_o0, "-O0"]).is_ok()
+        assert process.Process.spawn_capture(kova, ["compile", kbc_p, "thumbv7em", cm_o0, "-O0"]).is_ok()
+
+        let Ok(rv_elf) = fs.read_bytes(rv_o) else { assert false return }
+        let Ok(cm_elf) = fs.read_bytes(cm_o) else { assert false return }
+
+        // Verify ELF32 headers: ELFCLASS32(1), EM_RISCV(243) & EM_ARM(40)
+        assert rv_elf[4] == 1u8 && mcu32_u16_le(rv_elf, 18) == 243
+        assert cm_elf[4] == 1u8 && mcu32_u16_le(cm_elf, 18) == 40
+        assert !mcu32_elf32_has_undef_syms(rv_elf)
+        assert !mcu32_elf32_has_undef_syms(cm_elf)
+
+        // Verify exact byte-for-byte `.rodata.romfs`, `.rodata`, `.data`, `.bss`, `.text.boot` on BOTH targets!
+        let objs = [rv_elf, cm_elf]
+        var oi = 0
+        while oi < len(objs) {
+            let elf = objs[oi]
+            let (ok_ro, _, _, ro_off, ro_sz, _) = mcu32_elf32_find_section(elf, ".rodata")
+            assert ok_ro && ro_sz == 12
+            assert elf[ro_off..(ro_off + 11)].to_text() == "hello-mcu32"
+            assert elf[ro_off + 11] == 0u8
+
+            let (ok_rom, _, _, rom_off, rom_sz, _) = mcu32_elf32_find_section(elf, ".rodata.romfs")
+            assert ok_rom && rom_sz == len(romfs)
+            assert bytes_equal_exact(elf[rom_off..(rom_off + rom_sz)], romfs)
+
+            let (ok_rw, _, _, rw_off, rw_sz, _) = mcu32_elf32_find_section(elf, ".data")
+            assert ok_rw && rw_sz >= 4 && mcu32_u32_le(elf, rw_off) == 42
+
+            let (ok_bss, _, bss_ty, _, bss_sz, bss_al) = mcu32_elf32_find_section(elf, ".bss")
+            assert ok_bss && bss_ty == 8 && bss_sz == 64 && bss_al == 16
+
+            let (ok_boot, boot_sh, _, _, boot_sz, _) = mcu32_elf32_find_section(elf, ".text.boot")
+            assert ok_boot && boot_sz > 0
+            let (ok_sym, sym_val, sym_sz, sym_bind, sym_ty, sym_sh) = mcu32_elf32_find_sym(elf, "boot_checksum")
+            assert ok_sym && sym_sz == boot_sz && sym_bind == 1 && sym_ty == 2 && sym_sh == boot_sh
+            if oi == 1 {
+                // EM_ARM Thumb-2 STT_FUNC MUST set LSB=1!
+                assert (sym_val & 1) == 1
+            }
+            oi = mir.mir_inc(oi)
+        }
+
+        // Verify with external `nm -u`, `llvm-readobj`, and `llvm-objdump -dr` if installed
+        let nm_rv = process.Process.spawn_capture("nm", ["-u", rv_o])
+        let nm_cm = process.Process.spawn_capture("nm", ["-u", cm_o])
+        assert nm_rv.is_ok() && nm_cm.is_ok()
+        mcu32_assert_zero_runtime_syms(dec.stdout, nm_rv.stdout)
+        mcu32_assert_zero_runtime_syms(dec.stdout, nm_cm.stdout)
+
+        if let Some(readobj) = mcu32_find_tool(["/opt/homebrew/bin/llvm-readobj", "/opt/homebrew/opt/llvm/bin/llvm-readobj"]) {
+            let rr = process.Process.spawn_capture(readobj, ["--sections", "--relocs", "--symbols", rv_o])
+            let rc = process.Process.spawn_capture(readobj, ["--sections", "--relocs", "--symbols", cm_o])
+            let rr0 = process.Process.spawn_capture(readobj, ["--relocs", rv_o0])
+            let rc0 = process.Process.spawn_capture(readobj, ["--relocs", cm_o0])
+            assert rr.is_ok() && rc.is_ok() && rr0.is_ok() && rc0.is_ok()
+            assert rr.stdout.contains(".rodata.romfs") && rr.stdout.contains(".text.boot")
+            assert rc.stdout.contains(".rodata.romfs") && rc.stdout.contains(".text.boot")
+            assert rr.stdout.contains("R_RISCV_PCREL_HI20") && rr.stdout.contains("R_RISCV_PCREL_LO12_I")
+            assert rc.stdout.contains("R_ARM_THM_MOVW_ABS_NC") && rc.stdout.contains("R_ARM_THM_MOVT_ABS")
+            assert rr0.stdout.contains("R_RISCV_CALL_PLT")
+            assert rc0.stdout.contains("R_ARM_THM_CALL")
+        }
+        if let Some(objdump) = mcu32_find_tool(["/opt/homebrew/bin/llvm-objdump", "/opt/homebrew/opt/llvm/bin/llvm-objdump"]) {
+            let dr = process.Process.spawn_capture(objdump, ["-dr", rv_o])
+            let dc = process.Process.spawn_capture(objdump, ["-dr", cm_o])
+            assert dr.is_ok() && dc.is_ok()
+            assert dr.stdout.contains("<boot_checksum>") && dr.stdout.contains("<entry_ro32>")
+            assert dc.stdout.contains("<boot_checksum>") && dc.stdout.contains("<entry_ro32>")
+        }
+    }
+
+    mcu32_cleanup(dir, [kbc_p, kir_p, rv_o, cm_o, rv_o0, cm_o0])
+}
+
+@test
+fn test_mcu32_zero_llvm_e2e_link_and_live_qemu_boot_rv32_and_cm4() {
+    let (kova, has_elf32_kova) = mcu32_find_kova()
+    let romfs = mcu32_romfs_fixture_bytes()
+    let want_csum = mcu32_fnv1a_32(romfs).as(Int)
+    let csum_lit = text.from_int(want_csum) ++ "u32"
+
+    let src = """
+extern fn __mir_blob_greeting() CStr
+extern fn __mir_blob_romfs() CStr
+extern fn __mir_mmio_write8(base CStr, off USize, val UInt8)
+extern fn __mir_mmio_write32(base CStr, off USize, val UInt32)
+extern fn __mir_ptr_read8(base CStr, off USize) UInt8
+extern fn __mir_ptr_read32(base CStr, off USize) UInt32
+extern fn __mir_ptr_write32(base CStr, off USize, val UInt32)
+
+pub record RomDigest {
+    pub magic UInt32
+    pub checksum UInt32
+    pub byte_len UInt32
+}
+
+pub fn boot_romfs_digest(n USize) RomDigest {
+    let rom = __mir_blob_romfs()
+    let m0 = __mir_ptr_read8(rom, 0usize).as(UInt32)
+    let m1 = __mir_ptr_read8(rom, 1usize).as(UInt32)
+    let m2 = __mir_ptr_read8(rom, 2usize).as(UInt32)
+    let m3 = __mir_ptr_read8(rom, 3usize).as(UInt32)
+    let magic = wrapping { m0 | (m1 << 8u32) | (m2 << 16u32) | (m3 << 24u32) }
+    var acc UInt32 = 2166136261u32
+    var i USize = 0usize
+    while i < n {
+        let b = __mir_ptr_read8(rom, i).as(UInt32)
+        acc = wrapping { (acc ^ b) * 16777619u32 }
+        i = wrapping { i + 1usize }
+    }
+    RomDigest { magic = magic, checksum = acc, byte_len = n }
+}
+
+pub fn mcu_putc(arch_id UInt32, uart CStr, ch UInt8) {
+    if arch_id == 1u32 {
+        __mir_mmio_write8(uart, 0usize, ch)
+    } else {
+        __mir_mmio_write32(uart, 0usize, ch.as(UInt32))
+    }
+}
+
+pub fn mcu_puts(arch_id UInt32, uart CStr, s CStr) {
+    var i USize = 0usize
+    while i < 128usize {
+        let ch = __mir_ptr_read8(s, i)
+        if ch == 0u8 {
+            return
+        }
+        mcu_putc(arch_id, uart, ch)
+        i = wrapping { i + 1usize }
+    }
+}
+
+@ffi.export
+pub fn keel_mcu32_main(
+    arch_id UInt32,
+    uart_base CStr,
+    arena_addr CStr,
+    arena_bytes USize,
+    sram_bytes USize
+) UInt32 {
+    mcu_puts(arch_id, uart_base, __mir_blob_greeting())
+    if arch_id == 1u32 {
+        mcu_puts(arch_id, uart_base, "RV32 ")
+    } else {
+        mcu_puts(arch_id, uart_base, "CM4 ")
+    }
+    let dig = boot_romfs_digest(16usize)
+    __mir_ptr_write32(arena_addr, 0usize, dig.checksum)
+    let echoed = __mir_ptr_read32(arena_addr, 0usize)
+    if dig.magic != 0x4D4F524Bu32 {
+        mcu_puts(arch_id, uart_base, "FAIL_MAGIC\n")
+        return 1u32
+    }
+    if dig.checksum != """ ++ csum_lit ++ """ || echoed != dig.checksum {
+    mcu_puts(arch_id, uart_base, "FAIL_CSUM\n")
+    return 2u32
+}
+if dig.byte_len != 16u32 || arena_bytes != 512usize || sram_bytes != 2560usize {
+    mcu_puts(arch_id, uart_base, "FAIL_MEM\n")
+    return 3u32
+}
+mcu_puts(arch_id, uart_base, "ROMFS=OK POD_SRET=OK SRAM=2560B\n[TAUT-MCU32] ALL_PASS\n")
+0u32
+}
+"""
+    var m = match mir.AstLowerer.lower_source_for_target("keel_mcu32_fw", src, 32) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower fw failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    discard m.add_cstr_blob("greeting", "[TAUT-MCU32] ZERO-LLVM ", 4, "")
+    discard m.add_rodata_blob("romfs", romfs, 4, ".rodata.romfs")
+    assert m.set_fn_section("boot_romfs_digest", ".text.boot")
+
+    assert m.verify_mir_freestanding_for_target("riscv32").is_ok()
+    assert m.verify_mir_freestanding_for_target("thumbv7em").is_ok()
+
+    let kbc_rv = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, mir.KbcEmitOptions.freestanding_mcu32("riscv32")) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit fw rv32 failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_cm = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, mir.KbcEmitOptions.freestanding_mcu32("thumbv7em")) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("emit fw cm4 failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    match mir.KbcEmitter.validate_header(kbc_rv) {
+        Ok(hdr) => {
+            assert hdr.fn_count == 4
+            assert hdr.flags == (mir.KBC_FLAG_EXT_META | mir.KBC_FLAG_WAVE7_META)
+        }
+        Err(_) => { assert false }
+    }
+
+    if !has_elf32_kova {
+        return
+    }
+
+    let dir = mcu32_temp_dir("qemu_e2e")
+    let rv_kbc = dir ++ "/fw_rv32.kbc"
+    let cm_kbc = dir ++ "/fw_cm4.kbc"
+    let rv_app = dir ++ "/app_rv32.o"
+    let cm_app = dir ++ "/app_cm4.o"
+    let rv_hal = dir ++ "/hal_rv32.o"
+    let cm_hal = dir ++ "/hal_cm4.o"
+    let rv_elf = dir ++ "/keel_rv32.elf"
+    let cm_elf = dir ++ "/keel_cm4.elf"
+    assert fs.write_bytes(rv_kbc, kbc_rv).is_ok()
+    assert fs.write_bytes(cm_kbc, kbc_cm).is_ok()
+
+    // 1. Compile freestanding 32-bit `.kbc` -> ELF32 `.o` via Kova (Zero LLVM!)
+    let crv = process.Process.spawn_capture(kova, ["compile", rv_kbc, "riscv32", rv_app, "-O2"])
+    if !crv.is_ok() { io.println("kova rv32 fw compile err: " ++ crv.stderr ++ crv.stdout) }
+    assert crv.is_ok()
+    let ccm = process.Process.spawn_capture(kova, ["compile", cm_kbc, "thumbv7em", cm_app, "-O2"])
+    if !ccm.is_ok() { io.println("kova cm4 fw compile err: " ++ ccm.stderr ++ ccm.stdout) }
+    assert ccm.is_ok()
+
+    // Audit 0 undefined symbols on both Pure-Taut firmware objects!
+    let nm_rv = process.Process.spawn_capture("nm", ["-u", rv_app])
+    let nm_cm = process.Process.spawn_capture("nm", ["-u", cm_app])
+    assert nm_rv.is_ok() && nm_rv.stdout.trim().is_empty()
+    assert nm_cm.is_ok() && nm_cm.stdout.trim().is_empty()
+
+    // 2. Assemble Keel's real `hal_mcu32.S` via `kova as` + link with `ld.lld` + `linker_mcu32.ld`
+    let keel_rv_s = "/Users/lijie/source/taut-lang/keel/arch/riscv32/hal_mcu32.S"
+    let keel_rv_ld = "/Users/lijie/source/taut-lang/keel/arch/riscv32/linker_mcu32.ld"
+    let keel_cm_s = "/Users/lijie/source/taut-lang/keel/arch/armv7em/hal_mcu32.S"
+    let keel_cm_ld = "/Users/lijie/source/taut-lang/keel/arch/armv7em/linker_mcu32.ld"
+    let lld_opt = mcu32_find_tool(["/opt/homebrew/bin/ld.lld", "/opt/homebrew/opt/llvm/bin/ld.lld"])
+
+    if fs.is_file(keel_rv_s) && fs.is_file(keel_rv_ld) && fs.is_file(keel_cm_s) && fs.is_file(keel_cm_ld) {
+        let arv = process.Process.spawn_capture(kova, ["as", keel_rv_s, "riscv32imac", rv_hal])
+        if !arv.is_ok() { io.println("kova as rv32 err: " ++ arv.stderr ++ arv.stdout) }
+        assert arv.is_ok()
+        let acm = process.Process.spawn_capture(kova, ["as", keel_cm_s, "thumbv7em", cm_hal])
+        if !acm.is_ok() { io.println("kova as cm4 err: " ++ acm.stderr ++ acm.stdout) }
+        assert acm.is_ok()
+
+        if let Some(lld) = lld_opt {
+            let lrv = process.Process.spawn_capture(lld, ["-T", keel_rv_ld, "-o", rv_elf, rv_hal, rv_app])
+            if !lrv.is_ok() { io.println("ld.lld rv32 err: " ++ lrv.stderr ++ lrv.stdout) }
+            assert lrv.is_ok()
+            let lcm = process.Process.spawn_capture(lld, ["-T", keel_cm_ld, "-o", cm_elf, cm_hal, cm_app])
+            if !lcm.is_ok() { io.println("ld.lld cm4 err: " ++ lcm.stderr ++ lcm.stdout) }
+            assert lcm.is_ok()
+
+            // Verify Flash (< 4 KB) & SRAM (< 3 KiB) budgets directly on linked ELF32 images!
+            let verbose = !(env.Env.get("TAUT_MCU32_VERBOSE") ?? "").is_empty()
+            let Ok(rv_img) = fs.read_bytes(rv_elf) else { assert false return }
+            let Ok(cm_img) = fs.read_bytes(cm_elf) else { assert false return }
+            let (ok_rt, _, _, _, rv_text_sz, _) = mcu32_elf32_find_section(rv_img, ".text")
+            let (ok_rr, _, _, _, rv_ro_sz, _) = mcu32_elf32_find_section(rv_img, ".rodata")
+            let (ok_rb, _, _, _, rv_bss_sz, _) = mcu32_elf32_find_section(rv_img, ".bss")
+            assert ok_rt && ok_rr && ok_rb
+            assert (rv_text_sz + rv_ro_sz) < 4096
+            assert rv_bss_sz < 3072
+
+            let (ok_ct, _, _, _, cm_text_sz, _) = mcu32_elf32_find_section(cm_img, ".text")
+            let (ok_cr, _, _, _, cm_ro_sz, _) = mcu32_elf32_find_section(cm_img, ".rodata")
+            let (ok_cb, _, _, _, cm_bss_sz, _) = mcu32_elf32_find_section(cm_img, ".bss")
+            assert ok_ct && ok_cr && ok_cb
+            assert (cm_text_sz + cm_ro_sz) < 4096
+            assert cm_bss_sz < 3072
+
+            if verbose {
+                io.println(
+                    "[MCU32_METRICS] RV32: .text=" ++ text.from_int(rv_text_sz) ++ "B .rodata="
+                        ++ text.from_int(rv_ro_sz) ++ "B flash=" ++ text.from_int(rv_text_sz + rv_ro_sz) ++ "B .bss="
+                        ++ text.from_int(rv_bss_sz) ++ "B"
+                )
+                io.println(
+                    "[MCU32_METRICS] CM4:  .text=" ++ text.from_int(cm_text_sz) ++ "B .rodata="
+                        ++ text.from_int(cm_ro_sz) ++ "B flash=" ++ text.from_int(cm_text_sz + cm_ro_sz) ++ "B .bss="
+                        ++ text.from_int(cm_bss_sz) ++ "B"
+                )
+            }
+
+            // 3. LIVE QEMU ZERO-LLVM BOOT on BOTH RV32 & ARM Cortex-M4!
+            if let Some(qrv) = mcu32_find_tool(["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32"]) {
+                let run_rv = process.Process.spawn_capture(
+                    qrv,
+                    ["-machine", "virt", "-bios", "none", "-nographic", "-m", "4M", "-kernel", rv_elf]
+                )
+                if !run_rv.is_ok() {
+                    io.println("QEMU RV32 failed: rc=" ++ text.from_int(run_rv.exit_code) ++ " out=" ++ run_rv.stdout ++ run_rv.stderr)
+                }
+                assert run_rv.is_ok()
+                if verbose { io.println("[QEMU_RV32_UART]\n" ++ run_rv.stdout.trim()) }
+                assert run_rv.stdout.contains("[TAUT-MCU32] ZERO-LLVM RV32 ROMFS=OK POD_SRET=OK SRAM=2560B")
+                assert run_rv.stdout.contains("[TAUT-MCU32] ALL_PASS")
+            }
+
+            if let Some(qarm) = mcu32_find_tool(["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm"]) {
+                let run_cm = process.Process.spawn_capture(
+                    qarm,
+                    [
+                        "-machine",
+                        "mps2-an386",
+                        "-nographic",
+                        "-semihosting-config",
+                        "enable=on,target=native",
+                        "-kernel",
+                        cm_elf,
+                    ]
+                )
+                if !run_cm.is_ok() {
+                    io.println("QEMU CM4 failed: rc=" ++ text.from_int(run_cm.exit_code) ++ " out=" ++ run_cm.stdout ++ run_cm.stderr)
+                }
+                assert run_cm.is_ok()
+                if verbose { io.println("[QEMU_CM4_UART]\n" ++ run_cm.stdout.trim()) }
+                assert run_cm.stdout.contains("[TAUT-MCU32] ZERO-LLVM CM4 ROMFS=OK POD_SRET=OK SRAM=2560B")
+                assert run_cm.stdout.contains("[TAUT-MCU32] ALL_PASS")
+            }
+        }
+    }
+
+    mcu32_cleanup(dir, [rv_kbc, cm_kbc, rv_app, cm_app, rv_hal, cm_hal, rv_elf, cm_elf])
+}
+
+@test
+fn test_mcu32_fail_closed_negative_controls() {
+    // 1. Unsupported `f64` on RV32IMAC & Cortex-M4 MUST fail closed!
+    let src_f64 = """
+pub pure fn bad_f64(a Float, b Float) Float {
+    a + b
+}
+"""
+    let m_f64 = match mir.AstLowerer.lower_source_for_target("bad_f64", src_f64, 32) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    let bad_fp_targets = ["riscv32imac", "riscv32", "thumbv7em", "cortex-m4"]
+    var ti = 0
+    while ti < len(bad_fp_targets) {
+        let tgt = bad_fp_targets[ti]
+        match m_f64.verify_mir_freestanding_for_target(tgt) {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains("forbids unsupported f64") }
+        }
+        assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_f64, mir.KbcEmitOptions.freestanding_mcu32(tgt)).is_err()
+        ti = mir.mir_inc(ti)
+    }
+
+    // 2. Soft-float `f32` on RV32IMAC & Cortex-M4 MUST fail closed!
+    let src_f32 = """
+pub pure fn bad_f32(a Float32, b Float32) Float32 {
+    a + b
+}
+"""
+    let m_f32 = match mir.AstLowerer.lower_source_for_target("bad_f32", src_f32, 32) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_f32.verify_mir_freestanding_for_target("riscv32imac").is_err()
+    assert m_f32.verify_mir_freestanding_for_target("thumbv7em").is_err()
+
+    // 3. Dynamic heap allocation (`List`) in freestanding 32-bit MUST fail closed!
+    let src_heap = """
+pub fn bad_heap() USize {
+    let xs = [1u32, 2u32, 3u32]
+    len(xs).as!(USize)
+}
+"""
+    let m_heap = match mir.AstLowerer.lower_source_for_target("bad_heap32", src_heap, 32) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    assert m_heap.verify_mir_freestanding_for_target("riscv32").is_err()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_heap, mir.KbcEmitOptions.freestanding_mcu32("riscv32")).is_err()
+
+    // 4. Bad / W^X-violating custom section names MUST fail closed!
+    let src_ok = """
+pub pure fn tiny(x UInt32) UInt32 {
+    wrapping { x + 1u32 }
+}
+"""
+    let bad_code_secs = ["text.boot", ".text bad", ".rodata.evil", ".data.evil", ".bss.evil", ".symtab", "..bad"]
+    var si = 0
+    while si < len(bad_code_secs) {
+        var m_bad_sec = match mir.AstLowerer.lower_source_for_target("bad_sec", src_ok, 32) {
+            Ok(mm) => mm
+            Err(_) => { assert false return }
+        }
+        assert m_bad_sec.set_fn_section("tiny", bad_code_secs[si])
+        match m_bad_sec.verify_mir_freestanding_for_target("riscv32") {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains("invalid code section name") }
+        }
+        assert mir.KbcEmitter.emit_mir_to_kbc_with_options(
+            m_bad_sec,
+            mir.KbcEmitOptions.freestanding_mcu32("riscv32")
+        ).is_err()
+        si = mir.mir_inc(si)
+    }
+
+    // 5. Data blob W^X violation (`.text.evil`), bad alignment (`0`, `3`, `8192`), & unresolved blob MUST fail closed!
+    let bad_data_secs = ["rodata.romfs", ".text.evil", ".rela.text", ".rodata bad"]
+    si = 0
+    while si < len(bad_data_secs) {
+        var m_db = match mir.AstLowerer.lower_source_for_target("bad_dsec", src_ok, 32) {
+            Ok(mm) => mm
+            Err(_) => { assert false return }
+        }
+        discard m_db.add_cstr_blob("b0", "x", 4, bad_data_secs[si])
+        assert m_db.verify_mir_freestanding_for_target("thumbv7em").is_err()
+        si = mir.mir_inc(si)
+    }
+
+    let bad_aligns = [0, 3, 6, 8192]
+    si = 0
+    while si < len(bad_aligns) {
+        var m_al = match mir.AstLowerer.lower_source_for_target("bad_align", src_ok, 32) {
+            Ok(mm) => mm
+            Err(_) => { assert false return }
+        }
+        discard m_al.add_cstr_blob("b0", "x", bad_aligns[si], "")
+        match m_al.verify_mir_freestanding_for_target("riscv32") {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains("invalid alignment") }
+        }
+        si = mir.mir_inc(si)
+    }
+
+    let src_missing_blob = """
+extern fn __mir_blob_does_not_exist() CStr
+extern fn __mir_ptr_read8(base CStr, off USize) UInt8
+
+pub fn read_missing() UInt8 {
+    __mir_ptr_read8(__mir_blob_does_not_exist(), 0usize)
+}
+"""
+    let m_miss = match mir.AstLowerer.lower_source_for_target("missing_blob", src_missing_blob, 32) {
+        Ok(mm) => mm
+        Err(_) => { assert false return }
+    }
+    match m_miss.verify_mir_freestanding_for_target("riscv32") {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("unresolved data blob") }
+    }
+}

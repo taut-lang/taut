@@ -90,14 +90,36 @@ impl ZeroCRuntimeLinker {
         Err("could not locate `packages/taut-rt/zero_c/taut.toml` (pass `--rt-dir <path>` or set `TAUT_RT_DIR`)")
     }
 
-    /// Computes a deterministic SHA-256 cache key over all non-test `.taut` sources in `zero_c_dir`.
+    /// Computes a deterministic SHA-256 cache key over `zero_c_dir` manifest/sources,
+    /// `rt_root/rt_pal.taut` (if present), target triple, opt level, and Stage-0 compiler path.
     pub fn compute_zero_c_source_digest(zero_c_dir Text, target Text, opt_str Text) Result[Text, Text] {
         let entries = loader.PathUtil.sort_texts(fs.read_dir(zero_c_dir))
         let b = text.TextBuilder.new()
-        b.push("zero_c_v1:")
+        b.push("zero_c_v2:")
         b.push(target)
         b.push(":")
         b.push(opt_str)
+        b.push("|taut="); b.push(ZeroCRuntimeLinker.find_taut_bin())
+        let toml_p = loader.PathUtil.join(zero_c_dir, "taut.toml")
+        if fs.is_file(toml_p) {
+            match fs.read(toml_p) {
+                Ok(ts) => {
+                    b.push("|taut.toml=")
+                    b.push(crypto.crypto_sha256_hex(ts))
+                }
+                Err(_) => {}
+            }
+        }
+        let pal_p = loader.PathUtil.join(loader.PathUtil.parent_dir(zero_c_dir), "rt_pal.taut")
+        if fs.is_file(pal_p) {
+            match fs.read(pal_p) {
+                Ok(ps) => {
+                    b.push("|rt_pal.taut=")
+                    b.push(crypto.crypto_sha256_hex(ps))
+                }
+                Err(_) => {}
+            }
+        }
         var found = 0
         var i = 0
         while i < len(entries) {
@@ -191,17 +213,30 @@ impl ZeroCRuntimeLinker {
         opt_level spec.OptLevel
     ) Result[ZeroCRuntimeArtifact, Text] {
         let zero_c_dir = loader.PathUtil.join(rt_root, "zero_c")
-        let opt_name = match opt_level {
-            spec.OptLevel.OptO0 => "O0"
-            spec.OptLevel.OptO2 => "O2"
-            spec.OptLevel.OptO3 => "O3"
-        }
+        let opt_name = opt_level.cli_name()
         let src_digest = ZeroCRuntimeLinker.compute_zero_c_source_digest(zero_c_dir, target, opt_name)?
         let tag = if src_digest.len() >= 16 { src_digest[0..16] } else { src_digest }
         let safe_tgt = target.replace_all("-", "_")
         let obj_path = "/tmp/tautc_zero_c_rt_" ++ safe_tgt ++ "_" ++ opt_name ++ "_" ++ tag ++ ".o"
+        let seal_path = obj_path ++ ".sha256"
 
-        if !fs.is_file(obj_path) {
+        var cache_valid = false
+        if fs.is_file(obj_path) && fs.is_file(seal_path) {
+            match fs.read(seal_path) {
+                Ok(expected_seal) => match fs.read_bytes(obj_path) {
+                    Ok(cb) => {
+                        let actual_seal = CompilerPipeline.sha256_hex_bytes(cb)
+                        if expected_seal.trim() == actual_seal && actual_seal.len() == 64 {
+                            cache_valid = true
+                        }
+                    }
+                    Err(_) => {}
+                }
+                Err(_) => {}
+            }
+        }
+
+        if !cache_valid {
             let work_dir = make_unique_temp_dir("tautc_zc")?
             let tmp_obj = loader.PathUtil.join(work_dir, "zero_c.o")
             let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
@@ -236,11 +271,19 @@ impl ZeroCRuntimeLinker {
                     return Err(e)
                 }
             }
+            let built_sha = match fs.read_bytes(tmp_obj) {
+                Ok(bs) => CompilerPipeline.sha256_hex_bytes(bs)
+                Err(e) => {
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err("failed to hash built zero_c runtime object: " ++ e.message())
+                }
+            }
             let mv_res = process.Process.spawn_capture("mv", ["-f", tmp_obj, obj_path])
             remove_temp_dir_best_effort(work_dir)
             if !mv_res.is_ok() && !fs.is_file(obj_path) {
                 return Err("failed to publish zero_c runtime object `" ++ obj_path ++ "`: " ++ mv_res.stderr)
             }
+            discard fs.write(seal_path, built_sha ++ "\n")
         }
 
         discard ZeroCRuntimeLinker.audit_zero_c_undefs(obj_path)?
@@ -262,6 +305,39 @@ impl ZeroCRuntimeLinker {
     /// and ZERO Rust runtime objects.
     pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[Bool, Text] {
         let link_res = process.Process.spawn_capture("cc", [app_obj, zero_c_obj, "-o", out_bin])
+        if !link_res.is_ok() {
+            return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+        }
+        Ok(true)
+    }
+
+    /// Links user Kova `.o` + Pure-Taut Zero-C11 `zero_c.o` + optional companion `.o`/`-L`/`-l`/`--linker`/`--sysroot`.
+    pub fn link_zero_c_executable_with_opts(
+        app_obj Text,
+        zero_c_obj Text,
+        extra_objs List[Text],
+        out_bin Text,
+        target Text,
+        opts CompileOptions
+    ) Result[Bool, Text] {
+        let cc_bin = CompanionBuildHelper.find_cc_bin()
+        var cc_args List[Text] = []
+        if target == "x86_64-macos" {
+            cc_args.push("-arch")
+            cc_args.push("x86_64")
+        }
+        CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
+        cc_args.push(app_obj)
+        cc_args.push(zero_c_obj)
+        var ei = 0
+        while ei < len(extra_objs) {
+            cc_args.push(extra_objs[ei])
+            ei = d_inc(ei)
+        }
+        CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+        cc_args.push("-o")
+        cc_args.push(out_bin)
+        let link_res = process.Process.spawn_capture(cc_bin, cc_args)
         if !link_res.is_ok() {
             return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
         }

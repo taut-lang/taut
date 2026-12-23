@@ -1,6 +1,8 @@
 // packages/taut-compiler/loader/manifest.taut
-// Host filesystem manifest loader (`ManifestParser.load_dir`) and `std/` discovery (`StdDiscovery`).
+// Host filesystem manifest loader (`ManifestParser.load_dir`), `std/` discovery (`StdDiscovery`),
+// and fail-closed `[dependencies]` path/git/registry cache resolver (`DepResolver`).
 
+import std.crypto
 import std.os.env
 import std.os.fs
 import std.text
@@ -18,6 +20,350 @@ impl ManifestParser {
             Ok(content) => ManifestParser.parse(content, norm_dir)
             Err(e) => Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, toml_path, "failed to read manifest: " ++ e.message()))
         }
+    }
+
+    /// Resolves `dir` to an absolute normalized path using `Env.cwd()` when relative.
+    pub fn to_abs_dir(dir Text) Text {
+        let norm = PathUtil.normalize(dir)
+        if norm.starts_with("/") {
+            norm
+        } else {
+            PathUtil.join(env.Env.cwd(), norm)
+        }
+    }
+
+    /// Returns `true` iff `dir` is a Git repository or worktree root (`.git` dir or `.git` file).
+    pub fn is_repo_root(dir Text) Bool {
+        let g = PathUtil.join(dir, ".git")
+        fs.is_dir(g) || fs.is_file(g)
+    }
+
+    /// Walks upward from `start_dir` (bounded safely to `.git` repo root or filesystem root)
+    /// to find the nearest enclosing directory containing `taut.toml`.
+    pub fn find_enclosing_dir(start_dir Text) Option[Text] {
+        var cur = ManifestParser.to_abs_dir(start_dir)
+        var step = 0
+        while step < 32 && !cur.is_empty() && cur != "." {
+            if fs.is_file(PathUtil.join(cur, "taut.toml")) {
+                return Some(cur)
+            }
+            if ManifestParser.is_repo_root(cur) || cur == "/" {
+                return None
+            }
+            let par = PathUtil.parent_dir(cur)
+            if par == cur {
+                return None
+            }
+            cur = par
+            step = sat_inc(step)
+        }
+        None
+    }
+
+    /// Walks strict ancestor directories of `dir` (bounded safely to `.git` repo root) to locate
+    /// an enclosing `[package]` manifest (`len(members) == 0`), failing closed on malformed TOML.
+    pub fn find_enclosing_package_manifest(dir Text) Result[Option[PackageManifest], LoaderError] {
+        let abs_dir = ManifestParser.to_abs_dir(dir)
+        if ManifestParser.is_repo_root(abs_dir) || abs_dir == "/" {
+            return Ok(None)
+        }
+        let start = PathUtil.parent_dir(abs_dir)
+        if start == abs_dir || start.is_empty() || start == "." {
+            return Ok(None)
+        }
+        match ManifestParser.find_enclosing_dir(start) {
+            None => Ok(None)
+            Some(anc_dir) => {
+                let m = ManifestParser.load_dir(anc_dir)?
+                if len(m.members) > 0 {
+                    Ok(None)
+                } else {
+                    Ok(Some(m))
+                }
+            }
+        }
+    }
+
+    /// Computes dotted submodule prefix of `sub_dir` relative to `pkg_root` (e.g. `verify/cert` -> `verify.cert`).
+    pub pure fn rel_submod_key(pkg_root Text, sub_dir Text) Text {
+        let pr = PathUtil.normalize(pkg_root)
+        let sd = PathUtil.normalize(sub_dir)
+        if sd == pr {
+            return ""
+        }
+        let pfx = pr ++ "/"
+        if sd.starts_with(pfx) && sd.len() > pfx.len() {
+            return safe_slice(sd, pfx.len(), sd.len()).replace_all("/", ".")
+        }
+        ""
+    }
+}
+
+pub record DepResolver {}
+
+impl DepResolver {
+    /// Returns the canonical Taut package cache root (`TAUT_CACHE_DIR` or `$HOME/.taut/cache`).
+    pub fn taut_cache_root() Text {
+        match env.Env.get("TAUT_CACHE_DIR") {
+            Some(d) => {
+                let t = d.trim()
+                if !t.is_empty() {
+                    return PathUtil.normalize(t)
+                }
+            }
+            None => {}
+        }
+        match env.Env.get("HOME") {
+            Some(h) => PathUtil.join(h, ".taut/cache")
+            None => match env.Env.get("USERPROFILE") {
+                Some(up) => PathUtil.join(up, ".taut/cache")
+                None => ".taut/cache"
+            }
+        }
+    }
+
+    /// Sanitizes a dependency name or git ref into a cache-directory slug (matching Stage-0).
+    pub pure fn sanitize_slug(s Text) Text {
+        let b = text.TextBuilder.new()
+        let n = s.len()
+        var i = 0
+        while i < n {
+            let ch = s.byte_at(i)
+            let ok = (ch >= b'a' && ch <= b'z')
+                || (ch >= b'A' && ch <= b'Z')
+                || (ch >= b'0' && ch <= b'9')
+                || ch.match(b'-' | b'_' | b'.')
+            if ok {
+                b.push(safe_slice(s, i, sat_inc(i)))
+            } else {
+                b.push("_")
+            }
+            i = sat_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Computes the 8-hex-char SHA-256 salt of a trimmed Git URL (exact parity with Stage-0 `git_url_hash8`).
+    pub pure fn git_url_hash8(git_url Text) Text {
+        safe_slice(crypto.crypto_sha256_hex(git_url.trim()), 0, 8)
+    }
+
+    /// Returns `true` ONLY when sibling-directory fallback for git/version deps is explicitly enabled via env.
+    pub fn sibling_fallback_enabled() Bool {
+        match env.Env.get("TAUT_ALLOW_SIBLING_DEPS") {
+            Some(v) => v.trim().match("1" | "true" | "TRUE" | "yes" | "YES")
+            None => false
+        }
+    }
+
+    /// Scans `<manifest_root>/taut.lock` (if present) for a pinned commit SHA for `(dep_name, git_url)`.
+    pub fn locked_git_rev(manifest_root Text, dep_name Text, git_url Text) Option[Text] {
+        let lock_path = PathUtil.join(manifest_root, "taut.lock")
+        if !fs.is_file(lock_path) {
+            return None
+        }
+        let raw = match fs.read(lock_path) {
+            Ok(s) => s
+            Err(_) => { return None } // @allow(silent_err_swallow: optional taut.lock lookup falls back to unlocked git ref)
+        }
+        let target_url = git_url.trim()
+        let lines = raw.lines()
+        var cur_name = ""
+        var i = 0
+        while i < len(lines) {
+            let t = lines[i].trim()
+            if t == "[[package]]" {
+                cur_name = ""
+            } else if t.starts_with("name") {
+                match t.find("=") {
+                    Some(eq) => {
+                        cur_name = ManifestParser.unquote(safe_slice(t, sat_inc(eq), t.len()))
+                    }
+                    None => {}
+                }
+            } else if t.starts_with("source")
+                && (cur_name == dep_name || cur_name.replace_all("-", "_") == dep_name.replace_all("-", "_")) {
+                match t.find("=") {
+                    Some(eq) => {
+                        let src = ManifestParser.unquote(safe_slice(t, sat_inc(eq), t.len()))
+                        match src.strip_prefix("git:") {
+                            Some(rest) => match rest.find("#") {
+                                Some(hp) => {
+                                    let u = safe_slice(rest, 0, hp).trim()
+                                    let rev = safe_slice(rest, sat_inc(hp), rest.len()).trim()
+                                    if (u == target_url || u == target_url ++ "/") && !rev.is_empty() && rev != "HEAD" {
+                                        return Some(rev)
+                                    }
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = sat_inc(i)
+        }
+        None
+    }
+
+    /// Applies optional validated `subdir` onto a resolved dependency base directory (fail-closed if missing).
+    fn apply_subdir_checked(base Text, subdir Text, dep_name Text, manifest_root Text) Result[Text, LoaderError] {
+        let clean = ManifestParser.validate_dep_subdir(subdir, manifest_root)?
+        let out = if clean.is_empty() { PathUtil.normalize(base) } else { PathUtil.join(base, clean) }
+        if !fs.is_dir(out) {
+            return Err(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrManifest,
+                    manifest_root,
+                    "dependency `" ++ dep_name ++ "` subdir `" ++ clean ++ "` does not exist at `" ++ out ++ "`"
+                )
+            )
+        }
+        Ok(out)
+    }
+
+    /// Checks explicitly configured sibling fallback directories (`../<name>` or `../<name-with-hyphens>`).
+    fn try_sibling_dep(manifest_root Text, dep DepSpec) Option[Text] {
+        if !DepResolver.sibling_fallback_enabled() {
+            return None
+        }
+        let parent = PathUtil.parent_dir(manifest_root)
+        let hyph = PathUtil.join(parent, dep.name.replace_all("_", "-"))
+        if fs.is_dir(hyph) {
+            return Some(hyph)
+        }
+        let raw = PathUtil.join(parent, dep.name)
+        if raw != hyph && fs.is_dir(raw) {
+            return Some(raw)
+        }
+        None
+    }
+
+    /// Resolves a declared `[dependencies]` entry (`path`, `git`, or `version`) to its local directory.
+    /// Strictly fail-closed when the target directory is missing or uncached!
+    pub fn resolve_dep_root(manifest_root Text, dep DepSpec) Result[Text, LoaderError] {
+        let norm_root = PathUtil.normalize(manifest_root)
+        let clean_sub = ManifestParser.validate_dep_subdir(dep.subdir, norm_root)?
+
+        // 1. Local `path = "..."` dependency (resolved relative to declaring `taut.toml`'s directory)
+        if !dep.path.is_empty() {
+            let base = PathUtil.join(norm_root, dep.path)
+            if !fs.is_dir(base) {
+                return Err(
+                    LoaderError.make(
+                        "E0101",
+                        LoaderErrKind.ErrManifest,
+                        norm_root,
+                        "missing path dependency `" ++ dep.name ++ "`: directory `" ++ base ++ "` does not exist"
+                    )
+                )
+            }
+            return DepResolver.apply_subdir_checked(base, clean_sub, dep.name, norm_root)
+        }
+
+        // 2. Local vendored override `.taut/deps/<name>`
+        let vendor_dir = PathUtil.join(norm_root, ".taut/deps/" ++ dep.name)
+        if fs.is_dir(vendor_dir) {
+            return DepResolver.apply_subdir_checked(vendor_dir, clean_sub, dep.name, norm_root)
+        }
+
+        // 3. Git dependency (`~/.taut/cache/git/<slug>-<url_hash8>-<ref_slug>`)
+        if !dep.git.is_empty() {
+            let cache_git = PathUtil.join(DepResolver.taut_cache_root(), "git")
+            let url_h = DepResolver.git_url_hash8(dep.git)
+            let locked = if dep.rev.is_empty() { DepResolver.locked_git_rev(norm_root, dep.name, dep.git) ?? "" } else { "" }
+            var ref_cands List[Text] = []
+            if !dep.rev.is_empty() { ref_cands.push(dep.rev) }
+            if !locked.is_empty() { ref_cands.push(locked) }
+            if !dep.tag.is_empty() { ref_cands.push(dep.tag) }
+            if !dep.branch.is_empty() { ref_cands.push(dep.branch) }
+            ref_cands.push("HEAD")
+
+            let slug_a = DepResolver.sanitize_slug(dep.name)
+            let slug_b = DepResolver.sanitize_slug(dep.name.replace_all("_", "-"))
+            let expected = PathUtil.join(
+                cache_git,
+                slug_a ++ "-" ++ url_h ++ "-" ++ DepResolver.sanitize_slug(dep.git_ref())
+            )
+            var ri = 0
+            while ri < len(ref_cands) {
+                let rslug = DepResolver.sanitize_slug(ref_cands[ri])
+                let cand_a = PathUtil.join(cache_git, slug_a ++ "-" ++ url_h ++ "-" ++ rslug)
+                if fs.is_dir(cand_a) {
+                    return DepResolver.apply_subdir_checked(cand_a, clean_sub, dep.name, norm_root)
+                }
+                if slug_b != slug_a {
+                    let cand_b = PathUtil.join(cache_git, slug_b ++ "-" ++ url_h ++ "-" ++ rslug)
+                    if fs.is_dir(cand_b) {
+                        return DepResolver.apply_subdir_checked(cand_b, clean_sub, dep.name, norm_root)
+                    }
+                }
+                ri = sat_inc(ri)
+            }
+            match DepResolver.try_sibling_dep(norm_root, dep) {
+                Some(sib) => { return DepResolver.apply_subdir_checked(sib, clean_sub, dep.name, norm_root) }
+                None => {}
+            }
+            return Err(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrManifest,
+                    norm_root,
+                    "missing git dependency `" ++ dep.name ++ "` (`" ++ dep.git
+                    ++ "`): not cached at `" ++ expected
+                    ++ "` (run `taut pkg sync` or vendor into `.taut/deps/" ++ dep.name ++ "`)"
+                )
+            )
+        }
+
+        // 4. Version / registry dependency (`~/.taut/cache/registry/<name>-<ver>`)
+        if !dep.version.is_empty() {
+            let cache_reg = PathUtil.join(DepResolver.taut_cache_root(), "registry")
+            let exact = PathUtil.join(cache_reg, dep.name ++ "-" ++ DepResolver.sanitize_slug(dep.version))
+            if fs.is_dir(exact) {
+                return DepResolver.apply_subdir_checked(exact, clean_sub, dep.name, norm_root)
+            }
+            if fs.is_dir(cache_reg) {
+                let prefix = dep.name ++ "-"
+                let ents = PathUtil.sort_texts(fs.read_dir(cache_reg))
+                var ei = len(ents)
+                while ei > 0 {
+                    ei = sat_dec(ei)
+                    let nm = ents[ei]
+                    if nm.starts_with(prefix) {
+                        let cand = PathUtil.join(cache_reg, nm)
+                        if fs.is_dir(cand) {
+                            return DepResolver.apply_subdir_checked(cand, clean_sub, dep.name, norm_root)
+                        }
+                    }
+                }
+            }
+            match DepResolver.try_sibling_dep(norm_root, dep) {
+                Some(sib) => { return DepResolver.apply_subdir_checked(sib, clean_sub, dep.name, norm_root) }
+                None => {}
+            }
+            return Err(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrManifest,
+                    norm_root,
+                    "missing registry dependency `" ++ dep.name ++ "` (`" ++ dep.version
+                    ++ "`): not cached in `" ++ cache_reg ++ "`"
+                )
+            )
+        }
+
+        Err(
+            LoaderError.make(
+                "E0101",
+                LoaderErrKind.ErrManifest,
+                norm_root,
+                "dependency `" ++ dep.name ++ "` in `taut.toml` specifies no `path`, `git`, or `version`"
+            )
+        )
     }
 }
 

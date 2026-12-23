@@ -50,7 +50,7 @@ impl Parser {
     }
 
     pure fn parse_primary_literal(inout self, tok Token) Result[ExprId, SyntaxError] {
-        let sp = tok.span
+        var sp = tok.span
         if tok.is_kind(TokKind.IntLit) || tok.is_kind(TokKind.FloatLit) {
             discard self.bump()
             var txt = tok.text
@@ -58,6 +58,7 @@ impl Parser {
             if nxt.is_kind(TokKind.Ident) && nxt.span.start.raw() == tok.span.end.raw() {
                 discard self.bump()
                 txt = txt ++ nxt.text
+                sp = sp.merge(nxt.span)
             }
             let kind = if tok.is_kind(TokKind.FloatLit) { ExprKind.ExFloat } else { ExprKind.ExInt }
             let nid = self.arena.alloc_node_id()
@@ -605,7 +606,7 @@ impl Parser {
             if self.eat(TokKind.KwIf) {
                 let prev2 = self.no_struct_lit
                 self.no_struct_lit = true
-                let g_res = self.parse_range()
+                let g_res = self.parse_implies_only()
                 self.no_struct_lit = prev2
                 match g_res {
                     Ok(ge) => { guard_expr = ge }
@@ -745,7 +746,7 @@ impl Parser {
             if self.eat(TokKind.KwIf) {
                 let prev2 = self.no_struct_lit
                 self.no_struct_lit = true
-                let g_res = self.parse_range()
+                let g_res = self.parse_implies_only()
                 self.no_struct_lit = prev2
                 guard_expr = g_res?
             }
@@ -1045,7 +1046,14 @@ impl Parser {
                 binders.push(d)
                 binder_types.push(TypeId.none())
             } else {
-                discard self.eat(TokKind.Colon)
+                if self.at(TokKind.Colon) {
+                    return Err(SyntaxError.new(
+                            "E0459",
+                            "quantifier colon binder `" ++ var_tok.text ++ ": Type` is retired (D-85); use `"
+                            ++ kw.text ++ " " ++ var_tok.text ++ " Type { ... }` instead",
+                            self.peek().span
+                    ))
+                }
                 let bty = self.parse_type_expr()?
                 let tb = text.TextBuilder.new()
                 tb.push(var_tok.text)
@@ -1094,14 +1102,15 @@ impl Parser {
         } else {
             ""
         }
-        // Body: `: expr`, `=> expr`, or `{ expr }`
+        // Canonical D-85 block body: `{ expr }` (colon body `: expr` retired -> E0459)
         var body = ExprId.none()
-        if self.eat(TokKind.Colon) || self.eat(TokKind.FatArrow) {
-            self.skip_newlines()
-            match self.parse_expr() {
-                Ok(e) => { body = e }
-                Err(e) => { return Err(e) }
-            }
+        if self.at(TokKind.Colon) {
+            return Err(SyntaxError.new(
+                    "E0459",
+                    "quantifier colon body `: expr` is retired (D-85); use block form `"
+                    ++ kw.text ++ " ... { expr }` instead",
+                    self.peek().span
+            ))
         } else if self.peek_non_nl().is_kind(TokKind.LBrace) {
             self.skip_newlines()
             let bsp = self.peek().span
@@ -1113,8 +1122,15 @@ impl Parser {
             var bnode = ExprNode.make(bnid, ExprKind.ExBlock, "{}", bsp)
             bnode.stmts = stmts
             body = self.arena.alloc_expr(bnode)
+        } else if self.eat(TokKind.FatArrow) {
+            // D-85 v0.8.0 cleanup: remove transitional `=> expr` quantifier body alias after comptime test migration
+            self.skip_newlines()
+            match self.parse_expr() {
+                Ok(e) => { body = e }
+                Err(e) => { return Err(e) }
+            }
         } else {
-            return Err(SyntaxError.new("E0024", "expected `:`, `=>`, or `{` after quantifier binder", self.peek().span))
+            return Err(SyntaxError.new("E0459", "expected `{ ... }` block body after `" ++ kw.text ++ "` binder (D-85)", self.peek().span))
         }
         let nid = self.arena.alloc_node_id()
         let kind = if is_forall { ExprKind.ExForall } else { ExprKind.ExExists }

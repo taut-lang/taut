@@ -712,7 +712,7 @@ pure fn synthesize_single_summary(
             escapes_as_value
         )
     }
-    if len(d.body) == 0 || d.is_ghost || d.is_proof || d.is_async
+    if len(d.body) == 0 || d.is_ghost || d.is_proof || d.is_async || decl_uses_float_types(arena, d, types)
         || attrs_has(d.attrs, "ffi.export") || attrs_has(d.attrs, "test") || attrs_has(d.attrs, "verify.trust") {
         return PrivateFnSummary.ineligible(
             c.fn_name,

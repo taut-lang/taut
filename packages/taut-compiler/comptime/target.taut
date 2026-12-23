@@ -1,0 +1,716 @@
+// packages/taut-compiler/comptime/target.taut
+// Target-aware `ComptimeTarget` / `TargetProfile` metadata, `@target(...)` / `@cfg(...)`
+// conditional compilation filtering, and target pointer-width layout sizing (`32`-bit MCU/Wasm32
+// vs `64`-bit hosted/bare-metal targets) for `taut_comptime_pure`.
+
+import std.text
+import taut_compiler.syntax
+
+pub record ComptimeTarget {
+    pub triple        Text
+    pub arch          Text
+    pub os            Text
+    pub ptr_bytes     Int
+    pub pointer_width Int
+    pub endian        Text
+    pub freestanding  Bool
+    where (ptr_bytes == 4 || ptr_bytes == 8) && pointer_width == ptr_bytes * 8
+}
+
+pub alias TargetProfile = ComptimeTarget
+
+impl ComptimeTarget {
+    /// Default 64-bit host target profile (100% backwards-compatible with existing comptime entrypoints).
+    pub pure fn host_default() ComptimeTarget {
+        ComptimeTarget {
+            triple = "aarch64-macos"
+            arch = "aarch64"
+            os = "macos"
+            ptr_bytes = 8
+            pointer_width = 64
+            endian = "little"
+            freestanding = false
+        }
+    }
+
+    pure fn make64(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget {
+        ComptimeTarget {
+            triple = triple
+            arch = arch
+            os = os
+            ptr_bytes = 8
+            pointer_width = 64
+            endian = "little"
+            freestanding = freestanding
+        }
+    }
+
+    pure fn make32(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget {
+        ComptimeTarget {
+            triple = triple
+            arch = arch
+            os = os
+            ptr_bytes = 4
+            pointer_width = 32
+            endian = "little"
+            freestanding = freestanding
+        }
+    }
+
+    /// Parses and validates an explicit target triple or short profile name fail-closed (`E0900`).
+    pub pure fn parse(raw Text) Result[ComptimeTarget, ComptimeError] {
+        let norm = ct_ascii_to_lower(raw.trim())
+        if norm.is_empty() {
+            return Err(ComptimeError.eval_err("empty comptime target triple is not allowed", syntax.Span.zero()))
+        }
+        // 64-bit hosted & bare-metal targets (`ptr_bytes = 8`, `pointer_width = 64`)
+        if norm.match("aarch64-macos" | "arm64-macos" | "macos-arm64" | "macos-aarch64" | "aarch64-apple-darwin") {
+            return Ok(ComptimeTarget.make64("aarch64-macos", "aarch64", "macos", false))
+        }
+        if norm.match("x86_64-macos" | "macos-x86_64" | "x86_64-apple-darwin") {
+            return Ok(ComptimeTarget.make64("x86_64-macos", "x86_64", "macos", false))
+        }
+        if norm.match(
+            "aarch64-linux" | "arm64-linux" | "linux-arm64" | "linux-aarch64" | "aarch64-unknown-linux-gnu"
+            | "aarch64-unknown-linux-musl"
+        ) {
+            return Ok(ComptimeTarget.make64("aarch64-linux", "aarch64", "linux", false))
+        }
+        if norm.match("x86_64-linux" | "linux-x86_64" | "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl") {
+            return Ok(ComptimeTarget.make64("x86_64-linux", "x86_64", "linux", false))
+        }
+        if norm.match("riscv64-linux" | "linux-riscv64" | "riscv64-unknown-linux-gnu" | "riscv64gc-unknown-linux-gnu") {
+            return Ok(ComptimeTarget.make64("riscv64-linux", "riscv64", "linux", false))
+        }
+        if norm.match(
+            "riscv64" | "riscv64-none" | "riscv64-freestanding" | "riscv64-unknown-none-elf"
+            | "riscv64gc-unknown-none-elf" | "riscv64imac-unknown-none-elf"
+        ) {
+            return Ok(ComptimeTarget.make64("riscv64-none", "riscv64", "none", true))
+        }
+        if norm.match("aarch64-none" | "aarch64-freestanding" | "aarch64-unknown-none" | "aarch64-unknown-none-elf") {
+            return Ok(ComptimeTarget.make64("aarch64-none", "aarch64", "none", true))
+        }
+        if norm.match("x86_64-none" | "x86_64-freestanding" | "x86_64-unknown-none" | "x86_64-unknown-none-elf") {
+            return Ok(ComptimeTarget.make64("x86_64-none", "x86_64", "none", true))
+        }
+        if norm.match("x86_64-windows" | "windows-x86_64" | "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu") {
+            return Ok(ComptimeTarget.make64("x86_64-windows", "x86_64", "windows", false))
+        }
+        if norm.match("aarch64-windows" | "arm64-windows" | "windows-arm64" | "windows-aarch64" |
+            "aarch64-pc-windows-msvc") {
+            return Ok(ComptimeTarget.make64("aarch64-windows", "aarch64", "windows", false))
+        }
+        // 32-bit bare-metal, MCU & Wasm32 targets (`ptr_bytes = 4`, `pointer_width = 32`)
+        if norm.match(
+            "riscv32" | "riscv32-none" | "riscv32imac" | "riscv32imc" | "riscv32i" | "riscv32-freestanding"
+            | "riscv32imac-unknown-none-elf" | "riscv32imc-unknown-none-elf" | "riscv32i-unknown-none-elf"
+            | "riscv32-unknown-none-elf"
+        ) {
+            return Ok(ComptimeTarget.make32("riscv32-none", "riscv32", "none", true))
+        }
+        if norm.match("riscv32-linux" | "linux-riscv32" | "riscv32-unknown-linux-gnu") {
+            return Ok(ComptimeTarget.make32("riscv32-linux", "riscv32", "linux", false))
+        }
+        if norm.match(
+            "arm32" | "arm32-none" | "thumbv7m" | "thumbv7em" | "cortex-m4" | "cortex-m3" | "cortex-m0" | "cortex-m7"
+            | "armv7em" | "armv7m" | "thumbv7m-none-eabi" | "thumbv7em-none-eabi" | "thumbv7em-none-eabihf"
+            | "arm-none-eabi"
+        ) {
+            return Ok(ComptimeTarget.make32("arm32-none", "arm32", "none", true))
+        }
+        if norm.match("xtensa" | "xtensa-none" | "xtensa-esp32" | "xtensa-esp32-none-elf" | "xtensa-esp32s3-none-elf") {
+            return Ok(ComptimeTarget.make32("xtensa-none", "xtensa", "none", true))
+        }
+        if norm.match("wasm32" | "wasm32-unknown-unknown" | "wasm32-freestanding") {
+            return Ok(ComptimeTarget.make32("wasm32", "wasm32", "none", true))
+        }
+        if norm.match("wasm32-wasi" | "wasm32-wasip1" | "wasm32-wasip2") {
+            return Ok(ComptimeTarget.make32("wasm32-wasi", "wasm32", "wasi", false))
+        }
+        if norm.match("x86-linux" | "linux-x86" | "i686-linux" | "i686-unknown-linux-gnu") {
+            return Ok(ComptimeTarget.make32("x86-linux", "x86", "linux", false))
+        }
+        if norm.match(
+            "x86-windows" | "windows-x86" | "i686-windows" | "windows-i686"
+            | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
+        ) {
+            return Ok(ComptimeTarget.make32("x86-windows", "x86", "windows", false))
+        }
+        Err(ComptimeError.eval_err("unsupported or unknown comptime target triple `" ++ raw ++ "`", syntax.Span.zero()))
+    }
+
+    pub pure fn is_ptr32(self) Bool {
+        self.ptr_bytes == 4
+    }
+
+    pub pure fn is_ptr64(self) Bool {
+        self.ptr_bytes == 8
+    }
+
+    pub pure fn is_unix(self) Bool {
+        self.os == "macos" || self.os == "linux"
+    }
+
+    /// Boxes this target profile as a compile-time `TargetProfile` record (`target_info()`).
+    pub pure fn box_into_heap(self, inout heap CtHeap) CtValId {
+        let v_triple = heap.alloc_text(self.triple)
+        let v_arch = heap.alloc_text(self.arch)
+        let v_os = heap.alloc_text(self.os)
+        let v_ptr_bytes = heap.alloc_int(self.ptr_bytes)
+        let v_ptr_width = heap.alloc_int(self.pointer_width)
+        let v_endian = heap.alloc_text(self.endian)
+        let v_free = heap.alloc_bool(self.freestanding)
+        heap.alloc_record(
+            "TargetProfile",
+            ["triple", "arch", "os", "ptr_bytes", "pointer_width", "endian", "freestanding"],
+            [v_triple, v_arch, v_os, v_ptr_bytes, v_ptr_width, v_endian, v_free]
+        )
+    }
+
+    pure fn match_os_value(self, raw_os Text, sp syntax.Span) Result[Bool, ComptimeError] {
+        let v = ct_ascii_to_lower(raw_os.trim())
+        if v.match("macos" | "linux" | "windows" | "none" | "wasi") {
+            return Ok(self.os == v)
+        }
+        if v == "unix" {
+            return Ok(self.is_unix())
+        }
+        if v == "freestanding" {
+            return Ok(self.freestanding)
+        }
+        if v == "wasm32" {
+            return Ok(self.arch == "wasm32")
+        }
+        Err(ComptimeError.eval_err("unsupported `@target` os value `" ++ raw_os ++ "`", sp))
+    }
+
+    pure fn match_arch_value(self, raw_arch Text, sp syntax.Span) Result[Bool, ComptimeError] {
+        let v = ct_ascii_to_lower(raw_arch.trim())
+        if v.match("aarch64" | "x86_64" | "x86" | "riscv64" | "riscv32" | "arm32" | "xtensa" | "wasm32") {
+            return Ok(self.arch == v)
+        }
+        if v == "arm64" {
+            return Ok(self.arch == "aarch64")
+        }
+        if v.match("arm" | "thumbv7m" | "thumbv7em" | "armv7m" | "armv7em" | "cortex-m4") {
+            return Ok(self.arch == "arm32")
+        }
+        Err(ComptimeError.eval_err("unsupported `@target` arch value `" ++ raw_arch ++ "`", sp))
+    }
+
+    pure fn eval_target_kv(
+        self,
+        arena syntax.AstArena,
+        key Text,
+        val_eid syntax.ExprId,
+        sp syntax.Span
+    ) Result[Bool, ComptimeError] {
+        let idx = val_eid.raw() - 1
+        if !val_eid.is_some() || idx < 0 || idx >= len(arena.exprs) {
+            return Err(ComptimeError.eval_err("missing value for `@target` key `" ++ key ++ "`", sp))
+        }
+        let ve = arena.exprs[idx]
+        if key == "os" {
+            if ve.kind.tag() != syntax.ExprKind.ExStr.tag() {
+                return Err(ComptimeError.eval_err("`@target(os = ...)` expects a string literal", ve.span))
+            }
+            return self.match_os_value(ve.text, ve.span)
+        }
+        if key == "arch" {
+            if ve.kind.tag() != syntax.ExprKind.ExStr.tag() {
+                return Err(ComptimeError.eval_err("`@target(arch = ...)` expects a string literal", ve.span))
+            }
+            return self.match_arch_value(ve.text, ve.span)
+        }
+        if key == "target_pointer_width" || key == "pointer_width" {
+            let pw = if ve.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                parse_int_lit_text(ve.text)
+            } else if ve.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                parse_int_lit_text(ve.text)
+            } else {
+                return Err(ComptimeError.eval_err("`@target(" ++ key ++ " = ...)` expects 32 or 64", ve.span))
+            }
+            if pw != 32 && pw != 64 {
+                return Err(ComptimeError.eval_err("`@target(" ++ key ++ " = ...)` must be 32 or 64", ve.span))
+            }
+            return Ok(self.pointer_width == pw)
+        }
+        if key == "ptr_bytes" {
+            let pb = if ve.kind.tag() == syntax.ExprKind.ExInt.tag() || ve.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                parse_int_lit_text(ve.text)
+            } else {
+                return Err(ComptimeError.eval_err("`@target(ptr_bytes = ...)` expects 4 or 8", ve.span))
+            }
+            if pb != 4 && pb != 8 {
+                return Err(ComptimeError.eval_err("`@target(ptr_bytes = ...)` must be 4 or 8", ve.span))
+            }
+            return Ok(self.ptr_bytes == pb)
+        }
+        if key == "endian" || key == "target_endian" {
+            if ve.kind.tag() != syntax.ExprKind.ExStr.tag() {
+                return Err(ComptimeError.eval_err("`@target(" ++ key ++ " = ...)` expects \"little\" or \"big\"", ve.span))
+            }
+            let ev = ct_ascii_to_lower(ve.text.trim())
+            if ev != "little" && ev != "big" {
+                return Err(ComptimeError.eval_err("unsupported `@target` endian value `" ++ ve.text ++ "`", ve.span))
+            }
+            return Ok(self.endian == ev)
+        }
+        if key == "freestanding" {
+            if ve.kind.tag() != syntax.ExprKind.ExBool.tag() {
+                return Err(ComptimeError.eval_err("`@target(freestanding = ...)` expects a Bool literal", ve.span))
+            }
+            return Ok(self.freestanding == (ve.text == "true"))
+        }
+        Err(ComptimeError.eval_err("unsupported `@target` predicate key `" ++ key ++ "`", sp))
+    }
+
+    pure fn eval_target_arg(
+        self,
+        arena syntax.AstArena,
+        key Text,
+        arg_eid syntax.ExprId,
+        sp syntax.Span,
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        if depth > 32 {
+            return Err(ComptimeError.budget_exceeded("`@target` predicate nesting depth exceeded", sp))
+        }
+        if !key.is_empty() {
+            return self.eval_target_kv(arena, key, arg_eid, sp)
+        }
+        let idx = arg_eid.raw() - 1
+        if !arg_eid.is_some() || idx < 0 || idx >= len(arena.exprs) {
+            return Err(ComptimeError.eval_err("missing `@target` predicate argument", sp))
+        }
+        let e = arena.exprs[idx]
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let flag = ct_ascii_to_lower(e.text)
+            if flag == "freestanding" {
+                return Ok(self.freestanding)
+            }
+            if flag == "unix" {
+                return Ok(self.is_unix())
+            }
+            if flag == "windows" {
+                return Ok(self.os == "windows")
+            }
+            if flag == "wasm32" {
+                return Ok(self.arch == "wasm32")
+            }
+            return Err(ComptimeError.eval_err("unsupported `@target` flag `" ++ e.text ++ "`", e.span))
+        }
+        if e.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            let cidx = e.lhs.raw() - 1
+            let cname = if e.lhs.is_some() && cidx >= 0 && cidx < len(arena.exprs) {
+                arena.exprs[cidx].text
+            } else {
+                ""
+            }
+            if cname == "not" {
+                if len(e.args) != 1 {
+                    return Err(ComptimeError.eval_err("`@target(not(...))` expects exactly 1 predicate", e.span))
+                }
+                let k0 = if len(e.arg_names) > 0 { e.arg_names[0] } else { "" }
+                let inner = self.eval_target_arg(arena, k0, e.args[0], e.span, ct_step_inc(depth))?
+                return Ok(!inner)
+            }
+            if cname == "all" {
+                var i = 0
+                while i < len(e.args) {
+                    let ki = if i < len(e.arg_names) { e.arg_names[i] } else { "" }
+                    if !self.eval_target_arg(arena, ki, e.args[i], e.span, ct_step_inc(depth))? {
+                        return Ok(false)
+                    }
+                    i = ct_step_inc(i)
+                }
+                return Ok(true)
+            }
+            if cname == "any" {
+                var i = 0
+                while i < len(e.args) {
+                    let ki = if i < len(e.arg_names) { e.arg_names[i] } else { "" }
+                    if self.eval_target_arg(arena, ki, e.args[i], e.span, ct_step_inc(depth))? {
+                        return Ok(true)
+                    }
+                    i = ct_step_inc(i)
+                }
+                return Ok(false)
+            }
+        }
+        Err(ComptimeError.eval_err("unsupported `@target` predicate expression", e.span))
+    }
+
+    /// Returns `true` iff every `@target(...)` / `@cfg(...)` attribute on an item matches `self`.
+    pub pure fn matches_attrs(
+        self,
+        arena syntax.AstArena,
+        attrs List[syntax.AttrNode]
+    ) Result[Bool, ComptimeError] {
+        var ai = 0
+        while ai < len(attrs) {
+            let a = attrs[ai]
+            if a.path == "target" || a.path == "cfg" {
+                if len(a.args) == 0 {
+                    return Err(ComptimeError.eval_err("`@" ++ a.path ++ "(...)` requires at least one predicate", a.span))
+                }
+                var i = 0
+                while i < len(a.args) {
+                    let ki = if i < len(a.arg_names) { a.arg_names[i] } else { "" }
+                    if !self.eval_target_arg(arena, ki, a.args[i], a.span, 0)? {
+                        return Ok(false)
+                    }
+                    i = ct_step_inc(i)
+                }
+            }
+            ai = ct_step_inc(ai)
+        }
+        Ok(true)
+    }
+}
+
+/// Computes target-width scalar/pointer `(size_bytes, align_bytes)` for `ty_name`
+/// (`ptr_bytes == 4` on 32-bit MCU/Wasm32 targets, `ptr_bytes == 8` on 64-bit targets).
+pub pure fn target_scalar_size_align(ty_name Text, ptr_bytes Int) (Int, Int) {
+    let pw = if ptr_bytes == 4 { 4 } else { 8 }
+    let (head, _) = split_generic_type_parts(ty_name)
+    match head {
+        "Bool" | "Int8" | "UInt8" | "Byte" => (1, 1)
+        "Int16" | "UInt16" | "Float16" | "BFloat16" => (2, 2)
+        "Int32" | "UInt32" | "Float32" | "CInt" | "CUInt" => (4, 4)
+        "USize" | "ISize" | "Ptr" | "MutPtr" | "CStr" => (pw, pw)
+        "CVoid" => (0, 1)
+        _ => (8, 8)
+    }
+}
+
+/// Filters `@target(...)` / `@cfg(...)`-gated declarations, methods, record/union fields,
+/// and enum variants against `target` prior to Stage-1 indexing (`D-03`, `D-35`).
+pub pure fn filter_module_target_decls(
+    inout arena syntax.AstArena,
+    decls List[syntax.DeclId],
+    target ComptimeTarget
+) Result[List[syntax.DeclId], ComptimeError] {
+    var kept List[syntax.DeclId] = []
+    var di = 0
+    while di < len(decls) {
+        let did = decls[di]
+        let idx = did.raw() - 1
+        if did.is_some() && idx >= 0 && idx < len(arena.decls) {
+            let d = arena.decls[idx]
+            if target.matches_attrs(arena, d.attrs)? {
+                var nd = d
+                if len(d.methods) > 0 {
+                    nd.methods = filter_module_target_decls(arena, d.methods, target)?
+                }
+                if len(d.fields) > 0 {
+                    var nf List[syntax.FieldNode] = []
+                    var fi = 0
+                    while fi < len(d.fields) {
+                        if target.matches_attrs(arena, d.fields[fi].attrs)? {
+                            nf.push(d.fields[fi])
+                        }
+                        fi = ct_step_inc(fi)
+                    }
+                    nd.fields = nf
+                }
+                if len(d.variants) > 0 {
+                    var nv List[syntax.VariantNode] = []
+                    var vi = 0
+                    while vi < len(d.variants) {
+                        if target.matches_attrs(arena, d.variants[vi].attrs)? {
+                            nv.push(d.variants[vi])
+                        }
+                        vi = ct_step_inc(vi)
+                    }
+                    nd.variants = nv
+                }
+                if idx < len(arena.decls) {
+                    arena.decls[idx] = nd
+                }
+                kept.push(did)
+            }
+        }
+        di = ct_step_inc(di)
+    }
+    Ok(kept)
+}
+
+/// Fail-closed `@embed("<rel_path>")` relative path safety validator:
+/// rejects empty, absolute (`/`, `\`, `C:`), backslash, control bytes, empty `//`, and `..` traversal!
+pub pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, ComptimeError] {
+    let n = raw.len()
+    if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") {
+        return Err(
+            ComptimeError.make(
+                "E0908",
+                ComptimeErrKind.ErrEval,
+                "unsafe `@embed` path `" ++ raw ++ "`: must be a non-empty relative POSIX path",
+                sp
+            )
+        )
+    }
+    if n >= 2 && raw.byte_at(1) == b':' {
+        let c0 = raw.byte_at(0)
+        if (c0 >= b'a' && c0 <= b'z') || (c0 >= b'A' && c0 <= b'Z') {
+            return Err(
+                ComptimeError.make(
+                    "E0908",
+                    ComptimeErrKind.ErrEval,
+                    "unsafe `@embed` path `" ++ raw ++ "`: drive-qualified absolute paths are forbidden",
+                    sp
+                )
+            )
+        }
+    }
+    var seg_start = 0
+    var i = 0
+    while i <= n {
+        let at_end = i == n
+        if !at_end {
+            let b = raw.byte_at(i)
+            if b < 32 || b == 127 {
+                return Err(
+                    ComptimeError.make(
+                        "E0908",
+                        ComptimeErrKind.ErrEval,
+                        "unsafe `@embed` path `" ++ raw ++ "`: control/NUL bytes are forbidden",
+                        sp
+                    )
+                )
+            }
+        }
+        if at_end || raw.byte_at(i) == b'/' {
+            if i == seg_start {
+                return Err(
+                    ComptimeError.make(
+                        "E0908",
+                        ComptimeErrKind.ErrEval,
+                        "unsafe `@embed` path `" ++ raw ++ "`: empty path segment is forbidden",
+                        sp
+                    )
+                )
+            }
+            if raw[seg_start..i] == ".." {
+                return Err(
+                    ComptimeError.make(
+                        "E0908",
+                        ComptimeErrKind.ErrEval,
+                        "unsafe `@embed` path `" ++ raw ++ "`: parent directory traversal `..` is forbidden",
+                        sp
+                    )
+                )
+            }
+            seg_start = ct_step_inc(i)
+        }
+        i = ct_step_inc(i)
+    }
+    Ok(raw)
+}
+
+/// Validates every `@embed(...)` / `@embed_file(...)` attribute in a module fail-closed during comptime expansion.
+pub pure fn validate_module_embed_attrs(
+    arena syntax.AstArena,
+    decls List[syntax.DeclId]
+) Result[Bool, ComptimeError] {
+    var di = 0
+    while di < len(decls) {
+        let did = decls[di]
+        let idx = did.raw() - 1
+        if did.is_some() && idx >= 0 && idx < len(arena.decls) {
+            let d = arena.decls[idx]
+            var ai = 0
+            while ai < len(d.attrs) {
+                let a = d.attrs[ai]
+                if a.path.match("embed" | "embed_file") {
+                    if d.kind.tag() != syntax.DeclKind.DkConst.tag() {
+                        return Err(
+                            ComptimeError.make(
+                                "E0908",
+                                ComptimeErrKind.ErrEval,
+                                "`@" ++ a.path ++ "` is only allowed on top-level `const` declarations",
+                                a.span
+                            )
+                        )
+                    }
+                    if len(a.args) != 1 || !a.args[0].is_some() {
+                        return Err(
+                            ComptimeError.make(
+                                "E0908",
+                                ComptimeErrKind.ErrEval,
+                                "`@" ++ a.path ++ "` requires exactly one relative string literal path",
+                                a.span
+                            )
+                        )
+                    }
+                    let eidx = a.args[0].raw() - 1
+                    if eidx < 0 || eidx >= len(arena.exprs)
+                        || arena.exprs[eidx].kind.tag() != syntax.ExprKind.ExStr.tag() {
+                        return Err(
+                            ComptimeError.make(
+                                "E0908",
+                                ComptimeErrKind.ErrEval,
+                                "`@" ++ a.path ++ "` argument must be a string literal",
+                                a.span
+                            )
+                        )
+                    }
+                    discard validate_embed_rel_path(arena.exprs[eidx].text, arena.exprs[eidx].span)?
+                }
+                ai = ct_step_inc(ai)
+            }
+        }
+        di = ct_step_inc(di)
+    }
+    Ok(true)
+}
+
+/// Formats a reflection receiver expression (`T`, `pkg.T`, `Ptr[UInt8]`, `MutPtr[UInt64]`, `a.Box[Int]`)
+/// into its canonical type name string for `.type.*` evaluation & folding.
+pub pure fn expr_type_reflection_name(arena syntax.AstArena, eid syntax.ExprId) Text {
+    let idx = eid.raw() - 1
+    if !eid.is_some() || idx < 0 || idx >= len(arena.exprs) {
+        return ""
+    }
+    let e = arena.exprs[idx]
+    if e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        if len(e.generic_args) > 0 || len(e.type_args) > 0 || !e.raw_body.is_empty() {
+            let b = text.TextBuilder.new()
+            b.push(e.text)
+            ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, 0)
+            return b.finish()
+        }
+        return e.text
+    }
+    if e.kind.tag() == syntax.ExprKind.ExField.tag() {
+        let base = expr_type_reflection_name(arena, e.lhs)
+        if base.is_empty() {
+            return ""
+        }
+        let b = text.TextBuilder.new()
+        b.push(base)
+        b.push(".")
+        b.push(e.text)
+        if len(e.generic_args) > 0 || len(e.type_args) > 0 || !e.raw_body.is_empty() {
+            ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, 0)
+        }
+        return b.finish()
+    }
+    ""
+}
+
+impl ComptimeExpander {
+    /// Expands a single `.taut` source string for an explicit target triple (e.g. `"riscv32imac"`,
+    /// `"thumbv7em"`, `"wasm32"`, `"riscv64-none"`, `"aarch64-macos"`), failing closed on unknown targets.
+    pub pure fn expand_source_for_target(src Text, triple Text) Result[ExpansionResult, ComptimeError] {
+        let target = ComptimeTarget.parse(triple)?
+        ComptimeExpander.expand_modules_for_target([ModuleSource.new("main", "main.taut", src)], target)
+    }
+}
+
+/// Expands a single `.taut` program for an explicit target triple and formats valid re-parseable source.
+pub pure fn expand_program_to_source_for_target(
+    src Text,
+    triple Text,
+    opts ExpandFormatOptions
+) Result[Text, ComptimeError] {
+    let res = ComptimeExpander.expand_source_for_target(src, triple)?
+    Ok(ExpandFmt.format_module(res, 0, opts))
+}
+
+/// Expands an already-parsed single `.taut` program directly (reusing `parsed.arena` with zero
+/// duplicate parse or full-arena clone) and formats valid re-parseable source.
+pub pure fn expand_parsed_to_source_for_target(
+    parsed syntax.ParseOutput,
+    triple Text,
+    opts ExpandFormatOptions
+) Result[Text, ComptimeError] {
+    let target = if triple.is_empty() {
+        ComptimeTarget.host_default()
+    } else {
+        ComptimeTarget.parse(triple)?
+    }
+    var ctx = ComptimeContext.with_target(target)
+    ctx.arena = parsed.arena
+    let imported = filter_module_target_decls(ctx.arena, parsed.program.decls, target)?
+    discard validate_module_embed_attrs(ctx.arena, imported)?
+    var imps List[ImportBinding] = []
+    var di = 0
+    while di < len(imported) {
+        match ctx.get_decl(imported[di]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                    imps.push(ImportBinding.parse_from_decl(d))
+                }
+            }
+            None => {}
+        }
+        di = ct_step_inc(di)
+    }
+    var modules List[ExpandedModule] = [
+        ExpandedModule {
+            module_id = ModuleId.from(1)
+            pkg_name = "main"
+            file_path = "main.taut"
+            imports = imps
+            attr_scope = []
+            decls = imported
+            erased_comptime_decls = []
+            stage2_generated = 0
+        },
+    ]
+    let res = ComptimeExpander.expand_loaded_modules(ctx, modules)?
+    Ok(ExpandFmt.format_module(res, 0, opts))
+}
+
+/// Parses `src` once; if no comptime expansion is needed returns `(false, src, parsed)` directly.
+/// Otherwise expands `parsed` to clean source and drops the pre-expansion `ParseOutput` before
+/// returning `(true, expanded, empty)` so callers re-parse without holding two full AST arenas live.
+pub pure fn expand_or_keep_parsed_for_target(
+    mod_name Text,
+    src Text,
+    triple Text,
+    opts ExpandFormatOptions
+) Result[(Bool, Text, syntax.ParseOutput), Text] {
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
+    }
+    if !arena_needs_comptime_expansion(parsed.arena) {
+        return Ok((false, src, parsed))
+    }
+    let expanded = match expand_parsed_to_source_for_target(parsed, triple, opts) {
+        Ok(s) => s
+        Err(ce) => { return Err(ce.format(mod_name)) }
+    }
+    Ok((
+            true,
+            expanded,
+            syntax.ParseOutput {
+                arena = syntax.AstArena.new()
+                program = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+                errors = []
+            }
+    ))
+}
+
+/// Expands multi-module `.taut` sources for an explicit `ComptimeTarget` and formats valid sources.
+pub pure fn expand_modules_to_sources_for_target(
+    sources List[ModuleSource],
+    target ComptimeTarget,
+    opts ExpandFormatOptions
+) Result[List[ExpandedModuleSource], ComptimeError] {
+    let res = ComptimeExpander.expand_modules_for_target(sources, target)?
+    var out List[ExpandedModuleSource] = []
+    var i = 0
+    while i < len(res.modules) {
+        out.push(ExpandedModuleSource {
+                pkg_name = res.modules[i].pkg_name
+                file_path = res.modules[i].file_path
+                source = ExpandFmt.format_module(res, i, opts)
+        })
+        i = ct_step_inc(i)
+    }
+    Ok(out)
+}

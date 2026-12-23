@@ -1,0 +1,610 @@
+// RFC 9112 §9.6 Early Error Reply Compositional Protocol Proof (`@verify.model_check`)
+//
+// Directly drives REAL production `std.net.http` pure protocol functions inside state-machine
+// transitions (ZERO model-vs-production parser/encoder drift):
+//   - `std.net.http.parse_http_request_bytes_strict`
+//   - `std.net.http.encode_http_response_bytes`
+//   - `std.net.http.parse_http_response_bytes_ex`
+//
+// Models a bounded duplex TCP transport with:
+//   - `server_mode`: `StagedClose` (`shutdown_write` + bounded drain) vs `ImmediateClose`
+//   - `client_mode`: `DrainOnWriteErr` vs `StopOnWriteErr`
+//   - `rst_discards_unread`: whether TCP `RST` wipes unread response bytes in the peer recv buffer
+//
+// Proves:
+//   1. Safe baseline (`StagedClose` + `DrainOnWriteErr`, `rst_discards_unread = true`):
+//      - Safety: `inv_no_lost_early_reply`, `inv_valid_reply_status`, `inv_staged_close_no_rst`
+//      - Liveness: `eventually = [ev_reply_delivered_and_closed]` under `weak_fair`
+//   2. Paired Fault Negative Control #1 (`FaultServerImmediateClose`, `rst_discards_unread = true`):
+//      - Proves immediate `close(fd)` with unread client bytes emits TCP `RST` and loses the `400` reply.
+//   3. Paired Fault Negative Control #2 (`FaultClientStopOnWriteErr`, `rst_discards_unread = false`):
+//      - Proves a client that aborts on write failure abandons an intact readable `400` reply.
+
+import std.core as ops
+import std.ffi
+import std.net.http as http
+import std.verify
+
+@ffi.repr(UInt8)
+pub enum ServerCloseMode {
+    StagedClose    = 0
+    ImmediateClose = 1
+}
+
+@ffi.repr(UInt8)
+pub enum ClientWriteErrMode {
+    DrainOnWriteErr = 0
+    StopOnWriteErr  = 1
+}
+
+@ffi.repr(UInt8)
+pub enum ServerPhase {
+    SrvReading     = 0
+    SrvReplyQueued = 1
+    SrvDraining    = 2
+    SrvClosed      = 3
+}
+
+@ffi.repr(UInt8)
+pub enum ClientPhase {
+    CliUploading = 0
+    CliReading   = 1
+    CliDoneReply = 2
+    CliDoneErr   = 3
+}
+
+pub enum HttpEarlyReplyEvent {
+    ClientSendChunk
+    ServerReadAndParse
+    ServerWriteReply
+    ServerBeginStagedClose
+    ServerDrainChunk
+    ServerFinishStagedClose
+    ClientReadAndParse
+    DeliverRst
+    // Fault-injection actions (omitted from safe baseline):
+    FaultServerImmediateClose
+    FaultClientStopOnWriteErr
+}
+
+pub enum HttpEarlyReplyReject {
+    Disabled
+}
+
+pub record HttpEarlyReplyState {
+    server_mode             ServerCloseMode
+    client_mode             ClientWriteErrMode
+    rst_discards_unread     Bool
+    c2s_sent                Int
+    c2s_read                Int
+    c2s_fin                 Bool
+    s2c_sent                Int
+    s2c_read                Int
+    s2c_fin                 Bool
+    rst_sent                Bool
+    rst_delivered           Bool
+    server_phase            ServerPhase
+    client_phase            ClientPhase
+    server_wrote_full_reply Bool
+    client_got_reply        Bool
+    reply_status            Int
+    where self.c2s_sent >= 0 && self.c2s_sent <= 2
+    where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
+    where self.s2c_sent >= 0 && self.s2c_sent <= 1
+    where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
+}
+
+// --- Production `std.net.http` Wire Drivers ---
+
+pub pure fn malformed_upload_prefix(chunks Int) Bytes
+    requires chunks >= 0 && chunks <= 2
+{
+    if chunks == 0 {
+        Bytes.new(0)
+    } else if chunks == 1 {
+        // Chunk 0: malformed RFC 9112 §6.3 CL+TE headers triggering immediate BadRequest
+        Bytes.from_text(
+            "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
+        )
+    } else {
+        // Chunk 0 + Chunk 1: full upload wire including trailing body bytes
+        Bytes.from_text(
+            "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n0123456789abcdef"
+        )
+    }
+}
+
+pub pure fn encode_production_early_reject(reason Text) Bytes {
+    let res = http.HttpResponse {
+        status = 400,
+        reason = "Bad Request",
+        headers = [http.HttpHeader { name = "Content-Type", value = "text/plain; charset=utf-8" }],
+        body = reason,
+        keep_alive = false,
+        body_bytes = None,
+    }
+    http.encode_http_response_bytes(res)
+}
+
+pub pure fn canonical_early_reject_wire() Bytes {
+    match http.parse_http_request_bytes_strict(malformed_upload_prefix(1)) {
+        http.BadRequest(reason) => encode_production_early_reject(reason)
+        http.Complete(_, _) => Bytes.new(0)
+        http.Incomplete => Bytes.new(0)
+    }
+}
+
+// --- Pure Phase Helpers ---
+
+pub pure fn is_client_terminal(p ClientPhase) Bool {
+    match p {
+        CliDoneReply => true
+        CliDoneErr => true
+        CliUploading => false
+        CliReading => false
+    }
+}
+
+pub pure fn is_server_closed(p ServerPhase) Bool {
+    match p {
+        SrvClosed => true
+        SrvReading => false
+        SrvReplyQueued => false
+        SrvDraining => false
+    }
+}
+
+// --- Initial States & Event Generators ---
+
+pub pure fn make_early_reply_state(
+    server_mode ServerCloseMode,
+    client_mode ClientWriteErrMode,
+    rst_discards_unread Bool
+) HttpEarlyReplyState {
+    HttpEarlyReplyState {
+        server_mode,
+        client_mode,
+        rst_discards_unread,
+        c2s_sent = 0,
+        c2s_read = 0,
+        c2s_fin = false,
+        s2c_sent = 0,
+        s2c_read = 0,
+        s2c_fin = false,
+        rst_sent = false,
+        rst_delivered = false,
+        server_phase = SrvReading,
+        client_phase = CliUploading,
+        server_wrote_full_reply = false,
+        client_got_reply = false,
+        reply_status = 0,
+    }
+}
+
+pub pure fn init_safe() HttpEarlyReplyState {
+    make_early_reply_state(StagedClose, DrainOnWriteErr, true)
+}
+
+pub pure fn init_fault_immediate_close() HttpEarlyReplyState {
+    make_early_reply_state(ImmediateClose, DrainOnWriteErr, true)
+}
+
+pub pure fn init_fault_stop_on_write_err() HttpEarlyReplyState {
+    make_early_reply_state(ImmediateClose, StopOnWriteErr, false)
+}
+
+pub pure fn safe_events(s HttpEarlyReplyState) List[HttpEarlyReplyEvent] {
+    [
+        ClientSendChunk,
+        ServerReadAndParse,
+        ServerWriteReply,
+        ServerBeginStagedClose,
+        ServerDrainChunk,
+        ServerFinishStagedClose,
+        ClientReadAndParse,
+        DeliverRst,
+    ]
+}
+
+pub pure fn fault_immediate_close_events(s HttpEarlyReplyState) List[HttpEarlyReplyEvent] {
+    [
+        ClientSendChunk,
+        ServerReadAndParse,
+        ServerWriteReply,
+        ServerBeginStagedClose,
+        ServerDrainChunk,
+        ServerFinishStagedClose,
+        ClientReadAndParse,
+        DeliverRst,
+        FaultServerImmediateClose,
+    ]
+}
+
+pub pure fn fault_stop_on_write_err_events(s HttpEarlyReplyState) List[HttpEarlyReplyEvent] {
+    [
+        ClientSendChunk,
+        ServerReadAndParse,
+        ServerWriteReply,
+        ServerBeginStagedClose,
+        ServerDrainChunk,
+        ServerFinishStagedClose,
+        ClientReadAndParse,
+        DeliverRst,
+        FaultServerImmediateClose,
+        FaultClientStopOnWriteErr,
+    ]
+}
+
+// --- Safety Invariants & Liveness Predicates ---
+
+/// Core RFC 9112 §9.6 safety property: once the server wrote a complete early error response,
+/// the client MUST NOT terminate without having parsed and delivered that response.
+pub pure fn inv_no_lost_early_reply(s HttpEarlyReplyState) Bool {
+    !(s.server_wrote_full_reply && is_client_terminal(s.client_phase) && !s.client_got_reply)
+}
+
+/// Whenever the client receives an early reply, production `parse_http_response_bytes_ex`
+/// MUST decode status `400 Bad Request`.
+pub pure fn inv_valid_reply_status(s HttpEarlyReplyState) Bool {
+    !s.client_got_reply || s.reply_status == 400
+}
+
+/// Under `StagedClose`, the server NEVER triggers kernel TCP `RST`.
+pub pure fn inv_staged_close_no_rst(s HttpEarlyReplyState) Bool {
+    match s.server_mode {
+        StagedClose => !s.rst_sent
+        ImmediateClose => true
+    }
+}
+
+/// Liveness property: under fair scheduling, the client eventually receives the real `400`
+/// reply AND both endpoints close cleanly.
+pub pure fn ev_reply_delivered_and_closed(s HttpEarlyReplyState) Bool {
+    s.client_got_reply
+        && s.reply_status == 400
+        && is_client_terminal(s.client_phase)
+        && is_server_closed(s.server_phase)
+}
+
+/// Non-vacuous reachability witness: early reply delivered after full 2-chunk upload + staged drain.
+pub pure fn witness_full_staged_delivery(s HttpEarlyReplyState) Bool {
+    ev_reply_delivered_and_closed(s) && s.c2s_sent == 2 && s.c2s_read == 2 && s.s2c_fin && !s.rst_sent
+}
+
+@verify.model_check(
+    name = "http_early_reply_safe",
+    init = init_safe,
+    events = safe_events,
+    invariants = [inv_no_lost_early_reply, inv_valid_reply_status, inv_staged_close_no_rst],
+    witnesses = [witness_full_staged_delivery],
+    eventually = [ev_reply_delivered_and_closed],
+    weak_fair = [
+        ClientSendChunk,
+        ServerReadAndParse,
+        ServerWriteReply,
+        ServerBeginStagedClose,
+        ServerDrainChunk,
+        ServerFinishStagedClose,
+        ClientReadAndParse,
+    ],
+    max_states = 4096
+)
+@verify.model_check(
+    name = "http_early_reply_fault_immediate_close",
+    baseline = http_early_reply_safe,
+    fault_action = FaultServerImmediateClose,
+    init = init_fault_immediate_close,
+    events = fault_immediate_close_events,
+    invariants = [inv_no_lost_early_reply, inv_valid_reply_status],
+    expect_violation = "inv_no_lost_early_reply",
+    max_states = 4096
+)
+@verify.model_check(
+    name = "http_early_reply_fault_client_stop_on_write_err",
+    baseline = http_early_reply_safe,
+    fault_action = FaultClientStopOnWriteErr,
+    init = init_fault_stop_on_write_err,
+    events = fault_stop_on_write_err_events,
+    invariants = [inv_no_lost_early_reply, inv_valid_reply_status],
+    expect_violation = "inv_no_lost_early_reply",
+    max_states = 4096
+)
+impl ops.StateMachine for HttpEarlyReplyState {
+    type Event = HttpEarlyReplyEvent
+    type Rejection = HttpEarlyReplyReject
+
+    @deny(wildcard_match)
+    pub pure fn step(self, ev HttpEarlyReplyEvent) Result[HttpEarlyReplyState, HttpEarlyReplyReject] {
+        match ev {
+            ClientSendChunk => {
+                if self.rst_delivered || self.c2s_sent >= 2 {
+                    return Err(Disabled)
+                }
+                match self.client_phase {
+                    CliUploading => {}
+                    CliReading => { return Err(Disabled) }
+                    CliDoneReply => { return Err(Disabled) }
+                    CliDoneErr => { return Err(Disabled) }
+                }
+                if is_server_closed(self.server_phase) {
+                    // Peer already closed socket -> write returns EPIPE/ECONNRESET.
+                    match self.client_mode {
+                        DrainOnWriteErr => Ok(HttpEarlyReplyState {
+                                ..self,
+                                rst_sent = true,
+                                client_phase = CliReading,
+                        })
+                        StopOnWriteErr => Err(Disabled)
+                    }
+                } else {
+                    let next_sent = self.c2s_sent + 1
+                    let next_phase = if next_sent == 2 { CliReading } else { CliUploading }
+                    Ok(HttpEarlyReplyState {
+                            ..self,
+                            c2s_sent = next_sent,
+                            client_phase = next_phase,
+                    })
+                }
+            }
+            ServerReadAndParse => {
+                match self.server_phase {
+                    SrvReading => {}
+                    SrvReplyQueued => { return Err(Disabled) }
+                    SrvDraining => { return Err(Disabled) }
+                    SrvClosed => { return Err(Disabled) }
+                }
+                if self.c2s_read >= self.c2s_sent {
+                    return Err(Disabled)
+                }
+                let next_read = self.c2s_read + 1
+                // Drive REAL production `std.net.http.parse_http_request_bytes_strict`!
+                match http.parse_http_request_bytes_strict(malformed_upload_prefix(next_read)) {
+                    http.BadRequest(reason) => {
+                        let encoded = encode_production_early_reject(reason)
+                        if encoded.len() == 0 {
+                            return Err(Disabled)
+                        }
+                        Ok(HttpEarlyReplyState {
+                                ..self,
+                                c2s_read = next_read,
+                                server_phase = SrvReplyQueued,
+                        })
+                    }
+                    http.Incomplete => Ok(HttpEarlyReplyState {
+                            ..self,
+                            c2s_read = next_read,
+                    })
+                    http.Complete(_, _) => Ok(HttpEarlyReplyState {
+                            ..self,
+                            c2s_read = next_read,
+                            server_phase = SrvReplyQueued,
+                    })
+                }
+            }
+            ServerWriteReply => {
+                match self.server_phase {
+                    SrvReplyQueued => {}
+                    SrvReading => { return Err(Disabled) }
+                    SrvDraining => { return Err(Disabled) }
+                    SrvClosed => { return Err(Disabled) }
+                }
+                if self.s2c_sent != 0 {
+                    return Err(Disabled)
+                }
+                // Drive REAL production `encode_http_response_bytes` wire emission!
+                let wire = canonical_early_reject_wire()
+                if wire.len() == 0 {
+                    return Err(Disabled)
+                }
+                Ok(HttpEarlyReplyState {
+                        ..self,
+                        s2c_sent = 1,
+                        server_wrote_full_reply = true,
+                })
+            }
+            ServerBeginStagedClose => {
+                match self.server_mode {
+                    StagedClose => {}
+                    ImmediateClose => { return Err(Disabled) }
+                }
+                match self.server_phase {
+                    SrvReplyQueued => {}
+                    SrvReading => { return Err(Disabled) }
+                    SrvDraining => { return Err(Disabled) }
+                    SrvClosed => { return Err(Disabled) }
+                }
+                if !self.server_wrote_full_reply {
+                    return Err(Disabled)
+                }
+                // `StagedCloseHandle.begin(fd)`: sends TCP FIN (`shutdown_write`) without RST.
+                Ok(HttpEarlyReplyState {
+                        ..self,
+                        s2c_fin = true,
+                        server_phase = SrvDraining,
+                })
+            }
+            ServerDrainChunk => {
+                match self.server_phase {
+                    SrvDraining => {}
+                    SrvReading => { return Err(Disabled) }
+                    SrvReplyQueued => { return Err(Disabled) }
+                    SrvClosed => { return Err(Disabled) }
+                }
+                if self.c2s_read >= self.c2s_sent {
+                    return Err(Disabled)
+                }
+                Ok(HttpEarlyReplyState {
+                        ..self,
+                        c2s_read = self.c2s_read + 1,
+                })
+            }
+            ServerFinishStagedClose => {
+                match self.server_phase {
+                    SrvDraining => {}
+                    SrvReading => { return Err(Disabled) }
+                    SrvReplyQueued => { return Err(Disabled) }
+                    SrvClosed => { return Err(Disabled) }
+                }
+                if self.c2s_read != self.c2s_sent || !self.c2s_fin {
+                    return Err(Disabled)
+                }
+                Ok(HttpEarlyReplyState {
+                        ..self,
+                        server_phase = SrvClosed,
+                })
+            }
+            ClientReadAndParse => {
+                if self.rst_delivered {
+                    return Err(Disabled)
+                }
+                match self.client_phase {
+                    CliReading => {}
+                    CliUploading => { return Err(Disabled) }
+                    CliDoneReply => { return Err(Disabled) }
+                    CliDoneErr => { return Err(Disabled) }
+                }
+                if self.s2c_read < self.s2c_sent {
+                    // Drive REAL production `std.net.http.parse_http_response_bytes_ex`!
+                    let rx = canonical_early_reject_wire()
+                    let at_eof = self.s2c_fin || is_server_closed(self.server_phase)
+                    match http.parse_http_response_bytes_ex(rx, at_eof, false) {
+                        Some((resp, consumed)) => {
+                            if consumed > 0 {
+                                Ok(HttpEarlyReplyState {
+                                        ..self,
+                                        s2c_read = 1,
+                                        c2s_fin = true,
+                                        client_phase = CliDoneReply,
+                                        client_got_reply = true,
+                                        reply_status = resp.status,
+                                })
+                            } else {
+                                Ok(HttpEarlyReplyState {
+                                        ..self,
+                                        s2c_read = 1,
+                                        c2s_fin = true,
+                                        client_phase = CliDoneErr,
+                                })
+                            }
+                        }
+                        None => Ok(HttpEarlyReplyState {
+                                ..self,
+                                s2c_read = 1,
+                                c2s_fin = true,
+                                client_phase = CliDoneErr,
+                        })
+                    }
+                } else if self.s2c_fin || is_server_closed(self.server_phase) {
+                    match http.parse_http_response_bytes_ex(Bytes.new(0), true, false) {
+                        Some((resp, _)) => Ok(HttpEarlyReplyState {
+                                ..self,
+                                c2s_fin = true,
+                                client_phase = CliDoneReply,
+                                client_got_reply = true,
+                                reply_status = resp.status,
+                        })
+                        None => Ok(HttpEarlyReplyState {
+                                ..self,
+                                c2s_fin = true,
+                                client_phase = CliDoneErr,
+                        })
+                    }
+                } else {
+                    Err(Disabled)
+                }
+            }
+            DeliverRst => {
+                if !self.rst_sent || self.rst_delivered || is_client_terminal(self.client_phase) {
+                    return Err(Disabled)
+                }
+                if self.rst_discards_unread {
+                    // RFC 9112 §9.6 / real kernel TCP loopback: RST flushes unread recv buffer!
+                    Ok(HttpEarlyReplyState {
+                            ..self,
+                            s2c_sent = self.s2c_read,
+                            rst_delivered = true,
+                            c2s_fin = true,
+                            client_phase = CliDoneErr,
+                    })
+                } else if self.s2c_sent == self.s2c_read {
+                    Ok(HttpEarlyReplyState {
+                            ..self,
+                            rst_delivered = true,
+                            c2s_fin = true,
+                            client_phase = CliDoneErr,
+                    })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            FaultServerImmediateClose => {
+                match self.server_mode {
+                    ImmediateClose => {}
+                    StagedClose => { return Err(Disabled) }
+                }
+                match self.server_phase {
+                    SrvReplyQueued => {}
+                    SrvReading => { return Err(Disabled) }
+                    SrvDraining => { return Err(Disabled) }
+                    SrvClosed => { return Err(Disabled) }
+                }
+                if !self.server_wrote_full_reply {
+                    return Err(Disabled)
+                }
+                // Immediate `close(fd)` without `shutdown_write` or drain:
+                // emits TCP `RST` whenever unread client bytes remain or peer has not closed.
+                let triggers_rst = self.c2s_read < self.c2s_sent || !self.c2s_fin
+                Ok(HttpEarlyReplyState {
+                        ..self,
+                        rst_sent = self.rst_sent || triggers_rst,
+                        server_phase = SrvClosed,
+                })
+            }
+            FaultClientStopOnWriteErr => {
+                match self.client_mode {
+                    StopOnWriteErr => {}
+                    DrainOnWriteErr => { return Err(Disabled) }
+                }
+                if self.rst_delivered || self.c2s_sent >= 2 || !is_server_closed(self.server_phase) {
+                    return Err(Disabled)
+                }
+                match self.client_phase {
+                    CliUploading => {}
+                    CliReading => { return Err(Disabled) }
+                    CliDoneReply => { return Err(Disabled) }
+                    CliDoneErr => { return Err(Disabled) }
+                }
+                // Buggy client treats write error (`EPIPE`) as fatal and discards unread reply bytes!
+                Ok(HttpEarlyReplyState {
+                        ..self,
+                        rst_sent = true,
+                        c2s_fin = true,
+                        client_phase = CliDoneErr,
+                })
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    // Sanity-check real production HTTP wire path directly via `ops.replay`:
+    let safe_trace = [
+        ClientSendChunk,
+        ClientSendChunk,
+        ServerReadAndParse,
+        ServerWriteReply,
+        ServerBeginStagedClose,
+        ClientReadAndParse,
+        ServerDrainChunk,
+        ServerFinishStagedClose,
+    ]
+    match ops.replay(init_safe(), safe_trace) {
+        Ok(st) => {
+            assert ev_reply_delivered_and_closed(st)
+            assert inv_no_lost_early_reply(st)
+            assert inv_staged_close_no_rst(st)
+        }
+        Err(_) => { assert false }
+    }
+    0
+}

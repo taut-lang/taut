@@ -1,0 +1,424 @@
+// packages/taut-compiler/driver/driver_cli_parity_test.taut
+// v0.8.0 Full Stage-0 CLI Parity End-to-End Regression Suite:
+//   1. `--backend kova|auto`, `--opt O0|O1|O2|O3|Oz`, `-O0`..`-Oz`, `--c-src`, `-L`/`-l`,
+//      `--strip`, `--emit-kir`, `--emit-asm` (building & executing a real Taut + C11 companion binary!)
+//   2. Multi-path `tautc fmt [--check] f1.taut f2.taut` & directories (positive + negative controls)
+//   3. Multi-path `tautc check f1.taut f2.taut` (positive + negative controls)
+//   4. `tautc run <file> -- hello world` forwarding exact CLI args & non-zero exit code
+//   5. `tautc test --backend kova <file> --filter foo` (+ `--exact` + 0-match fail-closed control)
+//   6. `--warn-redundant-checks`, `--pins <file>` (positive + missing/drifted/tainted negative controls),
+//      and fail-closed exit-2 CLI negative controls (`--backend bogus`, `--c-src /nonexistent.c`, `--opt O9`).
+
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler_driver.spec
+
+fn parity_write_file(path Text, content Text) Bool {
+    let dir = loader.PathUtil.parent_dir(path)
+    if !dir.is_empty() && !fs.is_dir(dir) {
+        let mk = process.Process.spawn_capture("mkdir", ["-p", dir])
+        if !mk.is_ok() {
+            return false
+        }
+    }
+    fs.write(path, content).is_ok()
+}
+
+// ============================================================================
+// 1. `--c-src` + `-L`/`-l` + `--strip` + `-O2`/`-O1`/`-Oz` + `--emit-kir`/`--emit-asm`
+// ============================================================================
+
+@test
+fn test_v08_cli_parity_c_src_link_strip_opt_and_ir_dump() {
+    let kova = CompilerPipeline.find_kova_bin()
+    assert kova == "kova" || fs.is_file(kova)
+
+    let work = match make_unique_temp_dir("tautc_parity_csrc") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let add_c = loader.PathUtil.join(work, "c_add.c")
+    let lib_dir = loader.PathUtil.join(work, "extlibs")
+    let mul_c = loader.PathUtil.join(lib_dir, "c_mul.c")
+    let mul_o = loader.PathUtil.join(lib_dir, "c_mul.o")
+    let mul_a = loader.PathUtil.join(lib_dir, "libextmul.a")
+    let prog_taut = loader.PathUtil.join(work, "c_companion_demo.taut")
+    let out_bin = loader.PathUtil.join(work, "c_companion_bin")
+    let out_bin_o1 = loader.PathUtil.join(work, "c_companion_o1")
+    let out_bin_oz = loader.PathUtil.join(work, "c_companion_oz")
+    let out_kir = loader.PathUtil.join(work, "c_companion.kir")
+    let out_asm = loader.PathUtil.join(work, "c_companion.s")
+
+    assert parity_write_file(
+        add_c,
+        "#include <stdint.h>\nint64_t c_add(int64_t a, int64_t b) {\n    return a + b;\n}\n"
+    )
+    assert parity_write_file(
+        mul_c,
+        "#include <stdint.h>\nint64_t c_mul(int64_t a, int64_t b) {\n    return a * b;\n}\n"
+    )
+    let cc_m = process.Process.spawn_capture("cc", ["-c", "-O2", mul_c, "-o", mul_o])
+    assert cc_m.is_ok()
+    let ar_m = process.Process.spawn_capture("ar", ["rcs", mul_a, mul_o])
+    assert ar_m.is_ok()
+
+    let src = "import std.text\n\n"
+        ++ "extern \"C\" fn c_add(a Int64, b Int64) Int64\n"
+        ++ "extern \"C\" fn c_mul(a Int64, b Int64) Int64\n\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let s = unsafe { c_add(19, 23) }\n"
+        ++ "    let p = unsafe { c_mul(6, 7) }\n"
+        ++ "    println(\"C_COMPANION_OK add=\" ++ text.from_int(s) ++ \" mul=\" ++ text.from_int(p))\n"
+        ++ "    if s == 42 && p == 42 { 0 } else { 1 }\n"
+        ++ "}\n"
+    assert parity_write_file(prog_taut, src)
+
+    // 1a. Full companion build: `--backend kova -O2 --c-src <c> -L<dir> -lextmul --strip --emit-kir --emit-asm`
+    let rc_build = TautcDriver.run_argv([
+            "build",
+            "--backend",
+            "kova",
+            "-O2",
+            "--c-src",
+            add_c,
+            "-L" ++ lib_dir,
+            "-lextmul",
+            "--strip",
+            "--emit-kir",
+            out_kir,
+            "--emit-asm",
+            out_asm,
+            "--allow-partial-coverage",
+            prog_taut,
+            "-o",
+            out_bin,
+    ])
+    assert rc_build == 0
+    assert fs.is_file(out_bin)
+    assert fs.is_file(out_kir)
+    assert fs.is_file(out_asm)
+
+    let exec_res = process.Process.spawn_capture(out_bin, [])
+    assert exec_res.is_ok()
+    assert exec_res.stdout.trim() == "C_COMPANION_OK add=42 mul=42"
+
+    let kir_txt = match fs.read(out_kir) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert kir_txt.contains("module ") && kir_txt.contains("c_add")
+    let asm_txt = match fs.read(out_asm) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert asm_txt.len() > 32
+
+    // 1b. `--opt O1` + space-separated `-L <dir> -l extmul` + `--backend=auto`
+    let rc_o1 = TautcDriver.run_argv([
+            "build",
+            "--backend=auto",
+            "--opt",
+            "O1",
+            "--c-src=" ++ add_c,
+            "-L",
+            lib_dir,
+            "-l",
+            "extmul",
+            "--allow-partial-coverage",
+            prog_taut,
+            "-o",
+            out_bin_o1,
+    ])
+    assert rc_o1 == 0
+    let exec_o1 = process.Process.spawn_capture(out_bin_o1, [])
+    assert exec_o1.is_ok() && exec_o1.stdout.trim() == "C_COMPANION_OK add=42 mul=42"
+
+    // 1c. Shorthand `-Oz`
+    let rc_oz = TautcDriver.run_argv([
+            "build",
+            "-Oz",
+            "--c-src",
+            add_c,
+            "-L",
+            lib_dir,
+            "-l",
+            "extmul",
+            "--allow-partial-coverage",
+            prog_taut,
+            "-o",
+            out_bin_oz,
+    ])
+    assert rc_oz == 0
+    let exec_oz = process.Process.spawn_capture(out_bin_oz, [])
+    assert exec_oz.is_ok() && exec_oz.stdout.trim() == "C_COMPANION_OK add=42 mul=42"
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 2. Multi-Path `tautc fmt [--check] f1.taut f2.taut` & Directories
+// ============================================================================
+
+@test
+fn test_v08_cli_parity_multipath_fmt_and_check() {
+    let work = match make_unique_temp_dir("tautc_parity_multi") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let f1 = loader.PathUtil.join(work, "f1.taut")
+    let f2 = loader.PathUtil.join(work, "f2.taut")
+    let f_bad_verify = loader.PathUtil.join(work, "f_bad.taut")
+
+    let clean1 = "pub pure fn inc1(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 1\n{\n    x + 1\n}\n"
+    let clean2 = "pub pure fn inc2(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 2\n{\n    x + 2\n}\n"
+    let messy2 = "pub pure fn inc2(x Int) Int\n  requires x >= 0 && x <= 100  \n  ensures result >= 2\n{\n  x + 2   \n}\n"
+    let broken2 = "pub pure fn broken(x Int) Int\n    requires x >= 0 && x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
+
+    // Format f1 & f2 first so we have exact canonical baseline
+    assert parity_write_file(f1, clean1)
+    assert parity_write_file(f2, clean2)
+    assert TautcDriver.run_argv(["fmt", f1, f2]) == 0
+    assert TautcDriver.run_argv(["fmt", "--check", f1, f2]) == 0
+
+    // Negative control: 2nd file unformatted -> `fmt --check f1 f2` MUST exit != 0!
+    assert parity_write_file(f2, messy2)
+    assert TautcDriver.run_argv(["fmt", "--check", f1, f2]) == 1
+
+    // Multi-path in-place `fmt f1 f2` fixes 2nd file -> subsequent `--check` passes!
+    assert TautcDriver.run_argv(["fmt", f1, f2]) == 0
+    assert TautcDriver.run_argv(["fmt", "--check", f1, f2]) == 0
+
+    // Directory `fmt --check <work>` also passes!
+    assert TautcDriver.run_argv(["fmt", "--check", work]) == 0
+
+    // Multi-path `tautc check f1 f2`: positive -> exit 0
+    assert TautcDriver.run_argv(["check", f1, f2]) == 0
+
+    // Multi-path `tautc check f1 f_bad`: negative (2nd file has verification error) -> exit 1!
+    assert parity_write_file(f_bad_verify, broken2)
+    assert TautcDriver.run_argv(["check", f1, f_bad_verify]) == 1
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 3. `tautc run <file> -- <program-args...>` & Exact Guest Exit Code
+// ============================================================================
+
+@test
+fn test_v08_cli_parity_run_forwards_args_and_exit_code() {
+    let work = match make_unique_temp_dir("tautc_parity_run") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let prog = loader.PathUtil.join(work, "echo_args.taut")
+    let src = "import std.os.args\n"
+        ++ "import std.text\n\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let av = args.program_args()\n"
+        ++ "    if len(av) == 2 && av[0] == \"hello\" && av[1] == \"world\" {\n"
+        ++ "        println(\"ARGS_OK=\" ++ av[0] ++ \":\" ++ av[1])\n"
+        ++ "        return 7\n"
+        ++ "    }\n"
+        ++ "    if len(av) == 2 && av[0] == \"--help\" && av[1] == \"-o\" {\n"
+        ++ "        println(\"FLAG_ARGS_OK\")\n"
+        ++ "        return 0\n"
+        ++ "    }\n"
+        ++ "    println(\"ARGS_MISMATCH=\" ++ text.from_int(len(av)))\n"
+        ++ "    99\n"
+        ++ "}\n"
+    assert parity_write_file(prog, src)
+
+    // 1. Direct `DriverCliParser.parse` verification of `--` separation
+    let parsed = DriverCliParser.parse(["run", "--backend", "kova", "-O2", prog, "--", "hello", "world"])
+    assert parsed.exit_code == 0 && !parsed.want_help
+    assert parsed.target == prog
+    assert len(parsed.opts.run_args) == 2
+    assert parsed.opts.run_args[0] == "hello" && parsed.opts.run_args[1] == "world"
+
+    // 2. End-to-end `CompilerPipeline.run_file` capturing exact stdout and exit code 7
+    match CompilerPipeline.run_file(prog, parsed.opts) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert out.exit_code == 7
+            assert out.stdout.trim() == "ARGS_OK=hello:world"
+        }
+    }
+
+    // 3. Full `TautcDriver.run_argv` preserving exact guest exit code 7
+    assert TautcDriver.run_argv(["run", "--backend", "kova", prog, "--", "hello", "world"]) == 7
+
+    // 4. Flag-like args after `--` MUST NOT trigger `--help` or `-o` option parsing!
+    assert TautcDriver.run_argv(["run", prog, "--", "--help", "-o"]) == 0
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 4. `tautc test --backend kova <file> --filter <pat>` Parity
+// ============================================================================
+
+@test
+fn test_v08_cli_parity_test_filter_and_exact() {
+    let work = match make_unique_temp_dir("tautc_parity_test") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let tfile = loader.PathUtil.join(work, "filter_suite_test.taut")
+    // `test_bar_never_run` compiles & verifies cleanly, but would trap at runtime if executed!
+    let src = "pub fn rt_count(n Int) Int {\n"
+        ++ "    var acc = 0\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < n {\n"
+        ++ "        acc = wrapping { acc + 1 }\n"
+        ++ "        i = wrapping { i + 1 }\n"
+        ++ "    }\n"
+        ++ "    acc\n"
+        ++ "}\n\n"
+        ++ "@test\nfn test_foo_alpha() {\n"
+        ++ "    assert rt_count(20) + rt_count(22) == 42\n"
+        ++ "}\n\n"
+        ++ "@test\nfn test_foo_beta() {\n"
+        ++ "    assert rt_count(6) * rt_count(7) == 42\n"
+        ++ "}\n\n"
+        ++ "@test\nfn test_bar_never_run() {\n"
+        ++ "    assert rt_count(2) == rt_count(3)\n"
+        ++ "}\n"
+    assert parity_write_file(tfile, src)
+
+    // 1. `--filter foo` runs ONLY `test_foo_alpha` & `test_foo_beta` (skips `test_bar_never_run`!)
+    let p_foo = DriverCliParser.parse(["test", "--backend", "kova", tfile, "--filter", "foo"])
+    assert p_foo.exit_code == 0 && p_foo.opts.test_filter == "foo"
+    match CompilerPipeline.test_path(tfile, p_foo.opts) {
+        Err(_) => { assert false }
+        Ok(tr) => {
+            assert tr.0 == 0
+            assert tr.1 == 2
+            assert tr.2.contains("test_foo_alpha")
+            assert tr.2.contains("test_foo_beta")
+            assert !tr.2.contains("test_bar_never_run")
+            assert tr.2.contains("2 passed; 0 failed; 1 filtered out")
+        }
+    }
+    assert TautcDriver.run_argv(["test", "--backend", "kova", tfile, "--filter", "foo"]) == 0
+
+    // 2. `--filter test_foo_alpha --exact` runs strictly 1 test
+    let p_exact = DriverCliParser.parse(["test", "--backend=kova", tfile, "--filter=test_foo_alpha", "--exact"])
+    assert p_exact.exit_code == 0 && p_exact.opts.test_exact
+    match CompilerPipeline.test_path(tfile, p_exact.opts) {
+        Err(_) => { assert false }
+        Ok(tr) => {
+            assert tr.0 == 0 && tr.1 == 1
+            assert tr.2.contains("test_foo_alpha") && !tr.2.contains("test_foo_beta")
+        }
+    }
+
+    // 3. Negative control: `--filter` matching 0 tests MUST fail closed (exit 1)!
+    assert TautcDriver.run_argv(["test", "--backend", "kova", tfile, "--filter", "nonexistent_xyz"]) == 1
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 5. `--warn-redundant-checks`, `--pins <file>`, and Fail-Closed Exit-2 Controls
+// ============================================================================
+
+@test
+fn test_v08_cli_parity_warn_redundant_pins_and_negative_controls() {
+    let work = match make_unique_temp_dir("tautc_parity_neg") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let clean_f = loader.PathUtil.join(work, "clean.taut")
+    let clean_src = "pub type NonNeg = Int where self >= 0\n\n"
+        ++ "pub pure fn check_nonneg(x NonNeg) Int\n"
+        ++ "    requires x.raw() <= 100\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    if x.raw() >= 0 { x.raw() } else { 0 }\n"
+        ++ "}\n"
+    assert parity_write_file(clean_f, clean_src)
+
+    // 1. `--warn-redundant-checks` accepted cleanly in `check` (non-fatal, exit 0!)
+    assert TautcDriver.run_argv(["check", "--warn-redundant-checks", clean_f]) == 0
+
+    // 2. `--pins <file>` positive + negative controls (missing, drifted, tainted Lean)
+    let pin_src = loader.PathUtil.join(work, "pinned.taut")
+    let pin_lean = loader.PathUtil.join(work, "proofs/PinProof.lean")
+    let pins_ok = loader.PathUtil.join(work, "proofs/pins.txt")
+    let pins_drift = loader.PathUtil.join(work, "proofs/pins_drift.txt")
+    let pin_lean_bad = loader.PathUtil.join(work, "proofs/PinBad.lean")
+    let pins_bad_lean = loader.PathUtil.join(work, "proofs/pins_bad_lean.txt")
+    let dummy_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    assert parity_write_file(
+        pin_src,
+        "@verify.lean(\"proofs/PinProof.lean#thm_id_ok\")\n"
+        ++ "pub pure fn id_ok(x Int) Int\n"
+        ++ "    requires x >= 0\n"
+        ++ "    ensures result == x\n"
+        ++ "{\n    x\n}\n"
+    )
+    assert parity_write_file(
+        pin_lean,
+        "theorem thm_id_ok (x : Int) : x = x := rfl\n"
+    )
+    assert parity_write_file(
+        pins_ok,
+        "# test pins\npinned.taut::id_ok " ++ dummy_sha ++ " proofs/PinProof.lean#thm_id_ok\n"
+    )
+    assert parity_write_file(
+        pins_drift,
+        "pinned.taut::id_ok " ++ dummy_sha ++ " proofs/PinProof.lean#thm_wrong_name\n"
+    )
+    assert parity_write_file(
+        pin_lean_bad,
+        "theorem thm_id_ok (x : Int) : x = x := by sorry\n"
+    )
+    assert parity_write_file(
+        pins_bad_lean,
+        "pinned.taut::id_ok " ++ dummy_sha ++ " proofs/PinBad.lean#thm_id_ok\n"
+    )
+
+    assert TautcDriver.run_argv(["verify-proofs", "--pins", pins_ok, "--root", work]) == 0
+    assert TautcDriver.run_argv(["check", "--pins", pins_ok, "--root", work, clean_f]) == 0
+    assert TautcDriver.run_argv(["verify-proofs", "--pins", loader.PathUtil.join(work, "no_such_pins.txt")]) == 2
+    assert TautcDriver.run_argv(["verify-proofs", "--pins", pins_drift, "--root", work]) == 1
+    assert TautcDriver.run_argv(["verify-proofs", "--pins", pins_bad_lean, "--root", work]) == 1
+
+    // 3. Fail-closed exit-2 CLI negative controls!
+    assert TautcDriver.run_argv(["build", "--backend", "bogus", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", "--backend=bogus", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", "--backend", "llvm", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", "--backend", "jit", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", "--c-src", "/nonexistent_companion_file.c", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", "--opt", "O9", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", "--opt=O9", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", "-O9", clean_f]) == 2
+    assert TautcDriver.run_argv(["build", clean_f, pin_src]) == 2
+
+    remove_temp_dir_best_effort(work)
+}

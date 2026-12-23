@@ -1,0 +1,248 @@
+// packages/taut-compiler/driver/verify_profile.taut
+// Per-function verification profiling & telemetry (`tautc check --profile-slow-fns [N] --profile-json <path>`).
+// Zero overhead when profiling is disabled; deterministic descending sort, clean tabular output,
+// and structured JSON output for CI & developer performance diagnostics.
+
+import std.encoding.json
+import std.os.fs
+import std.text
+
+pub record FnProfileEntry {
+    pub fn_name    Text
+    pub module     Text
+    pub total_us   Int
+    pub l0_count   Int
+    pub l1_queries Int
+    pub max_z3_us  Int
+    pub cache_hit  Bool
+}
+
+pub record VerifyProfileReport {
+    pub target_path         Text
+    pub target_key          Text
+    pub is_target_dependent Bool
+    pub total_us            Int
+    pub cache_hits          Int
+    pub cache_misses        Int
+    pub corrupt_rejects     Int
+    pub entries             List[FnProfileEntry]
+}
+
+impl VerifyProfileReport {
+    pub pure fn empty(target_path Text, target_key Text, is_target_dep Bool) VerifyProfileReport {
+        VerifyProfileReport {
+            target_path = target_path
+            target_key = target_key
+            is_target_dependent = is_target_dep
+            total_us = 0
+            cache_hits = 0
+            cache_misses = 0
+            corrupt_rejects = 0
+            entries = []
+        }
+    }
+
+    /// Formats microsecond duration `us` cleanly as milliseconds with 3 fractional digits (e.g. `1234` -> `"1.234"`).
+    pub pure fn format_us_as_ms(us Int) Text {
+        let clamped = if us < 0 { 0 } else { us }
+        let whole = clamped / 1000
+        let frac = clamped % 1000
+        let b = text.TextBuilder.new()
+        b.push_int(whole)
+        b.push(".")
+        if frac < 10 {
+            b.push("00")
+        } else if frac < 100 {
+            b.push("0")
+        }
+        b.push_int(frac)
+        b.finish()
+    }
+
+    /// Deterministic descending sort by `total_us` (tie-breaking lexicographically by `fn_name`).
+    pub pure fn sorted_entries_desc(self) List[FnProfileEntry] {
+        var out List[FnProfileEntry] = []
+        var i = 0
+        while i < len(self.entries) {
+            out.push(self.entries[i])
+            i = d_inc(i)
+        }
+        var j = 1
+        while j < len(out) {
+            let key = out[j]
+            var k = j
+            while k > 0 && k < len(out) {
+                let prev = out[k - 1]
+                let should_swap = key.total_us > prev.total_us
+                    || (key.total_us == prev.total_us && key.fn_name < prev.fn_name)
+                if !should_swap {
+                    break
+                }
+                out[k] = prev
+                k = d_dec(k)
+            }
+            if k >= 0 && k < len(out) {
+                out[k] = key
+            }
+            j = d_inc(j)
+        }
+        out
+    }
+
+    pure fn pad_right(b text.TextBuilder, s Text, width Int) {
+        b.push(s)
+        var n = s.len()
+        while n < width {
+            b.push(" ")
+            n = d_inc(n)
+        }
+    }
+
+    pure fn pad_left(b text.TextBuilder, s Text, width Int) {
+        var n = s.len()
+        while n < width {
+            b.push(" ")
+            n = d_inc(n)
+        }
+        b.push(s)
+    }
+
+    /// Renders a clean descending top-`N` table showing:
+    /// `fn_name`, `module`, `total_ms`, `l0_count`, `l1_queries`, `max_z3_ms`, and `cache_hit`.
+    pub pure fn render_table(self, top_n Int) Text {
+        let sorted = self.sorted_entries_desc()
+        let limit = if top_n <= 0 { 20 } else if top_n < len(sorted) { top_n } else { len(sorted) }
+        let shown = if limit < len(sorted) { limit } else { len(sorted) }
+
+        var w_fn = 12
+        var w_mod = 8
+        var i = 0
+        while i < shown && i < len(sorted) {
+            if sorted[i].fn_name.len() > w_fn { w_fn = sorted[i].fn_name.len() }
+            if sorted[i].module.len() > w_mod { w_mod = sorted[i].module.len() }
+            i = d_inc(i)
+        }
+        if w_fn > 48 { w_fn = 48 }
+        if w_mod > 32 { w_mod = 32 }
+
+        let b = text.TextBuilder.new()
+        b.push("Verification Profile (top ")
+        b.push_int(shown)
+        b.push(" of ")
+        b.push_int(len(sorted))
+        b.push(" fns | total=")
+        b.push(VerifyProfileReport.format_us_as_ms(self.total_us))
+        b.push("ms | cache_hits=")
+        b.push_int(self.cache_hits)
+        b.push(" | cache_misses=")
+        b.push_int(self.cache_misses)
+        b.push(" | ")
+        b.push(self.target_key)
+        b.push_line("):")
+
+        VerifyProfileReport.pad_right(b, "fn_name", w_fn)
+        b.push("  ")
+        VerifyProfileReport.pad_right(b, "module", w_mod)
+        b.push("  ")
+        VerifyProfileReport.pad_left(b, "total_ms", 10)
+        b.push("  ")
+        VerifyProfileReport.pad_left(b, "l0_count", 8)
+        b.push("  ")
+        VerifyProfileReport.pad_left(b, "l1_queries", 10)
+        b.push("  ")
+        VerifyProfileReport.pad_left(b, "max_z3_ms", 10)
+        b.push("  ")
+        b.push_line("cache_hit")
+
+        var sep = 0
+        let sep_len = d_add(d_add(w_fn, w_mod), 57)
+        while sep < sep_len {
+            b.push("-")
+            sep = d_inc(sep)
+        }
+        b.push_line("")
+
+        i = 0
+        while i < shown && i < len(sorted) {
+            let e = sorted[i]
+            let disp_fn = if e.fn_name.len() > w_fn { e.fn_name[0..w_fn] } else { e.fn_name }
+            let disp_mod = if e.module.len() > w_mod { e.module[0..w_mod] } else { e.module }
+            VerifyProfileReport.pad_right(b, disp_fn, w_fn)
+            b.push("  ")
+            VerifyProfileReport.pad_right(b, disp_mod, w_mod)
+            b.push("  ")
+            VerifyProfileReport.pad_left(b, VerifyProfileReport.format_us_as_ms(e.total_us), 10)
+            b.push("  ")
+            VerifyProfileReport.pad_left(b, text.from_int(e.l0_count), 8)
+            b.push("  ")
+            VerifyProfileReport.pad_left(b, text.from_int(e.l1_queries), 10)
+            b.push("  ")
+            VerifyProfileReport.pad_left(b, VerifyProfileReport.format_us_as_ms(e.max_z3_us), 10)
+            b.push("  ")
+            b.push_line(if e.cache_hit { "true" } else { "false" })
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Emits deterministic structured JSON for `--profile-json <path>`.
+    pub pure fn to_json(self, top_n Int) Text {
+        let sorted = self.sorted_entries_desc()
+        let limit = if top_n <= 0 { len(sorted) } else if top_n < len(sorted) { top_n } else { len(sorted) }
+        var fn_arr List[json.JsonValue] = []
+        var i = 0
+        while i < limit && i < len(sorted) {
+            let e = sorted[i]
+            fn_arr.push(
+                json.JsonValue.object()
+                .set("fn_name", json.JStr(e.fn_name))
+                .set("module", json.JStr(e.module))
+                .set("total_us", json.JInt(e.total_us))
+                .set("total_ms", json.JStr(VerifyProfileReport.format_us_as_ms(e.total_us)))
+                .set("l0_count", json.JInt(e.l0_count))
+                .set("l1_queries", json.JInt(e.l1_queries))
+                .set("max_z3_us", json.JInt(e.max_z3_us))
+                .set("max_z3_ms", json.JStr(VerifyProfileReport.format_us_as_ms(e.max_z3_us)))
+                .set("cache_hit", json.JBool(e.cache_hit))
+            )
+            i = d_inc(i)
+        }
+        json.JsonValue.object()
+        .set("schema", json.JStr("taut-verify-profile-v1"))
+        .set("target_path", json.JStr(self.target_path))
+        .set("target_key", json.JStr(self.target_key))
+        .set("is_target_dependent", json.JBool(self.is_target_dependent))
+        .set("total_us", json.JInt(self.total_us))
+        .set("total_ms", json.JStr(VerifyProfileReport.format_us_as_ms(self.total_us)))
+        .set("total_fns", json.JInt(len(sorted)))
+        .set("top_n", json.JInt(limit))
+        .set("cache_hits", json.JInt(self.cache_hits))
+        .set("cache_misses", json.JInt(self.cache_misses))
+        .set("corrupt_rejects", json.JInt(self.corrupt_rejects))
+        .set("functions", json.JArr(fn_arr))
+        .stringify()
+    }
+
+    pub fn write_json_file(self, out_path Text, top_n Int) Result[Bool, Text] {
+        match fs.write(out_path, self.to_json(top_n)) {
+            Ok(_) => Ok(true)
+            Err(e) => Err("failed to write `--profile-json` `" ++ out_path ++ "`: " ++ e.message())
+        }
+    }
+
+    pub pure fn merge_into(inout self, other VerifyProfileReport) {
+        self.total_us = d_add(self.total_us, other.total_us)
+        self.cache_hits = d_add(self.cache_hits, other.cache_hits)
+        self.cache_misses = d_add(self.cache_misses, other.cache_misses)
+        self.corrupt_rejects = d_add(self.corrupt_rejects, other.corrupt_rejects)
+        if other.is_target_dependent {
+            self.is_target_dependent = true
+            self.target_key = other.target_key
+        }
+        var i = 0
+        while i < len(other.entries) {
+            self.entries.push(other.entries[i])
+            i = d_inc(i)
+        }
+    }
+}

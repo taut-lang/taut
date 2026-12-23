@@ -320,14 +320,101 @@ impl ManifestParser {
         Ok(true)
     }
 
-    /// Parses inline table dependency `{ path = "../foo", version = "0.1.0" }`.
-    pure fn parse_inline_dep(name Text, rhs Text) DepSpec {
+    /// Splits comma-separated TOML inline table entries outside single/double quotes.
+    pure fn split_inline_table_fields(inner Text) List[Text] {
+        var out List[Text] = []
+        let n = inner.len()
+        var in_dq = false
+        var in_sq = false
+        var esc = false
+        var start = 0
+        var i = 0
+        while i < n {
+            let ch = inner.byte_at(i)
+            if esc {
+                esc = false
+            } else if ch == b'\\' && in_dq {
+                esc = true
+            } else if ch == b'"' && !in_sq {
+                in_dq = !in_dq
+            } else if ch == b'\'' && !in_dq {
+                in_sq = !in_sq
+            } else if ch == b',' && !in_dq && !in_sq {
+                let seg = safe_slice(inner, start, i).trim()
+                if !seg.is_empty() {
+                    out.push(seg)
+                }
+                start = sat_inc(i)
+            }
+            i = sat_inc(i)
+        }
+        if start < n {
+            let tail = safe_slice(inner, start, n).trim()
+            if !tail.is_empty() {
+                out.push(tail)
+            }
+        }
+        out
+    }
+
+    /// Fail-closed validation of dependency `subdir` (must be relative without `..` or root/drive prefixes).
+    pub pure fn validate_dep_subdir(subdir Text, root_dir Text) Result[Text, LoaderError] {
+        let raw = subdir.trim()
+        if raw.is_empty() || raw == "." {
+            return Ok("")
+        }
+        if raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") || raw.contains(":") {
+            return Err(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrManifest,
+                    root_dir,
+                    "dependency `subdir = \"" ++ subdir ++ "\"` must be a clean relative path"
+                )
+            )
+        }
+        let segs = raw.split("/")
+        var i = 0
+        while i < len(segs) {
+            if segs[i] == ".." {
+                return Err(
+                    LoaderError.make(
+                        "E0101",
+                        LoaderErrKind.ErrManifest,
+                        root_dir,
+                        "dependency `subdir = \"" ++ subdir ++ "\"` cannot contain `..` traversal"
+                    )
+                )
+            }
+            i = sat_inc(i)
+        }
+        Ok(PathUtil.normalize(raw))
+    }
+
+    /// Parses inline table dependency (`{ path = "../foo", git = "...", rev/tag/branch/subdir/version }`)
+    /// or string shorthand (`"../dep_lib"` as path vs `"0.1.0"` as version).
+    pure fn parse_inline_dep(name Text, rhs Text, root_dir Text) Result[DepSpec, LoaderError] {
         var dep_path = ""
         var dep_ver = ""
+        var dep_git = ""
+        var dep_rev = ""
+        var dep_tag = ""
+        var dep_branch = ""
+        var dep_subdir = ""
         let trimmed = rhs.trim()
-        if trimmed.starts_with("{") && trimmed.ends_with("}") {
+        if trimmed.starts_with("{") {
+            if !trimmed.ends_with("}") {
+                return Err(
+                    LoaderError.make(
+                        "E0101",
+                        LoaderErrKind.ErrManifest,
+                        root_dir,
+                        "unclosed inline table for dependency `" ++ name ++ "` in `taut.toml`"
+                    )
+                )
+            }
             let inner = safe_slice(trimmed, 1, trimmed.len() - 1)
-            let fields = inner.split(",")
+            let fields = ManifestParser.split_inline_table_fields(inner)
             var i = 0
             while i < len(fields) {
                 let entry = fields[i].trim()
@@ -339,26 +426,56 @@ impl ManifestParser {
                             dep_path = v
                         } else if k == "version" {
                             dep_ver = v
+                        } else if k == "git" {
+                            dep_git = v
+                        } else if k == "rev" {
+                            dep_rev = v
+                        } else if k == "tag" {
+                            dep_tag = v
+                        } else if k == "branch" {
+                            dep_branch = v
+                        } else if k == "subdir" {
+                            dep_subdir = ManifestParser.validate_dep_subdir(v, root_dir)?
                         }
                     }
-                    None => {}
+                    None => {
+                        return Err(
+                            LoaderError.make(
+                                "E0101",
+                                LoaderErrKind.ErrManifest,
+                                root_dir,
+                                "malformed field `" ++ entry ++ "` in dependency `" ++ name ++ "`"
+                            )
+                        )
+                    }
                 }
                 i = sat_inc(i)
             }
         } else {
-            dep_ver = ManifestParser.unquote(trimmed)
+            let s = ManifestParser.unquote(trimmed)
+            if s.starts_with("./") || s.starts_with("../") || s.starts_with("/") || s.contains("/") {
+                dep_path = s
+            } else {
+                dep_ver = s
+            }
         }
-        DepSpec.new(name, dep_path, dep_ver)
+        Ok(DepSpec.full(name, dep_path, dep_ver, dep_git, dep_rev, dep_tag, dep_branch, dep_subdir))
     }
 
-    /// Upserts a dependency entry by name in `deps`.
+    /// Upserts a dependency entry by name in `deps`, merging all fields.
     pure fn upsert_dep(inout deps List[DepSpec], spec DepSpec) {
         var i = 0
         while i < len(deps) {
             if deps[i].name == spec.name {
-                let p = if spec.path.is_empty() { deps[i].path } else { spec.path }
-                let v = if spec.version.is_empty() { deps[i].version } else { spec.version }
-                deps[i] = DepSpec.new(spec.name, p, v)
+                let old = deps[i]
+                let p = if spec.path.is_empty() { old.path } else { spec.path }
+                let v = if spec.version.is_empty() { old.version } else { spec.version }
+                let g = if spec.git.is_empty() { old.git } else { spec.git }
+                let r = if spec.rev.is_empty() { old.rev } else { spec.rev }
+                let t = if spec.tag.is_empty() { old.tag } else { spec.tag }
+                let b = if spec.branch.is_empty() { old.branch } else { spec.branch }
+                let sd = if spec.subdir.is_empty() { old.subdir } else { spec.subdir }
+                deps[i] = DepSpec.full(spec.name, p, v, g, r, t, b, sd)
                 return
             }
             i = sat_inc(i)
@@ -415,7 +532,7 @@ impl ManifestParser {
                             if k.is_empty() || raw_v.is_empty() {
                                 return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "malformed key/value entry in `taut.toml`: `" ++ clean ++ "`"))
                             }
-                            if section == "package" {
+                            if section == "package" || section == "module" {
                                 let v = ManifestParser.unquote(raw_v)
                                 if k == "name" {
                                     pkg_name = v
@@ -427,15 +544,26 @@ impl ManifestParser {
                                     in_other_array = true
                                 }
                             } else if section == "dependencies" {
-                                let spec = ManifestParser.parse_inline_dep(k, raw_v)
+                                let spec = ManifestParser.parse_inline_dep(k, raw_v, root_dir)?
                                 ManifestParser.upsert_dep(deps, spec)
                             } else if section.starts_with("dependencies.") {
                                 let dep_name = safe_slice(section, 13, section.len()).trim()
                                 let v = ManifestParser.unquote(raw_v)
                                 if k == "path" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.new(dep_name, v, ""))
+                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, v, "", "", "", "", "", ""))
                                 } else if k == "version" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.new(dep_name, "", v))
+                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", v, "", "", "", "", ""))
+                                } else if k == "git" {
+                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", v, "", "", "", ""))
+                                } else if k == "rev" {
+                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", v, "", "", ""))
+                                } else if k == "tag" {
+                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", v, "", ""))
+                                } else if k == "branch" {
+                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", "", v, ""))
+                                } else if k == "subdir" {
+                                    let clean_sub = ManifestParser.validate_dep_subdir(v, root_dir)?
+                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", "", "", clean_sub))
                                 }
                             } else if section == "workspace" && k == "members" {
                                 if !raw_v.starts_with("[") {

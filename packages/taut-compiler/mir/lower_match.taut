@@ -786,7 +786,10 @@ impl AstLowerer {
                 if p.bound_lo.is_some() {
                     let bidx = p.bound_lo.raw() - 1
                     if bidx >= 0 && bidx < len(self.arena.exprs) {
-                        iv = self.try_const_int_expr(self.arena.exprs[bidx])
+                        let Some(cv_int) = self.eval_const_int_expr(self.arena.exprs[bidx]) else {
+                            return Err("MIR lower fail-closed: invalid non-constant integer pattern")
+                        }
+                        iv = cv_int
                     }
                 } else {
                     iv = AstLowerer.parse_int_literal(p.name)
@@ -834,13 +837,19 @@ impl AstLowerer {
                 if p.bound_lo.is_some() {
                     let li = p.bound_lo.raw() - 1
                     if li >= 0 && li < len(self.arena.exprs) {
-                        lo_v = self.try_const_int_expr(self.arena.exprs[li])
+                        let Some(lv_int) = self.eval_const_int_expr(self.arena.exprs[li]) else {
+                            return Err("MIR lower fail-closed: invalid range pattern lower bound")
+                        }
+                        lo_v = lv_int
                     }
                 }
                 if p.bound_hi.is_some() {
                     let hi = p.bound_hi.raw() - 1
                     if hi >= 0 && hi < len(self.arena.exprs) {
-                        hi_v = self.try_const_int_expr(self.arena.exprs[hi])
+                        let Some(hv_int) = self.eval_const_int_expr(self.arena.exprs[hi]) else {
+                            return Err("MIR lower fail-closed: invalid range pattern upper bound")
+                        }
+                        hi_v = hv_int
                     }
                 }
                 let lc = if sty.kind.is_int() { self.emit_const_int_typed(lo_v, sty) } else { self.emit_const_int(lo_v) }
@@ -898,6 +907,51 @@ impl AstLowerer {
             syntax.PatKind.PatVariant => {
                 let vname = AstLowerer.pat_leaf_name(p.name)
                 let cur_is_enum = sty.kind.tag() == MirTypeKind.MtEnum.tag()
+                if !cur_is_enum && len(p.sub_pats) == 0 {
+                    var cidx = self.find_const(p.name)
+                    if cidx < 0 && vname != p.name {
+                        cidx = self.find_const(vname)
+                    }
+                    if cidx >= 0 && cidx < len(self.consts) {
+                        let cb = self.consts[cidx]
+                        if cb.ty.kind.tag() == MirTypeKind.MtText.tag() || sty.kind.tag() == MirTypeKind.MtText.tag() {
+                            let cv_s = self.emit_const_binding(cb)
+                            let eq_s = self.fresh_val(MirType.bool_ty())
+                            var cmp_s = MirInst.make(eq_s, MirOpKind.OpTextEq, MirType.bool_ty())
+                            cmp_s.a0 = scrut
+                            cmp_s.a1 = cv_s
+                            self.emit_inst(cmp_s)
+                            return Ok(eq_s)
+                        }
+                        if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
+                            let cv_b = self.emit_const_bool(cb.val != 0)
+                            let cmp_ty_b = if sty.kind.is_int() { sty } else { MirType.int64() }
+                            let eq_b = self.fresh_val(MirType.bool_ty())
+                            var ins_b = MirInst.make_int_cmp(eq_b, MirOpKind.OpEq, cmp_ty_b)
+                            ins_b.a0 = scrut
+                            ins_b.a1 = cv_b
+                            self.emit_inst(ins_b)
+                            return Ok(eq_b)
+                        }
+                        if cb.ty.kind.is_int() || sty.kind.is_int() {
+                            let cmp_ty_i = if sty.kind.is_int() { sty } else { cb.ty }
+                            let cv_i = self.emit_const_int_typed(cb.val, cmp_ty_i)
+                            let eq_i = self.fresh_val(MirType.bool_ty())
+                            var ins_i = MirInst.make_int_cmp(eq_i, MirOpKind.OpEq, cmp_ty_i)
+                            ins_i.a0 = scrut
+                            ins_i.a1 = cv_i
+                            self.emit_inst(ins_i)
+                            return Ok(eq_i)
+                        }
+                        let cv_c = self.emit_const_binding(cb)
+                        let eq_c = self.fresh_val(MirType.bool_ty())
+                        var ins_c = MirInst.make(eq_c, MirOpKind.OpEq, MirType.bool_ty())
+                        ins_c.a0 = scrut
+                        ins_c.a1 = cv_c
+                        self.emit_inst(ins_c)
+                        return Ok(eq_c)
+                    }
+                }
                 var eff_tag = top_tag_val
                 if !has_top_tag {
                     if cur_is_enum {
@@ -909,10 +963,15 @@ impl AstLowerer {
                         eff_tag = scrut
                     }
                 }
-                let (ei, vi) = self.find_enum_variant(if cur_is_enum { sty.name } else { "" }, vname)
+                let (ei, vi) = self.find_enum_variant(
+                    if cur_is_enum { sty.name } else { "" },
+                    if cur_is_enum { vname } else { p.name }
+                )
                 var tag_num = 0
                 if ei >= 0 && ei < len(self.module.enums) && vi >= 0 && vi < len(self.module.enums[ei].variant_tags) {
                     tag_num = self.module.enums[ei].variant_tags[vi]
+                } else {
+                    return Err("MIR lower fail-closed: unknown enum variant or constant pattern `" ++ p.name ++ "`")
                 }
                 let tv = self.emit_const_int(tag_num)
                 let eq = self.fresh_val(MirType.bool_ty())

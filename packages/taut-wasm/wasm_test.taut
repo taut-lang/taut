@@ -363,3 +363,33 @@ fn test_wasm_cli_parsing() {
         Err(_) => {}
     }
 }
+
+@test
+fn test_wasm_mir_decoder_fail_closed_controls() {
+    // 1. Invalid MIR Wasm value type tag MUST fail closed (never silently default to ValI64)
+    let bad_ret_mir = "{ \"mir_version\": 1, \"functions\": [ { \"name\": \"f\", \"ret\": \"bogus_ty\", \"params\": [], \"slots\": [], \"vals\": [], \"blocks\": [] } ] }"
+    match WasmMirModule.compile_json(bad_ret_mir) {
+        Ok(_) => testing.assert_true(false, "invalid MIR ret type tag must fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "unsupported Wasm value type", "invalid ret wty diagnostic")
+    }
+
+    let bad_param_mir = "{ \"mir_version\": 1, \"functions\": [ { \"name\": \"f\", \"ret\": \"i64\", \"params\": [ { \"name\": \"x\", \"wty\": \"v128\" } ], \"slots\": [], \"vals\": [], \"blocks\": [] } ] }"
+    match WasmMirModule.compile_json(bad_param_mir) {
+        Ok(_) => testing.assert_true(false, "invalid MIR param wty must fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "unsupported Wasm value type", "invalid param wty diagnostic")
+    }
+
+    // 2. Missing `hi` field in `const_f64_bits` MUST fail closed (never silently zero-fill)
+    let missing_hi_mir = "{ \"mir_version\": 1, \"functions\": [ { \"name\": \"f\", \"ret\": \"f64\", \"max_val_id\": 1, \"params\": [], \"slots\": [], \"vals\": [ { \"id\": 0, \"wty\": \"f64\" } ], \"blocks\": [ { \"id\": 0, \"insts\": [ { \"op\": \"const_f64_bits\", \"dst\": 0, \"lo\": 1 } ], \"term\": { \"op\": \"ret\", \"val\": 0 } } ] } ] }"
+    match WasmMirModule.compile_json(missing_hi_mir) {
+        Ok(_) => testing.assert_true(false, "missing `hi` field in const_f64_bits must fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "missing required integer field `hi`", "missing hi diagnostic")
+    }
+
+    // 3. Missing `val` and `lo`/`hi` in `const_int` MUST fail closed
+    let missing_val_mir = "{ \"mir_version\": 1, \"functions\": [ { \"name\": \"f\", \"ret\": \"i64\", \"max_val_id\": 1, \"params\": [], \"slots\": [], \"vals\": [ { \"id\": 0, \"wty\": \"i64\" } ], \"blocks\": [ { \"id\": 0, \"insts\": [ { \"op\": \"const_int\", \"dst\": 0 } ], \"term\": { \"op\": \"ret\", \"val\": 0 } } ] } ] }"
+    match WasmMirModule.compile_json(missing_val_mir) {
+        Ok(_) => testing.assert_true(false, "missing val/lo/hi in const_int must fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "missing required `lo`/`hi` or `val`", "missing const_int payload diagnostic")
+    }
+}

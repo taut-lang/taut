@@ -374,7 +374,7 @@ fn test_codex_r3_5_and_6_array_lambda_and_quantifier_hygiene_triggers() {
 
     // `formal`: quantifier inside lambda inside quote macro renames `tmp` -> `__hyg_*` AND hygienizes binder `i` without capturing caller `tmp`!
     let formal_out = r3_assert_ok_contains(
-        "macro positive(x) {\n    quote expr {\n        let g = |tmp Int| {\n            assert forall i Int => tmp == tmp\n            unquote(x) + tmp\n        }\n        g(4)\n    }\n}\nfn f(tmp Int) Int {\n    positive!(tmp)\n}",
+        "macro positive(x) {\n    quote expr {\n        let g = |tmp Int| {\n            assert forall i Int { tmp == tmp }\n            unquote(x) + tmp\n        }\n        g(4)\n    }\n}\nfn f(tmp Int) Int {\n    positive!(tmp)\n}",
         "assert forall __hyg_"
     )
     assert formal_out.contains("(__hyg_1_tmp == __hyg_1_tmp)")
@@ -382,7 +382,7 @@ fn test_codex_r3_5_and_6_array_lambda_and_quantifier_hygiene_triggers() {
 
     // `marm`: quantifier inside `quote match_arms` renames arm binder `k` -> `__hyg_*` AND hygienizes binder `i` without capturing caller `k`!
     let marm_out = r3_assert_ok_contains(
-        "macro arm_q(x) {\n    quote match_arms {\n        k => {\n            assert forall i Int => k == k\n            unquote(x) + k\n        }\n    }\n}\nfn f(k Int) Int {\n    match 3 {\n        arm_q!(k)\n    }\n}",
+        "macro arm_q(x) {\n    quote match_arms {\n        k => {\n            assert forall i Int { k == k }\n            unquote(x) + k\n        }\n    }\n}\nfn f(k Int) Int {\n    match 3 {\n        arm_q!(k)\n    }\n}",
         "assert forall __hyg_"
     )
     assert marm_out.contains("(__hyg_1_k == __hyg_1_k)")
@@ -390,8 +390,8 @@ fn test_codex_r3_5_and_6_array_lambda_and_quantifier_hygiene_triggers() {
 
     // Quantifier binder shadowing inside macro: inner `forall tmp Int` gets a distinct hygienic binder from outer lambda `__hyg_1_tmp`!
     let qshadow_out = r3_assert_ok_contains(
-        "macro qs(x) {\n    quote expr {\n        let g = |tmp Int| {\n            assert forall tmp Int => tmp == tmp\n            unquote(x) + tmp\n        }\n        g(4)\n    }\n}\nfn f(tmp Int) Int {\n    qs!(tmp)\n}",
-        "assert forall __hyg_1_1_tmp Int => (__hyg_1_1_tmp == __hyg_1_1_tmp)"
+        "macro qs(x) {\n    quote expr {\n        let g = |tmp Int| {\n            assert forall tmp Int { tmp == tmp }\n            unquote(x) + tmp\n        }\n        g(4)\n    }\n}\nfn f(tmp Int) Int {\n    qs!(tmp)\n}",
+        "assert forall __hyg_1_1_tmp Int { (__hyg_1_1_tmp == __hyg_1_1_tmp) }"
     )
     assert qshadow_out.contains("(tmp + __hyg_1_tmp)")
 

@@ -4,6 +4,8 @@
 // dialect-polymorphic metaprogramming library backed by `TypeInfo`, `FieldInfo.refinement`,
 // `TypeInfo.where_clauses`, and custom attributes (`@db.table`, `@db.col`, `@db.primary_key`, `@db.unique`).
 
+import std.text as builder
+
 pub attr table(name Text)
 pub attr col(name Text)
 pub attr primary_key()
@@ -16,12 +18,11 @@ pub trait SqlDdl {
 
 comptime fn _sql_col_type(base_ty Text, dialect Text) Text {
     let is_pg = dialect == "postgres" || dialect == "postgresql"
-    if base_ty == "Int" || base_ty == "Int64" || base_ty == "ISize" || base_ty == "UInt64" || base_ty == "USize" {
+    if base_ty.match("Int" | "Int64" | "ISize" | "UInt64" | "USize") {
         if is_pg { "BIGINT" } else { "INTEGER" }
-    } else if base_ty == "Int8" || base_ty == "Int16" || base_ty == "Int32" ||
-    base_ty == "UInt8" || base_ty == "UInt16" || base_ty == "UInt32" || base_ty == "Byte" {
+    } else if base_ty.match("Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "Byte") {
         "INTEGER"
-    } else if base_ty == "Float" || base_ty == "Float64" || base_ty == "Float32" {
+    } else if base_ty.match("Float" | "Float64" | "Float32") {
         if is_pg { "DOUBLE PRECISION" } else { "REAL" }
     } else if base_ty == "Bool" {
         if is_pg { "BOOLEAN" } else { "INTEGER" }
@@ -101,17 +102,21 @@ pub comptime fn sql_create_table_for(info TypeInfo, dialect Text) Text {
     while i < len(info.fields) {
         let f = info.fields[i]
         let col = if has_attr(f, attr_id(col)) { attr_arg(f, attr_id(col)) } else { f.name }
-        var col_def = "\"" ++ col ++ "\" " ++ _sql_col_type(f.base_ty, dialect)
+        var col_buf = builder.TextBuilder.new()
+        col_buf.push("\"")
+        col_buf.push(col)
+        col_buf.push("\" ")
+        col_buf.push(_sql_col_type(f.base_ty, dialect))
         if !f.ty.starts_with("Option[") {
-            col_def = col_def ++ " NOT NULL"
+            col_buf.push(" NOT NULL")
         }
         if has_attr(f, attr_id(primary_key)) {
-            col_def = col_def ++ " PRIMARY KEY"
+            col_buf.push(" PRIMARY KEY")
         }
         if has_attr(f, attr_id(unique)) {
-            col_def = col_def ++ " UNIQUE"
+            col_buf.push(" UNIQUE")
         }
-        defs = push(defs, col_def)
+        defs = push(defs, col_buf.finish())
         i += 1
     }
     let chk = sql_check_clause_for(info, dialect)

@@ -814,6 +814,7 @@ impl MirType {
             return 64
         }
         if target_triple.contains("wasm32") || target_triple.contains("i686") || target_triple.contains("i386")
+            || target_triple.ends_with("-x86") || target_triple.starts_with("x86-") || target_triple == "x86"
             || target_triple.contains("armv7") || target_triple.contains("arm32") || target_triple.contains("thumb")
             || target_triple.contains("cortex-m") || target_triple.contains("riscv32")
             || target_triple.contains("xtensa") {
@@ -1176,6 +1177,24 @@ pub record MirDistinctDef {
     pub hi      Int
 }
 
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirDataKind {
+    DkRodata = 0
+    DkData = 1
+    DkBss = 2
+    DkTls = 3
+}
+
+pub record MirDataBlob {
+    pub name         Text
+    pub kind         MirDataKind
+    pub align        Int
+    pub bytes        Bytes
+    pub bss_size     Int
+    pub section_name Text
+}
+
 pub record MirFunc {
     pub id                MirFuncId
     pub name              Text
@@ -1191,6 +1210,7 @@ pub record MirFunc {
     pub frame_digest      UInt64
     pub prov              MirHighProvenance
     pub borrows_param_idx Int
+    pub section_name      Text
 }
 
 impl MirFunc {
@@ -1210,6 +1230,7 @@ impl MirFunc {
             frame_digest = 0u64
             prov = MirHighProvenance.empty()
             borrows_param_idx = -1
+            section_name = ""
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))
@@ -1306,6 +1327,7 @@ pub record MirModule {
     pub enums            List[MirEnumDef]
     pub distincts        List[MirDistinctDef]
     pub strings          List[Text]
+    pub data_blobs       List[MirDataBlob]
     pub funcs            List[MirFunc]
     pub coro_plans       List[CoroLowerPlan]
     pub view_records     List[Text]
@@ -1330,6 +1352,7 @@ impl MirModule {
             enums = []
             distincts = []
             strings = []
+            data_blobs = []
             funcs = []
             coro_plans = []
             view_records = []

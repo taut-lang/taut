@@ -69,26 +69,26 @@ const RC_MASK_OVERFLOW Int = -2
 
 @inline
 @mem.no_heap
-fn rt_rd_i64(addr Int) Int {
-    RawAddr.from(addr).rd_i64()
+fn rt_rd_i64(addr RawAddr) Int {
+    addr.rd_i64()
 }
 
 @inline
 @mem.no_heap
-fn rt_wr_i64(addr Int, val Int) {
-    RawAddr.from(addr).wr_i64(val)
+fn rt_wr_i64(addr RawAddr, val Int) {
+    addr.wr_i64(val)
 }
 
 @inline
 @mem.no_heap
-fn rt_rd_u8(addr Int) UInt8 {
-    RawAddr.from(addr).rd_u8()
+fn rt_rd_u8(addr RawAddr) UInt8 {
+    addr.rd_u8()
 }
 
 @inline
 @mem.no_heap
-fn rt_wr_u8(addr Int, val UInt8) {
-    RawAddr.from(addr).wr_u8(val)
+fn rt_wr_u8(addr RawAddr, val UInt8) {
+    addr.wr_u8(val)
 }
 
 @mem.no_heap
@@ -197,7 +197,7 @@ pub fn rt_rc_set_field_raw(ptr Int, idx Int, val Int) {
 @ffi.export("taut_rc_get_tag")
 pub fn rt_rc_get_tag(ptr Int) Int {
     let obj = ObjPtr.from(ptr)
-    if obj.is_null() { return -1 }
+    if obj.is_null() { return CoreOrder.Less.code() }
     obj.read_tag()
 }
 
@@ -252,18 +252,18 @@ pub fn rt_text_eq(a Int, b Int) Int {
 pub fn rt_text_cmp(a Int, b Int) Int {
     let oa = ObjPtr.from(a)
     let ob = ObjPtr.from(b)
-    if oa == ob { return 0 }
-    if oa.is_null() { return -1 }
-    if ob.is_null() { return 1 }
+    if oa == ob { return CoreOrder.Equal.code() }
+    if oa.is_null() { return CoreOrder.Less.code() }
+    if ob.is_null() { return CoreOrder.Greater.code() }
     let la = oa.read_len()
     let lb = ob.read_len()
     let min_len = if la < lb { la } else { lb }
     if min_len > 0 {
         let cmp = unsafe { memcmp(oa.payload().as_cvoid(), ob.payload().as_cvoid(), min_len.as(USize)) }
-        if cmp < 0i32 { return -1 }
-        if cmp > 0i32 { return 1 }
+        if cmp < 0i32 { return CoreOrder.Less.code() }
+        if cmp > 0i32 { return CoreOrder.Greater.code() }
     }
-    if la < lb { -1 } else if la > lb { 1 } else { 0 }
+    if la < lb { CoreOrder.Less.code() } else if la > lb { CoreOrder.Greater.code() } else { CoreOrder.Equal.code() }
 }
 
 @mem.no_heap
@@ -698,7 +698,7 @@ pub fn rt_reset_cow_count() {
 fn rt_err_write_int_val(buf MutPtr[UInt8], v Int) {
     let start = rt_fmt_int_back(buf, v)
     let len = 24 - start
-    unsafe { taut_rt_stderr_abi(ptr_add(buf.as(Ptr[UInt8]), start), len, -1) }
+    unsafe { taut_rt_stderr_abi(ptr_add(buf.as(Ptr[UInt8]), start), len, StderrMode.NoExit.code()) }
 }
 
 @mem.no_heap
@@ -735,7 +735,7 @@ fn rt_trace_cow_init_slow() Int {
 }
 
 @mem.no_heap
-fn rt_cow_emit(is_trap Bool, cow_num Int, fn_ptr Int, tag Int, len Int, bytes Int) {
+fn rt_cow_emit(is_trap Bool, cow_num Int, fn_ptr CStr, tag Int, len Int, bytes Int) {
     let buf = unsafe { malloc(32usize) }
     if (buf.as(Int)) == 0 {
         if is_trap { rt_abort_abi() }
@@ -767,39 +767,39 @@ pub fn rt_cow_record_abi(tag Int, len Int, bytes Int) {
     let cow_num = unsafe { atomic_fetch_add_raw(static_addr(g_cow_count), 1, 4) } + 1
     let depth = unsafe { tls_no_cow_depth }
     if depth > 0 {
-        rt_cow_emit(true, cow_num, unsafe { tls_no_cow_fn }, tag, len, bytes)
+        rt_cow_emit(true, cow_num, unsafe { tls_no_cow_fn }.as(CStr), tag, len, bytes)
     }
     var thr = unsafe { atomic_load_raw(static_addr(g_trace_cow_thr), 0) }
     if thr < 0 {
         thr = rt_trace_cow_init_slow()
     }
     if rt_cow_trace_should_log(thr, bytes) {
-        rt_cow_emit(false, cow_num, 0, tag, len, bytes)
+        rt_cow_emit(false, cow_num, 0.as(CStr), tag, len, bytes)
     }
 }
 
 // --- Pure-Taut Immortal Freeze (`TAUT_RC_IMMORTAL = -3`) & Move-Out Slot (`taut_rc_take_slot`, Phase 12) ---
 
 @mem.no_heap
-fn rt_immortal_record_root(root Int) {
+fn rt_immortal_record_root(root ObjPtr) {
     unsafe { taut_drops_lock_abi() }
     let cnt = unsafe { g_immortal_roots_len }
     var cap = unsafe { g_immortal_roots_cap }
-    var tbl = unsafe { g_immortal_roots_ptr }
+    var tbl = RawAddr.from(unsafe { g_immortal_roots_ptr })
     if cnt >= cap {
         let nc = if cap == 0 { 16 } else { cap * 2 }
-        let nb = unsafe { realloc(tbl.as(MutPtr[CVoid]), (nc * 8).as!(USize)).as(Int) }
-        if nb != 0 {
+        let nb = RawAddr.from(unsafe { realloc(tbl.as_mut_cvoid(), (nc * 8).as!(USize)).as(Int) })
+        if !nb.is_null() {
             tbl = nb
             cap = nc
             unsafe {
-                g_immortal_roots_ptr = nb
+                g_immortal_roots_ptr = nb.raw()
                 g_immortal_roots_cap = nc
             }
         }
     }
-    if cnt < cap && tbl != 0 {
-        rt_wr_i64(tbl + cnt * 8, root)
+    if cnt < cap && !tbl.is_null() {
+        tbl.offset(cnt * 8).wr_i64(root.raw())
         unsafe { g_immortal_roots_len = cnt + 1 }
     }
     unsafe { taut_drops_unlock_abi() }
@@ -807,59 +807,59 @@ fn rt_immortal_record_root(root Int) {
 
 @mem.no_heap
 fn rt_freeze_wl_push(
-    inline_base Int,
-    inout heap_buf Int,
+    inline_base RawAddr,
+    inout heap_buf RawAddr,
     inout wl_len Int,
     inout wl_cap Int,
-    obj Int,
+    obj ObjPtr,
 ) {
-    if heap_buf == 0 && wl_len < 32 {
-        rt_wr_i64(inline_base + wl_len * 8, obj)
+    if heap_buf.is_null() && wl_len < 32 {
+        inline_base.offset(wl_len * 8).wr_i64(obj.raw())
         wl_len += 1
         return
     }
-    if heap_buf == 0 {
+    if heap_buf.is_null() {
         let nc = rt_wl_next_cap(0)
-        let nb = unsafe { malloc((nc * 8).as(USize)).as(Int) }
-        if nb == 0 { rt_abort_abi() }
+        let nb = RawAddr.from(unsafe { malloc((nc * 8).as(USize)).as(Int) })
+        if nb.is_null() { rt_abort_abi() }
         if wl_len > 0 {
-            unsafe { discard memcpy(nb.as(MutPtr[CVoid]), inline_base.as(Ptr[CVoid]), (wl_len * 8).as!(USize)) }
+            unsafe { discard memcpy(nb.as_mut_cvoid(), inline_base.as_cvoid(), (wl_len * 8).as!(USize)) }
         }
         heap_buf = nb
         wl_cap = nc
     } else if wl_len >= wl_cap {
         let nc = if wl_cap >= 0 && wl_cap <= 536870912 { rt_wl_next_cap(wl_cap) } else { wl_cap + 256 }
-        let nb = unsafe { realloc(heap_buf.as(MutPtr[CVoid]), (nc * 8).as!(USize)).as(Int) }
-        if nb == 0 { rt_abort_abi() }
+        let nb = RawAddr.from(unsafe { realloc(heap_buf.as_mut_cvoid(), (nc * 8).as!(USize)).as(Int) })
+        if nb.is_null() { rt_abort_abi() }
         heap_buf = nb
         wl_cap = nc
     }
-    rt_wr_i64(heap_buf + wl_len * 8, obj)
+    heap_buf.offset(wl_len * 8).wr_i64(obj.raw())
     wl_len += 1
 }
 
 @mem.no_heap
-fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], ptr Int) Int {
-    let inline_base = inline_ptr.as(Int)
-    var heap_buf = 0
+fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], root ObjPtr) ObjPtr {
+    let inline_base = RawAddr.from(inline_ptr.as(Int))
+    var heap_buf = NULL_ADDR
     var wl_len = 0
     var wl_cap = 0
     var root_transitioned = false
     var frozen_nodes = 0
-    rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ptr)
+    rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, root)
     while wl_len > 0 {
         wl_len -= 1
-        let cur = if heap_buf != 0 {
-            rt_rd_i64(heap_buf + wl_len * 8)
-        } else {
-            rt_rd_i64(inline_base + wl_len * 8)
-        }
-        if cur == 0 { continue }
-        let rc_ptr = cur.as(MutPtr[Int])
+        let cur = ObjPtr.from(if !heap_buf.is_null() {
+                heap_buf.offset(wl_len * 8).rd_i64()
+            } else {
+                inline_base.offset(wl_len * 8).rd_i64()
+        })
+        if cur.is_null() { continue }
+        let rc_ptr = cur.addr().as_mut_i64()
         var r = unsafe { atomic_load_raw(rc_ptr, 4) }
         var transitioned = false
         while rt_rc_is_positive_live(r) {
-            let prev = unsafe { atomic_cas_val_raw(rc_ptr, r, -3, 2, 0) }
+            let prev = unsafe { atomic_cas_val_raw(rc_ptr, r, RcSentinel.Immortal.code(), 2, 0) }
             if prev == r {
                 transitioned = true
                 break
@@ -867,29 +867,29 @@ fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], ptr Int) Int {
             r = prev
         }
         if !transitioned { continue }
-        if cur == ptr { root_transitioned = true }
+        if cur == root { root_transitioned = true }
         frozen_nodes += 1
-        let mask = rt_rd_i64(cur + OFF_MASK)
+        let mask = cur.read_mask()
         if mask == 0 { continue }
-        let olen = rt_rd_i64(cur + OFF_LEN)
+        let olen = cur.read_len()
         if mask == RC_MASK_ALL {
             var i = 0
             while i < olen {
-                let ch = rt_rd_i64(cur + OFF_FIELDS + i * 8)
-                if ch != 0 {
+                let ch = ObjPtr.from(cur.slot_addr(i).rd_i64())
+                if !ch.is_null() {
                     rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ch)
                 }
                 i += 1
             }
         } else if mask == RC_MASK_OVERFLOW {
-            let bm = rt_rd_i64(cur + OFF_FIELDS + olen * 8)
-            if bm != 0 {
+            let bm = RawAddr.from(cur.slot_addr(olen).rd_i64())
+            if !bm.is_null() {
                 var i = 0
                 while i < olen {
-                    let word = rt_rd_i64(bm + rt_slot_word_idx(i) * 8)
+                    let word = bm.offset(rt_slot_word_idx(i) * 8).rd_i64()
                     if ((word >> rt_slot_bit_idx(i)) & 1) != 0 {
-                        let ch = rt_rd_i64(cur + OFF_FIELDS + i * 8)
-                        if ch != 0 {
+                        let ch = ObjPtr.from(cur.slot_addr(i).rd_i64())
+                        if !ch.is_null() {
                             rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ch)
                         }
                     }
@@ -901,8 +901,8 @@ fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], ptr Int) Int {
             var i = 0
             while i < n {
                 if ((mask >> i) & 1) != 0 {
-                    let ch = rt_rd_i64(cur + OFF_FIELDS + i * 8)
-                    if ch != 0 {
+                    let ch = ObjPtr.from(cur.slot_addr(i).rd_i64())
+                    if !ch.is_null() {
                         rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ch)
                     }
                 }
@@ -916,25 +916,26 @@ fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], ptr Int) Int {
             discard atomic_fetch_add_raw(static_addr(g_immortal_count), frozen_nodes, 4)
         }
     }
-    if heap_buf != 0 {
-        unsafe { free(heap_buf.as(MutPtr[CVoid])) }
+    if !heap_buf.is_null() {
+        unsafe { free(heap_buf.as_mut_cvoid()) }
     }
     if root_transitioned {
-        rt_immortal_record_root(ptr)
+        rt_immortal_record_root(root)
     }
-    ptr
+    root
 }
 
 @ffi.export("taut_rc_freeze_immortal")
 pub fn rt_rc_freeze_immortal(ptr Int) Int {
-    if ptr == 0 { return 0 }
+    let root = ObjPtr.from(ptr)
+    if root.is_null() { return 0 }
     var inline_wl = FreezeWorklist32 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
         w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
         w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
         w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
     }
-    rt_rc_freeze_immortal_into(mut_ptr_of(inline_wl).as(MutPtr[UInt8]), ptr)
+    rt_rc_freeze_immortal_into(mut_ptr_of(inline_wl).as(MutPtr[UInt8]), root).raw()
 }
 
 @mem.no_heap
@@ -1041,12 +1042,12 @@ pub fn rt_arena_exit(mark Int) {
 @ffi.export("taut_alloc_scope_prepare")
 pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
     if cap_bytes <= 0 || cap_bytes > 1073741824 {
-        return -1
+        return ScopePrepErr.InvalidCap.code()
     }
     let st = unsafe { taut_arena_state_ptr_abi() }
     let idx = st.read_depth()
     if !rt_arena_mark_valid(idx) {
-        return -2
+        return ScopePrepErr.MaxDepth.code()
     }
     let cur_slab = st.read_slab()
     let cur_used = if !cur_slab.is_null() { cur_slab.used() } else { 0 }
@@ -1059,7 +1060,7 @@ pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
         let alloc_cap = rt_scope_norm_cap(cap_bytes)
         let new_slab = SlabPtr.from(unsafe { malloc((64 + alloc_cap).as(USize)).as(Int) })
         if new_slab.is_null() {
-            return -3
+            return ScopePrepErr.OutOfMemory.code()
         }
         new_slab.set_prev(cur_slab)
         new_slab.set_used(0)
@@ -1190,11 +1191,12 @@ fn rt_drop_bloom_bit(tag Int) Int {
 }
 
 @mem.no_heap
-fn rt_drop_chain_matches(head DropNodePtr, tag Int, fn_ptr Int, io_flag Int) Bool {
+fn rt_drop_chain_matches(head DropNodePtr, tag Int, fn_ptr CoreFnPtr, io_flag Int) Bool {
+    let want = fn_ptr.raw().as(Int)
     var cur = head
     while !cur.is_null() {
         if cur.tag() == tag {
-            return cur.fn_ptr() == fn_ptr && cur.is_inout() == io_flag
+            return cur.fn_ptr() == want && cur.is_inout() == io_flag
         }
         cur = cur.next()
     }
@@ -1205,6 +1207,7 @@ fn rt_drop_chain_matches(head DropNodePtr, tag Int, fn_ptr Int, io_flag Int) Boo
 @ffi.export("taut_rc_register_drop")
 pub fn rt_rc_register_drop(tag Int, fn_ptr Int, is_inout Int) {
     if fn_ptr == 0 { return }
+    let fp = CoreFnPtr.from(fn_ptr.as(Ptr[CVoid]))
     let io_flag = if is_inout != 0 { 1 } else { 0 }
     let bit = rt_drop_bloom_bit(tag)
     // Wait-free idempotent fast path: avoids acquiring `g_drops_mu` on repeated
@@ -1212,13 +1215,13 @@ pub fn rt_rc_register_drop(tag Int, fn_ptr Int, is_inout Int) {
     let fast_head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
     if !fast_head.is_null() {
         let fast_bloom = unsafe { atomic_load_raw(static_addr(g_drops_bloom), 1) }
-        if (fast_bloom & bit) != 0 && rt_drop_chain_matches(fast_head, tag, fn_ptr, io_flag) {
+        if (fast_bloom & bit) != 0 && rt_drop_chain_matches(fast_head, tag, fp, io_flag) {
             return
         }
     }
     unsafe { taut_drops_lock_abi() }
     let old_head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
-    if !old_head.is_null() && rt_drop_chain_matches(old_head, tag, fn_ptr, io_flag) {
+    if !old_head.is_null() && rt_drop_chain_matches(old_head, tag, fp, io_flag) {
         unsafe { taut_drops_unlock_abi() }
         return
     }
@@ -1304,7 +1307,7 @@ pub fn rt_arena_alloc_obj_abi(arena_ptr Int, tag Int, lu Int, cap Int) Int {
     }
     let obj = ObjPtr.from(slab.raw() + 64 + start)
     slab.set_used(start + bytes)
-    obj.addr().wr_i64(-2)
+    obj.addr().wr_i64(RcSentinel.Arena.code())
     obj.write_tag(tag)
     obj.write_len(lu)
     obj.write_cap(cap)

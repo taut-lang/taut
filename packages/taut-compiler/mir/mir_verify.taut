@@ -221,6 +221,10 @@ impl MirModule {
             }
             return true
         }
+        if (actual.kind.tag() == MirTypeKind.MtText.tag() && expected.kind.tag() == MirTypeKind.MtPtr.tag())
+            || (actual.kind.tag() == MirTypeKind.MtPtr.tag() && expected.kind.tag() == MirTypeKind.MtText.tag()) {
+            return true
+        }
         expected.kind.tag() == MirTypeKind.MtPtr.tag()
             && actual.kind.tag() == MirTypeKind.MtRecord.tag()
             && actual.name.starts_with("__CoroFrame_")
@@ -510,8 +514,9 @@ impl MirModule {
                     }
                     if (ins.op.tag() == MirOpKind.OpIntCast.tag() || ins.op.tag() == MirOpKind.OpIntCastChecked.tag())
                         && (!ins.ty.kind.is_int() && ins.ty.kind.tag() != MirTypeKind.MtBool.tag()
-                        && ins.ty.kind.tag() != MirTypeKind.MtFloat.tag()) {
-                        return Err("SSA error in `" ++ f.name ++ "`: scalar cast target must be integer, bool, or float")
+                        && ins.ty.kind.tag() != MirTypeKind.MtFloat.tag()
+                        && ins.ty.kind.tag() != MirTypeKind.MtPtr.tag()) {
+                        return Err("SSA error in `" ++ f.name ++ "`: scalar cast target must be integer, bool, float, or ptr")
                     }
                     let a0_ty = if ins.a0.is_some() && ins.a0.raw() < len(def_tys) {
                         def_tys[ins.a0.raw()]
@@ -941,5 +946,446 @@ impl MirModule {
             fi = mir_inc(fi)
         }
         b.finish()
+    }
+}
+
+pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
+    match op {
+        MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
+            | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr => "__mir_list/malloc"
+        MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
+            | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish => "__mir_bytes/malloc"
+        MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTextFromFloat => "malloc"
+        MirOpKind.OpTextLen => "strlen"
+        MirOpKind.OpTextEq => "strcmp"
+        MirOpKind.OpFloatParse => "strtod"
+        MirOpKind.OpPrintInt => "putchar"
+        MirOpKind.OpPrintStr => "puts"
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
+            | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall
+            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpAddOvf
+            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpTrap
+            | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpTextByteAt | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
+            | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique => ""
+    }
+}
+
+pure fn mir_check_freestanding_target_ty(
+    ty MirType,
+    target_triple Text,
+    allow_f64 Bool,
+    allow_f32 Bool,
+    fn_name Text
+) Result[Bool, Text] {
+    match ty.kind {
+        MirTypeKind.MtFloat => {
+            if ty.name == "Float32" {
+                if !allow_f32 {
+                    return Err(
+                        "freestanding 32-bit target `" ++ target_triple
+                        ++ "` forbids unsupported f32 type/op in `" ++ fn_name ++ "`"
+                    )
+                }
+            } else if !allow_f64 {
+                return Err(
+                    "freestanding 32-bit target `" ++ target_triple
+                    ++ "` forbids unsupported f64 type/op in `" ++ fn_name ++ "`"
+                )
+            }
+            Ok(true)
+        }
+        MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+            | MirTypeKind.MtBool | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+            | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes => Ok(true)
+    }
+}
+
+impl MirModule {
+    /// Fail-closed static freestanding & `@mem.no_heap` verifier (`0` closed-enum `_ =>` wildcards).
+    /// Delegates to `verify_mir_freestanding_for_target("")` for target-neutral 64-bit freestanding verification.
+    pub pure fn verify_mir_freestanding(self) Result[Int, Text] {
+        self.verify_mir_freestanding_for_target("")
+    }
+
+    /// Target-aware fail-closed static freestanding & 32-bit MCU verifier (`0` closed-enum `_ =>` wildcards).
+    /// Verifies zero dynamic heap ops, zero hosted/libc/runtime calls, valid static data blob alignments &
+    /// W^X-safe custom section names, resolved blob references, and target FP capability constraints (e.g.
+    /// rejecting `f64` on RV32/Cortex-M4/Xtensa and `f32` on soft-float 32-bit MCUs).
+    pub pure fn verify_mir_freestanding_for_target(self, target_triple Text) Result[Int, Text] {
+        discard self.validate_ssa()?
+        let allow_f64 = kbc_target_supports_f64(target_triple)
+        let allow_f32 = kbc_target_supports_f32(target_triple)
+
+        // Validate static data blobs (`.rodata`, `.data`, `.bss`, custom sections) fail-closed
+        var di = 0
+        while di < len(self.data_blobs) {
+            let db = self.data_blobs[di]
+            if db.name.is_empty() || db.name == "__mir_unit_enums" || db.name.starts_with(".str.") {
+                return Err("freestanding --no-runtime invalid data blob symbol name `" ++ db.name ++ "`")
+            }
+            var pj = 0
+            while pj < di && pj < len(self.data_blobs) {
+                if self.data_blobs[pj].name == db.name {
+                    return Err("freestanding --no-runtime duplicate data blob symbol `" ++ db.name ++ "`")
+                }
+                pj = mir_inc(pj)
+            }
+            if !mir_is_valid_blob_align(db.align) {
+                return Err(
+                    "freestanding --no-runtime invalid alignment on data blob `" ++ db.name
+                    ++ "` (must be power-of-2 in 1..=4096)"
+                )
+            }
+            if !mir_is_valid_section_name(db.section_name, false) {
+                return Err(
+                    "freestanding --no-runtime invalid data section name `" ++ db.section_name
+                    ++ "` on blob `" ++ db.name ++ "`"
+                )
+            }
+            match db.kind {
+                MirDataKind.DkBss => {
+                    if db.bss_size <= 0 || len(db.bytes) != 0 {
+                        return Err("freestanding --no-runtime invalid .bss blob `" ++ db.name ++ "`")
+                    }
+                }
+                MirDataKind.DkRodata | MirDataKind.DkData | MirDataKind.DkTls => {
+                    if db.bss_size != 0 {
+                        return Err("freestanding --no-runtime non-.bss blob `" ++ db.name ++ "` has non-zero bss_size")
+                    }
+                }
+            }
+            di = mir_inc(di)
+        }
+
+        var checked_fns = 0
+        var fi = 0
+        while fi < len(self.funcs) {
+            let f = self.funcs[fi]
+            if !mir_is_valid_section_name(f.section_name, true) {
+                return Err(
+                    "freestanding --no-runtime invalid code section name `" ++ f.section_name
+                    ++ "` on function `" ++ f.name ++ "`"
+                )
+            }
+            if f.is_extern {
+                if mir_is_freestanding_intrinsic(f.name) {
+                    let bname = mir_intrinsic_blob_name(f.name)
+                    if !bname.is_empty() {
+                        if len(f.params) != 0 {
+                            return Err("freestanding --no-runtime blob intrinsic `" ++ f.name ++ "` must take 0 params")
+                        }
+                        if self.find_data_blob(bname).is_none() {
+                            return Err("freestanding --no-runtime unresolved data blob `" ++ bname ++ "`")
+                        }
+                    } else if f.name.match(
+                        "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" | "__mir_ptr_write32"
+                    ) {
+                        if len(f.params) != 3 {
+                            return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 3 params")
+                        }
+                    } else if len(f.params) != 2 {
+                        return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 2 params")
+                    }
+                    fi = mir_inc(fi)
+                    continue
+                }
+                if mir_is_forbidden_freestanding_sym(f.name) {
+                    return Err("freestanding --no-runtime forbids heap/runtime call: " ++ f.name)
+                }
+                if !f.ret_ty.is_flat_scalar() && f.ret_ty.kind.tag() != MirTypeKind.MtText.tag() {
+                    return Err(
+                        "freestanding --no-runtime forbids extern `" ++ f.name ++ "` returning non-scalar `"
+                        ++ f.ret_ty.name ++ "`"
+                    )
+                }
+                discard mir_check_freestanding_target_ty(f.ret_ty, target_triple, allow_f64, allow_f32, f.name)?
+                var epi = 0
+                while epi < len(f.params) {
+                    discard mir_check_freestanding_target_ty(
+                        f.params[epi].ty,
+                        target_triple,
+                        allow_f64,
+                        allow_f32,
+                        f.name
+                    )?
+                    epi = mir_inc(epi)
+                }
+                fi = mir_inc(fi)
+                continue
+            }
+            // Validate parameter, local, and return types
+            var pi = 0
+            while pi < len(f.params) {
+                let pty = f.params[pi].ty
+                let p_ok = self.type_is_flat_scalar_pod(pty) || pty.kind.tag() == MirTypeKind.MtText.tag()
+                if !p_ok {
+                    return Err(
+                        "freestanding --no-runtime forbids non-POD parameter `" ++ f.params[pi].name
+                        ++ ": " ++ pty.name ++ "` in `" ++ f.name ++ "`"
+                    )
+                }
+                discard mir_check_freestanding_target_ty(pty, target_triple, allow_f64, allow_f32, f.name)?
+                pi = mir_inc(pi)
+            }
+            let ret_ok = self.type_is_flat_scalar_pod(f.ret_ty) || f.ret_ty.kind.tag() == MirTypeKind.MtText.tag()
+            if !ret_ok {
+                return Err(
+                    "freestanding --no-runtime forbids escaping non-POD return type `"
+                    ++ f.ret_ty.name ++ "` in `" ++ f.name ++ "`"
+                )
+            }
+            discard mir_check_freestanding_target_ty(f.ret_ty, target_triple, allow_f64, allow_f32, f.name)?
+            var lti = 0
+            while lti < len(f.locals) {
+                discard mir_check_freestanding_target_ty(f.locals[lti].ty, target_triple, allow_f64, allow_f32, f.name)?
+                lti = mir_inc(lti)
+            }
+
+            // Collect SSA value types, defining opcodes, and CFG dominators for back-edge check
+            let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+            var val_tys = List.filled(cap, MirType.unit())
+            var val_ops = List.filled(cap, MirOpKind.OpConstUnit)
+            pi = 0
+            while pi < len(f.params) {
+                let pv = f.params[pi].val.raw()
+                if pv >= 0 && pv < cap {
+                    val_tys[pv] = f.params[pi].ty
+                    val_ops[pv] = MirOpKind.OpParam
+                }
+                pi = mir_inc(pi)
+            }
+            var bi = 0
+            while bi < len(f.blocks) {
+                let blk = f.blocks[bi]
+                var bpi = 0
+                while bpi < len(blk.params) {
+                    let bp = blk.params[bpi]
+                    discard mir_check_freestanding_target_ty(bp.ty, target_triple, allow_f64, allow_f32, f.name)?
+                    if bp.val.raw() >= 0 && bp.val.raw() < cap {
+                        val_tys[bp.val.raw()] = bp.ty
+                        val_ops[bp.val.raw()] = MirOpKind.OpBlockParam
+                    }
+                    bpi = mir_inc(bpi)
+                }
+                var ii = 0
+                while ii < len(blk.insts) {
+                    let ins = blk.insts[ii]
+                    if ins.dst.is_some() && ins.dst.raw() < cap {
+                        val_tys[ins.dst.raw()] = if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some()
+                            && ins.a0.raw() < cap {
+                            val_tys[ins.a0.raw()]
+                        } else {
+                            ins.ty
+                        }
+                        val_ops[ins.dst.raw()] = ins.op
+                    }
+                    ii = mir_inc(ii)
+                }
+                bi = mir_inc(bi)
+            }
+
+            // Reject loop-header block parameters carrying composite POD pointers (prevents loop-alias hazard)
+            let (idom, _) = compute_cfg_dominators(f)
+            bi = 0
+            while bi < len(f.blocks) {
+                let succs = cfg_block_succs(f, bi)
+                var si = 0
+                while si < len(succs) {
+                    let tgt = succs[si]
+                    if tgt >= 0 && tgt < len(f.blocks) && block_dominates(idom, tgt, bi) {
+                        var bpi = 0
+                        while bpi < len(f.blocks[tgt].params) {
+                            if self.pod_slot_count(f.blocks[tgt].params[bpi].ty) > 0 {
+                                return Err(
+                                    "freestanding --no-runtime forbids loop-carried POD block param in `"
+                                    ++ f.name ++ "`"
+                                )
+                            }
+                            bpi = mir_inc(bpi)
+                        }
+                    }
+                    si = mir_inc(si)
+                }
+                bi = mir_inc(bi)
+            }
+
+            // Audit every instruction in every block fail-closed
+            bi = 0
+            while bi < len(f.blocks) {
+                let blk = f.blocks[bi]
+                var ii = 0
+                while ii < len(blk.insts) {
+                    let ins = blk.insts[ii]
+                    let bad_sym = mir_freestanding_op_forbidden_sym(ins.op)
+                    if !bad_sym.is_empty() {
+                        return Err(
+                            "freestanding --no-runtime forbids heap/runtime call: " ++ bad_sym
+                            ++ " (op `" ++ ins.op.name() ++ "` in `" ++ f.name ++ "`)"
+                        )
+                    }
+                    discard mir_check_freestanding_target_ty(ins.ty, target_triple, allow_f64, allow_f32, f.name)?
+                    if ins.op.tag() == MirOpKind.OpConstStr.tag() {
+                        if ins.imm_int < 0 {
+                            if ins.imm_str.is_empty() || self.find_data_blob(ins.imm_str).is_none() {
+                                return Err(
+                                    "freestanding --no-runtime unresolved data blob `" ++ ins.imm_str
+                                    ++ "` in `" ++ f.name ++ "`"
+                                )
+                            }
+                        } else if ins.imm_int >= len(self.strings) {
+                            return Err("freestanding --no-runtime string literal index out of range in `" ++ f.name ++ "`")
+                        }
+                    }
+                    let a0_ty = if ins.a0.is_some()
+                        && ins.a0.raw() < cap { val_tys[ins.a0.raw()] } else { MirType.unit() }
+                    let a1_ty = if ins.a1.is_some()
+                        && ins.a1.raw() < cap { val_tys[ins.a1.raw()] } else { MirType.unit() }
+                    if ins.op.match(MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe)
+                        && (a0_ty.kind.tag() == MirTypeKind.MtText.tag() || a1_ty.kind.tag() == MirTypeKind.MtText.tag()) {
+                        return Err(
+                            "freestanding --no-runtime forbids heap/runtime call: strcmp (ordered Text cmp in `"
+                            ++ f.name ++ "`)"
+                        )
+                    }
+                    if ins.op.tag() == MirOpKind.OpAllocRecord.tag() {
+                        if len(ins.args) > 128 || self.pod_slot_count(ins.ty) == 0 {
+                            return Err(
+                                "freestanding --no-runtime forbids heap/non-POD allocation `"
+                                ++ ins.imm_str ++ "` (op `OpAllocRecord` in `" ++ f.name ++ "`)"
+                            )
+                        }
+                        var ai = 0
+                        while ai < len(ins.args) {
+                            let ar = ins.args[ai].raw()
+                            let aty = if ar >= 0 && ar < cap { val_tys[ar] } else { MirType.unit() }
+                            if !aty.is_flat_scalar() && !self.enum_is_unit_rodata(aty) {
+                                return Err(
+                                    "freestanding --no-runtime forbids non-scalar field in `"
+                                    ++ ins.imm_str ++ "` (op `OpAllocRecord` in `" ++ f.name ++ "`)"
+                                )
+                            }
+                            ai = mir_inc(ai)
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpEnumNew.tag() {
+                        let is_rodata_unit = len(ins.args) == 0 && ins.imm_int >= 0 && ins.imm_int < 256
+                        if !is_rodata_unit {
+                            if len(ins.args) > 64 || self.pod_slot_count(ins.ty) == 0 {
+                                return Err(
+                                    "freestanding --no-runtime forbids heap/non-POD enum `"
+                                    ++ ins.imm_str ++ "` (op `OpEnumNew` in `" ++ f.name ++ "`)"
+                                )
+                            }
+                            var ei = 0
+                            while ei < len(ins.args) {
+                                let ar = ins.args[ei].raw()
+                                let aty = if ar >= 0 && ar < cap { val_tys[ar] } else { MirType.unit() }
+                                if !aty.is_flat_scalar() && !self.enum_is_unit_rodata(aty) {
+                                    return Err(
+                                        "freestanding --no-runtime forbids non-scalar payload in `"
+                                        ++ ins.imm_str ++ "` (op `OpEnumNew` in `" ++ f.name ++ "`)"
+                                    )
+                                }
+                                ei = mir_inc(ei)
+                            }
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpCall.tag() {
+                        let cname = if ins.imm_int >= 0 && ins.imm_int < len(self.funcs) {
+                            self.funcs[ins.imm_int].name
+                        } else {
+                            ins.imm_str
+                        }
+                        let is_intrin = ins.imm_int >= 0 && ins.imm_int < len(self.funcs)
+                            && self.funcs[ins.imm_int].is_extern && mir_is_freestanding_intrinsic(cname)
+                        if !is_intrin && mir_is_forbidden_freestanding_sym(cname) {
+                            return Err("freestanding --no-runtime forbids heap/runtime call: " ++ cname)
+                        }
+                        if !is_intrin && ins.imm_int >= 0 && ins.imm_int < len(self.funcs)
+                            && self.funcs[ins.imm_int].is_extern {
+                            var ai = 0
+                            while ai < len(ins.args) {
+                                let ar = ins.args[ai].raw()
+                                if ar >= 0 && ar < cap && self.pod_slot_count(val_tys[ar]) > 0 {
+                                    return Err(
+                                        "freestanding --no-runtime forbids passing stack-allocated POD to extern `"
+                                        ++ cname ++ "` in `" ++ f.name ++ "`"
+                                    )
+                                }
+                                ai = mir_inc(ai)
+                            }
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpFieldSet.tag() {
+                        if !a1_ty.is_flat_scalar() && !self.enum_is_unit_rodata(a1_ty) {
+                            return Err(
+                                "freestanding --no-runtime forbids heap/RC field store (op `OpFieldSet` in `"
+                                ++ f.name ++ "`)"
+                            )
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                        let from_local = ins.a0.is_some() && ins.a0.raw() < cap
+                            && val_ops[ins.a0.raw()].tag() == MirOpKind.OpLocalAddr.tag()
+                        let pod_rec = (ins.ty.kind.tag() == MirTypeKind.MtRecord.tag()
+                            || ins.ty.kind.tag() == MirTypeKind.MtTuple.tag()) && self.pod_slot_count(ins.ty) > 0
+                        if !from_local || !pod_rec {
+                            return Err(
+                                "freestanding --no-runtime forbids heap/runtime call: __mir_rec_cow_unique (op `OpCowEnsureUnique` in `"
+                                ++ f.name ++ "`)"
+                            )
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpRcInc.tag() || ins.op.tag() == MirOpKind.OpRcDec.tag() {
+                        let rc_ok = self.type_is_flat_scalar_pod(a0_ty)
+                            || (a0_ty.kind.tag() == MirTypeKind.MtEnum.tag() && a0_ty.name == "Option"
+                            && a0_ty.elem_name.is_empty())
+                        if !rc_ok {
+                            return Err(
+                                "freestanding --no-runtime forbids heap/runtime call: __mir_rc_dec (op `"
+                                ++ ins.op.name() ++ "` in `" ++ f.name ++ "`)"
+                            )
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
+                        let lid = ins.local_id.raw()
+                        if lid >= 0 && lid < len(f.locals) {
+                            let lty = f.locals[lid].ty
+                            let loc_ok = self.type_is_flat_scalar_pod(lty)
+                                || (lty.kind.tag() == MirTypeKind.MtEnum.tag() && lty.name == "Option"
+                                && lty.elem_name.is_empty())
+                            if !loc_ok {
+                                return Err(
+                                    "freestanding --no-runtime forbids heap/runtime call: __mir_rc_dec (op `OpRcDropLocal` in `"
+                                    ++ f.name ++ "`)"
+                                )
+                            }
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpLocalStore.tag() {
+                        let lid = ins.local_id.raw()
+                        if lid >= 0 && lid < len(f.locals) {
+                            let lty = f.locals[lid].ty
+                            let st_ok = self.type_is_flat_scalar_pod(lty)
+                                || lty.kind.tag() == MirTypeKind.MtText.tag()
+                                || (lty.kind.tag() == MirTypeKind.MtEnum.tag() && lty.name == "Option"
+                                && lty.elem_name.is_empty() && self.pod_slot_count(a0_ty) == 0)
+                            if !st_ok {
+                                return Err(
+                                    "freestanding --no-runtime forbids non-POD local `" ++ f.locals[lid].name
+                                    ++ ": " ++ lty.name ++ "` in `" ++ f.name ++ "`"
+                                )
+                            }
+                        }
+                    }
+                    ii = mir_inc(ii)
+                }
+                bi = mir_inc(bi)
+            }
+            checked_fns = mir_inc(checked_fns)
+            fi = mir_inc(fi)
+        }
+        Ok(checked_fns)
     }
 }

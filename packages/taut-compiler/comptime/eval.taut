@@ -542,9 +542,9 @@ impl ComptimeEvaluator {
         match e.kind {
             ExInt => {
                 let iv = parse_int_lit_text(e.text)
-                let bits = int_lit_bit_width(e.text)
                 let is_uns = int_lit_is_unsigned(e.text)
                 let is_ptr = int_lit_is_ptr_width(e.text)
+                let bits = if is_ptr { self.ctx.target.pointer_width } else { int_lit_bit_width(e.text) }
                 CtFlow.ok(self.heap.alloc_int_typed(iv, bits, is_uns, is_ptr))
             }
             ExFloat => {
@@ -782,12 +782,48 @@ impl ComptimeEvaluator {
                 let ln = self.heap.get(lf.val)
                 let idx = self.heap.get(rf.val).int_val
                 if ln.kind.tag() == CtValKind.CvList.tag() || ln.kind.tag() == CtValKind.CvTuple.tag() {
+                    let rn = self.heap.get(rf.val)
+                    if ln.kind.tag() == CtValKind.CvList.tag() && rn.kind.tag() == CtValKind.CvList.tag() {
+                        if len(rn.items) == 0 {
+                            return CtFlow.ok(self.heap.alloc_list([]))
+                        }
+                        let lo = self.heap.get(rn.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(rn.items[len(rn.items) - 1]).int_val)
+                        let n = len(ln.items)
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        var sliced List[CtValId] = []
+                        var li = c_lo
+                        while li < c_hi && li < len(ln.items) {
+                            sliced.push(ln.items[li])
+                            li = ct_step_inc(li)
+                        }
+                        return CtFlow.ok(self.heap.alloc_list(sliced))
+                    }
                     if idx >= 0 && idx < len(ln.items) {
                         return CtFlow.ok(ln.items[idx])
                     }
                     return CtFlow.fail(ComptimeError.eval_err("list index out of bounds in comptime", e.span))
                 }
                 if ln.kind.tag() == CtValKind.CvBytes.tag() {
+                    let rn = self.heap.get(rf.val)
+                    if rn.kind.tag() == CtValKind.CvList.tag() {
+                        if len(rn.items) == 0 {
+                            return CtFlow.ok(self.heap.alloc_bytes([]))
+                        }
+                        let lo = self.heap.get(rn.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(rn.items[len(rn.items) - 1]).int_val)
+                        let n = len(ln.bytes_val)
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        var sliced List[Int] = []
+                        var bi = c_lo
+                        while bi < c_hi && bi < len(ln.bytes_val) {
+                            sliced.push(ln.bytes_val[bi])
+                            bi = ct_step_inc(bi)
+                        }
+                        return CtFlow.ok(self.heap.alloc_bytes(sliced))
+                    }
                     if idx >= 0 && idx < len(ln.bytes_val) {
                         return CtFlow.ok(self.heap.alloc_int(ln.bytes_val[idx]))
                     }
@@ -835,6 +871,17 @@ impl ComptimeEvaluator {
                 if ln.kind.tag() == CtValKind.CvText.tag() {
                     let c_hi = if hi < 0 { 0 } else if hi > ln.text_val.len() { ln.text_val.len() } else { hi }
                     return CtFlow.ok(self.heap.alloc_text(ln.text_val[0..c_hi]))
+                }
+                if ln.kind.tag() == CtValKind.CvBytes.tag() {
+                    let n = len(ln.bytes_val)
+                    let c_hi = if hi < 0 { 0 } else if hi > n { n } else { hi }
+                    var sliced List[Int] = []
+                    var bi = 0
+                    while bi < c_hi && bi < len(ln.bytes_val) {
+                        sliced.push(ln.bytes_val[bi])
+                        bi = ct_step_inc(bi)
+                    }
+                    return CtFlow.ok(self.heap.alloc_bytes(sliced))
                 }
                 var out List[CtValId] = []
                 var i = 0
@@ -1158,9 +1205,17 @@ impl ComptimeEvaluator {
                 } else if bty == "UInt64" {
                     res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, false))
                 } else if bty == "USize" {
-                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, true))
+                    let pbits = self.ctx.target.pointer_width
+                    match check_narrow_int_range(rn.int_val, pbits, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_typed(v, pbits, true, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
                 } else if bty == "ISize" {
-                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, false, true))
+                    let pbits = self.ctx.target.pointer_width
+                    match check_narrow_int_range(rn.int_val, pbits, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_typed(v, pbits, false, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
                 } else if bty == "Int8" {
                     match check_narrow_int_range(rn.int_val, 8, false, sp) {
                         Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 8, false)) }
@@ -1197,14 +1252,11 @@ impl ComptimeEvaluator {
                 Some(le) => {
                     if le.kind.tag() == syntax.ExprKind.ExIdent.tag()
                         || le.kind.tag() == syntax.ExprKind.ExField.tag() {
-                        let tq = if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                            le.text
-                        } else {
-                            self.ctx.expr_to_str(e.lhs)
-                        }
-                        let troot = match tq.find(".") {
-                            Some(dot) => tq[0..dot]
-                            None => tq
+                        let tq = expr_type_reflection_name(self.ctx.arena, e.lhs)
+                        let (tq_head, _) = split_generic_type_parts(tq)
+                        let troot = match tq_head.find(".") {
+                            Some(dot) => tq_head[0..dot]
+                            None => tq_head
                         }
                         if list_contains_name(self.runtime_locals, troot) {
                             return CtFlow.fail(ComptimeError.eval_err(

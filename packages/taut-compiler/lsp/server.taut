@@ -171,6 +171,12 @@ impl LspServer {
         caps.put("documentSymbolProvider", json.JBool(true))
         caps.put("hoverProvider", json.JBool(true))
         caps.put("definitionProvider", json.JBool(true))
+        var trig = json.JsonValue.array()
+        trig.append(json.JStr("("))
+        trig.append(json.JStr(","))
+        var sig_cap = json.JsonValue.object()
+        sig_cap.put("triggerCharacters", trig)
+        caps.put("signatureHelpProvider", sig_cap)
         caps.put("documentFormattingProvider", json.JBool(true))
         var info = json.JsonValue.object()
         info.put("name", json.JStr("taut-lsp-pure"))
@@ -398,6 +404,23 @@ impl LspServer {
                         empty.put("goals", json.JsonValue.array())
                         empty
                     }
+                }
+                match id_opt {
+                    Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }
+                    None => {}
+                }
+            }
+            MSignatureHelp => {
+                let res = match LspServer.extract_uri_and_pos(params) {
+                    Some(up) => {
+                        let idx = self.find_doc_idx(up.0)
+                        if idx >= 0 && idx < len(self.docs) {
+                            DocAnalyzer.signature_help_json(self.docs[idx], up.1, self.docs, self.workspace)
+                        } else {
+                            json.JsonValue.null()
+                        }
+                    }
+                    None => json.JsonValue.null()
                 }
                 match id_opt {
                     Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }

@@ -364,7 +364,7 @@ pub pure fn api_sort_texts(xs List[Text]) List[Text] {
             let right_end = api_add_clamp(mid, width, n)
             var l = i
             var r = mid
-            while l < mid && r < right_end {
+            while l < mid && r < right_end && l < a.len() && r < a.len() {
                 if a[l] <= a[r] {
                     b.push(a[l])
                     l = api_step_inc(l)
@@ -373,11 +373,11 @@ pub pure fn api_sort_texts(xs List[Text]) List[Text] {
                     r = api_step_inc(r)
                 }
             }
-            while l < mid {
+            while l < mid && l < a.len() {
                 b.push(a[l])
                 l = api_step_inc(l)
             }
-            while r < right_end {
+            while r < right_end && r < a.len() {
                 b.push(a[r])
                 r = api_step_inc(r)
             }
@@ -412,7 +412,7 @@ pub pure fn api_sort_entries_by_line(xs List[ApiEntry]) List[ApiEntry] {
             let right_end = api_add_clamp(mid, width, n)
             var l = i
             var r = mid
-            while l < mid && r < right_end {
+            while l < mid && r < right_end && l < a.len() && r < a.len() {
                 if a[l].canonical_line <= a[r].canonical_line {
                     b.push(a[l])
                     l = api_step_inc(l)
@@ -421,11 +421,11 @@ pub pure fn api_sort_entries_by_line(xs List[ApiEntry]) List[ApiEntry] {
                     r = api_step_inc(r)
                 }
             }
-            while l < mid {
+            while l < mid && l < a.len() {
                 b.push(a[l])
                 l = api_step_inc(l)
             }
-            while r < right_end {
+            while r < right_end && r < a.len() {
                 b.push(a[r])
                 r = api_step_inc(r)
             }

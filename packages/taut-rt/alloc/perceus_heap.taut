@@ -76,86 +76,86 @@ const HP_OFF_WL_INLINE Int = 384
 // Iterative `TautDropWorklist` (64-Slot Inline + Dynamic Heap Spill, O(1) Stack)
 // =========================================================================
 
-fn wl_push(hp Int, obj_p Int) {
-    if obj_p == 0 { return }
-    let len = vm_rd64(vm_ptr_add(hp, HP_OFF_WL_LEN))
+fn wl_push(hp VmRawPtr, obj_p ObjHandle) {
+    if obj_p == NULL_OBJ { return }
+    let len = vm_rd64(hp.add(HP_OFF_WL_LEN))
     if len < 0 || len >= 1048576 { return }
     if len < WL_INLINE_CAP {
-        vm_wr64(vm_ptr_add(hp, HP_OFF_WL_INLINE + len * 8), obj_p)
-        vm_wr64(vm_ptr_add(hp, HP_OFF_WL_LEN), len + 1)
+        vm_wr64(hp.add(HP_OFF_WL_INLINE + len * 8), obj_p.raw())
+        vm_wr64(hp.add(HP_OFF_WL_LEN), len + 1)
         return
     }
     let dyn_idx = len - WL_INLINE_CAP
-    var cap = vm_rd64(vm_ptr_add(hp, HP_OFF_WL_CAP))
-    var dyn_p = vm_rd64(vm_ptr_add(hp, HP_OFF_WL_DYN))
+    var cap = vm_rd64(hp.add(HP_OFF_WL_CAP))
+    var dyn_p = VmRawPtr.from_raw(vm_rd64(hp.add(HP_OFF_WL_DYN)))
     if dyn_idx >= cap {
         let new_cap = if cap < 256 { 256 } else if cap <= 524288 { cap * 2 } else { 1048576 }
         let fresh = os_aligned_alloc_zero(new_cap * 8, 64)
-        if fresh == 0 { return }
-        if dyn_p != 0 && cap > 0 && cap <= 1048576 {
+        if fresh.is_null() { return }
+        if !dyn_p.is_null() && cap > 0 && cap <= 1048576 {
             var i = 0
             while i < cap
                 invariant 0 <= i && i <= cap
             {
-                vm_wr64(vm_ptr_add(fresh, i * 8), vm_rd64(vm_ptr_add(dyn_p, i * 8)))
+                vm_wr64(fresh.add(i * 8), vm_rd64(dyn_p.add(i * 8)))
                 i = i + 1
             }
             os_aligned_free(dyn_p)
         }
         dyn_p = fresh
         cap = new_cap
-        vm_wr64(vm_ptr_add(hp, HP_OFF_WL_DYN), dyn_p)
-        vm_wr64(vm_ptr_add(hp, HP_OFF_WL_CAP), cap)
+        vm_wr64(hp.add(HP_OFF_WL_DYN), dyn_p.to_raw())
+        vm_wr64(hp.add(HP_OFF_WL_CAP), cap)
     }
-    if dyn_p != 0 && dyn_idx >= 0 && dyn_idx < cap {
-        vm_wr64(vm_ptr_add(dyn_p, dyn_idx * 8), obj_p)
-        vm_wr64(vm_ptr_add(hp, HP_OFF_WL_LEN), len + 1)
+    if !dyn_p.is_null() && dyn_idx >= 0 && dyn_idx < cap {
+        vm_wr64(dyn_p.add(dyn_idx * 8), obj_p.raw())
+        vm_wr64(hp.add(HP_OFF_WL_LEN), len + 1)
     }
 }
 
-fn wl_pop(hp Int) Int {
-    let len = vm_rd64(vm_ptr_add(hp, HP_OFF_WL_LEN))
-    if len <= 0 || len > 1048576 { return 0 }
+fn wl_pop(hp VmRawPtr) ObjHandle {
+    let len = vm_rd64(hp.add(HP_OFF_WL_LEN))
+    if len <= 0 || len > 1048576 { return NULL_OBJ }
     let idx = len - 1
-    vm_wr64(vm_ptr_add(hp, HP_OFF_WL_LEN), idx)
+    vm_wr64(hp.add(HP_OFF_WL_LEN), idx)
     if idx < WL_INLINE_CAP {
-        return vm_rd64(vm_ptr_add(hp, HP_OFF_WL_INLINE + idx * 8))
+        return ObjHandle.from(vm_rd64(hp.add(HP_OFF_WL_INLINE + idx * 8)))
     }
-    let dyn_p = vm_rd64(vm_ptr_add(hp, HP_OFF_WL_DYN))
+    let dyn_p = VmRawPtr.from_raw(vm_rd64(hp.add(HP_OFF_WL_DYN)))
     let dyn_idx = idx - WL_INLINE_CAP
-    if dyn_p != 0 && dyn_idx >= 0 && dyn_idx < 1048576 {
-        return vm_rd64(vm_ptr_add(dyn_p, dyn_idx * 8))
+    if !dyn_p.is_null() && dyn_idx >= 0 && dyn_idx < 1048576 {
+        return ObjHandle.from(vm_rd64(dyn_p.add(dyn_idx * 8)))
     }
-    0
+    NULL_OBJ
 }
 
-fn imm_roots_record(hp Int, obj_p Int) {
-    let len = vm_rd64(vm_ptr_add(hp, HP_OFF_IMM_LEN))
+fn imm_roots_record(hp VmRawPtr, obj_p ObjHandle) {
+    let len = vm_rd64(hp.add(HP_OFF_IMM_LEN))
     if len < 0 || len >= 1048576 { return }
-    var cap = vm_rd64(vm_ptr_add(hp, HP_OFF_IMM_CAP))
-    var ptr = vm_rd64(vm_ptr_add(hp, HP_OFF_IMM_PTR))
+    var cap = vm_rd64(hp.add(HP_OFF_IMM_CAP))
+    var ptr = VmRawPtr.from_raw(vm_rd64(hp.add(HP_OFF_IMM_PTR)))
     if len >= cap {
         let new_cap = if cap < 64 { 64 } else if cap <= 524288 { cap * 2 } else { 1048576 }
         let fresh = os_aligned_alloc_zero(new_cap * 8, 64)
-        if fresh == 0 { return }
-        if ptr != 0 && cap > 0 && cap <= 1048576 {
+        if fresh.is_null() { return }
+        if !ptr.is_null() && cap > 0 && cap <= 1048576 {
             var i = 0
             while i < cap
                 invariant 0 <= i && i <= cap
             {
-                vm_wr64(vm_ptr_add(fresh, i * 8), vm_rd64(vm_ptr_add(ptr, i * 8)))
+                vm_wr64(fresh.add(i * 8), vm_rd64(ptr.add(i * 8)))
                 i = i + 1
             }
             os_aligned_free(ptr)
         }
         ptr = fresh
         cap = new_cap
-        vm_wr64(vm_ptr_add(hp, HP_OFF_IMM_PTR), ptr)
-        vm_wr64(vm_ptr_add(hp, HP_OFF_IMM_CAP), cap)
+        vm_wr64(hp.add(HP_OFF_IMM_PTR), ptr.to_raw())
+        vm_wr64(hp.add(HP_OFF_IMM_CAP), cap)
     }
-    if ptr != 0 && len < cap {
-        vm_wr64(vm_ptr_add(ptr, len * 8), obj_p)
-        vm_wr64(vm_ptr_add(hp, HP_OFF_IMM_LEN), len + 1)
+    if !ptr.is_null() && len < cap {
+        vm_wr64(ptr.add(len * 8), obj_p.raw())
+        vm_wr64(hp.add(HP_OFF_IMM_LEN), len + 1)
     }
 }
 
@@ -182,25 +182,25 @@ pub pure fn obj_slot_is_rc(tag Int, mask Int, slot_idx Int) Bool
 pub fn obj_get_field(obj ObjHandle, idx Int) Int
     requires 0 <= idx && idx < 1048576
 {
-    let p = obj.raw()
-    if p == 0 { return 0 }
-    vm_rd64(vm_ptr_add(p, OBJ_OFF_FIELDS + idx * 8))
+    let p = VmRawPtr.from_raw(obj.raw())
+    if p.is_null() { return 0 }
+    vm_rd64(p.add(OBJ_OFF_FIELDS + idx * 8))
 }
 
 @mem.no_heap
 pub fn obj_set_field(obj ObjHandle, idx Int, val Int)
     requires 0 <= idx && idx < 1048576
 {
-    let p = obj.raw()
-    if p == 0 { return }
-    vm_wr64(vm_ptr_add(p, OBJ_OFF_FIELDS + idx * 8), val)
+    let p = VmRawPtr.from_raw(obj.raw())
+    if p.is_null() { return }
+    vm_wr64(p.add(OBJ_OFF_FIELDS + idx * 8), val)
 }
 
 @mem.no_heap
 pub fn obj_rc_value(obj ObjHandle) Int {
-    let p = obj.raw()
-    if p == 0 { return 0 }
-    unsafe { atomic_load_raw(vm_ptr_add(p, OBJ_OFF_RC).as(MutPtr[Int]), 1) }
+    let p = VmRawPtr.from_raw(obj.raw())
+    if p.is_null() { return 0 }
+    unsafe { atomic_load_raw(p.add(OBJ_OFF_RC).as_mut_i64(), 1) }
 }
 
 @mem.no_heap
@@ -226,16 +226,16 @@ pub fn obj_is_unique(obj ObjHandle) Bool {
 /// Returns the properly aligned payload pointer for both standard and `DEF-59` over-aligned cstructs!
 @mem.no_heap
 pub fn obj_cstruct_data_ptr(obj ObjHandle) Int {
-    let p = obj.raw()
-    if p == 0 { return 0 }
-    let tag = vm_rd64(vm_ptr_add(p, OBJ_OFF_TAG))
-    let base = vm_ptr_add(p, OBJ_OFF_FIELDS)
+    let p = VmRawPtr.from_raw(obj.raw())
+    if p.is_null() { return 0 }
+    let tag = vm_rd64(p.add(OBJ_OFF_TAG))
+    let base = p.add(OBJ_OFF_FIELDS)
     if tag == TAG_CSTRUCT_ALIGNED {
-        let meta = vm_rd64(vm_ptr_add(p, OBJ_OFF_MASK))
+        let meta = vm_rd64(p.add(OBJ_OFF_MASK))
         let pad = meta & 255
-        return vm_ptr_add(base, pad)
+        return base.add(pad).to_raw()
     }
-    base
+    base.to_raw()
 }
 
 // =========================================================================
@@ -286,98 +286,98 @@ impl PerceusHeap {
 
 pub fn heap_new(freelist_max_cap AllocCap) HeapId {
     let hp = os_aligned_alloc_zero(896, 64)
-    if hp == 0 { return NULL_HEAP }
-    vm_wr64(vm_ptr_add(hp, HP_OFF_MAX_CAP), freelist_max_cap.raw())
-    HeapId.from(hp)
+    if hp.is_null() { return NULL_HEAP }
+    vm_wr64(hp.add(HP_OFF_MAX_CAP), freelist_max_cap.raw())
+    HeapId.from(hp.to_raw())
 }
 
 pub fn heap_live_objects(id HeapId) Int {
-    let hp = id.raw()
-    if hp == 0 { return 0 }
-    unsafe { atomic_load_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1) }
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() { return 0 }
+    unsafe { atomic_load_raw(hp.add(HP_OFF_LIVE).as_mut_i64(), 1) }
 }
 
 pub fn heap_immortal_objects(id HeapId) Int {
-    let hp = id.raw()
-    if hp == 0 { return 0 }
-    unsafe { atomic_load_raw(vm_ptr_add(hp, HP_OFF_IMM).as(MutPtr[Int]), 1) }
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() { return 0 }
+    unsafe { atomic_load_raw(hp.add(HP_OFF_IMM).as_mut_i64(), 1) }
 }
 
 pub fn heap_reuse_hits(id HeapId) Int {
-    let hp = id.raw()
-    if hp == 0 { return 0 }
-    vm_rd64(vm_ptr_add(hp, HP_OFF_HITS))
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() { return 0 }
+    vm_rd64(hp.add(HP_OFF_HITS))
 }
 
 pub fn heap_freelist_len(id HeapId, cap AllocCap) Int {
-    let hp = id.raw()
-    if hp == 0 { return 0 }
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() { return 0 }
     let c = cap.raw()
-    vm_rd64(vm_ptr_add(hp, HP_OFF_BLEN + c * 8))
+    vm_rd64(hp.add(HP_OFF_BLEN + c * 8))
 }
 
 pub fn heap_alloc(id HeapId, tag Int, len Int, req_cap Int, rc_mask Int) ObjHandle {
-    let hp = id.raw()
-    if hp == 0 { return NULL_OBJ }
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() { return NULL_OBJ }
     let cap = if req_cap < 1 { 1 } else if req_cap > 8388600 { 8388600 } else { req_cap }
-    let max_cap = vm_rd64(vm_ptr_add(hp, HP_OFF_MAX_CAP))
-    var obj_p = 0
+    let max_cap = vm_rd64(hp.add(HP_OFF_MAX_CAP))
+    var obj_p = VmRawPtr.null()
 
     // Fast path: pop from per-capacity TLS freelist if enabled (`max_cap > 0`)
     if tag != TAG_CSTRUCT_ALIGNED && cap >= 1 && cap <= max_cap && cap < FREELIST_BUCKETS {
-        let head_addr = vm_ptr_add(hp, HP_OFF_BHEAD + cap * 8)
-        let len_addr = vm_ptr_add(hp, HP_OFF_BLEN + cap * 8)
-        let head = vm_rd64(head_addr)
-        if head != 0 {
-            let nxt = vm_rd64(vm_ptr_add(head, OBJ_OFF_FIELDS))
+        let head_addr = hp.add(HP_OFF_BHEAD + cap * 8)
+        let len_addr = hp.add(HP_OFF_BLEN + cap * 8)
+        let head = VmRawPtr.from_raw(vm_rd64(head_addr))
+        if !head.is_null() {
+            let nxt = vm_rd64(head.add(OBJ_OFF_FIELDS))
             vm_wr64(head_addr, nxt)
             let bl = vm_rd64(len_addr)
             vm_wr64(len_addr, if bl > 0 { bl - 1 } else { 0 })
-            let hits = vm_rd64(vm_ptr_add(hp, HP_OFF_HITS))
-            if hits < 1073741824 { vm_wr64(vm_ptr_add(hp, HP_OFF_HITS), hits + 1) }
-            vm_zero_words(vm_ptr_add(head, OBJ_OFF_FIELDS), cap)
+            let hits = vm_rd64(hp.add(HP_OFF_HITS))
+            if hits < 1073741824 { vm_wr64(hp.add(HP_OFF_HITS), hits + 1) }
+            vm_zero_words(head.add(OBJ_OFF_FIELDS), cap)
             obj_p = head
         }
     }
 
-    if obj_p == 0 {
+    if obj_p.is_null() {
         let bytes = OBJ_OFF_FIELDS + cap * 8
         obj_p = os_aligned_alloc_zero(bytes, 16)
-        if obj_p == 0 { return NULL_OBJ }
+        if obj_p.is_null() { return NULL_OBJ }
     }
 
-    unsafe { atomic_store_raw(vm_ptr_add(obj_p, OBJ_OFF_RC).as(MutPtr[Int]), 1, 2) }
-    vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_TAG), tag)
-    vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_LEN), len)
-    vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_CAP), cap)
-    vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_MASK), rc_mask)
-    discard unsafe { atomic_fetch_add_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
-    ObjHandle.from(obj_p)
+    unsafe { atomic_store_raw(obj_p.add(OBJ_OFF_RC).as_mut_i64(), 1, 2) }
+    vm_wr64(obj_p.add(OBJ_OFF_TAG), tag)
+    vm_wr64(obj_p.add(OBJ_OFF_LEN), len)
+    vm_wr64(obj_p.add(OBJ_OFF_CAP), cap)
+    vm_wr64(obj_p.add(OBJ_OFF_MASK), rc_mask)
+    discard unsafe { atomic_fetch_add_raw(hp.add(HP_OFF_LIVE).as_mut_i64(), 1, 0) }
+    ObjHandle.from(obj_p.to_raw())
 }
 
 /// Allocates a `DEF-59` over-aligned C-struct (`align in {8, 16, 32, 64}`) whose
 /// `obj_cstruct_data_ptr(obj)` is mathematically guaranteed `addr % align == 0`.
 pub fn heap_alloc_cstruct_aligned(id HeapId, byte_size Int, req_align Int) ObjHandle {
-    let hp = id.raw()
-    if hp == 0 || byte_size < 0 || byte_size > 16777216 { return NULL_OBJ }
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() || byte_size < 0 || byte_size > 16777216 { return NULL_OBJ }
     let align = if req_align == 64 { 64 } else if req_align == 32 { 32 } else if req_align == 16 { 16 } else { 8 }
     let words = vm_cstruct_aligned_words(byte_size, align)
     let obj = heap_alloc(id, TAG_CSTRUCT_ALIGNED, byte_size, words, 0)
-    let p = obj.raw()
-    if p == 0 { return NULL_OBJ }
-    let fields_addr = vm_ptr_add(p, OBJ_OFF_FIELDS)
+    let p = VmRawPtr.from_raw(obj.raw())
+    if p.is_null() { return NULL_OBJ }
+    let fields_addr = p.add(OBJ_OFF_FIELDS).to_raw()
     let mask = align - 1
     let rem = fields_addr & mask
     let pad = if rem == 0 { 0 } else { align - rem }
     let meta = pad | (align << 32)
-    vm_wr64(vm_ptr_add(p, OBJ_OFF_MASK), meta)
+    vm_wr64(p.add(OBJ_OFF_MASK), meta)
     obj
 }
 
 pub fn heap_rc_inc(obj ObjHandle) ObjHandle {
-    let p = obj.raw()
-    if p == 0 { return obj }
-    let rc_ptr = vm_ptr_add(p, OBJ_OFF_RC).as(MutPtr[Int])
+    let p = VmRawPtr.from_raw(obj.raw())
+    if p.is_null() { return obj }
+    let rc_ptr = p.add(OBJ_OFF_RC).as_mut_i64()
     let r = unsafe { atomic_load_raw(rc_ptr, 0) }
     // Immortal (-3), Arena (-2), Static (-1), Freed (0): zero-contention no-op!
     if r <= 0 { return obj }
@@ -385,49 +385,51 @@ pub fn heap_rc_inc(obj ObjHandle) ObjHandle {
     obj
 }
 
-fn heap_recycle_or_free(hp Int, obj_p Int) {
-    let tag = vm_rd64(vm_ptr_add(obj_p, OBJ_OFF_TAG))
-    let cap = vm_rd64(vm_ptr_add(obj_p, OBJ_OFF_CAP))
-    let max_cap = vm_rd64(vm_ptr_add(hp, HP_OFF_MAX_CAP))
+fn heap_recycle_or_free(hp VmRawPtr, obj_p ObjHandle) {
+    let op = VmRawPtr.from_raw(obj_p.raw())
+    let tag = vm_rd64(op.add(OBJ_OFF_TAG))
+    let cap = vm_rd64(op.add(OBJ_OFF_CAP))
+    let max_cap = vm_rd64(hp.add(HP_OFF_MAX_CAP))
     if tag != TAG_CSTRUCT_ALIGNED && cap >= 1 && cap <= max_cap && cap < FREELIST_BUCKETS {
-        let len_addr = vm_ptr_add(hp, HP_OFF_BLEN + cap * 8)
+        let len_addr = hp.add(HP_OFF_BLEN + cap * 8)
         let bl = vm_rd64(len_addr)
         if bl >= 0 && bl < FREELIST_LIMIT {
-            let head_addr = vm_ptr_add(hp, HP_OFF_BHEAD + cap * 8)
-            vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_FIELDS), vm_rd64(head_addr))
-            vm_wr64(head_addr, obj_p)
+            let head_addr = hp.add(HP_OFF_BHEAD + cap * 8)
+            vm_wr64(op.add(OBJ_OFF_FIELDS), vm_rd64(head_addr))
+            vm_wr64(head_addr, op.to_raw())
             vm_wr64(len_addr, bl + 1)
             return
         }
     }
-    os_aligned_free(obj_p)
+    os_aligned_free(op)
 }
 
-fn heap_free_slow_iterative(hp Int, root_p Int) {
+fn heap_free_slow_iterative(hp VmRawPtr, root_p ObjHandle) {
     wl_push(hp, root_p)
-    if vm_rd64(vm_ptr_add(hp, HP_OFF_DRAIN)) != 0 { return }
-    vm_wr64(vm_ptr_add(hp, HP_OFF_DRAIN), 1)
-    while vm_rd64(vm_ptr_add(hp, HP_OFF_WL_LEN)) > 0 {
+    if vm_rd64(hp.add(HP_OFF_DRAIN)) != 0 { return }
+    vm_wr64(hp.add(HP_OFF_DRAIN), 1)
+    while vm_rd64(hp.add(HP_OFF_WL_LEN)) > 0 {
         let cur = wl_pop(hp)
-        if cur != 0 {
-            let tag = vm_rd64(vm_ptr_add(cur, OBJ_OFF_TAG))
-            let len_raw = vm_rd64(vm_ptr_add(cur, OBJ_OFF_LEN))
+        if cur != NULL_OBJ {
+            let cp = VmRawPtr.from_raw(cur.raw())
+            let tag = vm_rd64(cp.add(OBJ_OFF_TAG))
+            let len_raw = vm_rd64(cp.add(OBJ_OFF_LEN))
             let len = if len_raw > 0 && len_raw <= 1048576 { len_raw } else { 0 }
-            let mask = vm_rd64(vm_ptr_add(cur, OBJ_OFF_MASK))
+            let mask = vm_rd64(cp.add(OBJ_OFF_MASK))
             if tag != TAG_CSTRUCT && tag != TAG_CSTRUCT_ALIGNED && mask != 0 {
                 var i = 0
                 while i < len
                     invariant 0 <= i && i <= len
                 {
                     if obj_slot_is_rc(tag, mask, i) {
-                        let child = vm_rd64(vm_ptr_add(cur, OBJ_OFF_FIELDS + i * 8))
-                        if child != 0 {
-                            let c_rc_ptr = vm_ptr_add(child, OBJ_OFF_RC).as(MutPtr[Int])
+                        let child = ObjHandle.from(vm_rd64(cp.add(OBJ_OFF_FIELDS + i * 8)))
+                        if child != NULL_OBJ {
+                            let c_rc_ptr = VmRawPtr.from_raw(child.raw()).add(OBJ_OFF_RC).as_mut_i64()
                             let cr = unsafe { atomic_load_raw(c_rc_ptr, 1) }
                             if cr > 0 {
                                 let prev = unsafe { atomic_fetch_sub_raw(c_rc_ptr, 1, 4) }
                                 if prev == 1 {
-                                    discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
+                                    discard unsafe { atomic_fetch_sub_raw(hp.add(HP_OFF_LIVE).as_mut_i64(), 1, 0) }
                                     wl_push(hp, child)
                                 }
                             }
@@ -439,53 +441,53 @@ fn heap_free_slow_iterative(hp Int, root_p Int) {
             heap_recycle_or_free(hp, cur)
         }
     }
-    vm_wr64(vm_ptr_add(hp, HP_OFF_DRAIN), 0)
+    vm_wr64(hp.add(HP_OFF_DRAIN), 0)
 }
 
 pub fn heap_rc_dec(id HeapId, obj ObjHandle) {
-    let hp = id.raw()
-    let p = obj.raw()
-    if hp == 0 || p == 0 { return }
-    let rc_ptr = vm_ptr_add(p, OBJ_OFF_RC).as(MutPtr[Int])
+    let hp = VmRawPtr.from_raw(id.raw())
+    let p = VmRawPtr.from_raw(obj.raw())
+    if hp.is_null() || p.is_null() { return }
+    let rc_ptr = p.add(OBJ_OFF_RC).as_mut_i64()
     let r = unsafe { atomic_load_raw(rc_ptr, 1) }
     // Immortal (-3), Arena (-2), Static (-1), Freed (0): zero-contention no-op!
     if r <= 0 { return }
     let prev = unsafe { atomic_fetch_sub_raw(rc_ptr, 1, 4) }
     if prev == 1 {
-        discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
-        heap_free_slow_iterative(hp, p)
+        discard unsafe { atomic_fetch_sub_raw(hp.add(HP_OFF_LIVE).as_mut_i64(), 1, 0) }
+        heap_free_slow_iterative(hp, obj)
     }
 }
 
 /// Iteratively freezes `root` and all reachable RC-masked children to `TAUT_RC_IMMORTAL (-3)`
 /// (monotonic, O(1) stack, zero-contention reads forever, tracked in `imm_roots` for clean teardown).
 pub fn heap_freeze_immortal(id HeapId, root ObjHandle) ObjHandle {
-    let hp = id.raw()
-    let rp = root.raw()
-    if hp == 0 || rp == 0 { return root }
-    wl_push(hp, rp)
-    while vm_rd64(vm_ptr_add(hp, HP_OFF_WL_LEN)) > 0 {
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() || root == NULL_OBJ { return root }
+    wl_push(hp, root)
+    while vm_rd64(hp.add(HP_OFF_WL_LEN)) > 0 {
         let cur = wl_pop(hp)
-        if cur != 0 {
-            let rc_ptr = vm_ptr_add(cur, OBJ_OFF_RC).as(MutPtr[Int])
+        if cur != NULL_OBJ {
+            let cp = VmRawPtr.from_raw(cur.raw())
+            let rc_ptr = cp.add(OBJ_OFF_RC).as_mut_i64()
             let r = unsafe { atomic_load_raw(rc_ptr, 1) }
             if r > 0 {
                 if unsafe { atomic_cas_raw(rc_ptr, r, RC_IMMORTAL, 4, 1) } {
-                    discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
-                    discard unsafe { atomic_fetch_add_raw(vm_ptr_add(hp, HP_OFF_IMM).as(MutPtr[Int]), 1, 0) }
+                    discard unsafe { atomic_fetch_sub_raw(hp.add(HP_OFF_LIVE).as_mut_i64(), 1, 0) }
+                    discard unsafe { atomic_fetch_add_raw(hp.add(HP_OFF_IMM).as_mut_i64(), 1, 0) }
                     imm_roots_record(hp, cur)
-                    let tag = vm_rd64(vm_ptr_add(cur, OBJ_OFF_TAG))
-                    let len_raw = vm_rd64(vm_ptr_add(cur, OBJ_OFF_LEN))
+                    let tag = vm_rd64(cp.add(OBJ_OFF_TAG))
+                    let len_raw = vm_rd64(cp.add(OBJ_OFF_LEN))
                     let len = if len_raw > 0 && len_raw <= 1048576 { len_raw } else { 0 }
-                    let mask = vm_rd64(vm_ptr_add(cur, OBJ_OFF_MASK))
+                    let mask = vm_rd64(cp.add(OBJ_OFF_MASK))
                     if tag != TAG_CSTRUCT && tag != TAG_CSTRUCT_ALIGNED && mask != 0 {
                         var i = 0
                         while i < len
                             invariant 0 <= i && i <= len
                         {
                             if obj_slot_is_rc(tag, mask, i) {
-                                let child = vm_rd64(vm_ptr_add(cur, OBJ_OFF_FIELDS + i * 8))
-                                if child != 0 { wl_push(hp, child) }
+                                let child = ObjHandle.from(vm_rd64(cp.add(OBJ_OFF_FIELDS + i * 8)))
+                                if child != NULL_OBJ { wl_push(hp, child) }
                             }
                             i = i + 1
                         }
@@ -498,19 +500,19 @@ pub fn heap_freeze_immortal(id HeapId, root ObjHandle) ObjHandle {
 }
 
 pub fn heap_destroy(id HeapId) {
-    let hp = id.raw()
-    if hp == 0 { return }
+    let hp = VmRawPtr.from_raw(id.raw())
+    if hp.is_null() { return }
     // Drain all per-capacity freelist buckets
     var c = 0
     while c < FREELIST_BUCKETS
         invariant 0 <= c && c <= FREELIST_BUCKETS
     {
-        var cur = vm_rd64(vm_ptr_add(hp, HP_OFF_BHEAD + c * 8))
+        var cur = VmRawPtr.from_raw(vm_rd64(hp.add(HP_OFF_BHEAD + c * 8)))
         var steps = 0
-        while cur != 0 && steps < 4096
+        while !cur.is_null() && steps < 4096
             invariant 0 <= steps && steps <= 4096
         {
-            let nxt = vm_rd64(vm_ptr_add(cur, OBJ_OFF_FIELDS))
+            let nxt = VmRawPtr.from_raw(vm_rd64(cur.add(OBJ_OFF_FIELDS)))
             os_aligned_free(cur)
             cur = nxt
             steps = steps + 1
@@ -518,19 +520,19 @@ pub fn heap_destroy(id HeapId) {
         c = c + 1
     }
     // Free tracked immortalized objects on explicit heap teardown (0 ASan/LSan leaks!)
-    let imm_ptr = vm_rd64(vm_ptr_add(hp, HP_OFF_IMM_PTR))
-    let imm_len_raw = vm_rd64(vm_ptr_add(hp, HP_OFF_IMM_LEN))
+    let imm_ptr = VmRawPtr.from_raw(vm_rd64(hp.add(HP_OFF_IMM_PTR)))
+    let imm_len_raw = vm_rd64(hp.add(HP_OFF_IMM_LEN))
     let imm_len = if imm_len_raw > 0 && imm_len_raw <= 1048576 { imm_len_raw } else { 0 }
-    if imm_ptr != 0 {
+    if !imm_ptr.is_null() {
         var i = 0
         while i < imm_len
             invariant 0 <= i && i <= imm_len
         {
-            os_aligned_free(vm_rd64(vm_ptr_add(imm_ptr, i * 8)))
+            os_aligned_free(VmRawPtr.from_raw(vm_rd64(imm_ptr.add(i * 8))))
             i = i + 1
         }
         os_aligned_free(imm_ptr)
     }
-    os_aligned_free(vm_rd64(vm_ptr_add(hp, HP_OFF_WL_DYN)))
+    os_aligned_free(VmRawPtr.from_raw(vm_rd64(hp.add(HP_OFF_WL_DYN))))
     os_aligned_free(hp)
 }

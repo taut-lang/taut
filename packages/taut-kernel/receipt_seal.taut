@@ -526,6 +526,18 @@ impl ReceiptSealVerifier {
             }
             None => {}
         }
+        match cur.get("surfaces") {
+            Some(sv) => {
+                if json_is_object(sv) {
+                    let s_str = match ReceiptSurfacesCanon.canon_surfaces(sv) {
+                        Ok(c) => c
+                        Err(_) => serde_rewrite_fallback_str(sv.stringify())
+                    }
+                    cur = cur.set("surfaces_sha256", json.JStr(crypto.crypto_sha256_hex(s_str)))
+                }
+            }
+            None => {}
+        }
         let outer = ReceiptSealVerifier.compute_outer_sha256(cur)
         cur.set("receipt_sha256", json.JStr(outer))
     }
@@ -683,6 +695,42 @@ impl ReceiptSealVerifier {
                     if !crypto.ct_eq(pe_sha, crypto.crypto_sha256_hex(canon_pe)) {
                         return CheckResult.tampered("`property_endpoints_sha256` mismatch")
                     }
+                }
+            }
+        }
+
+        // Verify `surfaces_sha256` <-> `surfaces` symmetrically when present (`taut-receipt-v2`)
+        var surf_sha_opt Option[Text] = None
+        match root.get("surfaces_sha256") {
+            Some(v) => {
+                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`surfaces_sha256` must be string")
+                if s.len() > 0 {
+                    if !is_lower_hex_digest(s) { return CheckResult.tampered("malformed `surfaces_sha256` digest") }
+                    surf_sha_opt = Some(s)
+                }
+            }
+            None => {}
+        }
+        match root.get("surfaces") {
+            None => {
+                if surf_sha_opt.is_some() {
+                    return CheckResult.tampered("`surfaces_sha256` present without `surfaces`")
+                }
+            }
+            Some(sv) => {
+                let surf_sha = surf_sha_opt ?? return CheckResult.tampered("`surfaces` missing `surfaces_sha256` seal")
+                let canon_sv = match ReceiptSurfacesCanon.canon_surfaces(sv) {
+                    Ok(c) => c
+                    Err(e) => {
+                        return if e.code == DigestMismatch {
+                            CheckResult.tampered(e.detail)
+                        } else {
+                            CheckResult.rejected(e.code, e.detail)
+                        }
+                    }
+                }
+                if !crypto.ct_eq(surf_sha, crypto.crypto_sha256_hex(canon_sv)) {
+                    return CheckResult.tampered("`surfaces_sha256` does not match canonical `surfaces`")
                 }
             }
         }

@@ -1,0 +1,29 @@
+# D-86: Algebraic Integer Types (`Wrapping[T]`, `Saturating[T]`, `ModInt[P]`) & `FromIntLit` Contextual Literals
+pkg std.core, fn is_prime(n Int) Bool pure #d86-algebraic-nums
+pkg std.core, impl Pod for ModInt[P] #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) add[P: Int](self, other ModInt[P]) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) div[P: Int](self, other ModInt[P]) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) inv[P: Int](self) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) mul[P: Int](self, other ModInt[P]) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) neg[P: Int](self) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) new[P: Int](v Int) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) pow[P: Int](self, exp NonNegative[Int]) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) raw[P: Int](self) Int pure ensures result >= 0 #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) sub[P: Int](self, other ModInt[P]) ModInt[P] pure #d86-algebraic-nums
+pkg std.core, method (ModInt[P]) try_from[P: Int](v Int) Option[ModInt[P]] pure #d86-algebraic-nums
+pkg std.core, method (Saturating[T]) new[T: Integer](v T) Saturating[T] pure #d86-algebraic-nums
+pkg std.core, method (Saturating[T]) raw[T: Integer](self) T pure #d86-algebraic-nums
+pkg std.core, method (Wrapping[T]) from_bits[T: Integer](v T) Wrapping[T] pure #d86-algebraic-nums
+pkg std.core, method (Wrapping[T]) new[T: Integer](v T) Wrapping[T] pure #d86-algebraic-nums
+pkg std.core, method (Wrapping[T]) raw[T: Integer](self) T pure #d86-algebraic-nums
+pkg std.core, method (Wrapping[T]) rotate_left[T: Integer + Bitwise](self, n Int) Wrapping[T] pure #d86-algebraic-nums
+pkg std.core, method (Wrapping[T]) rotate_right[T: Integer + Bitwise](self, n Int) Wrapping[T] pure #d86-algebraic-nums
+pkg std.core, record ModInt[P: Int] (opaque) where val >= 0 #d86-algebraic-nums
+pkg std.core, record Saturating[T: Integer] (opaque) #d86-algebraic-nums
+pkg std.core, record Wrapping[T: Integer] (opaque) #d86-algebraic-nums
+pkg std.core, trait FromIntLit { fn from_int_lit(v Int) Self pure } #d86-algebraic-nums
+pkg std.prelude, fn is_prime(n Int) Bool pure #d86-algebraic-nums
+pkg std.prelude, record ModInt[P: Int] (opaque) where val >= 0 #d86-algebraic-nums
+pkg std.prelude, record Saturating[T: Integer] (opaque) #d86-algebraic-nums
+pkg std.prelude, record Wrapping[T: Integer] (opaque) #d86-algebraic-nums
+pkg std.prelude, trait FromIntLit { fn from_int_lit(v Int) Self pure } #d86-algebraic-nums

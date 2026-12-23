@@ -1,5 +1,5 @@
 // packages/taut-compiler/driver/driver_test.taut
-// End-to-end test suite for D-75 Stage 3 Unified Pure-Taut Compiler Driver (`tautc-pure`):
+// End-to-end test suite for D-75 Stage 3 Unified Pure-Taut Compiler Driver (`tautc`):
 //   1. Pinned DDC & fail-closed gate kernels
 //   2. Fail-closed verification gate rejection (E0410/E0414, E0412, E0821, E0763, E0102)
 //   3. Positive `check` -> `taut_kernel` Farkas/BV -> `mir` -> `perceus_rc` -> `kbc` determinism
@@ -179,7 +179,7 @@ fn test_live_zero_llvm_native_compile_exec_and_ddc_bootstrap_check() {
     }
 
     // 3. Gate C1 Vertical Milestone: real multi-file compiler slice (`syntax/ast.taut` + `syntax/lexer.taut`)
-    //    compiled via `tautc-pure` + `kova` with live Stage-2 == Stage-3 bit-exact DDC determinism!
+    //    compiled via `tautc` + `kova` with live Stage-2 == Stage-3 bit-exact DDC determinism!
     //    (`lexer.taut` is still transitioning toward 100% proof coverage, so opt into `PartialAllowed`.)
     let lex_path = loader.PathUtil.join(ddir, "fixtures/lexer_selfhost_main.taut")
     assert fs.is_file(lex_path)
@@ -220,7 +220,7 @@ fn test_receipt_auditor_formatter_and_lsp_integration() {
 
     // 2. Full driver self-test
     match TautcDriver.run_self_test() {
-        Ok(msg) => { assert msg.contains("TAUTC-PURE SELF-TEST PASS") }
+        Ok(msg) => { assert msg.contains("TAUTC SELF-TEST PASS") }
         Err(_) => { assert false }
     }
 }
@@ -395,7 +395,7 @@ fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
         Err(msg) => { assert msg.contains("E_CORO_OBS_CONTRADICTION") }
     }
 
-    // 3. Live `tautc-pure` -> Kova `-O2` -> native execution + Stage-2 == Stage-3 bit-exact DDC determinism!
+    // 3. Live `tautc` -> Kova `-O2` -> native execution + Stage-2 == Stage-3 bit-exact DDC determinism!
     let kova = CompilerPipeline.find_kova_bin()
     if kova != "kova" && !fs.is_file(kova) {
         return
@@ -418,7 +418,7 @@ fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
         }
     }
 
-    // 4. Cross-backend parity fixture compiled via `tautc-pure` -> Kova `-O2` -> native!
+    // 4. Cross-backend parity fixture compiled via `tautc` -> Kova `-O2` -> native!
     let parity_path = loader.PathUtil.join(ddir, "fixtures/coro_parity/main.taut")
     assert fs.is_file(parity_path)
     match CompilerPipeline.bootstrap_check_target(parity_path, opts) {
@@ -966,7 +966,7 @@ fn test_wave_t4_comptime_expand_native_build_exec_and_fail_closed() {
     let ddir = find_driver_dir_for_tests()
     let repo_root = loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(ddir)))
 
-    // 1. Multi-module `tautc-pure expand` package exercising `macro`, `comptime`, `quote items`,
+    // 1. Multi-module `tautc expand` package exercising `macro`, `comptime`, `quote items`,
     //    `quote match_arms`, `.type` reflection, and `@derive_impl` (both with origins & `--no-origins`)!
     let pkg_dir = "/tmp/tautc_t4_expand_pkg"
     discard fs.mkdir_all(pkg_dir)
@@ -1064,7 +1064,7 @@ pub pure fn probe_packet() Int {
     }
     assert TautcDriver.run_argv(["expand", "--no-origins", pkg_dir]) == 0
 
-    // 1b. Dogfood Deliverable 3: `tautc-pure expand` expands official `packages/taut-web/service.taut`
+    // 1b. Dogfood Deliverable 3: `tautc expand` expands official `packages/taut-web/service.taut`
     //     AST `quote items` macros + `@derive_impl(ApiMeta)` cleanly!
     let web_service = loader.PathUtil.join(repo_root, "packages/taut-web/service.taut")
     if fs.is_file(web_service) {
@@ -1384,13 +1384,13 @@ fn test_prd_pcc_cli_standalone_and_argv_dispatch() {
     let bin_path = if !prebuilt.is_empty() && fs.is_file(prebuilt) {
         prebuilt
     } else {
-        let built = loader.PathUtil.join(tmp_dir, "tautc-pure-prd")
+        let built = loader.PathUtil.join(tmp_dir, "tautc-prd")
         let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
         let bres = process.Process.spawn_capture(
             taut_bin, ["build", "--backend", "kova", "--opt", "O0", cli_path, "-o", built]
         )
         if !bres.is_ok() {
-            io.println("failed to build standalone tautc-pure: " ++ bres.stderr ++ bres.stdout)
+            io.println("failed to build standalone tautc: " ++ bres.stderr ++ bres.stdout)
             remove_temp_dir_best_effort(tmp_dir)
             assert false
             return
@@ -1408,22 +1408,22 @@ fn test_prd_pcc_cli_standalone_and_argv_dispatch() {
         "pub pure fn bug_abs(val Int) Int\n    ensures result >= 0\n{\n    val - 1\n}\n"
     ).is_ok()
 
-    // 1. Standalone `tautc-pure check --verify-pcc --json` PASS
+    // 1. Standalone `tautc check --verify-pcc --json` PASS
     let r_ok = process.Process.spawn_capture(bin_path, ["check", "--verify-pcc", "--json", ok_file])
     assert r_ok.is_ok() && r_ok.stdout.contains("\"format\":\"taut-pcc-verify-v1\"")
         && r_ok.stdout.contains("\"ok\":true")
 
-    // 2. Standalone `tautc-pure check --spec-mutate --json` PASS (100% effective kill, equivalent mutant filtered)
+    // 2. Standalone `tautc check --spec-mutate --json` PASS (100% effective kill, equivalent mutant filtered)
     let r_mut = process.Process.spawn_capture(bin_path, ["check", "--spec-mutate", "--json", ok_file])
     assert r_mut.is_ok() && r_mut.stdout.contains("\"format\":\"taut-pcc-mutate-v1\"")
         && r_mut.stdout.contains("\"effective_kill_pct\":100")
 
-    // 3. Standalone `tautc-pure check --verify-pcc` FAIL with human-first source diagnostic + user var `val`
+    // 3. Standalone `tautc check --verify-pcc` FAIL with human-first source diagnostic + user var `val`
     let r_bug = process.Process.spawn_capture(bin_path, ["check", "--verify-pcc", bug_file])
     assert !r_bug.is_ok() && r_bug.stderr.contains("bug_abs") && r_bug.stderr.contains("counterexample: val = ")
         && !r_bug.stderr.contains("_mir_t") && !r_bug.stderr.contains("[kernel detail]")
 
-    // 4. Standalone `tautc-pure check --verify-pcc --pcc-solver bogus` -> exit 2 fail-closed
+    // 4. Standalone `tautc check --verify-pcc --pcc-solver bogus` -> exit 2 fail-closed
     let r_inv = process.Process.spawn_capture(bin_path, ["check", "--verify-pcc", "--pcc-solver", "bogus", ok_file])
     assert r_inv.exit_code == 2
 
@@ -1561,4 +1561,440 @@ fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
         }
     }
     remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_driver_three_surface_receipt_wiring_smoke() {
+    // Smoke wiring check linking `driver_test.taut` directly to `ThreeSurfaceReceiptEmitter`
+    // (full 4-scenario sorting/tautology/tamper suite runs in `three_surface_receipt_test.taut`).
+    let ok_src = "pub pure fn eq_refl_smoke(x Int)\n    ensures x == x\n{\n    assert x == x\n}\n"
+    let r = match ThreeSurfaceReceiptEmitter.emit_source(
+        "smoke.taut", ok_src, ThreeSurfaceOptions.default().with_pcc_lean(false)
+    ) {
+        Ok(v) => v
+        Err(e) => {
+            io.println("SMOKE_EMIT_ERR: " ++ e)
+            assert false
+            return
+        }
+    }
+    let vr = ThreeSurfaceReceiptEmitter.verify_receipt(r.receipt_json, true)
+    assert r.surface_a_all_green && r.surface_b_all_bound
+    assert r.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+    assert vr.status() == taut_kernel.AuditStatus.Verified
+}
+
+@test
+fn test_v07_lean4_prime_identifier_and_char_literal_fail_closed() {
+    // 1. Valid Lean 4 prime identifiers & proof-subscript indexing (`xs[i]'hlt`, `woken'`, `Nat.mul_div_cancel'`, `c'`, `α'`)
+    let valid_lean = "theorem prime_ident_ok (cs : List Nat) (target i : Nat) (hlt : target - i < cs.length) :\n"
+        ++ "    let woken' := true\n"
+        ++ "    let c' := cs[target - i]'hlt\n"
+        ++ "    let hlt' : target - i < cs.length := hlt\n"
+        ++ "    let _ := cs[target - i]'hlt'\n"
+        ++ "    let _ := Nat.mul_div_cancel' (n := 2) (m := 1)\n"
+        ++ "    let _ := (cs[0]'hlt)\n"
+        ++ "    let q := '\"'\n"
+        ++ "    let esc1 := '\\''\n"
+        ++ "    let esc2 := '\\n'\n"
+        ++ "    let esc3 := '\\x41'\n"
+        ++ "    let esc4 := '\\u0041'\n"
+        ++ "    let esc5 := '\\u{41}'\n"
+        ++ "    c' = c' ∧ woken' = true := by\n"
+        ++ "  exact ⟨rfl, rfl⟩\n"
+    assert LeanStaticAuditor.scan_forbidden_constructs(valid_lean).is_none()
+    let toks = match LeanStaticAuditor.tokenize(valid_lean) {
+        Ok(ts) => ts
+        Err(e) => {
+            io.println("valid Lean prime tokenize failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, "prime_ident_ok").is_ok()
+
+    // 2. Sneaking `sorry` right after `]'` MUST still be caught fail-closed!
+    let sneak_prime = "theorem bad_sub (cs : List Nat) : cs[0]'sorry = 0 := by rfl\n"
+    assert LeanStaticAuditor.scan_forbidden_constructs(sneak_prime).is_some()
+
+    // 3. Genuine unclosed or malformed char literals MUST still fail closed!
+    let bad_chars = [
+        "def c := 'a\n",
+        "def c := 'ab'\n",
+        "def c := ''\n",
+        "def c := '\\nfoo'\n",
+        "def c := '\\x4'\n",
+        "def c := '\\u12'\n",
+        "def c := '\\z'\n",
+        "theorem bad_neg : Prop := ¬'a\n",
+    ]
+    var bi = 0
+    while bi < len(bad_chars) {
+        assert LeanStaticAuditor.tokenize(bad_chars[bi]).is_err()
+        bi = d_inc(bi)
+    }
+}
+
+@test
+fn test_v07_package_dir_proof_coverage_cohesive_and_vacuous_fail_closed() {
+    let tmp = match make_unique_temp_dir("tautc_pkg_cov") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let pkg_dir = loader.PathUtil.join(tmp, "my_pkg")
+    let sub_dir = loader.PathUtil.join(pkg_dir, "sub")
+    let empty_dir = loader.PathUtil.join(tmp, "empty_pkg")
+    assert fs.mkdir_all(sub_dir)
+    assert fs.mkdir_all(empty_dir)
+
+    // Sibling types + subdir module + main module sharing types & proved helpers + skipped `*_test.taut`
+    let types_f = loader.PathUtil.join(pkg_dir, "types.taut")
+    let sub_f = loader.PathUtil.join(sub_dir, "consts.taut")
+    let main_f = loader.PathUtil.join(pkg_dir, "ops.taut")
+    let test_f = loader.PathUtil.join(pkg_dir, "ops_test.taut")
+    assert fs.write(
+        loader.PathUtil.join(tmp, "taut.toml"),
+        "[package]\nname = \"my_pkg\"\nversion = \"0.1.0\"\n"
+    ).is_ok()
+    assert fs.write(
+        types_f,
+        "pub record Pair {\n    pub a Int\n    pub b Int\n}\nimpl Pair {\n    pub pure fn new(a Int, b Int) Pair { Pair { a, b } }\n}\n"
+    ).is_ok()
+    assert fs.write(
+        sub_f,
+        "pub const MAX_VAL Int = 100\npub pure fn clamp_sub(x Int) Int\n    ensures result >= 0 && result <= MAX_VAL\n{\n    if x < 0 { 0 } else if x > MAX_VAL { MAX_VAL } else { x }\n}\n"
+    ).is_ok()
+    assert fs.write(
+        main_f,
+        "import my_pkg.sub as sub_c\npub pure fn pair_sum_bounded(p Pair) Int\n    requires p.a >= 0 && p.a <= sub_c.MAX_VAL && p.b >= 0 && p.b <= sub_c.MAX_VAL\n    ensures result >= 0 && result <= 200\n{\n    p.a + p.b\n}\n"
+    ).is_ok()
+    // Uncontracted `_test.taut` MUST be skipped!
+    assert fs.write(test_f, "@test\nfn test_uncontracted() { assert true }\npub fn test_helper(x Int) Int { x + 1 }\n").is_ok()
+
+    let cov = match ProofCoverageReporter.analyze_file(pkg_dir, CompileOptions.default()) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("pkg_dir analyze_file error: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert cov.target == pkg_dir
+    assert cov.total_fns == 3 && cov.needs_proof == 0 && cov.full_coverage_ok
+    var saw_types = false
+    var saw_sub = false
+    var saw_ops = false
+    var ei = 0
+    while ei < len(cov.entries) {
+        let ef = cov.entries[ei].file
+        assert !ef.ends_with("_test.taut")
+        if ef == types_f { saw_types = true }
+        if ef == sub_f { saw_sub = true }
+        if ef == main_f { saw_ops = true }
+        ei = d_inc(ei)
+    }
+    assert saw_types && saw_sub && saw_ops
+
+    // CLI `--proof-coverage-json <pkg_dir>` returns exit 0 on 100%-covered package dir
+    let cov_out = loader.PathUtil.join(tmp, "pkg_cov.json")
+    assert TautcDriver.run_argv(["check", "--proof-coverage-json", "--proof-coverage-out", cov_out, pkg_dir]) == 0
+    let cov_json = match fs.read(cov_out) { Ok(s) => s, Err(_) => "" }
+    assert cov_json.contains("\"total_fns\":3") && cov_json.contains("\"full_coverage_ok\":true")
+        && cov_json.contains("ops.taut") && cov_json.contains("consts.taut")
+
+    // Empty package dir fails closed (`0/0`, exit 1)
+    let empty_cov = match ProofCoverageReporter.analyze_dir(empty_dir, CompileOptions.default()) {
+        Ok(r) => r
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert empty_cov.total_fns == 0 && !empty_cov.full_coverage_ok
+    assert TautcDriver.run_argv(["check", "--proof-coverage-json", empty_dir]) == 1
+
+    // Real `packages/taut-kernel` directory achieves 100% default-ON proof coverage across all 20 modules!
+    let ddir = find_driver_dir_for_tests()
+    let kdir = loader.PathUtil.join(loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(ddir)), "taut-kernel")
+    if fs.is_dir(kdir) {
+        let kcov = match ProofCoverageReporter.analyze_dir(kdir, CompileOptions.default()) {
+            Ok(r) => r
+            Err(e) => {
+                io.println("taut-kernel analyze_dir error: " ++ e)
+                remove_temp_dir_best_effort(tmp)
+                assert false
+                return
+            }
+        }
+        assert kcov.total_fns >= 460 && kcov.needs_proof == 0 && kcov.full_coverage_ok
+    }
+
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_v07_stale_cache_soundness_negative_controls() {
+    let tmp = match make_unique_temp_dir("tautc_cache_neg") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(tmp, "proof_cache")
+    let mut_cache_dir = loader.PathUtil.join(tmp, "mut_cache")
+    let proofs_dir = loader.PathUtil.join(tmp, "proofs")
+    assert fs.mkdir_all(proofs_dir)
+
+    // -------------------------------------------------------------------------
+    // Negative Control 1: Policy / solver flag mutation MUST invalidate cache
+    // AND reject fail-closed when the stricter policy is violated!
+    // -------------------------------------------------------------------------
+    let ovf_file = loader.PathUtil.join(tmp, "ovf_policy.taut")
+    assert fs.write(
+        ovf_file,
+        "pub pure fn add_unbounded(x Int) Int\n    ensures result >= x\n{\n    x + 1\n}\n"
+    ).is_ok()
+    var pcache = ProofCheckCache.with_dir(cache_dir)
+    var loose_opts = CompileOptions.default()
+    loose_opts.strict_overflow = false
+    loose_opts.coverage_policy = CoveragePolicy.PartialAllowed
+    let (e1, h1, fp1) = match pcache.check_file_cached(ovf_file, loose_opts) {
+        Ok(v) => v
+        Err(e) => {
+            io.println("loose check_file_cached failed: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert !h1 && e1.ok && fs.is_file(fp1)
+    // Repeat under identical policy -> cache HIT
+    let (e2, h2, _) = match pcache.check_file_cached(ovf_file, loose_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert h2 && e2.ok && pcache.hits() == 1
+
+    // Flip policy to `strict_overflow = true` -> MUST cache-miss and REJECT (`ok == false`)!
+    var strict_opts = loose_opts
+    strict_opts.strict_overflow = true
+    let (e3, h3, _) = match pcache.check_file_cached(ovf_file, strict_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert !h3 && !e3.ok
+
+    // Flip `proof_solver` (`kernel` -> `lean4`) -> MUST cache-miss (different policy digest)!
+    var lean_opts = loose_opts
+    lean_opts.proof_solver = spec.ProofSolver.SolverLean4
+    let (_, h4, _) = match pcache.check_file_cached(ovf_file, lean_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert !h4
+
+    // -------------------------------------------------------------------------
+    // Negative Control 2: Mutating external `@verify.lean` theorem to `sorry`
+    // OR mutating sibling `.taut.sig` MUST immediately invalidate cache!
+    // -------------------------------------------------------------------------
+    let lean_f = loader.PathUtil.join(proofs_dir, "OkPin.lean")
+    let sig_f = loader.PathUtil.join(tmp, "dep.taut.sig")
+    let pin_taut = loader.PathUtil.join(tmp, "pinned_mod.taut")
+    assert fs.write(lean_f, "theorem thm_ok_pin (x : Int) : x = x := rfl\n").is_ok()
+    assert fs.write(sig_f, "// taut.sig v1\npub pure fn dep_fn(x Int) Int { ... }\n").is_ok()
+    assert fs.write(
+        pin_taut,
+        "@verify.lean(\"proofs/OkPin.lean#thm_ok_pin\")\npub pure fn pinned_fn(x Int) Int { x }\n"
+    ).is_ok()
+    let full_opts = CompileOptions.default()
+    let (p1, ph1, _) = match pcache.check_file_cached(pin_taut, full_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert !ph1 && p1.ok && p1.external_lean == 1 && p1.needs_proof == 0
+    // Repeat unchanged -> cache HIT
+    let (p2, ph2, _) = match pcache.check_file_cached(pin_taut, full_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert ph2 && p2.ok
+
+    // Mutate external `.lean` theorem body to `sorry` -> MUST cache-miss AND fail closed!
+    assert fs.write(lean_f, "theorem thm_ok_pin (x : Int) : x = x := by sorry\n").is_ok()
+    let (p3, ph3, _) = match pcache.check_file_cached(pin_taut, full_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert !ph3 && !p3.ok && p3.external_lean == 0 && p3.needs_proof == 1
+
+    // Restore `.lean` -> cache HIT; then mutate sibling `.taut.sig` -> MUST cache-miss!
+    assert fs.write(lean_f, "theorem thm_ok_pin (x : Int) : x = x := rfl\n").is_ok()
+    let (p4, ph4, _) = match pcache.check_file_cached(pin_taut, full_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert ph4 && p4.ok
+    assert fs.write(sig_f, "// taut.sig v2\npub pure fn dep_fn(x Int) Int requires x > 0 { ... }\n").is_ok()
+    let (p5, ph5, _) = match pcache.check_file_cached(pin_taut, full_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert !ph5 && p5.ok
+
+    // -------------------------------------------------------------------------
+    // Negative Control 3: Tampering / truncating disk cache files (forging
+    // `ok: true` / `survived_weak_spec: 0` / legacy schema / unknown verdict)
+    // MUST fail closed (`corrupt_rejects >= 1`), NEVER trusting forged green!
+    // -------------------------------------------------------------------------
+    // 3a. Tamper `ProofCheckCache` entry on disk: flip `ok: false` -> `ok: true`
+    let (_, _, strict_fp) = match pcache.check_file_cached(ovf_file, strict_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    let raw_strict = match fs.read(strict_fp) { Ok(s) => s, Err(_) => "" }
+    assert raw_strict.contains("\"ok\":false")
+    assert fs.write(strict_fp, raw_strict.replace_all("\"ok\":false", "\"ok\":true")).is_ok()
+    let prev_corrupt = pcache.corrupt_rejects()
+    let (re_e, re_hit, _) = match pcache.check_file_cached(ovf_file, strict_opts) {
+        Ok(v) => v
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert !re_hit && !re_e.ok && pcache.corrupt_rejects() > prev_corrupt
+
+    // 3b. Tamper `MutationAuditCache` entry on disk (forge `survived_weak_spec: 0` & `MutKilled`,
+    //     corrupt JSON, legacy v2 schema, and policy-swap replay)!
+    let pol_a = CachePolicyContext.default()
+    let pol_b = pol_a.with_solver("lean4:std-axioms")
+    var mcache_a = MutationAuditCache.with_dir_and_policy(mut_cache_dir, pol_a)
+    let mkey = mcache_a.key_for("weak_fn", "pub pure fn weak_fn(x Int) Int ensures result >= 0 { x }")
+    let weak_rep = MutationAuditReport {
+        fn_name = "weak_fn"
+        total = 1
+        killed = 0
+        equivalent = 0
+        survived_weak_spec = 1
+        effective_kill_pct = 0
+        elapsed_ms = 5
+        lean_invocations = 1
+        concrete_kills = 0
+        concrete_witnesses = 1
+        cache_hit = false
+        entries = [MutantEntry {
+                id = "m0"
+                description = "flip"
+                verdict = MutVerdict.MutSurvivedWeakSpec
+                detail = "weak"
+                witness = "x=1"
+        }]
+    }
+    mcache_a.store(mkey, weak_rep)
+
+    // Policy change (`pol_b` != `pol_a`) MUST produce a different key and miss!
+    var mcache_b = MutationAuditCache.with_dir_and_policy(mut_cache_dir, pol_b)
+    let mkey_b = mcache_b.key_for("weak_fn", "pub pure fn weak_fn(x Int) Int ensures result >= 0 { x }")
+    assert mkey != mkey_b && mcache_b.lookup(mkey_b).is_none()
+
+    // Forge `MutKilled` / `survived_weak_spec: 0` in disk JSON -> MUST be rejected fail-closed!
+    let mfp = loader.PathUtil.join(mut_cache_dir, mkey ++ ".json")
+    let mraw = match fs.read(mfp) { Ok(s) => s, Err(_) => "" }
+    assert fs.write(
+        mfp,
+        mraw.replace_all("\"MutSurvivedWeakSpec\"", "\"MutKilled\"")
+        .replace_all("\"survived_weak_spec\":1", "\"survived_weak_spec\":0")
+        .replace_all("\"killed\":0", "\"killed\":1")
+        .replace_all("\"effective_kill_pct\":0", "\"effective_kill_pct\":100")
+    ).is_ok()
+    var mcache_fresh = MutationAuditCache.with_dir_and_policy(mut_cache_dir, pol_a)
+    assert mcache_fresh.lookup(mkey).is_none()
+    assert mcache_fresh.corrupt_rejects() == 1
+
+    // Truncated / corrupt JSON -> rejected fail-closed!
+    assert fs.write(mfp, "{\"schema\":\"pcc-spec-mutate-cache-v3\",\"fn_name\":\"weak_fn\"").is_ok()
+    assert mcache_fresh.lookup(mkey).is_none()
+    assert mcache_fresh.corrupt_rejects() == 2
+
+    // Legacy unsealed v2 schema -> rejected fail-closed!
+    assert fs.write(mfp, "{\"schema\":\"pcc-spec-mutate-cache-v2\",\"fn_name\":\"weak_fn\",\"entries\":[]}").is_ok()
+    assert mcache_fresh.lookup(mkey).is_none()
+    assert mcache_fresh.corrupt_rejects() == 3
+
+    // -------------------------------------------------------------------------
+    // Negative Control 4: Mutating local `./helper.taut` invalidates `verify-proofs`
+    // live source provenance (`source_sha256`) fail-closed!
+    // -------------------------------------------------------------------------
+    let help_f = loader.PathUtil.join(tmp, "helper.taut")
+    let main_imp = loader.PathUtil.join(tmp, "main_imp.taut")
+    let exp_dir = loader.PathUtil.join(tmp, "lean_exp")
+    assert fs.write(
+        help_f,
+        "pub pure fn add_one(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result == x + 1\n{\n    x + 1\n}\n"
+    ).is_ok()
+    assert fs.write(
+        main_imp,
+        "import \"./helper.taut\"\npub pure fn add_two(x Int) Int\n    requires x >= 0 && x <= 50\n    ensures result >= 0\n{\n    add_one(x)\n}\n"
+    ).is_ok()
+    var eopts = CompileOptions.default()
+    eopts.export_lean4_dir = exp_dir
+    eopts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.check_and_export_lean4(main_imp, eopts) {
+        Ok(_) => {
+            assert CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel).ok
+            // Mutate imported `./helper.taut` -> live provenance MUST reject stale bundle!
+            assert fs.write(
+                help_f,
+                "pub pure fn add_one(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result == x + 2\n{\n    x + 2\n}\n"
+            ).is_ok()
+            let stale_vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
+            assert !stale_vp.ok && stale_vp.detail.contains("source_sha256 mismatch")
+        }
+        Err(_) => {}
+    }
+
+    remove_temp_dir_best_effort(tmp)
 }

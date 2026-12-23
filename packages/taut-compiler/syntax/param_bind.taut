@@ -1,0 +1,582 @@
+// packages/taut-compiler/syntax/param_bind.taut
+// Wave L1-Part B: One Canonical Shared Parameter Binding, Defaulting & `, *,` Keyword-Only Engine
+// (`ParamSpec + ArgList -> BindingPlan`) shared identically across:
+//   - Function calls (`verify/`, `comptime/`, `mir/`)
+//   - Generic instantiations in BOTH type & expression positions (`verify/`, `driver/sig_emit`)
+//
+// Invariants enforced by construction and formal contracts:
+//   1. Explicit call/generic arguments evaluate strictly left-to-right (`eval_order == [0..n-1]`),
+//      each explicit argument evaluated at most once and bound to at most one formal slot.
+//   2. Missing defaulted parameters evaluate strictly in declaration order (`default_eval_order`).
+//   3. Bare `, *,` and post-variadic parameters (`named_only == true`) NEVER accept positional arguments.
+//   4. Positional arguments after named arguments, unknown names, duplicate bindings, and missing
+//      required parameters fail closed with structured `BindErrorKind` diagnostics.
+
+import std.ffi
+import std.text
+
+/// Unified formal parameter kind across function `(...)` and generic `[...]` lists.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ParamKind {
+    PkValue  = 0
+    PkType   = 1
+    PkConst  = 2
+    PkEffect = 3
+}
+
+/// Canonical formal parameter descriptor shared by function calls and generic instantiations.
+pub record ParamSpec {
+    pub name        Text
+    pub kind        ParamKind
+    pub is_variadic Bool
+    pub named_only  Bool
+    pub has_default Bool
+    pub is_inout    Bool
+    pub decl_index  Int
+}
+
+/// Canonical argument descriptor at a call site `(...)` or generic argument site `[...]`.
+pub record ArgSpec {
+    pub arg_index Int
+    pub label     Option[Text]
+    pub is_spread Bool
+}
+
+/// How a formal slot in `BindingPlan` receives its value.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum SlotSourceKind {
+    SrcExplicit = 0
+    SrcPack     = 1
+    SrcDefault  = 2
+    SrcUnbound  = 3
+}
+
+/// Binding entry for one formal parameter slot `0..len(params)-1`.
+pub record SlotBinding {
+    pub formal_index Int
+    pub param_name   Text
+    pub source       SlotSourceKind
+    pub arg_index    Int
+    pub pack_indices List[Int]
+}
+
+/// Exhaustive structured error classification for parameter/argument binding.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum BindErrorKind {
+    BePosAfterNamed     = 0
+    BeUnknownName       = 1
+    BeDuplicateBinding  = 2
+    BePosIntoNamedOnly  = 3
+    BeTooManyPositional = 4
+    BeMissingRequired   = 5
+    BeInvalidSpec       = 6
+}
+
+pub record BindError {
+    pub kind       BindErrorKind
+    pub param_name Text
+    pub arg_index  Int
+    pub message    Text
+}
+
+/// Canonical output of `CallParamBinder.bind`:
+///   - `eval_order`: exact left-to-right call-site explicit argument evaluation indices `[0, 1, ..., k-1]`
+///   - `default_eval_order`: formal parameter indices of omitted defaults in strict declaration order
+///   - `slots`: length == `len(specs)`, mapping each formal parameter slot to its argument source
+pub record BindingPlan {
+    pub eval_order         List[Int]
+    pub default_eval_order List[Int]
+    pub slots              List[SlotBinding]
+}
+
+impl BindingPlan {
+    /// Returns a compact `slot_map` parallel to `slots` (`arg_index >= 0` for explicit args, `-1` otherwise).
+    pub pure fn slot_map(self) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        while i < len(self.slots) {
+            let s = self.slots[i]
+            if s.source.tag() == SlotSourceKind.SrcExplicit.tag() {
+                out.push(s.arg_index)
+            } else {
+                out.push(-1)
+            }
+            i = step_inc(i)
+        }
+        out
+    }
+
+    /// Looks up the formal slot index bound to call-site argument `arg_idx`, or `-1` if not found.
+    pub pure fn formal_slot_for_arg(self, arg_idx Int) Int {
+        var i = 0
+        while i < len(self.slots) {
+            let s = self.slots[i]
+            if s.source.tag() == SlotSourceKind.SrcExplicit.tag() && s.arg_index == arg_idx {
+                return s.formal_index
+            }
+            if s.source.tag() == SlotSourceKind.SrcPack.tag() {
+                var pi = 0
+                while pi < len(s.pack_indices) {
+                    if s.pack_indices[pi] == arg_idx {
+                        return s.formal_index
+                    }
+                    pi = step_inc(pi)
+                }
+            }
+            i = step_inc(i)
+        }
+        -1
+    }
+
+    /// Returns `true` iff this plan satisfies all structural binding soundness invariants:
+    ///   - `eval_order == [0, 1, ..., len(args) - 1]` (left-to-right, every explicit arg once)
+    ///   - `len(slots) == len(specs)` with every explicit `arg_index` assigned to at most one slot
+    ///   - `default_eval_order` strictly increasing and pointing solely to `SrcDefault` slots with `has_default`
+    ///   - zero `named_only` parameters bound to a positional (`label == None`) argument.
+    pub pure fn is_well_formed(self, specs List[ParamSpec], args List[ArgSpec]) Bool {
+        if len(self.eval_order) != len(args) || len(self.slots) != len(specs) {
+            return false
+        }
+        var ei = 0
+        while ei < len(self.eval_order) {
+            if self.eval_order[ei] != ei {
+                return false
+            }
+            ei = step_inc(ei)
+        }
+        var used = List.filled(len(args), false)
+        var si = 0
+        while si < len(self.slots) && si < len(specs) {
+            let sl = self.slots[si]
+            let sp = specs[si]
+            if sl.formal_index != si {
+                return false
+            }
+            match sl.source {
+                SlotSourceKind.SrcExplicit => {
+                    let aidx = sl.arg_index
+                    if aidx < 0 || aidx >= len(args) || aidx >= len(used) {
+                        return false
+                    }
+                    if used[aidx] {
+                        return false
+                    }
+                    used[aidx] = true
+                    if sp.named_only && args[aidx].label.is_none() {
+                        return false
+                    }
+                }
+                SlotSourceKind.SrcPack => {
+                    if !sp.is_variadic {
+                        return false
+                    }
+                    var pi = 0
+                    while pi < len(sl.pack_indices) {
+                        let ai = sl.pack_indices[pi]
+                        if ai < 0 || ai >= len(args) || ai >= len(used) {
+                            return false
+                        }
+                        if used[ai] {
+                            return false
+                        }
+                        used[ai] = true
+                        pi = step_inc(pi)
+                    }
+                }
+                SlotSourceKind.SrcDefault => {
+                    if !sp.has_default {
+                        return false
+                    }
+                }
+                SlotSourceKind.SrcUnbound => {}
+            }
+            si = step_inc(si)
+        }
+        // Every explicit arg must be consumed by exactly one slot
+        var ui = 0
+        while ui < len(used) {
+            if !used[ui] {
+                return false
+            }
+            ui = step_inc(ui)
+        }
+        // `default_eval_order` must be strictly increasing and match all `SrcDefault` slots
+        var prev_def = -1
+        var di = 0
+        while di < len(self.default_eval_order) {
+            let fidx = self.default_eval_order[di]
+            if fidx <= prev_def || fidx < 0 || fidx >= len(self.slots) {
+                return false
+            }
+            if self.slots[fidx].source.tag() != SlotSourceKind.SrcDefault.tag() {
+                return false
+            }
+            prev_def = fidx
+            di = step_inc(di)
+        }
+        true
+    }
+}
+
+pub record CallParamBinder {}
+
+impl CallParamBinder {
+    /// Builds `List[ParamSpec]` from function `ParamNode`s starting at `param_offset`
+    /// (`param_offset = 1` for instance methods skipping `self`, `0` otherwise).
+    pub pure fn from_fn_params(params List[ParamNode], param_offset Int) List[ParamSpec] {
+        let off = if param_offset < 0 { 0 } else { param_offset }
+        var out List[ParamSpec] = []
+        var saw_variadic = false
+        var i = off
+        while i < len(params) {
+            let p = params[i]
+            // C-style unnamed `...` variadic marker in `extern "C" fn`
+            let is_c_var = p.name == "..." && p.is_var
+            let is_var = p.is_var
+            let is_named_only = p.named_only || (saw_variadic && !is_var)
+            out.push(ParamSpec {
+                    name = p.name
+                    kind = ParamKind.PkValue
+                    is_variadic = is_var || is_c_var
+                    named_only = is_named_only
+                    has_default = p.has_def
+                    is_inout = p.is_inout
+                    decl_index = i - off
+            })
+            if is_var || is_c_var {
+                saw_variadic = true
+            }
+            i = step_inc(i)
+        }
+        out
+    }
+
+    /// Builds `List[ParamSpec]` from generic parameter declarations (`DeclNode.generic_params`),
+    /// falling back cleanly to `type_params` / `effect_params` if a synthetic AST lacks `generic_params`.
+    pub pure fn from_generic_params(d DeclNode) List[ParamSpec] {
+        var out List[ParamSpec] = []
+        if len(d.generic_params) > 0 {
+            var saw_variadic = false
+            var i = 0
+            while i < len(d.generic_params) {
+                let gp = d.generic_params[i]
+                let pk = match gp.kind {
+                    GenericParamKind.GpType => ParamKind.PkType
+                    GenericParamKind.GpConst => ParamKind.PkConst
+                    GenericParamKind.GpEffect => ParamKind.PkEffect
+                }
+                let is_named_only = gp.named_only || (saw_variadic && !gp.is_variadic)
+                out.push(ParamSpec {
+                        name = gp.name
+                        kind = pk
+                        is_variadic = gp.is_variadic
+                        named_only = is_named_only
+                        has_default = gp.has_def
+                        is_inout = false
+                        decl_index = i
+                })
+                if gp.is_variadic {
+                    saw_variadic = true
+                }
+                i = step_inc(i)
+            }
+            return out
+        }
+        var ti = 0
+        while ti < len(d.type_params) {
+            let nm = d.type_params[ti]
+            var is_eff = false
+            var ei = 0
+            while ei < len(d.effect_params) {
+                if d.effect_params[ei] == nm {
+                    is_eff = true
+                    break
+                }
+                ei = step_inc(ei)
+            }
+            out.push(ParamSpec {
+                    name = nm
+                    kind = if is_eff { ParamKind.PkEffect } else { ParamKind.PkType }
+                    is_variadic = false
+                    named_only = false
+                    has_default = false
+                    is_inout = false
+                    decl_index = ti
+            })
+            ti = step_inc(ti)
+        }
+        out
+    }
+
+    /// Builds `List[ArgSpec]` from function call `arg_count` + `arg_names`.
+    pub pure fn args_from_call(arg_count Int, arg_names List[Text]) List[ArgSpec] {
+        let n = if arg_count < 0 { 0 } else { arg_count }
+        var out List[ArgSpec] = []
+        var i = 0
+        while i < n {
+            let lbl = if i < len(arg_names) && !arg_names[i].is_empty() {
+                Some(arg_names[i])
+            } else {
+                None
+            }
+            out.push(ArgSpec { arg_index = i, label = lbl, is_spread = false })
+            i = step_inc(i)
+        }
+        out
+    }
+
+    /// Builds `List[ArgSpec]` from unified `List[GenericArgNode]` (both type & expr positions).
+    pub pure fn args_from_generic_args(gargs List[GenericArgNode]) List[ArgSpec] {
+        var out List[ArgSpec] = []
+        var i = 0
+        while i < len(gargs) {
+            let ga = gargs[i]
+            out.push(ArgSpec {
+                    arg_index = i
+                    label = ga.label
+                    is_spread = ga.kind.tag() == GenericArgKind.GaPackSpread.tag()
+            })
+            i = step_inc(i)
+        }
+        out
+    }
+
+    /// Core shared binding engine (`ParamSpec + ArgSpec -> BindingPlan`):
+    ///   - Resolves positional args -> variadic pack absorption -> named args -> missing defaults.
+    ///   - When `allow_unbound_for_inference == true` (generic function calls), omitted parameters
+    ///     remain `SrcUnbound` so caller-side inference runs BEFORE defaulting (Rule 2).
+    ///   - When `allow_unbound_for_inference == false` (function calls & type-position generics),
+    ///     omitted defaulted params become `SrcDefault` in strict declaration order, and omitted
+    ///     required params fail closed with `BeMissingRequired`.
+    pub pure fn bind(
+        specs List[ParamSpec],
+        args List[ArgSpec],
+        allow_unbound_for_inference Bool
+    ) Result[BindingPlan, BindError] {
+        let n_params = len(specs)
+        let n_args = len(args)
+
+        // 0. Validate spec integrity (no duplicate parameter names, at most one variadic pack)
+        var variadic_count = 0
+        var vi = 0
+        while vi < n_params {
+            let sp = specs[vi]
+            if sp.is_variadic {
+                variadic_count = step_inc(variadic_count)
+                if variadic_count > 1 {
+                    return Err(BindError {
+                            kind = BindErrorKind.BeInvalidSpec
+                            param_name = sp.name
+                            arg_index = -1
+                            message = "duplicate variadic parameter `" ++ sp.name ++ "`"
+                    })
+                }
+            }
+            var vj = 0
+            while vj < vi && vj < len(specs) {
+                if !sp.name.is_empty() && sp.name != "_" && sp.name != "..." && specs[vj].name == sp.name {
+                    return Err(BindError {
+                            kind = BindErrorKind.BeInvalidSpec
+                            param_name = sp.name
+                            arg_index = -1
+                            message = "duplicate parameter name `" ++ sp.name ++ "`"
+                    })
+                }
+                vj = step_inc(vj)
+            }
+            vi = step_inc(vi)
+        }
+
+        // Initialize empty formal slots and strict left-to-right explicit evaluation order
+        var slots List[SlotBinding] = []
+        var si = 0
+        while si < n_params {
+            slots.push(SlotBinding {
+                    formal_index = si
+                    param_name = specs[si].name
+                    source = SlotSourceKind.SrcUnbound
+                    arg_index = -1
+                    pack_indices = []
+            })
+            si = step_inc(si)
+        }
+        var eval_order List[Int] = []
+        var ei = 0
+        while ei < n_args {
+            eval_order.push(ei)
+            ei = step_inc(ei)
+        }
+
+        // 1. Bind explicit arguments in call-site order (positional -> pack absorption -> named)
+        var seen_named = false
+        var next_pos = 0
+        var pack_bound_named = List.filled(n_params, false)
+        var ai = 0
+        while ai < n_args {
+            let arg = args[ai]
+            match arg.label {
+                Some(lbl) => {
+                    seen_named = true
+                    var found = -1
+                    var pi = 0
+                    while pi < n_params {
+                        if specs[pi].name == lbl {
+                            found = pi
+                            break
+                        }
+                        pi = step_inc(pi)
+                    }
+                    if found < 0 || found >= n_params || found >= len(specs) || found >= len(slots)
+                        || found >= len(pack_bound_named) {
+                        return Err(BindError {
+                                kind = BindErrorKind.BeUnknownName
+                                param_name = lbl
+                                arg_index = ai
+                                message = "unknown named argument `" ++ lbl ++ "`"
+                        })
+                    }
+                    let target_spec = specs[found]
+                    var cur = slots[found]
+                    if target_spec.is_variadic {
+                        if pack_bound_named[found] || len(cur.pack_indices) > 0 {
+                            return Err(BindError {
+                                    kind = BindErrorKind.BeDuplicateBinding
+                                    param_name = lbl
+                                    arg_index = ai
+                                    message = "duplicate argument for variadic parameter `" ++ lbl ++ "`"
+                            })
+                        }
+                        pack_bound_named[found] = true
+                        cur.source = SlotSourceKind.SrcPack
+                        cur.pack_indices.push(ai)
+                        slots[found] = cur
+                    } else {
+                        if cur.source.tag() != SlotSourceKind.SrcUnbound.tag() {
+                            return Err(BindError {
+                                    kind = BindErrorKind.BeDuplicateBinding
+                                    param_name = lbl
+                                    arg_index = ai
+                                    message = "duplicate argument for parameter `" ++ lbl ++ "`"
+                            })
+                        }
+                        cur.source = SlotSourceKind.SrcExplicit
+                        cur.arg_index = ai
+                        slots[found] = cur
+                    }
+                }
+                None => {
+                    if seen_named {
+                        return Err(BindError {
+                                kind = BindErrorKind.BePosAfterNamed
+                                param_name = ""
+                                arg_index = ai
+                                message = "positional argument after named argument is forbidden"
+                        })
+                    }
+                    if next_pos < 0 || next_pos >= n_params || next_pos >= len(specs) || next_pos >= len(slots) {
+                        return Err(BindError {
+                                kind = BindErrorKind.BeTooManyPositional
+                                param_name = ""
+                                arg_index = ai
+                                message = "too many positional arguments (expected at most " ++ text.from_int(n_params) ++ ")"
+                        })
+                    }
+                    let target_spec = specs[next_pos]
+                    if target_spec.named_only {
+                        return Err(BindError {
+                                kind = BindErrorKind.BePosIntoNamedOnly
+                                param_name = target_spec.name
+                                arg_index = ai
+                                message = "parameter `" ++ target_spec.name ++ "` is keyword-only (after `*`); pass `" ++ target_spec.name ++ " = ...` by name"
+                        })
+                    }
+                    if target_spec.is_variadic {
+                        // Variadic pack absorbs all subsequent positional arguments!
+                        var cur = slots[next_pos]
+                        cur.source = SlotSourceKind.SrcPack
+                        cur.pack_indices.push(ai)
+                        slots[next_pos] = cur
+                    } else {
+                        var cur = slots[next_pos]
+                        if cur.source.tag() != SlotSourceKind.SrcUnbound.tag() {
+                            return Err(BindError {
+                                    kind = BindErrorKind.BeDuplicateBinding
+                                    param_name = target_spec.name
+                                    arg_index = ai
+                                    message = "duplicate argument for parameter `" ++ target_spec.name ++ "`"
+                            })
+                        }
+                        cur.source = SlotSourceKind.SrcExplicit
+                        cur.arg_index = ai
+                        slots[next_pos] = cur
+                        next_pos = step_inc(next_pos)
+                    }
+                }
+            }
+            ai = step_inc(ai)
+        }
+
+        // 2. Finalize omitted slots in STRICT declaration order
+        var default_eval_order List[Int] = []
+        var fi = 0
+        while fi < n_params && fi < len(specs) && fi < len(slots) {
+            let sp = specs[fi]
+            var sl = slots[fi]
+            if sp.is_variadic {
+                if sl.source.tag() == SlotSourceKind.SrcUnbound.tag() {
+                    sl.source = SlotSourceKind.SrcPack
+                    slots[fi] = sl
+                }
+            } else if sl.source.tag() == SlotSourceKind.SrcUnbound.tag() {
+                if !allow_unbound_for_inference {
+                    if sp.has_default {
+                        sl.source = SlotSourceKind.SrcDefault
+                        slots[fi] = sl
+                        default_eval_order.push(fi)
+                    } else {
+                        return Err(BindError {
+                                kind = BindErrorKind.BeMissingRequired
+                                param_name = sp.name
+                                arg_index = -1
+                                message = "missing required argument for parameter `" ++ sp.name ++ "`"
+                        })
+                    }
+                }
+            }
+            fi = step_inc(fi)
+        }
+
+        Ok(BindingPlan {
+                eval_order = eval_order
+                default_eval_order = default_eval_order
+                slots = slots
+        })
+    }
+
+    /// Convenience entrypoint for function/method calls (`allow_unbound_for_inference = false`).
+    pub pure fn bind_fn_call(
+        params List[ParamNode],
+        param_offset Int,
+        arg_count Int,
+        arg_names List[Text]
+    ) Result[BindingPlan, BindError] {
+        let specs = CallParamBinder.from_fn_params(params, param_offset)
+        let args = CallParamBinder.args_from_call(arg_count, arg_names)
+        CallParamBinder.bind(specs, args, false)
+    }
+
+    /// Convenience entrypoint for generic instantiations (type position: `allow_infer = false`;
+    /// expression/call position: `allow_infer = true` so inference precedes defaulting).
+    pub pure fn bind_generic_args(
+        d DeclNode,
+        gargs List[GenericArgNode],
+        allow_unbound_for_inference Bool
+    ) Result[BindingPlan, BindError] {
+        let specs = CallParamBinder.from_generic_params(d)
+        let args = CallParamBinder.args_from_generic_args(gargs)
+        CallParamBinder.bind(specs, args, allow_unbound_for_inference)
+    }
+}

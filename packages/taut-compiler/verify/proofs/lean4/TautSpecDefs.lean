@@ -2820,7 +2820,7 @@ def float_fmt_finite_exp_ok (fmt_tag : Int) (is_zero : Bool) (exp10 : Int) (sig1
   else if fmt_tag == 1 then
     if exp10 < FLT32_OVF_EXP then true
     else if exp10 > FLT32_OVF_EXP then false
-    else (sig17 < FLT32_OVF_SIG) || ((sig17 == FLT32_OVF_SIG) && (!has_tail))
+    else sig17 < FLT32_OVF_SIG
   else if fmt_tag == 2 then
     if exp10 < FLT64_OVF_EXP then true
     else if exp10 > FLT64_OVF_EXP then false

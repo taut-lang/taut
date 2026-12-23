@@ -1,6 +1,6 @@
 // packages/taut-compiler/driver/types.taut
 // Nominal @distinct IDs, checked arithmetic helpers, and canonical OOP DTOs
-// for the unified Pure-Taut compiler driver (`tautc-pure`).
+// for the unified Pure-Taut compiler driver (`tautc`).
 
 import std.ffi
 import std.text
@@ -122,7 +122,7 @@ impl PccSolver {
 // Default-ON Full Proof Coverage Policy (`Endgame #80`)
 // ============================================================================
 
-/// Closed 3-state proof-coverage policy for `tautc-pure check` and `tautc-pure build`.
+/// Closed 3-state proof-coverage policy for `tautc check` and `tautc build`.
 /// Defaults to `FullRequired` (100% proof coverage, fail-closed on gaps or vacuous `0/0`).
 /// Developers may explicitly opt out with `--allow-partial-coverage` or `--unproved`,
 /// which stamps `PartialCoverage`/`Unproved` (`full_coverage_certified=false`) into receipts.
@@ -162,6 +162,96 @@ impl CoveragePolicy {
 }
 
 // ============================================================================
+// Library / Freestanding Build Output Kind (`--lib shared|static|obj`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum BuildLibKind {
+    LibExe     = 0
+    LibShared  = 1
+    LibStatic  = 2
+    LibObj     = 3
+    LibUnknown = 4
+}
+
+impl BuildLibKind {
+    pub pure fn parse(s Text) BuildLibKind {
+        if s.match("shared" | "dylib" | "so" | "dll" | "cdylib") {
+            BuildLibKind.LibShared
+        } else if s.match("static" | "a" | "lib" | "staticlib") {
+            BuildLibKind.LibStatic
+        } else if s.match("obj" | "object" | "o") {
+            BuildLibKind.LibObj
+        } else if s.match("exe" | "bin") {
+            BuildLibKind.LibExe
+        } else {
+            BuildLibKind.LibUnknown
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_lib(self) Bool {
+        match self {
+            BuildLibKind.LibShared | BuildLibKind.LibStatic | BuildLibKind.LibObj => true
+            BuildLibKind.LibExe | BuildLibKind.LibUnknown => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            BuildLibKind.LibExe => "exe"
+            BuildLibKind.LibShared => "shared"
+            BuildLibKind.LibStatic => "static"
+            BuildLibKind.LibObj => "obj"
+            BuildLibKind.LibUnknown => "unknown"
+        }
+    }
+}
+
+// ============================================================================
+// Native Codegen Backend Selection (`--backend kova|auto`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum BuildBackend {
+    BackendKova        = 0
+    BackendUnsupported = 1
+    BackendUnknown     = 2
+}
+
+impl BuildBackend {
+    pub pure fn parse(s Text) BuildBackend {
+        if s.match("kova" | "auto") {
+            BuildBackend.BackendKova
+        } else if s.match("llvm" | "aot" | "jit" | "mir") {
+            BuildBackend.BackendUnsupported
+        } else {
+            BuildBackend.BackendUnknown
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_supported(self) Bool {
+        match self {
+            BuildBackend.BackendKova => true
+            BuildBackend.BackendUnsupported | BuildBackend.BackendUnknown => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            BuildBackend.BackendKova => "kova"
+            BuildBackend.BackendUnsupported => "unsupported"
+            BuildBackend.BackendUnknown => "unknown"
+        }
+    }
+}
+
+// ============================================================================
 // Core Driver Configuration & Result Records
 // ============================================================================
 
@@ -169,6 +259,19 @@ pub record CompileOptions {
     pub out_path              Text
     pub emit_kbc_path         Text
     pub emit_obj_path         Text
+    pub emit_kir_path         Text
+    pub emit_asm_path         Text
+    pub emit_header_path      Text
+    pub shared_soname         Text
+    pub lib_kind              BuildLibKind
+    pub backend               BuildBackend
+    pub no_runtime            Bool
+    pub strip_symbols         Bool
+    pub linker                Text
+    pub sysroot               Text
+    pub c_srcs                List[Text]
+    pub link_libs             List[Text]
+    pub link_dirs             List[Text]
     pub receipt_out_path      Text
     pub export_lean4_dir      Text
     pub proof_coverage_out    Text
@@ -194,7 +297,9 @@ pub record CompileOptions {
     pub diff_oracle_fn        Text
     pub emit_cex_test         Bool
     pub emit_cex_test_path    Text
+    pub three_surface_receipt Bool
     pub strict_overflow                Bool
+    pub max_z3_per_fn                  Int
     pub strict_coverage                Bool
     pub proof_coverage                 Bool
     pub proof_coverage_json            Bool
@@ -203,6 +308,7 @@ pub record CompileOptions {
     pub explicit_require_full_coverage Bool
     pub explicit_allow_partial         Bool
     pub explicit_unproved              Bool
+    pub quiet_coverage_warn            Bool
     pub zero_c_rt                      Bool
     pub skip_verify           Bool
     pub json_output           Bool
@@ -211,6 +317,20 @@ pub record CompileOptions {
     pub no_origins            Bool
     pub show_erased           Bool
     pub show_spans            Bool
+    pub warn_redundant_checks Bool
+    pub pins_path             Text
+    pub pins_root             Text
+    pub pins_scan             Text
+    pub strict_wired          Bool
+    pub test_filter                Text
+    pub test_exact                 Bool
+    pub run_args                   List[Text]
+    pub profile_slow_fns_enabled   Bool
+    pub profile_slow_fns_print     Bool
+    pub profile_slow_fns_top       Int
+    pub profile_json_path          Text
+    pub cache_dir                  Text
+    pub no_cache                   Bool
 }
 
 impl CompileOptions {
@@ -219,6 +339,19 @@ impl CompileOptions {
             out_path = ""
             emit_kbc_path = ""
             emit_obj_path = ""
+            emit_kir_path = ""
+            emit_asm_path = ""
+            emit_header_path = ""
+            shared_soname = ""
+            lib_kind = BuildLibKind.LibExe
+            backend = BuildBackend.BackendKova
+            no_runtime = false
+            strip_symbols = false
+            linker = ""
+            sysroot = ""
+            c_srcs = []
+            link_libs = []
+            link_dirs = []
             receipt_out_path = ""
             export_lean4_dir = ""
             proof_coverage_out = ""
@@ -244,7 +377,9 @@ impl CompileOptions {
             diff_oracle_fn = ""
             emit_cex_test = false
             emit_cex_test_path = ""
+            three_surface_receipt = false
             strict_overflow = false
+            max_z3_per_fn = 0
             strict_coverage = false
             proof_coverage = false
             proof_coverage_json = false
@@ -253,6 +388,7 @@ impl CompileOptions {
             explicit_require_full_coverage = false
             explicit_allow_partial = false
             explicit_unproved = false
+            quiet_coverage_warn = false
             zero_c_rt = false
             skip_verify = false
             json_output = false
@@ -261,6 +397,20 @@ impl CompileOptions {
             no_origins = false
             show_erased = false
             show_spans = false
+            warn_redundant_checks = false
+            pins_path = ""
+            pins_root = ""
+            pins_scan = ""
+            strict_wired = false
+            test_filter = ""
+            test_exact = false
+            run_args = []
+            profile_slow_fns_enabled = false
+            profile_slow_fns_print = false
+            profile_slow_fns_top = 20
+            profile_json_path = ""
+            cache_dir = ""
+            no_cache = false
         }
     }
 }
@@ -353,7 +503,10 @@ pub record BuildArtifact {
     pub zero_c_obj_bytes  ArtifactBytes
     pub zero_c_obj_sha256 Text
     pub receipt_path      Text
+    pub header_path       Text
     pub coverage_mode     Text
+    pub pkg_kbc_hits      Int
+    pub pkg_kbc_misses    Int
 }
 
 pub record DdcReport {

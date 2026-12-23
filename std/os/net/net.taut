@@ -2,6 +2,7 @@
 // All OS socket handles implement deterministic RAII `Drop` with idempotent double-close protection.
 
 import std.core as ops
+import std.io as io
 import std.mem as mem
 
 extern "C" fn taut_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, timeout_ms Int) Int
@@ -11,6 +12,41 @@ extern "C" fn taut_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int
 extern "C" fn taut_net_set_reuseport(fd Int, on Int) Int
 extern "C" fn taut_net_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
 extern "C" fn taut_net_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
+
+@target(os = "macos")
+extern "C" fn shutdown(fd CInt, how CInt) CInt
+
+@target(os = "linux")
+extern "C" fn shutdown(fd CInt, how CInt) CInt
+
+@target(os = "windows")
+extern "C" fn shutdown(s USize, how CInt) CInt
+
+@target(os = "macos")
+fn _os_net_shutdown_write(fd SocketFd) Bool {
+    let raw = fd.raw()
+    if raw > 2147483647 {
+        return false
+    }
+    // POSIX SHUT_WR = 1
+    unsafe { shutdown(raw.as(CInt), 1i32) == 0i32 }
+}
+
+@target(os = "linux")
+fn _os_net_shutdown_write(fd SocketFd) Bool {
+    let raw = fd.raw()
+    if raw > 2147483647 {
+        return false
+    }
+    // POSIX SHUT_WR = 1
+    unsafe { shutdown(raw.as(CInt), 1i32) == 0i32 }
+}
+
+@target(os = "windows")
+fn _os_net_shutdown_write(fd SocketFd) Bool {
+    // Winsock SD_SEND = 1
+    unsafe { shutdown(fd.raw().as(USize), 1i32) == 0i32 }
+}
 
 /// Valid non-negative OS socket descriptor (`>= 0`), nominally distinct from file descriptors and bare `Int`.
 @derive(Eq, Ord, Hash, Display)
@@ -41,6 +77,14 @@ pub enum NetError {
     Closed
     WouldBlock
     IoError(Int)
+}
+
+pure fn net_error_to_io_error(e NetError) io.IoError {
+    match e {
+        NetError.Closed => io.IoError.Other("socket is closed")
+        NetError.WouldBlock => io.IoError.Other("socket operation would block")
+        NetError.IoError(code) => io.IoError.Other("socket I/O error: " ++ code.to_text())
+    }
 }
 
 pub record TcpStream {
@@ -89,6 +133,13 @@ pub fn poll_socket_readable(fd SocketFd, timeout_ms Int) Int {
 /// Ignores process-wide `SIGPIPE` on POSIX platforms (no-op returning `true` on Windows).
 pub fn ignore_sigpipe() Bool {
     unsafe { taut_net_ignore_sigpipe() == 0 }
+}
+
+/// Sends TCP `FIN` on the write half of a raw socket descriptor (`SHUT_WR` on POSIX, `SD_SEND` on Windows)
+/// while keeping the receive half open so inbound bytes can be drained cleanly (RFC 9112 §9.6).
+pub fn shutdown_write(fd Int) Bool {
+    let sfd = SocketFd.try_from(fd) ?? return false
+    _os_net_shutdown_write(sfd)
 }
 
 impl TcpListener {
@@ -266,10 +317,25 @@ impl TcpStream {
         unsafe { taut_net_set_timeout(self.fd, recv_ms, send_ms) != 0 }
     }
 
+    /// Sends TCP `FIN` on the write half (`SHUT_WR` / `SD_SEND`) while keeping the receive half open
+    /// so buffered peer data can be drained before `.close()` (RFC 9112 §9.6).
+    pub fn shutdown_write(self) Bool {
+        if !self.is_open() { return false }
+        let sfd = self.socket_fd() ?? return false
+        _os_net_shutdown_write(sfd)
+    }
+
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
+    }
+
+    /// Transfers ownership of this open `TcpStream` into a zero-cost `std.io.{Reader, Writer}` adapter (`TcpIo`).
+    /// Atomically disarms `self`'s RAII close guard so `TcpIo` becomes the sole closing owner.
+    pub fn into_io(self) TcpIo {
+        let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
+        TcpIo { fd = self.fd, open_state = atomic_new(was_open) }
     }
 }
 
@@ -282,6 +348,92 @@ impl ops.ByteReader for TcpStream {
 impl ops.ByteWriter for TcpStream {
     fn write_bytes(self, data Bytes) Int {
         self.write(data)
+    }
+}
+
+/// Zero-cost `std.io.{Reader, Writer}` stream adapter over an OS TCP socket.
+/// Keeps `TcpStream`'s frozen inherent `read`/`write` (`api/taut0.6.txt`) intact while
+/// enabling direct generic composition with `std.io.{read_exact, write_all, copy_all, BufWriter, LimitReader}`
+/// with deterministic RAII `Drop` automatic close.
+pub record TcpIo {
+    fd         Int
+    open_state AtomicInt
+}
+
+impl TcpIo {
+    pub fn new(stream TcpStream) TcpIo {
+        stream.into_io()
+    }
+
+    /// Transfers ownership back into a `TcpStream` handle, disarming `self`'s RAII close guard.
+    pub fn into_inner(self) TcpStream {
+        let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
+        TcpStream { fd = self.fd, open_state = atomic_new(was_open) }
+    }
+
+    pub fn is_open(self) Bool {
+        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    }
+
+    pub fn close(self) {
+        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            net_close(self.fd)
+        }
+    }
+}
+
+impl io.Reader for TcpIo {
+    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError] {
+        if !self.is_open() {
+            return Err(net_error_to_io_error(NetError.Closed))
+        }
+        let cap = dst.len()
+        if cap <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_read_ptr(self.fd, dst.as_mut_ptr(), cap) }
+        if n == -2 {
+            return Err(net_error_to_io_error(NetError.WouldBlock))
+        }
+        if n < 0 {
+            return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        Ok(n)
+    }
+}
+
+impl io.Writer for TcpIo {
+    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError] {
+        if !self.is_open() {
+            return Err(net_error_to_io_error(NetError.Closed))
+        }
+        let count = src.len()
+        if count <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_write_ptr(self.fd, src.as_ptr(), count) }
+        if n == -2 {
+            return Err(net_error_to_io_error(NetError.WouldBlock))
+        }
+        if n < 0 {
+            return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        Ok(n)
+    }
+
+    fn flush(inout self) Result[Unit, io.IoError] {
+        if !self.is_open() {
+            return Err(net_error_to_io_error(NetError.Closed))
+        }
+        Ok(())
+    }
+}
+
+impl ops.Drop for TcpIo {
+    fn drop(inout self) {
+        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            net_close(self.fd)
+        }
     }
 }
 
@@ -526,6 +678,13 @@ impl UnixStream {
             net_close(self.fd)
         }
     }
+
+    /// Transfers ownership of this open `UnixStream` into a zero-cost `std.io.{Reader, Writer}` adapter (`UnixIo`).
+    /// Atomically disarms `self`'s RAII close guard so `UnixIo` becomes the sole closing owner.
+    pub fn into_io(self) UnixIo {
+        let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
+        UnixIo { fd = self.fd, open_state = atomic_new(was_open) }
+    }
 }
 
 impl ops.ByteReader for UnixStream {
@@ -537,6 +696,92 @@ impl ops.ByteReader for UnixStream {
 impl ops.ByteWriter for UnixStream {
     fn write_bytes(self, data Bytes) Int {
         self.write(data)
+    }
+}
+
+/// Zero-cost `std.io.{Reader, Writer}` stream adapter over an OS Unix domain stream socket.
+/// Keeps `UnixStream`'s frozen inherent `read`/`write` (`api/taut0.6.txt`) intact while
+/// enabling direct generic composition with `std.io.{read_exact, write_all, copy_all, BufWriter, LimitReader}`
+/// with deterministic RAII `Drop` automatic close.
+pub record UnixIo {
+    fd         Int
+    open_state AtomicInt
+}
+
+impl UnixIo {
+    pub fn new(stream UnixStream) UnixIo {
+        stream.into_io()
+    }
+
+    /// Transfers ownership back into a `UnixStream` handle, disarming `self`'s RAII close guard.
+    pub fn into_inner(self) UnixStream {
+        let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
+        UnixStream { fd = self.fd, open_state = atomic_new(was_open) }
+    }
+
+    pub fn is_open(self) Bool {
+        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    }
+
+    pub fn close(self) {
+        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            net_close(self.fd)
+        }
+    }
+}
+
+impl io.Reader for UnixIo {
+    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError] {
+        if !self.is_open() {
+            return Err(net_error_to_io_error(NetError.Closed))
+        }
+        let cap = dst.len()
+        if cap <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_read_ptr(self.fd, dst.as_mut_ptr(), cap) }
+        if n == -2 {
+            return Err(net_error_to_io_error(NetError.WouldBlock))
+        }
+        if n < 0 {
+            return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        Ok(n)
+    }
+}
+
+impl io.Writer for UnixIo {
+    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError] {
+        if !self.is_open() {
+            return Err(net_error_to_io_error(NetError.Closed))
+        }
+        let count = src.len()
+        if count <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_write_ptr(self.fd, src.as_ptr(), count) }
+        if n == -2 {
+            return Err(net_error_to_io_error(NetError.WouldBlock))
+        }
+        if n < 0 {
+            return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        Ok(n)
+    }
+
+    fn flush(inout self) Result[Unit, io.IoError] {
+        if !self.is_open() {
+            return Err(net_error_to_io_error(NetError.Closed))
+        }
+        Ok(())
+    }
+}
+
+impl ops.Drop for UnixIo {
+    fn drop(inout self) {
+        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            net_close(self.fd)
+        }
     }
 }
 

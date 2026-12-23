@@ -40,6 +40,10 @@ impl SafetyChecker {
             None => {}
         }
 
+        let prev_ret_lg = self.active_ret_is_lin_ghost
+        let fn_ret_ty = self.lookup_ast_ty(arena, d.ret_ty, types)
+        self.active_ret_is_lin_ghost = self.is_linear_ghost_record(fn_ret_ty, types)
+
         // Seed parameters (linear parameters start LinLive unless inout, @mem.consume, @mem.borrow, or own `impl T` method)
         var pi = 0
         while pi < len(d.params) {
@@ -58,12 +62,14 @@ impl SafetyChecker {
                     env.bind_linear(p.name, lname, 0, false, false, p.span)
                 }
             }
+            let p_lin_ghost = self.is_linear_ghost_record(pty_id, types)
             let p_ghost = in_ghost_fn || types.is_ghost_type(pty_id)
-            env.set_ghost_var(p.name, p_ghost)
+            env.set_ghost_var_ex(p.name, p_ghost, p_lin_ghost)
             pi = v_inc(pi)
         }
 
         self.check_stmts(arena, d.body, hir, env, is_gate_fn, is_test_fn, has_prereq_linear, in_ghost_fn, 0, 0)
+        self.active_ret_is_lin_ghost = prev_ret_lg
 
         // Check all linear bindings are consumed on normal exit
         if !env.diverged {
@@ -160,8 +166,11 @@ impl SafetyChecker {
                 has_prereq_linear, in_ghost, loop_depth, true, v_inc(depth)
             )
             let ann_ty = self.lookup_ast_ty(arena, sn.ty, types)
+            let init_is_lin_ghost = self.expr_is_linear_ghost_token(arena, sn.expr, hir, env)
+            let ann_is_lin_ghost = self.is_linear_ghost_record(ann_ty, types)
             let var_is_ghost = in_ghost || types.is_ghost_type(ann_ty)
-            if !ghost_flow_allowed(var_is_ghost, init_is_ghost) {
+            let allow_lin_ghost_bind = init_is_lin_ghost && (!sn.ty.is_some() || ann_is_lin_ghost)
+            if !allow_lin_ghost_bind && !ghost_flow_allowed(var_is_ghost, init_is_ghost) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost value cannot flow into runtime binding `" ++ sn.name ++ "`",
@@ -170,14 +179,17 @@ impl SafetyChecker {
                 )
             }
             if !sn.name.is_empty() {
-                env.set_ghost_var(sn.name, var_is_ghost || init_is_ghost)
+                env.set_ghost_var_ex(sn.name, var_is_ghost || init_is_ghost, ann_is_lin_ghost || init_is_lin_ghost)
                 // Track gate witness if init is a direct `@verify.gate` call
                 let gate_src = self.expr_direct_gate_name(arena, sn.expr)
                 if !gate_src.is_empty() && !in_ghost {
                     env.set_gate_var(sn.name, gate_src)
                 }
                 // Track `@linear` binding & provenance (`minted_local` / `minted_unauth`)
-                let lin_ty = self.expr_linear_type(arena, sn.expr, ann_ty, types)
+                var lin_ty = self.expr_linear_type(arena, sn.expr, ann_ty, types)
+                if lin_ty.is_empty() && types.is_linear_type(hir.expr_ty(sn.expr)) {
+                    lin_ty = self.extract_linear_record_name(types.get(hir.expr_ty(sn.expr)), types)
+                }
                 if !lin_ty.is_empty() {
                     let is_direct_lit = self.expr_is_linear_lit(arena, sn.expr, lin_ty)
                     let unauth_src = self.expr_direct_unauth_minter(arena, sn.expr)
@@ -227,7 +239,9 @@ impl SafetyChecker {
                 arena, sn.expr, hir, env, is_gate_fn, is_test_fn,
                 has_prereq_linear, in_ghost, loop_depth, true, v_inc(depth)
             )
-            if !ghost_flow_allowed(in_ghost, rv_ghost) {
+            let ret_lin_ghost_ok = self.active_ret_is_lin_ghost
+                && self.expr_is_linear_ghost_token(arena, sn.expr, hir, env)
+            if !ret_lin_ghost_ok && !ghost_flow_allowed(in_ghost, rv_ghost) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost value cannot be returned from non-ghost function",
@@ -305,7 +319,9 @@ impl SafetyChecker {
                 arena, sn.expr, hir, env, is_gate_fn, is_test_fn,
                 has_prereq_linear, in_ghost, loop_depth, is_tail, v_inc(depth)
             )
-            if is_tail && !ghost_flow_allowed(in_ghost, eg) {
+            let tail_lin_ghost_ok = self.active_ret_is_lin_ghost
+                && self.expr_is_linear_ghost_token(arena, sn.expr, hir, env)
+            if is_tail && !tail_lin_ghost_ok && !ghost_flow_allowed(in_ghost, eg) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost expression cannot be the runtime return value of a non-ghost function",
@@ -378,7 +394,7 @@ impl SafetyChecker {
                     var ai = 0
                     while ai < len(en.args) {
                         let fld_is_ghost = match rec_opt {
-                            Some(r) => !en.rhs.is_some() && ai < len(r.fields) && r.fields[ai].is_ghost
+                            Some(r) => r.is_ghost || (!en.rhs.is_some() && ai < len(r.fields) && r.fields[ai].is_ghost)
                             None => false
                         }
                         let fg = self.check_expr(
@@ -682,7 +698,13 @@ impl SafetyChecker {
                     self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, false, en.span)
                 }
             }
-            if !ghost_flow_allowed(in_ghost || callee_is_ghost, ag) {
+            let arg_lin_ghost_ok = self.expr_is_linear_ghost_token(arena, aid, hir, env)
+                && match callee_sig {
+                Some(fs) => !fs.is_ghost && ai < len(fs.param_tys)
+                    && self.is_linear_ghost_record(fs.param_tys[ai], types)
+                None => false
+            }
+            if !arg_lin_ghost_ok && !ghost_flow_allowed(in_ghost || callee_is_ghost, ag) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost argument passed to non-ghost function `" ++ callee_name ++ "`",
@@ -692,7 +714,10 @@ impl SafetyChecker {
             }
             ai = v_inc(ai)
         }
-        callee_is_ghost
+        callee_is_ghost || match callee_sig {
+            Some(fs) => types.is_ghost_type(fs.ret_ty)
+            None => false
+        }
     }
 
     pure fn check_method_call_expr(
@@ -710,7 +735,7 @@ impl SafetyChecker {
     ) Bool {
         let types = hir.types
         // Check receiver expression BEFORE consuming `self`
-        var any_g = self.check_expr(
+        let recv_g = self.check_expr(
             arena,
             en.lhs,
             hir,
@@ -724,10 +749,12 @@ impl SafetyChecker {
             v_inc(depth)
         )
         let recv_name = self.expr_direct_ident(arena, en.lhs)
+        var recv_owner = types.get(hir.expr_ty(en.lhs)).name
         if !recv_name.is_empty() {
             let lidx = env.find_linear_idx(recv_name)
             if lidx >= 0 && lidx < len(env.linears) {
                 let ty_name = env.linears[lidx].ty_name
+                if recv_owner.is_empty() { recv_owner = ty_name }
                 let consumes_self = match types.find_method(ty_name, en.text) {
                     Some(m) => m.has_self && !m.is_inout_self
                     None => true
@@ -737,14 +764,56 @@ impl SafetyChecker {
                 }
             }
         }
+        let m_opt = if !recv_owner.is_empty() { types.find_method(recv_owner, en.text) } else { None }
+        let m_is_ghost = match m_opt {
+            Some(m) => match arena_get_decl(arena, m.decl_id) {
+                Some(md) => md.is_ghost
+                None => false
+            }
+            None => false
+        }
+        // D-62 / DEF-242: Whole `@linear ghost record` tokens may invoke non-ghost Unit/token
+        // transition methods (0-byte erased), while field reads & non-linear ghosts STILL fail E0703!
+        let recv_is_lin_ghost = self.expr_is_linear_ghost_token(arena, en.lhs, hir, env)
+        let recv_lin_ghost_method_ok = recv_is_lin_ghost && match m_opt {
+            Some(m) => !m_is_ghost && (types.get(m.ret_ty).kind.tag() == TyKind.TyUnit.tag()
+                || self.is_linear_ghost_record(m.ret_ty, types))
+            None => false
+        }
+        var bad_g = (recv_g && !recv_lin_ghost_method_ok) || m_is_ghost
         var ai = 0
         while ai < len(en.args) {
             let aid = en.args[ai]
-            if self.check_expr(arena, aid, hir, env, is_gate_fn, is_test_fn, has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)) {
-                any_g = true
+            let ag = self.check_expr(
+                arena, aid, hir, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost || m_is_ghost, loop_depth, false, v_inc(depth)
+            )
+            if ag {
+                let arg_lin_ghost_ok = self.expr_is_linear_ghost_token(arena, aid, hir, env)
+                    && match m_opt {
+                    Some(m) => {
+                        let pidx = if m.has_self { v_inc(ai) } else { ai }
+                        !m_is_ghost && pidx < len(m.param_tys)
+                            && self.is_linear_ghost_record(m.param_tys[pidx], types)
+                    }
+                    None => false
+                }
+                if !arg_lin_ghost_ok {
+                    bad_g = true
+                }
+            }
+            let arg_is_inout = match m_opt {
+                Some(m) => match arena_get_decl(arena, m.decl_id) {
+                    Some(md) => {
+                        let pidx = if m.has_self { v_inc(ai) } else { ai }
+                        pidx < len(md.params) && md.params[pidx].is_inout
+                    }
+                    None => false
+                }
+                None => false
             }
             let arg_ident = self.expr_direct_ident(arena, aid)
-            if !arg_ident.is_empty() {
+            if !arg_ident.is_empty() && !arg_is_inout {
                 let lidx = env.find_linear_idx(arg_ident)
                 if lidx >= 0 {
                     self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, false, en.span)
@@ -752,7 +821,7 @@ impl SafetyChecker {
             }
             ai = v_inc(ai)
         }
-        if !ghost_flow_allowed(in_ghost, any_g) && recv_name != "GhostSeq" && recv_name != "GhostMap"
+        if !ghost_flow_allowed(in_ghost, bad_g) && recv_name != "GhostSeq" && recv_name != "GhostMap"
             && recv_name != "GhostSet" {
             self.add_diag(
                 DiagCode.E0703,
@@ -761,7 +830,11 @@ impl SafetyChecker {
                 en.span
             )
         }
-        any_g
+        let ret_is_ghost = match m_opt {
+            Some(m) => m_is_ghost || types.is_ghost_type(m.ret_ty)
+            None => false
+        }
+        bad_g || ret_is_ghost
     }
 
     pure fn consume_linear_slot(
@@ -817,4 +890,437 @@ impl SafetyChecker {
         }
     }
 
+}
+
+impl NoCowChecker {
+    pure fn check_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        hir VerifiedHir,
+        inout env CowEnv,
+        in_no_cow Bool,
+        emit Bool,
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH || !eid.is_some() { return }
+        let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
+        match en.kind {
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExOld => {}
+            syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+                env.diverged = true
+            }
+            syntax.ExprKind.ExFStr | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExPackBits => {
+                var i = 0
+                while i < len(en.args) {
+                    self.check_expr(arena, en.args[i], hir, env, in_no_cow, emit, v_inc(depth))
+                    i = v_inc(i)
+                }
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait => {
+                if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex => {
+                if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+                if en.rhs.is_some() { self.check_expr(arena, en.rhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+            }
+            syntax.ExprKind.ExSlice => {
+                if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+                if en.rhs.is_some() { self.check_expr(arena, en.rhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+                if en.cond.is_some() { self.check_expr(arena, en.cond, hir, env, in_no_cow, emit, v_inc(depth)) }
+            }
+            syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {}
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExComptime => {
+                self.check_stmts(arena, en.stmts, hir, env, in_no_cow, emit, v_inc(depth))
+            }
+            syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit => {
+                if en.lhs.is_some() {
+                    self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth))
+                    self.mark_expr_cow_copied(arena, en.lhs, env)
+                }
+                if en.rhs.is_some() { self.check_expr(arena, en.rhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+                var i = 0
+                while i < len(en.args) {
+                    self.check_expr(arena, en.args[i], hir, env, in_no_cow, emit, v_inc(depth))
+                    self.mark_expr_cow_copied(arena, en.args[i], env)
+                    i = v_inc(i)
+                }
+            }
+            syntax.ExprKind.ExLambda => {
+                var i = 0
+                while i < len(env.vars) {
+                    let vnm = env.vars[i].name
+                    if env.vars[i].is_cow && expr_mentions_ident(arena, eid, vnm, 0) {
+                        env.mark_aliased(vnm)
+                    }
+                    i = v_inc(i)
+                }
+            }
+            syntax.ExprKind.ExIf => {
+                if en.cond.is_some() { self.check_expr(arena, en.cond, hir, env, in_no_cow, emit, v_inc(depth)) }
+                let base_n = len(env.vars)
+                var then_env = env.clone_env()
+                self.check_stmts(arena, en.stmts, hir, then_env, in_no_cow, emit, v_inc(depth))
+                var else_env = env.clone_env()
+                if en.rhs.is_some() {
+                    self.check_expr(arena, en.rhs, hir, else_env, in_no_cow, emit, v_inc(depth))
+                }
+                env = then_env.join(else_env, base_n)
+            }
+            syntax.ExprKind.ExMatch => {
+                if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+                let base_n = len(env.vars)
+                var joined_init = false
+                var joined = env.clone_env()
+                var ai = 0
+                while ai < len(en.arms) {
+                    var arm_env = env.clone_env()
+                    self.check_expr(arena, en.arms[ai].body, hir, arm_env, in_no_cow, emit, v_inc(depth))
+                    if !arm_env.diverged {
+                        if !joined_init {
+                            joined = arm_env
+                            joined_init = true
+                        } else {
+                            joined = joined.join(arm_env, base_n)
+                        }
+                    }
+                    ai = v_inc(ai)
+                }
+                if joined_init { env = joined } else { env.diverged = true }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                self.check_method_call(arena, en, hir, env, in_no_cow, emit, v_inc(depth))
+            }
+            syntax.ExprKind.ExCall => {
+                self.check_free_call(arena, en, hir, env, in_no_cow, emit, v_inc(depth))
+            }
+        }
+    }
+
+    pure fn check_method_call(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        hir VerifiedHir,
+        inout env CowEnv,
+        in_no_cow Bool,
+        emit Bool,
+        depth Int
+    ) {
+        if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+        var ai = 0
+        while ai < len(en.args) {
+            self.check_expr(arena, en.args[ai], hir, env, in_no_cow, emit, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        let recv_root = nocow_expr_root(arena, en.lhs)
+        let mc_opt = self.find_method_callee(en.text)
+        let is_mut = nocow_is_mutating_method(en.text)
+            || match mc_opt { Some(mc) => mc.self_is_inout, None => false }
+        let callee_nc = match mc_opt { Some(mc) => mc.is_no_cow, None => false }
+        if is_mut && (in_no_cow || callee_nc) && emit && !recv_root.is_empty() {
+            let rst = env.get_state(recv_root)
+            if rst.is_shared() || (callee_nc && !rst.is_unique() && env.is_cow_var(recv_root)) {
+                self.add_e0860(
+                    "potential CoW clone on shared value `" ++ recv_root ++ "` inside `@mem.no_cow` via `."
+                    ++ en.text ++ "(...)`",
+                    "ensure `" ++ recv_root ++ "` is uniquely owned or passed as `inout` with zero live aliases",
+                    en.span
+                )
+            }
+            // Same-call aliasing: passing `recv_root` again as an argument to its own mutating method!
+            var sj = 0
+            while sj < len(en.args) {
+                let aroot = nocow_expr_root(arena, en.args[sj])
+                if !aroot.is_empty() && aroot == recv_root && env.is_cow_var(recv_root) {
+                    self.add_e0860(
+                        "potential CoW clone: `" ++ recv_root ++ "` aliased between receiver and argument of `."
+                        ++ en.text ++ "(...)` inside `@mem.no_cow`",
+                        "avoid passing the mutated receiver as an argument in the same call",
+                        en.span
+                    )
+                }
+                sj = v_inc(sj)
+            }
+        }
+        match mc_opt {
+            Some(mc) => { self.check_callee_inout_args(arena, en, mc, env, in_no_cow, emit) }
+            None => {}
+        }
+    }
+
+    pure fn check_free_call(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        hir VerifiedHir,
+        inout env CowEnv,
+        in_no_cow Bool,
+        emit Bool,
+        depth Int
+    ) {
+        if en.lhs.is_some() { self.check_expr(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+        var ai = 0
+        while ai < len(en.args) {
+            self.check_expr(arena, en.args[ai], hir, env, in_no_cow, emit, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        let cname = nocow_call_name(arena, en.lhs)
+        if cname.match("Some" | "Ok" | "Err") && len(en.args) == 1 {
+            self.mark_expr_cow_copied(arena, en.args[0], env)
+            return
+        }
+        if in_no_cow && emit && nocow_is_proc_mutator(cname) && len(en.args) >= 1 {
+            let r0 = nocow_expr_root(arena, en.args[0])
+            if !r0.is_empty() && env.get_state(r0).is_shared() {
+                self.add_e0860(
+                    "potential CoW clone on shared value `" ++ r0 ++ "` inside `@mem.no_cow` via `" ++ cname ++ "(...)`",
+                    "ensure `" ++ r0 ++ "` is uniquely owned or `inout` with zero live aliases",
+                    en.span
+                )
+            }
+        }
+        match self.find_free_callee(cname) {
+            Some(fc) => { self.check_callee_inout_args(arena, en, fc, env, in_no_cow, emit) }
+            None => {}
+        }
+    }
+
+    pure fn check_callee_inout_args(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        callee CowCalleeInfo,
+        env CowEnv,
+        in_no_cow Bool,
+        emit Bool
+    ) {
+        if !emit || (!in_no_cow && !callee.is_no_cow) {
+            return
+        }
+        var pi = 0
+        while pi < len(callee.param_names) && pi < len(callee.inout_flags) && pi < len(callee.cow_flags) {
+            if callee.inout_flags[pi] && callee.cow_flags[pi] {
+                let arg_idx = nocow_find_arg_for_param(en, callee.param_names[pi], pi)
+                if arg_idx >= 0 && arg_idx < len(en.args) {
+                    let aroot = nocow_expr_root(arena, en.args[arg_idx])
+                    let st = if aroot.is_empty() { CowUniqState.CowSharedAlias } else { env.get_state(aroot) }
+                    if !st.is_unique() {
+                        let lbl = if aroot.is_empty() { "temporary expression" } else { "`" ++ aroot ++ "`" }
+                        self.add_e0860(
+                            "potential CoW clone: cannot pass shared/aliased " ++ lbl ++ " to `inout` parameter `"
+                            ++ callee.param_names[pi] ++ "` of `@mem.no_cow` callee `" ++ callee.fn_name ++ "`",
+                            "pass a uniquely owned local or `inout` variable with zero live aliases",
+                            en.span
+                        )
+                    } else {
+                        // Same-call aliasing check: another arg referencing the same CoW root!
+                        var oj = 0
+                        while oj < len(en.args) {
+                            if oj != arg_idx && nocow_expr_root(arena, en.args[oj]) == aroot {
+                                self.add_e0860(
+                                    "potential CoW clone: `" ++ aroot ++ "` aliased across multiple arguments to `"
+                                    ++ callee.fn_name ++ "`",
+                                    "do not pass the same collection twice when one parameter is `inout`",
+                                    en.span
+                                )
+                            }
+                            oj = v_inc(oj)
+                        }
+                    }
+                }
+            }
+            pi = v_inc(pi)
+        }
+    }
+}
+
+pure fn nocow_impl_owner(arena syntax.AstArena, d syntax.DeclNode) Text {
+    if !d.name.is_empty() { return d.name }
+    if d.ret_ty.is_some() {
+        let idx = d.ret_ty.raw() - 1
+        if idx >= 0 && idx < len(arena.types) { return arena.types[idx].name }
+    }
+    ""
+}
+
+pure fn nocow_call_name(arena syntax.AstArena, lhs syntax.ExprId) Text {
+    match arena_get_expr(arena, lhs) {
+        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            en.text
+        } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            en.text
+        } else { "" }
+        None => ""
+    }
+}
+
+pure fn nocow_expr_root(arena syntax.AstArena, eid syntax.ExprId) Text {
+    nocow_expr_root_d(arena, eid, 0)
+}
+
+pure fn nocow_expr_root_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    if depth > 16 || !eid.is_some() { return "" }
+    match arena_get_expr(arena, eid) {
+        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            en.text
+        } else if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExIndex | syntax.ExprKind.ExTupleIdx) {
+            nocow_expr_root_d(arena, en.lhs, v_inc(depth))
+        } else { "" }
+        None => ""
+    }
+}
+
+pure fn nocow_find_arg_for_param(en syntax.ExprNode, pname Text, pos Int) Int {
+    var i = 0
+    while i < len(en.arg_names) && i < len(en.args) {
+        if en.arg_names[i] == pname { return i }
+        i = v_inc(i)
+    }
+    if pos >= 0 && pos < len(en.args) && (pos >= len(en.arg_names) || en.arg_names[pos].is_empty()) {
+        return pos
+    }
+    -1
+}
+
+pure fn nocow_is_builtin_cow_head(name Text) Bool {
+    name.match(
+        "List" | "Bytes" | "Text" | "Map" | "Set" | "TextBuilder" | "BitVec" | "Store"
+        | "LruCache" | "FixedVec" | "ByteBuf" | "String" | "Vec" | "HashMap" | "HashSet"
+    )
+}
+
+pure fn nocow_named_ty_is_cow(name Text, types TypeTable, depth Int) Bool {
+    if depth > 8 || name.is_empty() { return false }
+    if nocow_is_builtin_cow_head(name) { return true }
+    if name.match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        | "Float" | "Float32" | "Float64" | "Bool" | "Unit" | "USize" | "ISize" | "Span" | "MutSpan"
+        | "BytesView" | "StrView"
+    ) { return false }
+    match types.find_distinct(name) {
+        Some(di) => {
+            let base = types.get(di.base_ty)
+            return nocow_sem_ty_is_cow(base, types, v_inc(depth))
+        }
+        None => {}
+    }
+    match types.find_record(name) {
+        Some(ri) => {
+            var fi = 0
+            while fi < len(ri.fields) {
+                if nocow_sem_ty_is_cow(types.get(ri.fields[fi].ty), types, v_inc(depth)) {
+                    return true
+                }
+                fi = v_inc(fi)
+            }
+            return false
+        }
+        None => {}
+    }
+    false
+}
+
+pure fn nocow_sem_ty_is_cow(ty Ty, types TypeTable, depth Int) Bool {
+    if depth > 8 { return false }
+    if ty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) { return true }
+    if ty.kind.match(TyKind.TyOption | TyKind.TyResult) {
+        return nocow_sem_ty_is_cow(types.get(ty.elem), types, v_inc(depth))
+    }
+    if ty.kind.match(TyKind.TyRecord | TyKind.TyDistinct) {
+        return nocow_named_ty_is_cow(ty.name, types, v_inc(depth))
+    }
+    false
+}
+
+pure fn nocow_ast_ty_is_cow(arena syntax.AstArena, tid syntax.TypeId, types TypeTable, depth Int) Bool {
+    if depth > 8 || !tid.is_some() { return false }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) { return false }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyTuple.tag() {
+        var ti = 0
+        while ti < len(tn.args) {
+            if nocow_ast_ty_is_cow(arena, tn.args[ti], types, v_inc(depth)) { return true }
+            ti = v_inc(ti)
+        }
+        return false
+    }
+    if tn.name.match("Option" | "Result") {
+        var ai = 0
+        while ai < len(tn.args) {
+            if nocow_ast_ty_is_cow(arena, tn.args[ai], types, v_inc(depth)) { return true }
+            ai = v_inc(ai)
+        }
+        return false
+    }
+    nocow_named_ty_is_cow(tn.name, types, v_inc(depth))
+}
+
+pure fn nocow_field_is_cow(arena syntax.AstArena, en syntax.ExprNode, types TypeTable) Bool {
+    var ri = 0
+    while ri < len(types.records) {
+        let rec = types.records[ri]
+        var fi = 0
+        while fi < len(rec.fields) {
+            if rec.fields[fi].name == en.text
+                && nocow_sem_ty_is_cow(types.get(rec.fields[fi].ty), types, 0) {
+                return true
+            }
+            fi = v_inc(fi)
+        }
+        ri = v_inc(ri)
+    }
+    false
+}
+
+pure fn nocow_is_fresh_ctor_method(arena syntax.AstArena, en syntax.ExprNode) Bool {
+    if !en.text.match("new" | "with_capacity" | "filled" | "zeroed" | "empty" | "from_text" | "from_list" |
+        "from_bytes") {
+        return false
+    }
+    match arena_get_expr(arena, en.lhs) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            nocow_is_builtin_cow_head(ln.text)
+        } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+            nocow_is_builtin_cow_head(ln.text)
+        } else { false }
+        None => false
+    }
+}
+
+pure fn nocow_is_fresh_ctor_fn(cname Text) Bool {
+    cname.match("bytes_new" | "bytes_filled" | "text_to_bytes" | "list_new" | "map_new" | "set_new")
+}
+
+pure fn nocow_is_mutating_method(mname Text) Bool {
+    mname.match(
+        "push" | "pop" | "set" | "clear" | "insert" | "remove" | "delete" | "append" | "extend"
+        | "reserve" | "resize" | "truncate" | "swap" | "reverse" | "sort" | "push_byte" | "push_str"
+        | "push_int" | "push_line" | "write_byte" | "write_bytes" | "put" | "set_byte" | "set_u32_le"
+        | "set_u64_le" | "fill" | "drain" | "retain" | "splice" | "append_text" | "push_text"
+        | "append_range" | "set_bit" | "clear_bit" | "toggle" | "push_bit" | "set_dense"
+    )
+}
+
+pure fn nocow_is_proc_mutator(cname Text) Bool {
+    cname.match(
+        "push" | "pop" | "bytes_set" | "bytes_push" | "bytes_append" | "bytes_append_range"
+        | "bytes_push_text" | "bytes_clear"
+    )
+}
+
+pure fn nocow_is_self_mutating_proc_call(arena syntax.AstArena, eid syntax.ExprId, target Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => en.kind.tag() == syntax.ExprKind.ExCall.tag()
+            && nocow_is_proc_mutator(nocow_call_name(arena, en.lhs))
+            && len(en.args) >= 1 && nocow_expr_root(arena, en.args[0]) == target
+        None => false
+    }
 }

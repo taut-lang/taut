@@ -1486,15 +1486,16 @@ pub pure fn list_slice[T](xs List[T], lo Int, hi Int) List[T]
 }
 
 /// Quantified bounds check: returning `true` mathematically proves
-/// `forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi` for downstream callers.
+/// `forall i in 0..len(xs) { lo <= xs[i] && xs[i] <= hi }` for downstream callers.
+// D-85: migrate `=>` implication to `==>` after v0.8.0 Stage-0 bootstrap cutover.
 pub pure fn list_all_in_range(xs List[Int], lo Int, hi Int) Bool
-    ensures result => (forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi)
+    ensures result => (forall i in 0..len(xs) { lo <= xs[i] && xs[i] <= hi })
 {
     let n = len(xs)
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
-        invariant forall k in 0..i: lo <= xs[k] && xs[k] <= hi
+        invariant forall k in 0..i { lo <= xs[k] && xs[k] <= hi }
     {
         if xs[i] < lo || xs[i] > hi {
             return false
@@ -1505,11 +1506,11 @@ pub pure fn list_all_in_range(xs List[Int], lo Int, hi Int) Bool
 }
 
 /// Clamps every element of `xs` into `[lo, hi]`, statically proving both exact length
-/// and the universal element-wise bound `forall i in 0..len(result): lo <= result[i] && result[i] <= hi`.
+/// and the universal element-wise bound `forall i in 0..len(result) { lo <= result[i] && result[i] <= hi }`.
 pub pure fn list_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
     requires lo <= hi
     ensures len(result) == len(xs)
-    ensures forall i in 0..len(result): lo <= result[i] && result[i] <= hi
+    ensures forall i in 0..len(result) { lo <= result[i] && result[i] <= hi }
 {
     let n = len(xs)
     var out = List.filled(n, lo)
@@ -1517,7 +1518,7 @@ pub pure fn list_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
     while i < n
         invariant 0 <= i && i <= n
         invariant len(out) == n
-        invariant forall k in 0..n: lo <= out[k] && out[k] <= hi
+        invariant forall k in 0..n { lo <= out[k] && out[k] <= hi }
     {
         let v = xs[i]
         let clamped = if v < lo { lo } else if v > hi { hi } else { v }
@@ -1528,8 +1529,9 @@ pub pure fn list_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
 }
 
 /// Quantified monotonicity check: returning `true` proves every adjacent pair is non-decreasing.
+// D-85: migrate `=>` implication to `==>` after v0.8.0 Stage-0 bootstrap cutover.
 pub pure fn list_is_nondecreasing(xs List[Int]) Bool
-    ensures result => (forall i in 0..len(xs) - 1: xs[i] <= xs[i + 1])
+    ensures result => (forall i in 0..len(xs) - 1 { xs[i] <= xs[i + 1] })
 {
     let n = len(xs)
     if n <= 1 {
@@ -1538,7 +1540,7 @@ pub pure fn list_is_nondecreasing(xs List[Int]) Bool
     var i = 0
     while i < n - 1
         invariant 0 <= i && i <= n - 1
-        invariant forall k in 0..i: xs[k] <= xs[k + 1]
+        invariant forall k in 0..i { xs[k] <= xs[k + 1] }
     {
         if xs[i] > xs[i + 1] {
             return false

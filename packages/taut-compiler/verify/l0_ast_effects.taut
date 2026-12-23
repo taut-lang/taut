@@ -8,6 +8,7 @@ import taut_compiler.syntax
 
 pub record AstEffectSummary {
     pub writes            List[Text]
+    pub write_paths       List[Text]
     pub call_arg_roots    List[Text]
     pub has_unlabeled_brk Bool
     pub has_labeled_brk   Bool
@@ -26,6 +27,7 @@ impl AstEffectSummary {
     pub pure fn new(target_var Text) AstEffectSummary {
         AstEffectSummary {
             writes = []
+            write_paths = []
             call_arg_roots = []
             has_unlabeled_brk = false
             has_labeled_brk = false
@@ -160,6 +162,8 @@ pure fn walk_stmts_effects_fast(
                     let root = scope_expr_root_ident(arena, st.lhs, 0)
                     if !root.is_empty() && !list_has_text(cur_shadow, root) {
                         scope_push_unique(acc.writes, root)
+                        let pk = scope_expr_place_key(arena, st.lhs, 0)
+                        scope_push_unique(acc.write_paths, if !pk.is_empty() { pk } else { root })
                         if !acc.target_var.is_empty() && root == acc.target_var {
                             if in_wrapping || !expr_is_ident_named(arena, st.lhs, acc.target_var) {
                                 acc.target_non_dec = true
@@ -819,6 +823,8 @@ pure fn walk_expr_effects_fast(
                 acc.has_call_effect = true
                 if !r.is_empty() && !list_has_text(shadowed, r) {
                     scope_push_unique(acc.writes, r)
+                    let pk = scope_expr_place_key(arena, en.lhs, 0)
+                    scope_push_unique(acc.write_paths, if !pk.is_empty() { pk } else { r })
                     scope_push_unique(acc.call_arg_roots, r)
                     if !acc.target_var.is_empty() && r == acc.target_var {
                         acc.target_non_dec = true
@@ -1023,6 +1029,38 @@ pub pure fn summarize_defer_effects(
     arena syntax.AstArena, defers List[DeferEntry], frames List[FnFrameSummary]
 ) AstEffectSummary {
     summarize_defer_effects_indexed(arena, defers, L0FrameIndex.from_raw(frames))
+}
+
+/// Extracts a precise dotted place key (`"self.file_scopes"` for `self.file_scopes[i]`),
+/// falling back fail-closed to the root identifier on any non-place expression.
+pure fn scope_expr_place_key(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    if depth > 12 || !eid.is_some() { return "" }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() { return en.text }
+            if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+                let b = scope_expr_place_key(arena, en.lhs, v_inc(depth))
+                return if !b.is_empty() { b ++ "." ++ en.text } else { "" }
+            }
+            if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                return scope_expr_place_key(arena, en.lhs, v_inc(depth))
+            }
+            scope_expr_root_ident(arena, eid, 0)
+        }
+        None => ""
+    }
+}
+
+/// Collects exact dotted outer write paths mutated inside `stmts` BEFORE any local `let`/`var` shadows them.
+pub pure fn collect_outer_write_paths_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    shadowed List[Text],
+    depth Int
+) List[Text] {
+    var acc = AstEffectSummary.new("")
+    walk_stmts_effects(arena, stmts, shadowed, 0, false, [], acc, depth)
+    acc.write_paths
 }
 
 /// Collects outer variable names mutated inside `stmts` BEFORE any local `let`/`var` shadows them.

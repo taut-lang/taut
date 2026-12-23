@@ -112,7 +112,8 @@ pub enum LspMethod {
     MDefinition = 9
     MFormatting = 10
     MProofGoals = 11
-    MUnknown = 12
+    MSignatureHelp = 12
+    MUnknown = 13
 }
 
 impl LspMethod {
@@ -141,6 +142,8 @@ impl LspMethod {
             LspMethod.MFormatting
         } else if name == "taut/proofGoals" {
             LspMethod.MProofGoals
+        } else if name == "textDocument/signatureHelp" {
+            LspMethod.MSignatureHelp
         } else {
             LspMethod.MUnknown
         }

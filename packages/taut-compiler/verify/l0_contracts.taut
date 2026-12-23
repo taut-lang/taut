@@ -400,10 +400,15 @@ impl L0Verifier {
         types TypeTable
     ) Interval {
         let prev = self.suppress_diags
+        let prev_g = self.in_ghost
+        let prev_t = self.active_may_trap
         self.suppress_diags = true
+        self.in_ghost = true
         var tmp_env = env.clone_env()
         let iv = self.eval_expr(arena, eid, tmp_env, types, 0)
         self.suppress_diags = prev
+        self.in_ghost = prev_g
+        self.active_may_trap = prev_t
         iv
     }
 
@@ -415,9 +420,14 @@ impl L0Verifier {
         types TypeTable
     ) Interval {
         let prev = self.suppress_diags
+        let prev_g = self.in_ghost
+        let prev_t = self.active_may_trap
         self.suppress_diags = true
+        self.in_ghost = true
         let iv = self.eval_expr(arena, eid, env, types, 0)
         self.suppress_diags = prev
+        self.in_ghost = prev_g
+        self.active_may_trap = prev_t
         iv
     }
 
@@ -751,7 +761,8 @@ impl L0Verifier {
         if lhs_is_res {
             match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
                 Some(c) => {
-                    return check_scalar_result_bound(ret_iv, op_tag, c)
+                    let sr = check_scalar_result_bound(ret_iv, op_tag, c)
+                    if sr.status.tag() != ClauseStatus.Unsupported.tag() { return sr }
                 }
                 None => {}
             }
@@ -764,7 +775,8 @@ impl L0Verifier {
                     else if op_tag == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLt.tag() }
                     else if op_tag == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLe.tag() }
                     else { op_tag }
-                    return check_scalar_result_bound(ret_iv, swapped, c)
+                    let sr = check_scalar_result_bound(ret_iv, swapped, c)
+                    if sr.status.tag() != ClauseStatus.Unsupported.tag() { return sr }
                 }
                 None => {}
             }
@@ -1226,6 +1238,8 @@ impl L0Verifier {
             None => {}
         }
         match self.verify_float_contract_pred(arena, eid, polarity, cur_env, ret_eid, allow_result, types) { Some(fr) => { return fr }, None => {} }
+        match self.verify_bool_result_eq_lit(arena, eid, polarity, cur_env, ret_eid, allow_result, types, depth) { Some(br) => { return br }, None => {} }
+        match self.verify_trait_eq_method_refl(arena, eid, polarity, cur_env) { Some(tr) => { return tr }, None => {} }
         // Pure Bool predicate calls (`bv_valid_width`), `forall` range quantifiers, & biconditionals
         match self.verify_bool_bicond_or_pred_call(
             arena,
@@ -1330,25 +1344,10 @@ impl L0Verifier {
                     None => {}
                 }
                 if polarity {
-                    var nl_env = cur_env.clone_env()
-                    refine_env_from_cond_subst(arena, en.lhs, false, [], [], self.active_var_names, [], nl_env, 0)
-                    if nl_env.is_unreachable() {
-                        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "disjunction LHS holds", false)
-                    }
-                    let rb = self.verify_pred_expr(
-                        arena,
-                        en.rhs,
-                        true,
-                        nl_env,
-                        ret_eid,
-                        ret_iv,
-                        allow_result,
-                        types,
-                        v_inc(depth)
+                    let df = self.verify_disj_implication_fallback(
+                        arena, en.lhs, en.rhs, cur_env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
                     )
-                    if rb.status.tag() == ClauseStatus.Proved.tag() {
-                        return rb
-                    }
+                    if df.status.tag() == ClauseStatus.Proved.tag() { return df }
                 }
                 return direct
             }
@@ -1381,6 +1380,7 @@ impl L0Verifier {
         assign_op syntax.AssignOpKind,
         rhs_eid syntax.ExprId,
         post_fiv Interval,
+        pre_env L0Env,
         env L0Env,
         types TypeTable,
         sp syntax.Span
@@ -1391,13 +1391,14 @@ impl L0Verifier {
         }
         let ftid = record_direct_field_type_id_indexed(arena, types, owner, fname)
         let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
-        self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, env, types, sp)
+        self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, pre_env, types, sp)
         let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
         if !oblig.has_any() {
             return
         }
         let lbl = "field assignment `" ++ owner ++ "." ++ fname ++ "` (`" ++ oblig.display_name ++ "`)"
-        discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, env, types, lbl, sp)
+        let chk_env = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { pre_env } else { env }
+        discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, chk_env, types, lbl, sp)
     }
 }
 

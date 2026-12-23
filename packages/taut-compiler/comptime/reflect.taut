@@ -288,12 +288,149 @@ impl ComptimeContext {
         }
     }
 
+    pure fn split_fixed_array_type(raw Text) Option[(Text, Int)] {
+        let s = raw.trim()
+        if !s.starts_with("[") || !s.ends_with("]") || s.len() < 4 {
+            return None
+        }
+        let inner = s[1..(s.len() - 1)]
+        var depth = 0
+        var semi = -1
+        var i = 0
+        while i < inner.len() {
+            let ch = inner.byte_at(i)
+            if ch == b'[' || ch == b'(' {
+                depth = ct_step_inc(depth)
+            } else if ch == b']' || ch == b')' {
+                depth = ct_step_dec(depth)
+            } else if ch == b';' && depth == 0 {
+                semi = i
+                break
+            }
+            i = ct_step_inc(i)
+        }
+        if semi <= 0 {
+            return None
+        }
+        let elem_ty = inner[0..semi].trim()
+        let len_s = inner[ct_step_inc(semi)..inner.len()].trim()
+        if elem_ty.is_empty() || len_s.is_empty() {
+            return None
+        }
+        let n = parse_int_lit_text(len_s)
+        if n < 0 {
+            return None
+        }
+        Some((elem_ty, n))
+    }
+
+    pure fn compute_field_size_align_in_file(
+        inout self,
+        owner_pkg Text,
+        owner_file Text,
+        raw_ty Text,
+        sp syntax.Span,
+        depth Int
+    ) Result[(Int, Int), ComptimeError] {
+        if depth > 32 {
+            return Err(ComptimeError.eval_err("cyclic or too-deep record layout for `" ++ raw_ty ++ "`", sp))
+        }
+        match ComptimeContext.split_fixed_array_type(raw_ty) {
+            Some((elem_ty, count)) => {
+                let echain = self.resolve_alias_chain_in_file_checked(owner_pkg, owner_file, elem_ty, true, sp)?
+                let (esz, eal) = self.compute_field_size_align_in_file(
+                    echain.owner_pkg,
+                    echain.owner_file,
+                    echain.base_name,
+                    sp,
+                    ct_step_inc(depth)
+                )?
+                var stride = esz
+                if eal > 1 && stride % eal != 0 {
+                    stride = stride + (eal - (stride % eal))
+                }
+                let total = if count <= 0 || stride <= 0 {
+                    0
+                } else if stride <= MAX_COMPTIME_INT / count {
+                    stride * count
+                } else {
+                    MAX_COMPTIME_INT
+                }
+                return Ok((total, eal))
+            }
+            None => {}
+        }
+        let (head, _) = split_generic_type_parts(raw_ty)
+        if head.match(
+            "Bool" | "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Float16" | "BFloat16" | "Int32" | "UInt32"
+            | "Float32" | "CInt" | "CUInt" | "Int" | "Int64" | "UInt64" | "Float" | "Float64" | "USize" | "ISize"
+            | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+        ) {
+            return Ok(target_scalar_size_align(raw_ty, self.target.ptr_bytes))
+        }
+        var target_pkg = owner_pkg
+        var leaf = head
+        var has_q = false
+        match head.rfind(".") {
+            Some(dot) => {
+                has_q = true
+                let qp = head[0..dot]
+                leaf = head[ct_step_inc(dot)..head.len()]
+                match self.resolve_imported_pkg_in_file(owner_pkg, owner_file, qp) {
+                    Some(rp) => { target_pkg = rp }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        let rec_opt = if has_q {
+            self.lookup_record_in_scope(target_pkg, leaf)
+        } else {
+            self.lookup_record_in_file_scope(owner_pkg, owner_file, leaf)
+        }
+        match rec_opt {
+            Some(re) => {
+                match self.build_record_type_info_entry_depth(re, sp, ct_step_inc(depth))? {
+                    Some(ti) => { return Ok((ti.size, ti.align)) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        let enum_opt = if has_q {
+            self.lookup_enum_in_scope(target_pkg, leaf)
+        } else {
+            self.lookup_enum_in_file_scope(owner_pkg, owner_file, leaf)
+        }
+        match enum_opt {
+            Some(ee) => {
+                match self.build_enum_type_info_entry(ee, sp)? {
+                    Some(ti) => { return Ok((ti.size, ti.align)) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        Ok(target_scalar_size_align(raw_ty, self.target.ptr_bytes))
+    }
+
     pub pure fn build_field_infos_in_file(
         inout self,
         fields List[syntax.FieldNode],
         owner_pkg Text,
         owner_file Text,
         sp syntax.Span
+    ) Result[List[FieldInfo], ComptimeError] {
+        self.build_field_infos_in_file_depth(fields, owner_pkg, owner_file, sp, 0)
+    }
+
+    pure fn build_field_infos_in_file_depth(
+        inout self,
+        fields List[syntax.FieldNode],
+        owner_pkg Text,
+        owner_file Text,
+        sp syntax.Span,
+        depth Int
     ) Result[List[FieldInfo], ComptimeError] {
         var out List[FieldInfo] = []
         var offset = 0
@@ -303,7 +440,13 @@ impl ComptimeContext {
             let ty_s = self.type_to_str(f.ty)
             let chain = self.resolve_alias_chain_in_file_checked(owner_pkg, owner_file, ty_s, true, f.span)?
             let bty = chain.base_name
-            let (sz, al) = scalar_size_align(bty)
+            let (sz, al) = self.compute_field_size_align_in_file(
+                chain.owner_pkg,
+                chain.owner_file,
+                bty,
+                f.span,
+                depth
+            )?
             if al > 1 && offset % al != 0 {
                 let pad = al - (offset % al)
                 if offset <= MAX_COMPTIME_INT - pad {
@@ -360,9 +503,21 @@ impl ComptimeContext {
         re IndexedDecl,
         sp syntax.Span
     ) Result[Option[TypeInfo], ComptimeError] {
+        self.build_record_type_info_entry_depth(re, sp, 0)
+    }
+
+    pure fn build_record_type_info_entry_depth(
+        inout self,
+        re IndexedDecl,
+        sp syntax.Span,
+        depth Int
+    ) Result[Option[TypeInfo], ComptimeError] {
+        if depth > 32 {
+            return Err(ComptimeError.eval_err("cyclic record layout for `" ++ re.name ++ "`", sp))
+        }
         match self.get_decl(re.decl_id) {
             Some(d) => {
-                let finfos = self.build_field_infos_in_file(d.fields, re.pkg_name, re.file_path, sp)?
+                let finfos = self.build_field_infos_in_file_depth(d.fields, re.pkg_name, re.file_path, sp, depth)?
                 var sz = 0
                 var max_al = 1
                 var fi = 0
@@ -454,12 +609,13 @@ impl ComptimeContext {
                 }
                 let ainfos = self.build_attr_infos_in_file(d.attrs, ee.pkg_name, ee.file_path)
                 let repr = attr_list_arg(ainfos, "ffi.repr")
+                let pw = self.target.ptr_bytes
                 let (sz, al) = if !repr.is_empty() {
-                    scalar_size_align(repr)
+                    target_scalar_size_align(repr, pw)
                 } else if is_unit {
                     (1, 1)
                 } else {
-                    (16, 8)
+                    (pw * 2, pw)
                 }
                 Ok(Some(TypeInfo {
                             name = d.name
@@ -600,17 +756,20 @@ impl ComptimeContext {
             }
             None => {}
         }
-        // 3. Primitive scalar types (fail closed on unknown non-primitive types when qualified or missing!)
-        let (sz, al) = scalar_size_align(name)
-        let prim_kind = match name {
-            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" => "Int"
-            "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" => "UInt"
-            "Float" | "Float32" | "Float64" => "Float"
+        // 3. Primitive scalar & pointer types (target-width aware; fail closed on unknown types!)
+        let (prim_head, _) = split_generic_type_parts(name)
+        let (sz, al) = target_scalar_size_align(name, self.target.ptr_bytes)
+        let prim_kind = match prim_head {
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "CInt" => "Int"
+            "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "CUInt" => "UInt"
+            "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" => "Float"
             "Bool" => "Bool"
             "Text" => "Text"
+            "Ptr" | "MutPtr" | "CStr" => "Ptr"
+            "CVoid" => "Void"
             _ => "Unknown"
         }
-        if prim_kind == "Unknown" && !name.match("Bytes" | "Unit" | "List" | "Option" | "Result" | "TextBuilder") {
+        if prim_kind == "Unknown" && !prim_head.match("Bytes" | "Unit" | "List" | "Option" | "Result" | "TextBuilder") {
             return Err(ComptimeError.eval_err("unknown type `" ++ raw_name ++ "` in type reflection", sp))
         }
         Ok(TypeInfo {

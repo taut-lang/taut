@@ -120,14 +120,15 @@ fn pal_os_thread_release_slot() {
     }
 }
 
-fn pal_os_detach_trampoline(arg_box Int) Int {
-    if arg_box == 0 {
+fn pal_os_detach_trampoline(arg_box MutPtr[CVoid]) Int {
+    let raw = arg_box.as(Int)
+    if raw == 0 {
         pal_os_thread_release_slot()
         return 0
     }
-    let fn_ptr = unsafe { ptr_read(arg_box.as(Ptr[Int])) }
-    let arg = unsafe { ptr_read((arg_box + 8).as(Ptr[Int])) }
-    unsafe { free(arg_box.as(MutPtr[CVoid])) }
+    let fn_ptr = unsafe { ptr_read(raw.as(Ptr[Int])) }
+    let arg = unsafe { ptr_read((raw + 8).as(Ptr[Int])) }
+    unsafe { free(arg_box) }
     if fn_ptr != 0 {
         discard unsafe { c_call_ptr(fn_ptr.as(Ptr[CVoid]), arg) }
     }
@@ -135,10 +136,11 @@ fn pal_os_detach_trampoline(arg_box Int) Int {
     0
 }
 
-fn pal_os_join_trampoline(arg_box Int) Int {
-    if arg_box == 0 { return 0 }
-    let fn_ptr = unsafe { ptr_read(arg_box.as(Ptr[Int])) }
-    let arg = unsafe { ptr_read((arg_box + 8).as(Ptr[Int])) }
+fn pal_os_join_trampoline(arg_box MutPtr[CVoid]) Int {
+    let raw = arg_box.as(Int)
+    if raw == 0 { return 0 }
+    let fn_ptr = unsafe { ptr_read(raw.as(Ptr[Int])) }
+    let arg = unsafe { ptr_read((raw + 8).as(Ptr[Int])) }
     if fn_ptr != 0 {
         discard unsafe { c_call_ptr(fn_ptr.as(Ptr[CVoid]), arg) }
     }
@@ -199,55 +201,55 @@ extern "C" fn _exit(status CInt)
 extern "C" fn waitpid(pid CInt, status MutPtr[CInt], opts CInt) CInt
 
 @target(os = "macos")
-fn pal_os_mu_alloc() Int {
-    let p = unsafe { calloc(1usize, 64usize).as(Int) }
-    if p != 0 { unsafe { discard pthread_mutex_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
-    p
+fn pal_os_mu_alloc() PalMutexHandle {
+    let p = unsafe { calloc(1usize, 64usize) }
+    if (p.as(Int)) != 0 { unsafe { discard pthread_mutex_init(p, 0.as(Ptr[CVoid])) } }
+    PalMutexHandle.from(p)
 }
 @target(os = "macos")
-fn pal_os_mu_free(h Int) {
-    if h != 0 {
+fn pal_os_mu_free(h PalMutexHandle) {
+    if !h.is_null() {
         unsafe {
-            discard pthread_mutex_destroy(h.as(MutPtr[CVoid]))
-            free(h.as(MutPtr[CVoid]))
+            discard pthread_mutex_destroy(h.raw())
+            free(h.raw())
         }
     }
 }
 @target(os = "macos")
-fn pal_os_mu_lock(h Int) { if h != 0 { unsafe { discard pthread_mutex_lock(h.as(MutPtr[CVoid])) } } }
+fn pal_os_mu_lock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_lock(h.raw()) } } }
 @target(os = "macos")
-fn pal_os_mu_trylock(h Int) Int {
-    if h != 0 && unsafe { pthread_mutex_trylock(h.as(MutPtr[CVoid])) == 0i32 } { 1 } else { 0 }
+fn pal_os_mu_trylock(h PalMutexHandle) Int {
+    if !h.is_null() && unsafe { pthread_mutex_trylock(h.raw()) == 0i32 } { 1 } else { 0 }
 }
 @target(os = "macos")
-fn pal_os_mu_unlock(h Int) { if h != 0 { unsafe { discard pthread_mutex_unlock(h.as(MutPtr[CVoid])) } } }
+fn pal_os_mu_unlock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_unlock(h.raw()) } } }
 
 @target(os = "macos")
-fn pal_os_cv_alloc() Int {
-    let p = unsafe { calloc(1usize, 64usize).as(Int) }
-    if p != 0 { unsafe { discard pthread_cond_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
-    p
+fn pal_os_cv_alloc() PalCondHandle {
+    let p = unsafe { calloc(1usize, 64usize) }
+    if (p.as(Int)) != 0 { unsafe { discard pthread_cond_init(p, 0.as(Ptr[CVoid])) } }
+    PalCondHandle.from(p)
 }
 @target(os = "macos")
-fn pal_os_cv_free(h Int) {
-    if h != 0 {
+fn pal_os_cv_free(h PalCondHandle) {
+    if !h.is_null() {
         unsafe {
-            discard pthread_cond_destroy(h.as(MutPtr[CVoid]))
-            free(h.as(MutPtr[CVoid]))
+            discard pthread_cond_destroy(h.raw())
+            free(h.raw())
         }
     }
 }
 @target(os = "macos")
-fn pal_os_cv_signal(h Int) { if h != 0 { unsafe { discard pthread_cond_signal(h.as(MutPtr[CVoid])) } } }
+fn pal_os_cv_signal(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_signal(h.raw()) } } }
 @target(os = "macos")
-fn pal_os_cv_broadcast(h Int) { if h != 0 { unsafe { discard pthread_cond_broadcast(h.as(MutPtr[CVoid])) } } }
+fn pal_os_cv_broadcast(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_broadcast(h.raw()) } } }
 @target(os = "macos")
-fn pal_os_cv_wait(cv Int, mu Int) {
-    if cv != 0 && mu != 0 { unsafe { discard pthread_cond_wait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid])) } }
+fn pal_os_cv_wait(cv PalCondHandle, mu PalMutexHandle) {
+    if !cv.is_null() && !mu.is_null() { unsafe { discard pthread_cond_wait(cv.raw(), mu.raw()) } }
 }
 @target(os = "macos")
-fn pal_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
-    if cv == 0 || mu == 0 { return 1 }
+fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
+    if cv.is_null() || mu.is_null() { return 1 }
     if ns < 0 {
         pal_os_cv_wait(cv, mu)
         return 0
@@ -261,7 +263,7 @@ fn pal_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
     let carry = if sum_ns >= 1000000000 { 1 } else { 0 }
     var dl = PalTimespec16 { sec = ts.sec + clamped_s + carry, nsec = if carry != 0 { sum_ns - 1000000000 } else { sum_ns } }
     // ETIMEDOUT = 60 on Darwin
-    if unsafe { pthread_cond_timedwait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 60i32 } { 1 } else { 0 }
+    if unsafe { pthread_cond_timedwait(cv.raw(), mu.raw(), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 60i32 } { 1 } else { 0 }
 }
 @target(os = "macos")
 fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
@@ -271,13 +273,13 @@ fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     ts.sec * 1000 + (ts.nsec + 999999) / 1000000 + t
 }
 @target(os = "macos")
-fn pal_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
-    if cv == 0 || mu == 0 { return 1 }
+fn pal_os_cv_timedwait_dl_ms(cv PalCondHandle, mu PalMutexHandle, dl_ms Int) Int {
+    if cv.is_null() || mu.is_null() { return 1 }
     var dl = PalTimespec16 { sec = dl_ms / 1000, nsec = (dl_ms % 1000) * 1000000 }
-    if unsafe { pthread_cond_timedwait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 60i32 } { 1 } else { 0 }
+    if unsafe { pthread_cond_timedwait(cv.raw(), mu.raw(), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 60i32 } { 1 } else { 0 }
 }
 @target(os = "macos")
-fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
+fn pal_os_spawn_detached(fn_ptr PalThreadFnPtr, arg Int) Int {
     if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { malloc(16usize).as(Int) }
     if bx == 0 {
@@ -285,7 +287,7 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
         return 0
     }
     unsafe {
-        ptr_write(bx.as(MutPtr[Int]), fn_ptr)
+        ptr_write(bx.as(MutPtr[Int]), fn_ptr.to_raw())
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
     }
     var th = PthreadHandle.from(0.as(Ptr[CVoid]))
@@ -299,32 +301,32 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
     1
 }
 @target(os = "macos")
-fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
-    if !pal_os_thread_try_acquire_slot() { return 0 }
+fn pal_os_thread_spawn_joinable(fn_ptr PalThreadFnPtr, arg Int) PalThreadHandle {
+    if !pal_os_thread_try_acquire_slot() { return PalThreadHandle.null() }
     let bx = unsafe { calloc(1usize, 24usize).as(Int) }
     if bx == 0 {
         pal_os_thread_release_slot()
-        return 0
+        return PalThreadHandle.null()
     }
     unsafe {
-        ptr_write(bx.as(MutPtr[Int]), fn_ptr)
+        ptr_write(bx.as(MutPtr[Int]), fn_ptr.to_raw())
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
     }
     let entry = unsafe { c_fn_ptr(pal_os_join_trampoline) }
     if unsafe { pthread_create((bx + 16).as(MutPtr[PthreadHandle]), 0.as(Ptr[CVoid]), entry, bx.as(MutPtr[CVoid])) != 0i32 } {
         unsafe { free(bx.as(MutPtr[CVoid])) }
         pal_os_thread_release_slot()
-        return 0
+        return PalThreadHandle.null()
     }
-    bx
+    PalThreadHandle.from_raw(bx)
 }
 @target(os = "macos")
-fn pal_os_thread_join(h Int) {
-    if h == 0 { return }
-    let th = PthreadHandle.from(unsafe { ptr_read((h + 16).as(Ptr[Int])) }.as(Ptr[CVoid]))
+fn pal_os_thread_join(h PalThreadHandle) {
+    if h.is_null() { return }
+    let th = PthreadHandle.from(unsafe { ptr_read((h.to_raw() + 16).as(Ptr[Int])) }.as(Ptr[CVoid]))
     unsafe {
         discard pthread_join(th, 0.as(MutPtr[MutPtr[CVoid]]))
-        free(h.as(MutPtr[CVoid]))
+        free(h.raw())
     }
     pal_os_thread_release_slot()
 }
@@ -344,20 +346,20 @@ fn pal_thread_hw_concurrency() Int {
 }
 
 @target(os = "macos")
-fn pal_reactor_wait_raw(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
-    if rfd < 0 || out_ptr == 0 || cap < 1 { return 0 }
+fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[Int], cap Int, timeout_ms Int) Int {
+    if !rfd.is_valid_posix() || (out_ptr.as(Int)) == 0 || cap < 1 { return 0 }
     let c = if cap > 64 { 64 } else { cap }
     let evs = unsafe { malloc((c * 32).as(USize)) }
     if (evs.as(Int)) == 0 { return 0 }
     let ms = if timeout_ms < 0 { 0 } else { timeout_ms }
     var ts = PalTimespec16 { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
     let tsp = if timeout_ms < 0 { 0.as(Ptr[CVoid]) } else { mut_ptr_of(ts).as(Ptr[CVoid]) }
-    let nr = unsafe { kevent(rfd.as!(Int32), 0.as(Ptr[CVoid]), 0i32, evs, c.as(Int32), tsp).as(Int) }
+    let nr = unsafe { kevent(rfd.raw().as!(Int32), 0.as(Ptr[CVoid]), 0i32, evs, c.as(Int32), tsp).as(Int) }
     let n = if nr <= 0 { 0 } else if nr > c { c } else { nr }
     var i = 0
     while i < n {
         let tok = unsafe { ptr_read(((evs.as(Int)) + i * 32 + 24).as(Ptr[Int])) }
-        unsafe { ptr_write((out_ptr + i * 8).as(MutPtr[Int]), tok) }
+        unsafe { ptr_write((out_ptr.as(Int) + i * 8).as(MutPtr[Int]), tok) }
         i = i + 1
     }
     unsafe { free(evs) }
@@ -365,19 +367,19 @@ fn pal_reactor_wait_raw(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
 }
 
 @target(os = "macos")
-fn pal_sys_exec_args(prog Int, args_list Int) Int {
+fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     let p = rt_text_cstr(prog)
-    let argc = if args_list != 0 { rt_obj_len(args_list) } else { 0 }
+    let argc = if !args_list.is_null() { rt_obj_len(args_list) } else { 0 }
     rt_sys_exec_set_stderr_abi(0, 0)
     let argv = unsafe { malloc(((argc + 2) * 8).as!(USize)).as(Int) }
     if argv == 0 {
-        rt_sys_exec_set_exit_code_abi(-1)
-        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
     }
     unsafe { ptr_write(argv.as(MutPtr[Int]), p.as(Int)) }
     var ai = 0
     while ai < argc {
-        let a_obj = unsafe { ptr_read((args_list + 40 + ai * 8).as(Ptr[Int])) }
+        let a_obj = PalObjPtr.from(unsafe { ptr_read((args_list.raw() + 40 + ai * 8).as(Ptr[Int])) })
         unsafe { ptr_write((argv + (ai + 1) * 8).as(MutPtr[Int]), rt_text_cstr(a_obj).as(Int)) }
         ai = ai + 1
     }
@@ -387,9 +389,9 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
     let opp = mut_ptr_of(op).as(Int)
     let epp = mut_ptr_of(ep).as(Int)
     if unsafe { pipe(opp.as(MutPtr[Int32])) != 0i32 || pipe(epp.as(MutPtr[Int32])) != 0i32 } {
-        rt_sys_exec_set_exit_code_abi(-1)
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
         unsafe { free(argv.as(MutPtr[CVoid])) }
-        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
     }
     let out_r = unsafe { ptr_read(opp.as(Ptr[Int32])) }
     let out_w = unsafe { ptr_read((opp + 4).as(Ptr[Int32])) }
@@ -468,16 +470,16 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
     if pid > 0i32 {
         while unsafe { waitpid(pid, mut_ptr_of(st), 0i32) < 0i32 && pal_errno() == 4i32 } {}
         let s = st.as(Int)
-        let code = if (s & 127) == 0 { (s >> 8) & 255 } else { -1 }
+        let code = if (s & 127) == 0 { (s >> 8) & 255 } else { PalStatus.Err.code() }
         rt_sys_exec_set_exit_code_abi(code)
     } else {
-        rt_sys_exec_set_exit_code_abi(-1)
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
     }
     unsafe {
         taut_sched_exit_blocking()
         free(argv.as(MutPtr[CVoid]))
     }
-    let res = unsafe { taut_text_new(PalAddr.from(ob), olen.as!(ISize)) }.raw()
+    let res = unsafe { taut_text_new(PalAddr.from(ob), olen.as!(ISize)) }
     unsafe { free(ob.as(MutPtr[CVoid])) }
     res
 }
@@ -534,55 +536,55 @@ extern "C" fn _exit(status CInt)
 extern "C" fn waitpid(pid CInt, status MutPtr[CInt], opts CInt) CInt
 
 @target(os = "linux")
-fn pal_os_mu_alloc() Int {
-    let p = unsafe { calloc(1usize, 64usize).as(Int) }
-    if p != 0 { unsafe { discard pthread_mutex_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
-    p
+fn pal_os_mu_alloc() PalMutexHandle {
+    let p = unsafe { calloc(1usize, 64usize) }
+    if (p.as(Int)) != 0 { unsafe { discard pthread_mutex_init(p, 0.as(Ptr[CVoid])) } }
+    PalMutexHandle.from(p)
 }
 @target(os = "linux")
-fn pal_os_mu_free(h Int) {
-    if h != 0 {
+fn pal_os_mu_free(h PalMutexHandle) {
+    if !h.is_null() {
         unsafe {
-            discard pthread_mutex_destroy(h.as(MutPtr[CVoid]))
-            free(h.as(MutPtr[CVoid]))
+            discard pthread_mutex_destroy(h.raw())
+            free(h.raw())
         }
     }
 }
 @target(os = "linux")
-fn pal_os_mu_lock(h Int) { if h != 0 { unsafe { discard pthread_mutex_lock(h.as(MutPtr[CVoid])) } } }
+fn pal_os_mu_lock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_lock(h.raw()) } } }
 @target(os = "linux")
-fn pal_os_mu_trylock(h Int) Int {
-    if h != 0 && unsafe { pthread_mutex_trylock(h.as(MutPtr[CVoid])) == 0i32 } { 1 } else { 0 }
+fn pal_os_mu_trylock(h PalMutexHandle) Int {
+    if !h.is_null() && unsafe { pthread_mutex_trylock(h.raw()) == 0i32 } { 1 } else { 0 }
 }
 @target(os = "linux")
-fn pal_os_mu_unlock(h Int) { if h != 0 { unsafe { discard pthread_mutex_unlock(h.as(MutPtr[CVoid])) } } }
+fn pal_os_mu_unlock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_unlock(h.raw()) } } }
 
 @target(os = "linux")
-fn pal_os_cv_alloc() Int {
-    let p = unsafe { calloc(1usize, 64usize).as(Int) }
-    if p != 0 { unsafe { discard pthread_cond_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
-    p
+fn pal_os_cv_alloc() PalCondHandle {
+    let p = unsafe { calloc(1usize, 64usize) }
+    if (p.as(Int)) != 0 { unsafe { discard pthread_cond_init(p, 0.as(Ptr[CVoid])) } }
+    PalCondHandle.from(p)
 }
 @target(os = "linux")
-fn pal_os_cv_free(h Int) {
-    if h != 0 {
+fn pal_os_cv_free(h PalCondHandle) {
+    if !h.is_null() {
         unsafe {
-            discard pthread_cond_destroy(h.as(MutPtr[CVoid]))
-            free(h.as(MutPtr[CVoid]))
+            discard pthread_cond_destroy(h.raw())
+            free(h.raw())
         }
     }
 }
 @target(os = "linux")
-fn pal_os_cv_signal(h Int) { if h != 0 { unsafe { discard pthread_cond_signal(h.as(MutPtr[CVoid])) } } }
+fn pal_os_cv_signal(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_signal(h.raw()) } } }
 @target(os = "linux")
-fn pal_os_cv_broadcast(h Int) { if h != 0 { unsafe { discard pthread_cond_broadcast(h.as(MutPtr[CVoid])) } } }
+fn pal_os_cv_broadcast(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_broadcast(h.raw()) } } }
 @target(os = "linux")
-fn pal_os_cv_wait(cv Int, mu Int) {
-    if cv != 0 && mu != 0 { unsafe { discard pthread_cond_wait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid])) } }
+fn pal_os_cv_wait(cv PalCondHandle, mu PalMutexHandle) {
+    if !cv.is_null() && !mu.is_null() { unsafe { discard pthread_cond_wait(cv.raw(), mu.raw()) } }
 }
 @target(os = "linux")
-fn pal_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
-    if cv == 0 || mu == 0 { return 1 }
+fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
+    if cv.is_null() || mu.is_null() { return 1 }
     if ns < 0 {
         pal_os_cv_wait(cv, mu)
         return 0
@@ -596,7 +598,7 @@ fn pal_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
     let carry = if sum_ns >= 1000000000 { 1 } else { 0 }
     var dl = PalTimespec16 { sec = ts.sec + clamped_s + carry, nsec = if carry != 0 { sum_ns - 1000000000 } else { sum_ns } }
     // ETIMEDOUT = 110 on Linux
-    if unsafe { pthread_cond_timedwait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 110i32 } { 1 } else { 0 }
+    if unsafe { pthread_cond_timedwait(cv.raw(), mu.raw(), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 110i32 } { 1 } else { 0 }
 }
 @target(os = "linux")
 fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
@@ -606,13 +608,13 @@ fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     ts.sec * 1000 + (ts.nsec + 999999) / 1000000 + t
 }
 @target(os = "linux")
-fn pal_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
-    if cv == 0 || mu == 0 { return 1 }
+fn pal_os_cv_timedwait_dl_ms(cv PalCondHandle, mu PalMutexHandle, dl_ms Int) Int {
+    if cv.is_null() || mu.is_null() { return 1 }
     var dl = PalTimespec16 { sec = dl_ms / 1000, nsec = (dl_ms % 1000) * 1000000 }
-    if unsafe { pthread_cond_timedwait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 110i32 } { 1 } else { 0 }
+    if unsafe { pthread_cond_timedwait(cv.raw(), mu.raw(), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 110i32 } { 1 } else { 0 }
 }
 @target(os = "linux")
-fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
+fn pal_os_spawn_detached(fn_ptr PalThreadFnPtr, arg Int) Int {
     if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { malloc(16usize).as(Int) }
     if bx == 0 {
@@ -620,7 +622,7 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
         return 0
     }
     unsafe {
-        ptr_write(bx.as(MutPtr[Int]), fn_ptr)
+        ptr_write(bx.as(MutPtr[Int]), fn_ptr.to_raw())
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
     }
     var th = PthreadHandle.from(0.as(Ptr[CVoid]))
@@ -634,32 +636,32 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
     1
 }
 @target(os = "linux")
-fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
-    if !pal_os_thread_try_acquire_slot() { return 0 }
+fn pal_os_thread_spawn_joinable(fn_ptr PalThreadFnPtr, arg Int) PalThreadHandle {
+    if !pal_os_thread_try_acquire_slot() { return PalThreadHandle.null() }
     let bx = unsafe { calloc(1usize, 24usize).as(Int) }
     if bx == 0 {
         pal_os_thread_release_slot()
-        return 0
+        return PalThreadHandle.null()
     }
     unsafe {
-        ptr_write(bx.as(MutPtr[Int]), fn_ptr)
+        ptr_write(bx.as(MutPtr[Int]), fn_ptr.to_raw())
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
     }
     let entry = unsafe { c_fn_ptr(pal_os_join_trampoline) }
     if unsafe { pthread_create((bx + 16).as(MutPtr[PthreadHandle]), 0.as(Ptr[CVoid]), entry, bx.as(MutPtr[CVoid])) != 0i32 } {
         unsafe { free(bx.as(MutPtr[CVoid])) }
         pal_os_thread_release_slot()
-        return 0
+        return PalThreadHandle.null()
     }
-    bx
+    PalThreadHandle.from_raw(bx)
 }
 @target(os = "linux")
-fn pal_os_thread_join(h Int) {
-    if h == 0 { return }
-    let th = PthreadHandle.from(unsafe { ptr_read((h + 16).as(Ptr[Int])) }.as(Ptr[CVoid]))
+fn pal_os_thread_join(h PalThreadHandle) {
+    if h.is_null() { return }
+    let th = PthreadHandle.from(unsafe { ptr_read((h.to_raw() + 16).as(Ptr[Int])) }.as(Ptr[CVoid]))
     unsafe {
         discard pthread_join(th, 0.as(MutPtr[MutPtr[CVoid]]))
-        free(h.as(MutPtr[CVoid]))
+        free(h.raw())
     }
     pal_os_thread_release_slot()
 }
@@ -679,22 +681,22 @@ fn pal_thread_hw_concurrency() Int {
 }
 
 @target(os = "linux")
-fn pal_reactor_wait_raw(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
-    if rfd < 0 || out_ptr == 0 || cap < 1 { return 0 }
+fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[Int], cap Int, timeout_ms Int) Int {
+    if !rfd.is_valid_posix() || (out_ptr.as(Int)) == 0 || cap < 1 { return 0 }
     let c = if cap > 64 { 64 } else { cap }
     let packed = linux_epoll_is_packed()
     let stride = if packed { 12 } else { 16 }
     let doff = if packed { 4 } else { 8 }
     let evs = unsafe { malloc((c * stride).as(USize)) }
     if (evs.as(Int)) == 0 { return 0 }
-    let nr = unsafe { epoll_wait(rfd.as!(Int32), evs, c.as(Int32), timeout_ms.as!(Int32)).as(Int) }
+    let nr = unsafe { epoll_wait(rfd.raw().as!(Int32), evs, c.as(Int32), timeout_ms.as!(Int32)).as(Int) }
     let n = if nr <= 0 { 0 } else if nr > c { c } else { nr }
     var i = 0
     while i < n {
         let e = (evs.as(Int)) + i * stride
         let lo = unsafe { ptr_read((e + doff).as(Ptr[UInt32])).as(Int) }
         let hi = unsafe { ptr_read((e + doff + 4).as(Ptr[UInt32])).as(Int) }
-        unsafe { ptr_write((out_ptr + i * 8).as(MutPtr[Int]), lo | (hi << 32)) }
+        unsafe { ptr_write((out_ptr.as(Int) + i * 8).as(MutPtr[Int]), lo | (hi << 32)) }
         i = i + 1
     }
     unsafe { free(evs) }
@@ -702,19 +704,19 @@ fn pal_reactor_wait_raw(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
 }
 
 @target(os = "linux")
-fn pal_sys_exec_args(prog Int, args_list Int) Int {
+fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     let p = rt_text_cstr(prog)
-    let argc = if args_list != 0 { rt_obj_len(args_list) } else { 0 }
+    let argc = if !args_list.is_null() { rt_obj_len(args_list) } else { 0 }
     rt_sys_exec_set_stderr_abi(0, 0)
     let argv = unsafe { malloc(((argc + 2) * 8).as!(USize)).as(Int) }
     if argv == 0 {
-        rt_sys_exec_set_exit_code_abi(-1)
-        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
     }
     unsafe { ptr_write(argv.as(MutPtr[Int]), p.as(Int)) }
     var ai = 0
     while ai < argc {
-        let a_obj = unsafe { ptr_read((args_list + 40 + ai * 8).as(Ptr[Int])) }
+        let a_obj = PalObjPtr.from(unsafe { ptr_read((args_list.raw() + 40 + ai * 8).as(Ptr[Int])) })
         unsafe { ptr_write((argv + (ai + 1) * 8).as(MutPtr[Int]), rt_text_cstr(a_obj).as(Int)) }
         ai = ai + 1
     }
@@ -724,9 +726,9 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
     let opp = mut_ptr_of(op).as(Int)
     let epp = mut_ptr_of(ep).as(Int)
     if unsafe { pipe(opp.as(MutPtr[Int32])) != 0i32 || pipe(epp.as(MutPtr[Int32])) != 0i32 } {
-        rt_sys_exec_set_exit_code_abi(-1)
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
         unsafe { free(argv.as(MutPtr[CVoid])) }
-        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
     }
     let out_r = unsafe { ptr_read(opp.as(Ptr[Int32])) }
     let out_w = unsafe { ptr_read((opp + 4).as(Ptr[Int32])) }
@@ -802,16 +804,16 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
     if pid > 0i32 {
         while unsafe { waitpid(pid, mut_ptr_of(st), 0i32) < 0i32 && pal_errno() == 4i32 } {}
         let s = st.as(Int)
-        let code = if (s & 127) == 0 { (s >> 8) & 255 } else { -1 }
+        let code = if (s & 127) == 0 { (s >> 8) & 255 } else { PalStatus.Err.code() }
         rt_sys_exec_set_exit_code_abi(code)
     } else {
-        rt_sys_exec_set_exit_code_abi(-1)
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
     }
     unsafe {
         taut_sched_exit_blocking()
         free(argv.as(MutPtr[CVoid]))
     }
-    let res = unsafe { taut_text_new(PalAddr.from(ob), olen.as!(ISize)) }.raw()
+    let res = unsafe { taut_text_new(PalAddr.from(ob), olen.as!(ISize)) }
     unsafe { free(ob.as(MutPtr[CVoid])) }
     res
 }
@@ -881,44 +883,60 @@ extern "C" fn ReadFile(h WinHandle, buf MutPtr[CVoid], n UInt32, got MutPtr[UInt
 @target(os = "windows")
 extern "C" fn GetExitCodeProcess(h WinHandle, code MutPtr[UInt32]) CInt
 
+/// Zero-initialized Win32 `SRWLOCK` (`SRWLOCK_INIT == {0}`) serializing
+/// `CreatePipe` + `SetHandleInformation` + `CreateProcessA` + parent write-end `CloseHandle`
+/// so concurrent threads never cross-inherit sibling pipe write handles (deadlock fix).
 @target(os = "windows")
-fn pal_os_mu_alloc() Int {
-    let p = unsafe { calloc(1usize, 16usize).as(Int) }
-    if p != 0 { unsafe { InitializeSRWLock(p.as(MutPtr[CVoid])) } }
-    p
-}
-@target(os = "windows")
-fn pal_os_mu_free(h Int) { if h != 0 { unsafe { free(h.as(MutPtr[CVoid])) } } }
-@target(os = "windows")
-fn pal_os_mu_lock(h Int) { if h != 0 { unsafe { AcquireSRWLockExclusive(h.as(MutPtr[CVoid])) } } }
-@target(os = "windows")
-fn pal_os_mu_trylock(h Int) Int {
-    if h != 0 && unsafe { TryAcquireSRWLockExclusive(h.as(MutPtr[CVoid])) != 0u8 } { 1 } else { 0 }
-}
-@target(os = "windows")
-fn pal_os_mu_unlock(h Int) { if h != 0 { unsafe { ReleaseSRWLockExclusive(h.as(MutPtr[CVoid])) } } }
+@static_global var g_win_proc_spawn_srwlock Int = 0
 
 @target(os = "windows")
-fn pal_os_cv_alloc() Int {
-    let p = unsafe { calloc(1usize, 16usize).as(Int) }
-    if p != 0 { unsafe { InitializeConditionVariable(p.as(MutPtr[CVoid])) } }
-    p
+@ffi.repr(C)
+record WinSecurityAttrs24 {
+    n_length         UInt32
+    pad0             UInt32
+    lp_sec_desc      Ptr[CVoid]
+    b_inherit_handle CInt
+    pad1             CInt
+}
+
+@target(os = "windows")
+fn pal_os_mu_alloc() PalMutexHandle {
+    let p = unsafe { calloc(1usize, 16usize) }
+    if (p.as(Int)) != 0 { unsafe { InitializeSRWLock(p) } }
+    PalMutexHandle.from(p)
 }
 @target(os = "windows")
-fn pal_os_cv_free(h Int) { if h != 0 { unsafe { free(h.as(MutPtr[CVoid])) } } }
+fn pal_os_mu_free(h PalMutexHandle) { if !h.is_null() { unsafe { free(h.raw()) } } }
 @target(os = "windows")
-fn pal_os_cv_signal(h Int) { if h != 0 { unsafe { WakeConditionVariable(h.as(MutPtr[CVoid])) } } }
+fn pal_os_mu_lock(h PalMutexHandle) { if !h.is_null() { unsafe { AcquireSRWLockExclusive(h.raw()) } } }
 @target(os = "windows")
-fn pal_os_cv_broadcast(h Int) { if h != 0 { unsafe { WakeAllConditionVariable(h.as(MutPtr[CVoid])) } } }
+fn pal_os_mu_trylock(h PalMutexHandle) Int {
+    if !h.is_null() && unsafe { TryAcquireSRWLockExclusive(h.raw()) != 0u8 } { 1 } else { 0 }
+}
 @target(os = "windows")
-fn pal_os_cv_wait(cv Int, mu Int) {
-    if cv != 0 && mu != 0 {
-        unsafe { discard SleepConditionVariableSRW(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), 4294967295u32, 0u32) }
+fn pal_os_mu_unlock(h PalMutexHandle) { if !h.is_null() { unsafe { ReleaseSRWLockExclusive(h.raw()) } } }
+
+@target(os = "windows")
+fn pal_os_cv_alloc() PalCondHandle {
+    let p = unsafe { calloc(1usize, 16usize) }
+    if (p.as(Int)) != 0 { unsafe { InitializeConditionVariable(p) } }
+    PalCondHandle.from(p)
+}
+@target(os = "windows")
+fn pal_os_cv_free(h PalCondHandle) { if !h.is_null() { unsafe { free(h.raw()) } } }
+@target(os = "windows")
+fn pal_os_cv_signal(h PalCondHandle) { if !h.is_null() { unsafe { WakeConditionVariable(h.raw()) } } }
+@target(os = "windows")
+fn pal_os_cv_broadcast(h PalCondHandle) { if !h.is_null() { unsafe { WakeAllConditionVariable(h.raw()) } } }
+@target(os = "windows")
+fn pal_os_cv_wait(cv PalCondHandle, mu PalMutexHandle) {
+    if !cv.is_null() && !mu.is_null() {
+        unsafe { discard SleepConditionVariableSRW(cv.raw(), mu.raw(), 4294967295u32, 0u32) }
     }
 }
 @target(os = "windows")
-fn pal_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
-    if cv == 0 || mu == 0 { return 1 }
+fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
+    if cv.is_null() || mu.is_null() { return 1 }
     if ns < 0 {
         pal_os_cv_wait(cv, mu)
         return 0
@@ -926,7 +944,7 @@ fn pal_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
     if ns == 0 { return 1 }
     let ms64 = (ns + 999999) / 1000000
     let ms = if ms64 <= 0 { 1 } else if ms64 > 4294967294 { 4294967294 } else { ms64 }
-    if unsafe { SleepConditionVariableSRW(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), ms.as(UInt32), 0u32) != 0i32 } { 0 } else { 1 }
+    if unsafe { SleepConditionVariableSRW(cv.raw(), mu.raw(), ms.as(UInt32), 0u32) != 0i32 } { 0 } else { 1 }
 }
 @target(os = "windows")
 fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
@@ -934,17 +952,17 @@ fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     unsafe { GetTickCount64().wrapping_as(Int) + t }
 }
 @target(os = "windows")
-fn pal_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
-    if cv == 0 || mu == 0 { return 1 }
+fn pal_os_cv_timedwait_dl_ms(cv PalCondHandle, mu PalMutexHandle, dl_ms Int) Int {
+    if cv.is_null() || mu.is_null() { return 1 }
     let now = unsafe { GetTickCount64().wrapping_as(Int) }
     if now >= dl_ms { return 1 }
     let rem = dl_ms - now
     let ms = if rem > 4294967294 { 4294967294 } else { rem }
-    let ok = unsafe { SleepConditionVariableSRW(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), ms.as(UInt32), 0u32) }
+    let ok = unsafe { SleepConditionVariableSRW(cv.raw(), mu.raw(), ms.as(UInt32), 0u32) }
     if ok == 0i32 && unsafe { GetLastError() == 1460u32 } { 1 } else { 0 }
 }
 @target(os = "windows")
-fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
+fn pal_os_spawn_detached(fn_ptr PalThreadFnPtr, arg Int) Int {
     if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { malloc(16usize).as(Int) }
     if bx == 0 {
@@ -952,7 +970,7 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
         return 0
     }
     unsafe {
-        ptr_write(bx.as(MutPtr[Int]), fn_ptr)
+        ptr_write(bx.as(MutPtr[Int]), fn_ptr.to_raw())
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
     }
     let entry = unsafe { c_fn_ptr(pal_os_detach_trampoline) }
@@ -966,15 +984,15 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
     1
 }
 @target(os = "windows")
-fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
-    if !pal_os_thread_try_acquire_slot() { return 0 }
+fn pal_os_thread_spawn_joinable(fn_ptr PalThreadFnPtr, arg Int) PalThreadHandle {
+    if !pal_os_thread_try_acquire_slot() { return PalThreadHandle.null() }
     let bx = unsafe { calloc(1usize, 24usize).as(Int) }
     if bx == 0 {
         pal_os_thread_release_slot()
-        return 0
+        return PalThreadHandle.null()
     }
     unsafe {
-        ptr_write(bx.as(MutPtr[Int]), fn_ptr)
+        ptr_write(bx.as(MutPtr[Int]), fn_ptr.to_raw())
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
     }
     let entry = unsafe { c_fn_ptr(pal_os_join_trampoline) }
@@ -982,19 +1000,19 @@ fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
     if (h.raw().as(Int)) == 0 {
         unsafe { free(bx.as(MutPtr[CVoid])) }
         pal_os_thread_release_slot()
-        return 0
+        return PalThreadHandle.null()
     }
     unsafe { ptr_write((bx + 16).as(MutPtr[Int]), h.raw().as(Int)) }
-    bx
+    PalThreadHandle.from_raw(bx)
 }
 @target(os = "windows")
-fn pal_os_thread_join(h Int) {
-    if h == 0 { return }
-    let th = WinHandle.from(unsafe { ptr_read((h + 16).as(Ptr[Int])) }.as(MutPtr[CVoid]))
+fn pal_os_thread_join(h PalThreadHandle) {
+    if h.is_null() { return }
+    let th = WinHandle.from(unsafe { ptr_read((h.to_raw() + 16).as(Ptr[Int])) }.as(MutPtr[CVoid]))
     unsafe {
         discard WaitForSingleObject(th, 4294967295u32)
         discard CloseHandle(th)
-        free(h.as(MutPtr[CVoid]))
+        free(h.raw())
     }
     pal_os_thread_release_slot()
 }
@@ -1017,24 +1035,25 @@ fn pal_thread_hw_concurrency() Int {
 }
 
 @target(os = "windows")
-fn pal_reactor_wait_raw(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
-    if rfd == 0 || out_ptr == 0 || cap < 1 { return 0 }
-    let cnt = unsafe { ptr_read((rfd + 24576).as(Ptr[Int])) }
+fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[Int], cap Int, timeout_ms Int) Int {
+    if !rfd.is_valid_win() || (out_ptr.as(Int)) == 0 || cap < 1 { return 0 }
+    let rfd_raw = rfd.raw()
+    let cnt = unsafe { ptr_read((rfd_raw + 24576).as(Ptr[Int])) }
     if cnt <= 0 {
         if timeout_ms > 0 { pal_os_sleep_ms(timeout_ms) }
         return 0
     }
     let f = win_ws2_fn(19)
     if f == 0 { return 0 }
-    let r = unsafe { (c_call_ptr(f, rfd, cnt, timeout_ms).wrapping_as(Int32)).as(Int) }
+    let r = unsafe { (c_call_ptr(f, rfd_raw, cnt, timeout_ms).wrapping_as(Int32)).as(Int) }
     if r <= 0 { return 0 }
     var n = 0
     var i = 0
     while i < cnt && n < cap {
-        let re = unsafe { ptr_read((rfd + i * 16 + 10).as(Ptr[Int16])).as(Int) }
+        let re = unsafe { ptr_read((rfd_raw + i * 16 + 10).as(Ptr[Int16])).as(Int) }
         if re != 0 {
-            let tok = unsafe { ptr_read((rfd + 16384 + i * 8).as(Ptr[Int])) }
-            unsafe { ptr_write((out_ptr + n * 8).as(MutPtr[Int]), tok) }
+            let tok = unsafe { ptr_read((rfd_raw + 16384 + i * 8).as(Ptr[Int])) }
+            unsafe { ptr_write((out_ptr.as(Int) + n * 8).as(MutPtr[Int]), tok) }
             n = n + 1
         }
         i = i + 1
@@ -1043,8 +1062,9 @@ fn pal_reactor_wait_raw(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
 }
 
 @target(os = "windows")
-fn win_drain_pipe_worker(ctx Int) Int {
-    let h = WinHandle.from(unsafe { ptr_read(ctx.as(Ptr[Int])) }.as(MutPtr[CVoid]))
+fn win_drain_pipe_worker(ctx MutPtr[CVoid]) Int {
+    let raw = ctx.as(Int)
+    let h = WinHandle.from(unsafe { ptr_read(raw.as(Ptr[Int])) }.as(MutPtr[CVoid]))
     var cap = 4096
     var len = 0
     var buf = unsafe { malloc(cap.as(USize)).as(Int) }
@@ -1063,8 +1083,8 @@ fn win_drain_pipe_worker(ctx Int) Int {
         len = len + (got.as(Int))
     }
     unsafe {
-        ptr_write((ctx + 8).as(MutPtr[Int]), buf)
-        ptr_write((ctx + 16).as(MutPtr[Int]), len)
+        ptr_write((raw + 8).as(MutPtr[Int]), buf)
+        ptr_write((raw + 16).as(MutPtr[Int]), len)
     }
     0
 }
@@ -1092,17 +1112,18 @@ fn win_cmd_push_byte(buf_p MutPtr[Int], len_p MutPtr[Int], cap_p MutPtr[Int], ch
 }
 
 @target(os = "windows")
-fn win_cmd_append_arg(buf_p MutPtr[Int], len_p MutPtr[Int], cap_p MutPtr[Int], arg_ptr Int, is_prog Int) {
+fn win_cmd_append_arg(buf_p MutPtr[Int], len_p MutPtr[Int], cap_p MutPtr[Int], arg_ptr CStr, is_prog Int) {
+    let base = arg_ptr.as(Int)
     if unsafe { ptr_read(len_p.as(Ptr[Int])) } > 0 { win_cmd_push_byte(buf_p, len_p, cap_p, 32) }
     win_cmd_push_byte(buf_p, len_p, cap_p, 34)
     var i = 0
     while true {
         var bs = 0
         while true {
-            let c = unsafe { ptr_read((arg_ptr + i).as(Ptr[UInt8])).as(Int) }
+            let c = unsafe { ptr_read((base + i).as(Ptr[UInt8])).as(Int) }
             if c == 92 || (is_prog != 0 && c == 47) { bs = bs + 1; i = i + 1 } else { break }
         }
-        let ch = unsafe { ptr_read((arg_ptr + i).as(Ptr[UInt8])).as(Int) }
+        let ch = unsafe { ptr_read((base + i).as(Ptr[UInt8])).as(Int) }
         if ch == 0 {
             var k = 0; while k < bs * 2 {
                 win_cmd_push_byte(buf_p, len_p, cap_p, 92)
@@ -1122,61 +1143,77 @@ fn win_cmd_append_arg(buf_p MutPtr[Int], len_p MutPtr[Int], cap_p MutPtr[Int], a
 }
 
 @target(os = "windows")
-fn pal_sys_exec_args(prog Int, args_list Int) Int {
-    let p = rt_text_cstr(prog).as(Int)
-    let argc = if args_list != 0 { rt_obj_len(args_list) } else { 0 }
+fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
+    let p = rt_text_cstr(prog)
+    let argc = if !args_list.is_null() { rt_obj_len(args_list) } else { 0 }
     rt_sys_exec_set_stderr_abi(0, 0)
     var cmd Int = 0; var clen Int = 0; var ccap Int = 0
     win_cmd_append_arg(mut_ptr_of(cmd), mut_ptr_of(clen), mut_ptr_of(ccap), p, 1)
     var ai = 0
     while ai < argc {
-        let a_obj = unsafe { ptr_read((args_list + 40 + ai * 8).as(Ptr[Int])) }
-        win_cmd_append_arg(mut_ptr_of(cmd), mut_ptr_of(clen), mut_ptr_of(ccap), rt_text_cstr(a_obj).as(Int), 0)
+        let a_obj = PalObjPtr.from(unsafe { ptr_read((args_list.raw() + 40 + ai * 8).as(Ptr[Int])) })
+        win_cmd_append_arg(mut_ptr_of(cmd), mut_ptr_of(clen), mut_ptr_of(ccap), rt_text_cstr(a_obj), 0)
         ai = ai + 1
     }
     if cmd == 0 {
-        rt_sys_exec_set_exit_code_abi(-1)
-        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
     }
-    let sa = unsafe { calloc(1usize, 24usize).as(Int) }
-    unsafe {
-        ptr_write(sa.as(MutPtr[UInt32]), 24u32)
-        ptr_write((sa + 16).as(MutPtr[Int32]), 1i32)
+    let si = unsafe { calloc(1usize, 104usize).as(Int) }
+    let pi = unsafe { calloc(1usize, 24usize).as(Int) }
+    if si == 0 || pi == 0 {
+        if si != 0 { unsafe { free(si.as(MutPtr[CVoid])) } }
+        if pi != 0 { unsafe { free(pi.as(MutPtr[CVoid])) } }
+        unsafe { free(cmd.as(MutPtr[CVoid])) }
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
+    }
+    var sa = WinSecurityAttrs24 {
+        n_length = 24u32,
+        pad0 = 0u32,
+        lp_sec_desc = 0.as(Ptr[CVoid]),
+        b_inherit_handle = 1i32,
+        pad1 = 0i32,
     }
     var out_r = WinHandle.from(0.as(MutPtr[CVoid]))
     var out_w = WinHandle.from(0.as(MutPtr[CVoid]))
     var err_r = WinHandle.from(0.as(MutPtr[CVoid]))
     var err_w = WinHandle.from(0.as(MutPtr[CVoid]))
-    let p1 = unsafe { CreatePipe(mut_ptr_of(out_r), mut_ptr_of(out_w), sa.as(Ptr[CVoid]), 0u32) }
-    let p2 = unsafe { CreatePipe(mut_ptr_of(err_r), mut_ptr_of(err_w), sa.as(Ptr[CVoid]), 0u32) }
-    unsafe { free(sa.as(MutPtr[CVoid])) }
+    unsafe { taut_sched_enter_blocking() }
+    let spawn_lock = unsafe { static_addr(g_win_proc_spawn_srwlock).as(MutPtr[CVoid]) }
+    unsafe { AcquireSRWLockExclusive(spawn_lock) }
+    let p1 = unsafe { CreatePipe(mut_ptr_of(out_r), mut_ptr_of(out_w), mut_ptr_of(sa).as(Ptr[CVoid]), 0u32) }
+    let p2 = unsafe { CreatePipe(mut_ptr_of(err_r), mut_ptr_of(err_w), mut_ptr_of(sa).as(Ptr[CVoid]), 0u32) }
     if p1 == 0i32 || p2 == 0i32 {
         if (out_r.raw().as(Int)) != 0 { unsafe { discard CloseHandle(out_r) } }
         if (out_w.raw().as(Int)) != 0 { unsafe { discard CloseHandle(out_w) } }
         if (err_r.raw().as(Int)) != 0 { unsafe { discard CloseHandle(err_r) } }
         if (err_w.raw().as(Int)) != 0 { unsafe { discard CloseHandle(err_w) } }
-        unsafe { free(cmd.as(MutPtr[CVoid])) }
-        rt_sys_exec_set_exit_code_abi(-1)
-        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
+        unsafe {
+            ReleaseSRWLockExclusive(spawn_lock)
+            taut_sched_exit_blocking()
+            free(cmd.as(MutPtr[CVoid]))
+            free(si.as(MutPtr[CVoid]))
+            free(pi.as(MutPtr[CVoid]))
+        }
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
     }
     unsafe {
         discard SetHandleInformation(out_r, 1u32, 0u32)
         discard SetHandleInformation(err_r, 1u32, 0u32)
-    }
-    let si = unsafe { calloc(1usize, 104usize).as(Int) }
-    let pi = unsafe { calloc(1usize, 24usize).as(Int) }
-    unsafe {
         ptr_write(si.as(MutPtr[UInt32]), 104u32)
         ptr_write((si + 60).as(MutPtr[UInt32]), 256u32)
         ptr_write((si + 80).as(MutPtr[Int]), GetStdHandle(-10i32).raw().as(Int))
         ptr_write((si + 88).as(MutPtr[Int]), out_w.raw().as(Int))
         ptr_write((si + 96).as(MutPtr[Int]), err_w.raw().as(Int))
-        taut_sched_enter_blocking()
     }
     let ok = unsafe { CreateProcessA(0.as(CStr), cmd.as(MutPtr[UInt8]), 0.as(Ptr[CVoid]), 0.as(Ptr[CVoid]), 1i32, 0u32, 0.as(Ptr[CVoid]), 0.as(CStr), si.as(Ptr[CVoid]), pi.as(MutPtr[CVoid])) }
+    // Close parent write-ends BEFORE releasing SRWLOCK so concurrent threads never cross-inherit them!
     unsafe {
         discard CloseHandle(out_w)
         discard CloseHandle(err_w)
+        ReleaseSRWLockExclusive(spawn_lock)
         free(cmd.as(MutPtr[CVoid]))
         free(si.as(MutPtr[CVoid]))
     }
@@ -1187,8 +1224,8 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
             free(pi.as(MutPtr[CVoid]))
             taut_sched_exit_blocking()
         }
-        rt_sys_exec_set_exit_code_abi(-1)
-        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
+        rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }
     }
     let ectx = unsafe { calloc(1usize, 24usize).as(Int) }
     let octx = unsafe { calloc(1usize, 24usize).as(Int) }
@@ -1197,8 +1234,8 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
         ptr_write(octx.as(MutPtr[Int]), out_r.raw().as(Int))
     }
     let eth = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, c_fn_ptr(win_drain_pipe_worker), ectx.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
-    discard win_drain_pipe_worker(octx)
-    if (eth.raw().as(Int)) != 0 { unsafe { discard WaitForSingleObject(eth, 4294967295u32); discard CloseHandle(eth) } } else { discard win_drain_pipe_worker(ectx) }
+    discard win_drain_pipe_worker(octx.as(MutPtr[CVoid]))
+    if (eth.raw().as(Int)) != 0 { unsafe { discard WaitForSingleObject(eth, 4294967295u32); discard CloseHandle(eth) } } else { discard win_drain_pipe_worker(ectx.as(MutPtr[CVoid])) }
     let hproc = WinHandle.from(unsafe { ptr_read(pi.as(Ptr[Int])) }.as(MutPtr[CVoid]))
     let hth = WinHandle.from(unsafe { ptr_read((pi + 8).as(Ptr[Int])) }.as(MutPtr[CVoid]))
     unsafe {
@@ -1224,7 +1261,7 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
         free(ectx.as(MutPtr[CVoid]))
         taut_sched_exit_blocking()
     }
-    let res = unsafe { taut_text_new(PalAddr.from(ob), olen.as!(ISize)) }.raw()
+    let res = unsafe { taut_text_new(PalAddr.from(ob), olen.as!(ISize)) }
     unsafe { free(ob.as(MutPtr[CVoid])) }
     res
 }
@@ -1234,52 +1271,60 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
 // =========================================================================
 
 @ffi.export("taut_os_mu_alloc")
-pub fn rt_os_mu_alloc() Int { pal_os_mu_alloc() }
+pub fn rt_os_mu_alloc() Int { pal_os_mu_alloc().to_raw() }
 
 @ffi.export("taut_os_mu_free")
-pub fn rt_os_mu_free(h Int) { pal_os_mu_free(h) }
+pub fn rt_os_mu_free(h Int) { pal_os_mu_free(PalMutexHandle.from_raw(h)) }
 
 @ffi.export("taut_os_mu_lock")
-pub fn rt_os_mu_lock(h Int) { pal_os_mu_lock(h) }
+pub fn rt_os_mu_lock(h Int) { pal_os_mu_lock(PalMutexHandle.from_raw(h)) }
 
 @ffi.export("taut_os_mu_trylock")
-pub fn rt_os_mu_trylock(h Int) Int { pal_os_mu_trylock(h) }
+pub fn rt_os_mu_trylock(h Int) Int { pal_os_mu_trylock(PalMutexHandle.from_raw(h)) }
 
 @ffi.export("taut_os_mu_unlock")
-pub fn rt_os_mu_unlock(h Int) { pal_os_mu_unlock(h) }
+pub fn rt_os_mu_unlock(h Int) { pal_os_mu_unlock(PalMutexHandle.from_raw(h)) }
 
 @ffi.export("taut_os_cv_alloc")
-pub fn rt_os_cv_alloc() Int { pal_os_cv_alloc() }
+pub fn rt_os_cv_alloc() Int { pal_os_cv_alloc().to_raw() }
 
 @ffi.export("taut_os_cv_free")
-pub fn rt_os_cv_free(h Int) { pal_os_cv_free(h) }
+pub fn rt_os_cv_free(h Int) { pal_os_cv_free(PalCondHandle.from_raw(h)) }
 
 @ffi.export("taut_os_cv_signal")
-pub fn rt_os_cv_signal(h Int) { pal_os_cv_signal(h) }
+pub fn rt_os_cv_signal(h Int) { pal_os_cv_signal(PalCondHandle.from_raw(h)) }
 
 @ffi.export("taut_os_cv_broadcast")
-pub fn rt_os_cv_broadcast(h Int) { pal_os_cv_broadcast(h) }
+pub fn rt_os_cv_broadcast(h Int) { pal_os_cv_broadcast(PalCondHandle.from_raw(h)) }
 
 @ffi.export("taut_os_cv_wait")
-pub fn rt_os_cv_wait(cv Int, mu Int) { pal_os_cv_wait(cv, mu) }
+pub fn rt_os_cv_wait(cv Int, mu Int) { pal_os_cv_wait(PalCondHandle.from_raw(cv), PalMutexHandle.from_raw(mu)) }
 
 @ffi.export("taut_os_cv_timedwait_ns")
-pub fn rt_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int { pal_os_cv_timedwait_ns(cv, mu, ns) }
+pub fn rt_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
+    pal_os_cv_timedwait_ns(PalCondHandle.from_raw(cv), PalMutexHandle.from_raw(mu), ns)
+}
 
 @ffi.export("taut_os_deadline_now_plus_ms")
 pub fn rt_os_deadline_now_plus_ms(timeout_ms Int) Int { pal_os_deadline_now_plus_ms(timeout_ms) }
 
 @ffi.export("taut_os_cv_timedwait_dl_ms")
-pub fn rt_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int { pal_os_cv_timedwait_dl_ms(cv, mu, dl_ms) }
+pub fn rt_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
+    pal_os_cv_timedwait_dl_ms(PalCondHandle.from_raw(cv), PalMutexHandle.from_raw(mu), dl_ms)
+}
 
 @ffi.export("taut_os_spawn_detached_abi")
-pub fn rt_os_spawn_detached_abi(fn_ptr Int, arg Int) Int { pal_os_spawn_detached(fn_ptr, arg) }
+pub fn rt_os_spawn_detached_abi(fn_ptr Int, arg Int) Int {
+    pal_os_spawn_detached(PalThreadFnPtr.from_raw(fn_ptr), arg)
+}
 
 @ffi.export("taut_os_thread_spawn_joinable_abi")
-pub fn rt_os_thread_spawn_joinable_abi(fn_ptr Int, arg Int) Int { pal_os_thread_spawn_joinable(fn_ptr, arg) }
+pub fn rt_os_thread_spawn_joinable_abi(fn_ptr Int, arg Int) Int {
+    pal_os_thread_spawn_joinable(PalThreadFnPtr.from_raw(fn_ptr), arg).to_raw()
+}
 
 @ffi.export("taut_os_thread_join_abi")
-pub fn rt_os_thread_join_abi(h Int) { pal_os_thread_join(h) }
+pub fn rt_os_thread_join_abi(h Int) { pal_os_thread_join(PalThreadHandle.from_raw(h)) }
 
 @ffi.export("taut_os_yield_abi")
 pub fn rt_os_yield_abi() { pal_os_yield() }
@@ -1292,10 +1337,10 @@ pub fn rt_thread_hw_concurrency() Int { pal_thread_hw_concurrency() }
 
 @ffi.export("taut_reactor_wait_raw_abi")
 pub fn rt_reactor_wait_raw_abi(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
-    pal_reactor_wait_raw(rfd, out_ptr, cap, timeout_ms)
+    pal_reactor_wait_raw(PalReactorId.from(rfd), out_ptr.as(MutPtr[Int]), cap, timeout_ms)
 }
 
 @ffi.export("taut_sys_exec_args")
 pub fn rt_sys_exec_args(prog Int, args_list Int) Int {
-    pal_sys_exec_args(prog, args_list)
+    pal_sys_exec_args(PalObjPtr.from(prog), PalObjPtr.from(args_list)).raw()
 }

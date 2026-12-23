@@ -1,0 +1,1205 @@
+// packages/taut-compiler/verify/verify_fn_deps.taut
+// Pure fine-grained function-level interface & transitive symbol dependency graph (`Step 2c`)
+// plus incremental per-function `L0Verifier` / `PureVerifier` hooks (`Step 2a` + `Step 2c`).
+// Zero crypto/json/OS dependencies so this module self-hosts cleanly in `compiler_selfhost_main.taut`.
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Canonical Per-Function Interface & Type Dependency Graph
+// ============================================================================
+
+pub record TypeDefMeta {
+    pub name               Text
+    pub kind_label         Text
+    pub canonical_def_text Text
+    pub ref_types          List[Text]
+}
+
+pub record FnDepMeta {
+    pub fn_name             Text
+    pub owner_type          Text
+    pub short_name          Text
+    pub decl_id             syntax.DeclId
+    pub line                Int
+    pub is_pub              Bool
+    pub is_pure             Bool
+    pub is_opaque           Bool
+    pub is_ghost            Bool
+    pub is_proof            Bool
+    pub is_test             Bool
+    pub has_ensures         Bool
+    pub is_uncacheable      Bool
+    pub has_dynamic_call    Bool
+    pub own_body_text       Text
+    pub iface_text          Text
+    pub callee_deps         List[Text]
+    pub type_deps           List[Text]
+    pub transitive_callees  List[Text]
+    pub transitive_types    List[Text]
+}
+
+pub record ProgramDepGraph {
+    pub fn_metas   List[FnDepMeta]
+    pub type_metas List[TypeDefMeta]
+}
+
+impl ProgramDepGraph {
+    pub pure fn empty() ProgramDepGraph {
+        ProgramDepGraph { fn_metas = [], type_metas = [] }
+    }
+
+    pub pure fn find_fn(self, fn_name Text) Option[FnDepMeta] {
+        var i = 0
+        while i < len(self.fn_metas) {
+            if self.fn_metas[i].fn_name == fn_name {
+                return Some(self.fn_metas[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_type(self, name Text) Option[TypeDefMeta] {
+        var i = 0
+        while i < len(self.type_metas) {
+            if self.type_metas[i].name == name {
+                return Some(self.type_metas[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+pub record FnDepAnalyzer {}
+
+impl FnDepAnalyzer {
+    pure fn push_unique_sorted_text(inout xs List[Text], v Text) {
+        if v.is_empty() { return }
+        var i = 0
+        while i < len(xs) {
+            if xs[i] == v { return }
+            i = v_inc(i)
+        }
+        xs.push(v)
+    }
+
+    pure fn sort_texts(xs List[Text]) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < len(xs) {
+            out.push(xs[i])
+            i = v_inc(i)
+        }
+        var j = 1
+        while j < len(out) {
+            let key = out[j]
+            var k = j
+            while k > 0 && k < len(out) && key < out[k - 1] {
+                out[k] = out[k - 1]
+                k = v_dec(k)
+            }
+            if k >= 0 && k < len(out) {
+                out[k] = key
+            }
+            j = v_inc(j)
+        }
+        out
+    }
+
+    pure fn safe_span_slice(src Text, sp syntax.Span) Text {
+        let n = src.len()
+        let s = sp.start.raw()
+        let e = sp.end.raw()
+        if s >= 0 && e > s && e <= n {
+            src[s..e].trim()
+        } else {
+            ""
+        }
+    }
+
+    pure fn leaf_name(raw Text) Text {
+        let n = raw.len()
+        var last_dot = -1
+        var i = 0
+        while i < n {
+            if raw.byte_at(i) == b'.' { last_dot = i }
+            i = v_inc(i)
+        }
+        let st = v_inc(last_dot)
+        if last_dot >= 0 && st < n { raw[st..n] } else { raw }
+    }
+
+    pure fn is_builtin_type_head(nm Text) Bool {
+        nm.match(
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte"
+            | "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize"
+            | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+            | "Bool" | "Text" | "Bytes" | "Unit" | "Any" | "Self"
+            | "List" | "Map" | "Option" | "Result"
+            | "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
+            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+            | "Wrapping" | "Saturating" | "ModInt"
+        )
+    }
+
+    /// Collects all user-defined type names referenced by AST `TypeId` (exhaustive over `TypeKind`).
+    pure fn collect_type_id_deps(
+        arena syntax.AstArena,
+        tid syntax.TypeId,
+        known_types List[Text],
+        inout out_types List[Text],
+        depth Int
+    ) {
+        if !tid.is_some() || depth > 16 { return }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) { return }
+        let tn = arena.types[idx]
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let leaf = FnDepAnalyzer.leaf_name(tn.name)
+                if !leaf.is_empty() && !FnDepAnalyzer.is_builtin_type_head(leaf)
+                    && list_has_text(known_types, leaf) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_types, leaf)
+                }
+                if !tn.name.is_empty() && list_has_text(known_types, tn.name) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_types, tn.name)
+                }
+                var ai = 0
+                while ai < len(tn.args) {
+                    FnDepAnalyzer.collect_type_id_deps(arena, tn.args[ai], known_types, out_types, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+                var gi = 0
+                while gi < len(tn.generic_args) {
+                    FnDepAnalyzer.collect_type_id_deps(
+                        arena,
+                        tn.generic_args[gi].ty,
+                        known_types,
+                        out_types,
+                        v_inc(depth)
+                    )
+                    gi = v_inc(gi)
+                }
+            }
+            syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray => {
+                var ai = 0
+                while ai < len(tn.args) {
+                    FnDepAnalyzer.collect_type_id_deps(arena, tn.args[ai], known_types, out_types, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.TypeKind.TyFn => {
+                var ai = 0
+                while ai < len(tn.args) {
+                    FnDepAnalyzer.collect_type_id_deps(arena, tn.args[ai], known_types, out_types, v_inc(depth))
+                    ai = v_inc(ai)
+                }
+                FnDepAnalyzer.collect_type_id_deps(arena, tn.ret_ty, known_types, out_types, v_inc(depth))
+            }
+            syntax.TypeKind.TyDyn => {
+                let leaf = FnDepAnalyzer.leaf_name(tn.name)
+                if !leaf.is_empty() && list_has_text(known_types, leaf) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_types, leaf)
+                }
+            }
+            syntax.TypeKind.TyInferred => {}
+        }
+    }
+
+    /// Collects pattern type/const dependencies (exhaustive over `PatKind`).
+    pure fn collect_pat_deps(
+        arena syntax.AstArena,
+        pid syntax.PatId,
+        known_fns List[Text],
+        known_types List[Text],
+        known_consts List[Text],
+        inout out_callees List[Text],
+        inout out_types List[Text],
+        inout has_dyn Bool,
+        depth Int
+    ) {
+        if !pid.is_some() || depth > 24 { return }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(arena.pats) { return }
+        let pt = arena.pats[idx]
+        match pt.kind {
+            syntax.PatKind.PatVariant | syntax.PatKind.PatRecord => {
+                let leaf = FnDepAnalyzer.leaf_name(pt.name)
+                if list_has_text(known_types, leaf) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_types, leaf)
+                }
+                // Check prefix before `.` for `EnumName.Variant`
+                match pt.name.find(".") {
+                    Some(dp) => {
+                        if dp > 0 {
+                            let pref = pt.name[0..dp]
+                            if list_has_text(known_types, pref) {
+                                FnDepAnalyzer.push_unique_sorted_text(out_types, pref)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                var si = 0
+                while si < len(pt.sub_pats) {
+                    FnDepAnalyzer.collect_pat_deps(
+                        arena, pt.sub_pats[si], known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    si = v_inc(si)
+                }
+            }
+            syntax.PatKind.PatTuple | syntax.PatKind.PatOr | syntax.PatKind.PatBind => {
+                var si = 0
+                while si < len(pt.sub_pats) {
+                    FnDepAnalyzer.collect_pat_deps(
+                        arena, pt.sub_pats[si], known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    si = v_inc(si)
+                }
+            }
+            syntax.PatKind.PatRange => {
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, pt.bound_lo, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, pt.bound_hi, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.PatKind.PatWild | syntax.PatKind.PatIdent | syntax.PatKind.PatInt
+                | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatUnquote => {}
+        }
+    }
+
+    pure fn add_all_matching_methods(
+        known_fns List[Text],
+        method_short Text,
+        inout out_callees List[Text]
+    ) {
+        let suffix = "." ++ method_short
+        var i = 0
+        while i < len(known_fns) {
+            let kf = known_fns[i]
+            if kf == method_short || kf.ends_with(suffix) {
+                FnDepAnalyzer.push_unique_sorted_text(out_callees, kf)
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Walks an expression collecting direct function/method/const & type deps (exhaustive over `ExprKind`).
+    pure fn collect_expr_deps(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        known_fns List[Text],
+        known_types List[Text],
+        known_consts List[Text],
+        inout out_callees List[Text],
+        inout out_types List[Text],
+        inout has_dyn Bool,
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 48 {
+            if depth > 48 { has_dyn = true }
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(v) => v
+            None => { return }
+        }
+        match en.kind {
+            syntax.ExprKind.ExIdent => {
+                if list_has_text(known_fns, en.text) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_callees, en.text)
+                }
+                if list_has_text(known_consts, en.text) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_types, "const:" ++ en.text)
+                }
+                if list_has_text(known_types, en.text) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_types, en.text)
+                }
+            }
+            syntax.ExprKind.ExCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cal) => {
+                        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            if list_has_text(known_fns, cal.text) {
+                                FnDepAnalyzer.push_unique_sorted_text(out_callees, cal.text)
+                            } else if !cal.text.match(
+                                "len" | "Some" | "None" | "Ok" | "Err" | "print" | "println"
+                                | "eprint" | "eprintln" | "panic" | "unreachable" | "old" | "reveal"
+                            ) {
+                                // Indirect / higher-order / parameter function call -> fail-closed!
+                                has_dyn = true
+                            }
+                        } else if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
+                            // Qualified call `pkg.fn(...)` or `Type.method(...)`
+                            match arena_get_expr(arena, cal.lhs) {
+                                Some(base_e) => {
+                                    if base_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        let q = base_e.text ++ "." ++ cal.text
+                                        if list_has_text(known_fns, q) {
+                                            FnDepAnalyzer.push_unique_sorted_text(out_callees, q)
+                                        } else if list_has_text(known_fns, cal.text) {
+                                            FnDepAnalyzer.push_unique_sorted_text(out_callees, cal.text)
+                                        } else {
+                                            FnDepAnalyzer.add_all_matching_methods(known_fns, cal.text, out_callees)
+                                        }
+                                        if list_has_text(known_types, base_e.text) {
+                                            FnDepAnalyzer.push_unique_sorted_text(out_types, base_e.text)
+                                        }
+                                    } else {
+                                        FnDepAnalyzer.add_all_matching_methods(known_fns, cal.text, out_callees)
+                                    }
+                                }
+                                None => { has_dyn = true }
+                            }
+                        } else {
+                            has_dyn = true
+                        }
+                    }
+                    None => {}
+                }
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                var ai = 0
+                while ai < len(en.args) {
+                    FnDepAnalyzer.collect_expr_deps(
+                        arena, en.args[ai], known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    ai = v_inc(ai)
+                }
+                var ti = 0
+                while ti < len(en.type_args) {
+                    FnDepAnalyzer.collect_type_id_deps(arena, en.type_args[ti], known_types, out_types, 0)
+                    ti = v_inc(ti)
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                // Check static receiver `Type.method(...)` first, else soundly include all `*.method`
+                var matched_exact = false
+                match arena_get_expr(arena, en.lhs) {
+                    Some(recv) => {
+                        if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            let q = recv.text ++ "." ++ en.text
+                            if list_has_text(known_fns, q) {
+                                FnDepAnalyzer.push_unique_sorted_text(out_callees, q)
+                                matched_exact = true
+                            }
+                            if list_has_text(known_types, recv.text) {
+                                FnDepAnalyzer.push_unique_sorted_text(out_types, recv.text)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                if !matched_exact {
+                    FnDepAnalyzer.add_all_matching_methods(known_fns, en.text, out_callees)
+                }
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                var ai = 0
+                while ai < len(en.args) {
+                    FnDepAnalyzer.collect_expr_deps(
+                        arena, en.args[ai], known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    ai = v_inc(ai)
+                }
+                var ti = 0
+                while ti < len(en.type_args) {
+                    FnDepAnalyzer.collect_type_id_deps(arena, en.type_args[ti], known_types, out_types, 0)
+                    ti = v_inc(ti)
+                }
+            }
+            syntax.ExprKind.ExRecordLit => {
+                let leaf = FnDepAnalyzer.leaf_name(en.text)
+                if list_has_text(known_types, leaf) {
+                    FnDepAnalyzer.push_unique_sorted_text(out_types, leaf)
+                }
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                var ai = 0
+                while ai < len(en.args) {
+                    FnDepAnalyzer.collect_expr_deps(
+                        arena, en.args[ai], known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExCast => {
+                FnDepAnalyzer.collect_type_id_deps(arena, en.ty, known_types, out_types, 0)
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExField => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(base_e) => {
+                        if base_e.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && list_has_text(known_types, base_e.text) {
+                            FnDepAnalyzer.push_unique_sorted_text(out_types, base_e.text)
+                        }
+                    }
+                    None => {}
+                }
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExIf => {
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.cond, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.rhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_pat_deps(
+                    arena, en.pat, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExMatch => {
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                var mi = 0
+                while mi < len(en.arms) {
+                    let arm = en.arms[mi]
+                    FnDepAnalyzer.collect_pat_deps(
+                        arena, arm.pat, known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    FnDepAnalyzer.collect_expr_deps(
+                        arena, arm.guard, known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    FnDepAnalyzer.collect_expr_deps(
+                        arena, arm.body, known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    mi = v_inc(mi)
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExComptime => {
+                FnDepAnalyzer.collect_stmt_list_deps(
+                    arena, en.stmts, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExLambda => {
+                var pti = 0
+                while pti < len(en.param_types) {
+                    FnDepAnalyzer.collect_type_id_deps(arena, en.param_types[pti], known_types, out_types, 0)
+                    pti = v_inc(pti)
+                }
+                FnDepAnalyzer.collect_type_id_deps(arena, en.ty, known_types, out_types, 0)
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_stmt_list_deps(
+                    arena, en.stmts, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex | syntax.ExprKind.ExArrayRepeat => {
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.rhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld | syntax.ExprKind.ExBreak => {
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExSlice => {
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.cond, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.rhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExPackBits => {
+                FnDepAnalyzer.collect_type_id_deps(arena, en.ty, known_types, out_types, 0)
+                var ai = 0
+                while ai < len(en.args) {
+                    FnDepAnalyzer.collect_expr_deps(
+                        arena, en.args[ai], known_fns, known_types, known_consts,
+                        out_callees, out_types, has_dyn, v_inc(depth)
+                    )
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                FnDepAnalyzer.collect_type_id_deps(arena, en.ty, known_types, out_types, 0)
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.lhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, en.rhs, known_fns, known_types, known_consts,
+                    out_callees, out_types, has_dyn, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote => {
+                has_dyn = true
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExContinue => {}
+        }
+    }
+
+    pure fn collect_stmt_list_deps(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        known_fns List[Text],
+        known_types List[Text],
+        known_consts List[Text],
+        inout out_callees List[Text],
+        inout out_types List[Text],
+        inout has_dyn Bool,
+        depth Int
+    ) {
+        if depth > 48 {
+            has_dyn = true
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            FnDepAnalyzer.collect_type_id_deps(arena, st.ty, known_types, out_types, 0)
+                            FnDepAnalyzer.collect_pat_deps(
+                                arena, st.pat, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.expr, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                            FnDepAnalyzer.collect_stmt_list_deps(
+                                arena, st.else_body, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StAssign => {
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.lhs, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.expr, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StBreak
+                            | syntax.StmtKind.StDiscard => {
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.expr, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.expr, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                            var ii = 0
+                            while ii < len(st.invariants) {
+                                FnDepAnalyzer.collect_expr_deps(
+                                    arena, st.invariants[ii], known_fns, known_types, known_consts,
+                                    out_callees, out_types, has_dyn, v_inc(depth)
+                                )
+                                ii = v_inc(ii)
+                            }
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.decreases, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                            FnDepAnalyzer.collect_stmt_list_deps(
+                                arena, st.body, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost
+                            | syntax.StmtKind.StProof | syntax.StmtKind.StPhase => {
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.expr, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                            FnDepAnalyzer.collect_stmt_list_deps(
+                                arena, st.body, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StDecl => {
+                            has_dyn = true
+                        }
+                        syntax.StmtKind.StContinue => {}
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Builds a canonical interface signature text for `d`:
+    ///   - Includes visibility, purity, attrs, name, type params, params (types/inout/defaults/where),
+    ///     return type, ALL `requires`/`ensures`/`decreases`/`where` clauses, and frame digest.
+    ///   - Includes the full function body whenever `d` is transparent (`!opaque && (is_pure || !is_pub)`),
+    ///     so modifying a transparent `pub pure` body or private helper immediately invalidates callers!
+    pure fn build_fn_iface_text(
+        arena syntax.AstArena,
+        src Text,
+        d syntax.DeclNode,
+        owner_type Text,
+        qualified_fn Text,
+        frames List[FnFrameSummary],
+        own_body_text Text
+    ) Text {
+        let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+        let is_opaque = attrs_has(d.attrs, "verify.opaque")
+        let b = text.TextBuilder.new()
+        b.push("fn_iface_v2|name="); b.push(qualified_fn)
+        b.push("|vis="); b.push(if is_pub { "pub" } else { "priv" })
+        b.push("|pure="); b.push(if d.is_pure { "1" } else { "0" })
+        b.push("|opaque="); b.push(if is_opaque { "1" } else { "0" })
+        b.push("|ghost="); b.push(if d.is_ghost { "1" } else { "0" })
+        b.push("|unsafe="); b.push(if d.is_unsafe { "1" } else { "0" })
+        var ai = 0
+        while ai < len(d.attrs) {
+            b.push("|@"); b.push(d.attrs[ai].path)
+            let asrc = FnDepAnalyzer.safe_span_slice(src, d.attrs[ai].span)
+            if !asrc.is_empty() {
+                b.push("(")
+                b.push(asrc)
+                b.push(")")
+            }
+            ai = v_inc(ai)
+        }
+        var tpi = 0
+        while tpi < len(d.type_params) {
+            b.push("|tp="); b.push(d.type_params[tpi])
+            if tpi < len(d.type_param_bounds) {
+                b.push(":")
+                b.push(d.type_param_bounds[tpi])
+            }
+            tpi = v_inc(tpi)
+        }
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            b.push("|p="); b.push(p.name)
+            b.push(if p.is_inout { ":inout:" } else { ":" })
+            if p.ty.is_some() {
+                let tidx = p.ty.raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) {
+                    let tsrc = FnDepAnalyzer.safe_span_slice(src, arena.types[tidx].span)
+                    b.push(if !tsrc.is_empty() { tsrc } else { arena.types[tidx].name })
+                }
+            } else if p.name == "self" && !owner_type.is_empty() {
+                b.push(owner_type)
+            }
+            if p.where_expr.is_some() {
+                match arena_get_expr(arena, p.where_expr) {
+                    Some(we) => {
+                        b.push("[w=")
+                        b.push(FnDepAnalyzer.safe_span_slice(src, we.span))
+                        b.push("]")
+                    }
+                    None => {}
+                }
+            }
+            if p.has_def && p.def_expr.is_some() {
+                match arena_get_expr(arena, p.def_expr) {
+                    Some(de) => {
+                        b.push("[d=")
+                        b.push(FnDepAnalyzer.safe_span_slice(src, de.span))
+                        b.push("]")
+                    }
+                    None => {}
+                }
+            }
+            pi = v_inc(pi)
+        }
+        b.push("|ret=")
+        if d.ret_ty.is_some() {
+            let ridx = d.ret_ty.raw() - 1
+            if ridx >= 0 && ridx < len(arena.types) {
+                let rsrc = FnDepAnalyzer.safe_span_slice(src, arena.types[ridx].span)
+                b.push(if !rsrc.is_empty() { rsrc } else { arena.types[ridx].name })
+            }
+        }
+        var ci = 0
+        while ci < len(d.clauses) {
+            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "clause" }
+            b.push("|"); b.push(ck); b.push("=")
+            match arena_get_expr(arena, d.clauses[ci]) {
+                Some(ce) => b.push(FnDepAnalyzer.safe_span_slice(src, ce.span))
+                None => {}
+            }
+            ci = v_inc(ci)
+        }
+        match FrameAnalyzer.find_summary(frames, qualified_fn) {
+            Some(fs) => {
+                b.push("|frame="); b.push_int(fs.digest.wrapping_as(Int))
+                b.push("|ro="); b.push(if fs.is_readonly { "1" } else { "0" })
+                b.push("|rn="); b.push(if fs.is_readnone { "1" } else { "0" })
+            }
+            None => {}
+        }
+        // Soundness: transparent `pure` functions and non-pub helpers expose their body to callers!
+        if !is_opaque && (d.is_pure || !is_pub) {
+            b.push("|body="); b.push(own_body_text)
+        }
+        b.finish()
+    }
+
+    pure fn analyze_single_fn(
+        arena syntax.AstArena,
+        src Text,
+        d syntax.DeclNode,
+        did syntax.DeclId,
+        owner_type Text,
+        known_fns List[Text],
+        known_types List[Text],
+        known_consts List[Text],
+        frames List[FnFrameSummary]
+    ) FnDepMeta {
+        let qn = if owner_type.is_empty() { d.name } else { owner_type ++ "." ++ d.name }
+        let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+        let is_opaque = attrs_has(d.attrs, "verify.opaque")
+        let is_test = attrs_has(d.attrs, "test")
+        let own_body = FnDepAnalyzer.safe_span_slice(src, d.span)
+        var has_ens = false
+        var ci = 0
+        while ci < len(d.clauses) {
+            if ci < len(d.clause_kinds) && d.clause_kinds[ci] == "ensures" {
+                has_ens = true
+            }
+            ci = v_inc(ci)
+        }
+        var cdeps List[Text] = []
+        var tdeps List[Text] = []
+        var has_dyn = false
+        if !owner_type.is_empty() && list_has_text(known_types, owner_type) {
+            FnDepAnalyzer.push_unique_sorted_text(tdeps, owner_type)
+        }
+        var ai = 0
+        while ai < len(d.attrs) {
+            var aai = 0
+            while aai < len(d.attrs[ai].args) {
+                FnDepAnalyzer.collect_expr_deps(
+                    arena, d.attrs[ai].args[aai], known_fns, known_types, known_consts,
+                    cdeps, tdeps, has_dyn, 0
+                )
+                aai = v_inc(aai)
+            }
+            ai = v_inc(ai)
+        }
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            FnDepAnalyzer.collect_type_id_deps(arena, p.ty, known_types, tdeps, 0)
+            FnDepAnalyzer.collect_expr_deps(
+                arena, p.where_expr, known_fns, known_types, known_consts,
+                cdeps, tdeps, has_dyn, 0
+            )
+            FnDepAnalyzer.collect_expr_deps(
+                arena, p.def_expr, known_fns, known_types, known_consts,
+                cdeps, tdeps, has_dyn, 0
+            )
+            pi = v_inc(pi)
+        }
+        FnDepAnalyzer.collect_type_id_deps(arena, d.ret_ty, known_types, tdeps, 0)
+        ci = 0
+        while ci < len(d.clauses) {
+            FnDepAnalyzer.collect_expr_deps(
+                arena, d.clauses[ci], known_fns, known_types, known_consts,
+                cdeps, tdeps, has_dyn, 0
+            )
+            ci = v_inc(ci)
+        }
+        FnDepAnalyzer.collect_stmt_list_deps(
+            arena, d.body, known_fns, known_types, known_consts,
+            cdeps, tdeps, has_dyn, 0
+        )
+        // Exclude self-recursion from callee_deps (own_body_text already captures self!)
+        var clean_cdeps List[Text] = []
+        var k = 0
+        while k < len(cdeps) {
+            if cdeps[k] != qn {
+                clean_cdeps.push(cdeps[k])
+            }
+            k = v_inc(k)
+        }
+        let iface_txt = FnDepAnalyzer.build_fn_iface_text(arena, src, d, owner_type, qn, frames, own_body)
+        let uncacheable = len(d.body) == 0 || own_body.is_empty() || d.is_ghost || d.is_proof || is_test
+        FnDepMeta {
+            fn_name = qn
+            owner_type = owner_type
+            short_name = d.name
+            decl_id = did
+            line = d.span.line
+            is_pub = is_pub
+            is_pure = d.is_pure
+            is_opaque = is_opaque
+            is_ghost = d.is_ghost
+            is_proof = d.is_proof
+            is_test = is_test
+            has_ensures = has_ens
+            is_uncacheable = uncacheable
+            has_dynamic_call = has_dyn
+            own_body_text = own_body
+            iface_text = iface_txt
+            callee_deps = FnDepAnalyzer.sort_texts(clean_cdeps)
+            type_deps = FnDepAnalyzer.sort_texts(tdeps)
+            transitive_callees = []
+            transitive_types = []
+        }
+    }
+
+    /// Builds the full fine-grained per-function interface & transitive dependency graph.
+    pub pure fn build(
+        parsed syntax.ParseOutput,
+        src Text,
+        frames List[FnFrameSummary]
+    ) ProgramDepGraph {
+        let arena = parsed.arena
+        let prog = parsed.program
+
+        // Pass 1: Inventory all top-level function, method, type, trait, and const symbols.
+        var known_fns List[Text] = []
+        var known_types List[Text] = []
+        var known_consts List[Text] = []
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            FnDepAnalyzer.push_unique_sorted_text(known_fns, d.name)
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let q = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                            FnDepAnalyzer.push_unique_sorted_text(known_fns, q)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
+                            | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias => {
+                            FnDepAnalyzer.push_unique_sorted_text(known_types, d.name)
+                        }
+                        syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar => {
+                            FnDepAnalyzer.push_unique_sorted_text(known_consts, d.name)
+                        }
+                        syntax.DeclKind.DkExtern => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => FnDepAnalyzer.push_unique_sorted_text(known_fns, md.name)
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                            | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        // Pass 2: Extract type/const definitions & their inter-type dependencies (fields, where, variants).
+        var tmetas List[TypeDefMeta] = []
+        di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    let dtxt = FnDepAnalyzer.safe_span_slice(src, d.span)
+                    match d.kind {
+                        syntax.DeclKind.DkRecord => {
+                            var rts List[Text] = []
+                            var fi = 0
+                            while fi < len(d.fields) {
+                                FnDepAnalyzer.collect_type_id_deps(arena, d.fields[fi].ty, known_types, rts, 0)
+                                fi = v_inc(fi)
+                            }
+                            var ci = 0
+                            var dummy_c List[Text] = []
+                            var dummy_dyn = false
+                            while ci < len(d.clauses) {
+                                FnDepAnalyzer.collect_expr_deps(
+                                    arena, d.clauses[ci], known_fns, known_types, known_consts,
+                                    dummy_c, rts, dummy_dyn, 0
+                                )
+                                ci = v_inc(ci)
+                            }
+                            tmetas.push(TypeDefMeta {
+                                    name = d.name
+                                    kind_label = "record"
+                                    canonical_def_text = dtxt
+                                    ref_types = FnDepAnalyzer.sort_texts(rts)
+                            })
+                        }
+                        syntax.DeclKind.DkEnum => {
+                            var rts List[Text] = []
+                            var vi = 0
+                            while vi < len(d.variants) {
+                                var pi = 0
+                                while pi < len(d.variants[vi].payload) {
+                                    FnDepAnalyzer.collect_type_id_deps(
+                                        arena,
+                                        d.variants[vi].payload[pi],
+                                        known_types,
+                                        rts,
+                                        0
+                                    )
+                                    pi = v_inc(pi)
+                                }
+                                vi = v_inc(vi)
+                            }
+                            tmetas.push(TypeDefMeta {
+                                    name = d.name
+                                    kind_label = "enum"
+                                    canonical_def_text = dtxt
+                                    ref_types = FnDepAnalyzer.sort_texts(rts)
+                            })
+                        }
+                        syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias => {
+                            var rts List[Text] = []
+                            FnDepAnalyzer.collect_type_id_deps(arena, d.ret_ty, known_types, rts, 0)
+                            var ci = 0
+                            var dummy_c List[Text] = []
+                            var dummy_dyn = false
+                            while ci < len(d.clauses) {
+                                FnDepAnalyzer.collect_expr_deps(
+                                    arena, d.clauses[ci], known_fns, known_types, known_consts,
+                                    dummy_c, rts, dummy_dyn, 0
+                                )
+                                ci = v_inc(ci)
+                            }
+                            tmetas.push(TypeDefMeta {
+                                    name = d.name
+                                    kind_label = "type"
+                                    canonical_def_text = dtxt
+                                    ref_types = FnDepAnalyzer.sort_texts(rts)
+                            })
+                        }
+                        syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar => {
+                            var rts List[Text] = []
+                            FnDepAnalyzer.collect_type_id_deps(arena, d.ret_ty, known_types, rts, 0)
+                            var dummy_c List[Text] = []
+                            var dummy_dyn = false
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, d.expr, known_fns, known_types, known_consts,
+                                dummy_c, rts, dummy_dyn, 0
+                            )
+                            tmetas.push(TypeDefMeta {
+                                    name = "const:" ++ d.name
+                                    kind_label = "const"
+                                    canonical_def_text = dtxt
+                                    ref_types = FnDepAnalyzer.sort_texts(rts)
+                            })
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkImpl
+                            | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                            | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        // Pass 3: Analyze every function and impl method.
+        var fmetas List[FnDepMeta] = []
+        di = 0
+        while di < len(prog.decls) {
+            let did = prog.decls[di]
+            match arena_get_decl(arena, did) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            fmetas.push(FnDepAnalyzer.analyze_single_fn(
+                                    arena, src, d, did, "", known_fns, known_types, known_consts, frames
+                            ))
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                match arena_get_decl(arena, mdid) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            var fm = FnDepAnalyzer.analyze_single_fn(
+                                                arena, src, md, mdid, d.name, known_fns, known_types, known_consts, frames
+                                            )
+                                            if !d.target_name.is_empty() && list_has_text(known_types, d.target_name) {
+                                                FnDepAnalyzer.push_unique_sorted_text(fm.type_deps, d.target_name)
+                                                fm.type_deps = FnDepAnalyzer.sort_texts(fm.type_deps)
+                                            }
+                                            fmetas.push(fm)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        // Pass 4: Compute exact transitive closure of `callee_deps` & `type_deps` for each function.
+        var graph = ProgramDepGraph { fn_metas = fmetas, type_metas = tmetas }
+        var fi = 0
+        while fi < len(graph.fn_metas) {
+            var c_queue List[Text] = []
+            var c_seen List[Text] = []
+            var t_queue List[Text] = []
+            var t_seen List[Text] = []
+            var ci = 0
+            while ci < len(graph.fn_metas[fi].callee_deps) {
+                let cn = graph.fn_metas[fi].callee_deps[ci]
+                if !list_has_text(c_seen, cn) {
+                    c_seen.push(cn)
+                    c_queue.push(cn)
+                }
+                ci = v_inc(ci)
+            }
+            var ti = 0
+            while ti < len(graph.fn_metas[fi].type_deps) {
+                let tn = graph.fn_metas[fi].type_deps[ti]
+                if !list_has_text(t_seen, tn) {
+                    t_seen.push(tn)
+                    t_queue.push(tn)
+                }
+                ti = v_inc(ti)
+            }
+            // BFS over callees
+            var ch = 0
+            while ch < len(c_queue) && ch < 4096 {
+                let cur_fn = c_queue[ch]
+                ch = v_inc(ch)
+                match graph.find_fn(cur_fn) {
+                    Some(cf) => {
+                        if cf.has_dynamic_call {
+                            graph.fn_metas[fi].has_dynamic_call = true
+                        }
+                        var k = 0
+                        while k < len(cf.callee_deps) {
+                            let nxt = cf.callee_deps[k]
+                            if nxt != graph.fn_metas[fi].fn_name && !list_has_text(c_seen, nxt) {
+                                c_seen.push(nxt)
+                                c_queue.push(nxt)
+                            }
+                            k = v_inc(k)
+                        }
+                        var tk = 0
+                        while tk < len(cf.type_deps) {
+                            let nt = cf.type_deps[tk]
+                            if !list_has_text(t_seen, nt) {
+                                t_seen.push(nt)
+                                t_queue.push(nt)
+                            }
+                            tk = v_inc(tk)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            // BFS over type/record/enum/const definitions (captures nested record `where` invariants!)
+            var th = 0
+            while th < len(t_queue) && th < 4096 {
+                let cur_ty = t_queue[th]
+                th = v_inc(th)
+                match graph.find_type(cur_ty) {
+                    Some(tm) => {
+                        var rk = 0
+                        while rk < len(tm.ref_types) {
+                            let rt = tm.ref_types[rk]
+                            if !list_has_text(t_seen, rt) {
+                                t_seen.push(rt)
+                                t_queue.push(rt)
+                            }
+                            rk = v_inc(rk)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            graph.fn_metas[fi].transitive_callees = FnDepAnalyzer.sort_texts(c_seen)
+            graph.fn_metas[fi].transitive_types = FnDepAnalyzer.sort_texts(t_seen)
+            fi = v_inc(fi)
+        }
+        graph
+    }
+}

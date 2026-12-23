@@ -1,0 +1,531 @@
+// packages/taut-compiler/mir/kbc_pkg_merge.taut
+// Pure wire-level `.kbc` v1 Package Unit Scanner & Deterministic Linker (`Step 2d`).
+// Merges multiple content-addressed per-package `.kbc` units into a single valid `.kbc` v1
+// module in O(bytes) with zero AST/MIR re-lowering:
+//   - Resolves cross-package `extern` function references to defined functions across units
+//   - Deduplicates shared `__mir_*` / `__taut_*` / std-shim runtime helpers & constant blobs
+//   - Remaps `K_OP_CALL` (50) fn indices and `K_OP_SYM_ADDR` (45) blob indices fail-closed
+//   - Rejects duplicate user symbol definitions, truncated buffers, Wave7 conflicts, or u16 overflow.
+
+import std.text
+
+record ParsedKbcFn {
+    name       Text
+    is_extern  Bool
+    fn_start   Int
+    fn_end     Int
+    inst_start Int
+    inst_count Int
+}
+
+record ParsedKbcBlob {
+    name       Text
+    align_val  Int
+    data_start Int
+    data_end   Int
+}
+
+record ParsedKbcUnit {
+    flags      Int
+    fns        List[ParsedKbcFn]
+    blobs      List[ParsedKbcBlob]
+}
+
+record UnifiedKbcFn {
+    name       Text
+    unit_idx   Int
+    orig_idx   Int
+    is_extern  Bool
+}
+
+record UnifiedKbcBlob {
+    out_name   Text
+    orig_name  Text
+    unit_idx   Int
+    orig_idx   Int
+    align_val  Int
+    data_start Int
+    data_end   Int
+}
+
+pub record KbcPkgMerger {}
+
+impl KbcPkgMerger {
+    pure fn read_u16_le(buf Bytes, off Int) Result[Int, Text] {
+        let p1 = off + 1
+        if off < 0 || off >= len(buf) || p1 < 0 || p1 >= len(buf) {
+            return Err("KBC merge fail-closed: truncated u16 at offset " ++ text.from_int(off))
+        }
+        Ok((buf[off].as(Int)) | ((buf[p1].as(Int)) << 8))
+    }
+
+    pure fn read_u32_le(buf Bytes, off Int) Result[Int, Text] {
+        let p1 = off + 1
+        let p2 = off + 2
+        let p3 = off + 3
+        if off < 0 || off >= len(buf) || p1 < 0 || p1 >= len(buf)
+            || p2 < 0 || p2 >= len(buf) || p3 < 0 || p3 >= len(buf) {
+            return Err("KBC merge fail-closed: truncated u32 at offset " ++ text.from_int(off))
+        }
+        let b0 = buf[off].as(Int)
+        let b1 = buf[p1].as(Int)
+        let b2 = buf[p2].as(Int)
+        let b3 = buf[p3].as(Int)
+        Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    }
+
+    pure fn read_lp_text(buf Bytes, off Int) Result[(Text, Int), Text] {
+        let slen = KbcPkgMerger.read_u32_le(buf, off)?
+        let start = off + 4
+        if slen < 0 || start < 0 || start > len(buf) || slen > len(buf) - start {
+            return Err("KBC merge fail-closed: truncated length-prefixed string")
+        }
+        var raw = Bytes.with_capacity(slen)
+        var i = 0
+        while i < slen {
+            let idx = start + i
+            if idx < 0 || idx >= len(buf) {
+                return Err("KBC merge fail-closed: truncated length-prefixed string byte")
+            }
+            raw.push(buf[idx])
+            i = mir_inc(i)
+        }
+        Ok((raw.to_text(), start + slen))
+    }
+
+    pure fn is_dedup_helper_fn(name Text) Bool {
+        name.starts_with("__mir_")
+            || name.starts_with("__taut_")
+            || name.starts_with("Text__")
+            || name.starts_with("TextBuilder__")
+            || name.starts_with("Io__")
+            || name.starts_with("Fs__")
+            || name.starts_with("FsError__")
+            || name.starts_with("Env__")
+            || name.starts_with("Args__")
+            || name.starts_with("Process__")
+            || name.starts_with("Instant__")
+            || name.starts_with("JsonValue__")
+            || name.starts_with("Crypto__")
+            || name.starts_with("CryptoError__")
+            || name.starts_with("crypto_")
+            || name.ends_with("__name")
+    }
+
+    pure fn is_shared_rt_blob(name Text) Bool {
+        name == "__mir_unit_enums" || name == "__mir_cli_args" || name.starts_with("__mir_os_")
+    }
+
+    pure fn bytes_slice_eq(a Bytes, a0 Int, a1 Int, b Bytes, b0 Int, b1 Int) Bool {
+        let alen = a1 - a0
+        let blen = b1 - b0
+        if alen != blen || alen < 0 || a0 < 0 || b0 < 0 || a1 > len(a) || b1 > len(b) {
+            return false
+        }
+        var i = 0
+        while i < alen {
+            let ia = a0 + i
+            let ib = b0 + i
+            if ia < 0 || ia >= len(a) || ib < 0 || ib >= len(b) {
+                return false
+            }
+            if a[ia] != b[ib] {
+                return false
+            }
+            i = mir_inc(i)
+        }
+        true
+    }
+
+    pure fn parse_unit(buf Bytes) Result[ParsedKbcUnit, Text] {
+        let hdr = KbcEmitter.validate_header(buf)?
+        if (hdr.flags & KBC_FLAG_WAVE7_META) != 0 {
+            return Err("KBC merge fail-closed: Wave7 custom sections require single-module lowering")
+        }
+        let (_, pos0) = KbcPkgMerger.read_lp_text(buf, 16)?
+        var pos = pos0
+        var fns List[ParsedKbcFn] = []
+        var fi = 0
+        while fi < hdr.fn_count {
+            let fn_start = pos
+            let (fn_name, p1) = KbcPkgMerger.read_lp_text(buf, pos)?
+            pos = p1
+            let cc = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            let is_ext = (cc & 65536) != 0
+            let pcnt = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            if pcnt < 0 || pcnt > 100000 || pos + pcnt * 2 > len(buf) {
+                return Err("KBC merge fail-closed: invalid param count in `" ++ fn_name ++ "`")
+            }
+            pos = pos + pcnt * 2
+            let rcnt = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            if rcnt < 0 || rcnt > 100000 || pos + rcnt * 2 > len(buf) {
+                return Err("KBC merge fail-closed: invalid ret count in `" ++ fn_name ++ "`")
+            }
+            pos = pos + rcnt * 2
+            let ccnt = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            if ccnt < 0 || ccnt > 1000000 || pos + ccnt * 8 > len(buf) {
+                return Err("KBC merge fail-closed: invalid const count in `" ++ fn_name ++ "`")
+            }
+            pos = pos + ccnt * 8
+            let plcnt = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            if plcnt < 0 || plcnt > 1000000 || pos + plcnt * 4 > len(buf) {
+                return Err("KBC merge fail-closed: invalid pool count in `" ++ fn_name ++ "`")
+            }
+            pos = pos + plcnt * 4
+            let bcnt = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            if bcnt < 0 || bcnt > 1000000 || pos + bcnt * 16 > len(buf) {
+                return Err("KBC merge fail-closed: invalid block count in `" ++ fn_name ++ "`")
+            }
+            pos = pos + bcnt * 16
+            let icnt = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            if icnt < 0 || icnt > 4000000 || pos + icnt * 16 > len(buf) {
+                return Err("KBC merge fail-closed: invalid inst count in `" ++ fn_name ++ "`")
+            }
+            let inst_start = pos
+            pos = pos + icnt * 16
+            fns.push(ParsedKbcFn {
+                    name = fn_name
+                    is_extern = is_ext
+                    fn_start = fn_start
+                    fn_end = pos
+                    inst_start = inst_start
+                    inst_count = icnt
+            })
+            fi = mir_inc(fi)
+        }
+
+        let blob_cnt = KbcPkgMerger.read_u32_le(buf, pos)?
+        pos = pos + 4
+        if blob_cnt < 0 || blob_cnt > 1000000 {
+            return Err("KBC merge fail-closed: invalid blob count")
+        }
+        var blobs List[ParsedKbcBlob] = []
+        var bi = 0
+        while bi < blob_cnt {
+            let (bname, bp1) = KbcPkgMerger.read_lp_text(buf, pos)?
+            pos = bp1
+            let balign = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            let dlen = KbcPkgMerger.read_u32_le(buf, pos)?
+            pos = pos + 4
+            if dlen < 0 || pos > len(buf) || dlen > len(buf) - pos {
+                return Err("KBC merge fail-closed: truncated blob `" ++ bname ++ "`")
+            }
+            blobs.push(ParsedKbcBlob {
+                    name = bname
+                    align_val = balign
+                    data_start = pos
+                    data_end = pos + dlen
+            })
+            pos = pos + dlen
+            bi = mir_inc(bi)
+        }
+        Ok(ParsedKbcUnit { flags = hdr.flags, fns = fns, blobs = blobs })
+    }
+
+    pure fn find_unified_fn(ufns List[UnifiedKbcFn], name Text) Int {
+        var i = 0
+        while i < len(ufns) {
+            if ufns[i].name == name { return i }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pure fn find_unified_blob_by_name(ublobs List[UnifiedKbcBlob], orig_name Text) Int {
+        var i = 0
+        while i < len(ublobs) {
+            if ublobs[i].orig_name == orig_name { return i }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pure fn find_unified_str_blob_by_bytes(
+        units List[Bytes],
+        ublobs List[UnifiedKbcBlob],
+        src_buf Bytes,
+        d0 Int,
+        d1 Int
+    ) Int {
+        var i = 0
+        while i < len(ublobs) {
+            let ub = ublobs[i]
+            if ub.out_name.starts_with(".str.") && ub.unit_idx >= 0 && ub.unit_idx < len(units) {
+                if KbcPkgMerger.bytes_slice_eq(units[ub.unit_idx], ub.data_start, ub.data_end, src_buf, d0, d1) {
+                    return i
+                }
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    /// Merges 1 or more valid `.kbc` v1 package units into ONE unified `.kbc` v1 binary.
+    /// Deterministic & fail-closed: rejects duplicate user symbols, conflicting blobs, or index overflow.
+    pub pure fn merge_units(mod_name Text, units List[Bytes]) Result[Bytes, Text] {
+        if len(units) == 0 {
+            return Err("KBC merge fail-closed: empty unit list")
+        }
+        if len(units) == 1 {
+            discard KbcEmitter.validate_header(units[0])?
+            return Ok(units[0])
+        }
+
+        // 1. Parse every unit header, function table, and data blob table
+        var parsed List[ParsedKbcUnit] = []
+        var ui = 0
+        while ui < len(units) {
+            let pu = KbcPkgMerger.parse_unit(units[ui])?
+            parsed.push(pu)
+            ui = mir_inc(ui)
+        }
+
+        // 2. Build unified function table (Pass A: all defined fns; Pass B: remaining true externs)
+        var ufns List[UnifiedKbcFn] = []
+        ui = 0
+        while ui < len(parsed) {
+            let pu = parsed[ui]
+            var fi = 0
+            while fi < len(pu.fns) {
+                let pf = pu.fns[fi]
+                if !pf.is_extern {
+                    let prev = KbcPkgMerger.find_unified_fn(ufns, pf.name)
+                    if prev < 0 {
+                        ufns.push(UnifiedKbcFn { name = pf.name, unit_idx = ui, orig_idx = fi, is_extern = false })
+                    } else if !KbcPkgMerger.is_dedup_helper_fn(pf.name) {
+                        return Err("KBC merge fail-closed: duplicate defined function `" ++ pf.name ++ "`")
+                    }
+                }
+                fi = mir_inc(fi)
+            }
+            ui = mir_inc(ui)
+        }
+        ui = 0
+        while ui < len(parsed) {
+            let pu = parsed[ui]
+            var fi = 0
+            while fi < len(pu.fns) {
+                let pf = pu.fns[fi]
+                if pf.is_extern && KbcPkgMerger.find_unified_fn(ufns, pf.name) < 0 {
+                    ufns.push(UnifiedKbcFn { name = pf.name, unit_idx = ui, orig_idx = fi, is_extern = true })
+                }
+                fi = mir_inc(fi)
+            }
+            ui = mir_inc(ui)
+        }
+        if len(ufns) > 65535 {
+            return Err("KBC merge fail-closed: merged function count exceeds u16 limit (65535)")
+        }
+
+        // 3. Build per-unit fn index remap tables
+        var fn_maps List[List[Int]] = []
+        ui = 0
+        while ui < len(parsed) {
+            let pu = parsed[ui]
+            var fmap List[Int] = []
+            var fi = 0
+            while fi < len(pu.fns) {
+                let target_idx = KbcPkgMerger.find_unified_fn(ufns, pu.fns[fi].name)
+                if target_idx < 0 || target_idx > 65535 {
+                    return Err("KBC merge fail-closed: unmapped function `" ++ pu.fns[fi].name ++ "`")
+                }
+                fmap.push(target_idx)
+                fi = mir_inc(fi)
+            }
+            fn_maps.push(fmap)
+            ui = mir_inc(ui)
+        }
+
+        // 4. Build unified data blob table + per-unit blob remap tables
+        var ublobs List[UnifiedKbcBlob] = []
+        var blob_maps List[List[Int]] = []
+        var next_str_id = 0
+        ui = 0
+        while ui < len(parsed) && ui < len(units) {
+            let pu = parsed[ui]
+            var bmap List[Int] = []
+            var bi = 0
+            while bi < len(pu.blobs) {
+                let pb = pu.blobs[bi]
+                var mapped = -1
+                if pb.name.starts_with(".str.") {
+                    let hit = KbcPkgMerger.find_unified_str_blob_by_bytes(
+                        units, ublobs, units[ui], pb.data_start, pb.data_end
+                    )
+                    if hit >= 0 {
+                        mapped = hit
+                    } else {
+                        mapped = len(ublobs)
+                        ublobs.push(UnifiedKbcBlob {
+                                out_name = ".str." ++ text.from_int(next_str_id)
+                                orig_name = pb.name
+                                unit_idx = ui
+                                orig_idx = bi
+                                align_val = pb.align_val
+                                data_start = pb.data_start
+                                data_end = pb.data_end
+                        })
+                        next_str_id = mir_inc(next_str_id)
+                    }
+                } else if KbcPkgMerger.is_shared_rt_blob(pb.name) {
+                    let hit = KbcPkgMerger.find_unified_blob_by_name(ublobs, pb.name)
+                    if hit >= 0 {
+                        mapped = hit
+                    } else {
+                        mapped = len(ublobs)
+                        ublobs.push(UnifiedKbcBlob {
+                                out_name = pb.name
+                                orig_name = pb.name
+                                unit_idx = ui
+                                orig_idx = bi
+                                align_val = pb.align_val
+                                data_start = pb.data_start
+                                data_end = pb.data_end
+                        })
+                    }
+                } else {
+                    let hit = KbcPkgMerger.find_unified_blob_by_name(ublobs, pb.name)
+                    if hit >= 0 && hit < len(ublobs) {
+                        let prev_b = ublobs[hit]
+                        if prev_b.unit_idx < 0 || prev_b.unit_idx >= len(units) {
+                            return Err("KBC merge fail-closed: invalid blob unit index for `" ++ pb.name ++ "`")
+                        }
+                        if !KbcPkgMerger.bytes_slice_eq(
+                            units[prev_b.unit_idx], prev_b.data_start, prev_b.data_end,
+                            units[ui], pb.data_start, pb.data_end
+                        ) {
+                            return Err("KBC merge fail-closed: conflicting data blob symbol `" ++ pb.name ++ "`")
+                        }
+                        mapped = hit
+                    } else {
+                        mapped = len(ublobs)
+                        ublobs.push(UnifiedKbcBlob {
+                                out_name = pb.name
+                                orig_name = pb.name
+                                unit_idx = ui
+                                orig_idx = bi
+                                align_val = pb.align_val
+                                data_start = pb.data_start
+                                data_end = pb.data_end
+                        })
+                    }
+                }
+                if mapped < 0 || mapped > 65535 {
+                    return Err("KBC merge fail-closed: merged blob index exceeds u16 limit (65535)")
+                }
+                bmap.push(mapped)
+                bi = mir_inc(bi)
+            }
+            blob_maps.push(bmap)
+            ui = mir_inc(ui)
+        }
+
+        // 5. Emit merged `.kbc` v1 binary with patched `K_OP_CALL` / `K_OP_SYM_ADDR` indices
+        var out = Bytes.with_capacity(1024)
+        let magic = b"KBC"
+        out.push(magic[0]); out.push(magic[1]); out.push(magic[2]); out.push(0u8)
+        discard kbc_push_u32_le_checked(out, KBC_VERSION_VAL, "merged kbc version")?
+        discard kbc_push_u32_le_checked(out, KBC_FLAG_EXT_META, "merged kbc flags")?
+        discard kbc_push_u32_le_checked(out, len(ufns), "merged kbc fn_count")?
+        discard kbc_push_lp_checked(out, mod_name, "merged kbc mod_name")?
+
+        var ufi = 0
+        while ufi < len(ufns) {
+            let uf = ufns[ufi]
+            if uf.unit_idx < 0 || uf.unit_idx >= len(units)
+                || uf.unit_idx >= len(parsed)
+                || uf.unit_idx >= len(fn_maps)
+                || uf.unit_idx >= len(blob_maps) {
+                return Err("KBC merge fail-closed: invalid unit index for function `" ++ uf.name ++ "`")
+            }
+            let src_buf = units[uf.unit_idx]
+            let pu_fns = parsed[uf.unit_idx].fns
+            if uf.orig_idx < 0 || uf.orig_idx >= len(pu_fns) {
+                return Err("KBC merge fail-closed: invalid orig fn index for `" ++ uf.name ++ "`")
+            }
+            let pf = pu_fns[uf.orig_idx]
+            let fmap = fn_maps[uf.unit_idx]
+            let bmap = blob_maps[uf.unit_idx]
+            // Copy function prefix up to `inst_start` verbatim
+            var bi_p = if pf.fn_start < 0 { 0 } else { pf.fn_start }
+            while bi_p >= 0 && bi_p < pf.inst_start && bi_p < len(src_buf) {
+                out.push(src_buf[bi_p])
+                bi_p = mir_inc(bi_p)
+            }
+            // Copy each 16-byte instruction, remapping `extra` on `K_OP_CALL` & `K_OP_SYM_ADDR`
+            var ii = 0
+            while ii < pf.inst_count {
+                let ioff = pf.inst_start + ii * 16
+                let op = KbcPkgMerger.read_u16_le(src_buf, ioff)?
+                var ex = KbcPkgMerger.read_u16_le(src_buf, ioff + 6)?
+                if op == K_OP_CALL {
+                    if ex < 0 || ex >= len(fmap) {
+                        return Err("KBC merge fail-closed: K_OP_CALL target index out of range in `" ++ uf.name ++ "`")
+                    }
+                    ex = fmap[ex]
+                } else if op == K_OP_SYM_ADDR {
+                    if ex < 0 || ex >= len(bmap) {
+                        return Err("KBC merge fail-closed: K_OP_SYM_ADDR blob index out of range in `" ++ uf.name ++ "`")
+                    }
+                    ex = bmap[ex]
+                }
+                // Copy bytes 0..6 (`op`, `flags`, `ty`)
+                var k = 0
+                while k < 6 {
+                    let b_idx = ioff + k
+                    if b_idx < 0 || b_idx >= len(src_buf) {
+                        return Err("KBC merge fail-closed: truncated inst header byte in `" ++ uf.name ++ "`")
+                    }
+                    out.push(src_buf[b_idx])
+                    k = mir_inc(k)
+                }
+                // Write patched u16 `extra` at bytes 6..8
+                discard kbc_push_u16_le_checked(out, ex, "merged inst extra")?
+                // Copy bytes 8..16 (`a0`, `a1`)
+                k = 8
+                while k < 16 {
+                    let b_idx = ioff + k
+                    if b_idx < 0 || b_idx >= len(src_buf) {
+                        return Err("KBC merge fail-closed: truncated inst payload byte in `" ++ uf.name ++ "`")
+                    }
+                    out.push(src_buf[b_idx])
+                    k = mir_inc(k)
+                }
+                ii = mir_inc(ii)
+            }
+            ufi = mir_inc(ufi)
+        }
+
+        // 6. Emit unified data blobs & `KBC_FLAG_EXT_META` trailer
+        discard kbc_push_u32_le_checked(out, len(ublobs), "merged blob count")?
+        var ubi = 0
+        while ubi < len(ublobs) {
+            let ub = ublobs[ubi]
+            if ub.unit_idx < 0 || ub.unit_idx >= len(units) {
+                return Err("KBC merge fail-closed: invalid unit index for blob `" ++ ub.out_name ++ "`")
+            }
+            let src_buf = units[ub.unit_idx]
+            let dlen = ub.data_end - ub.data_start
+            discard kbc_push_lp_checked(out, ub.out_name, "merged blob name")?
+            discard kbc_push_u32_le_checked(out, ub.align_val, "merged blob align")?
+            discard kbc_push_u32_le_checked(out, dlen, "merged blob len")?
+            var di = if ub.data_start < 0 { 0 } else { ub.data_start }
+            while di >= 0 && di < ub.data_end && di < len(src_buf) {
+                out.push(src_buf[di])
+                di = mir_inc(di)
+            }
+            ubi = mir_inc(ubi)
+        }
+        discard kbc_append_ext_meta_trailer(out, len(ufns), len(ublobs))?
+        discard KbcEmitter.validate_header(out)?
+        Ok(out)
+    }
+}

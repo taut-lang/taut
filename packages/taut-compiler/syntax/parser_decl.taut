@@ -253,7 +253,7 @@ impl Parser {
             if self.eat(TokKind.KwIf) {
                 let prev2 = self.no_struct_lit
                 self.no_struct_lit = true
-                let g_res = self.parse_range()
+                let g_res = self.parse_implies_only()
                 self.no_struct_lit = prev2
                 match g_res {
                     Ok(ge) => { guard_expr = ge }
@@ -559,8 +559,10 @@ impl Parser {
             b.push(first.text)
             end_sp = first.span
             while self.eat(TokKind.Dot) {
-                if self.eat(TokKind.Star) {
+                if self.at(TokKind.Star) {
+                    let st = self.bump()
                     b.push(".*")
+                    end_sp = st.span
                     break
                 }
                 if self.eat(TokKind.LBrace) {
@@ -772,6 +774,7 @@ impl Parser {
         node.type_param_bounds = tp_res.type_param_bounds
         node.type_param_splices = tp_res.type_param_splices
         node.effect_params = eff_params
+        node.generic_params = tp_res.generic_params
         node.effects = fn_effects
         node.params = params
         node.ret_ty = ret_ty
@@ -941,8 +944,10 @@ impl Parser {
                     ty = pty
                     is_inout = false
                     is_var = false
+                    named_only = false
                     has_def = false
                     def_expr = ExprId.none()
+                    where_expr = ExprId.none()
                     doc = ""
                     comptime_expr = ExprId.none()
                     span = p_tok.span

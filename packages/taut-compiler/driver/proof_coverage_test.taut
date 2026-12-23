@@ -663,7 +663,7 @@ pub fn main() Int {
 }
 
 @test
-fn test_taut_kernel_all_18_modules_100pct_default_on_coverage() {
+fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
     let root = cov_test_repo_root()
     let kernel_files = [
         "packages/taut-kernel/bv_bounds.taut",
@@ -682,6 +682,7 @@ fn test_taut_kernel_all_18_modules_100pct_default_on_coverage() {
         "packages/taut-kernel/receipt_seal.taut",
         "packages/taut-kernel/receipt_types.taut",
         "packages/taut-kernel/spec_mutate.taut",
+        "packages/taut-kernel/spec_mutate_score.taut",
         "packages/taut-kernel/trust_report.taut",
         "packages/taut-kernel/types.taut",
     ]
@@ -862,4 +863,73 @@ pub pure fn unproved_pub(x Int) Int requires x >= 0 && x <= 100 { x + 1 }
     assert js.contains("\"exact_auto_contracts\":1")
     let md = cov.render_markdown()
     assert md.contains("TransparentDef") && md.contains("ExactAutoContract") && md.contains("Unproved")
+}
+
+@test
+fn test_def243_lean_pin_promotes_l0_unsupported_but_rejects_refuted_and_safety_diags() {
+    let root = cov_test_repo_root()
+    let src = """
+pub pure fn opaque_u(x Int) Int { if x > 0 { x } else { 0 } }
+
+// POS: Audited `@verify.lean` theorem on function whose `ensures` L0 escalates as Unsupported (`E0411`)
+// MUST classify as `ExternalLeanProved` (NOT demoted to `NeedsProofOrSpec`)!
+@verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub pure fn lean_unsup_ok(x Int) Int
+    requires x >= 0 && x <= 10
+    ensures opaque_u(result) >= 0
+{
+    x
+}
+
+// NEG 1: Audited `@verify.lean` theorem on function whose `ensures` L0 genuinely REFUTES (`E0414`)
+// MUST still fail closed in `NeedsProofOrSpec`!
+@verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub pure fn lean_refuted_neg(x Int) Int
+    requires x >= 0 && x <= 10
+    ensures x > 0 => result == 1
+{
+    if x > 0 { 2 } else { 1 }
+}
+
+// NEG 2: Audited `@verify.lean` theorem on `@mem.no_heap` fn violating E0701 MUST fail closed!
+@mem.no_heap
+@verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub pure fn lean_noheap_viol_neg(x Int) Int
+    requires x >= 0 && x <= 10
+    ensures result >= 0
+{
+    let xs = [x]
+    len(xs)
+}
+
+// NEG 3: Non-`@verify.lean` function with L0 `Unsupported` (`E0411`) MUST stay `NeedsProofOrSpec`!
+pub pure fn no_pin_unsup_neg(x Int) Int
+    requires x >= 0 && x <= 10
+    ensures opaque_u(result) >= 0
+{
+    x
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("def243_cov.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Entries: [0]=opaque_u (NeedsProofOrSpec/MissingEnsures), [1]=lean_unsup_ok (ExternalLeanProved),
+    // [2]=lean_refuted_neg (NeedsProofOrSpec), [3]=lean_noheap_viol_neg (NeedsProofOrSpec),
+    // [4]=no_pin_unsup_neg (NeedsProofOrSpec)
+    assert cov.total_fns == 5 && cov.external_lean == 1 && cov.needs_proof == 4
+    assert cov.entries[1].fn_name == "lean_unsup_ok"
+        && cov.entries[1].bucket.tag() == ProofCoverageBucket.ExternalLeanProved.tag()
+    assert cov.entries[2].fn_name == "lean_refuted_neg"
+        && cov.entries[2].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[2].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov.entries[3].fn_name == "lean_noheap_viol_neg"
+        && cov.entries[3].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[3].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov.entries[4].fn_name == "no_pin_unsup_neg"
+        && cov.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[4].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
 }

@@ -1,0 +1,573 @@
+// packages/taut-compiler/driver/header_emit.taut
+// Pure-Taut C99 FFI Header Generator (`--emit-header <path>`) & `@ffi.export` Symbol Extractor.
+// Matches Stage-0 `taut-llvm::emit_c_header` conventions (exact `#pragma once`, `<stdbool.h>`,
+// `<stddef.h>`, `<stdint.h>`, `extern "C"` guard, `@ffi.repr(C)`/`@ffi.packed`/`@ffi.align`
+// structs, `union`s, `@ffi.repr(<Int>)` unit enums, and `@ffi.export` function declarations).
+
+import std.text
+import taut_compiler.syntax
+
+pub record FfiExportRename {
+    pub taut_name   Text
+    pub export_name Text
+}
+
+record HeaderAliasEntry {
+    name    Text
+    base_ty syntax.TypeId
+}
+
+pub record CHeaderEmitter {}
+
+impl CHeaderEmitter {
+    /// Extracts the C export symbol name from `@ffi.export` or `@ffi.export("custom")`, if present.
+    pub pure fn extract_export_name(
+        arena syntax.AstArena,
+        attrs List[syntax.AttrNode],
+        fn_name Text
+    ) Option[Text] {
+        var i = 0
+        while i < len(attrs) {
+            let a = attrs[i]
+            if a.path.match("ffi.export" | "std.ffi.export" | "export") {
+                if len(a.args) > 0 && a.args[0].is_some() {
+                    let eidx = a.args[0].raw() - 1
+                    if eidx >= 0 && eidx < len(arena.exprs) {
+                        let ex = arena.exprs[eidx]
+                        if ex.kind.tag() == syntax.ExprKind.ExStr.tag() && !ex.text.is_empty() {
+                            return Some(ex.text)
+                        }
+                    }
+                }
+                return Some(fn_name)
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    /// Collects `(taut_name, c_export_name)` pairs for every non-ghost `@ffi.export` function.
+    pub pure fn collect_ffi_export_renames(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) List[FfiExportRename] {
+        var out List[FfiExportRename] = []
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
+                        match CHeaderEmitter.extract_export_name(arena, d.attrs, d.name) {
+                            Some(cname) => {
+                                out.push(FfiExportRename { taut_name = d.name, export_name = cname })
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Collects deduplicated exported C symbol names for `--lib shared` symbol isolation (`D-19`).
+    pub pure fn collect_ffi_export_symbols(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) List[Text] {
+        let renames = CHeaderEmitter.collect_ffi_export_renames(arena, prog)
+        var syms List[Text] = []
+        var i = 0
+        while i < len(renames) {
+            let nm = renames[i].export_name
+            var seen = false
+            var j = 0
+            while j < len(syms) {
+                if syms[j] == nm {
+                    seen = true
+                    break
+                }
+                j = d_inc(j)
+            }
+            if !seen && !nm.is_empty() {
+                syms.push(nm)
+            }
+            i = d_inc(i)
+        }
+        syms
+    }
+
+    pure fn strip_mod_qual(name Text) Text {
+        match name.rfind(".") {
+            Some(pos) => {
+                let st = d_inc(pos)
+                if st < name.len() { name[st..name.len()] } else { name }
+            }
+            None => name
+        }
+    }
+
+    pure fn attr_first_arg_text(arena syntax.AstArena, a syntax.AttrNode) Text {
+        if len(a.args) == 0 || !a.args[0].is_some() {
+            return ""
+        }
+        let eidx = a.args[0].raw() - 1
+        if eidx >= 0 && eidx < len(arena.exprs) {
+            return arena.exprs[eidx].text.trim()
+        }
+        ""
+    }
+
+    pure fn is_c_layout_record(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
+        var i = 0
+        while i < len(attrs) {
+            let p = attrs[i].path
+            if p.match("ffi.repr" | "std.ffi.repr" | "repr") {
+                let arg = CHeaderEmitter.attr_first_arg_text(arena, attrs[i])
+                if arg == "C" || arg == "transparent" || arg.is_empty() {
+                    return true
+                }
+            } else if p.match("ffi.packed" | "std.ffi.packed" | "packed" | "ffi.align" | "std.ffi.align" | "align") {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn has_packed_attr(attrs List[syntax.AttrNode]) Bool {
+        var i = 0
+        while i < len(attrs) {
+            if attrs[i].path.match("ffi.packed" | "std.ffi.packed" | "packed") {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn explicit_align_str(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
+        var i = 0
+        while i < len(attrs) {
+            if attrs[i].path.match("ffi.align" | "std.ffi.align" | "align") {
+                let a = CHeaderEmitter.attr_first_arg_text(arena, attrs[i])
+                if !a.is_empty() {
+                    return a
+                }
+            }
+            i = d_inc(i)
+        }
+        ""
+    }
+
+    pure fn ffi_repr_int_arg(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
+        var i = 0
+        while i < len(attrs) {
+            if attrs[i].path.match("ffi.repr" | "std.ffi.repr" | "repr") {
+                let arg = CHeaderEmitter.attr_first_arg_text(arena, attrs[i])
+                if arg.match("Int8" | "Int16" | "Int32" | "Int64" | "Int" | "UInt8" | "UInt16" | "UInt32" | "UInt64") {
+                    return arg
+                }
+            }
+            i = d_inc(i)
+        }
+        ""
+    }
+
+    pure fn find_alias(aliases List[HeaderAliasEntry], name Text) Option[syntax.TypeId] {
+        var i = 0
+        while i < len(aliases) {
+            if aliases[i].name == name {
+                return Some(aliases[i].base_ty)
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn resolve_alias_id(
+        arena syntax.AstArena,
+        tid syntax.TypeId,
+        aliases List[HeaderAliasEntry],
+        depth Int
+    ) syntax.TypeId {
+        if !tid.is_some() || depth > 8 {
+            return tid
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return tid
+        }
+        let tn = arena.types[idx]
+        if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && len(tn.args) == 0 {
+            let short = CHeaderEmitter.strip_mod_qual(tn.name)
+            match CHeaderEmitter.find_alias(aliases, short) {
+                Some(next_tid) => {
+                    if next_tid.is_some() && next_tid.raw() != tid.raw() {
+                        return CHeaderEmitter.resolve_alias_id(arena, next_tid, aliases, d_inc(depth))
+                    }
+                }
+                None => {}
+            }
+        }
+        tid
+    }
+
+    pure fn scalar_c_type(raw_name Text) Text {
+        let name = CHeaderEmitter.strip_mod_qual(raw_name)
+        if name == "Int8" || name == "CChar" {
+            "int8_t"
+        } else if name == "Int16" {
+            "int16_t"
+        } else if name == "Int32" || name == "CInt" {
+            "int32_t"
+        } else if name.match("Int64" | "Int" | "ISize") {
+            "int64_t"
+        } else if name == "UInt8" || name == "Byte" {
+            "uint8_t"
+        } else if name == "UInt16" {
+            "uint16_t"
+        } else if name == "UInt32" || name == "CUInt" {
+            "uint32_t"
+        } else if name.match("UInt64" | "USize" | "CSize") {
+            "uint64_t"
+        } else if name == "Float32" {
+            "float"
+        } else if name == "Float64" || name == "Float" {
+            "double"
+        } else if name == "Bool" {
+            "bool"
+        } else if name.match("CVoid" | "Unit" | "()") {
+            "void"
+        } else if name == "CStr" {
+            "const char*"
+        } else {
+            name
+        }
+    }
+
+    pure fn c_type_str(
+        arena syntax.AstArena,
+        tid syntax.TypeId,
+        aliases List[HeaderAliasEntry],
+        depth Int
+    ) Text {
+        if !tid.is_some() || depth > 12 {
+            return "void"
+        }
+        let rtid = CHeaderEmitter.resolve_alias_id(arena, tid, aliases, 0)
+        if !rtid.is_some() {
+            return "void"
+        }
+        let idx = rtid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return "void"
+        }
+        let tn = arena.types[idx]
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let short = CHeaderEmitter.strip_mod_qual(tn.name)
+                if short == "Ptr" {
+                    let inner = if len(tn.args) > 0 {
+                        CHeaderEmitter.c_type_str(arena, tn.args[0], aliases, d_inc(depth))
+                    } else {
+                        "void"
+                    }
+                    "const " ++ inner ++ "*"
+                } else if short == "MutPtr" {
+                    let inner = if len(tn.args) > 0 {
+                        CHeaderEmitter.c_type_str(arena, tn.args[0], aliases, d_inc(depth))
+                    } else {
+                        "void"
+                    }
+                    inner ++ "*"
+                } else {
+                    CHeaderEmitter.scalar_c_type(short)
+                }
+            }
+            syntax.TypeKind.TyArray => {
+                let et = if len(tn.args) > 0 {
+                    CHeaderEmitter.c_type_str(arena, tn.args[0], aliases, d_inc(depth))
+                } else {
+                    "uint8_t"
+                }
+                et ++ "*"
+            }
+            syntax.TypeKind.TyTuple | syntax.TypeKind.TyFn | syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => "void*"
+        }
+    }
+
+    pure fn c_field_decl(
+        arena syntax.AstArena,
+        name Text,
+        tid syntax.TypeId,
+        is_inout Bool,
+        aliases List[HeaderAliasEntry]
+    ) Text {
+        let rtid = CHeaderEmitter.resolve_alias_id(arena, tid, aliases, 0)
+        if rtid.is_some() {
+            let idx = rtid.raw() - 1
+            if idx >= 0 && idx < len(arena.types) {
+                let tn = arena.types[idx]
+                if tn.kind.tag() == syntax.TypeKind.TyArray.tag() && len(tn.args) > 0 && tn.arr_len.is_some() {
+                    let al_idx = tn.arr_len.raw() - 1
+                    if al_idx >= 0 && al_idx < len(arena.exprs) {
+                        let et = CHeaderEmitter.c_type_str(arena, tn.args[0], aliases, 0)
+                        return et ++ " " ++ name ++ "[" ++ arena.exprs[al_idx].text ++ "]"
+                    }
+                }
+            }
+        }
+        let cty = CHeaderEmitter.c_type_str(arena, rtid, aliases, 0)
+        if is_inout {
+            cty ++ "* " ++ name
+        } else {
+            cty ++ " " ++ name
+        }
+    }
+
+    pure fn eval_enum_discr(arena syntax.AstArena, eid syntax.ExprId, fallback Int) Int {
+        if !eid.is_some() {
+            return fallback
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return fallback
+        }
+        let ex = arena.exprs[idx]
+        if ex.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            match ex.text.parse_int() {
+                Ok(v) => { return v }
+                Err(_) => {}
+            }
+        }
+        if ex.kind.tag() == syntax.ExprKind.ExUnary.tag() && ex.text == "-" && ex.lhs.is_some() {
+            let li = ex.lhs.raw() - 1
+            if li >= 0 && li < len(arena.exprs) {
+                match arena.exprs[li].text.parse_int() {
+                    Ok(v) => { return 0 - v }
+                    Err(_) => {}
+                }
+            }
+        }
+        fallback
+    }
+
+    /// Generates a complete, deterministic C99 `.h` header for all `@ffi.repr(C)`/`@ffi.packed`/`@ffi.align`
+    /// records, `union`s, `@ffi.repr(<Int>)` unit enums, and `@ffi.export` functions in `prog`.
+    pub pure fn emit_header(arena syntax.AstArena, prog syntax.ProgramNode) Text {
+        var aliases List[HeaderAliasEntry] = []
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.ret_ty.is_some() {
+                        aliases.push(HeaderAliasEntry { name = d.name, base_ty = d.ret_ty })
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+
+        let b = text.TextBuilder.new()
+        b.push_line("/* Auto-generated C99 FFI header by Taut compiler */")
+        b.push_line("#pragma once")
+        b.push_line("#include <stdbool.h>")
+        b.push_line("#include <stddef.h>")
+        b.push_line("#include <stdint.h>")
+        b.push_line("")
+        b.push_line("#ifdef __cplusplus")
+        b.push_line("extern \"C\" {")
+        b.push_line("#endif")
+        b.push_line("")
+
+        // 1. `@ffi.repr(<Int>)` unit enums (exact ABI integer width + C enum constants)
+        i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && len(d.type_params) == 0 {
+                        let repr_int = CHeaderEmitter.ffi_repr_int_arg(arena, d.attrs)
+                        if !repr_int.is_empty() {
+                            var all_unit = true
+                            var vi = 0
+                            while vi < len(d.variants) {
+                                if len(d.variants[vi].payload) > 0 || len(d.variants[vi].fields) > 0 {
+                                    all_unit = false
+                                    break
+                                }
+                                vi = d_inc(vi)
+                            }
+                            if all_unit && len(d.variants) > 0 {
+                                b.push("typedef ")
+                                b.push(CHeaderEmitter.scalar_c_type(repr_int))
+                                b.push(" ")
+                                b.push(d.name)
+                                b.push_line(";")
+                                b.push_line("enum {")
+                                var next_val = 0
+                                vi = 0
+                                while vi < len(d.variants) {
+                                    let v = d.variants[vi]
+                                    let dv = CHeaderEmitter.eval_enum_discr(arena, v.discr, next_val)
+                                    b.push("    ")
+                                    b.push(d.name)
+                                    b.push("_")
+                                    b.push(v.name)
+                                    b.push(" = ")
+                                    b.push_int(dv)
+                                    if d_inc(vi) < len(d.variants) {
+                                        b.push_line(",")
+                                    } else {
+                                        b.push_line("")
+                                    }
+                                    next_val = d_inc(dv)
+                                    vi = d_inc(vi)
+                                }
+                                b.push_line("};")
+                                b.push_line("")
+                            }
+                        }
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+
+        // 2. `@ffi.repr(C)` / `@ffi.packed` / `@ffi.align` records & `union`s
+        i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        && len(d.type_params) == 0
+                        && !d.is_ghost
+                        && CHeaderEmitter.is_c_layout_record(arena, d.attrs) {
+                        b.push("typedef struct")
+                        if CHeaderEmitter.has_packed_attr(d.attrs) {
+                            b.push(" __attribute__((packed))")
+                        }
+                        let al = CHeaderEmitter.explicit_align_str(arena, d.attrs)
+                        if !al.is_empty() {
+                            b.push(" __attribute__((aligned(")
+                            b.push(al)
+                            b.push(")))")
+                        }
+                        b.push(" ")
+                        b.push(d.name)
+                        b.push_line(" {")
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            let f = d.fields[fi]
+                            if !f.is_ghost {
+                                b.push("    ")
+                                b.push(CHeaderEmitter.c_field_decl(arena, f.name, f.ty, false, aliases))
+                                if f.bit_w > 0 {
+                                    b.push(" : ")
+                                    b.push_int(f.bit_w)
+                                }
+                                b.push_line(";")
+                            }
+                            fi = d_inc(fi)
+                        }
+                        b.push("} ")
+                        b.push(d.name)
+                        b.push_line(";")
+                        b.push_line("")
+                    } else if d.kind.tag() == syntax.DeclKind.DkUnion.tag() {
+                        b.push("typedef union")
+                        let al = CHeaderEmitter.explicit_align_str(arena, d.attrs)
+                        if !al.is_empty() {
+                            b.push(" __attribute__((aligned(")
+                            b.push(al)
+                            b.push(")))")
+                        }
+                        b.push(" ")
+                        b.push(d.name)
+                        b.push_line(" {")
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            let f = d.fields[fi]
+                            b.push("    ")
+                            b.push(CHeaderEmitter.c_field_decl(arena, f.name, f.ty, false, aliases))
+                            if f.bit_w > 0 {
+                                b.push(" : ")
+                                b.push_int(f.bit_w)
+                            }
+                            b.push_line(";")
+                            fi = d_inc(fi)
+                        }
+                        b.push("} ")
+                        b.push(d.name)
+                        b.push_line(";")
+                        b.push_line("")
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+
+        // 3. `@ffi.export` function declarations
+        i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
+                        match CHeaderEmitter.extract_export_name(arena, d.attrs, d.name) {
+                            Some(cname) => {
+                                let ret_c = if d.ret_ty.is_some() {
+                                    CHeaderEmitter.c_type_str(arena, d.ret_ty, aliases, 0)
+                                } else {
+                                    "void"
+                                }
+                                b.push("extern ")
+                                b.push(ret_c)
+                                b.push(" ")
+                                b.push(cname)
+                                b.push("(")
+                                if len(d.params) == 0 {
+                                    b.push("void")
+                                } else {
+                                    var pi = 0
+                                    while pi < len(d.params) {
+                                        if pi > 0 {
+                                            b.push(", ")
+                                        }
+                                        let pm = d.params[pi]
+                                        b.push(CHeaderEmitter.c_field_decl(arena, pm.name, pm.ty, pm.is_inout, aliases))
+                                        pi = d_inc(pi)
+                                    }
+                                }
+                                b.push_line(");")
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+
+        b.push_line("")
+        b.push_line("#ifdef __cplusplus")
+        b.push_line("}")
+        b.push_line("#endif")
+        b.finish()
+    }
+}

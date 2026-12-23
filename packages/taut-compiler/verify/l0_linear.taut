@@ -715,9 +715,36 @@ pub pure fn refine_rel_from_cmp(
         }
         return
     }
+    let d_iv = diff.eval_interval(env)
+    if !d_iv.empty {
+        let contra = (op_tag == syntax.BinOpKind.BinLe.tag() && d_iv.lo > 0)
+            || (op_tag == syntax.BinOpKind.BinLt.tag() && d_iv.lo >= 0)
+            || (op_tag == syntax.BinOpKind.BinGe.tag() && d_iv.hi < 0)
+            || (op_tag == syntax.BinOpKind.BinGt.tag() && d_iv.hi <= 0)
+            || (op_tag == syntax.BinOpKind.BinEq.tag() && (d_iv.hi < 0 || d_iv.lo > 0))
+            || (op_tag == syntax.BinOpKind.BinNe.tag() && d_iv.lo == 0 && d_iv.hi == 0)
+        if contra {
+            env.unreachable = true
+            return
+        }
+    }
     let dp = match diff.as_diff_pair() {
         Some(p) => p
-        None => { return }
+        None => {
+            diff.refine_general_cmp(op_tag, env)
+            return
+        }
+    }
+    if op_tag == syntax.BinOpKind.BinNe.tag() {
+        match v_checked_sub(0, dp.offset) {
+            Some(req_fwd) => {
+                let fwd_ok = match env.best_local_or_rel_le(dp.lhs, dp.rhs) { Some(a) => a <= req_fwd, None => false }
+                let rev_ok = match env.best_local_or_rel_le(dp.rhs, dp.lhs) { Some(b) => b <= dp.offset, None => false }
+                if fwd_ok && rev_ok { env.unreachable = true }
+            }
+            None => {}
+        }
+        return
     }
     if op_tag == syntax.BinOpKind.BinLe.tag() {
         match v_checked_sub(0, dp.offset) {
@@ -931,12 +958,7 @@ pub pure fn expr_to_lin(
                             return a.sub(b)
                         }
                         if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
-                            if a.is_const() {
-                                return b.scale(a.const_val)
-                            }
-                            if b.is_const() {
-                                return a.scale(b.const_val)
-                            }
+                            return a.mul_in_env(b, env)
                         }
                         None
                     }
@@ -1051,12 +1073,19 @@ pub pure fn expr_struct_eq_pure(
         ExMethodCall => a.text == "raw" && b.text == "raw" && len(a.args) == 0 && len(b.args) == 0
             && env.allows_raw_identity(arena, a.lhs)
             && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
-        ExCall => len(a.args) == 1 && len(b.args) == 1 && !call_has_named_args(a.arg_names)
-            && !call_has_named_args(b.arg_names)
-            && match arena_get_expr(arena, a.lhs) { Some(la) => la.kind.tag() == syntax.ExprKind.ExIdent.tag() && la.text.match("Some" | "Ok" | "Err") && match arena_get_expr(arena, b.lhs) { Some(lb) => lb.kind.tag() == syntax.ExprKind.ExIdent.tag() && lb.text == la.text, None => false }, None => false }
-            && expr_struct_eq_pure(arena, a.args[0], b.args[0], env, v_inc(depth))
-        ExFloat | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast | ExField
-            | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
+        ExCall => call_struct_eq_pure(arena, a, b, env, v_inc(depth))
+        ExField => a.text == b.text
+            && match expr_arr_key(arena, a_id) {
+            Some(fk) => !env.is_path_mutated(key_root_ident(fk), fk)
+            None => true
+        }
+            && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
+        ExCast => a.text == b.text && a.text.match(".as" | ".wrapping_as")
+            && ast_cast_type_eq(arena, a.ty, b.ty)
+            && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
+        ExMatch => match_struct_eq_pure(arena, a, b, env, v_inc(depth))
+        ExFloat | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
+            | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExBlock
             | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe | ExWrapping
             | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => false
     }

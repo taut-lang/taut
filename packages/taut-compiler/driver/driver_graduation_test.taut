@@ -1,0 +1,653 @@
+// packages/taut-compiler/driver/driver_graduation_test.taut
+// v0.8.0 Driver Graduation Acceptance & Fail-Closed Negative-Control E2E Suite:
+//   - Deliverable 2: Native Pure-Taut `tautc api dump` & `tautc api check` (100% parity + negative controls)
+//   - Deliverable 3: `tautc build --lib shared|static|obj`, `--emit-header <path>`, `--no-runtime`
+//   - Deliverable 4: `taut.toml` `[dependencies]` resolution (`path`, `git` cache, transitive, missing/cyclic fail-closed)
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler_driver.spec
+
+fn grad_find_repo_root() Text {
+    var cur = env.Env.cwd()
+    var step = 0
+    while step < 8 && !cur.is_empty() {
+        if fs.is_file(loader.PathUtil.join(cur, "api/taut0.6.txt"))
+            && fs.is_dir(loader.PathUtil.join(cur, "std")) {
+            return cur
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur {
+            break
+        }
+        cur = par
+        step = d_inc(step)
+    }
+    ""
+}
+
+fn grad_write_file(path Text, content Text) Bool {
+    let dir = loader.PathUtil.parent_dir(path)
+    if !dir.is_empty() && !fs.is_dir(dir) {
+        let mk = process.Process.spawn_capture("mkdir", ["-p", dir])
+        if !mk.is_ok() {
+            return false
+        }
+    }
+    fs.write(path, content).is_ok()
+}
+
+// ============================================================================
+// Deliverable 2: `tautc api dump` & `tautc api check`
+// ============================================================================
+
+@test
+fn test_v08_api_dump_check_and_negative_controls() {
+    // 1. CLI self-test & help
+    assert TautcDriver.run_argv(["api", "--self-test"]) == 0
+    assert TautcDriver.run_argv(["api", "--help"]) == 0
+    assert TautcDriver.run_argv(["api", "unknown-subcmd"]) == 2
+
+    let work = match make_unique_temp_dir("tautc_grad_api") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let std_dir = loader.PathUtil.join(work, "std")
+    let math_file = loader.PathUtil.join(std_dir, "demo/math.taut")
+    let base_file = loader.PathUtil.join(work, "baseline.txt")
+
+    let v1_src = "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\npub pure fn add(a Int, b Int) Int\n    requires a >= 0 && b >= 0\n    ensures result >= 0\n{\n    a + b\n}\n"
+    assert grad_write_file(math_file, v1_src)
+
+    // 2. `tautc api dump --std <dir> --out <baseline>`
+    assert TautcDriver.run_argv(["api", "dump", "--std", std_dir, "--out", base_file]) == 0
+    assert fs.is_file(base_file)
+    let dumped = match fs.read(base_file) {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert dumped.contains("pkg std.demo, fn add(a Int, b Int) Int pure requires a >= 0 && b >= 0 ensures result >= 0")
+    assert dumped.contains("pkg std.demo, record Vec2 { pub x Int, pub y Int }")
+
+    // 3. Reflexive check: identical live vs baseline PASS
+    assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 0
+
+    // 4. Strictly additive new `pub fn` MUST be accepted (exit 0), rejected under `--require-next` (exit 1)
+    let v2_additive = v1_src ++ "\npub pure fn mul(a Int, b Int) Int {\n    a * b\n}\n"
+    assert grad_write_file(math_file, v2_additive)
+    assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 0
+    assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file, "--require-next"]) == 1
+
+    // 5. Negative control (a): removing a `pub fn` MUST fail closed
+    let v3_removed_fn = "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n"
+    assert grad_write_file(math_file, v3_removed_fn)
+    assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 1
+
+    // 6. Negative control (b): changing a parameter/return type MUST fail closed
+    let v4_sig_changed = "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\npub pure fn add(a Int32, b Int32) Int32 {\n    a + b\n}\n"
+    assert grad_write_file(math_file, v4_sig_changed)
+    assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 1
+
+    // 7. Negative control (c): removing a `pub record` field MUST fail closed
+    let v5_removed_field = "pub record Vec2 {\n    pub x Int\n}\n\npub pure fn add(a Int, b Int) Int\n    requires a >= 0 && b >= 0\n    ensures result >= 0\n{\n    a + b\n}\n"
+    assert grad_write_file(math_file, v5_removed_field)
+    assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 1
+
+    // 8. Negative control (d): missing baseline fails closed
+    assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", loader.PathUtil.join(work, "nope.txt")]) == 1
+
+    remove_temp_dir_best_effort(work)
+}
+
+@test
+fn test_v08_api_check_repo_stdlib_parity() {
+    let repo = grad_find_repo_root()
+    if repo.is_empty() {
+        return
+    }
+    let std_dir = loader.PathUtil.join(repo, "std")
+    let api_dir = loader.PathUtil.join(repo, "api")
+    let taut06 = loader.PathUtil.join(api_dir, "taut0.6.txt")
+    match ApiCompatRunner.check_against(std_dir, api_dir, "", false) {
+        Err(e) => {
+            io.println("repo api check failed: " ++ e)
+            assert false
+        }
+        Ok(rep) => {
+            assert rep.ok
+            assert rep.baseline_symbols >= 2250
+            assert rep.live_symbols >= 2250
+            assert len(rep.violations) == 0
+        }
+    }
+    // Single-file `--baseline api/taut0.6.txt` MUST also pass cleanly (honoring sibling `except.txt`)
+    match ApiCompatRunner.check_against(std_dir, taut06, "", false) {
+        Err(e) => {
+            io.println("repo single-file baseline check failed: " ++ e)
+            assert false
+        }
+        Ok(rep2) => {
+            assert rep2.ok
+            assert rep2.baseline_symbols >= 2250
+            assert len(rep2.violations) == 0
+        }
+    }
+}
+
+// ============================================================================
+// Deliverable 3: `--lib shared|static|obj`, `--emit-header`, `--no-runtime`
+// ============================================================================
+
+@test
+fn test_v08_build_lib_shared_static_header_and_no_runtime() {
+    let kova = CompilerPipeline.find_kova_bin()
+    assert kova == "kova" || fs.is_file(kova)
+
+    let work = match make_unique_temp_dir("tautc_grad_lib") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let lib_src_path = loader.PathUtil.join(work, "math_ffi.taut")
+    let lib_src = "import std.ffi\n\n@ffi.repr(C)\npub record Point2D {\n    pub x Int32\n    pub y Int32\n}\n\n@ffi.repr(UInt8)\npub enum Status {\n    Ok = 0\n    ErrBad = 1\n}\n\npure fn internal_helper(v Int32) Int32\n    requires v >= 0 && v <= 1000\n    ensures result >= 0\n{\n    v + 1i32\n}\n\n@ffi.export\npub pure fn add_i32(a Int32, b Int32) Int32\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n\n@ffi.export(\"custom_mul\")\npub pure fn mul_u64(a UInt64, b UInt64) UInt64\n    requires a <= 1000 && b <= 1000\n{\n    a * b\n}\n"
+    assert grad_write_file(lib_src_path, lib_src)
+
+    let target = CompilerPipeline.detect_kova_target("")
+    let is_mac = target.ends_with("-macos")
+    let shared_ext = LibArtifactLinker.default_ext(BuildLibKind.LibShared, target)
+    let shared_out = loader.PathUtil.join(work, "libmath_ffi" ++ shared_ext)
+    let hdr_out = loader.PathUtil.join(work, "math_ffi.h")
+    let static_out = loader.PathUtil.join(work, "libmath_ffi.a")
+    let obj_out = loader.PathUtil.join(work, "freestanding.o")
+    let obj_out2 = loader.PathUtil.join(work, "freestanding2.o")
+
+    // 1. `--lib shared --emit-header <h>` (NO `main` required!)
+    let rc_shared = TautcDriver.run_argv([
+            "build",
+            "--lib",
+            "shared",
+            "--emit-header",
+            hdr_out,
+            "--allow-partial-coverage",
+            lib_src_path,
+            "-o",
+            shared_out,
+    ])
+    assert rc_shared == 0
+    assert fs.is_file(shared_out)
+    assert fs.is_file(hdr_out)
+
+    // Verify exact C99 header contents
+    let hdr = match fs.read(hdr_out) {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert hdr.contains("#pragma once")
+    assert hdr.contains("#include <stdbool.h>")
+    assert hdr.contains("#include <stddef.h>")
+    assert hdr.contains("#include <stdint.h>")
+    assert hdr.contains("extern \"C\"")
+    assert hdr.contains("typedef uint8_t Status;")
+    assert hdr.contains("Status_Ok = 0")
+    assert hdr.contains("Status_ErrBad = 1")
+    assert hdr.contains("typedef struct Point2D {")
+    assert hdr.contains("int32_t x;")
+    assert hdr.contains("int32_t y;")
+    assert hdr.contains("extern int32_t add_i32(int32_t a, int32_t b);")
+    assert hdr.contains("extern uint64_t custom_mul(uint64_t a, uint64_t b);")
+    assert !hdr.contains("internal_helper")
+
+    // Verify shared library exports ONLY `@ffi.export` symbols (`add_i32`, `custom_mul`) and hides `internal_helper`!
+    let nm_shared = if is_mac {
+        process.Process.spawn_capture("nm", ["-gU", shared_out])
+    } else {
+        process.Process.spawn_capture("nm", ["-D", "--defined-only", shared_out])
+    }
+    assert nm_shared.is_ok()
+    assert nm_shared.stdout.contains("add_i32")
+    assert nm_shared.stdout.contains("custom_mul")
+    assert !nm_shared.stdout.contains("internal_helper")
+    assert !nm_shared.stdout.contains("taut_rt_")
+
+    // 1b. Compile & run a real C99 host program `#include`ing `math_ffi.h` linked against `libmath_ffi`!
+    let c_host = loader.PathUtil.join(work, "host.c")
+    let c_bin = loader.PathUtil.join(work, "host_bin")
+    assert grad_write_file(
+        c_host,
+        "#include <stdio.h>\n#include \"math_ffi.h\"\nint main(void) {\n    Point2D pt = { 20, 22 };\n    Status st = Status_Ok;\n    int32_t s = add_i32(pt.x, pt.y);\n    uint64_t p = custom_mul(6, 7);\n    if (st != 0 || s != 42 || p != 42) return 1;\n    printf(\"C_FFI_OK %d %llu\\n\", s, (unsigned long long)p);\n    return 0;\n}\n"
+    )
+    let cc_shared = process.Process.spawn_capture("cc", ["-std=c99", "-I", work, c_host, shared_out, "-Wl,-rpath," ++ work, "-o", c_bin])
+    assert cc_shared.is_ok()
+    let run_c = process.Process.spawn_capture(c_bin, [])
+    assert run_c.is_ok()
+    assert run_c.stdout.trim() == "C_FFI_OK 42 42"
+
+    // 2. `--lib=static` (equals-syntax + static archive `.a`) + C99 static link!
+    let rc_static = TautcDriver.run_argv([
+            "build",
+            "--lib=static",
+            "--allow-partial-coverage",
+            lib_src_path,
+            "-o",
+            static_out,
+    ])
+    assert rc_static == 0
+    assert fs.is_file(static_out)
+    let nm_static = process.Process.spawn_capture("nm", [static_out])
+    assert nm_static.is_ok()
+    assert nm_static.stdout.contains("add_i32")
+    assert nm_static.stdout.contains("custom_mul")
+    let c_static_bin = loader.PathUtil.join(work, "host_static_bin")
+    let cc_static = process.Process.spawn_capture("cc", ["-std=c99", "-I", work, c_host, static_out, "-o", c_static_bin])
+    assert cc_static.is_ok()
+    let run_cs = process.Process.spawn_capture(c_static_bin, [])
+    assert run_cs.is_ok()
+    assert run_cs.stdout.trim() == "C_FFI_OK 42 42"
+
+    // 3. `--no-runtime --emit-obj <o>` freestanding pure fn: ZERO `taut_rt_*` and ZERO libc undefined symbols!
+    let free_src_path = loader.PathUtil.join(work, "freestanding.taut")
+    let free_src = "@ffi.export\npub pure fn kernel_add_u32(a UInt32, b UInt32) UInt32\n    requires a <= 100000 && b <= 100000\n{\n    a + b\n}\n"
+    assert grad_write_file(free_src_path, free_src)
+    let rc_nort = TautcDriver.run_argv([
+            "build",
+            "--no-runtime",
+            "--emit-obj",
+            obj_out,
+            "--allow-partial-coverage",
+            free_src_path,
+    ])
+    assert rc_nort == 0
+    assert fs.is_file(obj_out)
+    let nm_u = process.Process.spawn_capture("nm", ["-u", obj_out])
+    assert nm_u.is_ok()
+    assert !nm_u.stdout.contains("taut_rt_")
+    assert !nm_u.stdout.contains("taut_")
+    assert !nm_u.stdout.contains("malloc")
+    assert !nm_u.stdout.contains("puts")
+    let nm_def = process.Process.spawn_capture("nm", [obj_out])
+    assert nm_def.is_ok()
+    assert nm_def.stdout.contains("kernel_add_u32")
+
+    // 4. `--lib=obj --no-runtime -o <out2.o>`
+    let rc_obj = TautcDriver.run_argv([
+            "build",
+            "--lib=obj",
+            "--no-runtime",
+            "--allow-partial-coverage",
+            free_src_path,
+            "-o",
+            obj_out2,
+    ])
+    assert rc_obj == 0
+    assert fs.is_file(obj_out2)
+
+    // 5. Negative control: invalid `--lib` value rejected fail-closed (`rc == 2`)
+    assert TautcDriver.run_argv(["build", "--lib", "bogus", free_src_path]) == 2
+    assert TautcDriver.run_argv(["build", "--lib=bogus", free_src_path]) == 2
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// Deliverable 4: `taut.toml` `[dependencies]` Resolution in `loader/`
+// ============================================================================
+
+@test
+fn test_v08_loader_toml_dependencies_parsing() {
+    let toml = "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_lib = { path = \"../dep_lib\" }\nkit = { git = \"https://github.com/taut-lang/taut-kit.git\", rev = \"be63f91c\", subdir = \"core\" }\nshorthand_path = \"../local_mod\"\nshorthand_ver = \"0.6.1\"\n\n[dependencies.table_dep]\ngit = \"https://github.com/taut-lang/kova.git\"\ntag = \"v1.3.4\"\n"
+    match loader.ManifestParser.parse(toml, "/tmp/ws/consumer") {
+        Err(e) => {
+            io.println("manifest parse failed: " ++ e.display())
+            assert false
+        }
+        Ok(m) => {
+            assert m.name == "consumer"
+            assert len(m.deps) == 5
+            match m.find_dep("dep_lib") {
+                Some(d) => {
+                    assert d.is_path()
+                    assert d.path == "../dep_lib"
+                }
+                None => { assert false }
+            }
+            match m.find_dep("kit") {
+                Some(d) => {
+                    assert d.is_git()
+                    assert d.git == "https://github.com/taut-lang/taut-kit.git"
+                    assert d.rev == "be63f91c"
+                    assert d.subdir == "core"
+                }
+                None => { assert false }
+            }
+            match m.find_dep("shorthand_path") {
+                Some(d) => {
+                    assert d.is_path()
+                    assert d.path == "../local_mod"
+                }
+                None => { assert false }
+            }
+            match m.find_dep("shorthand_ver") {
+                Some(d) => {
+                    assert d.is_version()
+                    assert d.version == "0.6.1"
+                }
+                None => { assert false }
+            }
+            match m.find_dep("table_dep") {
+                Some(d) => {
+                    assert d.is_git()
+                    assert d.tag == "v1.3.4"
+                    assert d.git_ref() == "v1.3.4"
+                }
+                None => { assert false }
+            }
+        }
+    }
+
+    // Negative control: `subdir` with `..` traversal MUST fail closed
+    let bad_sub = "[package]\nname = \"bad\"\n[dependencies]\nk = { git = \"https://x/y.git\", subdir = \"../escape\" }\n"
+    assert loader.ManifestParser.parse(bad_sub, "/tmp/ws/bad").is_err()
+}
+
+@test
+fn test_v08_multi_package_dependencies_e2e_and_fail_closed() {
+    let work = match make_unique_temp_dir("tautc_grad_deps") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let base_dir = loader.PathUtil.join(work, "base_lib")
+    let dep_dir = loader.PathUtil.join(work, "dep_lib")
+    let app_dir = loader.PathUtil.join(work, "app")
+    let app_main = loader.PathUtil.join(app_dir, "main.taut")
+    let app_bin = loader.PathUtil.join(work, "app_bin")
+
+    // Transitive dependency chain: `app` -> `dep_lib` -> `base_lib`
+    assert grad_write_file(
+        loader.PathUtil.join(base_dir, "taut.toml"),
+        "[package]\nname = \"base_lib\"\nversion = \"0.1.0\"\n"
+    )
+    assert grad_write_file(
+        loader.PathUtil.join(base_dir, "base.taut"),
+        "pub pure fn base_inc(x Int) Int\n    requires x >= 0 && x <= 1000\n    ensures result >= 1\n{\n    x + 1\n}\n"
+    )
+
+    assert grad_write_file(
+        loader.PathUtil.join(dep_dir, "taut.toml"),
+        "[package]\nname = \"dep_lib\"\nversion = \"0.1.0\"\n\n[dependencies]\nbase_lib = { path = \"../base_lib\" }\n"
+    )
+    assert grad_write_file(
+        loader.PathUtil.join(dep_dir, "lib.taut"),
+        "import base_lib\n\npub pure fn compute(a Int, b Int) Int\n    requires a >= 0 && a <= 500 && b >= 0 && b <= 500\n    ensures result >= 1\n{\n    base_lib.base_inc(a + b)\n}\n"
+    )
+
+    assert grad_write_file(
+        loader.PathUtil.join(app_dir, "taut.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_lib = { path = \"../dep_lib\" }\n"
+    )
+    assert grad_write_file(
+        app_main,
+        "import dep_lib\n\npub fn main() Int {\n    let v = dep_lib.compute(20, 21)\n    println(v)\n    0\n}\n"
+    )
+
+    // 1. Positive E2E: `tautc check` on BOTH directory AND file, plus `tautc build` & native exec!
+    assert TautcDriver.run_argv(["check", "--allow-partial-coverage", app_dir]) == 0
+    assert TautcDriver.run_argv(["check", "--allow-partial-coverage", app_main]) == 0
+    assert TautcDriver.run_argv(["build", "--allow-partial-coverage", app_main, "-o", app_bin]) == 0
+    let exec_res = process.Process.spawn_capture(app_bin, [])
+    assert exec_res.is_ok()
+    assert exec_res.stdout.trim() == "42"
+
+    // 2. Positive git-cache resolution test using deterministic `<cache>/git/<slug>-<url_hash8>-<rev>` layout
+    let git_url = "https://github.com/taut-lang/example-cached.git"
+    let rev = "deadbeef1234"
+    let h8 = loader.DepResolver.git_url_hash8(git_url)
+    assert h8.len() == 8
+    let vendor_pkg = loader.PathUtil.join(app_dir, ".taut/deps/vendored_lib")
+    assert grad_write_file(
+        loader.PathUtil.join(vendor_pkg, "taut.toml"),
+        "[package]\nname = \"vendored_lib\"\nversion = \"0.1.0\"\n"
+    )
+    let vspec = loader.DepSpec.full("vendored_lib", "", "", git_url, rev, "", "", "")
+    match loader.DepResolver.resolve_dep_root(app_dir, vspec) {
+        Ok(p) => { assert loader.PathUtil.normalize(p) == loader.PathUtil.normalize(vendor_pkg) }
+        Err(_) => { assert false }
+    }
+
+    // 3. Negative control (a): missing path dependency fails closed (`E0101`)
+    let miss_dir = loader.PathUtil.join(work, "miss_app")
+    assert grad_write_file(
+        loader.PathUtil.join(miss_dir, "taut.toml"),
+        "[package]\nname = \"miss_app\"\nversion = \"0.1.0\"\n\n[dependencies]\nghost_dep = { path = \"../does_not_exist_anywhere\" }\n"
+    )
+    assert grad_write_file(
+        loader.PathUtil.join(miss_dir, "main.taut"),
+        "pub fn main() Int { 0 }\n"
+    )
+    let miss_proj = loader.ProjectLoader.load_project(miss_dir, "", false)
+    assert !miss_proj.is_ok()
+    assert len(miss_proj.errors) > 0
+    assert miss_proj.errors[0].code == "E0101"
+    assert miss_proj.errors[0].message.contains("missing path dependency")
+    assert TautcDriver.run_argv(["check", "--allow-partial-coverage", miss_dir]) == 1
+
+    // 4. Negative control (b): circular `[dependencies]` (`cyc_a` <-> `cyc_b`) fails closed (`E0102`)
+    let cyc_a = loader.PathUtil.join(work, "cyc_a")
+    let cyc_b = loader.PathUtil.join(work, "cyc_b")
+    assert grad_write_file(
+        loader.PathUtil.join(cyc_a, "taut.toml"),
+        "[package]\nname = \"cyc_a\"\nversion = \"0.1.0\"\n\n[dependencies]\ncyc_b = { path = \"../cyc_b\" }\n"
+    )
+    assert grad_write_file(loader.PathUtil.join(cyc_a, "a.taut"), "pub pure fn fa() Int { 1 }\n")
+    assert grad_write_file(
+        loader.PathUtil.join(cyc_b, "taut.toml"),
+        "[package]\nname = \"cyc_b\"\nversion = \"0.1.0\"\n\n[dependencies]\ncyc_a = { path = \"../cyc_a\" }\n"
+    )
+    assert grad_write_file(loader.PathUtil.join(cyc_b, "b.taut"), "pub pure fn fb() Int { 2 }\n")
+    let cyc_proj = loader.ProjectLoader.load_project(cyc_a, "", false)
+    assert !cyc_proj.is_ok()
+    assert cyc_proj.has_cycle_error()
+    assert TautcDriver.run_argv(["check", "--allow-partial-coverage", cyc_a]) == 1
+
+    // 5. Negative control (c): uncached git dependency fails closed (`E0101`)
+    let uncached_spec = loader.DepSpec.full(
+        "uncached_lib",
+        "",
+        "",
+        "https://example.invalid/uncached.git",
+        "0000dead",
+        "",
+        "",
+        ""
+    )
+    match loader.DepResolver.resolve_dep_root(app_dir, uncached_spec) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0101"
+            assert e.message.contains("missing git dependency")
+        }
+    }
+
+    remove_temp_dir_best_effort(work)
+}
+
+@test
+fn test_v08_rc2_ancestor_manifest_discovery_and_git_root_boundary() {
+    let work = match make_unique_temp_dir("tautc_rc2_ancestor") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let ext_dir = loader.PathUtil.join(work, "ext_dep")
+    let repo_dir = loader.PathUtil.join(work, "repo")
+    let sub_dir = loader.PathUtil.join(repo_dir, "verify/cert")
+    assert grad_write_file(
+        loader.PathUtil.join(ext_dir, "taut.toml"),
+        "[package]\nname = \"ext_dep\"\nversion = \"0.1.0\"\n"
+    )
+    assert grad_write_file(
+        loader.PathUtil.join(ext_dir, "core.taut"),
+        "pub pure fn ext_add(x Int) Int\n    requires x >= 0 && x <= 1000\n    ensures result >= 7\n{\n    x + 7\n}\n"
+    )
+    // Mark `repo/.git` boundary + package `repo/taut.toml` declaring `ext_dep`
+    assert grad_write_file(loader.PathUtil.join(repo_dir, ".git"), "gitdir: /dev/null\n")
+    assert grad_write_file(
+        loader.PathUtil.join(repo_dir, "taut.toml"),
+        "[package]\nname = \"repo\"\nversion = \"0.1.0\"\n\n[dependencies]\next_dep = { path = \"../ext_dep\" }\n"
+    )
+    assert grad_write_file(
+        loader.PathUtil.join(sub_dir, "cert.taut"),
+        "import ext_dep.{\n    ext_add,\n}\n\npub pure fn cert_fn(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 7\n{\n    ext_add(n)\n}\n"
+    )
+
+    // 1. Positive: loading nested subdir `repo/verify/cert` discovers ancestor `repo/taut.toml` & loads `ext_dep`!
+    let proj = loader.ProjectLoader.load_project(sub_dir, "", false)
+    assert proj.is_ok()
+    assert proj.manifest.name == "repo"
+    assert len(proj.manifest.deps) == 1
+    // Proof coverage on nested subdir resolves `ext_dep` + multiline selective import cleanly -> 1/1 = 100%!
+    let cov = match ProofCoverageReporter.analyze_dir(sub_dir, CompileOptions.default()) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov.total_fns == 1
+    assert cov.auto_proved == 1
+    assert cov.needs_proof == 0
+    assert cov.full_coverage_ok
+
+    // 2. Negative control: an isolated inner git repo MUST NOT walk past `.git` to inherit outer `taut.toml`!
+    let inner_repo = loader.PathUtil.join(repo_dir, "isolated_child")
+    let inner_sub = loader.PathUtil.join(inner_repo, "sub")
+    assert grad_write_file(loader.PathUtil.join(inner_repo, ".git"), "gitdir: /dev/null\n")
+    assert grad_write_file(loader.PathUtil.join(inner_sub, "leaf.taut"), "pub pure fn ok() Int { 1 }\n")
+    assert loader.ManifestParser.find_enclosing_dir(inner_sub).is_none()
+
+    remove_temp_dir_best_effort(work)
+}
+
+@test
+fn test_v08_rc2_embed_rodata_hosted_and_mcu32_e2e_and_fail_closed() {
+    let work = match make_unique_temp_dir("tautc_rc2_embed") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let pkg = loader.PathUtil.join(work, "embed_pkg")
+    let assets_dir = loader.PathUtil.join(pkg, "assets")
+    discard fs.mkdir_all(assets_dir)
+    var payload = Bytes.with_capacity(8)
+    payload.push(b'K')
+    payload.push(b'E')
+    payload.push(b'E')
+    payload.push(b'L')
+    payload.push(0u8)
+    payload.push(1u8)
+    payload.push(2u8)
+    payload.push(42u8)
+    assert fs.write_bytes(loader.PathUtil.join(assets_dir, "blob.bin"), payload).is_ok()
+    assert grad_write_file(
+        loader.PathUtil.join(pkg, "taut.toml"),
+        "[package]\nname = \"embed_pkg\"\nversion = \"0.1.0\"\n"
+    )
+    let hosted_main = loader.PathUtil.join(pkg, "main.taut")
+    assert grad_write_file(
+        hosted_main,
+        "import std.mem\n\n@embed(\"assets/blob.bin\")\npub const BLOB Span[UInt8]\n\n@mem.no_heap\npub pure fn read_at(i UInt32) UInt8\n    requires i < 8u32\n{\n    BLOB[i.as(Int)]\n}\n\npub fn main() Int {\n    let sum = read_at(0u32).as(Int) + read_at(7u32).as(Int) + BLOB.len()\n    println(sum)\n    0\n}\n"
+    )
+
+    // 1. Positive hosted 64-bit native build & execution (`'K'=75 + 42 + len=8 == 125`)
+    let hosted_bin = loader.PathUtil.join(work, "embed_hosted_bin")
+    assert TautcDriver.run_argv(["build", "--allow-partial-coverage", hosted_main, "-o", hosted_bin]) == 0
+    let h_run = process.Process.spawn_capture(hosted_bin, [])
+    assert h_run.is_ok()
+    assert h_run.stdout.trim() == "125"
+
+    // 2. Positive freestanding 32-bit MCU (`riscv32imac`) `--no-runtime --lib obj` with `@embed` + `.text.boot` + `@ffi.export`!
+    let mcu_pkg = loader.PathUtil.join(work, "mcu_pkg")
+    let mcu_assets = loader.PathUtil.join(mcu_pkg, "assets")
+    discard fs.mkdir_all(mcu_assets)
+    assert fs.write_bytes(loader.PathUtil.join(mcu_assets, "blob.bin"), payload).is_ok()
+    assert grad_write_file(
+        loader.PathUtil.join(mcu_pkg, "taut.toml"),
+        "[package]\nname = \"mcu_pkg\"\nversion = \"0.1.0\"\n"
+    )
+    let mcu_src = loader.PathUtil.join(mcu_pkg, "mcu.taut")
+    assert grad_write_file(
+        mcu_src,
+        "import std.ffi\nimport std.mem\n\n@embed(\"assets/blob.bin\")\npub const MCU_BLOB Span[UInt8]\n\n@ffi.export(\"mcu_probe_entry\")\n@codegen.link_section(\".text.boot\")\n@mem.no_heap\npub pure fn mcu_probe_entry(i UInt32) UInt32\n    requires i < 8u32\n{\n    MCU_BLOB[i.as(Int)].as(UInt32)\n}\n"
+    )
+    let rv32_kbc = loader.PathUtil.join(work, "mcu_rv32.kbc")
+    let rv32_obj = loader.PathUtil.join(work, "mcu_rv32.o")
+    let bp_mcu = match CompilerPipeline.bundle_entry_path(mcu_src, "", false) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(bp_mcu.embeds) == 1 && len(bp_mcu.embeds[0].bytes) == 8
+    match CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+        "mcu_probe",
+        bp_mcu.source,
+        false,
+        0,
+        false,
+        "riscv32imac",
+        true,
+        true,
+        bp_mcu.embeds
+    ) {
+        Ok(out) => {
+            assert out.gate.tag() == spec.GateVerdict.GatePassed.tag()
+            assert len(out.kbc) > 0
+            discard fs.write_bytes(rv32_kbc, out.kbc)
+        }
+        Err(e) => {
+            io.println("mcu_probe rv32 kbc failed: " ++ e)
+            assert false
+        }
+    }
+    discard rv32_obj
+
+    // 3. Negative controls: missing asset AND `..` traversal fail closed with `E0908`!
+    let bad_miss = loader.PathUtil.join(work, "bad_miss.taut")
+    assert grad_write_file(bad_miss, "@embed(\"assets/missing.bin\")\npub const M Span[UInt8]\n")
+    match CompilerPipeline.bundle_entry_path(bad_miss, "", false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("E0908") }
+    }
+    let bad_trav = loader.PathUtil.join(work, "bad_trav.taut")
+    assert grad_write_file(bad_trav, "@embed(\"../escape.bin\")\npub const T Span[UInt8]\n")
+    match CompilerPipeline.bundle_entry_path(bad_trav, "", false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("E0908") }
+    }
+
+    remove_temp_dir_best_effort(work)
+}

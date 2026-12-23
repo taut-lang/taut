@@ -129,12 +129,17 @@ impl ReceiptPropertyBuilder {
         end_ln Int,
         off Int
     ) FnVerifyStatus {
-        var ok_cl = 0; var bad_cl = 0; let lo = d_add(start_ln, off); let hi = d_add(end_ln, off); var i = 0
+        var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0; let lo = d_add(start_ln, off); let hi = d_add(end_ln, off); var i = 0
         while i < len(rep.clause_outcomes) {
             let co = rep.clause_outcomes[i]
             if co.fn_name == qn || (co.fn_name == bare && ((co.line >= lo && co.line <= hi) || co.line == 0)) {
                 if co.status.tag() != taut_verify_pure.ClauseStatus.Proved.tag() {
                     bad_cl = d_inc(bad_cl)
+                    if co.status.tag() == taut_verify_pure.ClauseStatus.Refuted.tag() {
+                        refuted_cl = d_inc(refuted_cl)
+                    } else {
+                        unsup_cl = d_inc(unsup_cl)
+                    }
                 } else if co.kind.tag() == taut_verify_pure.ClauseKind.ClauseEnsures.tag() {
                     ok_cl = d_inc(ok_cl)
                 }
@@ -143,9 +148,23 @@ impl ReceiptPropertyBuilder {
         }
         var has_diag = ReceiptPropertyBuilder.fn_has_unproved_safety_or_frame(eps, qn)
             || match rep.hir.find_fn_safety(qn) { Some(fs) => fs.has_diag || fs.has_safety_diag, None => false }
+        var has_refuted_diag = false
+        var has_hard_safety_diag = false
         var di = 0
         while di < len(rep.diagnostics) {
-            if rep.diagnostics[di].line >= lo && rep.diagnostics[di].line <= hi { has_diag = true }
+            if rep.diagnostics[di].line >= lo && rep.diagnostics[di].line <= hi {
+                has_diag = true
+                let dc = rep.diagnostics[di].code
+                if dc.tag() == taut_verify_pure.DiagCode.E0414.tag() {
+                    has_refuted_diag = true
+                } else if dc.match(
+                    taut_verify_pure.DiagCode.E0701 | taut_verify_pure.DiagCode.E0703
+                    | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
+                    | taut_verify_pure.DiagCode.E0823
+                ) {
+                    has_hard_safety_diag = true
+                }
+            }
             di = d_inc(di)
         }
         var synth_priv = false; var pi = 0
@@ -160,11 +179,21 @@ impl ReceiptPropertyBuilder {
             Some(ef) => ef.total_effects.io
             None => match rep.hir.find_effect(bare) { Some(ef) => ef.total_effects.io, None => false }
         }
-        FnVerifyStatus { ok_cl, bad_cl, has_diag, synth_priv, has_io }
+        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io }
     }
 }
 
-pub record FnVerifyStatus { pub ok_cl Int, pub bad_cl Int, pub has_diag Bool, pub synth_priv Bool, pub has_io Bool }
+pub record FnVerifyStatus {
+    pub ok_cl                Int
+    pub bad_cl               Int
+    pub refuted_cl           Int
+    pub unsup_cl             Int
+    pub has_diag             Bool
+    pub has_refuted_diag     Bool
+    pub has_hard_safety_diag Bool
+    pub synth_priv           Bool
+    pub has_io               Bool
+}
 pure fn mk_p(
     rid Text,
     fnm Text,

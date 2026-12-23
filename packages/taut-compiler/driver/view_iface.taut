@@ -377,6 +377,7 @@ impl ViewInterfaceLoader {
             return tv.VerifyReport {
                 ok = false
                 diagnostics = iface_diags
+                warnings = []
                 proofs = []
                 clause_outcomes = []
                 l0_proofs = 0
@@ -402,6 +403,7 @@ impl ViewInterfaceLoader {
                             line = 1
                             col = 1
                     }]
+                    warnings = []
                     proofs = []
                     clause_outcomes = []
                     l0_proofs = 0
@@ -456,7 +458,7 @@ impl ViewInterfaceLoader {
         Ok((m, plans))
     }
 
-    /// File-based CLI entrypoint for `tautc-pure check --view-iface <iface.json> <caller.taut>`.
+    /// File-based CLI entrypoint for `tautc check --view-iface <iface.json> <caller.taut>`.
     pub fn check_caller_file_with_iface_path(
         caller_path Text,
         iface_path Text,
@@ -475,10 +477,11 @@ impl ViewInterfaceLoader {
                         diagnostics = [tv.Diag {
                                 code = tv.DiagCode.E0886
                                 message = "missing verified view interface file `" ++ iface_path ++ "`"
-                                hint = "emit the library's verified interface via `tautc-pure check --emit-view-iface`"
+                                hint = "emit the library's verified interface via `tautc check --emit-view-iface`"
                                 line = 1
                                 col = 1
                         }]
+                        warnings = []
                         proofs = []
                         clause_outcomes = []
                         l0_proofs = 0

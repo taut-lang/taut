@@ -1,5 +1,5 @@
 // packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
-// Heavy 101-module self-hosting & genuine `S2 -> S3` bootstrap fixed-point E2E tests
+// Heavy 109-module self-hosting & genuine `S2 -> S3` bootstrap fixed-point E2E tests
 // (isolated in a dedicated child package so CI runs them in parallel with `driver_test.taut`
 // with 100% 1:1 test conservation and zero duplicate work).
 
@@ -64,9 +64,9 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
         }
     }
     let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
-    assert len(comp_imps) == 101
+    assert len(comp_imps) == 122
 
-    // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc-pure` built by Stage-0)
+    // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc` built by Stage-0)
     let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
     let s1 = match drv.CompilerPipeline.compile_source_to_kbc("stage2_demo", sample, false, false) {
         Ok(v) => v
@@ -85,7 +85,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
     //    `ComptimeExpander` output through `verify -> MIR -> KBC` producing bit-exact `.kbc` == Stage-1!
     var opts = drv.CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
-    // 101-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
+    // 106-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
     opts.coverage_policy = drv.CoveragePolicy.PartialAllowed
     match drv.CompilerPipeline.bootstrap_check_target(comp_path, opts) {
         Err(_) => { assert false }
@@ -122,8 +122,8 @@ fn test_genuine_s2_to_s3_bootstrap_fixed_point_witness() {
     assert fs.is_file(lex_path)
     assert fs.is_file(comp_path)
 
-    // 1. Reuse prebuilt standalone `-O2` `tautc-pure` when `TAUT_PREBUILT_S2_BIN` is provided (CI fast path),
-    //    or build a fresh standalone native `tautc-pure` S2 binary via Kova inside an isolated dir.
+    // 1. Reuse prebuilt standalone `-O2` `tautc` when `TAUT_PREBUILT_S2_BIN` is provided (CI fast path),
+    //    or build a fresh standalone native `tautc` S2 binary via Kova inside an isolated dir.
     var s2_dir = ""
     let prebuilt = env.Env.get("TAUT_PREBUILT_S2_BIN") ?? ""
     let s2_bin = if !prebuilt.is_empty() && fs.is_file(prebuilt) {
@@ -136,14 +136,14 @@ fn test_genuine_s2_to_s3_bootstrap_fixed_point_witness() {
                 return
             }
         }
-        let built_bin = loader.PathUtil.join(s2_dir, "tautc-pure-s2")
+        let built_bin = loader.PathUtil.join(s2_dir, "tautc-s2")
         let taut_bin = drv.ZeroCRuntimeLinker.find_taut_bin()
         let bres = process.Process.spawn_capture(
             taut_bin,
             ["build", "--backend", "kova", "--opt", "O0", cli_path, "-o", built_bin]
         )
         if !bres.is_ok() {
-            io.println("failed to build standalone tautc-pure S2: " ++ bres.stderr ++ bres.stdout)
+            io.println("failed to build standalone tautc S2: " ++ bres.stderr ++ bres.stdout)
             drv.remove_temp_dir_best_effort(s2_dir)
             assert false
             return
@@ -160,7 +160,7 @@ fn test_genuine_s2_to_s3_bootstrap_fixed_point_witness() {
         assert false
         return
     }
-    assert st_res.stdout.contains("TAUTC-PURE SELF-TEST PASS")
+    assert st_res.stdout.contains("TAUTC SELF-TEST PASS")
 
     var opts = drv.CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2

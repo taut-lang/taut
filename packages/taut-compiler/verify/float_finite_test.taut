@@ -9,6 +9,7 @@
 //      unbounded `Float64 -> Float32` narrowing, and container/record smuggling across all 6 boundaries.
 
 import std.testing
+import taut_compiler.syntax
 
 pub record FloatCase {
     pub name   Text
@@ -60,6 +61,7 @@ pub fn test_f1_dec_float_and_ieee_kernels() {
         ("1e-320", true, true),
         ("3.4028234663852886e38", true, true),
         ("3.4028235e38", true, true),
+        ("3.4028235677973366e38", false, true),
         ("3.4028236e38", false, true),
         ("3.5e38", false, true),
         ("1e40", false, true),
@@ -229,4 +231,97 @@ pub fn test_f1_all_six_boundaries_containers_and_records() {
         "pub record Sample { pub weight UnitInterval[Float64], pub score Finite[Float64] }\npub pure fn accept_fin(v Finite[Float64]) Finite[Float64] { -v }\npub pure fn ok(a UnitInterval[Float64], b UnitInterval[Float64]) Finite[Float64] {\n    var w UnitInterval[Float64] = a * b\n    w = w.abs()\n    var s = Sample { weight = w, score = 1.5 }\n    s.score = accept_fin(s.score)\n    var xs List[Finite[Float64]] = [0.0, s.score]\n    xs.push(w)\n    xs[0] = -w\n    xs[0]\n}",
     )
     ok.assert_accepted()
+}
+
+@test
+pub fn test_f1_redteam_soundness_closure_and_verified_hir_float_sites() {
+    // 1. Adversarial negative controls closing all 21 discovered float-soundness escape hatches
+    let redteam_negs = [
+        FloatCase.of("private helper return bypass (defer_helper_ovf)", "pure fn leak(x Float64) Finite[Float64] { x }\npub pure fn caller(x Float64) Finite[Float64] { leak(x) }"),
+        FloatCase.of("private helper let bypass (defer_helper_ovf)", "pure fn leak(x Float64) Float64 { let y Finite[Float64] = x; y }\npub pure fn caller(x Float64) Float64 { leak(x) }"),
+        FloatCase.of("if-branch prefix mutation x = x / 0.0", "pub pure fn f(a Float64) Finite[Float64] { var x = a; if x.is_finite() { x = x / 0.0; x } else { 0.0 } }"),
+        FloatCase.of("if-branch prefix shadow let x = 1.0 / 0.0", "pub pure fn f(x Finite[Float64]) Finite[Float64] { if true { let x = 1.0 / 0.0; x } else { 0.0 } }"),
+        FloatCase.of("else-if prefix mutation x = x / 0.0", "pub pure fn f(c Bool, a Float64) Finite[Float64] { var x = a; if c { 0.0 } else if x.is_finite() { x = x / 0.0; x } else { 0.0 } }"),
+        FloatCase.of("guarded is_finite then x = x / 0.0 then return", "pub pure fn f(a Float64) Finite[Float64] { var x = a; if !x.is_finite() { return 0.0 }; x = x / 0.0; x }"),
+        FloatCase.of("record lit Float64 -> Float32 format confusion", "pub record B32 { pub v Float32 }\npub pure fn f(a Finite[Float64]) Finite[Float32] { let b = B32 { v = a }; b.v }"),
+        FloatCase.of("record field assign Float64 -> Float32 format confusion", "pub record B32 { pub v Float32 }\npub pure fn f(b B32, a Finite[Float64]) Finite[Float32] { var m = b; m.v = a; m.v }"),
+        FloatCase.of("record Float32 +/-1e40 Inf bound smuggle", "pub record B32 { pub v Float32 }\npub pure fn f(b B32) Finite[Float32] { if b.v >= -1e40 && b.v <= 1e40 { return b.v }; 0.0f32 }"),
+        FloatCase.of("nested record Float32 +/-1e40 Inf bound smuggle", "pub record In { pub v Float32 }\npub record Out { pub i In }\npub pure fn f(o Out) Finite[Float32] { if o.i.v >= -1e40 && o.i.v <= 1e40 { return o.i.v }; 0.0f32 }"),
+        FloatCase.of("List[Finite[Float64]] compound += bypass", "pub pure fn f(a Finite[Float64]) Finite[Float64] { var xs List[Finite[Float64]] = [a]; xs[0] += a; xs[0] }"),
+        FloatCase.of("List[Finite[Float64]] compound /= 0.0 bypass", "pub pure fn f(a Finite[Float64]) Finite[Float64] { var xs List[Finite[Float64]] = [a]; xs[0] /= 0.0; xs[0] }"),
+        FloatCase.of("NaN (-x) != (-x) false unreachable branch", "pub pure fn f(x Float64) Finite[Float64] { if (-x) != (-x) { return x }; 0.0 }"),
+        FloatCase.of("FLT32_MAX strict upper bound underestimation", "pub pure fn f(x Finite[Float32]) Bool ensures x <= 3.4028234663852885e38 { true }"),
+        FloatCase.of("FLT64_MAX strict upper bound underestimation", "pub pure fn f(x Finite[Float64]) Bool ensures x <= 1.7976931348623157e308 { true }"),
+        FloatCase.of("Float32 exact RNE double-round midpoint 3.4028235677973366e38", "pub pure fn f() Finite[Float32] { 3.4028235677973366e38 }"),
+        FloatCase.of("wrapping { x.as(Float32) } narrowing bypass", "pub pure fn f(x Float64) Float32 { wrapping { x.as(Float32) } }"),
+        FloatCase.of("wrapping { x.as(Finite[Float64]) } refinement bypass", "pub pure fn f(x Float64) Float64 { wrapping { let y = x.as(Finite[Float64]); y } }"),
+        FloatCase.of("FiniteFloat.as(Float32) alias narrowing bypass", "pub pure fn f(x FiniteFloat) Float32 { x.as(Float32) }"),
+        FloatCase.of("UInt64.as(Float64) <= 1e19 upper bound underestimation", "pub pure fn f(u UInt64) Float64 ensures result <= 1e19 { u.as(Float64) }"),
+        FloatCase.of("Float32 literal overflow inside binop 1e40 + 1.0", "pub pure fn f() Float32 { let y Float32 = 1e40 + 1.0; y }"),
+        FloatCase.of("UnitInterval[Float32] + UnitInterval[Float32] overflow > 1.0", "pub pure fn f(a UnitInterval[Float32], b UnitInterval[Float32]) UnitInterval[Float32] { a + b }"),
+        FloatCase.of("record where is_finite(self.v) rejects unchecked Float64", "pub record R { pub v Float64 } where is_finite(self.v)\npub pure fn f(x Float64) R { R { v = x } }"),
+        FloatCase.of("recursive method self.loop_fin() circularity", "pub record S { pub k Int }\nimpl S { pub pure fn loop_fin(self) Finite[Float64] { self.loop_fin() } }"),
+        FloatCase.of("match scrutinee mutation clobbers guarded float", "pub pure fn f(a Float64) Finite[Float64] { var x = a; if !x.is_finite() { return 0.0 }; match { x = x / 0.0; true } { true => x, false => 0.0 } }"),
+    ]
+    for c in redteam_negs {
+        c.assert_rejected_contract()
+    }
+
+    // 2. Positive controls confirming zero false rejects on sound idioms
+    let redteam_pos = [
+        FloatCase.of("field self-negation preserves Finite after is_finite guard", "pub record B { pub v Float64 }\npub pure fn f(b B) Finite[Float64] { var m = b; if !m.v.is_finite() { return 0.0 }; m.v = -m.v; m.v }"),
+        FloatCase.of("record where is_finite(self.v) accepts 1.0", "pub record R { pub v Float64 } where is_finite(self.v)\npub pure fn f() R { R { v = 1.0 } }"),
+        FloatCase.of("exhaustive match returning Finite[Float64]", "pub pure fn f(c Bool, x Finite[Float64]) Finite[Float64] { match c { true => x, false => 0.0 } }"),
+        FloatCase.of("callee ensures is_finite(result) propagates to caller", "pub pure fn mk(x Float64) Float64 ensures is_finite(result) { if is_finite(x) { x } else { 0.0 } }\npub pure fn caller(x Float64) Finite[Float64] { mk(x) }"),
+        FloatCase.of("bounded div |a|<=1e10 && (b>=1e-10 || b<=-1e-10)", "pub pure fn f(a Float64, b Float64) Finite[Float64] requires a >= -1e10 && a <= 1e10 && (b >= 1e-10 || b <= -1e-10) { a / b }"),
+        FloatCase.of("nested record explicit is_finite guard proves Finite[Float32]", "pub record In { pub v Float32 }\npub record Out { pub i In }\npub pure fn f(o Out) Finite[Float32] { if o.i.v.is_finite() { return o.i.v }; 0.0f32 }"),
+        FloatCase.of("Float32 subnormals + 3.4e38 accepted as Finite[Float32]", "pub pure fn f() Finite[Float32] { let a Finite[Float32] = 0.0; let b Finite[Float32] = -0.0; let c Finite[Float32] = 1e-40; let d Finite[Float32] = 3.4e38; d }"),
+        FloatCase.of("UInt64.as(Float64) <= 2e19 proved sound", "pub pure fn f(u UInt64) Float64 ensures result <= 2e19 { u.as(Float64) }"),
+    ]
+    for c in redteam_pos {
+        c.assert_accepted()
+    }
+
+    // 3. Deliverable 2: `VerifiedHir.float_sites` distinguishes `FsNonNaN` vs `FsFiniteF32`/`FsFiniteF64`
+    //    and NEVER marks unbounded `Finite op Finite` as `FsFinite*` (avoiding LLVM `nnan`/`ninf` poison!).
+    let hir_src = "pub pure fn f_neg32(x Finite[Float32]) Finite[Float32] { -x }\npub pure fn f_unbounded_arith(a Finite[Float64], b Finite[Float64]) Float64 { let s = a + b; let m = a * b; s / m }\npub pure fn f_non_nan_only(x Float64) Float64 requires !x.is_nan() { -x }\npub pure fn f_unit_mul(a UnitInterval[Float32], b UnitInterval[Float32]) UnitInterval[Float32] { a * b }\n"
+    match syntax.Parser.parse_source(hir_src) {
+        Ok(parsed) => {
+            let rep = PureVerifier.check_parsed(parsed, hir_src, true)
+            testing.assert_true(rep.ok, "VerifiedHir float_sites sample must verify cleanly")
+            var saw_f32_neg = false
+            var saw_f32_unit_mul = false
+            var saw_non_nan_neg = false
+            var bad_unbounded_arith_finite = false
+            var i = 0
+            while i < len(parsed.arena.exprs) {
+                let eid = syntax.ExprId.from(v_inc(i))
+                let en = parsed.arena.exprs[i]
+                let fk = rep.hir.float_safety_of(eid)
+                if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+                    if fk.tag() == FloatSafetyKind.FsFiniteF32.tag() { saw_f32_neg = true }
+                    if fk.tag() == FloatSafetyKind.FsNonNaN.tag() { saw_non_nan_neg = true }
+                }
+                if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
+                        || en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() {
+                        if fk.tag() == FloatSafetyKind.FsFiniteF32.tag()
+                            || fk.tag() == FloatSafetyKind.FsFiniteF64.tag() {
+                            bad_unbounded_arith_finite = true
+                        }
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag()
+                        && fk.tag() == FloatSafetyKind.FsFiniteF32.tag() {
+                        saw_f32_unit_mul = true
+                    }
+                }
+                i = v_inc(i)
+            }
+            testing.assert_true(saw_f32_neg, "VerifiedHir must record FsFiniteF32 for `-x` on Finite[Float32]")
+            testing.assert_true(saw_f32_unit_mul, "VerifiedHir must record FsFiniteF32 for `a * b` on UnitInterval[Float32]")
+            testing.assert_true(saw_non_nan_neg, "VerifiedHir must record FsNonNaN (NOT Finite) for `-x` under !x.is_nan()")
+            testing.assert_true(!bad_unbounded_arith_finite, "VerifiedHir MUST NEVER mark unbounded `a + b` or `s / m` as Finite (nnan/ninf poison trap)")
+        }
+        Err(_) => testing.assert_true(false, "failed to parse VerifiedHir float_sites sample")
+    }
 }

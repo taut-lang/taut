@@ -1,0 +1,128 @@
+// packages/taut-compiler/driver/embed_resolve.taut
+// Sandboxed filesystem loader for `@embed("<rel_path>")` / `@embed_file("<rel_path>")` static `.rodata`
+// assets. Strictly validates relative POSIX paths, rejects traversal escaping the declaring file's
+// directory, enforces a 16 MiB asset cap, and converts blobs into L0 `EmbedLenEntry` bounds metadata.
+
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure
+
+pub const MAX_EMBED_ASSET_BYTES Int = 16777216
+
+pub record EmbedAssetResolver {}
+
+impl EmbedAssetResolver {
+    /// Collects and reads all `@embed("<rel_path>")` assets declared in a parsed source file.
+    pub fn collect_from_file(
+        file_path Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) Result[List[mir.MirEmbedBlob], Text] {
+        var out List[mir.MirEmbedBlob] = []
+        let norm_file = loader.PathUtil.normalize(file_path)
+        let file_dir = loader.PathUtil.parent_dir(norm_file)
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i].raw()
+            if did > 0 && did <= len(arena.decls) {
+                let d = arena.decls[did - 1]
+                if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                    match mir.mir_extract_embed_attr_path(arena, d.attrs)? {
+                        Some(rel_p) => {
+                            let abs_p = loader.PathUtil.join(file_dir, rel_p)
+                            if !loader.PathUtil.is_within_root(file_dir, abs_p) {
+                                return Err(
+                                    "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` in `" ++ file_path
+                                    ++ "` escapes package directory `" ++ file_dir ++ "`"
+                                )
+                            }
+                            if !fs.is_file(abs_p) {
+                                return Err(
+                                    "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` in `" ++ file_path
+                                    ++ "` not found at `" ++ abs_p ++ "`"
+                                )
+                            }
+                            let raw_bytes = match fs.read_bytes(abs_p) {
+                                Ok(bs) => bs
+                                Err(e) => {
+                                    return Err(
+                                        "error[E0908]: failed to read `@embed(\"" ++ rel_p
+                                        ++ "\")` at `" ++ abs_p ++ "`: " ++ e.message()
+                                    )
+                                }
+                            }
+                            if len(raw_bytes) > MAX_EMBED_ASSET_BYTES {
+                                return Err(
+                                    "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` exceeds 16 MiB limit ("
+                                    ++ text.from_int(len(raw_bytes)) ++ " bytes)"
+                                )
+                            }
+                            let sec = mir.mir_extract_link_section_attr(arena, d.attrs)
+                            out.push(mir.MirEmbedBlob.in_section(d.name, rel_p, raw_bytes, sec))
+                        }
+                        None => {}
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Fast-path helper collecting `@embed` assets from a raw source file (skips parse when `@embed` absent).
+    pub fn collect_from_source(file_path Text, src Text) Result[List[mir.MirEmbedBlob], Text] {
+        if !src.contains("@embed") {
+            return Ok([])
+        }
+        let parsed = syntax.Parser.parse_source_with_recovery(src)
+        EmbedAssetResolver.collect_from_file(file_path, parsed.arena, parsed.program)
+    }
+
+    /// Merges `extra` into `dst`, deduplicating identical entries and rejecting conflicting redefinitions.
+    pub pure fn merge_unique(
+        inout dst List[mir.MirEmbedBlob],
+        extra List[mir.MirEmbedBlob]
+    ) Result[Bool, Text] {
+        var i = 0
+        while i < len(extra) {
+            let nb = extra[i]
+            var found = false
+            var j = 0
+            while j < len(dst) {
+                if dst[j].const_name == nb.const_name {
+                    if dst[j].rel_path != nb.rel_path || len(dst[j].bytes) != len(nb.bytes) {
+                        return Err(
+                            "error[E0908]: conflicting `@embed` declarations for constant `"
+                            ++ nb.const_name ++ "` (`" ++ dst[j].rel_path ++ "` vs `" ++ nb.rel_path ++ "`)"
+                        )
+                    }
+                    found = true
+                    break
+                }
+                j = d_inc(j)
+            }
+            if !found {
+                dst.push(nb)
+            }
+            i = d_inc(i)
+        }
+        Ok(true)
+    }
+
+    /// Converts loaded `@embed` blobs into exact L0 verifier `EmbedLenEntry` bounds metadata.
+    pub pure fn to_verify_lens(blobs List[mir.MirEmbedBlob]) List[taut_verify_pure.EmbedLenEntry] {
+        var out List[taut_verify_pure.EmbedLenEntry] = []
+        var i = 0
+        while i < len(blobs) {
+            out.push(taut_verify_pure.EmbedLenEntry {
+                    name = blobs[i].const_name
+                    byte_len = len(blobs[i].bytes)
+            })
+            i = d_inc(i)
+        }
+        out
+    }
+}
