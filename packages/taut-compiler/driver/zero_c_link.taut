@@ -213,11 +213,7 @@ impl ZeroCRuntimeLinker {
         opt_level spec.OptLevel
     ) Result[ZeroCRuntimeArtifact, Text] {
         let zero_c_dir = loader.PathUtil.join(rt_root, "zero_c")
-        let opt_name = match opt_level {
-            spec.OptLevel.OptO0 => "O0"
-            spec.OptLevel.OptO2 => "O2"
-            spec.OptLevel.OptO3 => "O3"
-        }
+        let opt_name = opt_level.cli_name()
         let src_digest = ZeroCRuntimeLinker.compute_zero_c_source_digest(zero_c_dir, target, opt_name)?
         let tag = if src_digest.len() >= 16 { src_digest[0..16] } else { src_digest }
         let safe_tgt = target.replace_all("-", "_")
@@ -309,6 +305,39 @@ impl ZeroCRuntimeLinker {
     /// and ZERO Rust runtime objects.
     pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[Bool, Text] {
         let link_res = process.Process.spawn_capture("cc", [app_obj, zero_c_obj, "-o", out_bin])
+        if !link_res.is_ok() {
+            return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+        }
+        Ok(true)
+    }
+
+    /// Links user Kova `.o` + Pure-Taut Zero-C11 `zero_c.o` + optional companion `.o`/`-L`/`-l`/`--linker`/`--sysroot`.
+    pub fn link_zero_c_executable_with_opts(
+        app_obj Text,
+        zero_c_obj Text,
+        extra_objs List[Text],
+        out_bin Text,
+        target Text,
+        opts CompileOptions
+    ) Result[Bool, Text] {
+        let cc_bin = CompanionBuildHelper.find_cc_bin()
+        var cc_args List[Text] = []
+        if target == "x86_64-macos" {
+            cc_args.push("-arch")
+            cc_args.push("x86_64")
+        }
+        CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
+        cc_args.push(app_obj)
+        cc_args.push(zero_c_obj)
+        var ei = 0
+        while ei < len(extra_objs) {
+            cc_args.push(extra_objs[ei])
+            ei = d_inc(ei)
+        }
+        CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+        cc_args.push("-o")
+        cc_args.push(out_bin)
+        let link_res = process.Process.spawn_capture(cc_bin, cc_args)
         if !link_res.is_ok() {
             return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
         }

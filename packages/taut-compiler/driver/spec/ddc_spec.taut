@@ -187,26 +187,61 @@ impl ProofSolver {
 @derive(EnumName)
 pub enum OptLevel {
     OptO0 = 0
-    OptO2 = 1
-    OptO3 = 2
+    OptO1 = 1
+    OptO2 = 2
+    OptO3 = 3
+    OptOz = 4
 }
 
 impl OptLevel {
+    pub pure fn is_valid_str(s Text) Bool {
+        s.match("O0" | "-O0" | "O1" | "-O1" | "O2" | "-O2" | "O3" | "-O3" | "Oz" | "-Oz")
+    }
+
     pub pure fn parse(s Text) OptLevel {
-        if s == "O0" || s == "-O0" {
+        if s.match("O0" | "-O0") {
             OptLevel.OptO0
-        } else if s == "O3" || s == "-O3" {
+        } else if s.match("O1" | "-O1") {
+            OptLevel.OptO1
+        } else if s.match("O3" | "-O3") {
             OptLevel.OptO3
+        } else if s.match("Oz" | "-Oz") {
+            OptLevel.OptOz
         } else {
             OptLevel.OptO2
         }
     }
 
+    @deny(wildcard_match)
     pub pure fn kova_flag(self) Text {
         match self {
             OptO0 => ""
+            OptO1 => "-O1"
             OptO2 => "-O2"
             OptO3 => "-O3"
+            OptOz => "-Oz"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn cli_name(self) Text {
+        match self {
+            OptO0 => "O0"
+            OptO1 => "O1"
+            OptO2 => "O2"
+            OptO3 => "O3"
+            OptOz => "Oz"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn cc_flag(self) Text {
+        match self {
+            OptO0 => "-O0"
+            OptO1 => "-O1"
+            OptO2 => "-O2"
+            OptO3 => "-O3"
+            OptOz => "-Oz"
         }
     }
 }

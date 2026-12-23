@@ -923,7 +923,8 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     assert TautcDriver.run_argv(["check", "--export-lean4"]) == 2
     assert TautcDriver.run_argv(["verify-proofs", "--solver"]) == 2
     assert TautcDriver.run_argv(["verify-proofs", "--solver", "bogus", out_dir]) == 2
-    assert TautcDriver.run_argv(["check", src_path, "extra_arg"]) == 2
+    assert TautcDriver.run_argv(["build", src_path, "extra_arg"]) == 2
+    assert TautcDriver.run_argv(["check", src_path, "nonexistent_extra_arg.taut"]) == 1
     // Unspecified `pub fn` MUST be rejected when `--strict-coverage` is composed with `--export-lean4`!
     let unspec_path = base_dir ++ "/unspec_pub.taut"
     let unspec_out = base_dir ++ "/unspec_out"

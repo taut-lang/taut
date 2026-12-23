@@ -1367,43 +1367,32 @@ impl CompilerPipeline {
         (out_sum, wb.finish())
     }
 
-    /// Runs `tautc test <file|pkg_dir>`: discovers `@test` functions, compiles fail-closed
-    /// through `comptime` -> `verify` -> `mir` -> Kova `-O2`, executes the native binary, and reports results!
+    /// Runs `tautc test <file|pkg_dir> [--filter <pat>] [--exact]`: discovers `@test` functions,
+    /// applies `--filter` (failing closed if 0 match), compiles fail-closed via Kova, and executes!
     pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text] {
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, true)?
         let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
-        let tests = discover_test_fn_names(parsed.arena, parsed.program)
-        if len(tests) == 0 {
+        let all_tests = discover_test_fn_names(parsed.arena, parsed.program)
+        if len(all_tests) == 0 {
             return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
         }
+        let tests = CliMultiPathRunner.filter_test_names(all_tests, opts.test_filter, opts.test_exact)
+        if len(tests) == 0 {
+            return Err(
+                "error: `--filter " ++ opts.test_filter ++ "` matched 0 of "
+                ++ text.from_int(len(all_tests)) ++ " `@test` function(s) in `" ++ path ++ "`"
+            )
+        }
+        let filtered_out = len(all_tests) - len(tests)
 
         // Synthesize deterministic native test harness `pub fn main() Int`
         let base_no_main = strip_top_level_main_fn(expanded)
-        let hb = text.TextBuilder.new()
-        hb.push_line(base_no_main)
-        hb.push_line("")
-        hb.push_line("pub fn main() Int {")
-        var ti = 0
-        while ti < len(tests) {
-            let tn = tests[ti]
-            hb.push("    ")
-            hb.push(tn)
-            hb.push_line("()")
-            hb.push("    println(\"  test ")
-            hb.push(tn)
-            hb.push_line(" ... ok\")")
-            ti = d_inc(ti)
-        }
-        hb.push("    println(\"test result: ok. ")
-        hb.push_int(len(tests))
-        hb.push_line(" passed; 0 failed\")")
-        hb.push_line("    0")
-        hb.push_line("}")
-        let harness_src = hb.finish()
+        let harness_src = CliMultiPathRunner.build_test_harness(base_no_main, tests, filtered_out)
 
         // Unique per-invocation isolated temp directory (OS CSPRNG + atomic mkdir; zero cross-run collisions!)
-        let mod_name = CompilerPipeline.module_name_from_path(path)
+        let raw_mod = CompilerPipeline.module_name_from_path(path)
+        let mod_name = if raw_mod.is_empty() || raw_mod.match("." | "..") { "taut_test" } else { raw_mod }
         let tmp_run_dir = make_unique_temp_dir("tautc_test_" ++ mod_name)?
         let harness_src_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_harness.taut")
         let harness_bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
@@ -1417,6 +1406,11 @@ impl CompilerPipeline {
 
         var bopts = opts
         bopts.out_path = harness_bin_path
+        if !bopts.explicit_require_full_coverage && !bopts.strict_coverage
+            && !bopts.skip_verify && bopts.coverage_policy == CoveragePolicy.FullRequired {
+            bopts.coverage_policy = CoveragePolicy.PartialAllowed
+            bopts.quiet_coverage_warn = true
+        }
         let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
         let art = match build_res {
             Ok(a) => a

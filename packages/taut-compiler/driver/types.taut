@@ -211,6 +211,47 @@ impl BuildLibKind {
 }
 
 // ============================================================================
+// Native Codegen Backend Selection (`--backend kova|auto`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum BuildBackend {
+    BackendKova        = 0
+    BackendUnsupported = 1
+    BackendUnknown     = 2
+}
+
+impl BuildBackend {
+    pub pure fn parse(s Text) BuildBackend {
+        if s.match("kova" | "auto") {
+            BuildBackend.BackendKova
+        } else if s.match("llvm" | "aot" | "jit" | "mir") {
+            BuildBackend.BackendUnsupported
+        } else {
+            BuildBackend.BackendUnknown
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_supported(self) Bool {
+        match self {
+            BuildBackend.BackendKova => true
+            BuildBackend.BackendUnsupported | BuildBackend.BackendUnknown => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            BuildBackend.BackendKova => "kova"
+            BuildBackend.BackendUnsupported => "unsupported"
+            BuildBackend.BackendUnknown => "unknown"
+        }
+    }
+}
+
+// ============================================================================
 // Core Driver Configuration & Result Records
 // ============================================================================
 
@@ -218,10 +259,19 @@ pub record CompileOptions {
     pub out_path              Text
     pub emit_kbc_path         Text
     pub emit_obj_path         Text
+    pub emit_kir_path         Text
+    pub emit_asm_path         Text
     pub emit_header_path      Text
     pub shared_soname         Text
     pub lib_kind              BuildLibKind
+    pub backend               BuildBackend
     pub no_runtime            Bool
+    pub strip_symbols         Bool
+    pub linker                Text
+    pub sysroot               Text
+    pub c_srcs                List[Text]
+    pub link_libs             List[Text]
+    pub link_dirs             List[Text]
     pub receipt_out_path      Text
     pub export_lean4_dir      Text
     pub proof_coverage_out    Text
@@ -257,6 +307,7 @@ pub record CompileOptions {
     pub explicit_require_full_coverage Bool
     pub explicit_allow_partial         Bool
     pub explicit_unproved              Bool
+    pub quiet_coverage_warn            Bool
     pub zero_c_rt                      Bool
     pub skip_verify           Bool
     pub json_output           Bool
@@ -265,6 +316,14 @@ pub record CompileOptions {
     pub no_origins            Bool
     pub show_erased           Bool
     pub show_spans            Bool
+    pub warn_redundant_checks Bool
+    pub pins_path             Text
+    pub pins_root             Text
+    pub pins_scan             Text
+    pub strict_wired          Bool
+    pub test_filter           Text
+    pub test_exact            Bool
+    pub run_args              List[Text]
 }
 
 impl CompileOptions {
@@ -273,10 +332,19 @@ impl CompileOptions {
             out_path = ""
             emit_kbc_path = ""
             emit_obj_path = ""
+            emit_kir_path = ""
+            emit_asm_path = ""
             emit_header_path = ""
             shared_soname = ""
             lib_kind = BuildLibKind.LibExe
+            backend = BuildBackend.BackendKova
             no_runtime = false
+            strip_symbols = false
+            linker = ""
+            sysroot = ""
+            c_srcs = []
+            link_libs = []
+            link_dirs = []
             receipt_out_path = ""
             export_lean4_dir = ""
             proof_coverage_out = ""
@@ -312,6 +380,7 @@ impl CompileOptions {
             explicit_require_full_coverage = false
             explicit_allow_partial = false
             explicit_unproved = false
+            quiet_coverage_warn = false
             zero_c_rt = false
             skip_verify = false
             json_output = false
@@ -320,6 +389,14 @@ impl CompileOptions {
             no_origins = false
             show_erased = false
             show_spans = false
+            warn_redundant_checks = false
+            pins_path = ""
+            pins_root = ""
+            pins_scan = ""
+            strict_wired = false
+            test_filter = ""
+            test_exact = false
+            run_args = []
         }
     }
 }

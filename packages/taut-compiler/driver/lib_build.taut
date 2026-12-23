@@ -416,6 +416,17 @@ impl LibArtifactLinker {
             })
         }
 
+        // Compile optional `--c-src` companion C/ObjC sources into `.o` objects inside an isolated dir.
+        let need_aux_dir = work_dir.is_empty() && (len(opts.c_srcs) > 0 || opts.lib_kind == BuildLibKind.LibShared)
+        let aux_dir = if need_aux_dir { make_unique_temp_dir("tautc_aux")? } else { work_dir }
+        let c_objs = match CompanionBuildHelper.compile_c_companions(in_path, target, opts, aux_dir) {
+            Ok(os) => os
+            Err(e) => {
+                if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+                return Err(e)
+            }
+        }
+
         // Optional Pure-Taut Zero-C11 runtime object (omitted whenever `--no-runtime` is set!)
         var zc_linked = false
         var zc_obj = ""
@@ -435,7 +446,14 @@ impl LibArtifactLinker {
             if zc_linked && !zc_obj.is_empty() {
                 objs.push(zc_obj)
             }
-            discard LibArtifactLinker.archive_static_lib(objs, out_bin, target)?
+            var ci = 0
+            while ci < len(c_objs) {
+                objs.push(c_objs[ci])
+                ci = d_inc(ci)
+            }
+            let ar_res = LibArtifactLinker.archive_static_lib(objs, out_bin, target)
+            if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+            discard ar_res?
             return Ok(LibLinkOutcome {
                     out_path = out_bin
                     zero_c_rt_linked = zc_linked
@@ -447,6 +465,7 @@ impl LibArtifactLinker {
         if opts.lib_kind == BuildLibKind.LibShared {
             let is_mac = target.ends_with("-macos")
             let is_win = target.ends_with("-windows")
+            let cc_bin = CompanionBuildHelper.find_cc_bin()
             var cc_args List[Text] = []
             if is_mac {
                 cc_args.push("-dynamiclib")
@@ -471,8 +490,14 @@ impl LibArtifactLinker {
                     cc_args.push("-Wl,-soname," ++ opts.shared_soname)
                 }
             }
-            let exp_dir = if !work_dir.is_empty() { work_dir } else { make_unique_temp_dir("tautc_exp")? }
-            let exp_args = LibArtifactLinker.write_shared_export_spec(target, exported_syms, exp_dir)?
+            CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
+            let exp_args = match LibArtifactLinker.write_shared_export_spec(target, exported_syms, aux_dir) {
+                Ok(ea) => ea
+                Err(e) => {
+                    if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+                    return Err(e)
+                }
+            }
             var ei = 0
             while ei < len(exp_args) {
                 cc_args.push(exp_args[ei])
@@ -482,11 +507,17 @@ impl LibArtifactLinker {
             if zc_linked && !zc_obj.is_empty() {
                 cc_args.push(zc_obj)
             }
+            var ci = 0
+            while ci < len(c_objs) {
+                cc_args.push(c_objs[ci])
+                ci = d_inc(ci)
+            }
+            CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
             cc_args.push("-o")
             cc_args.push(out_bin)
-            let link_res = process.Process.spawn_capture("cc", cc_args)
-            if work_dir.is_empty() {
-                remove_temp_dir_best_effort(exp_dir)
+            let link_res = process.Process.spawn_capture(cc_bin, cc_args)
+            if need_aux_dir {
+                remove_temp_dir_best_effort(aux_dir)
             }
             if !link_res.is_ok() {
                 return Err(
@@ -495,6 +526,9 @@ impl LibArtifactLinker {
                     ++ "):\n"
                     ++ link_res.stderr
                 )
+            }
+            if opts.strip_symbols {
+                discard CompanionBuildHelper.strip_artifact(out_bin, opts.lib_kind, target)?
             }
             return Ok(LibLinkOutcome {
                     out_path = out_bin
@@ -506,20 +540,41 @@ impl LibArtifactLinker {
 
         // Standard executable link (`LibExe`)
         if zc_linked && !zc_obj.is_empty() {
-            discard ZeroCRuntimeLinker.link_zero_c_executable(obj_path, zc_obj, out_bin)?
+            let zres = ZeroCRuntimeLinker.link_zero_c_executable_with_opts(
+                obj_path,
+                zc_obj,
+                c_objs,
+                out_bin,
+                target,
+                opts
+            )
+            if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+            discard zres?
         } else {
+            let cc_bin = CompanionBuildHelper.find_cc_bin()
             var cc_args List[Text] = []
             if target == "x86_64-macos" {
                 cc_args.push("-arch")
                 cc_args.push("x86_64")
             }
+            CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
             cc_args.push(obj_path)
+            var ci = 0
+            while ci < len(c_objs) {
+                cc_args.push(c_objs[ci])
+                ci = d_inc(ci)
+            }
+            CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
             cc_args.push("-o")
             cc_args.push(out_bin)
-            let link_res = process.Process.spawn_capture("cc", cc_args)
+            let link_res = process.Process.spawn_capture(cc_bin, cc_args)
+            if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
             if !link_res.is_ok() {
                 return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
             }
+        }
+        if opts.strip_symbols {
+            discard CompanionBuildHelper.strip_artifact(out_bin, opts.lib_kind, target)?
         }
         Ok(LibLinkOutcome {
                 out_path = out_bin

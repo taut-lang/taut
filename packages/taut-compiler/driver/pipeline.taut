@@ -838,7 +838,7 @@ impl CompilerPipeline {
         let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
             in_path, compiled.expanded_src, compiled.parsed, compiled.report, opts.coverage_policy, opts.skip_verify
         )?
-        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
+        if !cov_warn.is_empty() && !opts.quiet_coverage_warn { io.eprintln(cov_warn) }
         let kbc = compiled.kbc
         let fn_count = compiled.fn_count
         let rc_plans = compiled.rc_plans
@@ -853,6 +853,7 @@ impl CompilerPipeline {
             || opts.emit_obj_path.is_empty()
             || opts.out_path.is_empty()
             || opts.lib_kind == BuildLibKind.LibShared
+            || len(opts.c_srcs) > 0
         let work_dir = if need_work_dir { make_unique_temp_dir("tautc_build")? } else { "" }
         let keep_work_dir = opts.out_path.is_empty() && !(opts.no_runtime && !opts.emit_obj_path.is_empty())
 
@@ -875,6 +876,16 @@ impl CompilerPipeline {
             loader.PathUtil.join(work_dir, mod_name ++ ".o")
         }
         let kova_bin = CompilerPipeline.find_kova_bin()
+        if !opts.emit_kir_path.is_empty() {
+            match CompanionBuildHelper.emit_kir_file(kova_bin, kbc_path, opts.emit_kir_path) {
+                Ok(_) => {}
+                Err(e) => {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err(e)
+                }
+            }
+        }
         var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
         let oflag = opts.opt_level.kova_flag()
         if !oflag.is_empty() {
@@ -900,6 +911,17 @@ impl CompilerPipeline {
             return Err("kova compile failed (exit=" ++ text.from_int(kova_res.exit_code) ++ "):\n" ++ kova_res.stderr ++ kova_res.stdout)
         }
 
+        if !opts.emit_asm_path.is_empty() {
+            match CompanionBuildHelper.emit_asm_file(obj_path, opts.emit_asm_path) {
+                Ok(_) => {}
+                Err(e) => {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err(e)
+                }
+            }
+        }
         let obj_bytes_raw = match fs.read_bytes(obj_path) {
             Ok(b) => b
             Err(e) => {
@@ -990,16 +1012,12 @@ impl CompilerPipeline {
                 return Err(e)
             }
         }
-        if opts.emit_kbc_path.is_empty() {
-            discard fs.remove_file(kbc_path)
-        }
+        if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
         if opts.emit_obj_path.is_empty()
             && loader.PathUtil.normalize(link_out.out_path) != loader.PathUtil.normalize(obj_path) {
             discard fs.remove_file(obj_path)
         }
-        if !keep_work_dir {
-            remove_temp_dir_best_effort(work_dir)
-        }
+        if !keep_work_dir { remove_temp_dir_best_effort(work_dir) }
 
         Ok(BuildArtifact {
                 out_path = link_out.out_path
@@ -1020,12 +1038,19 @@ impl CompilerPipeline {
         })
     }
 
-    /// Compiles `in_path` via Pure-Taut + Kova in an isolated temp dir and executes the native binary directly.
+    /// Compiles `in_path` via Pure-Taut + Kova in an isolated temp dir and executes the native binary
+    /// forwarding `opts.run_args` (`-- <program-args...>`) and preserving exact guest exit code.
     pub fn run_file(in_path Text, opts CompileOptions) Result[process.CommandOutput, Text] {
         var run_opts = opts
-        let mod_name = CompilerPipeline.module_name_from_path(in_path)
+        if !run_opts.explicit_require_full_coverage && !run_opts.strict_coverage
+            && !run_opts.skip_verify && run_opts.coverage_policy == CoveragePolicy.FullRequired {
+            run_opts.coverage_policy = CoveragePolicy.PartialAllowed
+            run_opts.quiet_coverage_warn = true
+        }
+        let raw_mod = CompilerPipeline.module_name_from_path(in_path)
+        let mod_name = if raw_mod.is_empty() || raw_mod.match("." | "..") { "taut_run" } else { raw_mod }
         let run_dir = make_unique_temp_dir("tautc_run")?
-        run_opts.out_path = loader.PathUtil.join(run_dir, mod_name)
+        run_opts.out_path = loader.PathUtil.join(run_dir, mod_name ++ "_bin")
         let art = match CompilerPipeline.compile_file_to_native(in_path, run_opts) {
             Ok(a) => a
             Err(e) => {
@@ -1033,28 +1058,18 @@ impl CompilerPipeline {
                 return Err(e)
             }
         }
-        let exec_res = process.Process.spawn_capture(art.out_path, [])
+        let exec_res = process.Process.spawn_capture(art.out_path, opts.run_args)
         remove_temp_dir_best_effort(run_dir)
         Ok(exec_res)
     }
 
-    /// Formats a `.taut` source file via `syntax.SyntaxFmt.format_program`.
+    /// Formats a `.taut` source file losslessly and idempotently via `SourceFormatter.format_source`.
     pub fn format_file(in_path Text, check_only Bool) Result[(Bool, Text), Text] {
-        let src = match fs.read(in_path) {
-            Ok(s) => s
-            Err(e) => { return Err("failed to read `" ++ in_path ++ "`: " ++ e.message()) }
-        }
-        let parsed = match syntax.Parser.parse_source(src) {
-            Ok(p) => p
-            Err(se) => { return Err("parse error: " ++ se.message) }
-        }
-        let formatted = syntax.SyntaxFmt.format_program(parsed.arena, parsed.program)
+        let src = match fs.read(in_path) { Ok(s) => s, Err(e) => { return Err("failed to read `" ++ in_path ++ "`: " ++ e.message()) } }
+        let formatted = SourceFormatter.format_source(src)?
         let unchanged = formatted == src
         if !check_only && !unchanged {
-            match fs.write(in_path, formatted) {
-                Ok(_) => {}
-                Err(e) => { return Err("failed to write `" ++ in_path ++ "`: " ++ e.message()) }
-            }
+            match fs.write(in_path, formatted) { Ok(_) => {}, Err(e) => { return Err("failed to write `" ++ in_path ++ "`: " ++ e.message()) } }
         }
         Ok((unchanged, formatted))
     }
@@ -1204,11 +1219,7 @@ impl CompilerPipeline {
             let pkbc = loader.PathUtil.join(ddc_dir, "peer.kbc")
             let pobj = loader.PathUtil.join(ddc_dir, "peer.o")
             let pbin = loader.PathUtil.join(ddc_dir, "peer")
-            let opt_s = match opts.opt_level {
-                spec.OptLevel.OptO0 => "O0"
-                spec.OptLevel.OptO2 => "O2"
-                spec.OptLevel.OptO3 => "O3"
-            }
+            let opt_s = opts.opt_level.cli_name()
             var pargs List[Text] = ["build", target_path, "-o", pbin, "--opt", opt_s, "--emit-kbc", pkbc, "--emit-obj", pobj]
             if opts.strict_overflow {
                 pargs.push("--strict-overflow")
@@ -1321,11 +1332,7 @@ impl CompilerPipeline {
         let s3_kbc_path = loader.PathUtil.join(boot_dir, "s3.kbc")
         let s3_obj_path = loader.PathUtil.join(boot_dir, "s3.o")
         let s3_bin_path = loader.PathUtil.join(boot_dir, "s3_bin")
-        let opt_s = match opts.opt_level {
-            spec.OptLevel.OptO0 => "O0"
-            spec.OptLevel.OptO2 => "O2"
-            spec.OptLevel.OptO3 => "O3"
-        }
+        let opt_s = opts.opt_level.cli_name()
         var s2_args List[Text] = [
             "build",
             target_path,
