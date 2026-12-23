@@ -346,11 +346,11 @@ fn win_get_proc_cstr16(hmod WinHandle, w0 Int, w1 Int) Int {
     unsafe { GetProcAddress(hmod, mut_ptr_of(cs).as(CStr)).as(Int) }
 }
 
-// Slot layout in `g_win_ws2_tbl` (20 x 8B):
+// Slot layout in `g_win_ws2_tbl` (21 x 8B):
 //  0: socket, 1: bind, 2: listen, 3: accept, 4: connect, 5: recv, 6: send, 7: sendto,
 //  8: closesocket, 9: setsockopt, 10: getsockopt, 11: getsockname,
 //  12: WSAGetLastError, 13: inet_pton, 14: getaddrinfo, 15: freeaddrinfo,
-//  16: recvfrom, 17: inet_ntop, 18: ioctlsocket, 19: WSAPoll
+//  16: recvfrom, 17: inet_ntop, 18: ioctlsocket, 19: WSAPoll, 20: shutdown
 @target(os = "windows")
 @mem.no_heap
 fn win_ws2_table() Int {
@@ -370,7 +370,7 @@ fn win_ws2_table() Int {
         let wsa_rc = (c_call_ptr(p_startup, 0x0202, wd.as(Int)).wrapping_as(Int32)).as(Int)
         free(wd)
         if wsa_rc != 0 { return 0 }
-        let tbl = calloc(20usize, 8usize).as(Int)
+        let tbl = calloc(21usize, 8usize).as(Int)
         if tbl == 0 { return 0 }
         ptr_write((tbl + 0 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x000074656B636F73, 0)) // socket
         ptr_write((tbl + 1 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x00000000646E6962, 0)) // bind
@@ -392,6 +392,7 @@ fn win_ws2_table() Int {
         ptr_write((tbl + 17 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x6F746E5F74656E69, 0x0000000000000070)) // inet_ntop
         ptr_write((tbl + 18 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x636F736C74636F69, 0x000000000074656B)) // ioctlsocket
         ptr_write((tbl + 19 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x006C6C6F50415357, 0))                  // WSAPoll
+        ptr_write((tbl + 20 * 8).as(MutPtr[Int]), GetProcAddress(hmod, c"shutdown").as(Int))                         // shutdown
         if atomic_cas_raw(p_tbl, 0, tbl, 3, 1) {
             tbl
         } else {
@@ -487,6 +488,16 @@ pub fn pal_net_socket(domain Int, stype Int) Int {
 fn pal_net_close(fd PalSockFd) {
     let f = win_ws2_fn(8)
     if f != 0 { unsafe { discard c_call_ptr(f, fd.raw()) } }
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn pal_net_shutdown_write(fd PalSockFd) Int {
+    let f = win_ws2_fn(20)
+    if f == 0 { return PalStatus.Err.code() }
+    // Winsock SD_SEND = 1
+    let rc = unsafe { (c_call_ptr(f, fd.raw(), 1).wrapping_as(Int32)).as(Int) }
+    if rc == 0 { PalStatus.Ok.code() } else { PalStatus.Err.code() }
 }
 
 @target(os = "windows")

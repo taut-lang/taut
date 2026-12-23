@@ -12,6 +12,41 @@ extern "C" fn taut_net_set_reuseport(fd Int, on Int) Int
 extern "C" fn taut_net_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
 extern "C" fn taut_net_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
 
+@target(os = "macos")
+extern "C" fn shutdown(fd CInt, how CInt) CInt
+
+@target(os = "linux")
+extern "C" fn shutdown(fd CInt, how CInt) CInt
+
+@target(os = "windows")
+extern "C" fn shutdown(s USize, how CInt) CInt
+
+@target(os = "macos")
+fn _os_net_shutdown_write(fd SocketFd) Bool {
+    let raw = fd.raw()
+    if raw > 2147483647 {
+        return false
+    }
+    // POSIX SHUT_WR = 1
+    unsafe { shutdown(raw.as(CInt), 1i32) == 0i32 }
+}
+
+@target(os = "linux")
+fn _os_net_shutdown_write(fd SocketFd) Bool {
+    let raw = fd.raw()
+    if raw > 2147483647 {
+        return false
+    }
+    // POSIX SHUT_WR = 1
+    unsafe { shutdown(raw.as(CInt), 1i32) == 0i32 }
+}
+
+@target(os = "windows")
+fn _os_net_shutdown_write(fd SocketFd) Bool {
+    // Winsock SD_SEND = 1
+    unsafe { shutdown(fd.raw().as(USize), 1i32) == 0i32 }
+}
+
 /// Valid non-negative OS socket descriptor (`>= 0`), nominally distinct from file descriptors and bare `Int`.
 @derive(Eq, Ord, Hash, Display)
 pub type SocketFd = Int where self >= 0
@@ -89,6 +124,13 @@ pub fn poll_socket_readable(fd SocketFd, timeout_ms Int) Int {
 /// Ignores process-wide `SIGPIPE` on POSIX platforms (no-op returning `true` on Windows).
 pub fn ignore_sigpipe() Bool {
     unsafe { taut_net_ignore_sigpipe() == 0 }
+}
+
+/// Sends TCP `FIN` on the write half of a raw socket descriptor (`SHUT_WR` on POSIX, `SD_SEND` on Windows)
+/// while keeping the receive half open so inbound bytes can be drained cleanly (RFC 9112 §9.6).
+pub fn shutdown_write(fd Int) Bool {
+    let sfd = SocketFd.try_from(fd) ?? return false
+    _os_net_shutdown_write(sfd)
 }
 
 impl TcpListener {
@@ -264,6 +306,14 @@ impl TcpStream {
     pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool {
         if !self.is_open() { return false }
         unsafe { taut_net_set_timeout(self.fd, recv_ms, send_ms) != 0 }
+    }
+
+    /// Sends TCP `FIN` on the write half (`SHUT_WR` / `SD_SEND`) while keeping the receive half open
+    /// so buffered peer data can be drained before `.close()` (RFC 9112 §9.6).
+    pub fn shutdown_write(self) Bool {
+        if !self.is_open() { return false }
+        let sfd = self.socket_fd() ?? return false
+        _os_net_shutdown_write(sfd)
     }
 
     pub fn close(self) {

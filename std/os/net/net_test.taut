@@ -281,3 +281,65 @@ fn test_distinct_net_handles_and_ports() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_shutdown_write_half_close_loopback() {
+    assert !shutdown_write(-1)
+    let closed_s = TcpStream.invalid()
+    assert !closed_s.shutdown_write()
+
+    match tcp_listen("127.0.0.1:0") {
+        Ok(listener) => {
+            let port = listener.local_port()
+            assert port > 0
+            let addr = "127.0.0.1:" ++ port.to_text()
+            let cli = sync.thread_start(|| {
+                    match tcp_connect(addr) {
+                        Ok(cs) => {
+                            // Read server's response all the way to server FIN (EOF),
+                            // then write trailing bytes to prove server's receive half stayed open!
+                            var rx = Bytes.new(64)
+                            while true {
+                                let ch = cs.read(64)
+                                if ch.len() == 0 {
+                                    break
+                                }
+                                rx.append(ch)
+                            }
+                            if rx.to_text() != "half-close-ok" {
+                                cs.close()
+                                return -1
+                            }
+                            let wn = cs.write_text("trailing-from-client")
+                            let fin_ok = cs.shutdown_write()
+                            cs.close()
+                            if wn == 20 && fin_ok { 1 } else { -2 }
+                        }
+                        Err(_) => -3,
+                    }
+            })
+
+            match listener.accept() {
+                Ok(ss) => {
+                    assert ss.write_text("half-close-ok") == 13
+                    assert ss.shutdown_write()
+                    // Server receive half MUST still receive client's trailing bytes cleanly!
+                    var srv_rx = Bytes.new(64)
+                    while true {
+                        let ch = ss.read(64)
+                        if ch.len() == 0 {
+                            break
+                        }
+                        srv_rx.append(ch)
+                    }
+                    assert srv_rx.to_text() == "trailing-from-client"
+                    ss.close()
+                }
+                Err(_) => { assert false }
+            }
+            assert cli.join() == 1
+            listener.close()
+        }
+        Err(_) => { assert false }
+    }
+}

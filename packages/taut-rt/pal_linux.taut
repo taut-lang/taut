@@ -410,6 +410,9 @@ extern "C" fn accept(fd CInt, addr MutPtr[CVoid], addrlen MutPtr[CUInt]) CInt
 extern "C" fn connect(fd CInt, addr Ptr[CVoid], addrlen CUInt) CInt
 
 @target(os = "linux")
+extern "C" fn shutdown(fd CInt, how CInt) CInt
+
+@target(os = "linux")
 extern "C" fn recv(fd CInt, buf MutPtr[CVoid], n USize, flags CInt) ISize
 
 @target(os = "linux")
@@ -517,6 +520,17 @@ pub fn pal_net_socket(domain Int, stype Int) Int {
 @mem.no_heap
 fn pal_net_close(fd PalSockFd) {
     discard pal_close_fd(fd.as_cint())
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn pal_net_shutdown_write(fd PalSockFd) Int {
+    // SHUT_WR = 1 on Linux
+    if unsafe { shutdown(fd.as_cint(), 1i32) } == 0i32 {
+        PalStatus.Ok.code()
+    } else {
+        PalStatus.Err.code()
+    }
 }
 
 @target(os = "linux")

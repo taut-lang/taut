@@ -1364,3 +1364,204 @@ fn test_sse_stream_writer_raii_drop_and_idempotent_close() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn http_rfc9112_early_reject_64kb_upload_20_trials_and_linear_staged_close() {
+    let payload_64k = Bytes.filled(65536, b'A')
+
+    // 1. Direct `@linear HalfClosedWrite` staged-close typestate test over real TCP loopback:
+    //    Server writes an early 413 reply, half-closes write (`StagedCloseHandle.begin`), and drains
+    //    the client's 64 KiB upload cleanly via `.drain_and_close(200, 262144)` with zero RST!
+    let lfd_sc = net_tcp_listen("127.0.0.1:0")
+    assert lfd_sc >= 0
+    let port_sc = net_tcp_local_port(lfd_sc)
+    let srv_sc = sync.thread_start(|| {
+            let cfd = net_tcp_accept(lfd_sc)
+            let sfd = os_net.SocketFd.try_from(cfd) ?? return -1
+            // Read only first 1024 bytes (leaving > 64 KiB unread in kernel recv queue!)
+            let head = net_read(cfd, 1024)
+            if head.len() == 0 {
+                discard net_close(cfd)
+                return -2
+            }
+            discard net_write(
+                cfd,
+                Bytes.from_text("HTTP/1.1 413 Content Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nlinear-413")
+            )
+            var hc = StagedCloseHandle.begin(sfd)
+            let fin_ok = hc.write_fin_sent()
+            let drained = hc.drain_and_close(250, 262144)
+            if fin_ok && drained > 0 { drained } else { -3 }
+    })
+    let host_sc = f"127.0.0.1:{text.from_int(port_sc)}"
+    match http_post_bytes(host_sc, "/direct-staged", "application/octet-stream", payload_64k) {
+        Ok(res) => {
+            assert res.status == 413
+            assert res.body == "linear-413"
+        }
+        Err(_) => { assert false }
+    }
+    assert srv_sc.join() >= 60000
+    discard net_close(lfd_sc)
+
+    // 2. ANRGUSC RFC 9112 §9.6 exact loopback reproduction — 20/20 consecutive trials!
+    //    Client uploads 64 KiB POST body with malformed smuggling header (`Transfer-Encoding: chunked`
+    //    alongside auto-emitted `Content-Length: 65536`), triggering immediate server 400 rejection
+    //    before the body is read. 100% (20/20) MUST deliver HTTP 400 (never `write failed` / EOF)!
+    let port_400 = atomic_new(0)
+    let stop_400 = atomic_new(0)
+    let srv_400 = sync.thread_start(|| {
+            http_serve_reactor("127.0.0.1:0", 2, port_400, stop_400, |_req| {
+                    http_ok("should-not-run")
+            })
+    })
+    var p400 = 0
+    while p400 == 0 {
+        p400 = port_400.load(sync.ORDER_SEQ_CST)
+        if p400 == 0 {
+            thread_sleep_ms(2)
+        }
+    }
+    assert p400 > 0
+    let host_400 = f"127.0.0.1:{text.from_int(p400)}"
+    let bad_hdrs = [
+        HttpHeader { name = "Content-Type", value = "application/octet-stream" },
+        HttpHeader { name = "Transfer-Encoding", value = "chunked" },
+    ]
+    var ok_400 = 0
+    var trial = 0
+    while trial < 20 {
+        var conn = match HttpConn.connect(host_400) {
+            Ok(c) => c
+            Err(_) => {
+                assert false
+                HttpConn { fd = -1, host = "", buf = "" }
+            }
+        }
+        match conn.send_request_bytes("POST", "/early-reject-400", bad_hdrs, payload_64k, false) {
+            Ok(res) => {
+                assert res.status == 400
+                assert res.body.contains("ambiguous")
+                ok_400 += 1
+            }
+            Err(_) => { assert false }
+        }
+        conn.close()
+        trial += 1
+    }
+    assert ok_400 == 20
+    stop_400.store(1, sync.ORDER_SEQ_CST)
+    assert srv_400.join() == 0
+
+    // 3. Early 413 Content Too Large on 64 KiB upload against `http_serve_multiplexed_hardened`
+    //    (`max_buf_bytes = 4096`) across 20/20 consecutive trials!
+    let port_413 = atomic_new(0)
+    let stop_413 = atomic_new(0)
+    let evicted_413 = atomic_new(0)
+    let limits_413 = HttpConnLimits {
+        max_connections = 32,
+        max_header_bytes = 2048,
+        max_buf_bytes = 4096,
+        idle_timeout_ms = 2000,
+    }
+    let srv_413 = sync.thread_start(|| {
+            http_serve_multiplexed_hardened("127.0.0.1:0", limits_413, port_413, stop_413, evicted_413, |_req| {
+                    http_ok("should-not-run")
+            })
+    })
+    var p413 = 0
+    while p413 == 0 {
+        p413 = port_413.load(sync.ORDER_SEQ_CST)
+        if p413 == 0 {
+            thread_sleep_ms(2)
+        }
+    }
+    assert p413 > 0
+    let host_413 = f"127.0.0.1:{text.from_int(p413)}"
+    var ok_413 = 0
+    var t2 = 0
+    while t2 < 20 {
+        match http_post_bytes(host_413, "/too-large", "application/octet-stream", payload_64k) {
+            Ok(res) => {
+                assert res.status == 413
+                assert res.body == "too large"
+                ok_413 += 1
+            }
+            Err(_) => { assert false }
+        }
+        t2 += 1
+    }
+    assert ok_413 == 20
+    stop_413.store(1, sync.ORDER_SEQ_CST)
+    assert srv_413.join() == 0
+    assert evicted_413.load(sync.ORDER_SEQ_CST) == 20
+}
+
+@test
+fn http_rfc9112_client_recovers_early_reply_after_write_error() {
+    let payload_64k = Bytes.filled(65536, b'B')
+
+    // 1. Deterministic write-error (`EPIPE`) with readable early 413 in recv buffer:
+    //    Client shuts down its own write half before `send_request_bytes`, forcing `wn < 0`.
+    //    Client MUST still drain the receive buffer and return `Ok(413)` instead of `Err("write failed")`!
+    let lfd1 = net_tcp_listen("127.0.0.1:0")
+    assert lfd1 >= 0
+    let port1 = net_tcp_local_port(lfd1)
+    let srv1 = sync.thread_start(|| {
+            let cfd = net_tcp_accept(lfd1)
+            let sfd = os_net.SocketFd.try_from(cfd) ?? return -1
+            discard net_write(
+                cfd,
+                Bytes.from_text("HTTP/1.1 413 Content Too Large\r\nContent-Length: 16\r\nConnection: close\r\n\r\nclient-write-err")
+            )
+            let hc = StagedCloseHandle.begin(sfd)
+            discard hc.drain_and_close(200, 65536)
+            1
+    })
+    let host1 = f"127.0.0.1:{text.from_int(port1)}"
+    var conn1 = match HttpConn.connect(host1) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
+    assert os_net.shutdown_write(conn1.fd)
+    match conn1.send_request_bytes("POST", "/fail-write", [], payload_64k, false) {
+        Ok(res) => {
+            assert res.status == 413
+            assert res.body == "client-write-err"
+        }
+        Err(_) => { assert false }
+    }
+    conn1.close()
+    assert srv1.join() == 1
+    discard net_close(lfd1)
+
+    // 2. Deterministic write-error (`EPIPE`) with NO early reply from server -> MUST return `Err("write failed")`.
+    let lfd2 = net_tcp_listen("127.0.0.1:0")
+    assert lfd2 >= 0
+    let port2 = net_tcp_local_port(lfd2)
+    let srv2 = sync.thread_start(|| {
+            let cfd = net_tcp_accept(lfd2)
+            if cfd < 0 { return -1 }
+            discard net_close(cfd)
+            1
+    })
+    let host2 = f"127.0.0.1:{text.from_int(port2)}"
+    var conn2 = match HttpConn.connect(host2) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
+    assert os_net.shutdown_write(conn2.fd)
+    match conn2.send_request_bytes("POST", "/no-reply", [], payload_64k, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg == "write failed" }
+    }
+    conn2.close()
+    assert srv2.join() == 1
+    discard net_close(lfd2)
+}

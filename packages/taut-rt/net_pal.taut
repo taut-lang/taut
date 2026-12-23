@@ -249,6 +249,12 @@ pub fn rt_net_close(fd Int) Int {
     0
 }
 
+@ffi.export("taut_net_shutdown_write")
+pub fn rt_net_shutdown_write(fd Int) Int {
+    if fd < 0 { return PalStatus.Err.code() }
+    pal_net_shutdown_write(PalSockFd.from(fd))
+}
+
 @ffi.export("taut_net_set_nodelay")
 pub fn rt_net_set_nodelay(fd Int, nd Int) Int {
     if fd < 0 { return 0 }
