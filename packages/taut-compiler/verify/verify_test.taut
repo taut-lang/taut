@@ -4735,3 +4735,141 @@ fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
     }
     testing.assert_true(!has_rec_bad, "NEG: recursive call in leading StLet before depth guard MUST NOT certify auto-bounded recursion")
 }
+
+@test
+fn test_v07_verifier_parity_and_soundness_negative_controls() {
+    // 1. Inline `where` disjunction (`self == 4 || self == 8`) — positive + negative control
+    let where_disj_pos = "pub pure fn ptr_diff_sz(size_t_bytes Int where self == 4 || self == 8) Int\n    ensures result == size_t_bytes\n    ensures result == 4 || result == 8\n{\n    size_t_bytes\n}\npub pure fn ptr_diff(elem_sz Int where self == 4 || self == 8, count Int where 0 <= self && self <= 1000) Int\n    ensures result >= 0\n    ensures result == count * elem_sz\n    ensures !(elem_sz == 4) || result == count * 4\n    ensures !(elem_sz == 8) || result == count * 8\n{\n    count * elem_sz\n}\n"
+    let r_wdp = PureVerifier.check_source(where_disj_pos, true)
+    testing.assert_true(r_wdp.ok && r_wdp.all_clauses_proved(), "POS: inline where disjunction must prove all clauses")
+
+    let where_disj_neg = "pub pure fn ptr_diff_bad(elem_sz Int where self == 4 || self == 8, count Int where 1 <= self && self <= 1000) Int\n    ensures result == count * 4\n{\n    count * elem_sz\n}\n"
+    let r_wdn = PureVerifier.check_source(where_disj_neg, true)
+    testing.assert_true(!r_wdn.ok && r_wdn.has_code(DiagCode.E0414), "NEG: claiming result == count * 4 when elem_sz can be 8 MUST fail E0414")
+
+    // 2. Disjunctive implication `!(A && B) || result == ...` + `!=` relational contradiction + non-neg odd `% 2 == 1`
+    let disj_imp_pos = "pub pure fn rank_sel(a Int where self >= 0 && self <= 100, b Int where self >= 0 && self <= 100) Int\n    ensures result >= 0 && result <= 201\n    ensures !(a > b) || result == a * 2 + 1\n    ensures !(a > b) || result % 2 == 1\n    ensures !(a <= b) || result == b * 2\n{\n    if a > b { a * 2 + 1 } else { b * 2 }\n}\n"
+    let r_dip = PureVerifier.check_source(disj_imp_pos, true)
+    testing.assert_true(r_dip.ok && r_dip.all_clauses_proved(), "POS: disjunctive implication + non-neg odd parity must pass")
+
+    let odd_neg_signed = "pub pure fn signed_odd_bad(a Int where self >= -10 && self <= 10) Int\n    ensures result % 2 == 1\n{\n    a * 2 + 1\n}\n"
+    let r_ons = PureVerifier.check_source(odd_neg_signed, true)
+    testing.assert_true(!r_ons.ok, "NEG: signed negative a*2+1 can yield % 2 == -1, MUST NOT prove == 1")
+
+    // 3. Remainder alignment `(x + (k - rem)) % k == 0` — positive + off-by-one negative control
+    let rem_pos = "pub pure fn align16(x Int where 0 <= self && self <= 100000) Int\n    ensures result >= x && result % 16 == 0\n{\n    let rem = x % 16\n    if rem == 0 { x } else { x + (16 - rem) }\n}\n"
+    let r_rmp = PureVerifier.check_source(rem_pos, true)
+    testing.assert_true(r_rmp.ok && r_rmp.all_clauses_proved(), "POS: remainder alignment x + (16 - rem) must prove % 16 == 0")
+
+    let rem_neg = "pub pure fn align16_bad(x Int where 0 <= self && self <= 100000) Int\n    ensures result % 16 == 0\n{\n    let rem = x % 16\n    if rem == 0 { x } else { x + (15 - rem) }\n}\n"
+    let r_rmn = PureVerifier.check_source(rem_neg, true)
+    testing.assert_true(!r_rmn.ok && r_rmn.has_code(DiagCode.E0414), "NEG: off-by-one x + (15 - rem) MUST fail E0414")
+
+    // 4. Alias `where` disjunction return boundary + `.match(...)` + scaled affine bounds
+    let alias_pos = "pub alias Pow2 = Int where self == 1 || self == 2 || self == 4 || self == 8 || self == 16\npub pure fn clamp_p2(a Int) Pow2 {\n    if a <= 1 { 1 } else if a <= 2 { 2 } else if a <= 4 { 4 } else if a <= 8 { 8 } else { 16 }\n}\npub pure fn is_p2(a Int) Bool\n    ensures result == a.match(1 | 2 | 4 | 8 | 16)\n{\n    a.match(1 | 2 | 4 | 8 | 16)\n}\npub pure fn field_off(idx Int where 0 <= self && self <= 4095, n Int where 1 <= self && self <= 4096) Int\n    requires idx < n\n    ensures result >= 0 && result + 8 <= n * 8\n{\n    idx * 8\n}\n"
+    let r_alp = PureVerifier.check_source(alias_pos, true)
+    testing.assert_true(r_alp.ok && r_alp.all_clauses_proved(), "POS: alias where disjunction, .match(), and scaled affine bounds must pass")
+
+    let alias_neg = "pub alias Pow2 = Int where self == 1 || self == 2 || self == 4 || self == 8 || self == 16\npub pure fn clamp_bad(a Int) Pow2 {\n    if a <= 1 { 3 } else { 8 }\n}\n"
+    let r_aln = PureVerifier.check_source(alias_neg, true)
+    testing.assert_true(!r_aln.ok, "NEG: returning 3 for Pow2 alias where disjunction MUST fail closed")
+
+    let affine_neg = "pub pure fn field_off_bad(idx Int where 0 <= self && self <= 4095, n Int where 1 <= self && self <= 4096) Int\n    requires idx <= n\n    ensures result + 8 <= n * 8\n{\n    idx * 8\n}\n"
+    let r_afn = PureVerifier.check_source(affine_neg, true)
+    testing.assert_true(!r_afn.ok, "NEG: idx <= n (instead of idx < n) claiming idx*8 + 8 <= n*8 MUST fail closed")
+
+    // 5. `@verify.checkfree` ghost `ensures` non-pollution — positive + genuine trapping negative control
+    let cf_pos = "@verify.checkfree\npub pure fn in_rng(off Int, sz Int, lim Int) Bool\n    requires lim >= 0\n    ensures result == (off >= 0 && sz >= 0 && off <= lim && sz <= lim - off)\n{\n    off >= 0 && sz >= 0 && off <= lim && sz <= lim - off\n}\n"
+    let r_cfp = PureVerifier.check_source(cf_pos, true)
+    testing.assert_true(r_cfp.ok && r_cfp.all_clauses_proved(), "POS: @verify.checkfree short-circuit && with ensures must not trigger spurious E0622")
+
+    let cf_neg = "@verify.checkfree\npub pure fn traps(a Int, b Int) Int { a + b }\n"
+    let r_cfn = PureVerifier.check_source(cf_neg, true)
+    testing.assert_true(!r_cfn.ok && r_cfn.has_code(DiagCode.E0622), "NEG: unbounded a + b inside @verify.checkfree MUST still fail E0622")
+}
+
+@test
+fn test_gate_p1_compile_time_no_cow_static_gate() {
+    // POS-1 & POS-2: Fresh owned buffers and uniquely owned `inout` parameters mutated in hot loops -> ACCEPTED
+    let pos_src = "@mem.no_cow\npub pure fn fill_unique(inout buf List[Int], n Int)\n    requires n >= 0 && n <= 1024\n{\n    var tmp List[Int] = List.with_capacity(n)\n    var i = 0\n    while i < n\n        invariant i >= 0 && i <= n\n    {\n        tmp.push(i)\n        buf.push(i)\n        i = i + 1\n    }\n    if len(tmp) > 0 {\n        tmp[0] = 42\n    }\n}\npub pure fn caller_unique_ok() List[Int] {\n    var dst List[Int] = []\n    fill_unique(dst, 8)\n    dst\n}\npub pure fn caller_inout_ok(inout dst List[Int]) {\n    fill_unique(dst, 8)\n}\n"
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok && !r_pos.has_code(DiagCode.E0860), "POS: fresh owned + unique inout mutation inside @mem.no_cow must pass")
+
+    // POS-3: Read-only `@mem.no_cow` method on record owning List (mirrors std/collections BitVec/Store) -> ACCEPTED
+    let pos_ro = "pub record Bag { pub words List[Int] }\nimpl Bag {\n    @mem.no_cow\n    pub pure fn first_or_zero(self) Int {\n        if len(self.words) > 0 { self.words[0] } else { 0 }\n    }\n}\n"
+    let r_ro = PureVerifier.check_source(pos_ro, false)
+    testing.assert_true(r_ro.ok && !r_ro.has_code(DiagCode.E0860), "POS: read-only @mem.no_cow method must pass with zero E0860")
+
+    // NEG-1: `let b = a; a[0] = 1; use(b)` inside `@mem.no_cow` -> REJECTED E0860
+    let neg_alias_idx = "pure fn use_list(xs List[Int]) Int { len(xs) }\n@mem.no_cow\npub pure fn bad_alias_idx() Int {\n    var a List[Int] = [1, 2, 3]\n    let b = a\n    a[0] = 99\n    use_list(b)\n}\n"
+    let r_n1 = PureVerifier.check_source(neg_alias_idx, false)
+    testing.assert_true(!r_n1.ok && r_n1.has_code(DiagCode.E0860), "NEG-1: aliased local index mutation `let b = a; a[0] = 99` MUST fail E0860")
+
+    // NEG-2: Aliased local `.push(...)` inside `@mem.no_cow` -> REJECTED E0860
+    let neg_alias_push = "@mem.no_cow\npub pure fn bad_alias_push() List[Int] {\n    var a List[Int] = List.new()\n    let b = a\n    a.push(7)\n    b\n}\n"
+    let r_n2 = PureVerifier.check_source(neg_alias_push, false)
+    testing.assert_true(!r_n2.ok && r_n2.has_code(DiagCode.E0860), "NEG-2: aliased local .push() inside @mem.no_cow MUST fail E0860")
+
+    // NEG-3: Non-`inout` parameter mutation inside `@mem.no_cow` -> REJECTED E0860
+    let neg_param = "@mem.no_cow\npub pure fn bad_param_mut(xs List[Int]) List[Int] {\n    xs.push(1)\n    xs\n}\n"
+    let r_n3 = PureVerifier.check_source(neg_param, false)
+    testing.assert_true(!r_n3.ok && r_n3.has_code(DiagCode.E0860), "NEG-3: non-inout param mutation inside @mem.no_cow MUST fail E0860")
+
+    // NEG-4: Cross-function caller passing aliased local to `@mem.no_cow` `inout` callee -> REJECTED E0860
+    let neg_caller_alias = "@mem.no_cow\npub pure fn fill_nc(inout buf List[Int]) {\n    buf.push(1)\n}\npub pure fn bad_caller() List[Int] {\n    var a List[Int] = []\n    let alias = a\n    fill_nc(a)\n    alias\n}\n"
+    let r_n4 = PureVerifier.check_source(neg_caller_alias, false)
+    testing.assert_true(!r_n4.ok && r_n4.has_code(DiagCode.E0860), "NEG-4: caller passing aliased var to @mem.no_cow inout callee MUST fail E0860")
+
+    // NEG-5: Cross-function caller passing non-`inout` shared param to `@mem.no_cow` `inout` callee -> REJECTED E0860
+    let neg_caller_param = "@mem.no_cow\npub pure fn fill_nc(inout buf List[Int]) {\n    buf.push(1)\n}\npub pure fn bad_caller_p(xs List[Int]) {\n    fill_nc(xs)\n}\n"
+    let r_n5 = PureVerifier.check_source(neg_caller_param, false)
+    testing.assert_true(!r_n5.ok && r_n5.has_code(DiagCode.E0860), "NEG-5: caller passing non-inout shared param to @mem.no_cow inout callee MUST fail E0860")
+
+    // NEG-6: Loop-carried aliasing inside `@mem.no_cow` -> REJECTED E0860
+    let neg_loop_alias = "@mem.no_cow\npub pure fn bad_loop_alias(n Int) Int\n    requires n >= 0 && n <= 10\n{\n    var a List[Int] = []\n    var i = 0\n    while i < n\n        invariant i >= 0 && i <= n\n    {\n        a.push(i)\n        let snap = a\n        i = i + 1\n    }\n    len(a)\n}\n"
+    let r_n6 = PureVerifier.check_source(neg_loop_alias, false)
+    testing.assert_true(!r_n6.ok && r_n6.has_code(DiagCode.E0860), "NEG-6: loop-carried aliasing inside @mem.no_cow MUST fail E0860")
+
+    // NEG-7: Same-call aliasing (`f(a, a)` with `inout` CoW param) -> REJECTED E0860
+    let neg_same_call = "@mem.no_cow\npub pure fn append_from(inout dst List[Int], src List[Int]) {\n    if len(src) > 0 { dst.push(src[0]) }\n}\npub pure fn bad_same_call() List[Int] {\n    var a List[Int] = [1]\n    append_from(a, a)\n    a\n}\n"
+    let r_n7 = PureVerifier.check_source(neg_same_call, false)
+    testing.assert_true(!r_n7.ok && r_n7.has_code(DiagCode.E0860), "NEG-7: same-call aliasing to @mem.no_cow inout param MUST fail E0860")
+}
+
+@test
+fn test_gate_p3_per_fn_z3_budget_and_telemetry() {
+    // 1. Normal L0-discharged function passes tight `max_z3_per_fn = 1` with `l1_z3_queries == 0`
+    let ok_src = "pub pure fn norm_ok(x Int where 0 <= self && self <= 100) Int\n    ensures result >= 1 && result <= 101\n{\n    x + 1\n}\n"
+    let r_ok = PureVerifier.check_source_with_options(ok_src, VerifyOptions.strict().with_max_z3_per_fn(1))
+    testing.assert_true(r_ok.ok && !r_ok.has_budget_exceeded() && !r_ok.has_code(DiagCode.E0796), "POS: L0-proved fn must pass max_z3_per_fn = 1")
+    match r_ok.find_fn_metric("norm_ok") {
+        Some(m) => {
+            testing.assert_true(m.l0_proved >= 1 && m.l1_z3_queries == 0 && !m.budget_exceeded, "POS: norm_ok metric must record l0_proved >= 1 and l1_z3_queries == 0")
+        }
+        None => testing.assert_true(false, "POS: norm_ok must appear in VerifyReport.fn_metrics()")
+    }
+
+    // 2. Synthetic high-Z3 function (3 unproved nonlinear/opaque ensures clauses)
+    let heavy_src = "pub pure fn opa(x Int) Int { x }\npub pure fn heavy_fn(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures opa(result) >= 0\n    ensures opa(a) + opa(b) >= 0\n    ensures a * b + opa(a) >= 0\n{\n    a + b\n}\n"
+
+    // 2a. Default (`max_z3_per_fn == 0`, disabled): telemetry recorded, NO E0796
+    let r_def = PureVerifier.check_source_with_options(heavy_src, VerifyOptions.default())
+    testing.assert_true(!r_def.has_budget_exceeded() && !r_def.has_code(DiagCode.E0796), "POS: max_z3_per_fn = 0 disables E0796 budget gate")
+    testing.assert_true(r_def.max_fn_z3_queries() >= 3 && r_def.total_z3_queries() >= 3, "POS: telemetry must count >= 3 L1/Z3 escalations for heavy_fn")
+
+    // 2b. Generous threshold (`max_z3_per_fn == 10`): budget NOT exceeded
+    let r_gen = PureVerifier.check_source_with_options(heavy_src, VerifyOptions.default().with_max_z3_per_fn(10))
+    testing.assert_true(!r_gen.has_budget_exceeded() && !r_gen.has_code(DiagCode.E0796), "POS: max_z3_per_fn = 10 must not trigger E0796")
+
+    // 2c. Tight threshold (`max_z3_per_fn == 1`): MUST FAIL CLOSED with E0796 + `budget_exceeded == true`
+    let r_tight = PureVerifier.check_source_with_options(heavy_src, VerifyOptions.default().with_max_z3_per_fn(1))
+    testing.assert_true(!r_tight.ok && r_tight.has_budget_exceeded() && r_tight.has_code(DiagCode.E0796), "NEG: heavy_fn exceeding max_z3_per_fn = 1 MUST fail closed with E0796")
+    match r_tight.find_fn_metric("heavy_fn") {
+        Some(hm) => {
+            testing.assert_true(hm.l1_z3_queries >= 3 && hm.max_z3_per_fn == 1 && hm.budget_exceeded, "NEG: heavy_fn metric must mark budget_exceeded == true")
+        }
+        None => testing.assert_true(false, "NEG: heavy_fn must appear in fn_metrics")
+    }
+    let j = PureVerifier.format_json(r_tight)
+    testing.assert_true(j.contains("\"fn_metrics\"") && j.contains("\"budget_exceeded\":true"), "JSON report must emit fn_metrics telemetry")
+}

@@ -474,6 +474,7 @@ pub pure fn probe_contract_counterexample(
     body List[syntax.StmtId],
     ens_eid syntax.ExprId,
     req_clauses List[syntax.ExprId],
+    param_wheres List[(Text, syntax.ExprId)],
     params List[Text],
     entry_env L0Env
 ) Option[Text] {
@@ -487,7 +488,8 @@ pub pure fn probe_contract_counterexample(
         while i < len(c0) {
             let v0 = c0[i]
             let base = [ConcBinding { name = p0, val = v0 }]
-            if check_all_requires_conc(arena, req_clauses, base) {
+            if check_all_requires_conc(arena, req_clauses, base)
+                && check_param_wheres_conc(arena, param_wheres, base) {
                 match eval_conc_stmts(arena, body, base, 0) {
                     Some(res) => {
                         let with_res = [
@@ -525,7 +527,8 @@ pub pure fn probe_contract_counterexample(
                 ConcBinding { name = p0, val = v0 },
                 ConcBinding { name = p1, val = v1 }
             ]
-            if check_all_requires_conc(arena, req_clauses, base) {
+            if check_all_requires_conc(arena, req_clauses, base)
+                && check_param_wheres_conc(arena, param_wheres, base) {
                 match eval_conc_stmts(arena, body, base, 0) {
                     Some(res) => {
                         let with_res = [
@@ -790,47 +793,8 @@ impl L0Verifier {
             }
         }
         if ok && oblig.where_expr.is_some() {
-            var w_env = env.empty_preserving_raw_flags()
-            var cni = 0
-            while cni < len(env.const_names) {
-                let cn = env.const_names[cni]
-                w_env.add_const_name(cn)
-                w_env.set(cn, env.get(cn))
-                w_env.record_var_type_tags(cn, true, true, false, false)
-                cni = v_inc(cni)
-            }
-            w_env.set("self", val_iv)
-            w_env.record_var_type_tags("self", true, true, false, false)
-            let val_p = if val_eid.is_some() {
-                self.eval_expr_parity(arena, val_eid, env, types, 0)
-            } else if val_iv.is_point() {
-                Parity.from_const(val_iv.lo)
-            } else {
-                env.get_parity(var_name)
-            }
-            w_env.record_parity("self", val_p)
-            if val_eid.is_some() {
-                match extract_ident_or_raw_in_env(arena, val_eid, env) {
-                    Some(vk) => {
-                        var ni = 0
-                        while ni < len(env.ne_consts) {
-                            if env.ne_consts[ni].name == vk { w_env.add_ne_const("self", env.ne_consts[ni].val) }
-                            ni = v_inc(ni)
-                        }
-                    }
-                    None => {}
-                }
-            }
-            let wres = self.verify_pred_expr(
-                arena,
-                oblig.where_expr,
-                true,
-                w_env,
-                syntax.ExprId.none(),
-                Interval.top(),
-                false,
-                types,
-                0
+            let wres = self.verify_ag_where_on_expr(
+                arena, oblig.where_expr, var_name, val_eid, val_iv, env, types, 0
             )
             if wres.status.tag() == ClauseStatus.Proved.tag() {
                 self.add_proof(wres.tier, label ++ " `where` proved", sp)
@@ -1425,6 +1389,40 @@ impl L0Verifier {
                         return Some(
                             if is_eq { AtomicCheckRes.refuted("modulo-2 remainder cannot equal constant") }
                             else { AtomicCheckRes.proved(ProofTier.TierL0Interval, "modulo-2 remainder cannot equal constant", false) }
+                        )
+                    }
+                    let t_iv = if allow_result && expr_is_ident_named(arena, mn.lhs, "result") {
+                        env.get("result")
+                    } else {
+                        match expr_to_lin(arena, target_eid, env, None, false, 0) {
+                            Some(tl) => tl.eval_interval(env)
+                            None => Interval.top()
+                        }
+                    }
+                    if !t_iv.empty && r == 1 && t_iv.lo >= 0 {
+                        return Some(
+                            if is_eq {
+                                AtomicCheckRes.proved(
+                                    ProofTier.TierL0Interval,
+                                    "non-negative odd parity proves % 2 == 1",
+                                    false
+                                )
+                            } else {
+                                AtomicCheckRes.refuted("non-negative odd parity refutes % 2 != 1")
+                            }
+                        )
+                    }
+                    if !t_iv.empty && r == -1 && t_iv.hi <= 0 {
+                        return Some(
+                            if is_eq {
+                                AtomicCheckRes.proved(
+                                    ProofTier.TierL0Interval,
+                                    "non-positive odd parity proves % 2 == -1",
+                                    false
+                                )
+                            } else {
+                                AtomicCheckRes.refuted("non-positive odd parity refutes % 2 != -1")
+                            }
                         )
                     }
                 }

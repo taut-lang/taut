@@ -179,6 +179,9 @@ impl L0Verifier {
                 }
                 var res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
                 if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() && !self.in_wrapping && !res_iv.empty {
+                    if !a.empty && a.lo >= 0 && sub_is_same_var_pos_rem(arena, en.lhs, en.rhs, env) {
+                        res_iv = res_iv.refine_ge(0)
+                    }
                     match extract_ident_or_raw_in_env(arena, en.lhs, env) {
                         Some(lk) => match extract_ident_or_raw_in_env(arena, en.rhs, env) {
                             Some(rk) => {

@@ -846,6 +846,7 @@ pub pure fn project_assumed_disjs_to_call_env(
                                         polarity = ad.polarity
                                         subst_names = []
                                         subst_exprs = []
+                                        self_var = ""
                                         vars = [pnames[pi]]
                                         has_unknown = false
                                 })
@@ -890,6 +891,41 @@ pub pure fn project_assumed_disjs_to_call_env(
                     }
                 }
                 None => {}
+            }
+        } else if !ad.has_unknown && !ad.self_var.is_empty() {
+            let src_k = ad.self_var
+            let src_root = key_root_ident(src_k)
+            var pi = 0
+            while pi < len(arg_keys) && pi < len(pnames) {
+                let ak = arg_keys[pi]
+                let matches_direct = !ak.is_empty() && ak == src_k
+                let matches_sym = if !ak.is_empty() && !matches_direct {
+                    match env.get_sym_lin(ak) {
+                        Some(sl) => match sl.single_term() {
+                            Some(t) => t.coeff == 1 && sl.const_val == 0
+                                && (t.name == src_k
+                                || (t.name == "old(" ++ src_k ++ ")"
+                                    && !env.is_path_mutated(src_root, src_k)))
+                            None => false
+                        }
+                        None => false
+                    }
+                } else {
+                    false
+                }
+                if matches_direct || matches_sym {
+                    call_env.ext.assumed_disjs.push(AssumedDisj {
+                            expr = ad.expr
+                            polarity = ad.polarity
+                            subst_names = []
+                            subst_exprs = []
+                            self_var = pnames[pi]
+                            vars = [pnames[pi]]
+                            has_unknown = false
+                    })
+                    break
+                }
+                pi = v_inc(pi)
             }
         }
         ai = v_inc(ai)

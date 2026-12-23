@@ -400,10 +400,15 @@ impl L0Verifier {
         types TypeTable
     ) Interval {
         let prev = self.suppress_diags
+        let prev_g = self.in_ghost
+        let prev_t = self.active_may_trap
         self.suppress_diags = true
+        self.in_ghost = true
         var tmp_env = env.clone_env()
         let iv = self.eval_expr(arena, eid, tmp_env, types, 0)
         self.suppress_diags = prev
+        self.in_ghost = prev_g
+        self.active_may_trap = prev_t
         iv
     }
 
@@ -415,9 +420,14 @@ impl L0Verifier {
         types TypeTable
     ) Interval {
         let prev = self.suppress_diags
+        let prev_g = self.in_ghost
+        let prev_t = self.active_may_trap
         self.suppress_diags = true
+        self.in_ghost = true
         let iv = self.eval_expr(arena, eid, env, types, 0)
         self.suppress_diags = prev
+        self.in_ghost = prev_g
+        self.active_may_trap = prev_t
         iv
     }
 
@@ -751,7 +761,8 @@ impl L0Verifier {
         if lhs_is_res {
             match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
                 Some(c) => {
-                    return check_scalar_result_bound(ret_iv, op_tag, c)
+                    let sr = check_scalar_result_bound(ret_iv, op_tag, c)
+                    if sr.status.tag() != ClauseStatus.Unsupported.tag() { return sr }
                 }
                 None => {}
             }
@@ -764,7 +775,8 @@ impl L0Verifier {
                     else if op_tag == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLt.tag() }
                     else if op_tag == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLe.tag() }
                     else { op_tag }
-                    return check_scalar_result_bound(ret_iv, swapped, c)
+                    let sr = check_scalar_result_bound(ret_iv, swapped, c)
+                    if sr.status.tag() != ClauseStatus.Unsupported.tag() { return sr }
                 }
                 None => {}
             }
@@ -1332,25 +1344,10 @@ impl L0Verifier {
                     None => {}
                 }
                 if polarity {
-                    var nl_env = cur_env.clone_env()
-                    refine_env_from_cond_subst(arena, en.lhs, false, [], [], self.active_var_names, [], nl_env, 0)
-                    if nl_env.is_unreachable() {
-                        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "disjunction LHS holds", false)
-                    }
-                    let rb = self.verify_pred_expr(
-                        arena,
-                        en.rhs,
-                        true,
-                        nl_env,
-                        ret_eid,
-                        ret_iv,
-                        allow_result,
-                        types,
-                        v_inc(depth)
+                    let df = self.verify_disj_implication_fallback(
+                        arena, en.lhs, en.rhs, cur_env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
                     )
-                    if rb.status.tag() == ClauseStatus.Proved.tag() {
-                        return rb
-                    }
+                    if df.status.tag() == ClauseStatus.Proved.tag() { return df }
                 }
                 return direct
             }

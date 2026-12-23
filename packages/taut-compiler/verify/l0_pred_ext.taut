@@ -146,7 +146,7 @@ pub pure fn refine_env_from_cond_subst(
     inout env L0Env,
     depth Int
 ) {
-    if depth > 12 || !cond_id.is_some() {
+    if depth > 36 || !cond_id.is_some() {
         return
     }
     let eff_eid = resolve_subst_expr(arena, cond_id, snames, sexprs)
@@ -513,29 +513,17 @@ pub pure fn refine_env_from_cond_subst(
             None => {}
         }
     }
-    // Record sound multi-variable linear inequality fact strictly on proven integer domain!
+    // Record sound multi-variable/scaled linear inequality/equality facts strictly on proven integer domain!
     if both_int && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
-        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
+        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
+        || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
         match eval_subst_lin(arena, cn.lhs, eff_snames, eff_sexprs, env, 0) {
             Some(ll) => match eval_subst_lin(arena, cn.rhs, eff_snames, eff_sexprs, env, 0) {
-                Some(rl) => {
-                    let norm_opt = if op_tag == syntax.BinOpKind.BinLe.tag() {
-                        ll.sub(rl)
-                    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
-                        match ll.sub(rl) { Some(d) => d.add(LinExpr.constant(1)), None => None }
-                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
-                        rl.sub(ll)
-                    } else {
-                        match rl.sub(ll) { Some(d) => d.add(LinExpr.constant(1)), None => None }
+                Some(rl) => match ll.sub(rl) {
+                    Some(diff) => if len(diff.terms) >= 2 && diff.as_diff_pair().is_none() {
+                        diff.refine_general_cmp(op_tag, env)
                     }
-                    match norm_opt {
-                        Some(nf) => {
-                            if len(nf.terms) >= 3 {
-                                env.add_lin_le_fact(nf)
-                            }
-                        }
-                        None => {}
-                    }
+                    None => {}
                 }
                 None => {}
             }
@@ -975,9 +963,13 @@ impl L0Verifier {
                             ri = v_inc(ri)
                         }
                         b_env.ext.assumed_disjs = rest_ads
-                        refine_env_from_cond_subst(
-                            arena, branches[bi], ad.polarity, ad.subst_names, ad.subst_exprs, self.active_var_names, [], b_env, 0
-                        )
+                        if !ad.self_var.is_empty() {
+                            seed_self_where_into_env(arena, branches[bi], ad.self_var, b_env, 0)
+                        } else {
+                            refine_env_from_cond_subst(
+                                arena, branches[bi], ad.polarity, ad.subst_names, ad.subst_exprs, self.active_var_names, [], b_env, 0
+                            )
+                        }
                         if !b_env.is_unreachable() {
                             b_env.propagate_sym_lin_intervals()
                             let bres = if len(goal_snames) == 0 {

@@ -64,6 +64,7 @@ pub record L0Verifier {
     pub active_body         List[syntax.StmtId]
     pub active_ensures      List[syntax.ExprId]
     pub active_requires     List[syntax.ExprId]
+    pub active_param_wheres List[(Text, syntax.ExprId)]
     pub active_params       List[Text]
     pub active_all_params   List[Text]
     pub active_inout_params List[Text]
@@ -87,6 +88,8 @@ pub record L0Verifier {
     pub last_call_eid       syntax.ExprId
     pub last_call_lin       LinExpr
     pub trait_state         L0TraitState
+    pub max_z3_per_fn       Int
+    pub fn_metrics          List[FnVerifyMetric]
 }
 
 impl L0Verifier {
@@ -151,6 +154,7 @@ impl L0Verifier {
             active_body = []
             active_ensures = []
             active_requires = []
+            active_param_wheres = []
             active_params = []
             active_all_params = []
             active_inout_params = []
@@ -174,7 +178,13 @@ impl L0Verifier {
             last_call_eid = syntax.ExprId.none()
             last_call_lin = LinExpr.constant(0)
             trait_state = L0TraitState.new()
+            max_z3_per_fn = 0
+            fn_metrics = []
         }
+    }
+
+    pub pure fn with_max_z3_per_fn(inout self, limit Int) {
+        self.max_z3_per_fn = if limit < 0 { 0 } else { limit }
     }
 
     pub pure fn with_target_ptr_width(inout self, bits Int) {
@@ -655,6 +665,7 @@ impl L0Verifier {
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
+        self.active_param_wheres = []
         var tpi = 0
         while tpi < len(d.type_params) {
             let tp = d.type_params[tpi]
@@ -751,9 +762,6 @@ impl L0Verifier {
             }
             self.check_param_default_decl_site(arena, d, pi, p, env, types)
             env.set(p.name, piv)
-            self.seed_param_inline_where(arena, p, all_params, env)
-            self.seed_param_ag_where(arena, p.name, p.ty, types, env)
-            self.seed_list_elem_float_oblig(arena, p.name, p.ty, env, types)
             let p_direct_list = raw_ty_name == "List"
                 && types.find_distinct("List").is_none()
                 && types.find_record("List").is_none()
@@ -797,6 +805,12 @@ impl L0Verifier {
                 || (p_is_list && is_scalar_int_type_head(p_resolved_elem, types))
             let p_is_non_int = pty.kind.is_float_scalar() || list_has_text(self.active_non_refl, p.name)
             env.record_var_type_tags(p.name, p_is_int, p_is_i64, p_is_int_arr, p_is_non_int)
+            self.seed_param_inline_where(arena, p, all_params, env)
+            if p.where_expr.is_some() { self.active_param_wheres.push((p.name, p.where_expr)) }
+            self.seed_param_ag_where(arena, p.name, p.ty, types, env)
+            let p_ag_ob = ag_oblig_for_ast_type(arena, p.ty, types, self.ptr_width_bits, 0)
+            if p_ag_ob.where_expr.is_some() { self.active_param_wheres.push((p.name, p_ag_ob.where_expr)) }
+            self.seed_list_elem_float_oblig(arena, p.name, p.ty, env, types)
             if !effective_tn.is_empty() {
                 let rec_tn = unwrap_underlying_int_head_name(arena, types, effective_tn, 0)
                 match types.find_record(rec_tn) {
@@ -980,6 +994,10 @@ impl L0Verifier {
             }
             self.apply_last_call_rels_to_target(eff_tail_eid, "$result", exit_env)
             let ens_env = if tail_is_branching { pre_tail_env } else { exit_env }
+            let ret_ag_env = if tail_is_branching && len(env.defers) == 0 { pre_tail_env } else { exit_env }
+            let prev_ghost_ens = self.in_ghost
+            let prev_trap_ens = self.active_may_trap
+            self.in_ghost = true
             self.check_return_ag_boundary(
                 arena,
                 d.name,
@@ -987,7 +1005,7 @@ impl L0Verifier {
                 ret_bounds,
                 res_iv,
                 eff_tail_eid,
-                exit_env,
+                ret_ag_env,
                 types,
                 d.span
             )
@@ -1009,6 +1027,8 @@ impl L0Verifier {
                 )
                 ei = v_inc(ei)
             }
+            self.in_ghost = prev_ghost_ens
+            self.active_may_trap = prev_trap_ens
         }
 
         let qualified_fn = if self.active_self_ty.is_empty() {
@@ -1024,6 +1044,7 @@ impl L0Verifier {
             self.fn_safety_summaries.push(
                 FnSafetySummary.from_slices(qualified_fn, self.proofs, fn_proof_start, self.diagnostics, fn_diag_start)
             )
+            self.record_fn_verify_metric(qualified_fn, fn_proof_start, fn_diag_start, fn_unsup_start, d.span)
             if len(ens_clauses) > 0 && len(self.diagnostics) == fn_diag_start
                 && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start
                 && !list_has_text(self.verified_ensures_fns, qualified_fn) {
@@ -1043,6 +1064,7 @@ impl L0Verifier {
         self.active_body = []
         self.active_ensures = []
         self.active_requires = []
+        self.active_param_wheres = []
         self.active_params = []
         self.active_all_params = []
         self.active_inout_params = []
@@ -1060,6 +1082,7 @@ impl L0Verifier {
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
+        self.active_param_wheres = []
     }
 
     pure fn lookup_active_fn_inouts(self, name Text) Option[List[Bool]] {

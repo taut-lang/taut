@@ -133,7 +133,12 @@ pub pure fn refine_env_from_cond(
                         }
                         env.set(lname, cur.intersect(Interval.point(c)))
                     }
-                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(lname, c) }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                        env.add_ne_const(lname, c)
+                        let next_ne = cur.refine_ne(c)
+                        env.set(lname, next_ne)
+                        if next_ne.empty { env.unreachable = true }
+                    }
                     // Propagate refined bounds on `lname` to any container with `lname == len(arr)`
                     let refined_l = env.get(lname)
                     var eqi = 0
@@ -251,7 +256,12 @@ pub pure fn refine_env_from_cond(
                         }
                         env.set(rname, cur.intersect(Interval.point(c)))
                     }
-                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(rname, c) }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                        env.add_ne_const(rname, c)
+                        let next_ne = cur.refine_ne(c)
+                        env.set(rname, next_ne)
+                        if next_ne.empty { env.unreachable = true }
+                    }
                     let refined_r = env.get(rname)
                     var eqi = 0
                     while eqi < len(env.eq_len) {

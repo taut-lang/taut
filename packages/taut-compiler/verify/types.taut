@@ -18,37 +18,17 @@ pub const VERIFY_MAX_DEPTH Int = 48
 pub pure fn v_inc(i Int) Int
     ensures result >= 0
 {
-    if i < 0 {
-        0
-    } else if i < VERIFY_I64_MAX {
-        i + 1
-    } else {
-        i
-    }
+    if i < 0 { 0 } else if i < VERIFY_I64_MAX { i + 1 } else { i }
 }
 
 /// Safe signed 64-bit integer division (`b != 0`, `I64_MIN / -1` guarded).
 pub pure fn safe_i64_div(a Int, b Int) Int {
-    if b >= 1 {
-        a / b
-    } else if b <= -2 {
-        a / b
-    } else if b == -1 {
-        if a > VERIFY_I64_MIN { 0 - a } else { a }
-    } else {
-        0
-    }
+    if b >= 1 || b <= -2 { a / b } else if b == -1 { if a > VERIFY_I64_MIN { 0 - a } else { a } } else { 0 }
 }
 
 /// Safe signed 64-bit integer remainder (`b != 0`, `I64_MIN % -1` guarded).
 pub pure fn safe_i64_rem(a Int, b Int) Int {
-    if b >= 1 {
-        a % b
-    } else if b <= -2 {
-        a % b
-    } else {
-        0
-    }
+    if b >= 1 || b <= -2 { a % b } else { 0 }
 }
 
 /// Checked non-negative decrement bounded below by 0.
@@ -318,6 +298,8 @@ pub enum DiagCode {
     E0884 = 24
     E0885 = 25
     E0886 = 26
+    E0860 = 27
+    E0796 = 28
 }
 
 impl DiagCode {
@@ -350,6 +332,8 @@ impl DiagCode {
             E0884 => "E0884"
             E0885 => "E0885"
             E0886 => "E0886"
+            E0860 => "E0860"
+            E0796 => "E0796"
         }
     }
 }
@@ -1256,6 +1240,7 @@ pub record VerifiedHir {
     pub effects             List[FnEffectSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub fn_safety           List[FnSafetySummary]
+    pub fn_metrics          List[FnVerifyMetric]
     pub trait_laws          TraitLawRegistry
     pub expr_ty_map         List[Int]
     pub expr_ty_indexed_len Int
@@ -1273,6 +1258,7 @@ impl VerifiedHir {
             effects = []
             private_summaries = []
             fn_safety = []
+            fn_metrics = []
             trait_laws = TraitLawRegistry.new()
             expr_ty_map = []
             expr_ty_indexed_len = 0

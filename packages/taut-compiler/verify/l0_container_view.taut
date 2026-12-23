@@ -1113,11 +1113,27 @@ impl L0Verifier {
         }
         // Case B: Refine current exit env with antecedent `ant_eid` first (fast path!).
         var exit_assumed = env.clone_env()
+        if allow_result {
+            exit_assumed.set("result", ret_iv)
+            let ret_u = unwrap_underlying_int_head_name(arena, types, self.active_ret_ty_name, 0)
+            if is_scalar_int_type_head(ret_u, types) || is_scalar_int_type_head(self.active_ret_ty_name, types)
+                || is_repr_unit_enum_name(self.active_ret_ty_name, types) {
+                exit_assumed.record_var_type_tags("result", true, false, false, false)
+            }
+        }
         refine_env_from_cond_subst(arena, ant_eid, ant_pol, [], [], self.active_var_names, [], exit_assumed, 0)
         if exit_assumed.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication on path", false)
         }
-        var eff_ret_iv = ret_iv
+        var eff_ret_iv = if allow_result { ret_iv.intersect(exit_assumed.get("result")) } else { ret_iv }
+        if allow_result && ret_eid.is_some()
+            && !self.expr_mentions_mutated_param(arena, ret_eid, exit_assumed)
+            && !self.expr_has_any_mutated_var(arena, ret_eid, exit_assumed) {
+            eff_ret_iv = eff_ret_iv.intersect(self.eval_expr_silent(arena, ret_eid, exit_assumed, types))
+        }
+        if allow_result && eff_ret_iv.empty {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication on path", false)
+        }
         if allow_result && ret_eid.is_some() && depth < 6 {
             if is_repr_unit_enum_name(self.active_ret_ty_name, types) {
                 exit_assumed.record_var_type_tags("result", true, false, false, false)
@@ -1146,7 +1162,7 @@ impl L0Verifier {
             true,
             exit_assumed,
             ret_eid,
-            ret_iv,
+            eff_ret_iv,
             allow_result,
             types,
             v_inc(depth)
@@ -1179,6 +1195,65 @@ impl L0Verifier {
             }
         }
         fast
+    }
+
+    /// Classical disjunction-to-implication fallback for `lhs || rhs` under positive polarity:
+    /// routes `(!P) || Q` and `Q || (!P)` through `verify_implication_parts`, and tightens
+    /// `result` intervals when assuming `!lhs => rhs`.
+    pub pure fn verify_disj_implication_fallback(
+        inout self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        cur_env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        match arena_get_expr(arena, lhs_eid) {
+            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                && ln.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                let imp_l = self.verify_implication_parts(
+                    arena, ln.lhs, true, rhs_eid, cur_env, ret_eid, ret_iv, allow_result, types, depth
+                )
+                if imp_l.status.tag() == ClauseStatus.Proved.tag() { return imp_l }
+            }
+            None => {}
+        }
+        match arena_get_expr(arena, rhs_eid) {
+            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                && rn.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                let imp_r = self.verify_implication_parts(
+                    arena, rn.lhs, true, lhs_eid, cur_env, ret_eid, ret_iv, allow_result, types, depth
+                )
+                if imp_r.status.tag() == ClauseStatus.Proved.tag() { return imp_r }
+            }
+            None => {}
+        }
+        var nl_env = cur_env.clone_env()
+        if allow_result {
+            nl_env.set("result", ret_iv)
+            let ru = unwrap_underlying_int_head_name(arena, types, self.active_ret_ty_name, 0)
+            if is_scalar_int_type_head(ru, types) || is_scalar_int_type_head(self.active_ret_ty_name, types) {
+                nl_env.record_var_type_tags("result", true, false, false, false)
+            }
+        }
+        refine_env_from_cond_subst(arena, lhs_eid, false, [], [], self.active_var_names, [], nl_env, 0)
+        if nl_env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "disjunction LHS holds", false)
+        }
+        var nl_ret_iv = if allow_result { ret_iv.intersect(nl_env.get("result")) } else { ret_iv }
+        if allow_result && ret_eid.is_some()
+            && !self.expr_mentions_mutated_param(arena, ret_eid, nl_env)
+            && !self.expr_has_any_mutated_var(arena, ret_eid, nl_env) {
+            nl_ret_iv = nl_ret_iv.intersect(self.eval_expr_silent(arena, ret_eid, nl_env, types))
+        }
+        if allow_result && nl_ret_iv.empty {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "disjunction LHS holds", false)
+        }
+        self.verify_pred_expr(arena, rhs_eid, true, nl_env, ret_eid, nl_ret_iv, allow_result, types, depth)
     }
 
     /// Seeds record field tags, nominal domains, and verified `where` invariants onto a fresh

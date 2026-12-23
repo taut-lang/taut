@@ -405,6 +405,9 @@ impl L0Verifier {
                         None => {}
                     }
                 } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && in_e.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+                    if !self.in_wrapping { seed_rem_binding(arena, name, in_e, env) }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && in_e.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
                     // Record `ModZeroFact` and alignment bounds `x <= ((x + d - 1) / d) * d <= x + d - 1`!
                     var mult_d = 0
