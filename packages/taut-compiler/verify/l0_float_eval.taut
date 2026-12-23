@@ -985,6 +985,14 @@ impl L0Verifier {
             return FloatValFact.unknown(op_fmt)
         }
         if op.tag() == syntax.BinOpKind.BinDiv.tag() {
+            // IEEE-754 exact rule: nonzero finite / 0.0 == ±Inf (NonNaN, NOT Finite!).
+            // 0.0 / 0.0 == NaN (NOT NonNaN, NOT Finite!).
+            if fa.is_finite_in(op_fmt) && fa.iv.pos_min_abs().is_some() && fb.iv.is_exact_zero() {
+                return FloatValFact {
+                    is_finite_f32 = false, is_finite_f64 = false, is_non_nan = true,
+                    fmt = op_fmt, iv = FloatInterval.top(), is_lit_overflow = false, detail = ""
+                }
+            }
             // Sound IEEE-754 division requires finite numerator AND strictly positive denominator lower bound!
             if fa.is_finite_in(op_fmt) && fb.is_non_nan {
                 match fb.iv.pos_min_abs() {

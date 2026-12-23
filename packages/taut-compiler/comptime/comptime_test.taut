@@ -1135,3 +1135,435 @@ pub pure fn c99_name(ty AbiType) Text {
         }
     }
 }
+
+@test
+fn test_wave_l1b_comptime_dependent_defaults_eval_order_and_kwonly_parity() {
+    let src = """
+comptime fn dep(a Int, b Int = a, c Int = b + 1) Int {
+    a * 100 + b * 10 + c
+}
+comptime fn kw_scale(a Int, *, factor Int = 2) Int {
+    a * factor
+}
+comptime fn mark(inout log List[Int], tag Int) Int {
+    log.push(tag)
+    tag
+}
+comptime fn combine(a Int, b Int) Int {
+    a * 10 + b
+}
+comptime fn bump_pair(inout a Int, inout b Int) Int {
+    a = a + 1
+    b = b + 10
+    a + b
+}
+comptime {
+    let a = 999
+    let r_trail = dep(7)
+    let r_gap = dep(7, c = 9)
+    let r_kw_def = kw_scale(5)
+    let r_kw_named = kw_scale(5, factor = 3)
+    var log List[Int] = []
+    let r_order_val = combine(b = mark(log, 2), a = mark(log, 1))
+    let r_log0 = log[0]
+    let r_log1 = log[1]
+    var x = 10
+    var y = 20
+    let r_io = bump_pair(b = y, a = x)
+    let r_x = x
+    let r_y = y
+    quote items {
+        pub const CT_DEP_TRAIL Int = unquote(r_trail)
+        pub const CT_DEP_GAP Int = unquote(r_gap)
+        pub const CT_KW_DEF Int = unquote(r_kw_def)
+        pub const CT_KW_NAMED Int = unquote(r_kw_named)
+        pub const CT_ORDER_VAL Int = unquote(r_order_val)
+        pub const CT_LOG0 Int = unquote(r_log0)
+        pub const CT_LOG1 Int = unquote(r_log1)
+        pub const CT_IO_SUM Int = unquote(r_io)
+        pub const CT_IO_X Int = unquote(r_x)
+        pub const CT_IO_Y Int = unquote(r_y)
+    }
+}
+"""
+    match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(exp) => {
+            testing.assert_true(exp.contains("pub const CT_DEP_TRAIL Int = 778"), "dep(7) == 778: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_DEP_GAP Int = 779"), "dep(7, c = 9) == 779 (callee_env parity, not caller a=999!): " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_KW_DEF Int = 10"), "kw_scale(5) == 10: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_KW_NAMED Int = 15"), "kw_scale(5, factor = 3) == 15: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_ORDER_VAL Int = 12"), "combine(b=mark(2), a=mark(1)) receives (a=1, b=2) -> 12: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_LOG0 Int = 2"), "eval order first arg mark(2) ran first: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_LOG1 Int = 1"), "eval order second arg mark(1) ran second: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_IO_SUM Int = 41"), "bump_pair(b=y, a=x) sum == 41: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_IO_X Int = 11"), "inout writeback x == 11: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_IO_Y Int = 30"), "inout writeback y == 30: " ++ exp)
+        }
+        Err(e) => {
+            testing.assert_true(false, "wave l1b comptime parity failed: " ++ e.format("l1b_ct.taut"))
+        }
+    }
+
+    // Negative control: positional argument into `, *,` keyword-only parameter MUST fail at comptime!
+    let bad_kw = "comptime fn kw(a Int, *, b Int = 1) Int { a + b }\ncomptime { let v = kw(1, 2); quote items { pub const K Int = unquote(v) } }\n"
+    testing.assert_true(ComptimeExpander.expand_source(bad_kw).is_err(), "comptime MUST reject positional arg into `, *,` param")
+}
+
+// =========================================================================
+// v0.8.0 Deliverable 1: `expand_fmt` preserves `ParamNode.where_expr`
+// (fixing `pivot/abi/core.taut`) & canonical D-85 formatting (`==>`,
+// `forall`/`exists { ... }`, `proof { ... }`, `assert P by { ... }`)
+// =========================================================================
+
+@test
+fn test_v08_expand_fmt_preserves_param_where_expr_and_d85_syntax() {
+    // Mirrors `pivot/abi/core.taut`: nested `@ffi.repr(C)` layout constants + inline `where` params!
+    let pivot_src = """
+@ffi.repr(C)
+pub record PyObjectHdr {
+    ob_tid        Int64
+    ob_ref_local  UInt32
+    ob_mutex      UInt32
+    ob_ref_shared Int64
+    ob_type       Int64
+    ob_meta       Int64
+}
+
+@ffi.repr(C)
+pub record PyVarObjectHdr {
+    base    PyObjectHdr
+    ob_size Int64
+}
+
+pub const ABI_PY_OBJ_HDR_SIZE Int = PyObjectHdr.type.size
+pub const ABI_PY_VAR_HDR_SIZE Int = PyVarObjectHdr.type.size
+pub const ABI_OFF_OB_MUTEX    Int = PyObjectHdr.type.offset_of(ob_mutex)
+pub const ABI_OFF_OB_SIZE     Int = PyVarObjectHdr.type.offset_of(ob_size)
+
+pub pure fn clamped_window(
+    x Int where x > 0 && x <= 1024,
+    limit Int where self > 0 && self <= PyObjectHdr.type.size = 40
+) Int
+    ensures result >= 0
+{
+    if x < limit { x } else { limit }
+}
+
+pub pure fn documented_param_where(
+    /// Biased local refcount
+    local_rc Int where 0 <= self && self <= 1073741823,
+    /// Signed shared refcount
+    shared_cnt Int where -1073741824 <= self && self <= 1073741823 = 0
+) Int
+    ensures result == local_rc + shared_cnt
+{
+    local_rc + shared_cnt
+}
+"""
+    let pivot_out = assert_expand_and_reparse(
+        pivot_src,
+        [
+            "pub const ABI_PY_OBJ_HDR_SIZE Int = 40",
+            "pub const ABI_PY_VAR_HDR_SIZE Int = 48",
+            "pub const ABI_OFF_OB_MUTEX Int = 12",
+            "pub const ABI_OFF_OB_SIZE Int = 40",
+            "x Int where ((x > 0) && (x <= 1024))",
+            "limit Int where ((self > 0) && (self <= 40)) = 40",
+            "local_rc Int where ((0 <= self) && (self <= 1073741823))",
+            "shared_cnt Int where ((-1073741824 <= self) && (self <= 1073741823)) = 0"
+        ]
+    )
+    // Verify `where` is emitted strictly BEFORE `= <def_expr>` on both single-line and documented params
+    testing.assert_true(!pivot_out.contains("= 40 where"), "where must precede default expr")
+    testing.assert_true(!pivot_out.contains("= 0 where"), "where must precede default expr on doc param")
+
+    // Negative control: comptime block inside `ParamNode.where_expr` MUST NOT read shadowed runtime parameter!
+    assert_expand_err_kind(
+        "const x Int = 99\npub pure fn bad(x Int where x <= comptime { x }) Int { x }\n",
+        ComptimeErrKind.ErrEval,
+        "runtime param inside ParamNode.where_expr must fail closed"
+    )
+
+    // Canonical D-85 quantifiers (`forall`/`exists { ... }`), `==>`, `proof { ... }`, `assert P by { ... }`
+    let d85_src = """
+pub pure fn helper(n Int) Int { n + 1 }
+
+pub pure fn d85_roundtrip(xs List[Int], n Int where n >= 0 && n <= len(xs)) Bool
+    requires forall i in 0..n { xs[i] >= 0 }
+    ensures n > 0 ==> exists k in 0..n { xs[k] >= 0 }
+{
+    proof {
+        reveal(helper)
+        assert n >= 0
+    }
+    assert (n > 0 ==> helper(n) > 1) by {
+        reveal(helper)
+        assert helper(n) == n + 1
+    }
+    true
+}
+"""
+    let d85_out = assert_expand_and_reparse(
+        d85_src,
+        [
+            "n Int where ((n >= 0) && (n <= len(xs)))",
+            "requires forall i in 0..n { (xs[i] >= 0) }",
+            "ensures (n > 0) ==> exists k in 0..n { (xs[k] >= 0) }",
+            "proof {",
+            "reveal(helper)",
+            "assert (n >= 0)",
+            "assert (n > 0) ==> (helper(n) > 1) by {"
+        ]
+    )
+    testing.assert_true(!d85_out.contains("forall i in 0..n =>"), "quantifier must emit canonical block form, not =>")
+    testing.assert_true(!d85_out.contains("(n > 0) => "), "implication must emit canonical ==>, not =>")
+}
+
+// =========================================================================
+// v0.8.0 Deliverable 2: 32-Bit Cross-Target `@target` Metadata & Target-Width
+// `USize`/`ISize`/`Ptr[T]`/`MutPtr[T]`/`CStr` `T.type.{size,align,offset_of}`
+// =========================================================================
+
+@test
+fn test_v08_target32_metadata_and_pointer_width_layouts() {
+    // 1. Verify `ComptimeTarget.parse` across 32-bit MCU/Wasm32 & 64-bit hosted/bare-metal profiles
+    let t_rv32 = match ComptimeTarget.parse("riscv32imac") {
+        Ok(t) => t
+        Err(e) => {
+            testing.assert_true(false, "riscv32imac parse failed: " ++ e.format("target"))
+            ComptimeTarget.host_default()
+        }
+    }
+    testing.assert_true(
+        t_rv32.arch == "riscv32" && t_rv32.os == "none" && t_rv32.ptr_bytes == 4 && t_rv32.pointer_width == 32
+        && t_rv32.endian == "little" && t_rv32.freestanding,
+        "riscv32imac target metadata mismatch"
+    )
+
+    let t_m4 = match ComptimeTarget.parse("thumbv7em") {
+        Ok(t) => t
+        Err(e) => {
+            testing.assert_true(false, "thumbv7em parse failed: " ++ e.format("target"))
+            ComptimeTarget.host_default()
+        }
+    }
+    testing.assert_true(
+        t_m4.arch == "arm32" && t_m4.os == "none" && t_m4.ptr_bytes == 4 && t_m4.pointer_width == 32
+        && t_m4.endian == "little" && t_m4.freestanding,
+        "thumbv7em target metadata mismatch"
+    )
+    testing.assert_true(ComptimeTarget.parse("cortex-m4").is_ok(), "cortex-m4 supported")
+    testing.assert_true(ComptimeTarget.parse("thumbv7m").is_ok(), "thumbv7m supported")
+    testing.assert_true(ComptimeTarget.parse("arm32").is_ok(), "arm32 supported")
+
+    let t_xt = match ComptimeTarget.parse("xtensa") {
+        Ok(t) => t
+        Err(_) => ComptimeTarget.host_default()
+    }
+    testing.assert_true(t_xt.arch == "xtensa" && t_xt.os == "none" && t_xt.ptr_bytes == 4 && t_xt.pointer_width == 32, "xtensa 32-bit")
+
+    let t_w32 = match ComptimeTarget.parse("wasm32") {
+        Ok(t) => t
+        Err(_) => ComptimeTarget.host_default()
+    }
+    testing.assert_true(t_w32.arch == "wasm32" && t_w32.ptr_bytes == 4 && t_w32.pointer_width == 32, "wasm32 32-bit")
+
+    let t_rv64 = match ComptimeTarget.parse("riscv64-none") {
+        Ok(t) => t
+        Err(_) => ComptimeTarget.host_default()
+    }
+    testing.assert_true(
+        t_rv64.arch == "riscv64" && t_rv64.os == "none" && t_rv64.ptr_bytes == 8 && t_rv64.pointer_width == 64
+        && t_rv64.freestanding,
+        "riscv64-none 64-bit freestanding"
+    )
+
+    let t_mac = match ComptimeTarget.parse("aarch64-macos") {
+        Ok(t) => t
+        Err(_) => ComptimeTarget.host_default()
+    }
+    testing.assert_true(
+        t_mac.arch == "aarch64" && t_mac.os == "macos" && t_mac.ptr_bytes == 8 && t_mac.pointer_width == 64
+        && !t_mac.freestanding,
+        "aarch64-macos 64-bit hosted"
+    )
+    // All remaining 64-bit targets parse cleanly
+    let targets64 = [
+        "x86_64-macos", "aarch64-linux", "x86_64-linux", "riscv64-linux",
+        "aarch64-none", "x86_64-windows", "aarch64-windows"
+    ]
+    var ti64 = 0
+    while ti64 < len(targets64) {
+        match ComptimeTarget.parse(targets64[ti64]) {
+            Ok(t) => { testing.assert_true(t.ptr_bytes == 8 && t.pointer_width == 64, "64-bit target " ++ targets64[ti64]) }
+            Err(e) => { testing.assert_true(false, "failed to parse " ++ targets64[ti64] ++ ": " ++ e.message) }
+        }
+        ti64 = ct_step_inc(ti64)
+    }
+
+    // 2. End-to-end `@target(...)`, `target_*()` builtins, `USize`/`ISize`/`Ptr`/`MutPtr`/`CStr`,
+    //    and nominal `PhysAddr = USize` record layout parity across 32-bit vs 64-bit targets!
+    let keel_src = """
+pub type PhysAddr = USize
+
+@ffi.repr(C)
+pub record McuFrame {
+    tag  UInt8
+    addr PhysAddr
+    ptr  Ptr[UInt8]
+    mptr MutPtr[UInt64]
+    diff ISize
+    name CStr
+}
+
+@target(target_pointer_width = 32)
+pub const CANON_ADDR_MAX USize = 0xFFFFFFFFusize
+@target(target_pointer_width = 64)
+pub const CANON_ADDR_MAX USize = 0x0000FFFFFFFFFFFFusize
+
+@target(os = "freestanding", arch = "riscv32")
+pub const ARCH_TAG Text = "rv32-mcu"
+@target(os = "freestanding", arch = "arm")
+pub const ARCH_TAG Text = "cortex-m"
+@target(arch = "wasm32")
+pub const ARCH_TAG Text = "wasm32-guest"
+@target(os = "freestanding", arch = "riscv64")
+pub const ARCH_TAG Text = "rv64-bare"
+@target(os = "macos", arch = "aarch64")
+pub const ARCH_TAG Text = "darwin-arm64"
+
+@target(not(freestanding))
+pub const IS_HOSTED Bool = true
+@target(freestanding)
+pub const IS_HOSTED Bool = false
+
+pub const USIZE_SZ   Int  = USize.type.size
+pub const ISIZE_SZ   Int  = ISize.type.size
+pub const PTR_SZ     Int  = Ptr[UInt8].type.size
+pub const MPTR_SZ    Int  = MutPtr[UInt64].type.size
+pub const CSTR_SZ    Int  = CStr.type.size
+pub const PADDR_SZ   Int  = PhysAddr.type.size
+pub const FRAME_SZ   Int  = McuFrame.type.size
+pub const FRAME_AL   Int  = McuFrame.type.align
+pub const OFF_ADDR   Int  = McuFrame.type.offset_of(addr)
+pub const OFF_PTR    Int  = McuFrame.type.offset_of(ptr)
+pub const OFF_MPTR   Int  = McuFrame.type.offset_of(mptr)
+pub const OFF_DIFF   Int  = McuFrame.type.offset_of(diff)
+pub const OFF_NAME   Int  = McuFrame.type.offset_of(name)
+pub const CT_ARCH    Text = comptime { target_info().arch }
+pub const CT_OS      Text = comptime { target_info().os }
+pub const CT_PB      Int  = comptime { target_ptr_bytes() }
+pub const CT_PW      Int  = comptime { target_pointer_width() }
+pub const CT_END     Text = comptime { target_endian() }
+pub const CT_FREE    Bool = comptime { target_is_freestanding() }
+pub const CAST_4G_OK Bool = comptime { 4294967296.as?(USize).is_some() }
+"""
+    // Verify 32-bit targets: `riscv32imac`, `thumbv7em`, `wasm32`
+    let rv32_out = match expand_program_to_source_for_target(keel_src, "riscv32imac", ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "riscv32imac expansion failed: " ++ e.format("keel.taut"))
+            ""
+        }
+    }
+    testing.assert_true(rv32_out.contains("pub const CANON_ADDR_MAX USize = 0xFFFFFFFFusize"), "rv32 @target(target_pointer_width = 32): " ++ rv32_out)
+    testing.assert_true(!rv32_out.contains("0x0000FFFFFFFFFFFFusize"), "rv32 must filter out 64-bit const")
+    testing.assert_true(rv32_out.contains("pub const ARCH_TAG Text = \"rv32-mcu\""), "rv32 arch tag")
+    testing.assert_true(rv32_out.contains("pub const IS_HOSTED Bool = false"), "rv32 freestanding")
+    testing.assert_true(rv32_out.contains("pub const USIZE_SZ Int = 4"), "rv32 USize.type.size == 4")
+    testing.assert_true(rv32_out.contains("pub const ISIZE_SZ Int = 4"), "rv32 ISize.type.size == 4")
+    testing.assert_true(rv32_out.contains("pub const PTR_SZ Int = 4"), "rv32 Ptr[UInt8].type.size == 4")
+    testing.assert_true(rv32_out.contains("pub const MPTR_SZ Int = 4"), "rv32 MutPtr[UInt64].type.size == 4")
+    testing.assert_true(rv32_out.contains("pub const CSTR_SZ Int = 4"), "rv32 CStr.type.size == 4")
+    testing.assert_true(rv32_out.contains("pub const PADDR_SZ Int = 4"), "rv32 PhysAddr.type.size == 4")
+    testing.assert_true(rv32_out.contains("pub const FRAME_SZ Int = 24"), "rv32 McuFrame.type.size == 24 (1+3pad+5*4)")
+    testing.assert_true(rv32_out.contains("pub const FRAME_AL Int = 4"), "rv32 McuFrame.type.align == 4")
+    testing.assert_true(rv32_out.contains("pub const OFF_ADDR Int = 4"), "rv32 offset_of(addr) == 4")
+    testing.assert_true(rv32_out.contains("pub const OFF_PTR Int = 8"), "rv32 offset_of(ptr) == 8")
+    testing.assert_true(rv32_out.contains("pub const OFF_MPTR Int = 12"), "rv32 offset_of(mptr) == 12")
+    testing.assert_true(rv32_out.contains("pub const OFF_DIFF Int = 16"), "rv32 offset_of(diff) == 16")
+    testing.assert_true(rv32_out.contains("pub const OFF_NAME Int = 20"), "rv32 offset_of(name) == 20")
+    testing.assert_true(rv32_out.contains("pub const CT_ARCH Text = \"riscv32\""), "rv32 target_info().arch")
+    testing.assert_true(rv32_out.contains("pub const CT_OS Text = \"none\""), "rv32 target_info().os")
+    testing.assert_true(rv32_out.contains("pub const CT_PB Int = 4"), "rv32 target_ptr_bytes()")
+    testing.assert_true(rv32_out.contains("pub const CT_PW Int = 32"), "rv32 target_pointer_width()")
+    testing.assert_true(rv32_out.contains("pub const CT_END Text = \"little\""), "rv32 target_endian()")
+    testing.assert_true(rv32_out.contains("pub const CT_FREE Bool = true"), "rv32 target_is_freestanding()")
+    testing.assert_true(rv32_out.contains("pub const CAST_4G_OK Bool = false"), "rv32 2^32.as?(USize) is None")
+    testing.assert_true(syntax.Parser.parse_source(rv32_out).is_ok(), "rv32 expanded source reparses cleanly")
+
+    let m4_out = match expand_program_to_source_for_target(keel_src, "thumbv7em", ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "thumbv7em expansion failed: " ++ e.format("keel.taut"))
+            ""
+        }
+    }
+    testing.assert_true(m4_out.contains("pub const ARCH_TAG Text = \"cortex-m\""), "thumbv7em arch=arm match")
+    testing.assert_true(m4_out.contains("pub const FRAME_SZ Int = 24"), "thumbv7em 4-byte frame layout")
+    testing.assert_true(m4_out.contains("pub const CT_ARCH Text = \"arm32\""), "thumbv7em target_info().arch")
+
+    let w32_out = match expand_program_to_source_for_target(keel_src, "wasm32", ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "wasm32 expansion failed: " ++ e.format("keel.taut"))
+            ""
+        }
+    }
+    testing.assert_true(w32_out.contains("pub const ARCH_TAG Text = \"wasm32-guest\""), "wasm32 arch tag")
+    testing.assert_true(w32_out.contains("pub const FRAME_SZ Int = 24"), "wasm32 4-byte frame layout")
+    testing.assert_true(w32_out.contains("pub const CT_PW Int = 32"), "wasm32 pointer_width == 32")
+
+    // Verify 64-bit targets: `riscv64-none` & `aarch64-macos`
+    let rv64_out = match expand_program_to_source_for_target(keel_src, "riscv64-none", ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "riscv64-none expansion failed: " ++ e.format("keel.taut"))
+            ""
+        }
+    }
+    testing.assert_true(rv64_out.contains("pub const CANON_ADDR_MAX USize = 0x0000FFFFFFFFFFFFusize"), "rv64 64-bit const")
+    testing.assert_true(rv64_out.contains("pub const ARCH_TAG Text = \"rv64-bare\""), "rv64 arch tag")
+    testing.assert_true(rv64_out.contains("pub const USIZE_SZ Int = 8"), "rv64 USize.type.size == 8")
+    testing.assert_true(rv64_out.contains("pub const PTR_SZ Int = 8"), "rv64 Ptr[UInt8].type.size == 8")
+    testing.assert_true(rv64_out.contains("pub const FRAME_SZ Int = 48"), "rv64 McuFrame.type.size == 48 (1+7pad+5*8)")
+    testing.assert_true(rv64_out.contains("pub const FRAME_AL Int = 8"), "rv64 McuFrame.type.align == 8")
+    testing.assert_true(rv64_out.contains("pub const OFF_ADDR Int = 8"), "rv64 offset_of(addr) == 8")
+    testing.assert_true(rv64_out.contains("pub const OFF_NAME Int = 40"), "rv64 offset_of(name) == 40")
+    testing.assert_true(rv64_out.contains("pub const CAST_4G_OK Bool = true"), "rv64 2^32.as?(USize) is Some")
+
+    let mac_out = match expand_program_to_source_for_target(keel_src, "aarch64-macos", ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "aarch64-macos expansion failed: " ++ e.format("keel.taut"))
+            ""
+        }
+    }
+    testing.assert_true(mac_out.contains("pub const ARCH_TAG Text = \"darwin-arm64\""), "macos arch tag")
+    testing.assert_true(mac_out.contains("pub const IS_HOSTED Bool = true"), "macos not(freestanding)")
+    testing.assert_true(mac_out.contains("pub const FRAME_SZ Int = 48"), "macos 8-byte frame layout")
+    testing.assert_true(mac_out.contains("pub const CT_FREE Bool = false"), "macos target_is_freestanding() == false")
+
+    // 3. Negative controls: unknown/empty target triples & invalid `@target(...)` predicates MUST fail closed!
+    match ComptimeTarget.parse("sparc64-solaris") {
+        Ok(_) => { testing.assert_true(false, "unknown target triple MUST fail closed") }
+        Err(e) => { testing.assert_true(e.code == "E0900" && e.message.contains("unsupported"), "clear error: " ++ e.message) }
+    }
+    testing.assert_true(ComptimeTarget.parse("").is_err(), "empty target triple MUST fail closed")
+    testing.assert_true(
+        expand_program_to_source_for_target(
+            "pub const X Int = 1\n",
+            "mips32-unknown",
+            ExpandFormatOptions.clean()
+        ).is_err(),
+        "expand_program_to_source_for_target MUST fail closed on unknown triple"
+    )
+    testing.assert_true(
+        ComptimeExpander.expand_source_for_target("@target(os = \"plan9\")\npub const X Int = 1\n", "riscv32imac").is_err(),
+        "unsupported @target os value MUST fail closed"
+    )
+    testing.assert_true(
+        ComptimeExpander.expand_source_for_target("@target(bogus = 1)\npub const X Int = 1\n", "riscv32imac").is_err(),
+        "unsupported @target key MUST fail closed"
+    )
+}

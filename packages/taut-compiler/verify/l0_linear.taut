@@ -1055,7 +1055,13 @@ pub pure fn expr_struct_eq_pure(
             && !call_has_named_args(b.arg_names)
             && match arena_get_expr(arena, a.lhs) { Some(la) => la.kind.tag() == syntax.ExprKind.ExIdent.tag() && la.text.match("Some" | "Ok" | "Err") && match arena_get_expr(arena, b.lhs) { Some(lb) => lb.kind.tag() == syntax.ExprKind.ExIdent.tag() && lb.text == la.text, None => false }, None => false }
             && expr_struct_eq_pure(arena, a.args[0], b.args[0], env, v_inc(depth))
-        ExFloat | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast | ExField
+        ExField => a.text == b.text
+            && match expr_arr_key(arena, a_id) {
+            Some(fk) => !env.is_path_mutated(key_root_ident(fk), fk)
+            None => true
+        }
+            && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
+        ExFloat | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast
             | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
             | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe | ExWrapping
             | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => false

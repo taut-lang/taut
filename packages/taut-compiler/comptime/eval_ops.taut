@@ -728,11 +728,15 @@ impl ComptimeEvaluator {
             bits = 32
             lo = -2147483648
             hi = 2147483647
-        } else if tname.match("Int" | "Int64" | "ISize") {
+        } else if tname == "Int" || tname == "Int64" {
             bits = 64
-            target_ptr = tname == "ISize"
             lo = MIN_COMPTIME_INT
             hi = MAX_COMPTIME_INT
+        } else if tname == "ISize" {
+            bits = self.ctx.target.pointer_width
+            target_ptr = true
+            lo = if bits == 32 { -2147483648 } else { MIN_COMPTIME_INT }
+            hi = if bits == 32 { 2147483647 } else { MAX_COMPTIME_INT }
         } else if tname == "UInt8" || tname == "Byte" {
             target_uns = true
             bits = 8
@@ -748,12 +752,17 @@ impl ComptimeEvaluator {
             bits = 32
             lo = 0
             hi = 4294967295
-        } else if tname == "UInt64" || tname == "USize" {
+        } else if tname == "UInt64" {
             target_uns = true
-            target_ptr = tname == "USize"
             bits = 64
             lo = 0
             hi = MAX_COMPTIME_INT
+        } else if tname == "USize" {
+            target_uns = true
+            target_ptr = true
+            bits = self.ctx.target.pointer_width
+            lo = 0
+            hi = if bits == 32 { 4294967295 } else { MAX_COMPTIME_INT }
         } else {
             target_known = false
         }

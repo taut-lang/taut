@@ -108,7 +108,7 @@ fn test_codex_r4_3_shadowing_in_record_lits_contracts_and_quantifiers() {
 
     // R4-3c (`qshadow`): quantifier binder `i` shadows `const i = 99` inside body & triggers!
     r4_assert_err_code(
-        "const i Int = 99\nfn f() {\n    assert exists i Int => comptime { i } == i\n}",
+        "const i Int = 99\nfn f() {\n    assert exists i Int { comptime { i } == i }\n}",
         "E0900"
     )
     r4_assert_err_code(
@@ -191,8 +191,8 @@ fn test_codex_r4_4_defining_scope_aliases_refinements_layout_cycles_and_field_at
 fn test_codex_r4_5_6_7_8_quantifier_hygiene_deepgen_array_types_union_attrs_and_scalar_f32() {
     // R4-5 (`qbind`, `qcapture`): macro-introduced quantifier binders MUST NOT capture caller `i`!
     let qb_out = r4_assert_ok_contains(
-        "macro m(x) {\n    quote expr {\n        assert forall i Int => unquote(x) == i\n        1\n    }\n}\nfn f(i Int) Int {\n    m!(i)\n}",
-        "assert forall __hyg_1_i Int => (i == __hyg_1_i)"
+        "macro m(x) {\n    quote expr {\n        assert forall i Int { unquote(x) == i }\n        1\n    }\n}\nfn f(i Int) Int {\n    m!(i)\n}",
+        "assert forall __hyg_1_i Int { (i == __hyg_1_i) }"
     )
     assert !qb_out.contains("(i == i)")
 
@@ -214,7 +214,7 @@ fn test_codex_r4_5_6_7_8_quantifier_hygiene_deepgen_array_types_union_attrs_and_
         "E0905"
     )
     r4_assert_err_code(
-        "comptime record T {\n    n Int\n}\nimpl T {\n    fn value() Int { 1 }\n}\nfn f() {\n    assert forall i [Int; T.value()] => true\n}",
+        "comptime record T {\n    n Int\n}\nimpl T {\n    fn value() Int { 1 }\n}\nfn f() {\n    assert forall i [Int; T.value()] { true }\n}",
         "E0905"
     )
     r4_assert_err_code(
@@ -227,8 +227,8 @@ fn test_codex_r4_5_6_7_8_quantifier_hygiene_deepgen_array_types_union_attrs_and_
         "|a [Int; 2], b Int|"
     )
     discard r4_assert_ok_contains(
-        "macro two() { 2 }\nfn f() {\n    assert forall i [Int; two!()] => true\n}",
-        "assert forall i [Int; 2] => true"
+        "macro two() { 2 }\nfn f() {\n    assert forall i [Int; two!()] { true }\n}",
+        "assert forall i [Int; 2] { true }"
     )
 
     // R4-7 (`unions`, `unionattr`): full attribute arguments preserved on union fields (both attr-before-doc & doc-before-attr)!
@@ -356,16 +356,16 @@ fn test_codex_r5_3_and_4_generated_fn_contract_shadowing_and_contract_ghost_hygi
 
     // R5-4: Macro `quote items` hygienizes quantifier binders in contracts AND `ghost { ... }` blocks!
     let hi_out = r4_assert_ok_contains(
-        "macro gen_checked(x) {\n    quote items {\n        pub fn g(i Int, j Int) Int\n            requires forall i Int => unquote(x) == i\n        {\n            ghost {\n                assert forall j Int => unquote(x) == j\n            }\n            i + j\n        }\n    }\n}\ngen_checked!(i)",
-        "requires forall __hyg_1_i Int => (i == __hyg_1_i)"
+        "macro gen_checked(x) {\n    quote items {\n        pub fn g(i Int, j Int) Int\n            requires forall i Int { unquote(x) == i }\n        {\n            ghost {\n                assert forall j Int { unquote(x) == j }\n            }\n            i + j\n        }\n    }\n}\ngen_checked!(i)",
+        "requires forall __hyg_1_i Int { (i == __hyg_1_i) }"
     )
-    assert hi_out.contains("assert forall __hyg_1_j Int => (i == __hyg_1_j)")
+    assert hi_out.contains("assert forall __hyg_1_j Int { (i == __hyg_1_j) }")
     assert !hi_out.contains("(i == i)")
 
-    // Expression macro with `ghost { assert forall i Int => unquote(x) == i }` also hygienizes `i`!
+    // Expression macro with `ghost { assert forall i Int { unquote(x) == i } }` also hygienizes `i`!
     let hg_out = r4_assert_ok_contains(
-        "macro check_ghost(x) {\n    quote expr {\n        ghost {\n            assert forall i Int => unquote(x) == i\n        }\n        1\n    }\n}\nfn f(i Int) Int {\n    check_ghost!(i)\n}",
-        "assert forall __hyg_1_i Int => (i == __hyg_1_i)"
+        "macro check_ghost(x) {\n    quote expr {\n        ghost {\n            assert forall i Int { unquote(x) == i }\n        }\n        1\n    }\n}\nfn f(i Int) Int {\n    check_ghost!(i)\n}",
+        "assert forall __hyg_1_i Int { (i == __hyg_1_i) }"
     )
     assert !hg_out.contains("(i == i)")
 }
@@ -546,14 +546,14 @@ fn test_codex_r6_4_and_5_quote_comptime_if_shadowing_pat_unquote_and_field_hygie
 
     // R6-5: Macro-generated record field splices (`comptime if` / `comptime for`) hygienize `where forall` binders!
     let fh1 = r4_assert_ok_contains(
-        "macro gen_rec(x) {\n    quote items {\n        pub record R {\n            comptime if true {\n                v Int where forall i Int => unquote(x) == i\n            }\n        }\n    }\n}\ngen_rec!(i)",
-        "forall __hyg_1_i Int => (i == __hyg_1_i)"
+        "macro gen_rec(x) {\n    quote items {\n        pub record R {\n            comptime if true {\n                v Int where forall i Int { unquote(x) == i }\n            }\n        }\n    }\n}\ngen_rec!(i)",
+        "forall __hyg_1_i Int { (i == __hyg_1_i) }"
     )
     assert !fh1.contains("(i == i)")
 
     let fh2 = r4_assert_ok_contains(
-        "macro gen_rec2(x) {\n    let ks = [\"a\"]\n    quote items {\n        pub record R2 {\n            comptime for k in ks {\n                unquote_ident(k) Int where forall i Int => unquote(x) == i\n            }\n        }\n    }\n}\ngen_rec2!(i)",
-        "a Int where forall __hyg_1_i Int => (i == __hyg_1_i)"
+        "macro gen_rec2(x) {\n    let ks = [\"a\"]\n    quote items {\n        pub record R2 {\n            comptime for k in ks {\n                unquote_ident(k) Int where forall i Int { unquote(x) == i }\n            }\n        }\n    }\n}\ngen_rec2!(i)",
+        "a Int where forall __hyg_1_i Int { (i == __hyg_1_i) }"
     )
     assert !fh2.contains("(i == i)")
 }
@@ -563,21 +563,21 @@ fn test_codex_r7_1_and_2_comptime_control_hygiene_and_live_inout_iter() {
     // R7-1: Hygienize control exprs (`cond` / `scrutinee` / `iter`) of `comptime if`/`match`/`for` under
     // enclosing macro-introduced binders (`forall x`) so shadowed `x` renames to `__hyg_1_x` and fails closed `E0900`!
     r4_assert_err_code(
-        "macro make() {\n    let x = true\n    quote items {\n        pub fn f() Int\n            requires forall x Bool => comptime if x { true } else { false }\n        {\n            1\n        }\n    }\n}\nmake!()",
+        "macro make() {\n    let x = true\n    quote items {\n        pub fn f() Int\n            requires forall x Bool { comptime if x { true } else { false } }\n        {\n            1\n        }\n    }\n}\nmake!()",
         "E0900"
     )
     r4_assert_err_code(
-        "macro make() {\n    let x = 1\n    quote items {\n        pub fn f() Int\n            requires forall x Int => comptime match x { 1 => true, _ => false }\n        {\n            1\n        }\n    }\n}\nmake!()",
+        "macro make() {\n    let x = 1\n    quote items {\n        pub fn f() Int\n            requires forall x Int { comptime match x { 1 => true, _ => false } }\n        {\n            1\n        }\n    }\n}\nmake!()",
         "E0900"
     )
     r4_assert_err_code(
-        "macro make() {\n    let x = [1]\n    quote items {\n        pub fn f() Int {\n            assert forall x Int => {\n                comptime for y in x { 1 }\n                true\n            }\n            1\n        }\n    }\n}\nmake!()",
+        "macro make() {\n    let x = [1]\n    quote items {\n        pub fn f() Int {\n            assert forall x Int {\n                comptime for y in x { 1 }\n                true\n            }\n            1\n        }\n    }\n}\nmake!()",
         "E0900"
     )
     // Non-shadowed quoter flag under `forall x Bool` still expands cleanly with hygienized `x`!
     discard r4_assert_ok_contains(
-        "macro make() {\n    let flag = true\n    quote items {\n        pub fn f() Int\n            requires forall x Bool => comptime if flag { x == x } else { false }\n        {\n            1\n        }\n    }\n}\nmake!()",
-        "requires forall __hyg_1_x Bool => (__hyg_1_x == __hyg_1_x)"
+        "macro make() {\n    let flag = true\n    quote items {\n        pub fn f() Int\n            requires forall x Bool { comptime if flag { x == x } else { false } }\n        {\n            1\n        }\n    }\n}\nmake!()",
+        "requires forall __hyg_1_x Bool { (__hyg_1_x == __hyg_1_x) }"
     )
 
     // R7-2: `inout` mutations in `comptime for` iterator (`0..bump(x)`) and `comptime if` condition (`bump(x) == 1`)

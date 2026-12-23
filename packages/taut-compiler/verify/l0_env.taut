@@ -377,6 +377,24 @@ impl L0Env {
             }
             fi = v_inc(fi)
         }
+        var nni = 0
+        while nni < len(self.ext.floats.non_nan_vars) {
+            let nn = self.ext.floats.non_nan_vars[nni]
+            out.add_non_nan(nn)
+            if nn == prefix {
+                out.add_non_nan("self")
+            } else if nn.starts_with(dot_pfx) {
+                let tail = text_tail_from(nn, pfx_len)
+                out.add_non_nan("self" ++ tail)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) {
+                        out.add_non_nan(bare)
+                    }
+                }
+            }
+            nni = v_inc(nni)
+        }
         out
     }
 

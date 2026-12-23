@@ -68,6 +68,7 @@ impl L0Verifier {
                                 }
                                 self.mark_shadowed_if_inout(env, st.name)
                                 env.set(st.name, iv)
+                                self.apply_last_call_rels_to_target(st.expr, st.name, env)
                                 self.seed_binding_lengths(arena, st.name, st.expr, env)
                                 self.seed_nonneg_add_rels(arena, st.name, st.expr, env, types)
                                 self.seed_record_lit_fields(arena, st.name, st.expr, pre_bind_env, env, types, 0)
@@ -500,6 +501,7 @@ impl L0Verifier {
                                                 }
                                             }
                                             env.set(ln.text, rhs_iv)
+                                            self.apply_last_call_rels_to_target(st.expr, ln.text, env)
                                             self.seed_binding_lengths(arena, ln.text, st.expr, env)
                                             self.seed_record_lit_fields(
                                                 arena, ln.text, st.expr, pre_assign_env, env, types, 0
@@ -842,13 +844,14 @@ impl L0Verifier {
                                 self.check_active_inout_record_wheres(arena, ret_env, false, types, st.span)
                                 L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
                                 self.snapshot_ret_finite(arena, st.expr, env, ret_env, types)
-                                let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
                                 let eff_ret_eid = if !ret_is_branching
                                     && ret_stale { syntax.ExprId.none() } else { st.expr }
                                 if eff_ret_eid.is_some() && self.has_last_call_lin
                                     && self.last_call_eid.raw() == eff_ret_eid.raw() {
                                     ret_env.set_sym_lin("$result", self.last_call_lin)
                                 }
+                                self.apply_last_call_rels_to_target(eff_ret_eid, "$result", ret_env)
+                                let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
                                 let act_fn = self.active_fn_name
                                 let act_ret_ty = self.active_ret_ty_name
                                 let act_ret_b = self.active_ret_bounds

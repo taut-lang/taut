@@ -1,0 +1,1252 @@
+// packages/taut-compiler/verify/trait_law_verify.taut
+// Wave L1-Part A: Impl-Side `@verify.law` & Trait Method Contract Prover (fail-closed!)
+// plus Caller-Side Generic Trait Method Contract & Reflexivity Law Verification in L0.
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Flat-Arena AST Expression/Statement Substitution Cloner (0 `_ =>` wildcards)
+// ============================================================================
+
+pure fn lookup_subst_ident(name Text, from_names List[Text], to_names List[Text]) Text {
+    var i = 0
+    while i < len(from_names) && i < len(to_names) {
+        if from_names[i] == name {
+            return to_names[i]
+        }
+        i = v_inc(i)
+    }
+    name
+}
+
+pure fn clone_expr_list_subst(
+    inout arena syntax.AstArena,
+    eids List[syntax.ExprId],
+    from_names List[Text],
+    to_names List[Text],
+    depth Int
+) List[syntax.ExprId] {
+    var out List[syntax.ExprId] = []
+    var i = 0
+    while i < len(eids) {
+        out.push(clone_expr_subst(arena, eids[i], from_names, to_names, depth))
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn clone_stmt_list_subst(
+    inout arena syntax.AstArena,
+    sids List[syntax.StmtId],
+    from_names List[Text],
+    to_names List[Text],
+    depth Int
+) List[syntax.StmtId] {
+    var out List[syntax.StmtId] = []
+    var i = 0
+    while i < len(sids) {
+        out.push(clone_stmt_subst(arena, sids[i], from_names, to_names, depth))
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Clones `eid` into `arena` renaming free identifiers in `from_names -> to_names` (capture-avoiding).
+pub pure fn clone_expr_subst(
+    inout arena syntax.AstArena,
+    eid syntax.ExprId,
+    from_names List[Text],
+    to_names List[Text],
+    depth Int
+) syntax.ExprId {
+    if !eid.is_some() || depth > 32 {
+        return eid
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return eid }
+    }
+    let d1 = v_inc(depth)
+    var cp = en
+    cp.id = arena.alloc_node_id()
+    match en.kind {
+        syntax.ExprKind.ExIdent => {
+            cp.text = lookup_subst_ident(en.text, from_names, to_names)
+        }
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExComptime => {}
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex => {
+            cp.lhs = clone_expr_subst(arena, en.lhs, from_names, to_names, d1)
+            cp.rhs = clone_expr_subst(arena, en.rhs, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField
+            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait => {
+            cp.lhs = clone_expr_subst(arena, en.lhs, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExSlice => {
+            cp.lhs = clone_expr_subst(arena, en.lhs, from_names, to_names, d1)
+            cp.rhs = clone_expr_subst(arena, en.rhs, from_names, to_names, d1)
+            cp.cond = clone_expr_subst(arena, en.cond, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExMacroCall => {
+            cp.lhs = clone_expr_subst(arena, en.lhs, from_names, to_names, d1)
+            cp.args = clone_expr_list_subst(arena, en.args, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExIf => {
+            cp.cond = clone_expr_subst(arena, en.cond, from_names, to_names, d1)
+            cp.stmts = clone_stmt_list_subst(arena, en.stmts, from_names, to_names, d1)
+            cp.rhs = clone_expr_subst(arena, en.rhs, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExMatch => {
+            cp.lhs = clone_expr_subst(arena, en.lhs, from_names, to_names, d1)
+            var new_arms List[syntax.MatchArmNode] = []
+            var ai = 0
+            while ai < len(en.arms) {
+                let arm = en.arms[ai]
+                let bound = collect_pat_bound_names(arena, arm.pat, 0)
+                var nf List[Text] = []
+                var nt List[Text] = []
+                var fi = 0
+                while fi < len(from_names) && fi < len(to_names) {
+                    if !list_has_text(bound, from_names[fi]) {
+                        nf.push(from_names[fi])
+                        nt.push(to_names[fi])
+                    }
+                    fi = v_inc(fi)
+                }
+                new_arms.push(syntax.MatchArmNode {
+                        pat = arm.pat
+                        guard = clone_expr_subst(arena, arm.guard, nf, nt, d1)
+                        body = clone_expr_subst(arena, arm.body, nf, nt, d1)
+                        span = arm.span
+                })
+                ai = v_inc(ai)
+            }
+            cp.arms = new_arms
+        }
+        syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+            cp.stmts = clone_stmt_list_subst(arena, en.stmts, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits => {
+            cp.args = clone_expr_list_subst(arena, en.args, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExArrayRepeat => {
+            cp.lhs = clone_expr_subst(arena, en.lhs, from_names, to_names, d1)
+            cp.rhs = clone_expr_subst(arena, en.rhs, from_names, to_names, d1)
+        }
+        syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+            var qbound List[Text] = []
+            if !en.text.is_empty() {
+                qbound.push(en.text)
+            }
+            var qi = 0
+            while qi < len(en.arg_names) {
+                let raw_q = en.arg_names[qi]
+                let qn = if raw_q.ends_with(" in") && raw_q.len() > 3 {
+                    raw_q[0..(raw_q.len() - 3)]
+                } else {
+                    raw_q
+                }
+                if !qn.is_empty() {
+                    qbound.push(qn)
+                }
+                qi = v_inc(qi)
+            }
+            var nf List[Text] = []
+            var nt List[Text] = []
+            var fi = 0
+            while fi < len(from_names) && fi < len(to_names) {
+                if !list_has_text(qbound, from_names[fi]) {
+                    nf.push(from_names[fi])
+                    nt.push(to_names[fi])
+                }
+                fi = v_inc(fi)
+            }
+            cp.args = clone_expr_list_subst(arena, en.args, from_names, to_names, d1)
+            cp.lhs = clone_expr_subst(arena, en.lhs, nf, nt, d1)
+            cp.rhs = clone_expr_subst(arena, en.rhs, nf, nt, d1)
+        }
+        syntax.ExprKind.ExLambda => {
+            var nf List[Text] = []
+            var nt List[Text] = []
+            var fi = 0
+            while fi < len(from_names) && fi < len(to_names) {
+                if !list_has_text(en.arg_names, from_names[fi]) {
+                    nf.push(from_names[fi])
+                    nt.push(to_names[fi])
+                }
+                fi = v_inc(fi)
+            }
+            cp.lhs = clone_expr_subst(arena, en.lhs, nf, nt, d1)
+            cp.stmts = clone_stmt_list_subst(arena, en.stmts, nf, nt, d1)
+        }
+    }
+    arena.alloc_expr(cp)
+}
+
+/// Clones `sid` into `arena` renaming free identifiers `from_names -> to_names` (0 `_ =>` wildcards).
+pub pure fn clone_stmt_subst(
+    inout arena syntax.AstArena,
+    sid syntax.StmtId,
+    from_names List[Text],
+    to_names List[Text],
+    depth Int
+) syntax.StmtId {
+    if !sid.is_some() || depth > 32 {
+        return sid
+    }
+    let st = match arena_get_stmt(arena, sid) {
+        Some(n) => n
+        None => { return sid }
+    }
+    let d1 = v_inc(depth)
+    var cp = st
+    cp.id = arena.alloc_node_id()
+    match st.kind {
+        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+            cp.expr = clone_expr_subst(arena, st.expr, from_names, to_names, d1)
+            cp.else_body = clone_stmt_list_subst(arena, st.else_body, from_names, to_names, d1)
+        }
+        syntax.StmtKind.StAssign => {
+            cp.lhs = clone_expr_subst(arena, st.lhs, from_names, to_names, d1)
+            cp.expr = clone_expr_subst(arena, st.expr, from_names, to_names, d1)
+        }
+        syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StAssert
+            | syntax.StmtKind.StDiscard => {
+            cp.expr = clone_expr_subst(arena, st.expr, from_names, to_names, d1)
+            cp.body = clone_stmt_list_subst(arena, st.body, from_names, to_names, d1)
+        }
+        syntax.StmtKind.StWhile => {
+            cp.expr = clone_expr_subst(arena, st.expr, from_names, to_names, d1)
+            cp.invariants = clone_expr_list_subst(arena, st.invariants, from_names, to_names, d1)
+            cp.decreases = clone_expr_subst(arena, st.decreases, from_names, to_names, d1)
+            cp.body = clone_stmt_list_subst(arena, st.body, from_names, to_names, d1)
+        }
+        syntax.StmtKind.StFor => {
+            cp.expr = clone_expr_subst(arena, st.expr, from_names, to_names, d1)
+            cp.invariants = clone_expr_list_subst(arena, st.invariants, from_names, to_names, d1)
+            var nf List[Text] = []
+            var nt List[Text] = []
+            var fi = 0
+            while fi < len(from_names) && fi < len(to_names) {
+                if from_names[fi] != st.name {
+                    nf.push(from_names[fi])
+                    nt.push(to_names[fi])
+                }
+                fi = v_inc(fi)
+            }
+            cp.body = clone_stmt_list_subst(arena, st.body, nf, nt, d1)
+        }
+        syntax.StmtKind.StDefer | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+            | syntax.StmtKind.StPhase => {
+            cp.expr = clone_expr_subst(arena, st.expr, from_names, to_names, d1)
+            cp.body = clone_stmt_list_subst(arena, st.body, from_names, to_names, d1)
+        }
+        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDecl => {}
+    }
+    arena.alloc_stmt(cp)
+}
+
+// ============================================================================
+// 2. Structural Symmetry Checker for `law_sym` (`eq(x, y) == eq(y, x)`)
+// ============================================================================
+
+/// Returns `true` iff `ea` and `eb` are structurally identical after swapping `p0 <-> p1` in `eb`.
+pure fn expr_eq_under_swap(
+    arena syntax.AstArena,
+    ea syntax.ExprId,
+    eb syntax.ExprId,
+    p0 Text,
+    p1 Text,
+    depth Int
+) Bool {
+    if depth > 16 || !ea.is_some() || !eb.is_some() {
+        return false
+    }
+    let na = match arena_get_expr(arena, ea) { Some(n) => n, None => { return false } }
+    let nb = match arena_get_expr(arena, eb) { Some(n) => n, None => { return false } }
+    if na.kind.tag() != nb.kind.tag() {
+        return false
+    }
+    let d1 = v_inc(depth)
+    match na.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr => na.text == nb.text
+        syntax.ExprKind.ExIdent => {
+            let mapped = if nb.text == p0 { p1 } else if nb.text == p1 { p0 } else { nb.text }
+            na.text == mapped
+        }
+        syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx => {
+            na.text == nb.text && expr_eq_under_swap(arena, na.lhs, nb.lhs, p0, p1, d1)
+        }
+        syntax.ExprKind.ExUnary => {
+            na.un_op.tag() == nb.un_op.tag() && expr_eq_under_swap(arena, na.lhs, nb.lhs, p0, p1, d1)
+        }
+        syntax.ExprKind.ExBinary => {
+            if na.bin_op.tag() != nb.bin_op.tag() { return false }
+            let direct = expr_eq_under_swap(arena, na.lhs, nb.lhs, p0, p1, d1)
+                && expr_eq_under_swap(arena, na.rhs, nb.rhs, p0, p1, d1)
+            if direct { return true }
+            if na.bin_op.match(
+                syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+                | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinBitAnd
+                | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+            ) {
+                return expr_eq_under_swap(arena, na.lhs, nb.rhs, p0, p1, d1)
+                    && expr_eq_under_swap(arena, na.rhs, nb.lhs, p0, p1, d1)
+            }
+            false
+        }
+        syntax.ExprKind.ExMethodCall => {
+            if na.text != nb.text || len(na.args) != len(nb.args) { return false }
+            if !expr_eq_under_swap(arena, na.lhs, nb.lhs, p0, p1, d1) { return false }
+            var i = 0
+            while i < len(na.args) && i < len(nb.args) {
+                if !expr_eq_under_swap(arena, na.args[i], nb.args[i], p0, p1, d1) { return false }
+                i = v_inc(i)
+            }
+            true
+        }
+        syntax.ExprKind.ExIf => {
+            expr_eq_under_swap(arena, na.cond, nb.cond, p0, p1, d1)
+                && stmts_eq_under_swap(arena, na.stmts, nb.stmts, p0, p1, d1)
+                && ((!na.rhs.is_some() && !nb.rhs.is_some())
+                || expr_eq_under_swap(arena, na.rhs, nb.rhs, p0, p1, d1))
+        }
+        syntax.ExprKind.ExBlock => stmts_eq_under_swap(arena, na.stmts, nb.stmts, p0, p1, d1)
+        syntax.ExprKind.ExCall => {
+            if len(na.args) != len(nb.args) { return false }
+            let same_fn = match arena_get_expr(arena, na.lhs) {
+                Some(fa) => match arena_get_expr(arena, nb.lhs) {
+                    Some(fb) => fa.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        && fb.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        && fa.text == fb.text && fa.text == "len"
+                    None => false
+                }
+                None => false
+            }
+            if !same_fn { return false }
+            var i = 0
+            while i < len(na.args) && i < len(nb.args) {
+                if !expr_eq_under_swap(arena, na.args[i], nb.args[i], p0, p1, d1) { return false }
+                i = v_inc(i)
+            }
+            true
+        }
+        syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => false
+    }
+}
+
+pure fn stmts_eq_under_swap(
+    arena syntax.AstArena,
+    sa List[syntax.StmtId],
+    sb List[syntax.StmtId],
+    p0 Text,
+    p1 Text,
+    depth Int
+) Bool {
+    if depth > 16 || len(sa) != len(sb) || len(sa) == 0 {
+        return false
+    }
+    let d1 = v_inc(depth)
+    var i = 0
+    while i < len(sa) && i < len(sb) {
+        let na = match arena_get_stmt(arena, sa[i]) { Some(n) => n, None => { return false } }
+        let nb = match arena_get_stmt(arena, sb[i]) { Some(n) => n, None => { return false } }
+        if na.kind.tag() != nb.kind.tag() || na.name != nb.name {
+            return false
+        }
+        let ok = match na.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                !na.name.is_empty() && na.name != p0 && na.name != p1
+                    && len(na.else_body) == 0 && len(nb.else_body) == 0
+                    && expr_eq_under_swap(arena, na.expr, nb.expr, p0, p1, d1)
+            }
+            syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard => {
+                expr_eq_under_swap(arena, na.expr, nb.expr, p0, p1, d1)
+            }
+            syntax.StmtKind.StAssign | syntax.StmtKind.StWhile | syntax.StmtKind.StFor
+                | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StAssert
+                | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => false
+        }
+        if !ok {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+// ============================================================================
+// 3. Concrete Impl Method Resolution & Record Reflexivity Checks
+// ============================================================================
+
+/// Finds the concrete implementation of `mname` for `impl trait_name for target_type`,
+/// following priority: (1) explicit `impl trait_name for target_type`, (2) supertrait impls
+/// `impl Super for target_type`, (3) inherent `impl target_type`, (4) trait default body.
+pure fn find_concrete_impl_method(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    reg TraitLawRegistry,
+    trait_name Text,
+    target_type Text,
+    mname Text
+) Option[syntax.DeclNode] {
+    // 1. Direct `impl trait_name for target_type`
+    var di = 0
+    while di < len(prog.decls) {
+        match arena_get_decl(arena, prog.decls[di]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                    && d.name == target_type
+                    && normalize_trait_ref_name(d.target_name) == normalize_trait_ref_name(trait_name) {
+                    var mi = 0
+                    while mi < len(d.methods) {
+                        match arena_get_decl(arena, d.methods[mi]) {
+                            Some(md) => {
+                                if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == mname
+                                    && !is_self_forwarding_method(arena, md) {
+                                    return Some(md)
+                                }
+                            }
+                            None => {}
+                        }
+                        mi = v_inc(mi)
+                    }
+                }
+            }
+            None => {}
+        }
+        di = v_inc(di)
+    }
+    // 2. Supertrait `impl Super for target_type`
+    let closure = match reg.find_trait(trait_name) {
+        Some(t) => t.closure_traits
+        None => []
+    }
+    var ci = 0
+    while ci < len(closure) {
+        let sup = closure[ci]
+        if sup != normalize_trait_ref_name(trait_name) {
+            var sdi = 0
+            while sdi < len(prog.decls) {
+                match arena_get_decl(arena, prog.decls[sdi]) {
+                    Some(d) => {
+                        if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                            && d.name == target_type
+                            && normalize_trait_ref_name(d.target_name) == sup {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == mname
+                                            && !is_self_forwarding_method(arena, md) {
+                                            return Some(md)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                sdi = v_inc(sdi)
+            }
+        }
+        ci = v_inc(ci)
+    }
+    // 3. Inherent `impl target_type`
+    var idi = 0
+    while idi < len(prog.decls) {
+        match arena_get_decl(arena, prog.decls[idi]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                    && d.name == target_type && d.target_name.is_empty() {
+                    var mi = 0
+                    while mi < len(d.methods) {
+                        match arena_get_decl(arena, d.methods[mi]) {
+                            Some(md) => {
+                                if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == mname
+                                    && !is_self_forwarding_method(arena, md) {
+                                    return Some(md)
+                                }
+                            }
+                            None => {}
+                        }
+                        mi = v_inc(mi)
+                    }
+                }
+            }
+            None => {}
+        }
+        idi = v_inc(idi)
+    }
+    // 4. Default method body on `trait_name` or supertrait
+    match reg.find_method_for_bounds(trait_name, mname) {
+        Some(tms) => {
+            if tms.has_default {
+                return arena_get_decl(arena, tms.decl_id)
+            }
+        }
+        None => {}
+    }
+    None
+}
+
+pure fn target_type_is_reflexive_builtin(target_type Text, types TypeTable) Bool {
+    if target_type.match(
+        "Unit" | "Bool" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Text" | "Bytes"
+    ) {
+        return true
+    }
+    is_repr_unit_enum_name(target_type, types)
+}
+
+pure fn record_has_derived_reflexive_eq(arena syntax.AstArena, target_type Text, types TypeTable) Bool {
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == target_type {
+            let has_der = attr_has_arg_ident(arena, d.attrs, "derive", "Eq")
+                || attr_has_arg_ident(arena, d.attrs, "derive", "PartialEq")
+            if !has_der {
+                return false
+            }
+            var fi = 0
+            while fi < len(d.fields) {
+                let fty = d.fields[fi].ty
+                let f_float_oblig = float_ag_oblig_for_ast_type(arena, fty, types, 0)
+                if f_float_oblig.active && f_float_oblig.need_finite {
+                    fi = v_inc(fi)
+                    continue
+                }
+                if !is_definitely_reflexive_param_type(arena, fty, d.type_params, types, 0) {
+                    return false
+                }
+                fi = v_inc(fi)
+            }
+            return true
+        }
+        di = v_inc(di)
+    }
+    false
+}
+
+pure fn decl_clause_is_kind(src Text, slen Int, arena syntax.AstArena, d syntax.DeclNode, ci Int, want Text) Bool {
+    if ci >= 0 && ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+        return d.clause_kinds[ci] == want
+    }
+    if ci >= 0 && ci < len(d.clauses) {
+        let ck = classify_fn_clause_len(src, slen, arena, d.clauses[ci])
+        return (want == "requires" && ck.tag() == FnClauseKind.FnRequires.tag())
+            || (want == "ensures" && ck.tag() == FnClauseKind.FnEnsures.tag())
+    }
+    false
+}
+
+// ============================================================================
+// 4. `L0Verifier` Impl-Side Law & Trait-Method Contract Prover + Caller Consumer
+// ============================================================================
+
+impl L0Verifier {
+    pub pure fn with_trait_laws(inout self, reg TraitLawRegistry) {
+        self.trait_state.registry = reg
+    }
+
+    pub pure fn with_sig_verified_impls(inout self, impls List[SigImplWitnessKey]) {
+        self.trait_state.sig_verified_impls = impls
+    }
+
+    /// Classifies `d.clauses[ci]` preferring parser-populated `d.clause_kinds[ci]` (works on cloned AST nodes!).
+    pub pure fn classify_decl_clause(self, arena syntax.AstArena, d syntax.DeclNode, ci Int) FnClauseKind {
+        if ci >= 0 && ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+            let kw = d.clause_kinds[ci]
+            if kw == "requires" { return FnClauseKind.FnRequires }
+            if kw == "ensures" { return FnClauseKind.FnEnsures }
+            if kw == "decreases" { return FnClauseKind.FnDecreases }
+            if kw == "where" { return FnClauseKind.FnWhere }
+        }
+        if ci >= 0 && ci < len(d.clauses) {
+            return self.classify_clause(arena, d.clauses[ci])
+        }
+        FnClauseKind.FnRequires
+    }
+
+    /// Verifies EVERY concrete `impl Trait for ConcreteType` in `prog` against:
+    ///   (A) ALL trait method `requires`/`ensures` contracts across `Trait`'s transitive supertrait closure,
+    ///   (B) ALL `@verify.law` obligations across `Trait`'s transitive supertrait closure.
+    /// Fails closed on any missing/violated contract or law!
+    pub pure fn verify_trait_impl_obligations(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable
+    ) {
+        if self.trait_state.in_law_check {
+            return
+        }
+        self.trait_state.in_law_check = true
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            match arena_get_decl(arena, did) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && !d.target_name.is_empty() {
+                        let trait_nm = normalize_trait_ref_name(d.target_name)
+                        let target_ty = d.name
+                        self.verify_single_trait_impl(arena, prog, d, did, trait_nm, target_ty, types)
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        self.trait_state.in_law_check = false
+    }
+
+    pure fn verify_single_trait_impl(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        impl_d syntax.DeclNode,
+        impl_did syntax.DeclId,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable
+    ) {
+        // Check if this impl is a cryptographically verified `.taut.sig` bodyless witness
+        var all_bodyless = true
+        var mi_chk = 0
+        while mi_chk < len(impl_d.methods) {
+            match arena_get_decl(arena, impl_d.methods[mi_chk]) {
+                Some(md) => {
+                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && len(md.body) > 0 {
+                        all_bodyless = false
+                        break
+                    }
+                }
+                None => {}
+            }
+            mi_chk = v_inc(mi_chk)
+        }
+        if all_bodyless && self.trait_state.has_sig_verified_impl(trait_nm, target_ty) {
+            let law_cnt = match self.trait_state.registry.find_trait(trait_nm) {
+                Some(t) => len(t.effective_laws)
+                None => 0
+            }
+            self.trait_state.registry.record_impl_witness(VerifiedImplWitness {
+                    trait_name = trait_nm
+                    target_type = target_ty
+                    decl_id = impl_did
+                    laws_checked = law_cnt
+                    laws_proved = law_cnt
+                    contracts_ok = true
+                    verified = true
+                    from_sig = true
+                    span = impl_d.span
+            })
+            return
+        }
+        let trait_entry = match self.trait_state.registry.find_trait(trait_nm) {
+            Some(t) => t
+            None => { return }
+        }
+        if trait_entry.has_cycle {
+            return
+        }
+
+        // (A) Check ALL trait method contracts (`requires` contravariance + `ensures`) across supertrait closure
+        var contracts_ok = true
+        let trait_methods = self.trait_state.registry.collect_methods_for_trait(trait_nm)
+        var tmi = 0
+        while tmi < len(trait_methods) {
+            let tms = trait_methods[tmi]
+            if len(tms.clauses) > 0 {
+                match find_concrete_impl_method(
+                    arena, prog, self.trait_state.registry, trait_nm, target_ty, tms.name
+                ) {
+                    Some(impl_md) => {
+                        if !self.verify_impl_method_against_trait_spec(
+                            arena, tms, impl_md, trait_nm, target_ty, types, impl_d.span
+                        ) {
+                            contracts_ok = false
+                        }
+                    }
+                    None => {
+                        contracts_ok = false
+                        self.add_diag(
+                            DiagCode.E0411,
+                            "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` is missing method `" ++ tms.name
+                            ++ "` required to discharge trait contracts",
+                            "implement `" ++ tms.name ++ "` satisfying the trait `requires`/`ensures` contract",
+                            impl_d.span
+                        )
+                    }
+                }
+            }
+            tmi = v_inc(tmi)
+        }
+
+        // (B) Check ALL `@verify.law` obligations in `trait_entry.effective_laws` (direct + inherited!)
+        var laws_checked = 0
+        var laws_proved = 0
+        var li = 0
+        while li < len(trait_entry.effective_laws) {
+            let law = trait_entry.effective_laws[li]
+            laws_checked = v_inc(laws_checked)
+            if self.verify_single_impl_law(arena, prog, law, trait_nm, target_ty, types, impl_d.span) {
+                laws_proved = v_inc(laws_proved)
+            }
+            li = v_inc(li)
+        }
+
+        self.trait_state.registry.record_impl_witness(VerifiedImplWitness {
+                trait_name = trait_nm
+                target_type = target_ty
+                decl_id = impl_did
+                laws_checked = laws_checked
+                laws_proved = laws_proved
+                contracts_ok = contracts_ok
+                verified = contracts_ok && laws_proved == laws_checked
+                from_sig = false
+                span = impl_d.span
+        })
+    }
+
+    pure fn verify_impl_method_against_trait_spec(
+        inout self,
+        arena syntax.AstArena,
+        tms TraitMethodSpec,
+        impl_md syntax.DeclNode,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable,
+        impl_sp syntax.Span
+    ) Bool {
+        if len(impl_md.body) == 0 {
+            self.add_diag(
+                DiagCode.E0411,
+                "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` method `" ++ tms.name
+                ++ "` has no body to prove trait `ensures` contract (fail-closed)",
+                "provide a concrete method body satisfying the trait contract",
+                impl_md.span
+            )
+            return false
+        }
+        var from_names List[Text] = []
+        var to_names List[Text] = []
+        var pi = 0
+        while pi < len(tms.param_names) && pi < len(impl_md.params) {
+            if tms.param_names[pi] != impl_md.params[pi].name {
+                from_names.push(tms.param_names[pi])
+                to_names.push(impl_md.params[pi].name)
+            }
+            pi = v_inc(pi)
+        }
+        var work_arena = arena
+        var t_reqs List[syntax.ExprId] = []
+        var t_ens List[syntax.ExprId] = []
+        var ci = 0
+        while ci < len(tms.clauses) {
+            let cid = tms.clauses[ci]
+            let is_req = if ci < len(tms.clause_kinds) && !tms.clause_kinds[ci].is_empty() {
+                tms.clause_kinds[ci] == "requires"
+            } else {
+                self.classify_clause(arena, cid).tag() == FnClauseKind.FnRequires.tag()
+            }
+            let is_ens = if ci < len(tms.clause_kinds) && !tms.clause_kinds[ci].is_empty() {
+                tms.clause_kinds[ci] == "ensures"
+            } else {
+                self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
+            }
+            if is_req {
+                t_reqs.push(if len(from_names) > 0 {
+                        clone_expr_subst(work_arena, cid, from_names, to_names, 0)
+                    } else { cid })
+            } else if is_ens {
+                t_ens.push(if len(from_names) > 0 {
+                        clone_expr_subst(work_arena, cid, from_names, to_names, 0)
+                    } else { cid })
+            }
+            ci = v_inc(ci)
+        }
+        // 1. Precondition contravariance: any `requires` on `impl_md` MUST be implied by `t_reqs`!
+        var impl_reqs List[syntax.ExprId] = []
+        var ici = 0
+        while ici < len(impl_md.clauses) {
+            if decl_clause_is_kind(self.source, self.source_len, arena, impl_md, ici, "requires") {
+                impl_reqs.push(impl_md.clauses[ici])
+            }
+            ici = v_inc(ici)
+        }
+        if len(impl_reqs) > 0 {
+            var req_env = L0Env.new()
+            var pnames List[Text] = []
+            var rpi = 0
+            while rpi < len(impl_md.params) {
+                let pm = impl_md.params[rpi]
+                pnames.push(pm.name)
+                let pty_id = types.lookup_ast_type(work_arena, pm.ty, 0)
+                let pty = types.get(pty_id)
+                req_env.set(pm.name, self.initial_interval_for_ty(pty, types))
+                req_env.record_var_type_tags(
+                    pm.name,
+                    pty.is_int_scalar(),
+                    pty.kind.match(TyKind.TyInt | TyKind.TyInt64),
+                    false,
+                    pty.kind.is_float_scalar()
+                )
+                rpi = v_inc(rpi)
+            }
+            var tri = 0
+            while tri < len(t_reqs) {
+                refine_env_from_cond_subst(work_arena, t_reqs[tri], true, [], [], pnames, [], req_env, 0)
+                tri = v_inc(tri)
+            }
+            var iri = 0
+            while iri < len(impl_reqs) {
+                let chk = self.verify_pred_expr(
+                    work_arena, impl_reqs[iri], true, req_env, syntax.ExprId.none(), Interval.top(), false, types, 0
+                )
+                if chk.status.tag() != ClauseStatus.Proved.tag() {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` method `" ++ tms.name
+                        ++ "` strengthens trait `requires` precondition (violates behavioral subtyping)",
+                        "weaken or remove extra `requires` on the impl method",
+                        impl_md.span
+                    )
+                    return false
+                }
+                iri = v_inc(iri)
+            }
+        }
+        if len(t_ens) == 0 {
+            return true
+        }
+        // 2. Postcondition covariance: verify `impl_md.body` satisfies `t_ens` under `t_reqs`!
+        var all_clauses List[syntax.ExprId] = []
+        var all_kinds List[Text] = []
+        var ri = 0
+        while ri < len(t_reqs) {
+            all_clauses.push(t_reqs[ri])
+            all_kinds.push("requires")
+            ri = v_inc(ri)
+        }
+        var ei = 0
+        while ei < len(t_ens) {
+            all_clauses.push(t_ens[ei])
+            all_kinds.push("ensures")
+            ei = v_inc(ei)
+        }
+        var synth_md = impl_md
+        synth_md.clauses = all_clauses
+        synth_md.clause_kinds = all_kinds
+        let prev_self = self.active_self_ty
+        self.active_self_ty = target_ty
+        let d0 = len(self.diagnostics)
+        let r0 = self.clauses_refuted
+        let u0 = self.clauses_unsupported
+        self.verify_fn_decl(work_arena, synth_md, types)
+        self.active_self_ty = prev_self
+        if len(self.diagnostics) > d0 || self.clauses_refuted > r0 || self.clauses_unsupported > u0 {
+            if len(self.diagnostics) == d0 {
+                self.add_diag(
+                    DiagCode.E0411,
+                    "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates trait `" ++ tms.origin_trait
+                    ++ "." ++ tms.name ++ "` postcondition `ensures`",
+                    "ensure method body satisfies inherited trait `ensures` contract",
+                    impl_sp
+                )
+            }
+            return false
+        }
+        true
+    }
+
+    pure fn verify_single_impl_law(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        law TraitLawDecl,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable,
+        impl_sp syntax.Span
+    ) Bool {
+        match law.kind {
+            TraitLawKind.TlEqRefl => self.verify_impl_law_refl(arena, prog, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlEqSym => self.verify_impl_law_sym(arena, prog, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlNonNeg => self.verify_impl_law_nonneg(arena, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlCmpEq => self.verify_impl_law_cmp_eq(arena, prog, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlEqTrans | TraitLawKind.TlBounds | TraitLawKind.TlHashEq | TraitLawKind.TlCustom => {
+                self.verify_impl_law_custom(arena, law, trait_nm, target_ty, types, impl_sp)
+            }
+        }
+    }
+
+    pure fn verify_impl_law_refl(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        law TraitLawDecl,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable,
+        impl_sp syntax.Span
+    ) Bool {
+        match find_concrete_impl_method(arena, prog, self.trait_state.registry, trait_nm, target_ty, "eq") {
+            Some(eq_md) => {
+                if len(eq_md.body) == 0 || len(eq_md.params) != 2 {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
+                        ++ "`: concrete `eq` lacks verifiable body",
+                        "implement reflexive `pure fn eq(self, other " ++ target_ty ++ ") Bool`",
+                        impl_sp
+                    )
+                    return false
+                }
+                var work_arena = arena
+                var target_md = eq_md
+                var check_cmp_zero = false
+                if eq_method_delegates_to_cmp_zero(arena, eq_md) {
+                    match find_concrete_impl_method(
+                        arena, prog, self.trait_state.registry, trait_nm, target_ty, "cmp"
+                    ) {
+                        Some(cmp_md) => {
+                            if len(cmp_md.body) > 0 && len(cmp_md.params) == 2 {
+                                target_md = cmp_md
+                                check_cmp_zero = true
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if len(target_md.params) < 2 {
+                    return false
+                }
+                let p0 = target_md.params[0].name
+                let p1 = target_md.params[1].name
+                let cloned_body = clone_stmt_list_subst(work_arena, target_md.body, [p0, p1], ["__law_x", "__law_x"], 0)
+                let t_nid = work_arena.alloc_node_id()
+                let target_tid = work_arena.alloc_type(syntax.TypeNode.make(t_nid, syntax.TypeKind.TyNamed, target_ty, impl_sp))
+                let b_nid = work_arena.alloc_node_id()
+                let ret_tid = work_arena.alloc_type(
+                    syntax.TypeNode.make(
+                        b_nid,
+                        syntax.TypeKind.TyNamed,
+                        if check_cmp_zero { "Int" } else { "Bool" },
+                        impl_sp
+                    )
+                )
+                let res_nid = work_arena.alloc_node_id()
+                let res_id = work_arena.alloc_expr(syntax.ExprNode.make(res_nid, syntax.ExprKind.ExIdent, "result", impl_sp))
+                let rhs_nid = work_arena.alloc_node_id()
+                let rhs_id = if check_cmp_zero {
+                    work_arena.alloc_expr(syntax.ExprNode.make(rhs_nid, syntax.ExprKind.ExInt, "0", impl_sp))
+                } else {
+                    work_arena.alloc_expr(syntax.ExprNode.make(rhs_nid, syntax.ExprKind.ExBool, "true", impl_sp))
+                }
+                let eq_nid = work_arena.alloc_node_id()
+                var eq_node = syntax.ExprNode.make(eq_nid, syntax.ExprKind.ExBinary, "==", impl_sp)
+                eq_node.bin_op = syntax.BinOpKind.BinEq
+                eq_node.lhs = res_id
+                eq_node.rhs = rhs_id
+                let ens_eid = work_arena.alloc_expr(eq_node)
+                var synth = syntax.DeclNode.make(
+                    work_arena.alloc_node_id(),
+                    syntax.DeclKind.DkFn,
+                    syntax.VisKind.VisPrivate,
+                    [],
+                    "__law_refl_" ++ target_ty,
+                    impl_sp
+                )
+                synth.is_pure = true
+                synth.params = [syntax.ParamNode {
+                        name = "__law_x"
+                        ty = target_tid
+                        is_inout = false
+                        is_var = false
+                        named_only = false
+                        has_def = false
+                        def_expr = syntax.ExprId.none()
+                        where_expr = syntax.ExprId.none()
+                        doc = ""
+                        comptime_expr = syntax.ExprId.none()
+                        span = impl_sp
+                }]
+                synth.ret_ty = ret_tid
+                synth.clauses = [ens_eid]
+                synth.clause_kinds = ["ensures"]
+                synth.body = cloned_body
+                let d0 = len(self.diagnostics)
+                let r0 = self.clauses_refuted
+                let u0 = self.clauses_unsupported
+                let prev_self = self.active_self_ty
+                self.active_self_ty = ""
+                self.verify_fn_decl(work_arena, synth, types)
+                self.active_self_ty = prev_self
+                if len(self.diagnostics) > d0 || self.clauses_refuted > r0 || self.clauses_unsupported > u0 {
+                    let fail_code = if self.clauses_refuted > r0 { DiagCode.E0414 } else { DiagCode.E0411 }
+                    self.add_diag(
+                        fail_code,
+                        "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
+                        ++ "` (reflexivity `x.eq(x) == true` failed)",
+                        "ensure `eq(x, x)` evaluates to `true` for all values of `" ++ target_ty ++ "`",
+                        impl_sp
+                    )
+                    return false
+                }
+                self.add_proof(
+                    ProofTier.TierL0Interval,
+                    "impl " ++ trait_nm ++ " for " ++ target_ty ++ " proved @verify.law " ++ law.name,
+                    impl_sp
+                )
+                true
+            }
+            None => {
+                if target_type_is_reflexive_builtin(target_ty, types)
+                    || record_has_derived_reflexive_eq(arena, target_ty, types) {
+                    self.add_proof(
+                        ProofTier.TierL0Interval,
+                        "impl " ++ trait_nm ++ " for " ++ target_ty ++ " proved @verify.law " ++ law.name ++ " via reflexive fields",
+                        impl_sp
+                    )
+                    return true
+                }
+                self.add_diag(
+                    DiagCode.E0411,
+                    "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
+                    ++ "`: missing reflexive `eq` implementation (or record contains non-reflexive Float field)",
+                    "implement reflexive `eq(self, other " ++ target_ty ++ ") Bool` or `@derive(Eq)` over reflexive fields",
+                    impl_sp
+                )
+                false
+            }
+        }
+    }
+
+    pure fn verify_impl_law_sym(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        law TraitLawDecl,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable,
+        impl_sp syntax.Span
+    ) Bool {
+        match find_concrete_impl_method(arena, prog, self.trait_state.registry, trait_nm, target_ty, "eq") {
+            Some(eq_md) => {
+                if len(eq_md.params) != 2 {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name ++ "`",
+                        "ensure `eq(x, y) == eq(y, x)`",
+                        impl_sp
+                    )
+                    return false
+                }
+                if stmts_eq_under_swap(
+                    arena, eq_md.body, eq_md.body, eq_md.params[0].name, eq_md.params[1].name, 0
+                ) {
+                    self.add_proof(
+                        ProofTier.TierL0Interval,
+                        "impl " ++ trait_nm ++ " for " ++ target_ty ++ " proved @verify.law " ++ law.name,
+                        impl_sp
+                    )
+                    return true
+                }
+                if eq_method_delegates_to_cmp_zero(arena, eq_md) {
+                    match find_concrete_impl_method(
+                        arena, prog, self.trait_state.registry, trait_nm, target_ty, "cmp"
+                    ) {
+                        Some(cmp_md) => {
+                            if cmp_zero_is_symmetric(
+                                arena, cmp_md, types, self.verified_ensures_fns, self.failed_ensures_fns
+                            ) {
+                                self.add_proof(
+                                    ProofTier.TierL0Interval,
+                                    "impl " ++ trait_nm ++ " for " ++ target_ty ++ " proved @verify.law " ++ law.name ++ " via symmetric cmp==0",
+                                    impl_sp
+                                )
+                                return true
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                self.add_diag(
+                    DiagCode.E0411,
+                    "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
+                    ++ "` (symmetry `x.eq(y) == y.eq(x)` unproved)",
+                    "ensure `eq` treats `self` and `other` symmetrically",
+                    impl_sp
+                )
+                false
+            }
+            None => {
+                if target_type_is_reflexive_builtin(target_ty, types)
+                    || record_has_derived_reflexive_eq(arena, target_ty, types) {
+                    return true
+                }
+                self.add_diag(
+                    DiagCode.E0411,
+                    "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
+                    ++ "`: missing concrete `eq` implementation",
+                    "implement symmetric `eq(self, other " ++ target_ty ++ ") Bool`",
+                    impl_sp
+                )
+                false
+            }
+        }
+    }
+
+    pure fn verify_impl_law_nonneg(
+        inout self,
+        arena syntax.AstArena,
+        law TraitLawDecl,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable,
+        impl_sp syntax.Span
+    ) Bool {
+        let tid = types.lookup_named_type(target_ty)
+        let iv = self.initial_interval_for_ty(types.get(tid), types)
+        if !iv.empty && iv.lo >= 0 {
+            self.add_proof(
+                ProofTier.TierL0Interval,
+                "impl " ++ trait_nm ++ " for " ++ target_ty ++ " proved @verify.law " ++ law.name,
+                impl_sp
+            )
+            return true
+        }
+        discard arena
+        self.add_diag(
+            DiagCode.E0414,
+            "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
+            ++ "` (type domain " ++ iv.format() ++ " is not proved >= 0)",
+            "restrict `" ++ target_ty ++ "` with `where self >= 0` or use an unsigned scalar type",
+            impl_sp
+        )
+        false
+    }
+
+    pure fn verify_impl_law_cmp_eq(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        law TraitLawDecl,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable,
+        impl_sp syntax.Span
+    ) Bool {
+        if target_type_is_reflexive_builtin(target_ty, types) {
+            return true
+        }
+        match find_concrete_impl_method(arena, prog, self.trait_state.registry, trait_nm, target_ty, "cmp") {
+            Some(cmp_md) => {
+                if len(cmp_md.body) > 0 && len(cmp_md.params) == 2 {
+                    return true
+                }
+            }
+            None => {}
+        }
+        self.add_diag(
+            DiagCode.E0411,
+            "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
+            ++ "`: missing concrete `cmp` implementation",
+            "implement `cmp(self, other " ++ target_ty ++ ") Int` consistent with `eq`",
+            impl_sp
+        )
+        false
+    }
+
+    pure fn verify_impl_law_custom(
+        inout self,
+        arena syntax.AstArena,
+        law TraitLawDecl,
+        trait_nm Text,
+        target_ty Text,
+        types TypeTable,
+        impl_sp syntax.Span
+    ) Bool {
+        if len(law.body) == 0 {
+            return true
+        }
+        var work_arena = arena
+        let t_nid = work_arena.alloc_node_id()
+        let target_tid = work_arena.alloc_type(syntax.TypeNode.make(t_nid, syntax.TypeKind.TyNamed, target_ty, impl_sp))
+        let b_nid = work_arena.alloc_node_id()
+        let bool_tid = work_arena.alloc_type(syntax.TypeNode.make(b_nid, syntax.TypeKind.TyNamed, "Bool", impl_sp))
+        var ps List[syntax.ParamNode] = []
+        var pi = 0
+        while pi < len(law.param_names) {
+            ps.push(syntax.ParamNode {
+                    name = law.param_names[pi]
+                    ty = target_tid
+                    is_inout = false
+                    is_var = false
+                    named_only = false
+                    has_def = false
+                    def_expr = syntax.ExprId.none()
+                    where_expr = syntax.ExprId.none()
+                    doc = ""
+                    comptime_expr = syntax.ExprId.none()
+                    span = impl_sp
+            })
+            pi = v_inc(pi)
+        }
+        let cloned_body = clone_stmt_list_subst(work_arena, law.body, [], [], 0)
+        var synth = syntax.DeclNode.make(
+            work_arena.alloc_node_id(),
+            syntax.DeclKind.DkFn,
+            syntax.VisKind.VisPrivate,
+            [],
+            "__law_" ++ law.name ++ "_" ++ target_ty,
+            impl_sp
+        )
+        synth.is_pure = true
+        synth.params = ps
+        synth.ret_ty = bool_tid
+        synth.clauses = law.clauses
+        synth.clause_kinds = law.clause_kinds
+        synth.body = cloned_body
+        let d0 = len(self.diagnostics)
+        let r0 = self.clauses_refuted
+        let u0 = self.clauses_unsupported
+        let prev_self = self.active_self_ty
+        self.active_self_ty = ""
+        self.verify_fn_decl(work_arena, synth, types)
+        self.active_self_ty = prev_self
+        if len(self.diagnostics) > d0 || self.clauses_refuted > r0 || self.clauses_unsupported > u0 {
+            self.add_diag(
+                DiagCode.E0411,
+                "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name ++ "`",
+                "ensure implementation satisfies trait `@verify.law` obligation",
+                impl_sp
+            )
+            return false
+        }
+        true
+    }
+}

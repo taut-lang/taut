@@ -530,6 +530,14 @@ impl L0Verifier {
                     return Interval.top()
                 }
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                if !owner_tn.is_empty() && types.find_method(owner_tn, en.text).is_none() {
+                    match self.check_generic_trait_method_call(
+                        arena, eid, en, owner_tn, recv_iv, arg_ivs, env, types
+                    ) {
+                        Some(trait_iv) => { return trait_iv }
+                        None => {}
+                    }
+                }
                 if !owner_tn.is_empty() {
                     if !self.check_method_call_contracts(arena, en, owner_tn, recv_iv, arg_ivs, env, types) {
                         return Interval.top()
@@ -902,45 +910,16 @@ impl L0Verifier {
                         }
                         match types.find_fn(cn.text) {
                             Some(fs) => {
-                                // Validate and canonicalize named/positional arguments before ANY contract/refinement check!
+                                // Validate and canonicalize named/positional/defaulted arguments via shared CallParamBinder!
                                 var ord_args List[syntax.ExprId] = en.args
                                 var ord_ivs List[Interval] = arg_ivs
                                 var ord_arg_names List[Text] = en.arg_names
-                                if call_has_named_args(en.arg_names) {
-                                    match order_call_arg_indices(en.args, en.arg_names, fs.param_names, 0) {
-                                        Ok(perm) => {
-                                            var na List[syntax.ExprId] = []
-                                            var niv List[Interval] = []
-                                            var nn List[Text] = []
-                                            var pk = 0
-                                            while pk < len(perm) {
-                                                let ci_idx = perm[pk]
-                                                if ci_idx >= 0 && ci_idx < len(en.args) && ci_idx < len(arg_ivs) {
-                                                    na.push(en.args[ci_idx])
-                                                    niv.push(arg_ivs[ci_idx])
-                                                    nn.push("")
-                                                } else {
-                                                    na.push(syntax.ExprId.none())
-                                                    niv.push(Interval.top())
-                                                    nn.push("")
-                                                }
-                                                pk = v_inc(pk)
-                                            }
-                                            ord_args = na
-                                            ord_ivs = niv
-                                            ord_arg_names = nn
-                                        }
-                                        Err(msg) => {
-                                            self.add_diag(
-                                                DiagCode.E0411,
-                                                "invalid call arguments to `" ++ cn.text ++ "`: " ++ msg,
-                                                "place all positional arguments before named arguments and match declared parameter names",
-                                                en.span
-                                            )
-                                            self.invalidate_all_call_args(arena, en.args, env)
-                                            return Interval.top()
-                                        }
-                                    }
+                                if !self.bind_call_args_l0(
+                                    arena, cn.text, fs.decl_id, fs.param_names, 0, en.args, en.arg_names,
+                                    arg_ivs, ord_args, ord_ivs, ord_arg_names, env, types, en.span
+                                ) {
+                                    self.invalidate_all_call_args(arena, en.args, env)
+                                    return Interval.top()
                                 }
                                 // Check MVS pairwise `inout` exclusivity (`E0501`) before any summary application!
                                 let aliased_inout = self.check_sig_call_inout_aliasing(
@@ -1043,7 +1022,7 @@ impl L0Verifier {
                                         }
                                     }
                                 }
-                                return self.eval_callee_ensures_ret(
+                                let call_ret = self.eval_callee_ensures_ret(
                                     arena,
                                     cn.text,
                                     fs,
@@ -1053,6 +1032,10 @@ impl L0Verifier {
                                     priv_ret_iv,
                                     has_priv_ret_iv
                                 )
+                                if self.callee_zero_iff_reflexive_eq(arena, cn.text, fs, ord_args, env) {
+                                    return call_ret.intersect(Interval.point(0))
+                                }
+                                return call_ret
                             }
                             None => {
                                 match self.find_frame_summary(cn.text) {

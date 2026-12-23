@@ -1,0 +1,413 @@
+// packages/taut-compiler/verify/trait_laws_test.taut
+// Wave L1-Part A FTDD Positive & Negative Verification Suite:
+//   1. Transitive supertrait `@verify.law` propagation (ZERO hardcoded trait-name whitelist!)
+//   2. Cyclic supertrait rejection (`E0207`, fail-closed)
+//   3. Impl-side `@verify.law` proof obligations (`BrokenEq`, `NanEq`, `AsymEq`, `MissingEq`, `UnsignedInt`)
+//   4. Trait method `requires`/`ensures` propagation to generic callers & impl-side subtyping enforcement
+//   5. `NonNaN` vs `Finite` separation including IEEE-754 `+Inf = 1.0 / 0.0` positive & negative controls
+
+import std.testing
+
+@test
+pub fn test_wave_l1a_transitive_supertrait_laws_and_cycles() {
+    // 1. User-defined `trait Key: Eq` + 3-level `UltraKey: Key` (compiler has zero knowledge of `Key`/`UltraKey`!)
+    let key_src = """
+pub trait Key: Eq {}
+pub trait UltraKey: Key {}
+
+pub fn key_refl[K Key](k K) Bool
+    ensures result == true
+{
+    k == k
+}
+
+pub fn ultra_refl[U UltraKey](u U) Bool
+    ensures result == true
+{
+    u == u
+}
+
+pub fn key_eq_method[K Key](k K) Bool
+    ensures result == true
+{
+    k.eq(k)
+}
+"""
+    let r_key = PureVerifier.check_source(key_src, false)
+    let kmsg = if len(r_key.diagnostics) > 0 { r_key.diagnostics[0].message } else { "" }
+    testing.assert_true(r_key.ok && r_key.all_clauses_proved(), "Key: Eq & UltraKey: Key must prove reflexivity: " ++ kmsg)
+
+    // 2. Completely custom user-defined root trait with `@verify.law` (ZERO mention of prelude `Eq` anywhere!)
+    let custom_src = """
+pub trait CustomTotalEq {
+    pure fn eq(self, other Self) Bool
+
+    @verify.law
+    pure fn my_custom_refl_axiom(a Self) Bool
+        ensures result == true
+    {
+        a.eq(a)
+    }
+}
+
+pub trait CustomKey: CustomTotalEq {}
+
+pub fn custom_key_refl[K CustomKey](k K) Bool
+    ensures result == true
+{
+    k == k
+}
+"""
+    let r_cust = PureVerifier.check_source(custom_src, false)
+    let cmsg = if len(r_cust.diagnostics) > 0 { r_cust.diagnostics[0].message } else { "" }
+    testing.assert_true(r_cust.ok && r_cust.all_clauses_proved(), "CustomTotalEq -> CustomKey must prove reflexivity with zero whitelist: " ++ cmsg)
+
+    // 3. Negative: `[T PartialEq]` has NO `law_refl` -> `ensures result == true { x == x }` MUST BE REJECTED!
+    let bad_peq = """
+pub fn bad_refl[T PartialEq](x T) Bool
+    ensures result == true
+{
+    x == x
+}
+"""
+    let r_peq = PureVerifier.check_source(bad_peq, false)
+    testing.assert_true(!r_peq.ok && r_peq.clauses_refuted >= 1, "PartialEq generic lacks law_refl and MUST reject ensures result == true { x == x }")
+
+    // 4. Negative: custom trait WITHOUT `@verify.law` -> MUST BE REJECTED!
+    let bad_custom = """
+pub trait WeakEq {
+    pure fn eq(self, other Self) Bool
+}
+pub trait WeakKey: WeakEq {}
+pub fn bad_weak[K WeakKey](k K) Bool
+    ensures result == true
+{
+    k == k
+}
+"""
+    let r_weak = PureVerifier.check_source(bad_custom, false)
+    testing.assert_true(!r_weak.ok && r_weak.clauses_refuted >= 1, "WeakKey without @verify.law MUST reject reflexivity")
+
+    // 5. Negative: cyclic supertraits (`A: B` + `B: A`, and self-cycle `Loop: Loop`) -> fail-closed `E0207`!
+    let cyc_src = """
+pub trait CycA: CycB {}
+pub trait CycB: CycA {}
+pub fn f[T CycA](x T) Bool
+    ensures result == true
+{
+    x == x
+}
+"""
+    let r_cyc = PureVerifier.check_source(cyc_src, false)
+    testing.assert_true(!r_cyc.ok && r_cyc.has_code(DiagCode.E0207), "cyclic supertraits A: B, B: A MUST fail closed with E0207")
+
+    let self_cyc = "pub trait SelfLoop: SelfLoop {}\n"
+    let r_scyc = PureVerifier.check_source(self_cyc, false)
+    testing.assert_true(!r_scyc.ok && r_scyc.has_code(DiagCode.E0207), "self-cyclic supertrait MUST fail closed with E0207")
+}
+
+@test
+pub fn test_wave_l1a_impl_side_law_obligations_positive_and_negative() {
+    // 1. Positive: valid reflexive & symmetric `impl Eq`, split `PartialEq + Eq + Key`, and `Finite[Float64]` field
+    let ok_impls = """
+pub trait Key: Eq {}
+
+pub record GoodKey {
+    pub id  Int
+    pub tag Int
+}
+
+impl Eq for GoodKey {
+    pub pure fn eq(self, other GoodKey) Bool {
+        self.id == other.id && self.tag == other.tag
+    }
+}
+
+impl Key for GoodKey {}
+
+pub record SplitKey {
+    pub v Int
+}
+
+impl PartialEq for SplitKey {
+    pub pure fn eq(self, other SplitKey) Bool {
+        self.v == other.v
+    }
+}
+
+impl Eq for SplitKey {}
+impl Key for SplitKey {}
+
+pub record SafeFloatKey {
+    pub score Finite[Float64]
+}
+
+impl Eq for SafeFloatKey {
+    pub pure fn eq(self, other SafeFloatKey) Bool {
+        self.score == other.score
+    }
+}
+"""
+    let r_ok = PureVerifier.check_source(ok_impls, false)
+    let omsg = if len(r_ok.diagnostics) > 0 { r_ok.diagnostics[0].message } else { "" }
+    testing.assert_true(r_ok.ok && r_ok.all_clauses_proved(), "valid Eq/Key impls MUST pass: " ++ omsg)
+    testing.assert_true(r_ok.hir.trait_laws.has_verified_impl("Key", "GoodKey"), "GoodKey must have verified Key witness")
+    testing.assert_true(r_ok.hir.trait_laws.has_verified_impl("Eq", "SplitKey"), "SplitKey must have verified Eq witness")
+    testing.assert_true(r_ok.hir.trait_laws.has_verified_impl("Eq", "SafeFloatKey"), "SafeFloatKey must have verified Eq witness")
+
+    // 2. Negative: `impl Eq for BrokenEq` returning `false` -> MUST BE REJECTED!
+    let bad_false = """
+pub record BrokenEq { pub id Int }
+impl Eq for BrokenEq {
+    fn eq(self, other BrokenEq) Bool {
+        false
+    }
+}
+"""
+    let r_bf = PureVerifier.check_source(bad_false, false)
+    testing.assert_true(!r_bf.ok && (r_bf.has_code(DiagCode.E0414) || r_bf.has_code(DiagCode.E0411)), "impl Eq returning false MUST be rejected")
+    testing.assert_true(!r_bf.hir.trait_laws.has_verified_impl("Eq", "BrokenEq"), "BrokenEq MUST NOT record verified witness")
+
+    // 3. Negative: NaN-like `impl Eq for NanEq` comparing unconstrained `Float` field -> MUST BE REJECTED!
+    let bad_nan = """
+pub record NanEq { pub x Float }
+impl Eq for NanEq {
+    pub pure fn eq(self, other NanEq) Bool {
+        self.x == other.x
+    }
+}
+"""
+    let r_nan = PureVerifier.check_source(bad_nan, false)
+    testing.assert_true(!r_nan.ok && r_nan.has_code(DiagCode.E0414), "impl Eq over unconstrained Float field (NaN != NaN) MUST be rejected")
+
+    // 4. Negative: asymmetric `impl Eq for AsymEq` (`self.a <= other.a`) violates `law_sym` -> MUST BE REJECTED!
+    let bad_asym = """
+pub record AsymEq { pub a Int }
+impl Eq for AsymEq {
+    pub pure fn eq(self, other AsymEq) Bool {
+        self.a <= other.a
+    }
+}
+"""
+    let r_asym = PureVerifier.check_source(bad_asym, false)
+    testing.assert_true(!r_asym.ok && r_asym.has_code(DiagCode.E0411), "asymmetric impl Eq (`<=`) violating law_sym MUST be rejected")
+
+    // 4b. Negative: asymmetric `cmp` (`if self.a <= other.a { return 0 }`) delegated by `eq` -> MUST BE REJECTED!
+    let bad_asym_cmp = """
+pub record AsymCmp { pub a Int }
+impl AsymCmp {
+    pub pure fn cmp(self, other AsymCmp) Int {
+        if self.a <= other.a { return 0 }
+        1
+    }
+    pub pure fn eq(self, other AsymCmp) Bool {
+        self.cmp(other) == 0
+    }
+}
+impl PartialEq for AsymCmp {
+    pub pure fn eq(self, other AsymCmp) Bool { self.eq(other) }
+}
+impl Eq for AsymCmp {}
+"""
+    let r_acmp = PureVerifier.check_source(bad_asym_cmp, false)
+    testing.assert_true(!r_acmp.ok && r_acmp.has_code(DiagCode.E0411), "asymmetric cmp==0 violating law_sym MUST be rejected")
+
+    // 5. Negative: `impl Key for MissingEq {}` inheriting `Eq.law_refl` with NO `eq` impl -> MUST BE REJECTED!
+    let bad_miss = """
+pub trait Key: Eq {}
+pub record MissingEq { pub id Int }
+impl Key for MissingEq {}
+"""
+    let r_miss = PureVerifier.check_source(bad_miss, false)
+    testing.assert_true(!r_miss.ok && r_miss.has_code(DiagCode.E0411), "impl Key without concrete eq MUST be rejected")
+
+    // 6. Negative: `impl UnsignedInt for Int {}` violates `law_nonneg` -> MUST BE REJECTED!
+    let bad_uint = "impl UnsignedInt for Int {}\n"
+    let r_uint = PureVerifier.check_source(bad_uint, false)
+    testing.assert_true(!r_uint.ok && r_uint.has_code(DiagCode.E0414), "impl UnsignedInt for signed Int MUST violate law_nonneg")
+}
+
+@test
+pub fn test_wave_l1a_trait_method_contracts_generic_caller_and_impl() {
+    // 1. Positive: generic `BoundedReader` (`inout self`) & `BoundedSource` + supertrait `FastSource` + valid impls
+    let ok_src = """
+pub trait BoundedReader {
+    fn read(inout self, cap Int) Int
+        requires cap >= 0
+        ensures result >= 0 && result <= cap
+}
+
+pub trait BoundedSource {
+    fn next_chunk(self, max_len Int) Int
+        requires max_len >= 0
+        ensures result >= 0 && result <= max_len
+}
+
+pub trait FastSource: BoundedSource {}
+
+pub fn read_all[R BoundedReader](inout r R, cap Int) Int
+    requires cap >= 0
+    ensures result >= 0 && result <= cap
+{
+    let n = r.read(cap)
+    n
+}
+
+pub fn use_source[S BoundedSource](s S, n Int) Int
+    requires n >= 0
+    ensures result >= 0 && result <= n
+{
+    s.next_chunk(n)
+}
+
+pub fn use_fast[F FastSource](f F, n Int) Int
+    requires n >= 0
+    ensures result >= 0 && result <= n
+{
+    let got = f.next_chunk(n)
+    got
+}
+
+pub record FixedSource { pub chunk Int }
+
+impl BoundedSource for FixedSource {
+    fn next_chunk(self, limit Int) Int {
+        if limit > 16 { 16 } else { limit }
+    }
+}
+"""
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    let emsg = if len(r_ok.diagnostics) > 0 { r_ok.diagnostics[0].message } else { "" }
+    testing.assert_true(r_ok.ok && r_ok.all_clauses_proved(), "trait method contracts on generic callers & valid impl MUST pass: " ++ emsg)
+    testing.assert_true(r_ok.hir.trait_laws.has_verified_impl("BoundedSource", "FixedSource"), "FixedSource must have verified witness")
+
+    // 2. Negative: `impl BoundedSource for BrokenSource` returning `max_len + 1` -> REJECTED!
+    let bad_impl_hi = """
+pub trait BoundedSource {
+    fn next_chunk(self, max_len Int) Int
+        requires max_len >= 0
+        ensures result >= 0 && result <= max_len
+}
+pub record BrokenSource {}
+impl BoundedSource for BrokenSource {
+    fn next_chunk(self, max_len Int) Int {
+        max_len + 1
+    }
+}
+"""
+    let r_bhi = PureVerifier.check_source(bad_impl_hi, false)
+    testing.assert_true(!r_bhi.ok && r_bhi.has_code(DiagCode.E0414), "BrokenSource returning max_len + 1 MUST be rejected")
+
+    // 3. Negative: `impl BoundedSource for NegSource` returning `-1` -> REJECTED!
+    let bad_impl_lo = """
+pub trait BoundedSource {
+    fn next_chunk(self, max_len Int) Int
+        requires max_len >= 0
+        ensures result >= 0 && result <= max_len
+}
+pub record NegSource {}
+impl BoundedSource for NegSource {
+    fn next_chunk(self, max_len Int) Int {
+        -1
+    }
+}
+"""
+    let r_blo = PureVerifier.check_source(bad_impl_lo, false)
+    testing.assert_true(!r_blo.ok && r_blo.has_code(DiagCode.E0414), "NegSource returning -1 MUST be rejected")
+
+    // 4. Negative: `impl` strengthening trait `requires` (`max_len >= 10` vs trait `max_len >= 0`) -> REJECTED!
+    let bad_req_str = """
+pub trait BoundedSource {
+    fn next_chunk(self, max_len Int) Int
+        requires max_len >= 0
+        ensures result >= 0 && result <= max_len
+}
+pub record StrictSource {}
+impl BoundedSource for StrictSource {
+    fn next_chunk(self, max_len Int) Int
+        requires max_len >= 10
+    {
+        0
+    }
+}
+"""
+    let r_str = PureVerifier.check_source(bad_req_str, false)
+    testing.assert_true(!r_str.ok && r_str.has_code(DiagCode.E0411), "impl strengthening trait requires MUST be rejected")
+
+    // 5. Negative: generic caller failing trait `requires` (`n` unconstrained) -> REJECTED!
+    let bad_caller_req = """
+pub trait BoundedSource {
+    fn next_chunk(self, max_len Int) Int
+        requires max_len >= 0
+        ensures result >= 0 && result <= max_len
+}
+pub fn bad_call[S BoundedSource](s S, n Int) Int {
+    s.next_chunk(n)
+}
+"""
+    let r_bcr = PureVerifier.check_source(bad_caller_req, false)
+    testing.assert_true(!r_bcr.ok && r_bcr.has_code(DiagCode.E0411), "generic caller omitting requires n >= 0 MUST fail trait requires")
+}
+
+@test
+pub fn test_wave_l1a_non_nan_vs_finite_pos_inf_separation() {
+    // Positive: `+Inf = 1.0 / 0.0` IS `NonNaN` (satisfies `inf == inf` and `!result.is_nan()`),
+    // and `!x.is_nan()` proves `ensures result == true { x == x }`
+    let ok_src = """
+pub pure fn pos_inf_is_reflexive() Bool
+    ensures result == true
+{
+    let inf = 1.0 / 0.0
+    inf == inf
+}
+
+pub pure fn pos_inf_is_non_nan() Float
+    ensures !result.is_nan()
+{
+    1.0 / 0.0
+}
+
+pub pure fn non_nan_param_refl(x Float) Bool
+    requires !x.is_nan()
+    ensures result == true
+{
+    x == x
+}
+"""
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    let emsg = if len(r_ok.diagnostics) > 0 { r_ok.diagnostics[0].message } else { "" }
+    testing.assert_true(r_ok.ok && r_ok.all_clauses_proved(), "+Inf must satisfy !is_nan and x == x: " ++ emsg)
+
+    // Negative: `+Inf = 1.0 / 0.0` MUST BE REJECTED where `Finite[Float64]` or `is_finite` is required!
+    let bad_inf_fin = """
+pub pure fn bad_inf_finite() Finite[Float64] {
+    let inf = 1.0 / 0.0
+    inf
+}
+"""
+    let r_bi1 = PureVerifier.check_source(bad_inf_fin, false)
+    testing.assert_true(!r_bi1.ok && r_bi1.has_code(DiagCode.E0411), "+Inf MUST be rejected for Finite[Float64]")
+
+    let bad_inf_ens = """
+pub pure fn bad_inf_ensures() Float
+    ensures is_finite(result)
+{
+    let inf = 1.0 / 0.0
+    inf
+}
+"""
+    let r_bi2 = PureVerifier.check_source(bad_inf_ens, false)
+    testing.assert_true(!r_bi2.ok, "+Inf MUST be rejected for ensures is_finite(result)")
+
+    // Negative: `0.0 / 0.0` (NaN) MUST BE REJECTED even for `x == x`!
+    let bad_nan_div = """
+pub pure fn bad_zero_div_zero() Bool
+    ensures result == true
+{
+    let nan_v = 0.0 / 0.0
+    nan_v == nan_v
+}
+"""
+    let r_nan = PureVerifier.check_source(bad_nan_div, false)
+    testing.assert_true(!r_nan.ok && r_nan.clauses_refuted >= 1, "0.0 / 0.0 (NaN) MUST be refuted for nan_v == nan_v")
+}

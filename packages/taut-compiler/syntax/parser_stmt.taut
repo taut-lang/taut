@@ -60,7 +60,7 @@ impl Parser {
                 | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
                 | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | EqEq | Bang | BangEq | Lt | LtEq
                 | Gt | GtEq | Plus | PlusPlus | Minus | Star | Slash | Percent | Amp | AmpAmp | Pipe | PipePipe | Caret
-                | Shl | Shr | FatArrow | Newline | Eof | DocComment => false
+                | Shl | Shr | FatArrow | Implies | Newline | Eof | DocComment => false
         }
     }
 
@@ -82,7 +82,7 @@ impl Parser {
                 | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
                 | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | EqEq | Bang | BangEq | Lt | LtEq
                 | Gt | GtEq | Plus | PlusPlus | Minus | Star | Slash | Percent | Amp | AmpAmp | Pipe | PipePipe | Caret
-                | Shl | Shr | FatArrow | Newline | Eof | DocComment => AssignOpKind.AssignEq
+                | Shl | Shr | FatArrow | Implies | Newline | Eof | DocComment => AssignOpKind.AssignEq
         }
     }
 
@@ -98,16 +98,81 @@ impl Parser {
                 | Label | LParen | LBracket | Colon | Dot | DotDot | DotDotEq | DotDotDot | Tilde | Question
                 | QuestionQuestion | At | Eq | EqEq | Bang | BangEq | Lt | LtEq | Gt | GtEq | Plus | PlusPlus | PlusEq
                 | Minus | MinusEq | Star | StarEq | Slash | SlashEq | Percent | Amp | AmpAmp | AmpEq | Pipe | PipePipe
-                | PipeEq | Caret | CaretEq | Shl | ShlEq | Shr | ShrEq | FatArrow => true
+                | PipeEq | Caret | CaretEq | Shl | ShlEq | Shr | ShrEq | FatArrow | Implies => true
         }
     }
 
-    /// Parses a Layer-3 `proof { ... }` or `by { ... }` tactic block (balanced tokens until `}`).
-    pub pure fn parse_proof_tactic_block(inout self, start_sp Span) Result[StmtId, SyntaxError] {
-        match self.expect(TokKind.LBrace, "`{`") {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
+    /// Strictly parses a structured Taut proof block `{ stmt* }` requiring `;` or newline
+    /// separators between statements so whitespace-separated legacy tactic lines (e.g. `intro n`)
+    /// fail cleanly and fall back to the Stage-0 tactic script parser.
+    pure fn parse_structured_proof_block_stmts(inout self) Result[(List[StmtId], Span), SyntaxError] {
+        let open = self.expect(TokKind.LBrace, "`{`")?
+        self.enter_recursion(open.span)?
+        var stmts List[StmtId] = []
+        self.skip_newlines()
+        while !self.at(TokKind.RBrace) && !self.at_eof() {
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {}
+            if self.at(TokKind.RBrace) || self.at_eof() {
+                break
+            }
+            match self.parse_stmt() {
+                Ok(sid) => { stmts.push(sid) }
+                Err(e) => {
+                    self.exit_recursion()
+                    return Err(e)
+                }
+            }
+            var ate_sep = false
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {
+                ate_sep = true
+            }
+            if !self.at(TokKind.RBrace) && !self.at_eof() && !ate_sep {
+                self.exit_recursion()
+                return Err(SyntaxError.new("E0015", "expected `;` or newline between statements in proof block", self.peek().span))
+            }
         }
+        let close_res = self.expect(TokKind.RBrace, "`}`")
+        self.exit_recursion()
+        match close_res {
+            Ok(cl) => Ok((stmts, cl.span))
+            Err(e) => Err(e)
+        }
+    }
+
+    /// Parses a Layer-3 `proof { ... }` or `assert P by { ... }` block (`D-85`):
+    /// prefers structured Taut AST statements (`node.body`) and falls back to balanced legacy
+    /// raw-tactic tokens (`node.name`) only for Stage-0-compatible `std/proof/` scripts.
+    pub pure fn parse_proof_tactic_block(inout self, start_sp Span) Result[StmtId, SyntaxError] {
+        if !self.at(TokKind.LBrace) {
+            return Err(SyntaxError.new("E0010", "expected `{`, found `" ++ self.peek().text ++ "`", self.peek().span))
+        }
+        let saved_pos = self.pos
+        let saved_paren = self.paren_depth
+        let saved_rec = self.recursion_depth
+        let saved_nsl = self.no_struct_lit
+        let saved_recover = self.recover
+        self.recover = false
+        let struct_res = self.parse_structured_proof_block_stmts()
+        self.recover = saved_recover
+        match struct_res {
+            Ok((stmts, end_sp)) => {
+                let sb = text.TextBuilder.new()
+                SyntaxFmt.fmt_stmts_inline(self.arena, stmts, sb, 0)
+                let script = sb.finish()
+                let nid = self.arena.alloc_node_id()
+                var node = StmtNode.make(nid, StmtKind.StProof, script, start_sp.merge(end_sp))
+                node.body = stmts
+                return Ok(self.arena.alloc_stmt(node))
+            }
+            Err(_) => {
+                // D-85 v0.8.0 cleanup: remove legacy raw-tactic fallback once Stage-0 std/proof scripts migrate
+                self.pos = saved_pos
+                self.paren_depth = saved_paren
+                self.recursion_depth = saved_rec
+                self.no_struct_lit = saved_nsl
+            }
+        }
+        discard self.expect(TokKind.LBrace, "`{`")?
         let b = text.TextBuilder.new()
         var depth = 1
         var end_sp = start_sp
@@ -205,7 +270,14 @@ impl Parser {
             node.body = body
             return Ok(Some(self.arena.alloc_stmt(node)))
         }
-        if (tok.text == "proof" || tok.text == "by") && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+        if tok.text == "by" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+            return Err(SyntaxError.new(
+                    "E0459",
+                    "standalone `by { ... }` statement is retired (D-85); use `assert P by { ... }` or `proof { ... }` instead",
+                    start_sp
+            ))
+        }
+        if tok.text == "proof" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
             discard self.bump()
             self.skip_newlines()
             return Ok(Some(self.parse_proof_tactic_block(start_sp)?))
@@ -290,7 +362,8 @@ impl Parser {
             || (k.tag() == TokKind.Newline.tag()
             && !self.allow_newline_before_binop(self.peek_non_nl().kind)
             && !self.peek_non_nl().is_kind(TokKind.Dot)
-            && !self.peek_non_nl().is_kind(TokKind.QuestionQuestion))
+            && !self.peek_non_nl().is_kind(TokKind.QuestionQuestion)
+            && !self.peek_non_nl().is_kind(TokKind.Implies))
         if is_plain_end {
             let nid = self.arena.alloc_node_id()
             var node = StmtNode.make(nid, StmtKind.StExpr, "", start_sp)
@@ -605,7 +678,7 @@ impl Parser {
 
     pure fn parse_assert_stmt(inout self) Result[StmtId, SyntaxError] {
         let kw = self.bump()
-        // Scoped forward proof block: `assert { stmt*; P }`
+        // D-85 v0.8.0 cleanup: remove transitional assert_block special case after verify/l0_eval_stmt.taut migration
         if self.at(TokKind.LBrace) {
             let body = match self.parse_block_stmts() {
                 Ok(s) => s

@@ -627,3 +627,23 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
 - **Permanent Governance & Tooling Cutover**:
   - Upgraded `H23` in `scripts/audit_hygiene.py` from `H23:crates-hard-lock` to **`H23:zero-rust-pure-taut-repo`** (statically forbidding `crates/`, `.cargo/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain*`, and any `*.rs` file with zero break-glass override).
   - Re-anchored `scripts/sync_site.py` directly on Pure-Taut `packages/taut-compiler/syntax/lexer.taut`, `docs/cli-usage.txt`, and `packages/` + `std/` + `docs/diagnostic-codes.txt`; moved root version anchor to `VERSION` (`0.6.1`); switched `scripts/gen_rt_core.py` and `scripts/audit_rt_core_bootstrap.py` to on-demand `--emit-h` with zero `crates/` path writes.
+
+---
+
+## 2026-12-23 · `D-85` Unified Formal Verification Syntax Surface & OOP `std.proof` Generics
+
+### Context & Rationale
+1. **Eliminating Dual-Arrow (`=>`) & Colon-vs-Brace Quantifier Ambiguity**:
+   - Prior to `D-85`, `=>` was overloaded across three unrelated syntactic roles: `match` arms (`Pat => body`), logical implication (`P => Q`), and quantifier bodies (`forall x Int => P`). Similarly, quantifiers accepted four inconsistent forms (`forall x: Int`, `forall x Int`, `: expr`, `=> expr`, `{ expr }`).
+   - Reserving `=>` exclusively for `match` arms and introducing dedicated `==>` (`TokKind.Implies`, lexed before `==`) removes every parser ambiguity — including allowing unparenthesized `a ==> b` directly inside `match` guards (`Pat if a ==> b => body`) — while aligning immediately with Dafny/Verus/TLA+/Lean mathematical notation.
+   - Standardizing quantifiers onto Taut's universal space-separated `name Type` binder convention and `{ ... }` block bodies (`forall x Type { ... }`, `forall i in lo..hi { ... }`) matches `if`/`while`/`for`/`fn` uniformly and hard-retires colon binders (`x: Type`) and colon bodies (`: expr`) with targeted `E0459` diagnostics.
+2. **Retaining `old(x)` & Simplifying `assert`**:
+   - `old(x)` is short, universally understood across Dafny/Verus/Eiffel/JML, unambiguous as a contextual call form, and requires zero new keywords or punctuation sigils.
+   - Special-case `assert { ... }` (`assert_block`) collided conceptually with `assert` applied to a `Bool`-valued block expression (`assert { let v = f(); v > 0 }`). Retiring `assert_block` normatively leaves a single uniform `assert <expr> [by { ... }]` grammar; explicit 0-byte proof blocks use `ghost { ... }` or `assert P by { ... }`.
+3. **Structured Taut AST for `proof { ... }` / `assert P by { ... }` & Direct `taut-lean-core` Roadmap**:
+   - Capturing `proof { ... }` and `assert P by { ... }` bodies as unstructured token strings prevented IDE/LSP symbol resolution, macro hygiene, and typechecking inside proof scripts, and forced text-level serialization to external provers.
+   - Parsing structured Taut AST statements (`StmtNode.body`: `reveal(f)`, `assert step`, `if`/`match`, structured tactic/lemma calls `intro(n)`, `rewrite(ih)`, `omega()`, `refl()`) as the primary representation gives Lean users clean, familiar structured proof blocks inside ordinary Taut syntax AND directly prepares `packages/taut-compiler/` to invoke `taut-lean-core` as an in-process binary library (passing typed AST/proof terms directly without round-tripping through Lean text syntax).
+   - Standalone `by { ... }` duplicated `proof { ... }` and is hard-retired (`E0459`), leaving `by { ... }` strictly as the attached proof clause of `assert P by { ... }`.
+4. **Strongly-Typed OOP `std/proof/pcm.taut` Generics & Frozen Stage-0 Transition Hygiene**:
+   - Replacing bare `Int` cell/prophecy IDs with generic `@linear pub ghost record` types (`GhostCell[T]`, `Prophecy[T]`, `PcmAuth[T]`, `AtomicInv`) brings `std.proof` into full compliance with `D-02` OOP norms, `D-62` `@linear` must-consume typestates (`E0821`), and `D-63` non-forgeable package-private fields (`E0235`), while preserving frozen `api/taut0.6.txt` procedural shims (`0` breaking changes under `taut api check`).
+   - Empirical Stage-0 (`0.6.1-stage0-frozen`) probes confirmed that frozen Stage-0 accepts `forall ... { ... }`, `proof { trivial }`, and `@linear pub ghost record` OOP generics in `std/`, but does NOT lex `==>` and still uses whitespace-tokenized tactics in `std/proof/{nat,logic,algebra}.taut`. Accordingly, `D-85` lands with zero-regression `v0.7.0` transitional parser fallbacks (`=>` implication alias, `=> expr` quantifier body alias for untouched `comptime` test strings, transitional `assert_block` for untouched `verify/l0_eval_stmt.taut`, and legacy whitespace-tactic fallback for Stage-0 `std/proof/`), all tagged `// D-85 v0.8.0 cleanup` for removal upon rolling bootstrap cutover.

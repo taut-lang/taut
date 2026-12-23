@@ -1,0 +1,903 @@
+// packages/taut-compiler/verify/trait_laws.taut
+// Wave L1-Part A: Structured Trait Inheritance Graph, `@verify.law` Evidence Chain,
+// Cycle Detection, and Trait Method Contract Registry (`TraitLawRegistry`).
+// Produced ONCE during Resolve/Verify and consumed by L0 + `.taut.sig` with ZERO
+// hardcoded trait-name whitelists and ZERO raw source-text rescanning in L0.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum TraitLawKind {
+    TlCustom  = 0
+    TlEqRefl  = 1
+    TlEqSym   = 2
+    TlEqTrans = 3
+    TlCmpEq   = 4
+    TlNonNeg  = 5
+    TlBounds  = 6
+    TlHashEq  = 7
+}
+
+pub record TraitLawDecl {
+    pub origin_trait Text
+    pub name         Text
+    pub kind         TraitLawKind
+    pub decl_id      syntax.DeclId
+    pub param_names  List[Text]
+    pub clauses      List[syntax.ExprId]
+    pub clause_kinds List[Text]
+    pub body         List[syntax.StmtId]
+    pub span         syntax.Span
+}
+
+pub record TraitMethodSpec {
+    pub origin_trait  Text
+    pub name          Text
+    pub decl_id       syntax.DeclId
+    pub has_self      Bool
+    pub is_inout_self Bool
+    pub is_pure       Bool
+    pub is_law        Bool
+    pub param_names   List[Text]
+    pub param_tys     List[SemTypeId]
+    pub param_inout   List[Bool]
+    pub ret_ty        SemTypeId
+    pub ret_ast_ty    syntax.TypeId
+    pub clauses       List[syntax.ExprId]
+    pub clause_kinds  List[Text]
+    pub has_default   Bool
+    pub span          syntax.Span
+}
+
+pub record TraitDefEntry {
+    pub name            Text
+    pub is_pub          Bool
+    pub is_prelude_seed Bool
+    pub decl_id         syntax.DeclId
+    pub supertraits     List[Text]
+    pub closure_traits  List[Text]
+    pub methods         List[TraitMethodSpec]
+    pub laws            List[TraitLawDecl]
+    pub effective_laws  List[TraitLawDecl]
+    pub has_cycle       Bool
+    pub cycle_path      Text
+    pub span            syntax.Span
+}
+
+pub record VerifiedImplWitness {
+    pub trait_name   Text
+    pub target_type  Text
+    pub decl_id      syntax.DeclId
+    pub laws_checked Int
+    pub laws_proved  Int
+    pub contracts_ok Bool
+    pub verified     Bool
+    pub from_sig     Bool
+    pub span         syntax.Span
+}
+
+pub record SigImplWitnessKey {
+    pub trait_name  Text
+    pub target_type Text
+}
+
+pub record TraitLawRegistry {
+    pub traits         List[TraitDefEntry]
+    pub impl_witnesses List[VerifiedImplWitness]
+    pub diagnostics    List[Diag]
+    pub built          Bool
+}
+
+/// Compact trait-law & generic-call relational postcondition state embedded on `L0Verifier`.
+pub record L0TraitState {
+    pub registry           TraitLawRegistry
+    pub sig_verified_impls List[SigImplWitnessKey]
+    pub last_call_rels_eid syntax.ExprId
+    pub last_call_rels     List[RelDiffBound]
+    pub last_call_le_lens  List[Text]
+    pub in_law_check       Bool
+}
+
+impl L0TraitState {
+    pub pure fn new() L0TraitState {
+        L0TraitState {
+            registry = TraitLawRegistry.new()
+            sig_verified_impls = []
+            last_call_rels_eid = syntax.ExprId.none()
+            last_call_rels = []
+            last_call_le_lens = []
+            in_law_check = false
+        }
+    }
+
+    pub pure fn has_sig_verified_impl(self, trait_name Text, target_type Text) Bool {
+        var i = 0
+        while i < len(self.sig_verified_impls) {
+            let w = self.sig_verified_impls[i]
+            if w.trait_name == trait_name && w.target_type == target_type {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
+/// Strips module qualifier prefix (`std.prelude.Eq` -> `Eq`) and generic args (`From[Int]` -> `From`).
+pure fn normalize_trait_ref_name(raw Text) Text {
+    let trimmed = strip_generic_inst_args(raw.trim())
+    let n = trimmed.len()
+    var last_dot = -1
+    var i = 0
+    while i < n {
+        if trimmed.byte_at(i) == b'.' {
+            last_dot = i
+        }
+        i = v_inc(i)
+    }
+    let start = v_inc(last_dot)
+    if last_dot >= 0 && start >= 0 && start < n {
+        return trimmed.slice(start, n)
+    }
+    trimmed
+}
+
+/// Splits a structured bound text (`"Key"`, `"Eq + Hash"`, `"std.prelude.Eq + Ord"`) into clean trait names.
+pub pure fn split_trait_bound_names(bounds Text) List[Text] {
+    var out List[Text] = []
+    let n = bounds.len()
+    if n <= 0 {
+        return out
+    }
+    var i = 0
+    var seg_start = 0
+    var depth = 0
+    while i <= n {
+        let at_end = i == n
+        let is_sep = if !at_end && i < n {
+            let ch = bounds.byte_at(i)
+            depth == 0 && ch.match(b'+' | b' ' | b'\t' | b'\n' | b'\r' | b',' | b':')
+        } else {
+            false
+        }
+        if !at_end && i < n {
+            let ch = bounds.byte_at(i)
+            if ch == b'[' {
+                depth = v_inc(depth)
+            } else if ch == b']' && depth > 0 {
+                depth = v_dec(depth)
+            }
+        }
+        if at_end || is_sep {
+            if i > seg_start && seg_start >= 0 && i <= n {
+                let tok = normalize_trait_ref_name(bounds.slice(seg_start, i))
+                if !tok.is_empty() && !list_has_text(out, tok) {
+                    out.push(tok)
+                }
+            }
+            seg_start = v_inc(i)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Reads structured generic bound text for type param `tp` directly from `DeclNode.generic_params` / `type_param_bounds`
+/// (ZERO source-text rescanning!).
+pub pure fn extract_decl_tparam_bound(d syntax.DeclNode, tp Text) Text {
+    if tp.is_empty() {
+        return ""
+    }
+    var gi = 0
+    while gi < len(d.generic_params) {
+        let gp = d.generic_params[gi]
+        if gp.name == tp && gp.kind.tag() == syntax.GenericParamKind.GpType.tag() {
+            return gp.bound_text
+        }
+        gi = v_inc(gi)
+    }
+    var ti = 0
+    while ti < len(d.type_params) && ti < len(d.type_param_bounds) {
+        if d.type_params[ti] == tp {
+            return d.type_param_bounds[ti]
+        }
+        ti = v_inc(ti)
+    }
+    ""
+}
+
+/// Returns the trailing expression of a single-expression body (unwrapping single-stmt `StExpr`/`StReturn`).
+pure fn trait_law_body_expr(arena syntax.AstArena, body List[syntax.StmtId]) syntax.ExprId {
+    if len(body) != 1 {
+        return syntax.ExprId.none()
+    }
+    match arena_get_stmt(arena, body[0]) {
+        Some(st) => {
+            if st.kind.match(syntax.StmtKind.StExpr | syntax.StmtKind.StReturn) {
+                st.expr
+            } else {
+                syntax.ExprId.none()
+            }
+        }
+        None => syntax.ExprId.none()
+    }
+}
+
+pure fn expr_is_eq_call_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                && en.text == "eq" && len(en.args) == 1
+                && expr_is_ident_named(arena, en.lhs, a)
+                && expr_is_ident_named(arena, en.args[0], b) {
+                return true
+            }
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+                && expr_is_ident_named(arena, en.lhs, a)
+                && expr_is_ident_named(arena, en.rhs, b) {
+                return true
+            }
+            false
+        }
+        None => false
+    }
+}
+
+pure fn expr_is_zero_ref(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExInt.tag() && en.text == "0" {
+                return true
+            }
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                && en.text == "zero" && len(en.args) == 0 {
+                return true
+            }
+            false
+        }
+        None => false
+    }
+}
+
+pure fn expr_is_cmp_zero(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                let l_cmp = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                        && ln.text == "cmp" && len(ln.args) == 1
+                        && expr_is_ident_named(arena, ln.lhs, a)
+                        && expr_is_ident_named(arena, ln.args[0], b)
+                    None => false
+                }
+                if l_cmp && expr_is_zero_ref(arena, en.rhs) {
+                    return true
+                }
+            }
+            false
+        }
+        None => false
+    }
+}
+
+pure fn expr_is_bound_method_call(arena syntax.AstArena, eid syntax.ExprId, mname Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text == mname && len(en.args) == 0
+        None => false
+    }
+}
+
+/// Classifies a `@verify.law` method strictly from its structured AST proposition (ZERO trait-name dependence!).
+pub pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) TraitLawKind {
+    var prop_eids List[syntax.ExprId] = []
+    let body_e = trait_law_body_expr(arena, md.body)
+    if body_e.is_some() {
+        prop_eids.push(body_e)
+    }
+    var ci = 0
+    while ci < len(md.clauses) {
+        let is_ens = if ci < len(md.clause_kinds) && !md.clause_kinds[ci].is_empty() {
+            md.clause_kinds[ci] == "ensures"
+        } else {
+            true
+        }
+        if is_ens {
+            prop_eids.push(md.clauses[ci])
+        }
+        ci = v_inc(ci)
+    }
+    var pi = 0
+    while pi < len(prop_eids) {
+        let pe = prop_eids[pi]
+        if len(md.params) == 1 {
+            let p0 = md.params[0].name
+            if expr_is_eq_call_pair(arena, pe, p0, p0) {
+                return TraitLawKind.TlEqRefl
+            }
+            match arena_get_expr(arena, pe) {
+                Some(en) => {
+                    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+                        if en.bin_op.tag() == syntax.BinOpKind.BinGe.tag()
+                            && expr_is_ident_named(arena, en.lhs, p0)
+                            && expr_is_zero_ref(arena, en.rhs) {
+                            return TraitLawKind.TlNonNeg
+                        }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                            let lo_ok = match arena_get_expr(arena, en.lhs) {
+                                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                    && ln.bin_op.tag() == syntax.BinOpKind.BinGe.tag()
+                                    && expr_is_ident_named(arena, ln.lhs, p0)
+                                    && expr_is_bound_method_call(arena, ln.rhs, "min_value")
+                                None => false
+                            }
+                            let hi_ok = match arena_get_expr(arena, en.rhs) {
+                                Some(rn) => rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                    && rn.bin_op.tag() == syntax.BinOpKind.BinLe.tag()
+                                    && expr_is_ident_named(arena, rn.lhs, p0)
+                                    && expr_is_bound_method_call(arena, rn.rhs, "max_value")
+                                None => false
+                            }
+                            if lo_ok && hi_ok {
+                                return TraitLawKind.TlBounds
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+        } else if len(md.params) == 2 {
+            let p0 = md.params[0].name
+            let p1 = md.params[1].name
+            match arena_get_expr(arena, pe) {
+                Some(en) => {
+                    if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                        && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                        if (expr_is_eq_call_pair(arena, en.lhs, p0, p1)
+                            && expr_is_eq_call_pair(arena, en.rhs, p1, p0))
+                            || (expr_is_eq_call_pair(arena, en.lhs, p1, p0)
+                            && expr_is_eq_call_pair(arena, en.rhs, p0, p1)) {
+                            return TraitLawKind.TlEqSym
+                        }
+                        if (expr_is_cmp_zero(arena, en.lhs, p0, p1)
+                            && expr_is_eq_call_pair(arena, en.rhs, p0, p1))
+                            || (expr_is_eq_call_pair(arena, en.lhs, p0, p1)
+                            && expr_is_cmp_zero(arena, en.rhs, p0, p1)) {
+                            return TraitLawKind.TlCmpEq
+                        }
+                    }
+                    if en.kind.tag() == syntax.ExprKind.ExImplies.tag()
+                        && expr_is_eq_call_pair(arena, en.lhs, p0, p1) {
+                        return TraitLawKind.TlHashEq
+                    }
+                }
+                None => {}
+            }
+        }
+        pi = v_inc(pi)
+    }
+    TraitLawKind.TlCustom
+}
+
+impl TraitLawRegistry {
+    pub pure fn new() TraitLawRegistry {
+        TraitLawRegistry {
+            traits = []
+            impl_witnesses = []
+            diagnostics = []
+            built = false
+        }
+    }
+
+    pure fn make_prelude_law(origin Text, name Text, kind TraitLawKind, params List[Text]) TraitLawDecl {
+        TraitLawDecl {
+            origin_trait = origin
+            name = name
+            kind = kind
+            decl_id = syntax.DeclId.none()
+            param_names = params
+            clauses = []
+            clause_kinds = []
+            body = []
+            span = syntax.Span.zero()
+        }
+    }
+
+    pure fn seed_prelude_trait(
+        inout self,
+        name Text,
+        supers List[Text],
+        laws List[TraitLawDecl]
+    ) {
+        self.traits.push(TraitDefEntry {
+                name = name
+                is_pub = true
+                is_prelude_seed = true
+                decl_id = syntax.DeclId.none()
+                supertraits = supers
+                closure_traits = []
+                methods = []
+                laws = laws
+                effective_laws = []
+                has_cycle = false
+                cycle_path = ""
+                span = syntax.Span.zero()
+        })
+    }
+
+    /// Seeds standard `std/prelude/prelude.taut` trait graph & `@verify.law` declarations.
+    /// Any explicit `trait <Name>` declared in the compiled program replaces its seed entry cleanly.
+    pure fn seed_prelude_traits(inout self) {
+        self.seed_prelude_trait("Display", [], [])
+        self.seed_prelude_trait("PartialEq", [], [])
+        self.seed_prelude_trait(
+            "Eq",
+            ["PartialEq"],
+            [
+                TraitLawRegistry.make_prelude_law("Eq", "law_refl", TraitLawKind.TlEqRefl, ["x"]),
+                TraitLawRegistry.make_prelude_law("Eq", "law_sym", TraitLawKind.TlEqSym, ["x", "y"]),
+            ]
+        )
+        self.seed_prelude_trait("PartialOrd", ["PartialEq"], [])
+        self.seed_prelude_trait(
+            "Ord",
+            ["Eq", "PartialOrd"],
+            [TraitLawRegistry.make_prelude_law("Ord", "law_cmp_eq", TraitLawKind.TlCmpEq, ["x", "y"])]
+        )
+        self.seed_prelude_trait("Zero", [], [])
+        self.seed_prelude_trait("One", [], [])
+        self.seed_prelude_trait(
+            "Bounded",
+            ["PartialOrd"],
+            [TraitLawRegistry.make_prelude_law("Bounded", "law_bounds", TraitLawKind.TlBounds, ["x"])]
+        )
+        self.seed_prelude_trait("Default", [], [])
+        self.seed_prelude_trait("Add", [], [])
+        self.seed_prelude_trait("Sub", [], [])
+        self.seed_prelude_trait("Mul", [], [])
+        self.seed_prelude_trait("Div", [], [])
+        self.seed_prelude_trait("Rem", [], [])
+        self.seed_prelude_trait("MatMul", [], [])
+        self.seed_prelude_trait("Neg", [], [])
+        self.seed_prelude_trait("Numeric", ["PartialEq", "PartialOrd", "Zero", "One", "Add", "Sub", "Mul", "Div"], [])
+        self.seed_prelude_trait("Signed", ["Numeric", "Neg"], [])
+        self.seed_prelude_trait("Integer", ["Numeric", "Eq", "Ord", "Rem", "Bounded"], [])
+        self.seed_prelude_trait("SignedInt", ["Integer", "Signed"], [])
+        self.seed_prelude_trait(
+            "UnsignedInt",
+            ["Integer"],
+            [TraitLawRegistry.make_prelude_law("UnsignedInt", "law_nonneg", TraitLawKind.TlNonNeg, ["x"])]
+        )
+        self.seed_prelude_trait("Floating", ["Signed", "PartialOrd"], [])
+        self.seed_prelude_trait("Bitwise", [], [])
+        self.seed_prelude_trait("Pod", [], [])
+        self.seed_prelude_trait("Error", ["Display"], [])
+        self.seed_prelude_trait("Hash", [], [])
+        self.seed_prelude_trait("Index", [], [])
+        self.seed_prelude_trait("IndexMut", ["Index"], [])
+        self.seed_prelude_trait("Drop", [], [])
+    }
+
+    pure fn find_trait_idx(self, name Text) Int {
+        let norm = normalize_trait_ref_name(name)
+        var i = 0
+        while i < len(self.traits) {
+            if self.traits[i].name == norm {
+                return i
+            }
+            i = v_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn find_trait(self, name Text) Option[TraitDefEntry] {
+        let idx = self.find_trait_idx(name)
+        if idx >= 0 && idx < len(self.traits) {
+            Some(self.traits[idx])
+        } else {
+            None
+        }
+    }
+
+    pure fn upsert_trait(inout self, entry TraitDefEntry) {
+        let idx = self.find_trait_idx(entry.name)
+        if idx >= 0 && idx < len(self.traits) {
+            self.traits[idx] = entry
+        } else {
+            self.traits.push(entry)
+        }
+    }
+
+    /// Builds the complete `TraitLawRegistry` from `prog`, computing transitive supertrait closures
+    /// and emitting fail-closed `E0207` diagnostics on any cyclic supertrait inheritance.
+    pub pure fn build(arena syntax.AstArena, prog syntax.ProgramNode, types TypeTable) TraitLawRegistry {
+        var reg = TraitLawRegistry.new()
+        reg.seed_prelude_traits()
+        var di = 0
+        while di < len(prog.decls) {
+            let did = prog.decls[di]
+            match arena_get_decl(arena, did) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
+                        var supers List[Text] = []
+                        var si = 0
+                        while si < len(d.supertraits) {
+                            let sn = normalize_trait_ref_name(d.supertraits[si])
+                            if !sn.is_empty() && !list_has_text(supers, sn) {
+                                supers.push(sn)
+                            }
+                            si = v_inc(si)
+                        }
+                        var methods List[TraitMethodSpec] = []
+                        var laws List[TraitLawDecl] = []
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            let mdid = d.methods[mi]
+                            match arena_get_decl(arena, mdid) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        let is_law = attrs_has(md.attrs, "verify.law")
+                                        var pnames List[Text] = []
+                                        var ptys List[SemTypeId] = []
+                                        var pinouts List[Bool] = []
+                                        var has_self = false
+                                        var is_inout_self = false
+                                        var pi = 0
+                                        while pi < len(md.params) {
+                                            let p = md.params[pi]
+                                            pnames.push(p.name)
+                                            pinouts.push(p.is_inout)
+                                            if pi == 0 && p.name == "self" {
+                                                has_self = true
+                                                is_inout_self = p.is_inout
+                                                ptys.push(types.ty_unknown())
+                                            } else {
+                                                ptys.push(types.lookup_ast_type(arena, p.ty, 0))
+                                            }
+                                            pi = v_inc(pi)
+                                        }
+                                        let rty = if md.ret_ty.is_some() {
+                                            types.lookup_ast_type(arena, md.ret_ty, 0)
+                                        } else {
+                                            types.ty_unit()
+                                        }
+                                        methods.push(TraitMethodSpec {
+                                                origin_trait = d.name
+                                                name = md.name
+                                                decl_id = mdid
+                                                has_self = has_self
+                                                is_inout_self = is_inout_self
+                                                is_pure = md.is_pure
+                                                is_law = is_law
+                                                param_names = pnames
+                                                param_tys = ptys
+                                                param_inout = pinouts
+                                                ret_ty = rty
+                                                ret_ast_ty = md.ret_ty
+                                                clauses = md.clauses
+                                                clause_kinds = md.clause_kinds
+                                                has_default = len(md.body) > 0
+                                                span = md.span
+                                        })
+                                        if is_law {
+                                            let lkind = classify_trait_law_decl(arena, md)
+                                            laws.push(TraitLawDecl {
+                                                    origin_trait = d.name
+                                                    name = md.name
+                                                    kind = lkind
+                                                    decl_id = mdid
+                                                    param_names = pnames
+                                                    clauses = md.clauses
+                                                    clause_kinds = md.clause_kinds
+                                                    body = md.body
+                                                    span = md.span
+                                            })
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                        reg.upsert_trait(TraitDefEntry {
+                                name = d.name
+                                is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+                                is_prelude_seed = false
+                                decl_id = did
+                                supertraits = supers
+                                closure_traits = []
+                                methods = methods
+                                laws = laws
+                                effective_laws = []
+                                has_cycle = false
+                                cycle_path = ""
+                                span = d.span
+                        })
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        reg.compute_closures_and_check_cycles()
+        reg.built = true
+        reg
+    }
+
+    pure fn dfs_closure(
+        self,
+        tname Text,
+        inout stack List[Text],
+        inout closure List[Text],
+        inout cycle_path Text,
+        depth Int
+    ) Bool {
+        if depth > 64 {
+            cycle_path = tname ++ " -> ... (depth exceeded)"
+            return true
+        }
+        if list_has_text(stack, tname) {
+            let b = text.TextBuilder.new()
+            var si = 0
+            while si < len(stack) {
+                if si > 0 { b.push(" -> ") }
+                b.push(stack[si])
+                si = v_inc(si)
+            }
+            b.push(" -> ")
+            b.push(tname)
+            cycle_path = b.finish()
+            return true
+        }
+        let idx = self.find_trait_idx(tname)
+        if idx < 0 || idx >= len(self.traits) {
+            return false
+        }
+        if !list_has_text(closure, tname) {
+            closure.push(tname)
+        }
+        stack.push(tname)
+        let supers = self.traits[idx].supertraits
+        var i = 0
+        while i < len(supers) {
+            if self.dfs_closure(supers[i], stack, closure, cycle_path, v_inc(depth)) {
+                discard stack.pop()
+                return true
+            }
+            i = v_inc(i)
+        }
+        discard stack.pop()
+        false
+    }
+
+    pure fn compute_closures_and_check_cycles(inout self) {
+        var i = 0
+        while i < len(self.traits) {
+            var updated = self.traits[i]
+            var stack List[Text] = []
+            var closure List[Text] = []
+            var cpath = ""
+            let cyc = self.dfs_closure(updated.name, stack, closure, cpath, 0)
+            if cyc {
+                updated.has_cycle = true
+                updated.cycle_path = cpath
+                updated.closure_traits = []
+                updated.effective_laws = []
+                if !updated.is_prelude_seed {
+                    self.diagnostics.push(Diag.new(
+                            DiagCode.E0207,
+                            "cyclic supertrait inheritance detected on trait `" ++ updated.name ++ "`: " ++ cpath,
+                            "break the supertrait cycle so trait inheritance forms a DAG",
+                            updated.span
+                    ))
+                }
+            } else {
+                updated.closure_traits = closure
+                var eff List[TraitLawDecl] = []
+                var ci = 0
+                while ci < len(closure) {
+                    let cidx = self.find_trait_idx(closure[ci])
+                    if cidx >= 0 && cidx < len(self.traits) {
+                        let cl = self.traits[cidx].laws
+                        var li = 0
+                        while li < len(cl) {
+                            let law = cl[li]
+                            var dup = false
+                            var ei = 0
+                            while ei < len(eff) {
+                                if eff[ei].origin_trait == law.origin_trait && eff[ei].name == law.name {
+                                    dup = true
+                                    break
+                                }
+                                ei = v_inc(ei)
+                            }
+                            if !dup {
+                                eff.push(law)
+                            }
+                            li = v_inc(li)
+                        }
+                    }
+                    ci = v_inc(ci)
+                }
+                updated.effective_laws = eff
+            }
+            if i < len(self.traits) {
+                self.traits[i] = updated
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Expands a list of direct trait bound names through the cycle-checked transitive supertrait DAG.
+    pub pure fn expand_bounds_list(self, direct List[Text]) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < len(direct) {
+            let nm = normalize_trait_ref_name(direct[i])
+            if !nm.is_empty() {
+                match self.find_trait(nm) {
+                    Some(t) => {
+                        if !t.has_cycle {
+                            var ci = 0
+                            while ci < len(t.closure_traits) {
+                                if !list_has_text(out, t.closure_traits[ci]) {
+                                    out.push(t.closure_traits[ci])
+                                }
+                                ci = v_inc(ci)
+                            }
+                        }
+                    }
+                    None => {
+                        if !list_has_text(out, nm) {
+                            out.push(nm)
+                        }
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    /// Expands a structured bound string (`"Key"` / `"Key + BoundedSource"`) through the supertrait DAG.
+    pub pure fn expand_bounds_text(self, bounds Text) Text {
+        let direct = split_trait_bound_names(bounds)
+        if len(direct) == 0 {
+            return ""
+        }
+        let expanded = self.expand_bounds_list(direct)
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(expanded) {
+            if i > 0 { b.push(" ") }
+            b.push(expanded[i])
+            i = v_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Queries whether ANY trait in the transitive closure of `bounds` carries a verified `@verify.law` of `kind`.
+    /// ZERO hardcoded trait-name whitelist!
+    pub pure fn bounds_have_law_kind(self, bounds Text, kind TraitLawKind) Bool {
+        let direct = split_trait_bound_names(bounds)
+        var i = 0
+        while i < len(direct) {
+            match self.find_trait(direct[i]) {
+                Some(t) => {
+                    if !t.has_cycle {
+                        var li = 0
+                        while li < len(t.effective_laws) {
+                            if t.effective_laws[li].kind.tag() == kind.tag() {
+                                return true
+                            }
+                            li = v_inc(li)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Resolves a trait method (signature + `requires`/`ensures` contracts) across the transitive
+    /// supertrait closure of `bounds`.
+    pub pure fn find_method_for_bounds(self, bounds Text, mname Text) Option[TraitMethodSpec] {
+        if bounds.is_empty() || mname.is_empty() {
+            return None
+        }
+        let expanded = self.expand_bounds_list(split_trait_bound_names(bounds))
+        var i = 0
+        while i < len(expanded) {
+            match self.find_trait(expanded[i]) {
+                Some(t) => {
+                    if !t.has_cycle {
+                        var mi = 0
+                        while mi < len(t.methods) {
+                            if !t.methods[mi].is_law && t.methods[mi].name == mname {
+                                return Some(t.methods[mi])
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Collects all non-law methods declared on `trait_name` and all of its transitive supertraits.
+    pub pure fn collect_methods_for_trait(self, trait_name Text) List[TraitMethodSpec] {
+        var out List[TraitMethodSpec] = []
+        match self.find_trait(trait_name) {
+            Some(t) => {
+                if t.has_cycle {
+                    return out
+                }
+                var ci = 0
+                while ci < len(t.closure_traits) {
+                    match self.find_trait(t.closure_traits[ci]) {
+                        Some(ct) => {
+                            var mi = 0
+                            while mi < len(ct.methods) {
+                                let m = ct.methods[mi]
+                                if !m.is_law {
+                                    out.push(m)
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        None => {}
+                    }
+                    ci = v_inc(ci)
+                }
+            }
+            None => {}
+        }
+        out
+    }
+
+    pub pure fn record_impl_witness(inout self, w VerifiedImplWitness) {
+        var i = 0
+        while i < len(self.impl_witnesses) {
+            if self.impl_witnesses[i].trait_name == w.trait_name
+                && self.impl_witnesses[i].target_type == w.target_type {
+                self.impl_witnesses[i] = w
+                return
+            }
+            i = v_inc(i)
+        }
+        self.impl_witnesses.push(w)
+    }
+
+    pub pure fn has_verified_impl(self, trait_name Text, target_type Text) Bool {
+        let tn = normalize_trait_ref_name(trait_name)
+        var i = 0
+        while i < len(self.impl_witnesses) {
+            let w = self.impl_witnesses[i]
+            if w.verified && w.target_type == target_type {
+                if w.trait_name == tn {
+                    return true
+                }
+                match self.find_trait(w.trait_name) {
+                    Some(t) => {
+                        if !t.has_cycle && list_has_text(t.closure_traits, tn) {
+                            return true
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+}

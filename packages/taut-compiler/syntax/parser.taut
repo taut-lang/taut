@@ -79,7 +79,7 @@ pub pure fn tok_to_binop(k TokKind) BinOpKind {
             | KwTrue | KwFalse | Ident | IntLit | FloatLit | StrLit | CStrLit | ByteStrLit | FStrLit | Label | LParen
             | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot | DotDotEq
             | DotDotDot | Tilde | Question | QuestionQuestion | Eq | Bang | PlusEq | MinusEq | StarEq | SlashEq
-            | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq | FatArrow | Newline | Eof | DocComment => BinOpKind.BinNone
+            | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq | FatArrow | Implies | Newline | Eof | DocComment => BinOpKind.BinNone
     }
 }
 
@@ -531,8 +531,8 @@ impl Parser {
                     | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot | DotDotEq | DotDotDot | Tilde
                     | Question | QuestionQuestion | Eq | EqEq | Bang | BangEq | Lt | LtEq | Gt | GtEq | Plus | PlusPlus
                     | PlusEq | Minus | MinusEq | Star | StarEq | Slash | SlashEq | Percent | Amp | AmpAmp | AmpEq
-                    | Pipe | PipePipe | PipeEq | Caret | CaretEq | Shl | ShlEq | Shr | ShrEq | FatArrow | Newline
-                    | Eof | DocComment => false
+                    | Pipe | PipePipe | PipeEq | Caret | CaretEq | Shl | ShlEq | Shr | ShrEq | FatArrow | Implies
+                    | Newline | Eof | DocComment => false
             }
             if is_boundary {
                 break

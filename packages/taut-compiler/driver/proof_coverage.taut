@@ -451,6 +451,9 @@ pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d Int) Bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
     if en.kind.match(sx.ExprKind.ExField | sx.ExprKind.ExTupleIdx) { return cov_path(a, en.lhs, nd) }
+    if cov_ek(en, sx.ExprKind.ExCoalesce) && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) {
+        return cov_elit(a, en.rhs, nd)
+    }
     if cov_ek(en, sx.ExprKind.ExCall) && len(en.args) == 1 {
         return cov_ident(a, en.lhs) == "len" && cov_path(a, en.args[0], nd)
     }

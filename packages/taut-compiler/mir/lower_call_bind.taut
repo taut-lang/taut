@@ -1,0 +1,457 @@
+// packages/taut-compiler/mir/lower_call_bind.taut
+// Wave L1-Part B: Unified MIR Call-Site Binding, Rule 1 Strict Left-to-Right Evaluation Order
+// vs Formal Slot Mapping, Variadic Pack Construction, and Rule 3 Dependent Default Lowering
+// in Strict Declaration Order inside Clean Callee Scope (zero caller-local capture).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Verified call-site binding plan propagated from `VerifiedHir` into `MirLowerConfig`.
+///   - `eval_order`: strict left-to-right call-site argument evaluation indices `[0..k-1]`
+///   - `slot_map`: formal_slot -> call-site argument index (`>= 0`), or `-1` if defaulted/pack
+///   - `default_eval_order`: formal parameter indices of omitted defaults in declaration order
+///   - `pack_slot`: formal parameter index of variadic pack (`>= 0`), or `-1` if none
+///   - `pack_indices`: call-site argument indices absorbed by `pack_slot`
+pub record MirCallBindingHint {
+    pub expr_id            syntax.ExprId
+    pub eval_order         List[Int]
+    pub slot_map           List[Int]
+    pub default_eval_order List[Int]
+    pub pack_slot          Int
+    pub pack_indices       List[Int]
+    pub decl_id            syntax.DeclId
+}
+
+impl MirLowerConfig {
+    pub pure fn default() MirLowerConfig {
+        MirLowerConfig {
+            ptr_bits = 64
+            has_hir = false
+            expr_hints = []
+            proved_sites = []
+            resolved_calls = []
+            call_bindings = []
+        }
+    }
+
+    pub pure fn for_target(ptr_bits Int) MirLowerConfig {
+        MirLowerConfig {
+            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
+            has_hir = false
+            expr_hints = []
+            proved_sites = []
+            resolved_calls = []
+            call_bindings = []
+        }
+    }
+}
+
+/// Returns true iff any entry in `arg_names` carries a non-empty named argument label.
+pub pure fn mir_call_has_named_args(arg_names List[Text]) Bool {
+    var i = 0
+    while i < len(arg_names) {
+        if !arg_names[i].is_empty() {
+            return true
+        }
+        i = mir_inc(i)
+    }
+    false
+}
+
+/// Strips `[...]` generic suffix from a type name (`"Matrix[3, 4, Float32]"` -> `"Matrix"`).
+pub pure fn mir_strip_generic_args(name Text) Text {
+    match name.find("[") {
+        Some(pos) => if pos > 0 { name.slice(0, pos) } else { name }
+        None => name
+    }
+}
+
+impl AstLowerer {
+    /// Records the AST `DeclId` associated with `MirFuncId(fidx)` for call-site default/binding lookup.
+    pub pure fn record_fn_decl_id(inout self, fidx Int, did syntax.DeclId) {
+        if fidx < 0 {
+            return
+        }
+        while len(self.fn_decl_ids) <= fidx {
+            self.fn_decl_ids.push(syntax.DeclId.none())
+        }
+        self.fn_decl_ids[fidx] = did
+    }
+
+    /// Looks up the AST `DeclNode` for a lowered MIR function (checking `VerifiedHir` hint first,
+    /// then `fn_decl_ids[fidx]`), verifying name/kind parity fail-closed against `self.arena`.
+    pure fn lookup_callee_decl(self, fidx Int, fname Text, hint_decl_id syntax.DeclId) Option[syntax.DeclNode] {
+        var did = hint_decl_id
+        if !did.is_some() && fidx >= 0 && fidx < len(self.fn_decl_ids) {
+            did = self.fn_decl_ids[fidx]
+        }
+        if !did.is_some() {
+            return None
+        }
+        let idx = did.raw() - 1
+        if idx >= 0 && idx < len(self.arena.decls) {
+            let d = self.arena.decls[idx]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                && (d.name == fname || fname.ends_with("__" ++ d.name)) {
+                return Some(d)
+            }
+        }
+        None
+    }
+
+    /// Returns a `VerifiedHir` `MirCallBindingHint` for `eid` if present (fail-closed on `ExprId(0)`).
+    pure fn hint_call_binding(self, eid syntax.ExprId) Option[MirCallBindingHint] {
+        let raw = eid.raw()
+        if !self.has_hir || raw <= 0 || raw >= len(self.call_bind_idx) {
+            return None
+        }
+        let idx = self.call_bind_idx[raw]
+        if idx >= 0 && idx < len(self.call_bind_table) {
+            Some(self.call_bind_table[idx])
+        } else {
+            None
+        }
+    }
+
+    /// Lowers positional-only fast-path call arguments (zero overhead when no named args,
+    /// defaults, keyword-only params, or variadic packs are present).
+    pure fn lower_positional_call_args_fast(
+        inout self,
+        fidx Int,
+        arg_exprs List[syntax.ExprId],
+        param_offset Int
+    ) Result[List[MirValId], Text] {
+        var is_io = List.filled(len(arg_exprs), false)
+        if fidx >= 0 && fidx < len(self.module.funcs) {
+            let params = self.module.funcs[fidx].params
+            var k = 0
+            while k < len(arg_exprs) && k < len(is_io) {
+                let pi = param_offset + k
+                if pi >= 0 && pi < len(params) && params[pi].is_inout {
+                    is_io[k] = true
+                }
+                k = mir_inc(k)
+            }
+        }
+        var out = List.filled(len(arg_exprs), MirValId.none())
+        var i = 0
+        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
+            if !is_io[i] {
+                out[i] = self.lower_expr(arg_exprs[i])?
+            }
+            i = mir_inc(i)
+        }
+        i = 0
+        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
+            if is_io[i] {
+                out[i] = self.lower_inout_place_addr(arg_exprs[i])?
+            }
+            i = mir_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Rule 1 + Rule 3 Unified Call-Argument Lowering:
+    ///   1. Resolves binding plan from `VerifiedHir` (`MirCallBindingHint`) or shared `syntax.CallParamBinder`.
+    ///   2. Evaluates ALL non-`inout` explicit call arguments strictly left-to-right in `eval_order`
+    ///      (each evaluated ONCE!), then lowers `inout` place addresses.
+    ///   3. Constructs variadic `SrcPack` list via `OpListNew` if present.
+    ///   4. Evaluates ALL omitted default expressions in strict declaration order inside a clean
+    ///      callee-scoped environment containing ONLY preceding formal parameters (zero caller-local
+    ///      capture!), restoring caller scope cleanly on both `Ok` and `Err`.
+    ///   5. Returns arguments mapped into exact formal parameter slot order!
+    pub pure fn lower_bound_call_args_for_func(
+        inout self,
+        eid syntax.ExprId,
+        fname Text,
+        arg_exprs List[syntax.ExprId],
+        arg_names List[Text],
+        param_offset Int,
+        self_val_opt Option[MirValId]
+    ) Result[List[MirValId], Text] {
+        let fidx = self.module.find_func(fname)
+        let off = if param_offset < 0 { 0 } else { param_offset }
+        let hint_opt = self.hint_call_binding(eid)
+        let hint_did = match hint_opt {
+            Some(h) => h.decl_id
+            None => syntax.DeclId.none()
+        }
+        let decl_opt = self.lookup_callee_decl(fidx, fname, hint_did)
+        let has_named = mir_call_has_named_args(arg_names)
+
+        // Check whether the zero-overhead positional fast path applies
+        var need_plan = has_named || hint_opt.is_some()
+        if !need_plan {
+            match decl_opt {
+                Some(cd) => {
+                    let expected_n = if len(cd.params) > off { len(cd.params) - off } else { 0 }
+                    if len(arg_exprs) != expected_n {
+                        need_plan = true
+                    } else {
+                        var pi = off
+                        while pi < len(cd.params) {
+                            if cd.params[pi].named_only || cd.params[pi].is_var || cd.params[pi].has_def {
+                                need_plan = true
+                                break
+                            }
+                            pi = mir_inc(pi)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if !need_plan {
+            return self.lower_positional_call_args_fast(fidx, arg_exprs, off)
+        }
+
+        // Step 1: Obtain canonical binding plan (`eval_order`, `slot_map`, `default_eval_order`, `pack_*`)
+        var eval_order List[Int] = []
+        var slot_map List[Int] = []
+        var def_order List[Int] = []
+        var pack_slot = -1
+        var pack_indices List[Int] = []
+        match hint_opt {
+            Some(h) => {
+                eval_order = h.eval_order
+                slot_map = h.slot_map
+                def_order = h.default_eval_order
+                pack_slot = h.pack_slot
+                pack_indices = h.pack_indices
+            }
+            None => {
+                match decl_opt {
+                    Some(cd) => {
+                        let plan = match syntax.CallParamBinder.bind_fn_call(
+                            cd.params,
+                            off,
+                            len(arg_exprs),
+                            arg_names
+                        ) {
+                            Ok(p) => p
+                            Err(be) => {
+                                return Err("invalid call arguments to `" ++ fname ++ "`: " ++ be.message)
+                            }
+                        }
+                        eval_order = plan.eval_order
+                        slot_map = plan.slot_map()
+                        def_order = plan.default_eval_order
+                        var si = 0
+                        while si < len(plan.slots) {
+                            if plan.slots[si].source.tag() == syntax.SlotSourceKind.SrcPack.tag() {
+                                pack_slot = plan.slots[si].formal_index
+                                pack_indices = plan.slots[si].pack_indices
+                                break
+                            }
+                            si = mir_inc(si)
+                        }
+                    }
+                    None => {
+                        // Synthetic/extern function without AST decl: bind by MIR param names if named
+                        if fidx < 0 || fidx >= len(self.module.funcs) {
+                            return self.lower_positional_call_args_fast(fidx, arg_exprs, off)
+                        }
+                        let mparams = self.module.funcs[fidx].params
+                        var specs List[syntax.ParamSpec] = []
+                        var pi = off
+                        while pi < len(mparams) {
+                            specs.push(syntax.ParamSpec {
+                                    name = mparams[pi].name
+                                    kind = syntax.ParamKind.PkValue
+                                    is_variadic = false
+                                    named_only = false
+                                    has_default = false
+                                    is_inout = mparams[pi].is_inout
+                                    decl_index = pi - off
+                            })
+                            pi = mir_inc(pi)
+                        }
+                        let plan = match syntax.CallParamBinder.bind(
+                            specs,
+                            syntax.CallParamBinder.args_from_call(len(arg_exprs), arg_names),
+                            false
+                        ) {
+                            Ok(p) => p
+                            Err(be) => {
+                                return Err("invalid call arguments to `" ++ fname ++ "`: " ++ be.message)
+                            }
+                        }
+                        eval_order = plan.eval_order
+                        slot_map = plan.slot_map()
+                        def_order = plan.default_eval_order
+                    }
+                }
+            }
+        }
+
+        // Step 2: Identify `inout` call-site argument indices via `slot_map`
+        let n_args = len(arg_exprs)
+        var arg_is_io = List.filled(n_args, false)
+        if fidx >= 0 && fidx < len(self.module.funcs) {
+            let mparams = self.module.funcs[fidx].params
+            var si = 0
+            while si < len(slot_map) {
+                let ai = slot_map[si]
+                let pi = off + si
+                if ai >= 0 && ai < len(arg_is_io) && pi >= 0 && pi < len(mparams) && mparams[pi].is_inout {
+                    arg_is_io[ai] = true
+                }
+                si = mir_inc(si)
+            }
+        }
+
+        // Step 3 (Rule 1): Evaluate ALL non-`inout` explicit arguments strictly left-to-right in `eval_order`!
+        var evaled = List.filled(n_args, MirValId.none())
+        var ei = 0
+        while ei < len(eval_order) {
+            let ai = eval_order[ei]
+            if ai >= 0 && ai < len(arg_exprs) && ai < len(arg_is_io) && ai < len(evaled) && !arg_is_io[ai] {
+                evaled[ai] = self.lower_expr(arg_exprs[ai])?
+            }
+            ei = mir_inc(ei)
+        }
+        ei = 0
+        while ei < len(eval_order) {
+            let ai = eval_order[ei]
+            if ai >= 0 && ai < len(arg_exprs) && ai < len(arg_is_io) && ai < len(evaled) && arg_is_io[ai] {
+                evaled[ai] = self.lower_inout_place_addr(arg_exprs[ai])?
+            }
+            ei = mir_inc(ei)
+        }
+
+        // Step 4: Assemble formal-ordered slots (explicit + variadic pack)
+        let n_slots = len(slot_map)
+        var formal_vals = List.filled(n_slots, MirValId.none())
+        var si = 0
+        while si < n_slots && si < len(slot_map) && si < len(formal_vals) {
+            let ai = slot_map[si]
+            if ai >= 0 && ai < len(evaled) {
+                formal_vals[si] = evaled[ai]
+            } else if si == pack_slot {
+                var pack_elems List[MirValId] = []
+                var elem_nm = "Int"
+                if fidx >= 0 && fidx < len(self.module.funcs) {
+                    let pi = off + si
+                    if pi >= 0 && pi < len(self.module.funcs[fidx].params) {
+                        let pty = self.module.funcs[fidx].params[pi].ty
+                        if pty.kind.tag() == MirTypeKind.MtList.tag() && !pty.elem_name.is_empty() {
+                            elem_nm = pty.elem_name
+                        }
+                    }
+                }
+                var pk = 0
+                while pk < len(pack_indices) {
+                    let pai = pack_indices[pk]
+                    if pai >= 0 && pai < len(evaled) {
+                        let ev = evaled[pai]
+                        if pk == 0 && elem_nm == "Int" {
+                            let ek = AstLowerer.mir_type_key(self.val_type(ev))
+                            if !ek.is_empty() { elem_nm = ek }
+                        }
+                        pack_elems.push(ev)
+                    }
+                    pk = mir_inc(pk)
+                }
+                let lty = MirType.list_of(elem_nm)
+                let ldst = self.fresh_val(lty)
+                var lins = MirInst.make(ldst, MirOpKind.OpListNew, lty)
+                lins.args = pack_elems
+                self.emit_inst(lins)
+                formal_vals[si] = ldst
+            }
+            si = mir_inc(si)
+        }
+
+        // Step 5 (Rule 3): Evaluate omitted defaults in strict declaration order inside clean callee scope!
+        if len(def_order) > 0 {
+            let cd = match decl_opt {
+                Some(d) => d
+                None => {
+                    return Err("cannot evaluate omitted default arguments for `" ++ fname ++ "`: missing AST declaration")
+                }
+            }
+            let saved_scope = self.scope_env
+            var def_scope List[LocalScopeEntry] = []
+            // Bind `self` if method call
+            if off == 1 {
+                match self_val_opt {
+                    Some(sv) => {
+                        let sty = self.val_type(sv)
+                        let s_lid = self.cur_fn.add_local_ext(
+                            "__def_self_" ++ text.from_int(sv.raw()),
+                            sty,
+                            false,
+                            false
+                        )
+                        var sst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, sty)
+                        sst.local_id = s_lid
+                        sst.a0 = sv
+                        self.emit_inst(sst)
+                        def_scope.push(LocalScopeEntry { name = "self", lid = s_lid })
+                    }
+                    None => {}
+                }
+            }
+            var dsi = 0
+            while dsi < n_slots && dsi < len(slot_map) && dsi < len(formal_vals) {
+                let pi = off + dsi
+                if pi >= 0 && pi < len(cd.params) && dsi < len(formal_vals) {
+                    let pm_name = cd.params[pi].name
+                    let is_omitted = slot_map[dsi] < 0 && dsi != pack_slot
+                    if is_omitted {
+                        if !cd.params[pi].has_def || !cd.params[pi].def_expr.is_some() {
+                            self.scope_env = saved_scope
+                            return Err("missing default expression for omitted parameter `" ++ pm_name ++ "` of `" ++ fname ++ "`")
+                        }
+                        self.scope_env = def_scope
+                        let def_res = self.lower_expr(cd.params[pi].def_expr)
+                        self.scope_env = saved_scope
+                        match def_res {
+                            Ok(dv) => {
+                                var coerced = dv
+                                if fidx >= 0 && fidx < len(self.module.funcs) && pi >= 0
+                                    && pi < len(self.module.funcs[fidx].params) {
+                                    let pty = self.module.funcs[fidx].params[pi].ty
+                                    if pty.kind.is_int() {
+                                        coerced = self.coerce_mir_int(dv, pty)
+                                    }
+                                }
+                                formal_vals[dsi] = coerced
+                            }
+                            Err(err) => {
+                                self.scope_env = saved_scope
+                                return Err(err)
+                            }
+                        }
+                    }
+                    // Bind formal param `dsi` into `def_scope` so subsequent dependent defaults (`dsi+1..`) see it!
+                    if !pm_name.is_empty() && formal_vals[dsi].is_some() {
+                        let is_io_slot = fidx >= 0 && fidx < len(self.module.funcs)
+                            && pi >= 0 && pi < len(self.module.funcs[fidx].params)
+                            && self.module.funcs[fidx].params[pi].is_inout
+                        if !is_io_slot {
+                            let fv = formal_vals[dsi]
+                            let fty = self.val_type(fv)
+                            let d_lid = self.cur_fn.add_local_ext(
+                                "__def_p_" ++ pm_name ++ "_" ++ text.from_int(fv.raw()),
+                                fty,
+                                false,
+                                false
+                            )
+                            var dst_st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, fty)
+                            dst_st.local_id = d_lid
+                            dst_st.a0 = fv
+                            self.emit_inst(dst_st)
+                            def_scope.push(LocalScopeEntry { name = pm_name, lid = d_lid })
+                        }
+                    }
+                }
+                dsi = mir_inc(dsi)
+            }
+            self.scope_env = saved_scope
+        }
+
+        Ok(formal_vals)
+    }
+}

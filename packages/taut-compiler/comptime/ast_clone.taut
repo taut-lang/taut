@@ -82,15 +82,69 @@ impl AstCloner {
             new_args.push(self.clone_type_m(src, dst, t.args[i], ct_step_inc(depth)))
             i = ct_step_inc(i)
         }
+        let new_gargs = self.clone_generic_args_m(src, dst, t.generic_args, ct_step_inc(depth))
         let new_ret = self.clone_type_m(src, dst, t.ret_ty, ct_step_inc(depth))
         let new_len = self.clone_expr_m(src, dst, t.arr_len, ct_step_inc(depth))
         var nt = syntax.TypeNode.make(dst.alloc_node_id(), t.kind, t.name, t.span)
         nt.args = new_args
+        nt.generic_args = new_gargs
         nt.param_inout = t.param_inout
         nt.ret_ty = new_ret
         nt.arr_len = new_len
         nt.effects = t.effects
         dst.alloc_type(nt)
+    }
+
+    pure fn clone_generic_args_m(
+        inout self,
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        gargs List[syntax.GenericArgNode],
+        depth Int
+    ) List[syntax.GenericArgNode] {
+        var out List[syntax.GenericArgNode] = []
+        var i = 0
+        while i < len(gargs) {
+            let ga = gargs[i]
+            out.push(syntax.GenericArgNode {
+                    label = ga.label
+                    kind = ga.kind
+                    ty = self.clone_type_m(src, dst, ga.ty, ct_step_inc(depth))
+                    const_expr = self.clone_expr_m(src, dst, ga.const_expr, ct_step_inc(depth))
+                    span = ga.span
+            })
+            i = ct_step_inc(i)
+        }
+        out
+    }
+
+    pure fn clone_generic_params_m(
+        inout self,
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        gps List[syntax.GenericParamNode],
+        depth Int
+    ) List[syntax.GenericParamNode] {
+        var out List[syntax.GenericParamNode] = []
+        var i = 0
+        while i < len(gps) {
+            let gp = gps[i]
+            out.push(syntax.GenericParamNode {
+                    name = gp.name
+                    kind = gp.kind
+                    is_variadic = gp.is_variadic
+                    named_only = gp.named_only
+                    bound_text = gp.bound_text
+                    const_ty = self.clone_type_m(src, dst, gp.const_ty, ct_step_inc(depth))
+                    has_def = gp.has_def
+                    def_type = self.clone_type_m(src, dst, gp.def_type, ct_step_inc(depth))
+                    def_expr = self.clone_expr_m(src, dst, gp.def_expr, ct_step_inc(depth))
+                    comptime_expr = self.clone_expr_m(src, dst, gp.comptime_expr, ct_step_inc(depth))
+                    span = gp.span
+            })
+            i = ct_step_inc(i)
+        }
+        out
     }
 
     pure fn clone_pat_m(
@@ -170,6 +224,7 @@ impl AstCloner {
             ntargs.push(self.clone_type_m(src, dst, e.type_args[tai], ct_step_inc(depth)))
             tai = ct_step_inc(tai)
         }
+        let ngargs = self.clone_generic_args_m(src, dst, e.generic_args, ct_step_inc(depth))
         var nstmts List[syntax.StmtId] = []
         var si = 0
         while si < len(e.stmts) {
@@ -201,6 +256,7 @@ impl AstCloner {
         ne.arg_names = e.arg_names
         ne.param_types = nptys
         ne.type_args = ntargs
+        ne.generic_args = ngargs
         ne.stmts = nstmts
         ne.arms = narms
         ne.flag = e.flag
@@ -277,8 +333,10 @@ impl AstCloner {
             ty = self.clone_type_m(src, dst, p.ty, ct_step_inc(depth))
             is_inout = p.is_inout
             is_var = p.is_var
+            named_only = p.named_only
             has_def = p.has_def
             def_expr = self.clone_expr_m(src, dst, p.def_expr, ct_step_inc(depth))
+            where_expr = self.clone_expr_m(src, dst, p.where_expr, ct_step_inc(depth))
             doc = p.doc
             comptime_expr = self.clone_expr_m(src, dst, p.comptime_expr, ct_step_inc(depth))
             span = p.span
@@ -373,6 +431,7 @@ impl AstCloner {
             ntpsplices.push(self.clone_expr_m(src, dst, d.type_param_splices[tsi], ct_step_inc(depth)))
             tsi = ct_step_inc(tsi)
         }
+        let ngparams = self.clone_generic_params_m(src, dst, d.generic_params, ct_step_inc(depth))
         var nfields List[syntax.FieldNode] = []
         var fi = 0
         while fi < len(d.fields) {
@@ -419,6 +478,7 @@ impl AstCloner {
         nd.type_param_bounds = d.type_param_bounds
         nd.type_param_splices = ntpsplices
         nd.effect_params = d.effect_params
+        nd.generic_params = ngparams
         nd.effects = d.effects
         nd.supertraits = d.supertraits
         nd.params = nparams
@@ -545,6 +605,7 @@ impl AstCloner {
         var pi = 0
         while pi < len(d.params) {
             AstCloner.check_type_depth(arena, d.params[pi].ty, ct_step_inc(depth), max_depth)?
+            AstCloner.check_expr_depth(arena, d.params[pi].where_expr, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, d.params[pi].def_expr, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, d.params[pi].comptime_expr, ct_step_inc(depth), max_depth)?
             pi = ct_step_inc(pi)

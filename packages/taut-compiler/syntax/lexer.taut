@@ -814,6 +814,11 @@ impl Lexer {
             return Ok(Token.new(TokKind.Question, "?", self.make_span(start, sline, scol)))
         }
         if c0 == b'=' {
+            if c1 == b'=' && c2 == b'>' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                return Ok(Token.new(TokKind.Implies, "==>", self.make_span(start, sline, scol)))
+            }
             if c1 == b'=' {
                 discard self.bump_byte()
                 return Ok(Token.new(TokKind.EqEq, "==", self.make_span(start, sline, scol)))

@@ -359,13 +359,34 @@ impl ComptimeEvaluator {
                 } else {
                     syntax.ExprId.none()
                 }
+                let new_where = if p.where_expr.is_some() {
+                    let saved_rt = self.runtime_locals
+                    self.runtime_locals.push("self")
+                    if !new_name.is_empty() {
+                        self.runtime_locals.push(new_name)
+                    }
+                    var prev_i = 0
+                    while prev_i < len(out) {
+                        if !out[prev_i].name.is_empty() {
+                            self.runtime_locals.push(out[prev_i].name)
+                        }
+                        prev_i = ct_step_inc(prev_i)
+                    }
+                    let wr = self.instantiate_expr(p.where_expr, env, ct_step_inc(depth))
+                    self.runtime_locals = saved_rt
+                    wr?
+                } else {
+                    syntax.ExprId.none()
+                }
                 out.push(syntax.ParamNode {
                         name = new_name
                         ty = new_ty
                         is_inout = p.is_inout
                         is_var = p.is_var
+                        named_only = p.named_only
                         has_def = p.has_def
                         def_expr = new_def
+                        where_expr = new_where
                         doc = p.doc
                         comptime_expr = syntax.ExprId.none()
                         span = p.span
@@ -740,6 +761,7 @@ impl ComptimeEvaluator {
                     ntargs.push(self.instantiate_type(e.type_args[tai], env, ct_step_inc(depth))?)
                     tai = ct_step_inc(tai)
                 }
+                let ngargs = self.instantiate_generic_args_list(e.generic_args, env, ct_step_inc(depth))?
                 var nnames List[Text] = []
                 let nargs = self.instantiate_call_args(e.args, e.arg_names, nnames, env, ct_step_inc(depth))?
                 let idx = eid.raw() - 1
@@ -748,6 +770,7 @@ impl ComptimeEvaluator {
                     ne.lhs = nlhs
                     ne.text = mname
                     ne.type_args = ntargs
+                    ne.generic_args = ngargs
                     ne.args = nargs
                     ne.arg_names = nnames
                     self.ctx.arena.exprs[idx] = ne
@@ -888,6 +911,7 @@ impl ComptimeEvaluator {
                     ntargs.push(self.instantiate_type(e.type_args[tai], env, ct_step_inc(depth))?)
                     tai = ct_step_inc(tai)
                 }
+                let ngargs = self.instantiate_generic_args_list(e.generic_args, env, ct_step_inc(depth))?
                 let idx = eid.raw() - 1
                 if idx >= 0 && idx < len(self.ctx.arena.exprs) {
                     var ne = self.ctx.arena.exprs[idx]
@@ -895,6 +919,7 @@ impl ComptimeEvaluator {
                     ne.lhs = rlhs
                     ne.rhs = nrhs
                     ne.type_args = ntargs
+                    ne.generic_args = ngargs
                     ne.arg_names = new_fnames
                     ne.args = new_fvals
                     self.ctx.arena.exprs[idx] = ne
@@ -910,12 +935,14 @@ impl ComptimeEvaluator {
                     ntargs.push(self.instantiate_type(e.type_args[tai], env, ct_step_inc(depth))?)
                     tai = ct_step_inc(tai)
                 }
+                let ngargs = self.instantiate_generic_args_list(e.generic_args, env, ct_step_inc(depth))?
                 let idx = eid.raw() - 1
                 if idx >= 0 && idx < len(self.ctx.arena.exprs) {
                     var ne = self.ctx.arena.exprs[idx]
                     ne.lhs = nlhs
                     ne.text = fname
                     ne.type_args = ntargs
+                    ne.generic_args = ngargs
                     self.ctx.arena.exprs[idx] = ne
                 }
                 Ok(eid)
@@ -1100,17 +1127,19 @@ impl ComptimeEvaluator {
                 Ok(eid)
             }
             ExIdent => {
-                if len(e.type_args) > 0 {
+                if len(e.type_args) > 0 || len(e.generic_args) > 0 {
                     var ntargs List[syntax.TypeId] = []
                     var tai = 0
                     while tai < len(e.type_args) {
                         ntargs.push(self.instantiate_type(e.type_args[tai], env, ct_step_inc(depth))?)
                         tai = ct_step_inc(tai)
                     }
+                    let ngargs = self.instantiate_generic_args_list(e.generic_args, env, ct_step_inc(depth))?
                     let idx = eid.raw() - 1
                     if idx >= 0 && idx < len(self.ctx.arena.exprs) {
                         var ne = self.ctx.arena.exprs[idx]
                         ne.type_args = ntargs
+                        ne.generic_args = ngargs
                         self.ctx.arena.exprs[idx] = ne
                     }
                 }

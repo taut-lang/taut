@@ -133,133 +133,83 @@ impl DocAnalyzer {
         if !tid.is_some() || depth > 16 {
             return ""
         }
-        let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) {
-            return ""
-        }
-        let t = arena.types[idx]
-        let b = text.TextBuilder.new()
-        match t.kind {
-            TyNamed => {
-                b.push(t.name)
-                if len(t.args) > 0 {
-                    b.push("[")
-                    var i = 0
-                    while i < len(t.args) {
-                        if i > 0 { b.push(", ") }
-                        b.push(DocAnalyzer.render_type(arena, t.args[i], loader.sat_inc(depth)))
-                        i = loader.sat_inc(i)
-                    }
-                    b.push("]")
-                }
-            }
-            TyDyn => {
-                b.push("dyn ")
-                b.push(t.name)
-            }
-            TyTuple => {
-                b.push("(")
-                var i = 0
-                while i < len(t.args) {
-                    if i > 0 { b.push(", ") }
-                    b.push(DocAnalyzer.render_type(arena, t.args[i], loader.sat_inc(depth)))
-                    i = loader.sat_inc(i)
-                }
-                b.push(")")
-            }
-            TyArray => {
-                b.push("[")
-                if len(t.args) > 0 {
-                    b.push(DocAnalyzer.render_type(arena, t.args[0], loader.sat_inc(depth)))
-                }
-                b.push("; N]")
-            }
-            TyFn => { b.push("fn(...)") }
-            TyInferred => { b.push("_") }
-        }
-        b.finish()
+        syntax.SyntaxFmt.type_to_text(arena, tid)
     }
 
     pure fn render_expr_short(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
         if !eid.is_some() || depth > 16 {
             return ""
         }
-        let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(arena.exprs) {
-            return ""
-        }
-        let e = arena.exprs[idx]
         let b = text.TextBuilder.new()
-        match e.kind {
-            ExInt | ExFloat | ExBool | ExIdent => { b.push(e.text) }
-            ExStr => {
-                b.push("\"")
-                b.push(e.text)
-                b.push("\"")
-            }
-            ExBinary => {
-                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
-                b.push(" ")
-                b.push(DocAnalyzer.binop_sym(e.bin_op))
-                b.push(" ")
-                b.push(DocAnalyzer.render_expr_short(arena, e.rhs, loader.sat_inc(depth)))
-            }
-            ExUnary => {
-                b.push(e.un_op.name())
-                b.push("(")
-                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
-                b.push(")")
-            }
-            ExField => {
-                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
-                b.push(".")
-                b.push(e.text)
-            }
-            ExCall => {
-                b.push(DocAnalyzer.render_expr_short(arena, e.lhs, loader.sat_inc(depth)))
-                b.push("(")
-                var i = 0
-                while i < len(e.args) {
-                    if i > 0 { b.push(", ") }
-                    b.push(DocAnalyzer.render_expr_short(arena, e.args[i], loader.sat_inc(depth)))
-                    i = loader.sat_inc(i)
-                }
-                b.push(")")
-            }
-            ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast | ExMethodCall | ExTupleIdx
-                | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExList
-                | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits
-                | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => {
-                b.push(e.kind.name())
-            }
+        syntax.SyntaxFmt.fmt_expr(arena, eid, b, 0)
+        b.finish()
+    }
+
+    /// Formats a single parameter preserving `inout`, `...`, type, inline `where` predicate
+    /// (`ParamNode.where_expr`), and optional default value (`= <expr>`).
+    pub pure fn format_param_sig(arena syntax.AstArena, pm syntax.ParamNode) Text {
+        let b = text.TextBuilder.new()
+        if pm.is_var && pm.name != "..." { b.push("...") }
+        if pm.is_inout { b.push("inout ") }
+        b.push(pm.name)
+        if pm.ty.is_some() {
+            b.push(" ")
+            b.push(DocAnalyzer.render_type(arena, pm.ty, 0))
+        }
+        if pm.where_expr.is_some() {
+            b.push(" where ")
+            b.push(DocAnalyzer.render_expr_short(arena, pm.where_expr, 0))
+        }
+        if pm.has_def && pm.def_expr.is_some() {
+            b.push(" = ")
+            b.push(DocAnalyzer.render_expr_short(arena, pm.def_expr, 0))
         }
         b.finish()
     }
 
-    pure fn binop_sym(op syntax.BinOpKind) Text {
-        match op {
-            BinOr => "||"
-            BinAnd => "&&"
-            BinEq => "=="
-            BinNe => "!="
-            BinLt => "<"
-            BinLe => "<="
-            BinGt => ">"
-            BinGe => ">="
-            BinAdd => "+"
-            BinSub => "-"
-            BinMul => "*"
-            BinDiv => "/"
-            BinRem => "%"
-            BinBitAnd => "&"
-            BinBitOr => "|"
-            BinBitXor => "^"
-            BinShl => "<<"
-            BinShr => ">>"
-            BinConcat => "++"
-            BinMatMul => "@"
-            BinNone => "?"
+    /// Formats a function or method signature preserving generic params, `, *,`, `ParamNode.where_expr`,
+    /// return type, and effects (shared by `hover` and `signatureHelp`).
+    pub pure fn format_fn_signature(arena syntax.AstArena, d syntax.DeclNode, owner_type Text) Text {
+        let b = text.TextBuilder.new()
+        b.push("fn ")
+        if !owner_type.is_empty() {
+            b.push(owner_type)
+            b.push(".")
         }
+        b.push(d.name)
+        syntax.SyntaxFmt.fmt_generic_params(arena, d, b)
+        b.push("(")
+        var emitted_star = false
+        var saw_var = false
+        var pi = 0
+        while pi < len(d.params) {
+            let pm = d.params[pi]
+            if pi > 0 { b.push(", ") }
+            if pm.named_only && !emitted_star && !saw_var {
+                b.push("*, ")
+                emitted_star = true
+            }
+            if pm.is_var && pm.name != "..." {
+                saw_var = true
+            }
+            b.push(DocAnalyzer.format_param_sig(arena, pm))
+            pi = loader.sat_inc(pi)
+        }
+        b.push(")")
+        if d.ret_ty.is_some() {
+            b.push(" ")
+            b.push(DocAnalyzer.render_type(arena, d.ret_ty, 0))
+        }
+        if len(d.effects) > 0 {
+            b.push(" / ")
+            var ei = 0
+            while ei < len(d.effects) {
+                if ei > 0 { b.push(" + ") }
+                b.push(d.effects[ei])
+                ei = loader.sat_inc(ei)
+            }
+        }
+        b.finish()
     }
 
     /// Formats a rich hover signature + attribute badges (`@linear`, `@verify.lean`, `where`, `requires`/`ensures`).
@@ -310,29 +260,7 @@ impl DocAnalyzer {
         if d.is_unsafe { b.push("unsafe ") }
         match d.kind {
             DkFn | DkExtern => {
-                b.push("fn ")
-                if !owner_type.is_empty() {
-                    b.push(owner_type)
-                    b.push(".")
-                }
-                b.push(d.name)
-                b.push("(")
-                var pi = 0
-                while pi < len(d.params) {
-                    if pi > 0 { b.push(", ") }
-                    if d.params[pi].is_inout { b.push("inout ") }
-                    b.push(d.params[pi].name)
-                    if d.params[pi].ty.is_some() {
-                        b.push(" ")
-                        b.push(DocAnalyzer.render_type(arena, d.params[pi].ty, 0))
-                    }
-                    pi = loader.sat_inc(pi)
-                }
-                b.push(")")
-                if d.ret_ty.is_some() {
-                    b.push(" ")
-                    b.push(DocAnalyzer.render_type(arena, d.ret_ty, 0))
-                }
+                b.push(DocAnalyzer.format_fn_signature(arena, d, owner_type))
             }
             DkRecord => {
                 b.push("record ")
@@ -378,7 +306,14 @@ impl DocAnalyzer {
         if d.kind.tag() != syntax.DeclKind.DkTypeAlias.tag() {
             var ci = 0
             while ci < len(d.clauses) {
-                b.push("\n    contract ")
+                let ck = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+                    d.clause_kinds[ci]
+                } else {
+                    "where"
+                }
+                b.push("\n    ")
+                b.push(ck)
+                b.push(" ")
                 b.push(DocAnalyzer.render_expr_short(arena, d.clauses[ci], 0))
                 ci = loader.sat_inc(ci)
             }
@@ -625,6 +560,182 @@ impl DocAnalyzer {
         }
     }
 
+    /// Scans backward from byte offset `off` to find the active call `(qual, callee, active_param)`.
+    pure fn find_active_call(src Text, off Int) Option[(Text, Text, Int)] {
+        let n = src.len()
+        if n == 0 || off <= 0 {
+            return None
+        }
+        var cur = if off > n { n } else { off }
+        var pdepth = 0
+        var bdepth = 0
+        var cdepth = 0
+        var commas = 0
+        var open_paren = -1
+        while cur > 0 {
+            cur = loader.sat_dec(cur)
+            let ch = src.byte_at(cur)
+            if ch == b')' {
+                pdepth = loader.sat_inc(pdepth)
+            } else if ch == b'(' {
+                if pdepth == 0 && bdepth == 0 && cdepth == 0 {
+                    open_paren = cur
+                    break
+                }
+                if pdepth > 0 { pdepth = loader.sat_dec(pdepth) }
+            } else if ch == b']' {
+                bdepth = loader.sat_inc(bdepth)
+            } else if ch == b'[' {
+                if bdepth > 0 { bdepth = loader.sat_dec(bdepth) }
+            } else if ch == b'}' {
+                cdepth = loader.sat_inc(cdepth)
+            } else if ch == b'{' {
+                if cdepth == 0 && pdepth == 0 && bdepth == 0 {
+                    return None
+                }
+                if cdepth > 0 { cdepth = loader.sat_dec(cdepth) }
+            } else if ch == b',' && pdepth == 0 && bdepth == 0 && cdepth == 0 {
+                commas = loader.sat_inc(commas)
+            }
+        }
+        if open_paren <= 0 {
+            return None
+        }
+        var p = loader.sat_dec(open_paren)
+        while p > 0 && src.byte_at(p).match(b' ' | b'\t') {
+            p = loader.sat_dec(p)
+        }
+        // Skip optional generic call args `callee[T, U](...)`
+        if src.byte_at(p) == b']' {
+            var gd = 1
+            while p > 0 && gd > 0 {
+                p = loader.sat_dec(p)
+                if src.byte_at(p) == b']' {
+                    gd = loader.sat_inc(gd)
+                } else if src.byte_at(p) == b'[' {
+                    gd = loader.sat_dec(gd)
+                }
+            }
+            if p > 0 {
+                p = loader.sat_dec(p)
+            }
+            while p > 0 && src.byte_at(p).match(b' ' | b'\t') {
+                p = loader.sat_dec(p)
+            }
+        }
+        let sym = DocAnalyzer.symbol_at_offset(src, p)
+        if sym.1.is_empty() {
+            return None
+        }
+        Some((sym.0, sym.1, commas))
+    }
+
+    /// Handles `textDocument/signatureHelp` at `pos`, preserving `ParamNode.where_expr` in both
+    /// the signature label and each `ParameterInformation.label`.
+    pub pure fn signature_help_json(
+        doc OpenDoc,
+        pos LspPos,
+        open_docs List[OpenDoc],
+        ws Option[loader.LoadedProject]
+    ) json.JsonValue {
+        let off = doc.mapper.pos_to_offset(pos)
+        let call = match DocAnalyzer.find_active_call(doc.text, off.raw()) {
+            Some(c) => c
+            None => { return json.JsonValue.null() }
+        }
+        match DocAnalyzer.lookup_symbol(doc, call.0, call.1, open_docs, ws) {
+            Some(hit) => {
+                let d = hit.3
+                if d.kind.tag() != syntax.DeclKind.DkFn.tag() && d.kind.tag() != syntax.DeclKind.DkExtern.tag() {
+                    return json.JsonValue.null()
+                }
+                let sig_label = DocAnalyzer.format_fn_signature(hit.2, d, hit.4)
+                let skip_self = !call.0.is_empty() && len(d.params) > 0 && d.params[0].name == "self"
+                var params_arr = json.JsonValue.array()
+                var pi = if skip_self { 1 } else { 0 }
+                while pi < len(d.params) {
+                    var pinfo = json.JsonValue.object()
+                    pinfo.put("label", json.JStr(DocAnalyzer.format_param_sig(hit.2, d.params[pi])))
+                    params_arr.append(pinfo)
+                    pi = loader.sat_inc(pi)
+                }
+                var sig_obj = json.JsonValue.object()
+                sig_obj.put("label", json.JStr(sig_label))
+                sig_obj.put("parameters", params_arr)
+                var sigs = json.JsonValue.array()
+                sigs.append(sig_obj)
+                var res = json.JsonValue.object()
+                res.put("signatures", sigs)
+                res.put("activeSignature", json.JInt(0))
+                res.put("activeParameter", json.JInt(call.2))
+                res
+            }
+            None => json.JsonValue.null()
+        }
+    }
+
+    /// Collects structured `D-85` `proof { ... }` and `assert P by { ... }` goals from a statement list.
+    pure fn collect_body_proof_goals(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout goals json.JsonValue,
+        inout gid Int,
+        depth Int
+    ) Bool {
+        if depth > 16 {
+            return false
+        }
+        var found = false
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            let sidx = sid.raw() - 1
+            if sid.is_some() && sidx >= 0 && sidx < len(arena.stmts) {
+                let s = arena.stmts[sidx]
+                match s.kind {
+                    StProof => {
+                        let pb = text.TextBuilder.new()
+                        if len(s.body) > 0 {
+                            syntax.SyntaxFmt.fmt_stmts_inline(arena, s.body, pb, 0)
+                        } else {
+                            pb.push(s.name.trim())
+                        }
+                        var g = json.JsonValue.object()
+                        g.put("id", json.JInt(gid))
+                        g.put("kind", json.JStr("proof"))
+                        g.put("target", json.JStr(pb.finish()))
+                        goals.append(g)
+                        gid = loader.sat_inc(gid)
+                        found = true
+                    }
+                    StAssert => {
+                        if len(s.body) > 0 && s.name != "assert_block" {
+                            let bidx = s.body[0].raw() - 1
+                            if bidx >= 0 && bidx < len(arena.stmts)
+                                && arena.stmts[bidx].kind.tag() == syntax.StmtKind.StProof.tag() {
+                                var g = json.JsonValue.object()
+                                g.put("id", json.JInt(gid))
+                                g.put("kind", json.JStr("assert_by"))
+                                g.put("target", json.JStr(DocAnalyzer.render_expr_short(arena, s.expr, 0)))
+                                goals.append(g)
+                                gid = loader.sat_inc(gid)
+                                found = true
+                            }
+                        }
+                    }
+                    StWhile | StFor | StGhost | StDefer | StPhase => {
+                        if DocAnalyzer.collect_body_proof_goals(arena, s.body, goals, gid, loader.sat_inc(depth)) {
+                            found = true
+                        }
+                    }
+                    StLet | StVar | StAssign | StExpr | StReturn | StBreak | StContinue | StDiscard | StDecl => {}
+                }
+            }
+            i = loader.sat_inc(i)
+        }
+        found
+    }
+
     /// Handles `textDocument/formatting` by delegating to `syntax.SyntaxFmt.format_program`.
     pub pure fn formatting_json(doc OpenDoc) json.JsonValue {
         if !doc.parsed.is_ok() {
@@ -714,21 +825,47 @@ impl DocAnalyzer {
                     goals.append(g)
                     gid = loader.sat_inc(gid)
                 }
+                var has_param_where = false
+                var pwi = 0
+                while pwi < len(d.params) {
+                    let pm = d.params[pwi]
+                    if pm.where_expr.is_some() {
+                        let wtxt = DocAnalyzer.render_expr_short(arena, pm.where_expr, 0)
+                        let pclause = pm.name ++ " where " ++ wtxt
+                        clauses.append(json.JStr(pclause))
+                        var g = json.JsonValue.object()
+                        g.put("id", json.JInt(gid))
+                        g.put("kind", json.JStr("param_where"))
+                        g.put("target", json.JStr(pclause))
+                        goals.append(g)
+                        gid = loader.sat_inc(gid)
+                        has_param_where = true
+                    }
+                    pwi = loader.sat_inc(pwi)
+                }
                 var ci = 0
                 while ci < len(d.clauses) {
                     let ctext = DocAnalyzer.render_expr_short(arena, d.clauses[ci], 0)
                     let is_where = d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()
-                    clauses.append(json.JStr(if is_where { "where " ++ ctext } else { ctext }))
+                    let ckind = if is_where {
+                        "where"
+                    } else if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+                        d.clause_kinds[ci]
+                    } else {
+                        "contract"
+                    }
+                    clauses.append(json.JStr(if is_where { "where " ++ ctext } else { ckind ++ " " ++ ctext }))
                     var g = json.JsonValue.object()
                     g.put("id", json.JInt(gid))
-                    g.put("kind", json.JStr(if is_where { "where" } else { "contract" }))
+                    g.put("kind", json.JStr(ckind))
                     g.put("target", json.JStr(ctext))
                     goals.append(g)
                     gid = loader.sat_inc(gid)
                     ci = loader.sat_inc(ci)
                 }
-                let has_spec = d.is_proof || !pin_target.is_empty() || len(d.clauses) > 0
-                    || (d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.expr.is_some())
+                let has_body_proof = DocAnalyzer.collect_body_proof_goals(arena, d.body, goals, gid, 0)
+                let has_spec = d.is_proof || !pin_target.is_empty() || len(d.clauses) > 0 || has_param_where
+                    || has_body_proof || (d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.expr.is_some())
                 let status = if !pin_target.is_empty() {
                     "pinned"
                 } else if has_spec {
