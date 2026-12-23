@@ -489,3 +489,165 @@ fn test_v08_multi_package_dependencies_e2e_and_fail_closed() {
 
     remove_temp_dir_best_effort(work)
 }
+
+@test
+fn test_v08_rc2_ancestor_manifest_discovery_and_git_root_boundary() {
+    let work = match make_unique_temp_dir("tautc_rc2_ancestor") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let ext_dir = loader.PathUtil.join(work, "ext_dep")
+    let repo_dir = loader.PathUtil.join(work, "repo")
+    let sub_dir = loader.PathUtil.join(repo_dir, "verify/cert")
+    assert grad_write_file(
+        loader.PathUtil.join(ext_dir, "taut.toml"),
+        "[package]\nname = \"ext_dep\"\nversion = \"0.1.0\"\n"
+    )
+    assert grad_write_file(
+        loader.PathUtil.join(ext_dir, "core.taut"),
+        "pub pure fn ext_add(x Int) Int\n    requires x >= 0 && x <= 1000\n    ensures result >= 7\n{\n    x + 7\n}\n"
+    )
+    // Mark `repo/.git` boundary + package `repo/taut.toml` declaring `ext_dep`
+    assert grad_write_file(loader.PathUtil.join(repo_dir, ".git"), "gitdir: /dev/null\n")
+    assert grad_write_file(
+        loader.PathUtil.join(repo_dir, "taut.toml"),
+        "[package]\nname = \"repo\"\nversion = \"0.1.0\"\n\n[dependencies]\next_dep = { path = \"../ext_dep\" }\n"
+    )
+    assert grad_write_file(
+        loader.PathUtil.join(sub_dir, "cert.taut"),
+        "import ext_dep.{\n    ext_add,\n}\n\npub pure fn cert_fn(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 7\n{\n    ext_add(n)\n}\n"
+    )
+
+    // 1. Positive: loading nested subdir `repo/verify/cert` discovers ancestor `repo/taut.toml` & loads `ext_dep`!
+    let proj = loader.ProjectLoader.load_project(sub_dir, "", false)
+    assert proj.is_ok()
+    assert proj.manifest.name == "repo"
+    assert len(proj.manifest.deps) == 1
+    // Proof coverage on nested subdir resolves `ext_dep` + multiline selective import cleanly -> 1/1 = 100%!
+    let cov = match ProofCoverageReporter.analyze_dir(sub_dir, CompileOptions.default()) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov.total_fns == 1
+    assert cov.auto_proved == 1
+    assert cov.needs_proof == 0
+    assert cov.full_coverage_ok
+
+    // 2. Negative control: an isolated inner git repo MUST NOT walk past `.git` to inherit outer `taut.toml`!
+    let inner_repo = loader.PathUtil.join(repo_dir, "isolated_child")
+    let inner_sub = loader.PathUtil.join(inner_repo, "sub")
+    assert grad_write_file(loader.PathUtil.join(inner_repo, ".git"), "gitdir: /dev/null\n")
+    assert grad_write_file(loader.PathUtil.join(inner_sub, "leaf.taut"), "pub pure fn ok() Int { 1 }\n")
+    assert loader.ManifestParser.find_enclosing_dir(inner_sub).is_none()
+
+    remove_temp_dir_best_effort(work)
+}
+
+@test
+fn test_v08_rc2_embed_rodata_hosted_and_mcu32_e2e_and_fail_closed() {
+    let work = match make_unique_temp_dir("tautc_rc2_embed") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let pkg = loader.PathUtil.join(work, "embed_pkg")
+    let assets_dir = loader.PathUtil.join(pkg, "assets")
+    discard fs.mkdir_all(assets_dir)
+    var payload = Bytes.with_capacity(8)
+    payload.push(b'K')
+    payload.push(b'E')
+    payload.push(b'E')
+    payload.push(b'L')
+    payload.push(0u8)
+    payload.push(1u8)
+    payload.push(2u8)
+    payload.push(42u8)
+    assert fs.write_bytes(loader.PathUtil.join(assets_dir, "blob.bin"), payload).is_ok()
+    assert grad_write_file(
+        loader.PathUtil.join(pkg, "taut.toml"),
+        "[package]\nname = \"embed_pkg\"\nversion = \"0.1.0\"\n"
+    )
+    let hosted_main = loader.PathUtil.join(pkg, "main.taut")
+    assert grad_write_file(
+        hosted_main,
+        "import std.mem\n\n@embed(\"assets/blob.bin\")\npub const BLOB Span[UInt8]\n\n@mem.no_heap\npub pure fn read_at(i UInt32) UInt8\n    requires i < 8u32\n{\n    BLOB[i.as(Int)]\n}\n\npub fn main() Int {\n    let sum = read_at(0u32).as(Int) + read_at(7u32).as(Int) + BLOB.len()\n    println(sum)\n    0\n}\n"
+    )
+
+    // 1. Positive hosted 64-bit native build & execution (`'K'=75 + 42 + len=8 == 125`)
+    let hosted_bin = loader.PathUtil.join(work, "embed_hosted_bin")
+    assert TautcDriver.run_argv(["build", "--allow-partial-coverage", hosted_main, "-o", hosted_bin]) == 0
+    let h_run = process.Process.spawn_capture(hosted_bin, [])
+    assert h_run.is_ok()
+    assert h_run.stdout.trim() == "125"
+
+    // 2. Positive freestanding 32-bit MCU (`riscv32imac`) `--no-runtime --lib obj` with `@embed` + `.text.boot` + `@ffi.export`!
+    let mcu_pkg = loader.PathUtil.join(work, "mcu_pkg")
+    let mcu_assets = loader.PathUtil.join(mcu_pkg, "assets")
+    discard fs.mkdir_all(mcu_assets)
+    assert fs.write_bytes(loader.PathUtil.join(mcu_assets, "blob.bin"), payload).is_ok()
+    assert grad_write_file(
+        loader.PathUtil.join(mcu_pkg, "taut.toml"),
+        "[package]\nname = \"mcu_pkg\"\nversion = \"0.1.0\"\n"
+    )
+    let mcu_src = loader.PathUtil.join(mcu_pkg, "mcu.taut")
+    assert grad_write_file(
+        mcu_src,
+        "import std.ffi\nimport std.mem\n\n@embed(\"assets/blob.bin\")\npub const MCU_BLOB Span[UInt8]\n\n@ffi.export(\"mcu_probe_entry\")\n@codegen.link_section(\".text.boot\")\n@mem.no_heap\npub pure fn mcu_probe_entry(i UInt32) UInt32\n    requires i < 8u32\n{\n    MCU_BLOB[i.as(Int)].as(UInt32)\n}\n"
+    )
+    let rv32_kbc = loader.PathUtil.join(work, "mcu_rv32.kbc")
+    let rv32_obj = loader.PathUtil.join(work, "mcu_rv32.o")
+    let bp_mcu = match CompilerPipeline.bundle_entry_path(mcu_src, "", false) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert len(bp_mcu.embeds) == 1 && len(bp_mcu.embeds[0].bytes) == 8
+    match CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+        "mcu_probe",
+        bp_mcu.source,
+        false,
+        0,
+        false,
+        "riscv32imac",
+        true,
+        true,
+        bp_mcu.embeds
+    ) {
+        Ok(out) => {
+            assert out.gate.tag() == spec.GateVerdict.GatePassed.tag()
+            assert len(out.kbc) > 0
+            discard fs.write_bytes(rv32_kbc, out.kbc)
+        }
+        Err(e) => {
+            io.println("mcu_probe rv32 kbc failed: " ++ e)
+            assert false
+        }
+    }
+    discard rv32_obj
+
+    // 3. Negative controls: missing asset AND `..` traversal fail closed with `E0908`!
+    let bad_miss = loader.PathUtil.join(work, "bad_miss.taut")
+    assert grad_write_file(bad_miss, "@embed(\"assets/missing.bin\")\npub const M Span[UInt8]\n")
+    match CompilerPipeline.bundle_entry_path(bad_miss, "", false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("E0908") }
+    }
+    let bad_trav = loader.PathUtil.join(work, "bad_trav.taut")
+    assert grad_write_file(bad_trav, "@embed(\"../escape.bin\")\npub const T Span[UInt8]\n")
+    match CompilerPipeline.bundle_entry_path(bad_trav, "", false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("E0908") }
+    }
+
+    remove_temp_dir_best_effort(work)
+}

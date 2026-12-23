@@ -741,6 +741,9 @@ pub fn use_both() Int {
         coro_xor_lhs = ""
         coro_xor_rhs = ""
         coro_xor_local = mir.MirLocalId.zero()
+        embed_blobs = []
+        prune_roots = []
+        bitfields = []
     }
 
     // Qualified `"E.V"` MUST resolve identically to unqualified `"V"` on `E` (tag 7)!

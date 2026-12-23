@@ -433,3 +433,58 @@ pub pure fn kbc_append_wave7_section_trailer(
     }
     Ok(true)
 }
+
+/// Appends hosted `.rodata` strings, user `MirDataBlob`s, unit-enum table, OS blobs, and metadata trailers.
+pub pure fn kbc_append_hosted_blobs_and_trailers(
+    inout kbc Bytes,
+    m MirModule,
+    total_nf Int,
+    has_os Bool,
+    has_wave7 Bool
+) Result[Bool, Text] {
+    let data_blob_end = len(m.strings) + len(m.data_blobs)
+    let base_blobs = mir_inc(data_blob_end)
+    let total_blobs = if has_os { base_blobs + KBC_OS_DATA_BLOB_COUNT } else { base_blobs }
+    discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc string count")?
+    var blob_secs List[Text] = []
+    var si = 0
+    while si < len(m.strings) {
+        let sname = ".str." ++ text.from_int(si)
+        discard kbc_push_lp_checked(kbc, sname, "kbc str sym")?
+        discard kbc_push_u32_le_checked(kbc, 1, "kbc str align")?
+        let sraw = m.strings[si].to_bytes()
+        discard kbc_push_u32_le_checked(kbc, mir_inc(len(sraw)), "kbc str len")?
+        kbc.append(sraw)
+        kbc.push(0u8)
+        blob_secs.push("")
+        si = mir_inc(si)
+    }
+    var dbi = 0
+    while dbi < len(m.data_blobs) {
+        discard kbc_append_user_data_blob(kbc, m.data_blobs[dbi])?
+        blob_secs.push(m.data_blobs[dbi].section_name)
+        dbi = mir_inc(dbi)
+    }
+    discard kbc_append_unit_enum_blob(kbc)?
+    blob_secs.push("")
+    if has_os {
+        discard kbc_append_os_data_blobs(kbc)?
+        var oi = 0
+        while oi < KBC_OS_DATA_BLOB_COUNT {
+            blob_secs.push("")
+            oi = mir_inc(oi)
+        }
+    }
+    discard kbc_append_ext_meta_trailer(kbc, total_nf, total_blobs)?
+    if has_wave7 {
+        let user_nf = len(m.funcs)
+        var fn_secs List[Text] = []
+        var fsi = 0
+        while fsi < total_nf {
+            fn_secs.push(if fsi < user_nf { m.funcs[fsi].section_name } else { "" })
+            fsi = mir_inc(fsi)
+        }
+        discard kbc_append_wave7_section_trailer(kbc, fn_secs, blob_secs)?
+    }
+    Ok(true)
+}

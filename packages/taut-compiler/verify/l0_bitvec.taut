@@ -862,7 +862,8 @@ impl L0Verifier {
             && !en.flag && en.text != ".as?" {
             let tidx = en.ty.raw() - 1
             if tidx >= 0 && tidx < len(arena.types) {
-                return self.lookup_ty_id_by_name(arena.types[tidx].name, types)
+                let found = self.lookup_ty_id_by_name(arena.types[tidx].name, types)
+                if found.raw() > 0 { return found }
             }
         }
         if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
@@ -988,7 +989,8 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             let base_id = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
             let base_ty = types.get(base_id)
-            if base_ty.kind.tag() == TyKind.TyList.tag() && base_ty.elem.raw() > 0 {
+            if (base_ty.kind.tag() == TyKind.TyList.tag() || base_ty.name.match("Span" | "MutSpan"))
+                && base_ty.elem.raw() > 0 {
                 return base_ty.elem
             }
             match arena_get_expr(arena, en.lhs) {
@@ -1078,6 +1080,10 @@ impl L0Verifier {
                 }
                 None => {}
             }
+        }
+        let hr = eid.raw()
+        if len(bind_names) == 0 && hr > 0 && hr < len(self.hir_expr_tys) && self.hir_expr_tys[hr].raw() > 0 {
+            return self.hir_expr_tys[hr]
         }
         types.ty_unknown()
     }

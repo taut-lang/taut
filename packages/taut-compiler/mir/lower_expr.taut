@@ -77,7 +77,7 @@ impl AstLowerer {
             }
             syntax.ExprKind.ExIndex => {
                 self.record_bounds_vc(eid, e.span, e.id)
-                self.lower_index_expr(eid, e)
+                match self.try_lower_embed_index(eid, e)? { Some(v) => Ok(v), None => self.lower_index_expr(eid, e) }
             }
             syntax.ExprKind.ExSlice => {
                 self.lower_slice_expr(e)
@@ -179,6 +179,7 @@ impl AstLowerer {
         let dst_is_scalar = dst_ty.kind.is_int()
             || dst_ty.kind.tag() == MirTypeKind.MtBool.tag()
             || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+            || dst_ty.kind.tag() == MirTypeKind.MtPtr.tag()
         if !dst_is_scalar {
             if src_ty.kind.tag() == dst_ty.kind.tag() && src_ty.name == dst_ty.name {
                 return Ok(src_v)
@@ -573,6 +574,7 @@ impl AstLowerer {
         ins.a1 = rhs_v
         if mop.match(MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf) {
             self.apply_proved_arith_mode(eid, ins)
+            self.maybe_prove_widened_u64_nuw(ins)
         } else if mop.match(MirOpKind.OpDiv | MirOpKind.OpRem) {
             self.apply_proved_div_mode(eid, ins)
         } else if mop.match(MirOpKind.OpShl | MirOpKind.OpShr) {
@@ -724,6 +726,7 @@ impl AstLowerer {
                 rname = self.arena.exprs[lidx].text
             }
         }
+        match self.try_lower_bitfield_lit(rname, e)? { Some(v) => { return Ok(v) }, None => {} }
         var vals List[MirValId] = []
         var i = 0
         while i < len(e.args) {
@@ -847,6 +850,7 @@ impl AstLowerer {
             Err(err) => { return Err(err) }
         }
         let rty = self.val_type(base_v)
+        match self.try_lower_bitfield_field_get(base_v, e.text) { Some(v) => { return Ok(v) }, None => {} }
         let foff = self.record_field_index(rty.name, e.text)
         if foff < 0 {
             return Err("unknown field `" ++ e.text ++ "` on type `" ++ rty.name ++ "`")
@@ -927,6 +931,9 @@ impl AstLowerer {
                 ins.a1 = val_v
                 self.emit_inst(ins)
                 return Ok(u_lst)
+            }
+            if cname == "len" && len(e.args) == 1 {
+                match self.try_lower_embed_len_expr(e.args[0]) { Some(v) => { return Ok(v) }, None => {} }
             }
             if cname.match(
                 "len" | "list_filled" | "byte_at" | "panic" | "unreachable" | "buf_new" | "buf_push_byte"
@@ -1061,6 +1068,9 @@ impl AstLowerer {
     }
 
     pure fn lower_method_call_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+        if e.text == "len" && len(e.args) == 0 {
+            match self.try_lower_embed_len_expr(e.lhs) { Some(v) => { return Ok(v) }, None => {} }
+        }
         // Fast compile-time fold for constant unit-enum `.tag()` (`DeclKind.DkFn.tag()`, `syntax.ExprKind.ExInt.tag()`)
         if e.text == "tag" && len(e.args) == 0 && e.lhs.is_some() {
             let lidx_t = e.lhs.raw() - 1

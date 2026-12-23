@@ -1020,6 +1020,18 @@ impl TypeTable {
                     let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
                 }
+                if tn.name.match("Ptr" | "MutPtr" | "Span" | "MutSpan") {
+                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                    return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
+                }
+                if tn.name == "CStr" {
+                    return self.intern_compound(
+                        TyKind.TyRecord,
+                        "CStr",
+                        self.lookup_named_type("UInt8"),
+                        self.ty_unknown()
+                    )
+                }
                 self.lookup_named_type(tn.name)
             }
             TyTuple => {

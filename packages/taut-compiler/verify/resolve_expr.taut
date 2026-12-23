@@ -5,6 +5,61 @@
 import std.text
 import taut_compiler.syntax
 
+/// Returns the integer scalar type name (e.g. `"UInt32"`) for an `@ffi.repr(<Int>)` bitfield record.
+pub pure fn bitfield_record_repr_name(arena syntax.AstArena, rec_name Text) Text {
+    if rec_name.is_empty() { return "" }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+            var has_bit = false
+            var fi = 0
+            while fi < len(d.fields) {
+                if d.fields[fi].bit_w > 0 {
+                    has_bit = true
+                    break
+                }
+                fi = v_inc(fi)
+            }
+            if !has_bit { return "" }
+            var ai = 0
+            while ai < len(d.attrs) {
+                let a = d.attrs[ai]
+                if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && len(a.args) > 0 {
+                    match arena_get_expr(arena, a.args[0]) {
+                        Some(en) => {
+                            let tn = en.text.trim()
+                            if tn.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" |
+                                "Int64") {
+                                return tn
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ai = v_inc(ai)
+            }
+            return ""
+        }
+        di = v_inc(di)
+    }
+    ""
+}
+
+pub pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var i = 0
+            while i < len(lens) {
+                if lens[i].name == ln.text { return true }
+                i = v_inc(i)
+            }
+            false
+        } else { false }
+        None => false
+    }
+}
+
 pure fn int_lit_suffix_type_head(raw Text) Text {
     if raw.ends_with("isize") {
         return "ISize"
@@ -60,6 +115,8 @@ impl Resolver {
             res = self.types.ty_bool()
         } else if en.kind.tag() == syntax.ExprKind.ExStr.tag() {
             res = self.types.ty_text()
+        } else if en.kind.tag() == syntax.ExprKind.ExCStr.tag() {
+            res = self.types.lookup_named_type("CStr")
         } else if en.kind.tag() == syntax.ExprKind.ExFStr.tag() {
             var fi = 0
             while fi < len(en.args) {
@@ -272,6 +329,9 @@ impl Resolver {
                 tgt_t.elem
             } else if tgt_t.kind.tag() == TyKind.TyBytes.tag() {
                 self.types.lookup_named_type("UInt8")
+            } else if tgt_t.name == "Span" || tgt_t.name.starts_with("Span[")
+                || tgt_t.name == "MutSpan" || tgt_t.name.starts_with("MutSpan[") {
+                if tgt_t.elem.raw() > 0 { tgt_t.elem } else { self.types.lookup_named_type("UInt8") }
             } else {
                 self.types.ty_unknown()
             }
@@ -693,12 +753,41 @@ impl Resolver {
                 None => { return self.types.ty_int() }
             }
         }
+        if en.text == "raw" && len(en.args) == 0 && recv_t.kind.tag() == TyKind.TyRecord.tag() {
+            let bf_repr = bitfield_record_repr_name(arena, recv_t.name)
+            if !bf_repr.is_empty() {
+                return self.types.lookup_named_type(bf_repr)
+            }
+        }
         if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() {
             return self.types.ty_int()
         }
         if en.text == "len"
-            && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag() || recv_t.kind.tag() == TyKind.TyBytes.tag()) {
+            && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag()
+            || recv_t.kind.tag() == TyKind.TyBytes.tag()
+            || recv_t.name == "Span" || recv_t.name.starts_with("Span[")
+            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
             return self.types.ty_int()
+        }
+        if en.text.match("read" | "read_volatile") && len(en.args) == 0
+            && (recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[") || recv_t.name.starts_with("MutPtr[")) {
+            if recv_t.elem.raw() > 0 { return recv_t.elem }
+            if recv_t.name.contains("[UInt8]") || recv_t.name.contains("[Byte]") {
+                return self.types.lookup_named_type("UInt8")
+            }
+            if recv_t.name.contains("[UInt32]") { return self.types.lookup_named_type("UInt32") }
+            if recv_t.name.contains("[UInt16]") { return self.types.lookup_named_type("UInt16") }
+            if recv_t.name.contains("[UInt64]") { return self.types.lookup_named_type("UInt64") }
+            return self.types.ty_int()
+        }
+        if en.text.match("write" | "write_volatile") && len(en.args) == 1
+            && (recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[") || recv_t.name.starts_with("MutPtr[")) {
+            return self.types.ty_unit()
+        }
+        if en.text == "as_ptr" && len(en.args) == 0
+            && (recv_t.name == "Span" || recv_t.name.starts_with("Span[")
+            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
+            return self.types.lookup_named_type("CStr")
         }
         if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() {
             return self.types.ty_unit()

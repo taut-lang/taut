@@ -448,3 +448,38 @@ pub pure fn caller() Bool {
     assert r_pg[0].contains("\"kind\":\"proof\"")
     assert r_pg[0].contains("\"kind\":\"assert_by\"")
 }
+
+@test
+fn test_v08_rc2_loader_ancestor_manifest_discovery_bounded_at_git_root() {
+    let base = "/tmp/taut_lsp_anc_test_" ++ text.from_int(len(env.Env.cwd()))
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+    let dep = base ++ "/dep_pkg"
+    let repo = base ++ "/main_repo"
+    let nested = repo ++ "/sub/leaf"
+    let child_repo = repo ++ "/child_repo"
+    let child_sub = child_repo ++ "/inner"
+    discard fs.mkdir_all(dep)
+    discard fs.mkdir_all(nested)
+    discard fs.mkdir_all(child_sub)
+    assert fs.write(dep ++ "/taut.toml", "[package]\nname = \"dep_pkg\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(dep ++ "/lib.taut", "pub pure fn dep_v() Int { 9 }\n").is_ok()
+    assert fs.write(repo ++ "/.git", "gitdir: /dev/null\n").is_ok()
+    assert fs.write(
+        repo ++ "/taut.toml",
+        "[package]\nname = \"main_repo\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_pkg = { path = \"../dep_pkg\" }\n"
+    ).is_ok()
+    assert fs.write(nested ++ "/leaf.taut", "import dep_pkg\npub pure fn f() Int { dep_pkg.dep_v() }\n").is_ok()
+    assert fs.write(child_repo ++ "/.git", "gitdir: /dev/null\n").is_ok()
+    assert fs.write(child_sub ++ "/a.taut", "pub pure fn g() Int { 1 }\n").is_ok()
+
+    // Positive: nested subdir discovers enclosing `main_repo/taut.toml` and loads `dep_pkg`!
+    let proj = loader.ProjectLoader.load_project(nested, "", false)
+    assert proj.is_ok()
+    assert proj.manifest.name == "main_repo"
+    assert len(proj.manifest.deps) == 1
+
+    // Negative control: child repo with its own `.git` stops ancestor walk (does NOT inherit outer `taut.toml`!)
+    assert loader.ManifestParser.find_enclosing_dir(child_sub).is_none()
+
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+}

@@ -55,6 +55,7 @@ import "../../mir/kbc_rt_abi.taut"
 import "../../mir/kbc_os_abi.taut"
 import "../../mir/kbc_emit.taut"
 import "../../mir/lower.taut"
+import "../../mir/mir_embed.taut"
 import "../../mir/lower_call_bind.taut"
 import "../../mir/lower_containers.taut"
 import "../../mir/lower_std_shims.taut"
@@ -428,6 +429,8 @@ pub fn main() Int {
         proved_sites = m_psites
         resolved_calls = m_rcalls
         call_bindings = m_cbinds
+        embed_blobs = []
+        prune_roots = []
     }
     var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm

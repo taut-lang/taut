@@ -92,6 +92,7 @@ pub record L0Verifier {
     pub trait_state         L0TraitState
     pub max_z3_per_fn       Int
     pub fn_metrics          List[FnVerifyMetric]
+    pub embed_lens          List[EmbedLenEntry]
 }
 
 impl L0Verifier {
@@ -184,15 +185,8 @@ impl L0Verifier {
             trait_state = L0TraitState.new()
             max_z3_per_fn = 0
             fn_metrics = []
+            embed_lens = []
         }
-    }
-
-    pub pure fn with_max_z3_per_fn(inout self, limit Int) {
-        self.max_z3_per_fn = if limit < 0 { 0 } else { limit }
-    }
-
-    pub pure fn with_target_ptr_width(inout self, bits Int) {
-        self.ptr_width_bits = if bits == 32 { 32 } else { 64 }
     }
 
     pub pure fn with_frames(inout self, frames List[FnFrameSummary]) {
@@ -605,6 +599,7 @@ impl L0Verifier {
         self.const_table = L0ConstTable.build(arena, self.const_inits)
         self.const_table.populate_fn_meta(arena, self.non_inout_fns, self.has_inout_fns)
         self.repr_enum_index = L0ReprEnumIndex.build(arena)
+        self.audit_embed_attrs(arena, prog)
         var i = 0
         while i < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[i]) {
@@ -659,6 +654,7 @@ impl L0Verifier {
         env.ext.has_inout_fns = self.has_inout_fns
         env.consts = self.const_table
         env.repr_enums = self.repr_enum_index
+        self.seed_embed_lens_in_env(env)
         self.active_non_refl = []
         self.active_finite_vars = []
         self.active_var_names = []
@@ -1398,6 +1394,12 @@ impl L0Verifier {
         let oblig = ag_oblig_for_ast_type(arena, en.ty, types, self.ptr_width_bits, 0)
         if !oblig.has_bounds || oblig.bounds.empty { return }
         if oblig.display_name.match("UInt64" | "USize") && expr_is_nonneg_u64_lit(arena, en.lhs) { return }
+        if oblig.display_name == "USize" {
+            let lhs_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            if lhs_tn.match("Ptr" | "MutPtr" | "CStr") || lhs_tn.starts_with("Ptr[") || lhs_tn.starts_with("MutPtr[") {
+                return
+            }
+        }
         if !iv_subset(inner.lo, inner.hi, oblig.bounds.lo, oblig.bounds.hi) {
             self.add_diag(
                 DiagCode.E0413,

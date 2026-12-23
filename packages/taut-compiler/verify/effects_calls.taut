@@ -488,6 +488,29 @@ impl EffectAnalyzer {
                             )
                         }
                     }
+                } else if recv.kind.tag() == syntax.ExprKind.ExField.tag()
+                    && (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
+                    || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text))) {
+                    let qual_unshadowed = match arena_get_expr(arena, recv.lhs) {
+                        Some(qn) => qn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && !list_has_text(env.scope_vars, qn.text)
+                            && !list_has_text(outer_decls, qn.text)
+                            && env.lookup_var_ty(qn.text).is_empty()
+                        None => false
+                    }
+                    if qual_unshadowed {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            en.args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
+                        return res
+                    }
                 }
             }
             None => {}
@@ -1319,6 +1342,7 @@ impl EffectAnalyzer {
 
 pure fn effect_is_builtin_container_ty(ty Text) Bool {
     ty.match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Slice"
+        | "Ptr" | "MutPtr" | "CStr" | "Span" | "MutSpan"
         | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
         | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
         | "Float" | "Float32" | "Float64" | "Bool" | "Char")

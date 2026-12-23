@@ -4878,3 +4878,23 @@ fn test_gate_p3_per_fn_z3_budget_and_telemetry() {
     let j = PureVerifier.format_json(r_tight)
     testing.assert_true(j.contains("\"fn_metrics\"") && j.contains("\"budget_exceeded\":true"), "JSON report must emit fn_metrics telemetry")
 }
+
+@test
+pub fn test_v08_rc2_embed_l0_bounds_and_fail_closed_path_audit() {
+    let ok_src = "@embed(\"assets/mcu32_romfs.bin\")\npub const ROMFS_BLOB Span[UInt8]\n@mem.no_heap\npub pure fn read_ok(i UInt32) UInt8\n    requires i < 72u32\n{\n    ROMFS_BLOB[i.as(Int)]\n}\n"
+    let opts = VerifyOptions.default()
+    .with_ptr_width_bits(32)
+    .with_embed_lens([EmbedLenEntry { name = "ROMFS_BLOB", byte_len = 72 }])
+    let r_ok = PureVerifier.check_source_with_options(ok_src, opts)
+    testing.assert_true(r_ok.ok, "POS: @embed ROMFS_BLOB[i] with i < 72 and embed_lens=72 MUST pass L0 + @mem.no_heap: " ++ PureVerifier.format_human(r_ok))
+
+    // Negative control 1: unsafe `..` traversal in `@embed` MUST fail closed in verifier
+    let bad_path = "@embed(\"../escape.bin\")\npub const BAD Span[UInt8]\n"
+    let r_bad = PureVerifier.check_source_with_options(bad_path, VerifyOptions.default())
+    testing.assert_true(!r_bad.ok && r_bad.has_code(DiagCode.E0414), "NEG: @embed with .. traversal MUST fail closed with E0414")
+
+    // Negative control 2: out-of-bounds index `i < 80` on 72-byte `@embed` MUST fail closed
+    let oob_src = "@embed(\"assets/mcu32_romfs.bin\")\npub const ROMFS_BLOB Span[UInt8]\npub pure fn read_oob(i Int) UInt8\n    requires i >= 0 && i < 80\n{\n    ROMFS_BLOB[i]\n}\n"
+    let r_oob = PureVerifier.check_source_with_options(oob_src, opts)
+    testing.assert_true(!r_oob.ok, "NEG: index < 80 on 72-byte @embed blob MUST fail bounds check")
+}

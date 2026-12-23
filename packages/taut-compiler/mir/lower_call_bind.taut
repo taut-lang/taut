@@ -32,6 +32,8 @@ impl MirLowerConfig {
             proved_sites = []
             resolved_calls = []
             call_bindings = []
+            embed_blobs = []
+            prune_roots = []
         }
     }
 
@@ -43,6 +45,8 @@ impl MirLowerConfig {
             proved_sites = []
             resolved_calls = []
             call_bindings = []
+            embed_blobs = []
+            prune_roots = []
         }
     }
 }

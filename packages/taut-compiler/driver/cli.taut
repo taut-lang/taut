@@ -819,90 +819,6 @@ pure fn cov_group_files_by_dir(files List[Text]) (List[Text], List[List[Text]]) 
     (dirs, groups)
 }
 
-fn cov_collect_local_dep_imports(
-    pdir Text,
-    repo_root Text,
-    srcs List[Text]
-) (List[Text], List[Text]) {
-    var dep_paths List[Text] = []
-    var dep_srcs List[Text] = []
-    var strip_quals List[Text] = []
-    var si = 0
-    while si < len(srcs) {
-        let lines = srcs[si].lines()
-        var li = 0
-        while li < len(lines) {
-            let tr = lines[li].trim()
-            if tr.starts_with("import ") && !tr.starts_with("import std.") {
-                let rest = tr[7..tr.len()].trim()
-                let is_selective = rest.contains(".{")
-                let base_spec = match rest.find(".{") {
-                    Some(bp) => rest[0..bp]
-                    None => rest
-                }
-                let (mod_path, alias) = match base_spec.find(" as ") {
-                    Some(ap) => (base_spec[0..ap].trim(), base_spec[d_add(ap, 4)..base_spec.len()].trim())
-                    None => match base_spec.find(" ") {
-                        Some(sp) => (base_spec[0..sp].trim(), "")
-                        None => (base_spec.trim(), "")
-                    }
-                }
-                if !mod_path.is_empty() && !mod_path.starts_with("\"") {
-                    var last_dot = -1
-                    var ci = 0
-                    while ci < mod_path.len() {
-                        if mod_path.byte_at(ci) == b'.' { last_dot = ci }
-                        ci = d_inc(ci)
-                    }
-                    let last_seg = if last_dot >= 0 && d_inc(last_dot) < mod_path.len() {
-                        mod_path[d_inc(last_dot)..mod_path.len()]
-                    } else { mod_path }
-                    let sub_cand = loader.PathUtil.join(pdir, last_seg)
-                    let repo_cand = if !repo_root.is_empty() {
-                        loader.PathUtil.join(repo_root, mod_path.replace_all(".", "/"))
-                    } else { "" }
-                    let dep_dir = if last_dot >= 0 && fs.is_dir(sub_cand) && sub_cand != pdir {
-                        sub_cand
-                    } else if !repo_cand.is_empty() && fs.is_dir(repo_cand) && repo_cand != pdir {
-                        repo_cand
-                    } else { "" }
-                    if !dep_dir.is_empty() {
-                        let qual = if !alias.is_empty() { alias } else if !is_selective { last_seg } else { "" }
-                        if !qual.is_empty() && !cov_has_text(strip_quals, qual) {
-                            strip_quals.push(qual)
-                        }
-                        let ents = loader.PathUtil.sort_texts(fs.read_dir(dep_dir))
-                        var ei = 0
-                        while ei < len(ents) {
-                            let enm = ents[ei]
-                            if enm.ends_with(".taut") && !enm.ends_with("_test.taut") {
-                                let df = loader.PathUtil.join(dep_dir, enm)
-                                if fs.is_file(df) && !cov_has_text(dep_paths, df) {
-                                    dep_paths.push(df)
-                                    match fs.read(df) {
-                                        Ok(raw_d) => {
-                                            let exp_d = match CompilerPipeline.expand_source_for_pipeline(df, raw_d) {
-                                                Ok(es) => es
-                                                Err(_) => raw_d
-                                            }
-                                            dep_srcs.push(exp_d)
-                                        }
-                                        Err(_) => {}
-                                    }
-                                }
-                            }
-                            ei = d_inc(ei)
-                        }
-                    }
-                }
-            }
-            li = d_inc(li)
-        }
-        si = d_inc(si)
-    }
-    (dep_srcs, strip_quals)
-}
-
 pure fn cov_strip_quals(src Text, quals List[Text]) Text {
     var cur = src
     var i = 0
@@ -943,9 +859,13 @@ impl ProofCoverageReporter {
         pfiles List[Text],
         opts CompileOptions
     ) Result[List[ProofCoverageEntry], Text] {
-        let repo_root = match cov_walk_up(pdir, "taut.toml", 6) {
-            Some(tp) => loader.PathUtil.parent_dir(tp)
-            None => ""
+        let man_opt = cov_find_enclosing_manifest(pdir)
+        let repo_root = match man_opt {
+            Some(m) => m.root_dir
+            None => match cov_walk_up(pdir, "taut.toml", 6) {
+                Some(tp) => loader.PathUtil.parent_dir(tp)
+                None => ""
+            }
         }
         let audit_root = match cov_walk_up(pdir, "AGENTS.md", 10) {
             Some(p) => loader.PathUtil.parent_dir(p)
@@ -959,7 +879,6 @@ impl ProofCoverageReporter {
             }
         }
 
-        // Single-file package dir with no siblings still gets local subdir import resolution (e.g. `gantry/kernels`).
         var exp_srcs List[Text] = []
         var parsed_list List[syntax.ParseOutput] = []
         var line_counts List[Int] = []
@@ -970,7 +889,7 @@ impl ProofCoverageReporter {
                 Ok(s) => s
                 Err(e) => { return Err("error[E0101]: failed to read `" ++ fp ++ "`: " ++ e.message()) }
             }
-            let (exp_s, parsed_s) = match CompilerPipeline.expand_source_to_parsed(fp, raw) {
+            let (exp_s, parsed_s) = match CompilerPipeline.expand_source_to_parsed_for_target(fp, raw, opts.target_override) {
                 Ok(v) => v
                 Err(_) => match syntax.Parser.parse_source(raw) {
                     Ok(p) => (raw, p)
@@ -983,7 +902,9 @@ impl ProofCoverageReporter {
             fi = d_inc(fi)
         }
 
-        let (dep_srcs, strip_quals) = cov_collect_local_dep_imports(pdir, repo_root, exp_srcs)
+        let (dep_srcs, per_file_quals, embed_lens) = cov_collect_pkg_dep_imports(
+            pdir, pfiles, parsed_list, man_opt, repo_root
+        )
 
         // Build ONE cohesive package compilation unit preserving exact per-file 1-based line offsets!
         var imp_lines List[Text] = []
@@ -994,13 +915,7 @@ impl ProofCoverageReporter {
             let dls = dep_srcs[di].lines()
             var dli = 0
             while dli < len(dls) {
-                let tr = dls[dli].trim()
-                if tr.starts_with("import ") {
-                    if !cov_has_text(imp_lines, tr) { imp_lines.push(tr) }
-                    body_b.push_line("// stripped")
-                } else {
-                    body_b.push_line(dls[dli])
-                }
+                body_b.push_line(dls[dli])
                 dep_line_cnt = d_inc(dep_line_cnt)
                 dli = d_inc(dli)
             }
@@ -1016,19 +931,15 @@ impl ProofCoverageReporter {
         var file_body_offs List[Int] = []
         var cur_body_off = dep_line_cnt
         fi = 0
-        while fi < len(exp_srcs) {
+        while fi < len(exp_srcs) && fi < len(parsed_list) {
             file_body_offs.push(cur_body_off)
-            let stripped_q = if len(strip_quals) > 0 { cov_strip_quals(exp_srcs[fi], strip_quals) } else { exp_srcs[fi] }
+            let no_imp = cov_strip_imports_preserve_lines(exp_srcs[fi], parsed_list[fi], imp_lines)
+            let fquals = if fi < len(per_file_quals) { per_file_quals[fi] } else { [] }
+            let stripped_q = if len(fquals) > 0 { cov_strip_quals(no_imp, fquals) } else { no_imp }
             let fls = stripped_q.lines()
             var fli = 0
             while fli < len(fls) {
-                let tr = fls[fli].trim()
-                if tr.starts_with("import ") {
-                    if !cov_has_text(imp_lines, tr) { imp_lines.push(tr) }
-                    body_b.push_line("// stripped")
-                } else {
-                    body_b.push_line(fls[fli])
-                }
+                body_b.push_line(fls[fli])
                 cur_body_off = d_inc(cur_body_off)
                 fli = d_inc(fli)
             }
@@ -1049,17 +960,15 @@ impl ProofCoverageReporter {
         }
         let hdr_cnt = len(imp_lines)
         let comb_src = hdr_b.finish() ++ body_b.finish()
+        let vopts = CompilerPipeline.verify_options(opts).with_embed_lens(embed_lens)
 
         match syntax.Parser.parse_source(comb_src) {
             Ok(comb_parsed) => {
                 let comb_rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
-                    comb_parsed, comb_src, CompilerPipeline.verify_options(opts)
+                    comb_parsed, comb_src, vopts
                 )
                 let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(comb_rep, false, false, false)
                 let comb_auto_recs = cov_collect_auto_recs(comb_rep)
-                // Collect package-wide proved functions across the cohesive AST (preserving cross-file
-                // transparent def chains like `receipt_seal` -> `receipt_canon`/`receipt_surfaces`/`receipt_types`),
-                // plus per-file clean fallback when another sibling file has unrelated diagnostics.
                 var pkg_pfns = ProofCoverageReporter.collect_proved_fns(
                     comb_parsed.arena,
                     comb_parsed.program.decls,
@@ -1099,7 +1008,7 @@ impl ProofCoverageReporter {
                 fi = 0
                 while fi < len(pfiles) && fi < len(exp_srcs) && fi < len(parsed_list) && fi < len(file_body_offs) {
                     let off_k = d_add(hdr_cnt, file_body_offs[fi])
-                    let f_rep = ProofCoverageReporter.analyze_ctx(
+                    var f_rep = ProofCoverageReporter.analyze_ctx(
                         CovCtx {
                             target = pfiles[fi]
                             src = exp_srcs[fi]
@@ -1115,6 +1024,19 @@ impl ProofCoverageReporter {
                         },
                         parsed_list[fi].program.decls
                     )
+                    // If combined unit had diagnostics (e.g. sibling multi-target dep collision), retry
+                    // this file with its own direct deps (no sibling reload!) so sibling noise never drops proofs.
+                    if !comb_rep.ok && f_rep.needs_proof > 0 {
+                        match ProofCoverageReporter.analyze_file_isolated(pfiles[fi], opts) {
+                            Ok(sf_rep) => {
+                                if d_add(sf_rep.auto_proved, sf_rep.external_lean)
+                                > d_add(f_rep.auto_proved, f_rep.external_lean) {
+                                    f_rep = sf_rep
+                                }
+                            }
+                            Err(_) => {}
+                        }
+                    }
                     var ei = 0
                     while ei < len(f_rep.entries) {
                         out_entries.push(f_rep.entries[ei])

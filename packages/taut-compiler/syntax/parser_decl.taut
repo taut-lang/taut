@@ -559,8 +559,10 @@ impl Parser {
             b.push(first.text)
             end_sp = first.span
             while self.eat(TokKind.Dot) {
-                if self.eat(TokKind.Star) {
+                if self.at(TokKind.Star) {
+                    let st = self.bump()
                     b.push(".*")
+                    end_sp = st.span
                     break
                 }
                 if self.eat(TokKind.LBrace) {

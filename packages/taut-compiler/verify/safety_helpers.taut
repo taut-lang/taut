@@ -543,25 +543,170 @@ pub record FnVerifyMetric {
     pub budget_exceeded Bool
 }
 
-/// Verification pipeline options (`max_z3_per_fn == 0` disables budget gating).
+/// Pre-resolved `@embed("<rel_path>")` const byte-length entry for L0 bounds-check elimination.
+pub record EmbedLenEntry {
+    pub name     Text
+    pub byte_len Int
+}
+
+/// Verification pipeline options (`max_z3_per_fn == 0` disables budget gating; `ptr_width_bits` in `{32, 64}`).
 pub record VerifyOptions {
     pub strict_overflow Bool
     pub max_z3_per_fn   Int
+    pub ptr_width_bits  Int
+    pub embed_lens      List[EmbedLenEntry]
 }
 
 impl VerifyOptions {
     pub pure fn default() VerifyOptions {
-        VerifyOptions { strict_overflow = false, max_z3_per_fn = 0 }
+        VerifyOptions { strict_overflow = false, max_z3_per_fn = 0, ptr_width_bits = 64, embed_lens = [] }
     }
 
     pub pure fn strict() VerifyOptions {
-        VerifyOptions { strict_overflow = true, max_z3_per_fn = 0 }
+        VerifyOptions { strict_overflow = true, max_z3_per_fn = 0, ptr_width_bits = 64, embed_lens = [] }
     }
 
     pub pure fn with_max_z3_per_fn(self, limit Int) VerifyOptions {
         VerifyOptions {
             strict_overflow = self.strict_overflow
             max_z3_per_fn = if limit < 0 { 0 } else { limit }
+            ptr_width_bits = self.ptr_width_bits
+            embed_lens = self.embed_lens
+        }
+    }
+
+    pub pure fn with_ptr_width_bits(self, bits Int) VerifyOptions {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            ptr_width_bits = if bits == 32 { 32 } else { 64 }
+            embed_lens = self.embed_lens
+        }
+    }
+
+    pub pure fn with_embed_lens(self, lens List[EmbedLenEntry]) VerifyOptions {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            ptr_width_bits = self.ptr_width_bits
+            embed_lens = lens
+        }
+    }
+}
+
+/// Strict fail-closed `@embed("<rel_path>")` relative path safety check (rejects `..`, absolute, `\`, NUL).
+pub pure fn verify_embed_rel_path_safe(raw Text) Bool {
+    let n = raw.len()
+    if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") {
+        return false
+    }
+    if n >= 2 && raw.byte_at(1) == b':' {
+        let c0 = raw.byte_at(0)
+        if (c0 >= b'a' && c0 <= b'z') || (c0 >= b'A' && c0 <= b'Z') {
+            return false
+        }
+    }
+    var seg_start = 0
+    var i = 0
+    while i <= n {
+        let at_end = i == n
+        if !at_end {
+            let b = raw.byte_at(i)
+            if b < 32 || b == 127 {
+                return false
+            }
+        }
+        if at_end || raw.byte_at(i) == b'/' {
+            if i == seg_start {
+                return false
+            }
+            let seg = raw[seg_start..i]
+            if seg == ".." {
+                return false
+            }
+            seg_start = v_inc(i)
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+impl L0Verifier {
+    pub pure fn with_max_z3_per_fn(inout self, limit Int) {
+        self.max_z3_per_fn = if limit < 0 { 0 } else { limit }
+    }
+
+    pub pure fn with_target_ptr_width(inout self, bits Int) {
+        self.ptr_width_bits = if bits == 32 { 32 } else { 64 }
+    }
+
+    pub pure fn with_embed_lens(inout self, lens List[EmbedLenEntry]) {
+        self.embed_lens = lens
+    }
+
+    pub pure fn audit_embed_attrs(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    var ai = 0
+                    while ai < len(d.attrs) {
+                        let a = d.attrs[ai]
+                        if a.path.match("embed" | "embed_file") {
+                            if d.kind.tag() != syntax.DeclKind.DkConst.tag() {
+                                self.add_diag(
+                                    DiagCode.E0414,
+                                    "`@" ++ a.path ++ "` is only permitted on top-level `const` declarations",
+                                    "declare `@embed(\"rel/path\") const DATA Span[UInt8]`",
+                                    a.span
+                                )
+                            } else if len(a.args) != 1 {
+                                self.add_diag(
+                                    DiagCode.E0414,
+                                    "`@" ++ a.path ++ "` requires exactly one relative string literal path",
+                                    "pass a safe relative path literal such as `@embed(\"assets/data.bin\")`",
+                                    a.span
+                                )
+                            } else {
+                                match arena_get_expr(arena, a.args[0]) {
+                                    Some(en) => if en.kind.tag() != syntax.ExprKind.ExStr.tag()
+                                        || !verify_embed_rel_path_safe(en.text) {
+                                        self.add_diag(
+                                            DiagCode.E0414,
+                                            "unsafe or malformed `@" ++ a.path ++ "` path `" ++ en.text
+                                            ++ "` (absolute paths, backslashes, and `..` traversal are forbidden)",
+                                            "use a normalized relative path inside the declaring package directory",
+                                            en.span
+                                        )
+                                    }
+                                    None => {
+                                        self.add_diag(
+                                            DiagCode.E0414,
+                                            "malformed `@" ++ a.path ++ "` path argument",
+                                            "",
+                                            a.span
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        ai = v_inc(ai)
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pub pure fn seed_embed_lens_in_env(self, inout env L0Env) {
+        var i = 0
+        while i < len(self.embed_lens) {
+            let e = self.embed_lens[i]
+            if !e.name.is_empty() && e.byte_len >= 0 {
+                env.set_len(e.name, Interval.point(e.byte_len))
+            }
+            i = v_inc(i)
         }
     }
 }

@@ -772,6 +772,15 @@ pub pure fn eval_const_int_in_env(
         return None
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+            match expr_arr_key_in_env(arena, en.lhs, env) {
+                Some(ak) => {
+                    let liv = env.get_len(ak)
+                    if !liv.empty && liv.is_point() { return Some(liv.lo) }
+                }
+                None => {}
+            }
+        }
         return eval_enum_tag_const_in_env(arena, eid, env, depth)
     }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {

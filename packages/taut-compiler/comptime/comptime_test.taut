@@ -1567,3 +1567,31 @@ pub const CAST_4G_OK Bool = comptime { 4294967296.as?(USize).is_some() }
         "unsupported @target key MUST fail closed"
     )
 }
+
+@test
+fn test_v08_rc2_embed_path_validation_positive_and_fail_closed() {
+    let ok_src = "@embed(\"assets/mcu32_romfs.bin\")\npub const ROMFS Span[UInt8]\npub pure fn id(x Int) Int { x }\n"
+    match ComptimeExpander.expand_source_for_target(ok_src, "riscv32imac") {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "valid relative @embed must pass: " ++ e.format("test.taut")) }
+    }
+    // Negative controls: `..`, absolute `/`, backslash `\`, Windows drive, empty, non-const, non-string MUST fail closed!
+    let bad_cases = [
+        "@embed(\"../secret.bin\")\npub const A Span[UInt8]\n",
+        "@embed(\"assets/../../etc/passwd\")\npub const B Span[UInt8]\n",
+        "@embed(\"/etc/passwd\")\npub const C Span[UInt8]\n",
+        "@embed(\"assets\\\\data.bin\")\npub const D Span[UInt8]\n",
+        "@embed(\"C:data.bin\")\npub const E Span[UInt8]\n",
+        "@embed(\"\")\npub const F Span[UInt8]\n",
+        "@embed(42)\npub const G Span[UInt8]\n",
+        "@embed(\"assets/ok.bin\")\npub fn not_a_const() Int { 0 }\n",
+    ]
+    var i = 0
+    while i < len(bad_cases) {
+        match ComptimeExpander.expand_source_for_target(bad_cases[i], "riscv32imac") {
+            Ok(_) => { testing.assert_true(false, "unsafe @embed case MUST fail closed: " ++ bad_cases[i]) }
+            Err(e) => { testing.assert_true(e.code == "E0908", "expected E0908, got " ++ e.format("test.taut")) }
+        }
+        i = i + 1
+    }
+}

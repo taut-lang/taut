@@ -425,7 +425,9 @@ impl L0Verifier {
                 if elem_ty.name != "Any" {
                     elem_iv = elem_iv.intersect(self.initial_interval_for_ty(elem_ty, types))
                 }
-                if self.infer_l0_ty_name(arena, en.lhs, types, 0) == "Bytes" {
+                let lhs_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                if l0_expr_is_embed_const(arena, en.lhs, self.embed_lens)
+                    || lhs_tn.match("Bytes" | "Span" | "Span[UInt8]" | "Span[Byte]" | "MutSpan[UInt8]") {
                     elem_iv = elem_iv.intersect(Interval.range(0, 255))
                 }
                 elem_iv
@@ -568,13 +570,18 @@ impl L0Verifier {
                     }
                     return Interval.alloc_len()
                 }
-                if en.text == "raw" && len(en.args) == 0 && !has_user_method
-                    && (self.is_unoverridden_nominal_raw_fast(owner_tn, types)
-                    || match extract_field_path_key(arena, en.lhs) {
+                if en.text == "raw" && len(en.args) == 0 && !has_user_method {
+                    let bf_repr = bitfield_record_repr_name(arena, owner_tn)
+                    if !bf_repr.is_empty() {
+                        return self.initial_interval_for_ty(types.get(types.lookup_named_type(bf_repr)), types)
+                    }
+                    if self.is_unoverridden_nominal_raw_fast(owner_tn, types)
+                        || match extract_field_path_key(arena, en.lhs) {
                         Some(fp) => list_has_text(env.nominal_raw_vars, fp.key)
                         None => false
-                }) {
-                    return recv_iv
+                    } {
+                        return recv_iv
+                    }
                 }
                 if en.text == "tag" && len(en.args) == 0 {
                     match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
@@ -595,6 +602,21 @@ impl L0Verifier {
                 }
                 if !has_user_method && en.text == "byte_at" && len(en.args) == 1 && owner_tn.match("Text" | "Bytes") {
                     return Interval.range(0, 255)
+                }
+                if !has_user_method && en.text.match("read" | "read_volatile") && len(en.args) == 0 {
+                    let er = eid.raw()
+                    if er > 0 && er < len(self.hir_expr_tys) {
+                        let ht = types.get(self.hir_expr_tys[er])
+                        if ht.is_int_scalar() { return self.initial_interval_for_ty(ht, types) }
+                    }
+                    let r_p = types.get(self.infer_l0_ty_id(arena, en.lhs, types, 0))
+                    if r_p.name.match("Ptr" | "MutPtr") || r_p.name.starts_with("Ptr[")
+                        || r_p.name.starts_with("MutPtr[") {
+                        if r_p.elem.raw() > 0 { return self.initial_interval_for_ty(types.get(r_p.elem), types) }
+                        if r_p.name.contains("[UInt8]") || r_p.name.contains("[Byte]") { return Interval.range(0, 255) }
+                        if r_p.name.contains("[UInt32]") { return Interval.range(0, 4294967295) }
+                        if r_p.name.contains("[UInt16]") { return Interval.range(0, 65535) }
+                    }
                 }
                 if !has_user_method && en.text.match(
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"

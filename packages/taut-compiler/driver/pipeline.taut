@@ -154,12 +154,22 @@ impl CompilerPipeline {
         }
     }
 
-    /// Builds `taut_verify_pure.VerifyOptions` from driver `CompileOptions` (propagating `--max-z3-per-fn`).
+    /// Builds `taut_verify_pure.VerifyOptions` from driver `CompileOptions` (propagating `--max-z3-per-fn` & target width).
     pub pure fn verify_options(opts CompileOptions) taut_verify_pure.VerifyOptions {
-        taut_verify_pure.VerifyOptions {
-            strict_overflow = opts.strict_overflow
-            max_z3_per_fn = opts.max_z3_per_fn
+        let base = if opts.strict_overflow {
+            taut_verify_pure.VerifyOptions.strict()
+        } else {
+            taut_verify_pure.VerifyOptions.default()
         }
+        let ptr_bits = mir.MirType.target_ptr_bits(opts.target_override)
+        base.with_max_z3_per_fn(opts.max_z3_per_fn).with_ptr_width_bits(ptr_bits)
+    }
+
+    pub pure fn verify_options_with_embeds(
+        opts CompileOptions,
+        embeds List[mir.MirEmbedBlob]
+    ) taut_verify_pure.VerifyOptions {
+        CompilerPipeline.verify_options(opts).with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
     }
 
     /// Runs Pure-Taut `comptime` / macro / `@derive_impl` / `.type` expansion and returns BOTH
@@ -366,7 +376,7 @@ impl CompilerPipeline {
         let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
             parsed,
             expanded,
-            CompilerPipeline.verify_options(opts)
+            CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
         )
         let summary = CompilerPipeline.summary_from_report(rep)
         if !summary.ok {
@@ -404,10 +414,20 @@ impl CompilerPipeline {
     /// in deterministic topological order with fail-closed `E0102` cycle detection and
     /// fail-closed 256-file traversal budget enforcement (`E0101`).
     pub fn bundle_source_with_local_imports(entry_path Text) Result[Text, Text] {
+        let (src, _) = CompilerPipeline.bundle_source_with_local_imports_and_embeds(entry_path)?
+        Ok(src)
+    }
+
+    /// Same as `bundle_source_with_local_imports`, also resolving any `@embed("<rel_path>")` assets
+    /// against each visited file's own directory before flattening.
+    pub fn bundle_source_with_local_imports_and_embeds(
+        entry_path Text
+    ) Result[(Text, List[mir.MirEmbedBlob]), Text] {
         let norm_entry = loader.PathUtil.normalize(entry_path)
         let base_dir = loader.PathUtil.parent_dir(norm_entry)
         var visited_paths List[Text] = []
         var visited_srcs List[Text] = []
+        var all_embeds List[mir.MirEmbedBlob] = []
         var topo_nodes List[loader.TopoNode] = []
         var queue List[Text] = [norm_entry]
         var head = 0
@@ -436,6 +456,8 @@ impl CompilerPipeline {
                 Err(e) => { return Err("error[E0101]: failed to read `" ++ cur ++ "`: " ++ e.message()) }
             }
             let parsed = syntax.Parser.parse_source_with_recovery(src)
+            let fembeds = EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program)?
+            discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
             let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
             var deps List[Text] = []
             let cur_dir = loader.PathUtil.parent_dir(cur)
@@ -469,7 +491,7 @@ impl CompilerPipeline {
         }
         // Single-file fast path (preserves exact source text verbatim)
         if len(visited_paths) == 1 && len(visited_srcs) > 0 {
-            return Ok(visited_srcs[0])
+            return Ok((visited_srcs[0], all_embeds))
         }
         // Verify acyclicity across local file imports via pinned `loader.TopoSorter`
         let sorted = loader.TopoSorter.sort(topo_nodes)
@@ -533,7 +555,7 @@ impl CompilerPipeline {
             }
             oi = d_inc(oi)
         }
-        Ok(b.finish())
+        Ok((b.finish(), all_embeds))
     }
 
     /// Maps a `VerifiedHir` semantic type into its exact MIR type (all scalars, containers, records,
@@ -701,6 +723,8 @@ impl CompilerPipeline {
             proved_sites = psites
             resolved_calls = rcalls
             call_bindings = cbinds
+            embed_blobs = []
+            prune_roots = []
         }
     }
 
@@ -711,7 +735,30 @@ impl CompilerPipeline {
         hir taut_verify_pure.VerifiedHir,
         ptr_bits Int
     ) Result[mir.MirModule, Text] {
-        let cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
+        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, [], [])
+    }
+
+    pub pure fn lower_parsed_with_hir_and_embeds(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob]
+    ) Result[mir.MirModule, Text] {
+        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])
+    }
+
+    pub pure fn lower_parsed_with_hir_full(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob],
+        prune_roots List[Text]
+    ) Result[mir.MirModule, Text] {
+        var cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
+        cfg.embed_blobs = embeds
+        cfg.prune_roots = prune_roots
         var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, parsed.program, cfg) {
             Ok(mm) => mm
             Err(e) => { return Err("MIR lowering failed: " ++ e) }
@@ -829,6 +876,22 @@ impl CompilerPipeline {
         is_lib_mode Bool,
         no_runtime Bool
     ) Result[KbcCompileOutput, Text] {
+        CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+            mod_name, src, strict_overflow, max_z3_per_fn, skip_verify, target_triple, is_lib_mode, no_runtime, []
+        )
+    }
+
+    pure fn compile_source_to_kbc_full_with_embeds(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        skip_verify Bool,
+        target_triple Text,
+        is_lib_mode Bool,
+        no_runtime Bool,
+        embeds List[mir.MirEmbedBlob]
+    ) Result[KbcCompileOutput, Text] {
         // Stage 0: Target-aware Comptime / Macro / `@derive_impl` / `.type` / `@target` expansion
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
             Ok(v) => v
@@ -853,10 +916,15 @@ impl CompilerPipeline {
         }
         var has_report = false
         if !skip_verify {
-            let vopts = taut_verify_pure.VerifyOptions {
-                strict_overflow = strict_overflow
-                max_z3_per_fn = max_z3_per_fn
+            let base_vo = if strict_overflow {
+                taut_verify_pure.VerifyOptions.strict()
+            } else {
+                taut_verify_pure.VerifyOptions.default()
             }
+            let vopts = base_vo
+            .with_max_z3_per_fn(max_z3_per_fn)
+            .with_ptr_width_bits(ptr_bits)
+            .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
             let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, expanded_src, vopts)
             hir = rep.hir
             report = rep
@@ -880,12 +948,38 @@ impl CompilerPipeline {
             }
         }
 
-        // Lower parsed AST directly with typed `VerifiedHir` (types, calls, proved sites, frames, effects)!
-        var m = CompilerPipeline.lower_parsed_with_hir(mod_name, parsed, hir, ptr_bits)?
-        // Apply `@ffi.export("custom_name")` symbol renames directly onto MIR functions before KBC emission.
+        // Collect `@ffi.export` roots so freestanding `--no-runtime` builds skip lowering dead unused helpers
         let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
+        var taut_roots List[Text] = []
+        if no_runtime && len(ffi_renames) > 0 {
+            var tri = 0
+            while tri < len(ffi_renames) {
+                taut_roots.push(ffi_renames[tri].taut_name)
+                tri = d_inc(tri)
+            }
+            if !is_lib_mode {
+                taut_roots.push("main")
+            }
+        }
+        // Lower parsed AST directly with typed `VerifiedHir` (types, calls, proved sites, frames, effects, embeds)!
+        var m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
+        // Apply `@ffi.export("custom_name")` symbol renames directly onto MIR functions before KBC emission.
         if len(ffi_renames) > 0 {
             LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames)
+        }
+        // In freestanding `--no-runtime` builds with explicit `@ffi.export` entry points, prune unreachable
+        // non-exported helpers (e.g. unused RamFS / 64-bit arch code) before freestanding verification & KBC emit.
+        if no_runtime && len(ffi_renames) > 0 {
+            var roots List[Text] = []
+            var ri = 0
+            while ri < len(ffi_renames) {
+                roots.push(ffi_renames[ri].export_name)
+                ri = d_inc(ri)
+            }
+            if !is_lib_mode {
+                roots.push("main")
+            }
+            m.prune_unreachable_from_roots(roots)
         }
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
@@ -945,7 +1039,7 @@ impl CompilerPipeline {
         }
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
         let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
-        let compiled = match CompilerPipeline.compile_source_to_kbc_full_budget(
+        let compiled = match CompilerPipeline.compile_source_to_kbc_full_with_embeds(
             mod_name,
             bundled,
             opts.strict_overflow,
@@ -953,7 +1047,8 @@ impl CompilerPipeline {
             opts.skip_verify,
             target,
             is_lib_mode,
-            opts.no_runtime
+            opts.no_runtime,
+            bp.embeds
         ) {
             Ok(v) => v
             Err(e) => { return Err(e) }
@@ -1206,7 +1301,7 @@ impl CompilerPipeline {
         let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
             parsed,
             src,
-            CompilerPipeline.verify_options(opts)
+            CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
         )
         var summary = CompilerPipeline.summary_from_report(rep)
         let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }

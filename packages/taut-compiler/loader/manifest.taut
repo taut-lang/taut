@@ -21,6 +21,82 @@ impl ManifestParser {
             Err(e) => Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, toml_path, "failed to read manifest: " ++ e.message()))
         }
     }
+
+    /// Resolves `dir` to an absolute normalized path using `Env.cwd()` when relative.
+    pub fn to_abs_dir(dir Text) Text {
+        let norm = PathUtil.normalize(dir)
+        if norm.starts_with("/") {
+            norm
+        } else {
+            PathUtil.join(env.Env.cwd(), norm)
+        }
+    }
+
+    /// Returns `true` iff `dir` is a Git repository or worktree root (`.git` dir or `.git` file).
+    pub fn is_repo_root(dir Text) Bool {
+        let g = PathUtil.join(dir, ".git")
+        fs.is_dir(g) || fs.is_file(g)
+    }
+
+    /// Walks upward from `start_dir` (bounded safely to `.git` repo root or filesystem root)
+    /// to find the nearest enclosing directory containing `taut.toml`.
+    pub fn find_enclosing_dir(start_dir Text) Option[Text] {
+        var cur = ManifestParser.to_abs_dir(start_dir)
+        var step = 0
+        while step < 32 && !cur.is_empty() && cur != "." {
+            if fs.is_file(PathUtil.join(cur, "taut.toml")) {
+                return Some(cur)
+            }
+            if ManifestParser.is_repo_root(cur) || cur == "/" {
+                return None
+            }
+            let par = PathUtil.parent_dir(cur)
+            if par == cur {
+                return None
+            }
+            cur = par
+            step = sat_inc(step)
+        }
+        None
+    }
+
+    /// Walks strict ancestor directories of `dir` (bounded safely to `.git` repo root) to locate
+    /// an enclosing `[package]` manifest (`len(members) == 0`), failing closed on malformed TOML.
+    pub fn find_enclosing_package_manifest(dir Text) Result[Option[PackageManifest], LoaderError] {
+        let abs_dir = ManifestParser.to_abs_dir(dir)
+        if ManifestParser.is_repo_root(abs_dir) || abs_dir == "/" {
+            return Ok(None)
+        }
+        let start = PathUtil.parent_dir(abs_dir)
+        if start == abs_dir || start.is_empty() || start == "." {
+            return Ok(None)
+        }
+        match ManifestParser.find_enclosing_dir(start) {
+            None => Ok(None)
+            Some(anc_dir) => {
+                let m = ManifestParser.load_dir(anc_dir)?
+                if len(m.members) > 0 {
+                    Ok(None)
+                } else {
+                    Ok(Some(m))
+                }
+            }
+        }
+    }
+
+    /// Computes dotted submodule prefix of `sub_dir` relative to `pkg_root` (e.g. `verify/cert` -> `verify.cert`).
+    pub pure fn rel_submod_key(pkg_root Text, sub_dir Text) Text {
+        let pr = PathUtil.normalize(pkg_root)
+        let sd = PathUtil.normalize(sub_dir)
+        if sd == pr {
+            return ""
+        }
+        let pfx = pr ++ "/"
+        if sd.starts_with(pfx) && sd.len() > pfx.len() {
+            return safe_slice(sd, pfx.len(), sd.len()).replace_all("/", ".")
+        }
+        ""
+    }
 }
 
 pub record DepResolver {}

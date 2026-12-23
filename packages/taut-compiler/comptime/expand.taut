@@ -99,6 +99,7 @@ impl ComptimeExpander {
             }
             let raw_imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)?
             let imported = filter_module_target_decls(ctx.arena, raw_imported, target)?
+            discard validate_module_embed_attrs(ctx.arena, imported)?
             var imps List[ImportBinding] = []
             var di = 0
             while di < len(imported) {

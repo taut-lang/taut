@@ -221,6 +221,10 @@ impl MirModule {
             }
             return true
         }
+        if (actual.kind.tag() == MirTypeKind.MtText.tag() && expected.kind.tag() == MirTypeKind.MtPtr.tag())
+            || (actual.kind.tag() == MirTypeKind.MtPtr.tag() && expected.kind.tag() == MirTypeKind.MtText.tag()) {
+            return true
+        }
         expected.kind.tag() == MirTypeKind.MtPtr.tag()
             && actual.kind.tag() == MirTypeKind.MtRecord.tag()
             && actual.name.starts_with("__CoroFrame_")
@@ -510,8 +514,9 @@ impl MirModule {
                     }
                     if (ins.op.tag() == MirOpKind.OpIntCast.tag() || ins.op.tag() == MirOpKind.OpIntCastChecked.tag())
                         && (!ins.ty.kind.is_int() && ins.ty.kind.tag() != MirTypeKind.MtBool.tag()
-                        && ins.ty.kind.tag() != MirTypeKind.MtFloat.tag()) {
-                        return Err("SSA error in `" ++ f.name ++ "`: scalar cast target must be integer, bool, or float")
+                        && ins.ty.kind.tag() != MirTypeKind.MtFloat.tag()
+                        && ins.ty.kind.tag() != MirTypeKind.MtPtr.tag()) {
+                        return Err("SSA error in `" ++ f.name ++ "`: scalar cast target must be integer, bool, float, or ptr")
                     }
                     let a0_ty = if ins.a0.is_some() && ins.a0.raw() < len(def_tys) {
                         def_tys[ins.a0.raw()]

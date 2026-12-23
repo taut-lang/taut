@@ -1210,6 +1210,7 @@ impl L0Verifier {
             )
             cni = v_inc(cni)
         }
+        self.seed_embed_lens_in_env(call_env)
         var self_key = ""
         if self_eid.is_some() {
             call_env.set("self", self_iv)

@@ -379,6 +379,7 @@ impl AstLowerer {
             Ok(v) => v
             Err(err) => { return Err(err) }
         }
+        match self.try_lower_span_index(eid, base, idx)? { Some(v) => { return Ok(v) }, None => {} }
         if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
             let dst = self.fresh_val(MirType.uint8())
             var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
@@ -827,6 +828,10 @@ impl AstLowerer {
         arg_vals List[MirValId],
         cow_guard MirCowGuard
     ) Result[MirValId, Text] {
+        let sp_v = self.try_lower_span_method(recv, method_name, arg_vals)?
+        if sp_v.is_some() { return Ok(sp_v) }
+        let pt_v = self.try_lower_ptr_method(recv, method_name, arg_vals)?
+        if pt_v.is_some() { return Ok(pt_v) }
         let rty = self.val_type(recv)
         if method_name == "raw" && len(arg_vals) == 0 {
             let didx = self.module.find_distinct(rty.name)
@@ -1354,6 +1359,9 @@ impl AstLowerer {
     }
 
     pub pure fn emit_const_binding(inout self, cb ConstBinding) MirValId {
+        if cb.is_embed_blob {
+            return self.emit_embed_span_value(cb)
+        }
         if cb.ty.kind.tag() == MirTypeKind.MtText.tag() {
             return self.emit_const_str(cb.str_val)
         }

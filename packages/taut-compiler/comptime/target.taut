@@ -431,6 +431,135 @@ pub pure fn filter_module_target_decls(
     Ok(kept)
 }
 
+/// Fail-closed `@embed("<rel_path>")` relative path safety validator:
+/// rejects empty, absolute (`/`, `\`, `C:`), backslash, control bytes, empty `//`, and `..` traversal!
+pub pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, ComptimeError] {
+    let n = raw.len()
+    if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") {
+        return Err(
+            ComptimeError.make(
+                "E0908",
+                ComptimeErrKind.ErrEval,
+                "unsafe `@embed` path `" ++ raw ++ "`: must be a non-empty relative POSIX path",
+                sp
+            )
+        )
+    }
+    if n >= 2 && raw.byte_at(1) == b':' {
+        let c0 = raw.byte_at(0)
+        if (c0 >= b'a' && c0 <= b'z') || (c0 >= b'A' && c0 <= b'Z') {
+            return Err(
+                ComptimeError.make(
+                    "E0908",
+                    ComptimeErrKind.ErrEval,
+                    "unsafe `@embed` path `" ++ raw ++ "`: drive-qualified absolute paths are forbidden",
+                    sp
+                )
+            )
+        }
+    }
+    var seg_start = 0
+    var i = 0
+    while i <= n {
+        let at_end = i == n
+        if !at_end {
+            let b = raw.byte_at(i)
+            if b < 32 || b == 127 {
+                return Err(
+                    ComptimeError.make(
+                        "E0908",
+                        ComptimeErrKind.ErrEval,
+                        "unsafe `@embed` path `" ++ raw ++ "`: control/NUL bytes are forbidden",
+                        sp
+                    )
+                )
+            }
+        }
+        if at_end || raw.byte_at(i) == b'/' {
+            if i == seg_start {
+                return Err(
+                    ComptimeError.make(
+                        "E0908",
+                        ComptimeErrKind.ErrEval,
+                        "unsafe `@embed` path `" ++ raw ++ "`: empty path segment is forbidden",
+                        sp
+                    )
+                )
+            }
+            if raw[seg_start..i] == ".." {
+                return Err(
+                    ComptimeError.make(
+                        "E0908",
+                        ComptimeErrKind.ErrEval,
+                        "unsafe `@embed` path `" ++ raw ++ "`: parent directory traversal `..` is forbidden",
+                        sp
+                    )
+                )
+            }
+            seg_start = ct_step_inc(i)
+        }
+        i = ct_step_inc(i)
+    }
+    Ok(raw)
+}
+
+/// Validates every `@embed(...)` / `@embed_file(...)` attribute in a module fail-closed during comptime expansion.
+pub pure fn validate_module_embed_attrs(
+    arena syntax.AstArena,
+    decls List[syntax.DeclId]
+) Result[Bool, ComptimeError] {
+    var di = 0
+    while di < len(decls) {
+        let did = decls[di]
+        let idx = did.raw() - 1
+        if did.is_some() && idx >= 0 && idx < len(arena.decls) {
+            let d = arena.decls[idx]
+            var ai = 0
+            while ai < len(d.attrs) {
+                let a = d.attrs[ai]
+                if a.path.match("embed" | "embed_file") {
+                    if d.kind.tag() != syntax.DeclKind.DkConst.tag() {
+                        return Err(
+                            ComptimeError.make(
+                                "E0908",
+                                ComptimeErrKind.ErrEval,
+                                "`@" ++ a.path ++ "` is only allowed on top-level `const` declarations",
+                                a.span
+                            )
+                        )
+                    }
+                    if len(a.args) != 1 || !a.args[0].is_some() {
+                        return Err(
+                            ComptimeError.make(
+                                "E0908",
+                                ComptimeErrKind.ErrEval,
+                                "`@" ++ a.path ++ "` requires exactly one relative string literal path",
+                                a.span
+                            )
+                        )
+                    }
+                    let eidx = a.args[0].raw() - 1
+                    if eidx < 0 || eidx >= len(arena.exprs)
+                        || arena.exprs[eidx].kind.tag() != syntax.ExprKind.ExStr.tag() {
+                        return Err(
+                            ComptimeError.make(
+                                "E0908",
+                                ComptimeErrKind.ErrEval,
+                                "`@" ++ a.path ++ "` argument must be a string literal",
+                                a.span
+                            )
+                        )
+                    }
+                    discard validate_embed_rel_path(arena.exprs[eidx].text, arena.exprs[eidx].span)?
+                }
+                ai = ct_step_inc(ai)
+            }
+        }
+        di = ct_step_inc(di)
+    }
+    Ok(true)
+}
+
 /// Formats a reflection receiver expression (`T`, `pkg.T`, `Ptr[UInt8]`, `MutPtr[UInt64]`, `a.Box[Int]`)
 /// into its canonical type name string for `.type.*` evaluation & folding.
 pub pure fn expr_type_reflection_name(arena syntax.AstArena, eid syntax.ExprId) Text {

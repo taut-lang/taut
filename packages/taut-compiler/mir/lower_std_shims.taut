@@ -24,11 +24,14 @@ impl StdShimNeeds {
 }
 
 impl AstLowerer {
-    /// Registers a top-level scalar, boolean, or string `const` declaration.
-    pub pure fn register_const_decl(inout self, d syntax.DeclNode) {
-        if !d.expr.is_some() { return }
+    /// Registers a top-level scalar, boolean, string, or `@embed(...)` static `.rodata` `const`.
+    pub pure fn register_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
+        if self.register_embed_const_decl(d)? {
+            return Ok(true)
+        }
+        if !d.expr.is_some() { return Ok(false) }
         let eidx = d.expr.raw() - 1
-        if eidx < 0 || eidx >= len(self.arena.exprs) { return }
+        if eidx < 0 || eidx >= len(self.arena.exprs) { return Ok(false) }
         let en = self.arena.exprs[eidx]
         let is_str = en.kind.tag() == syntax.ExprKind.ExStr.tag() || en.kind.tag() == syntax.ExprKind.ExCStr.tag()
         let cty = if d.ret_ty.is_some() {
@@ -57,7 +60,9 @@ impl AstLowerer {
                 val = cval
                 str_val = if is_str { en.text } else { "" }
                 ty = cty
+                is_embed_blob = false
         })
+        Ok(true)
     }
 
     /// Scans top-level `DkImport` declarations to detect which `std.*` runtime shims are required.

@@ -42,9 +42,10 @@ impl KbcEmitter {
         }
         let user_nf = len(m.funcs)
         var rt = KbcRtSyms.allocate(user_nf)
-        rt.unit_enum_blob = len(m.strings)
+        let data_blob_end = len(m.strings) + len(m.data_blobs)
+        rt.unit_enum_blob = data_blob_end
         let has_os = m.uses_os_abi()
-        let os_rt = KbcOsSyms.allocate(user_nf + KBC_RT_HELPER_COUNT, mir_inc(len(m.strings)), target_triple)
+        let os_rt = KbcOsSyms.allocate(user_nf + KBC_RT_HELPER_COUNT, mir_inc(data_blob_end), target_triple)
 
         var fbs List[KbcFnBuf] = []
         var fi = 0
@@ -64,6 +65,8 @@ impl KbcEmitter {
         }
 
         let total_nf = len(fbs)
+        let has_wave7 = m.has_custom_sections()
+        let kbc_flags = if has_wave7 { KBC_FLAG_EXT_META | KBC_FLAG_WAVE7_META } else { KBC_FLAG_EXT_META }
         var kbc = Bytes.with_capacity(256)
         let magic = b"KBC"
         kbc.push(magic[0])
@@ -71,7 +74,7 @@ impl KbcEmitter {
         kbc.push(magic[2])
         kbc.push(0u8)
         discard kbc_push_u32_le_checked(kbc, KBC_VERSION_VAL, "kbc version")?
-        discard kbc_push_u32_le_checked(kbc, KBC_FLAG_EXT_META, "kbc flags")?
+        discard kbc_push_u32_le_checked(kbc, kbc_flags, "kbc flags")?
         discard kbc_push_u32_le_checked(kbc, total_nf, "kbc fn_count")?
         discard kbc_push_lp_checked(kbc, m.name, "kbc mod name")?
 
@@ -84,26 +87,8 @@ impl KbcEmitter {
             fi = mir_inc(fi)
         }
 
-        // Data blobs: NUL-terminated .rodata string literals + immortal unit-enum table (+ optional OS blobs)
-        let base_blobs = mir_inc(len(m.strings))
-        let total_blobs = if has_os { base_blobs + KBC_OS_DATA_BLOB_COUNT } else { base_blobs }
-        discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc string count")?
-        var si = 0
-        while si < len(m.strings) {
-            let sname = ".str." ++ text.from_int(si)
-            discard kbc_push_lp_checked(kbc, sname, "kbc str sym")?
-            discard kbc_push_u32_le_checked(kbc, 1, "kbc str align")?
-            let sraw = m.strings[si].to_bytes()
-            discard kbc_push_u32_le_checked(kbc, mir_inc(len(sraw)), "kbc str len")?
-            kbc.append(sraw)
-            kbc.push(0u8)
-            si = mir_inc(si)
-        }
-        discard kbc_append_unit_enum_blob(kbc)?
-        if has_os {
-            discard kbc_append_os_data_blobs(kbc)?
-        }
-        discard kbc_append_ext_meta_trailer(kbc, total_nf, total_blobs)?
+        // Data blobs: NUL-terminated .rodata string literals + user @embed/.rodata blobs + unit-enum table (+ OS blobs)
+        discard kbc_append_hosted_blobs_and_trailers(kbc, m, total_nf, has_os, has_wave7)?
 
         match KbcEmitter.validate_header(kbc) {
             Ok(_) => Ok(kbc)
@@ -807,7 +792,14 @@ impl KbcEmitter {
                 fb.const_int(cty, cv)
             }
             MirOpKind.OpConstBool => fb.const_int(K_TY_I1, if ins.imm_int != 0 { 1 } else { 0 })
-            MirOpKind.OpConstStr => fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW)
+            MirOpKind.OpConstStr => if ins.imm_int < 0 {
+                let Some(bidx) = m.find_data_blob(ins.imm_str) else {
+                    return Err("KBC emit fail-closed: unresolved data blob `" ++ ins.imm_str ++ "`")
+                }
+                fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW)
+            } else {
+                fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW)
+            }
             MirOpKind.OpConstUnit => 0
             MirOpKind.OpCopy => a0
             MirOpKind.OpAdd => {
@@ -1320,30 +1312,37 @@ impl KbcEmitter {
                 fb.emit_call(rt.text_ffloat_idx, K_TY_PTR, [f64_bits])
             }
             MirOpKind.OpCall => {
-                var cargs List[Int] = []
-                var ai = 0
-                while ai < len(ins.args) {
-                    let av = kbc_map_v(m2k, ins.args[ai].raw())
-                    let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
-                    let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
-                    if ins.imm_int >= 0 && ins.imm_int < len(m.funcs) && ai < len(m.funcs[ins.imm_int].params) {
-                        let exp_ty = if m.funcs[ins.imm_int].params[ai].is_inout {
-                            K_TY_PTR
-                        } else {
-                            kbc_type_of_mir(m.funcs[ins.imm_int].params[ai].ty)
-                        }
-                        cargs.push(KbcEmitter.coerce_val_mir(fb, av, at, amt, exp_ty))
-                    } else {
-                        cargs.push(av)
-                    }
-                    ai = mir_inc(ai)
-                }
-                let call_rty = if ins.imm_int >= 0 && ins.imm_int < len(m.funcs) {
-                    kbc_type_of_mir(m.funcs[ins.imm_int].ret_ty)
+                if ins.imm_int >= 0 && ins.imm_int < len(m.funcs)
+                    && m.funcs[ins.imm_int].is_extern && mir_is_freestanding_intrinsic(m.funcs[ins.imm_int].name) {
+                    fb.emit_freestanding_intrinsic(
+                        m, m.funcs[ins.imm_int].name, ins.args, m2k, m2k_ty, m2k_mty, false
+                    )?
                 } else {
-                    kty
+                    var cargs List[Int] = []
+                    var ai = 0
+                    while ai < len(ins.args) {
+                        let av = kbc_map_v(m2k, ins.args[ai].raw())
+                        let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
+                        let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
+                        if ins.imm_int >= 0 && ins.imm_int < len(m.funcs) && ai < len(m.funcs[ins.imm_int].params) {
+                            let exp_ty = if m.funcs[ins.imm_int].params[ai].is_inout {
+                                K_TY_PTR
+                            } else {
+                                kbc_type_of_mir(m.funcs[ins.imm_int].params[ai].ty)
+                            }
+                            cargs.push(KbcEmitter.coerce_val_mir(fb, av, at, amt, exp_ty))
+                        } else {
+                            cargs.push(av)
+                        }
+                        ai = mir_inc(ai)
+                    }
+                    let call_rty = if ins.imm_int >= 0 && ins.imm_int < len(m.funcs) {
+                        kbc_type_of_mir(m.funcs[ins.imm_int].ret_ty)
+                    } else {
+                        kty
+                    }
+                    fb.emit_call(ins.imm_int, call_rty, cargs)
                 }
-                fb.emit_call(ins.imm_int, call_rty, cargs)
             }
             MirOpKind.OpPrintInt => {
                 let nl_v = fb.const_int(K_TY_I64, ins.imm_int)

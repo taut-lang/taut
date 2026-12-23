@@ -12,10 +12,11 @@ pub record LoopTargets {
 }
 
 pub record ConstBinding {
-    pub name    Text
-    pub val     Int
-    pub str_val Text
-    pub ty      MirType
+    pub name          Text
+    pub val           Int
+    pub str_val       Text
+    pub ty            MirType
+    pub is_embed_blob Bool
 }
 
 pub record LocalScopeEntry {
@@ -80,6 +81,8 @@ pub record MirLowerConfig {
     pub proved_sites   List[MirProvedSiteHint]
     pub resolved_calls List[MirResolvedCallHint]
     pub call_bindings  List[MirCallBindingHint]
+    pub embed_blobs    List[MirEmbedBlob]
+    pub prune_roots    List[Text]
 }
 
 pub record AstLowerer {
@@ -91,6 +94,9 @@ pub record AstLowerer {
     pub scope_env       List[LocalScopeEntry]
     pub loops           List[LoopTargets]
     pub consts          List[ConstBinding]
+    pub embed_blobs     List[MirEmbedBlob]
+    pub prune_roots     List[Text]
+    pub bitfields       List[MirBitfieldDef]
     pub self_type       Text
     pub next_blk        Int
     pub in_wrapping     Bool
@@ -182,6 +188,9 @@ impl AstLowerer {
             scope_env = []
             loops = []
             consts = []
+            embed_blobs = cfg.embed_blobs
+            prune_roots = cfg.prune_roots
+            bitfields = []
             self_type = ""
             next_blk = 1
             in_wrapping = false
@@ -207,11 +216,7 @@ impl AstLowerer {
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
         discard lo.lower_registered_std_shims(std_shim_opt)?
         discard lo.lower_decls(prog.decls)?
-        lo.module.rebuild_indexes()
-        match lo.module.validate_ssa() {
-            Ok(_) => Ok(lo.module)
-            Err(e) => Err(e)
-        }
+        lo.finalize_module_ssa(cfg.prune_roots)
     }
 
     pub pure fn lower_source(mod_name Text, src Text) Result[MirModule, Text] {
@@ -386,25 +391,6 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn is_unsupported_scalar_name(tname Text) Bool {
-        tname.match("Int128" | "UInt128" | "Float16" | "BFloat16")
-    }
-
-    pub pure fn validate_type_id_supported(self, tid syntax.TypeId) Result[Bool, Text] {
-        if !tid.is_some() {
-            return Ok(true)
-        }
-        let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.types) {
-            return Ok(true)
-        }
-        let tn = self.arena.types[idx]
-        if AstLowerer.is_unsupported_scalar_name(tn.name) {
-            return Err("unsupported scalar width `" ++ tn.name ++ "` in Pure-Taut MIR lowerer")
-        }
-        Ok(true)
-    }
-
     pub pure fn resolve_type_name(self, tname Text) MirType {
         if tname == "Int" || tname == "Int64" {
             return MirType.int64()
@@ -451,6 +437,7 @@ impl AstLowerer {
         if tname == "Text" || tname == "CStr" {
             return MirType.text_ty()
         }
+        match self.try_resolve_ptr_or_span_name(tname) { Some(pt) => { return pt }, None => {} }
         if tname == "Unit" || tname == "()" || tname.is_empty() {
             return MirType.unit()
         }
@@ -647,6 +634,7 @@ impl AstLowerer {
             }
             return MirType.enum_of(tn.name, inner_key)
         }
+        match self.try_resolve_ptr_or_span_type_node(tn) { Some(pt) => { return pt }, None => {} }
         self.resolve_type_name(tn.name)
     }
 
@@ -925,6 +913,10 @@ impl AstLowerer {
                 if idx1 >= 0 && idx1 < len(self.arena.decls) {
                     let d1 = self.arena.decls[idx1]
                     if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d1.is_ghost {
+                        if self.try_register_bitfield_record(d1) {
+                            ti1 = mir_inc(ti1)
+                            continue
+                        }
                         if AstLowerer.record_is_view_decl(d1) {
                             self.module.register_view_record(d1.name)
                         }
@@ -961,7 +953,7 @@ impl AstLowerer {
                     let d = self.arena.decls[idx]
                     match d.kind {
                         syntax.DeclKind.DkRecord => {
-                            if d.is_ghost {
+                            if d.is_ghost || self.find_bitfield_def(d.name) >= 0 {
                                 i = mir_inc(i)
                                 continue
                             }
@@ -1048,7 +1040,7 @@ impl AstLowerer {
                             }
                         }
                         syntax.DeclKind.DkConst => {
-                            self.register_const_decl(d)
+                            discard self.register_const_decl(d)?
                         }
                         syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkUnion
                             | syntax.DeclKind.DkTrait | syntax.DeclKind.DkImpl | syntax.DeclKind.DkTypeAlias
@@ -1175,6 +1167,7 @@ impl AstLowerer {
         self.self_type = owner_ty
         let rty = self.resolve_type_id(d.ret_ty)
         var f = MirFunc.new(fid, full_name, rty, is_extern)
+        f.section_name = mir_extract_link_section_attr(self.arena, d.attrs)
         f.borrows_param_idx = self.extract_borrows_param_idx(d)
         var pi = 0
         while pi < len(d.params) {
@@ -1201,6 +1194,8 @@ impl AstLowerer {
 
     /// Pass 2: Lower all function bodies into SSA MIR basic blocks.
     pure fn lower_decls(inout self, decls List[syntax.DeclId]) Result[Bool, Text] {
+        let use_reach = len(self.prune_roots) > 0
+        let reach = if use_reach { self.compute_reachable_decl_names(decls, self.prune_roots) } else { [] }
         var i = 0
         while i < len(decls) {
             let did = decls[i]
@@ -1210,7 +1205,7 @@ impl AstLowerer {
                     let d = self.arena.decls[idx]
                     match d.kind {
                         syntax.DeclKind.DkFn => {
-                            if !d.is_ghost && !d.is_proof {
+                            if !d.is_ghost && !d.is_proof && (!use_reach || mir_text_list_has(reach, d.name)) {
                                 if d.is_async {
                                     match self.lower_async_fn(d, d.name) {
                                         Ok(_) => {}
@@ -1238,7 +1233,8 @@ impl AstLowerer {
                                     let midx = mdid.raw() - 1
                                     if midx >= 0 && midx < len(self.arena.decls) {
                                         let md = self.arena.decls[midx]
-                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof
+                                            && (!use_reach || ((mir_text_list_has(reach, owner_ty) || owner_ty.match("Text" | "List" | "Bytes" | "Option" | "Result")) && mir_text_list_has(reach, md.name))) {
                                             match self.lower_fn_body(md, pfx ++ md.name, owner_ty) {
                                                 Ok(_) => {}
                                                 Err(e) => { return Err(e) }

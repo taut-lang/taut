@@ -48,7 +48,7 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport {
-        let opts = VerifyOptions { strict_overflow = strict_overflow, max_z3_per_fn = 0 }
+        let opts = if strict_overflow { VerifyOptions.strict() } else { VerifyOptions.default() }
         PureVerifier.check_parsed_all(parsed, src, opts, view_ifaces, sig_verified_impls)
     }
 
@@ -91,6 +91,12 @@ impl PureVerifier {
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
+        if opts.ptr_width_bits > 0 {
+            l0.with_target_ptr_width(opts.ptr_width_bits)
+        }
+        if len(opts.embed_lens) > 0 {
+            l0.with_embed_lens(opts.embed_lens)
+        }
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
@@ -607,7 +613,8 @@ pub fn main() Int {
                 return 2
             }
             Ok(src) => {
-                let opts = VerifyOptions { strict_overflow = strict_ov, max_z3_per_fn = max_z3 }
+                let base_opts = if strict_ov { VerifyOptions.strict() } else { VerifyOptions.default() }
+                let opts = base_opts.with_max_z3_per_fn(max_z3)
                 let rep = PureVerifier.check_source_with_options(src, opts)
                 if json_mode {
                     io.println(PureVerifier.format_json(rep))

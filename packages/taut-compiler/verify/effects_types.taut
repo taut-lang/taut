@@ -1398,7 +1398,8 @@ pure fn effect_is_no_heap_prim_type_id(
         return false
     }
     if tn.name.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32"
-        | "UInt64" | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Unit") {
+        | "UInt64" | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Unit" | "Ptr" | "MutPtr"
+        | "CStr" | "CVoid") {
         return true
     }
     if tn.name.match("NonNegative" | "Positive" | "NonZero" | "Finite") && len(tn.args) >= 1 {
@@ -1422,7 +1423,8 @@ pure fn effect_is_pure_builtin_method(mname Text) Bool {
         "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |
         "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "total_cmp" |
         "get" | "pop" | "abs" | "min" | "max" | "clear" | "trim" | "as" | "as?" | "match" | "is_valid" | "is_dummy" |
-        "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq" | "to_int" | "to_text" | "name")
+        "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq" | "to_int" | "to_text" | "name" | "read" |
+        "read_volatile" | "write" | "write_volatile" | "as_ptr")
 }
 
 pure fn effect_is_upper_ascii(b Int) Bool {

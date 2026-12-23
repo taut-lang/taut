@@ -642,6 +642,10 @@ impl KbcFnBuf {
                 Ok((self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, v0, v1, MK_A0_A1_VID), K_TY_I1))
             }
             MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked => {
+                if a0_ty == K_TY_PTR || kty == K_TY_PTR {
+                    let to_kty = if kty == K_TY_VOID { K_TY_I32 } else { kty }
+                    return Ok((self.coerce_val_mir_32(a0, a0_ty, a0_mty, to_kty), to_kty))
+                }
                 let src_narrow = a0_mty.kind.is_int() && a0_mty.kind.int_bits() <= 32 && a0_ty != K_TY_I64
                 let dst_narrow = (ins.ty.kind.is_int() && ins.ty.kind.int_bits() <= 32)
                     || ins.ty.kind.tag() == MirTypeKind.MtBool.tag()

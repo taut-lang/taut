@@ -20,6 +20,7 @@ pub record BundledPackage {
     pub files_bundled  Int
     pub modules_loaded Int
     pub source         Text
+    pub embeds         List[mir.MirEmbedBlob]
 }
 
 record ModSymEntry {
@@ -666,6 +667,7 @@ pure fn rewrite_inlined_file_ast_aware(
     }
 
     var prev_non_trivia_dot = false
+    var prev_at = false
     var prev_decl_intro = false
     var ti = 0
     while ti < len(toks) {
@@ -687,7 +689,7 @@ pure fn rewrite_inlined_file_ast_aware(
                 }
             }
         }
-        if !prev_non_trivia_dot && tok.is_kind(syntax.TokKind.Ident) {
+        if !prev_non_trivia_dot && !prev_at && tok.is_kind(syntax.TokKind.Ident) {
             let target_mod = ws_find_qual_target(qts, tok.text)
             if !target_mod.is_empty() {
                 var dot_i = d_inc(ti)
@@ -789,6 +791,7 @@ pure fn rewrite_inlined_file_ast_aware(
             }
         }
         prev_non_trivia_dot = tok.is_kind(syntax.TokKind.Dot)
+        prev_at = tok.is_kind(syntax.TokKind.At)
         prev_decl_intro = tok.is_kind(syntax.TokKind.KwFn)
             || tok.is_kind(syntax.TokKind.KwRecord)
             || tok.is_kind(syntax.TokKind.KwEnum)
@@ -847,58 +850,6 @@ pub pure fn strip_module_qualifier_tokens(src Text, qual Text) Result[Text, Text
     Ok(ws_apply_byte_cuts(src, cuts))
 }
 
-/// Discovers all 0-parameter `@test` function names in a parsed program in source order.
-pub pure fn discover_test_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
-    var out List[Text] = []
-    var i = 0
-    while i < len(prog.decls) {
-        let did = prog.decls[i].raw()
-        if did > 0 && did <= len(arena.decls) {
-            let d = arena.decls[did - 1]
-            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && len(d.params) == 0 {
-                var has_test = false
-                var ai = 0
-                while ai < len(d.attrs) {
-                    if d.attrs[ai].path == "test" { has_test = true }
-                    ai = d_inc(ai)
-                }
-                if has_test && !ws_text_list_has(out, d.name) {
-                    out.push(d.name)
-                }
-            }
-        }
-        i = d_inc(i)
-    }
-    out
-}
-
-/// Strips a top-level `fn main(...)` / `pub fn main(...)` declaration so a test harness can supply its own `main`.
-pure fn strip_top_level_main_fn(src Text) Text {
-    let parsed = match syntax.Parser.parse_source(src) {
-        Ok(p) => p
-        Err(_) => { return src }
-    }
-    var main_start = -1
-    var main_end = -1
-    var i = 0
-    while i < len(parsed.program.decls) {
-        let did = parsed.program.decls[i].raw()
-        if did > 0 && did <= len(parsed.arena.decls) {
-            let d = parsed.arena.decls[did - 1]
-            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main" {
-                main_start = d.span.start.raw()
-                main_end = d.span.end.raw()
-                break
-            }
-        }
-        i = d_inc(i)
-    }
-    if main_start >= 0 && main_end > main_start && main_end <= src.len() {
-        return src[0..main_start] ++ "\n" ++ src[main_end..src.len()]
-    }
-    src
-}
-
 impl CompilerPipeline {
     /// Unified file-entry & package-entry bundler (`D-26`):
     ///   - Directory -> bundles the package directory via `bundle_package_dir_with_entry`.
@@ -916,16 +867,18 @@ impl CompilerPipeline {
         let norm_p = loader.PathUtil.normalize(path)
         let pdir = loader.PathUtil.parent_dir(norm_p)
         let fname = loader.PathUtil.file_name(norm_p)
-        if fs.is_file(loader.PathUtil.join(pdir, "taut.toml"))
-            && (include_tests || !fname.ends_with("_test.taut")) {
+        let use_pkg = fs.is_file(loader.PathUtil.join(pdir, "taut.toml"))
+            || ws_entry_uses_enclosing_package(norm_p, pdir)?
+        if use_pkg && (include_tests || !fname.ends_with("_test.taut")) {
             return CompilerPipeline.bundle_package_dir_with_entry(pdir, norm_p, std_override, include_tests)
         }
-        let src = CompilerPipeline.bundle_source_with_local_imports(path)?
+        let (src, embeds) = CompilerPipeline.bundle_source_with_local_imports_and_embeds(path)?
         Ok(BundledPackage {
                 pkg_name = CompilerPipeline.module_name_from_path(path)
                 files_bundled = 1
                 modules_loaded = 1
                 source = src
+                embeds = embeds
         })
     }
 
@@ -966,6 +919,7 @@ impl CompilerPipeline {
         var ordered_file_mods List[Text] = []
         var all_syms List[ModSymEntry] = []
         var priv_renames List[PrivRename] = []
+        var all_embeds List[mir.MirEmbedBlob] = []
         var oi = 0
         while oi < len(proj.topo_order) {
             let mid = proj.topo_order[oi].raw()
@@ -979,6 +933,8 @@ impl CompilerPipeline {
                         let fid = lm.file_ids[fi].raw()
                         if fid >= 0 && fid < len(proj.files) {
                             let lf = proj.files[fid]
+                            let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
+                            discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
                             collect_file_top_level_syms(
                                 entry_mod_key,
                                 lm.key,
@@ -1013,26 +969,34 @@ impl CompilerPipeline {
                 while ii < len(lf.imports) {
                     let imp = lf.imports[ii]
                     let mk = imp.module_key
-                    if ws_text_list_has(inlined_mod_keys, mk) {
-                        if imp.raw_path.contains(".*") || imp.raw_path.contains("{") {
-                            return Err(
-                                "error[E0104]: unsupported wildcard/selective import `"
-                                ++ imp.raw_path ++ "` on inlined package `" ++ mk
-                                ++ "` in `" ++ lf.path ++ "`"
-                            )
-                        }
-                        let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
-                        if !q.is_empty() {
-                            let prev_t = ws_find_qual_target(qts, q)
-                            if !prev_t.is_empty() && prev_t != mk {
-                                return Err(
-                                    "error[E0104]: ambiguous import qualifier `" ++ q
-                                    ++ "` maps to both `" ++ prev_t ++ "` and `" ++ mk
-                                    ++ "` in `" ++ lf.path ++ "`"
-                                )
-                            }
-                            if prev_t.is_empty() {
-                                qts.push(QualTarget { qual = q, target_mod = mk })
+                    let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
+                        mk
+                    } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) {
+                        entry_mod_key ++ "." ++ mk
+                    } else { "" }
+                    if !eff_mk.is_empty() {
+                        if imp.raw_path.contains("{") {
+                            discard ws_validate_selective_import(
+                                lf.path,
+                                eff_mk,
+                                ordered_file_mods[fi],
+                                imp.raw_path,
+                                all_syms
+                            )?
+                        } else if !imp.raw_path.contains(".*") {
+                            let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
+                            if !q.is_empty() {
+                                let prev_t = ws_find_qual_target(qts, q)
+                                if !prev_t.is_empty() && prev_t != eff_mk {
+                                    return Err(
+                                        "error[E0104]: ambiguous import qualifier `" ++ q
+                                        ++ "` maps to both `" ++ prev_t ++ "` and `" ++ eff_mk
+                                        ++ "` in `" ++ lf.path ++ "`"
+                                    )
+                                }
+                                if prev_t.is_empty() {
+                                    qts.push(QualTarget { qual = q, target_mod = eff_mk })
+                                }
                             }
                         }
                     } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
@@ -1091,6 +1055,7 @@ impl CompilerPipeline {
                 files_bundled = len(ordered_file_ids)
                 modules_loaded = len(proj.modules)
                 source = b.finish()
+                embeds = all_embeds
         })
     }
 
@@ -1189,7 +1154,17 @@ impl CompilerPipeline {
         bp BundledPackage,
         strict_overflow Bool
     ) CheckSummary {
-        let base = CompilerPipeline.check_source(bp.source, strict_overflow)
+        let base = if len(bp.embeds) > 0 {
+            match CompilerPipeline.expand_source_to_parsed("input.taut", bp.source) {
+                Ok((exp, parsed)) => {
+                    let vopts = (if strict_overflow { taut_verify_pure.VerifyOptions.strict() } else { taut_verify_pure.VerifyOptions.default() }).with_embed_lens(EmbedAssetResolver.to_verify_lens(bp.embeds))
+                    CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, exp, vopts))
+                }
+                Err(e) => CompilerPipeline.check_summary_from_comptime_err(e)
+            }
+        } else {
+            CompilerPipeline.check_source(bp.source, strict_overflow)
+        }
         CheckSummary {
             ok = base.ok
             files_checked = bp.files_bundled
@@ -1231,7 +1206,7 @@ impl CompilerPipeline {
         let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
             parsed,
             src,
-            CompilerPipeline.verify_options(opts)
+            CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
         )
         var base = CompilerPipeline.summary_from_report(rep)
         base.files_checked = bp.files_bundled

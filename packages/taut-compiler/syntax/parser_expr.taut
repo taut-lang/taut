@@ -892,10 +892,13 @@ impl Parser {
         }
         self.paren_depth = saved_paren
         let after = self.peek()
+        // A value cast `.as(T)` / `.wrapping_as(T)` is NEVER an associated method on a generic type (`ARR[idx].as(UInt32)`).
+        let after_dot_cast = after.is_kind(TokKind.Dot)
+            && (self.peek_offset(1).is_kind(TokKind.KwAs) || self.peek_offset(1).text == "wrapping_as")
         // Lowercase value receivers (`a[i[j]].len()`, `a[CONST].len()`) NEVER take `[T]` before `.`!
         // Only uppercase type receivers (`Box[Int].new()`, `Box[Int] { ... }`) allow `.` or `{` after `[T]`.
-        let valid_follow = after.is_kind(TokKind.LParen)
-            || (recv_is_upper && (after.is_kind(TokKind.Dot) || (!self.no_struct_lit && after.is_kind(TokKind.LBrace))))
+        let valid_follow = !after_dot_cast && (after.is_kind(TokKind.LParen)
+            || (recv_is_upper && (after.is_kind(TokKind.Dot) || (!self.no_struct_lit && after.is_kind(TokKind.LBrace)))))
         if valid_follow && (recv_is_upper || saw_type_shape) {
             out_types = parsed_types
             out_gargs = parsed_gargs

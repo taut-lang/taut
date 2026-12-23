@@ -722,17 +722,35 @@ impl ProjectLoader {
     pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject {
         let norm_in = PathUtil.normalize(root_dir)
         let norm_root = if fs.is_file(norm_in) { PathUtil.parent_dir(norm_in) } else { norm_in }
+        let abs_norm_root = ManifestParser.to_abs_dir(norm_root)
         var errors List[LoaderError] = []
         var root_manifest_ok = true
-        let manifest = match ManifestParser.load_dir(norm_root) {
-            Ok(m) => m
-            Err(e) => {
-                root_manifest_ok = false
-                errors.push(e)
-                PackageManifest.empty(PathUtil.file_name(norm_root), norm_root)
+        var seed_rel_key = ""
+        let has_direct_toml = fs.is_file(PathUtil.join(norm_root, "taut.toml"))
+        let manifest = if has_direct_toml {
+            match ManifestParser.load_dir(norm_root) {
+                Ok(m) => m
+                Err(e) => {
+                    root_manifest_ok = false
+                    errors.push(e)
+                    PackageManifest.empty(PathUtil.file_name(norm_root), norm_root)
+                }
+            }
+        } else {
+            match ManifestParser.find_enclosing_package_manifest(norm_root) {
+                Ok(Some(anc_m)) => {
+                    seed_rel_key = ManifestParser.rel_submod_key(anc_m.root_dir, abs_norm_root)
+                    anc_m
+                }
+                Ok(None) => PackageManifest.empty(PathUtil.file_name(norm_root).replace_all("-", "_"), norm_root)
+                Err(e) => {
+                    root_manifest_ok = false
+                    errors.push(e)
+                    PackageManifest.empty(PathUtil.file_name(norm_root), norm_root)
+                }
             }
         }
-        let std_root = StdDiscovery.find_std_root(norm_root, std_override)
+        let std_root = StdDiscovery.find_std_root(manifest.root_dir, std_override)
         if !root_manifest_ok {
             return LoadedProject {
                 manifest = manifest
@@ -743,7 +761,7 @@ impl ProjectLoader {
                 errors = errors
             }
         }
-        let ws_manifests = ProjectLoader.collect_workspace_member_manifests(norm_root, manifest, errors)
+        let ws_manifests = ProjectLoader.collect_workspace_member_manifests(manifest.root_dir, manifest, errors)
         let dep_manifests = ProjectLoader.collect_declared_dep_manifests(manifest, ws_manifests, errors)
         if len(errors) > 0 {
             return LoadedProject {
@@ -798,9 +816,9 @@ impl ProjectLoader {
         } else {
             ProjectLoader.discover_local_submodules(
                 manifest.name.replace_all("-", "_"),
+                manifest.root_dir,
                 norm_root,
-                norm_root,
-                "",
+                seed_rel_key,
                 include_tests,
                 seed_keys,
                 seed_dirs,
