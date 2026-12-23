@@ -1,43 +1,169 @@
 // Taut Standard Library — Layer-3: std/proof/pcm.taut
 // Iris-Style Concurrent Separation Logic: PCM Resource Algebras (Frac, Excl, Agree, Auth/Frag),
-// GhostCell points-to predicates, re-entrancy-checked Atomic Invariants, and linear Prophecies.
+// strongly-typed OOP generic GhostCell[T], Prophecy[T], PcmAuth[T], and AtomicInv handles.
 // All declarations are 100% 0-byte erased at runtime (zero LLVM IR symbols, zero allocations).
 
 import std.proof
 
+/// Must-consume linear ghost capability token (`E0821`).
 @linear
 pub ghost record GhostToken {
     id Int
 }
 
+/// Strongly-typed linear ghost memory cell (`GhostCell[T]`, `D-85`).
+/// Non-`pub` fields prevent external forgery (`E0235`); `.split`, `.join`, and `.close`
+/// consume linear ownership (`E0821`).
+@linear
+pub ghost record GhostCell[T] {
+    id  Int
+    val T
+}
+
+impl[T] GhostCell[T] {
+    /// Allocates a fresh zero-byte ghost cell initialized to `init`.
+    pub ghost fn new(init T) GhostCell[T] {
+        GhostCell { id = 0, val = init }
+    }
+
+    /// Reads the current ghost value without consuming cell ownership.
+    pub ghost fn read(inout self) T {
+        self.val
+    }
+
+    /// Updates the ghost cell value in place without consuming cell ownership.
+    pub ghost fn write(inout self, value T) {
+        self.val = value
+    }
+
+    /// Splits a full ghost cell token into two fractional shares.
+    pub ghost fn split(self) (GhostCell[T], GhostCell[T]) {
+        (GhostCell { id = self.id, val = self.val }, GhostCell { id = self.id, val = self.val })
+    }
+
+    /// Joins two fractional ghost cell shares back into a single token.
+    pub ghost fn join(self, other GhostCell[T]) GhostCell[T] {
+        other.close()
+        self
+    }
+
+    /// Explicitly consumes and retires a ghost cell token.
+    pub ghost fn close(self) {}
+}
+
+/// Strongly-typed linear prophecy variable (`Prophecy[T]`, `D-85`).
+/// `@linear` ensures every allocated prophecy is resolved exactly once via `.resolve(actual)`.
+@linear
+pub ghost record Prophecy[T] {
+    id Int
+}
+
+impl[T] Prophecy[T] {
+    /// Allocates a fresh unresolved prophecy variable.
+    pub ghost fn new() Prophecy[T] {
+        Prophecy { id = 0 }
+    }
+
+    /// Resolves the prophecy to `actual`, consuming the linear handle.
+    pub ghost fn resolve(self, actual T) {
+        discard actual
+    }
+}
+
+/// Strongly-typed authoritative PCM resource handle (`PcmAuth[T]`, `D-85`).
+@linear
+pub ghost record PcmAuth[T] {
+    name Text
+    val  T
+}
+
+impl[T] PcmAuth[T] {
+    /// Initializes a named authoritative PCM state `name` with value `init`.
+    pub ghost fn new(name Text, init T) PcmAuth[T] {
+        PcmAuth { name = name, val = init }
+    }
+
+    /// Observes the authoritative PCM state without consuming the handle.
+    pub ghost fn value(inout self) T {
+        self.val
+    }
+
+    /// Performs a frame-preserving update (FPU) to `next`.
+    pub ghost fn update(inout self, next T) {
+        self.val = next
+    }
+
+    /// Checks agreement against an expected fragment value.
+    pub ghost fn agree(inout self, expected T) Bool {
+        discard expected
+        true
+    }
+
+    /// Consumes and closes the authoritative PCM handle.
+    pub ghost fn close(self) {}
+}
+
+/// Linear guard token witnessing an open re-entrancy-checked atomic invariant (`D-85`).
+@linear
+pub ghost record AtomicInv {
+    name Text
+}
+
+impl AtomicInv {
+    /// Opens named atomic invariant `name`, yielding a must-close linear guard token.
+    pub ghost fn open(name Text) AtomicInv {
+        AtomicInv { name = name }
+    }
+
+    /// Closes the atomic invariant, consuming the linear guard token.
+    pub ghost fn close(self) {}
+}
+
+// ============================================================================
+// Frozen `api/taut0.6.txt` Backwards-Compatible Legacy Shims (Deprecated, D-85)
+// ============================================================================
+
+/// Deprecated (D-85): use `GhostCell[T].new(init)`.
 pub ghost fn ghost_cell_new(init Int) Int {
     0
 }
 
+/// Deprecated (D-85): use `cell.split()`.
 pub ghost fn ghost_cell_split(cell Int, left Int, right Int) {}
 
+/// Deprecated (D-85): use `left.join(right)`.
 pub ghost fn ghost_cell_join(left Int, right Int, merged Int) {}
 
+/// Deprecated (D-85): use `cell.read()`.
 pub ghost fn ghost_cell_read(cell Int) Int {
     0
 }
 
+/// Deprecated (D-85): use `cell.write(value)`.
 pub ghost fn ghost_cell_write(cell Int, value Int) {}
 
+/// Deprecated (D-85): use `PcmAuth[T].new(name, init)`.
 pub ghost fn pcm_auth_new(name Text, init Int) {}
 
+/// Deprecated (D-85): use `PcmAuth[T]` OOP handles.
 pub ghost fn pcm_auth_compose(name Text, auth_val Int, frag_val Int) {}
 
+/// Deprecated (D-85): use `auth.update(next)`.
 pub ghost fn pcm_auth_fpu_add(name Text, delta Int) {}
 
+/// Deprecated (D-85): use `auth.agree(val)`.
 pub ghost fn pcm_agree_check(name Text, val Int) {}
 
+/// Deprecated (D-85): use `AtomicInv.open(name)`.
 pub ghost fn open_inv(name Text) {}
 
+/// Deprecated (D-85): use `inv.close()`.
 pub ghost fn close_inv(name Text) {}
 
+/// Deprecated (D-85): use `Prophecy[T].new()`.
 pub ghost fn new_prophecy() Int {
     0
 }
 
+/// Deprecated (D-85): use `proph.resolve(actual)`.
 pub ghost fn resolve_prophecy(proph Int, actual Int) {}

@@ -201,7 +201,7 @@ pub pure fn demo(xs List[Int], opt Option[Int], quote Int) Int
 }
 
 proof fn lemma_id(x Int)
-    ensures forall i in 0..10: i >= 0
+    ensures forall i in 0..10 { i >= 0 }
 {
     proof {
         intro x
@@ -1502,5 +1502,215 @@ pub fn make_mat[M Int, N Int, *, DType = Float32](a Int, *, scale Int = 2) Matri
     match syntax.CallParamBinder.bind(specs, syntax.CallParamBinder.args_from_call(0, []), false) {
         Ok(_) => { assert false }
         Err(be) => { assert be.kind.tag() == syntax.BindErrorKind.BeMissingRequired.tag() }
+    }
+}
+
+@test
+fn test_d85_unified_formal_syntax_and_negative_controls() {
+    // 1. Lexer: `==>` lexes as `TokKind.Implies`, distinct from `==` (`EqEq`) and `=>` (`FatArrow`)
+    match syntax.Lexer.tokenize("a ==> b == c => d") {
+        Err(_) => { assert false }
+        Ok(toks) => {
+            assert toks[1].kind.tag() == syntax.TokKind.Implies.tag() && toks[1].text == "==>"
+            assert toks[3].kind.tag() == syntax.TokKind.EqEq.tag() && toks[3].text == "=="
+            assert toks[5].kind.tag() == syntax.TokKind.FatArrow.tag() && toks[5].text == "=>"
+        }
+    }
+
+    // 2. `==>` right-associativity (`a ==> (b ==> c)`) and lower precedence than `||`/`&&`/`==`
+    let imp_src = "pub const R Bool = a ==> b ==> c\npub const P Bool = a && b ==> c || d\n"
+    match syntax.Parser.parse_source(imp_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let d0 = p.arena.decls[p.program.decls[0].raw() - 1]
+            let r0 = p.arena.exprs[d0.expr.raw() - 1]
+            assert r0.kind.tag() == syntax.ExprKind.ExImplies.tag() && r0.text == "==>"
+            assert p.arena.exprs[r0.lhs.raw() - 1].text == "a"
+            let r0_rhs = p.arena.exprs[r0.rhs.raw() - 1]
+            assert r0_rhs.kind.tag() == syntax.ExprKind.ExImplies.tag()
+            assert p.arena.exprs[r0_rhs.lhs.raw() - 1].text == "b"
+            assert p.arena.exprs[r0_rhs.rhs.raw() - 1].text == "c"
+
+            let d1 = p.arena.decls[p.program.decls[1].raw() - 1]
+            let r1 = p.arena.exprs[d1.expr.raw() - 1]
+            assert r1.kind.tag() == syntax.ExprKind.ExImplies.tag()
+            assert p.arena.exprs[r1.lhs.raw() - 1].bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+            assert p.arena.exprs[r1.rhs.raw() - 1].bin_op.tag() == syntax.BinOpKind.BinOr.tag()
+
+            let f1 = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert f1.contains("a ==> b ==> c")
+            assert f1.contains("(a && b) ==> (c || d)")
+            assert syntax.Parser.parse_source(f1).is_ok()
+        }
+    }
+
+    // 3. Canonical block quantifiers, unparenthesized `==>` inside `match` guards, `old(x)`,
+    //    and structured Taut AST inside `proof { ... }` and `assert P by { ... }`!
+    let full_src = """
+pub pure fn formal_showcase(inout x Int, n Int, a List[Int], b List[Int]) Bool
+    requires forall k in 0..n { a[k] == b[k] }
+    requires forall v Int { v > 0 ==> v >= 0 }
+    ensures exists m Int { m == old(x) }
+{
+    proof {
+        reveal(helper)
+        assert x >= 0
+        intro(n)
+        omega()
+    }
+    assert x >= 0 by {
+        reveal(helper)
+        lemma(x)
+    }
+    match x {
+        v if v > 0 ==> v >= 0 => true
+        _ => false
+    }
+}
+"""
+    match syntax.Parser.parse_source(full_src) {
+        Err(e) => {
+            io.println("D-85 showcase parse error: " ++ e.format("d85.taut"))
+            assert false
+        }
+        Ok(p) => {
+            let fn_d = p.arena.decls[p.program.decls[0].raw() - 1]
+            assert len(fn_d.clauses) == 3
+            assert len(fn_d.body) == 3
+
+            // Structured `proof { ... }` populates `StProof.body` with 4 real AST statements
+            let st_proof = p.arena.stmts[fn_d.body[0].raw() - 1]
+            assert st_proof.kind.tag() == syntax.StmtKind.StProof.tag()
+            assert len(st_proof.body) == 4
+            assert p.arena.stmts[st_proof.body[0].raw() - 1].kind.tag() == syntax.StmtKind.StExpr.tag()
+            assert p.arena.stmts[st_proof.body[1].raw() - 1].kind.tag() == syntax.StmtKind.StAssert.tag()
+
+            // Structured `assert P by { ... }` populates inner `StProof.body` with 2 real AST statements
+            let st_assert = p.arena.stmts[fn_d.body[1].raw() - 1]
+            assert st_assert.kind.tag() == syntax.StmtKind.StAssert.tag()
+            assert len(st_assert.body) == 1
+            let by_blk = p.arena.stmts[st_assert.body[0].raw() - 1]
+            assert by_blk.kind.tag() == syntax.StmtKind.StProof.tag()
+            assert len(by_blk.body) == 2
+
+            // `match` guard contains `ExImplies` (`==>`) cleanly separated from arm `=>`
+            let st_match = p.arena.stmts[fn_d.body[2].raw() - 1]
+            let m_expr = p.arena.exprs[st_match.expr.raw() - 1]
+            assert m_expr.kind.tag() == syntax.ExprKind.ExMatch.tag()
+            assert len(m_expr.arms) == 2
+            assert m_expr.arms[0].guard.is_some()
+            let g_expr = p.arena.exprs[m_expr.arms[0].guard.raw() - 1]
+            assert g_expr.kind.tag() == syntax.ExprKind.ExImplies.tag() && g_expr.text == "==>"
+        }
+    }
+
+    // 4. `SyntaxFmt` canonicalization: quantifiers emit `{ ... }` (no colons, no `=>`), `ExImplies`
+    //    emits `==>`, `assert_block` normalizes to `ghost { ... assert ... }`, structured `proof`/`by` roundtrip
+    let fmt_src = """
+pub const Q1 Bool = forall x Int { x > 0 ==> x >= 0 }
+pub const Q2 Bool = forall i in 0..n { a[i] == b[i] }
+pub const Q3 Bool = exists y Int { y == old(x) }
+pub const P1 Int = {
+    proof { reveal(f); omega() }
+    assert x >= 0 by { reveal(f); lemma(x) }
+    assert { let v = 1; v > 0 }
+    0
+}
+"""
+    match syntax.Parser.parse_source(fmt_src) {
+        Err(_) => { assert false }
+        Ok(p1) => {
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("forall x Int { (x > 0) ==> (x >= 0) }")
+            assert f1.contains("forall i in 0..n { (a[i] == b[i]) }")
+            assert f1.contains("exists y Int { (y == old(x)) }")
+            assert f1.contains("proof { reveal(f); omega() }")
+            assert f1.contains("assert (x >= 0) by { reveal(f); lemma(x) }")
+            assert f1.contains("ghost { let v = 1; assert (v > 0) }")
+            assert !f1.contains("assert { ")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2 == f1
+                }
+            }
+        }
+    }
+
+    // 5. Legacy Stage-0 whitespace tactic fallback (`intro n`, `induction n`, `rewrite ih`) still parses cleanly
+    let legacy_tactic = "proof fn add_zero(n Int) ensures n + 0 == n {\n    proof {\n        intro n\n        induction n\n        refl\n        rewrite ih\n        refl\n    }\n}\n"
+    match syntax.Parser.parse_source(legacy_tactic) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fn_d = p.arena.decls[p.program.decls[0].raw() - 1]
+            let st_p = p.arena.stmts[fn_d.body[0].raw() - 1]
+            assert st_p.kind.tag() == syntax.StmtKind.StProof.tag()
+            assert len(st_p.body) == 0
+            assert st_p.name.contains("intro n")
+        }
+    }
+
+    // 6. Negative controls: retired colon binder (`E0459`), colon body (`E0459`), standalone `by { ... }` (`E0459`)
+    match syntax.Parser.parse_source("pub const B1 Bool = forall x: Int { x >= 0 }\n") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0459" && e.message.contains("colon binder") }
+    }
+    match syntax.Parser.parse_source("pub const B2 Bool = exists x: Int { x == 0 }\n") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0459" && e.message.contains("colon binder") }
+    }
+    match syntax.Parser.parse_source("pub const B3 Bool = forall i in 0..10: i >= 0\n") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0459" && e.message.contains("colon body") }
+    }
+    match syntax.Parser.parse_source("pub const B4 Bool = exists x Int: x > 0\n") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0459" && e.message.contains("colon body") }
+    }
+    match syntax.Parser.parse_source("pub fn bad_by() { by { trivial } }\n") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0459" && e.message.contains("standalone `by { ... }`") }
+    }
+}
+
+@test
+fn test_fmt_param_where_expr_roundtrip() {
+    let src = """
+pub pure fn clamp_inline(x Int where x >= 0 && x <= 100, y Int where y > 0 = 10) {}
+
+pub pure fn documented_where(
+    /// Non-negative count
+    n Int where n >= 0,
+    /// Upper bound
+    hi Int where hi >= n = 64,
+) {}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(e) => {
+            io.println("param where parse error: " ++ e.format("pw.taut"))
+            assert false
+        }
+        Ok(p1) => {
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("x Int where ((x >= 0) && (x <= 100))")
+            assert f1.contains("y Int where (y > 0) = 10")
+            assert f1.contains("n Int where (n >= 0),")
+            assert f1.contains("hi Int where (hi >= n) = 64,")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let d0 = p2.arena.decls[p2.program.decls[0].raw() - 1]
+                    assert d0.params[0].where_expr.is_some()
+                    assert d0.params[1].where_expr.is_some()
+                    assert d0.params[1].has_def
+                    let d1 = p2.arena.decls[p2.program.decls[1].raw() - 1]
+                    assert d1.params[0].where_expr.is_some()
+                    assert d1.params[1].where_expr.is_some()
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2 == f1
+                }
+            }
+        }
     }
 }

@@ -243,7 +243,12 @@ impl SyntaxFmt {
                     SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 }
             }
-            ExImplies | ExCoalesce | ExRange => {
+            ExImplies => {
+                SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                b.push(" ==> ")
+                SyntaxFmt.fmt_expr(arena, e.rhs, b, step_inc(depth))
+            }
+            ExCoalesce | ExRange => {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 b.push(e.text)
                 SyntaxFmt.fmt_expr(arena, e.rhs, b, step_inc(depth))
@@ -600,8 +605,21 @@ impl SyntaxFmt {
                     }
                     ti = step_inc(ti)
                 }
-                b.push(" => ")
-                SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                let lhs_is_block = if e.lhs.is_some() {
+                    let lidx = e.lhs.raw() - 1
+                    lidx >= 0 && lidx < len(arena.exprs)
+                        && arena.exprs[lidx].kind.tag() == ExprKind.ExBlock.tag()
+                } else {
+                    false
+                }
+                if lhs_is_block {
+                    b.push(" ")
+                    SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                } else {
+                    b.push(" { ")
+                    SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                    b.push(" }")
+                }
             }
             ExBreak => {
                 b.push("break")
@@ -723,6 +741,43 @@ impl SyntaxFmt {
         }
     }
 
+    pure fn fmt_proof_block_body(arena AstArena, bs StmtNode, prefix Text, b text.TextBuilder, depth Int) {
+        if len(bs.body) > 0 {
+            b.push(prefix)
+            b.push(" { ")
+            SyntaxFmt.fmt_stmts_inline(arena, bs.body, b, step_inc(depth))
+            b.push(" }")
+        } else if !bs.name.trim().is_empty() {
+            b.push(prefix)
+            b.push(" { ")
+            b.push(bs.name.trim())
+            b.push(" }")
+        } else {
+            b.push(prefix)
+            b.push(" {}")
+        }
+    }
+
+    pure fn fmt_assert_block_as_ghost(arena AstArena, body List[StmtId], b text.TextBuilder, depth Int) {
+        b.push("ghost { ")
+        let n = len(body)
+        var i = 0
+        while i < n {
+            if i > 0 { b.push("; ") }
+            let sid = body[i]
+            let sidx = sid.raw() - 1
+            if i + 1 == n && sidx >= 0 && sidx < len(arena.stmts)
+                && arena.stmts[sidx].kind.tag() == StmtKind.StExpr.tag() {
+                b.push("assert ")
+                SyntaxFmt.fmt_expr(arena, arena.stmts[sidx].expr, b, step_inc(depth))
+            } else {
+                SyntaxFmt.fmt_stmts_inline(arena, [sid], b, step_inc(depth))
+            }
+            i = step_inc(i)
+        }
+        b.push(" }")
+    }
+
     pub pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
         if depth > 48 {
             return
@@ -823,12 +878,17 @@ impl SyntaxFmt {
                     }
                     StAssert => {
                         if s.name == "assert_block" {
-                            b.push("assert { ")
-                            SyntaxFmt.fmt_stmts_inline(arena, s.body, b, step_inc(depth))
-                            b.push(" }")
+                            SyntaxFmt.fmt_assert_block_as_ghost(arena, s.body, b, depth)
                         } else {
                             b.push("assert ")
                             SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                            if len(s.body) > 0 {
+                                let bidx = s.body[0].raw() - 1
+                                if bidx >= 0 && bidx < len(arena.stmts)
+                                    && arena.stmts[bidx].kind.tag() == StmtKind.StProof.tag() {
+                                    SyntaxFmt.fmt_proof_block_body(arena, arena.stmts[bidx], " by", b, depth)
+                                }
+                            }
                         }
                     }
                     StDefer => {
@@ -845,9 +905,7 @@ impl SyntaxFmt {
                         b.push(" }")
                     }
                     StProof => {
-                        b.push("proof { ")
-                        b.push(s.name)
-                        b.push(" }")
+                        SyntaxFmt.fmt_proof_block_body(arena, s, "proof", b, depth)
                     }
                     StPhase => {
                         b.push("phase ")
@@ -1028,75 +1086,49 @@ impl SyntaxFmt {
                     }
                     pdi = step_inc(pdi)
                 }
-                if any_pdoc {
-                    b.push("(\n")
-                    var emitted_star = false
-                    var saw_var = false
-                    var pi = 0
-                    while pi < len(d.params) {
-                        let pm = d.params[pi]
-                        if pm.named_only && !emitted_star && !saw_var {
+                b.push(if any_pdoc { "(\n" } else { "(" })
+                var emitted_star = false
+                var saw_var = false
+                var pi = 0
+                while pi < len(d.params) {
+                    let pm = d.params[pi]
+                    if !any_pdoc && pi > 0 { b.push(", ") }
+                    if pm.named_only && !emitted_star && !saw_var {
+                        if any_pdoc {
                             SyntaxFmt.push_indent(b, step_inc(indent))
                             b.push("*,\n")
-                            emitted_star = true
+                        } else {
+                            b.push("*, ")
                         }
+                        emitted_star = true
+                    }
+                    if any_pdoc {
                         SyntaxFmt.fmt_doc_lines(pm.doc, b, step_inc(indent))
                         SyntaxFmt.push_indent(b, step_inc(indent))
-                        if pm.is_var && pm.name != "..." {
-                            b.push("...")
-                            saw_var = true
-                        }
-                        if pm.is_inout {
-                            b.push("inout ")
-                        }
-                        b.push(pm.name)
-                        if pm.ty.is_some() {
-                            b.push(" ")
-                            SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
-                        }
-                        if pm.has_def && pm.def_expr.is_some() {
-                            b.push(" = ")
-                            SyntaxFmt.fmt_expr(arena, pm.def_expr, b, 0)
-                        }
-                        b.push(",\n")
-                        pi = step_inc(pi)
                     }
-                    SyntaxFmt.push_indent(b, indent)
-                    b.push(")")
-                } else {
-                    b.push("(")
-                    var emitted_star = false
-                    var saw_var = false
-                    var pi = 0
-                    while pi < len(d.params) {
-                        if pi > 0 {
-                            b.push(", ")
-                        }
-                        let pm = d.params[pi]
-                        if pm.named_only && !emitted_star && !saw_var {
-                            b.push("*, ")
-                            emitted_star = true
-                        }
-                        if pm.is_var && pm.name != "..." {
-                            b.push("...")
-                            saw_var = true
-                        }
-                        if pm.is_inout {
-                            b.push("inout ")
-                        }
-                        b.push(pm.name)
-                        if pm.ty.is_some() {
-                            b.push(" ")
-                            SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
-                        }
-                        if pm.has_def && pm.def_expr.is_some() {
-                            b.push(" = ")
-                            SyntaxFmt.fmt_expr(arena, pm.def_expr, b, 0)
-                        }
-                        pi = step_inc(pi)
+                    if pm.is_var && pm.name != "..." {
+                        b.push("...")
+                        saw_var = true
                     }
-                    b.push(")")
+                    if pm.is_inout { b.push("inout ") }
+                    b.push(pm.name)
+                    if pm.ty.is_some() {
+                        b.push(" ")
+                        SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
+                    }
+                    if pm.where_expr.is_some() {
+                        b.push(" where ")
+                        SyntaxFmt.fmt_expr(arena, pm.where_expr, b, 0)
+                    }
+                    if pm.has_def && pm.def_expr.is_some() {
+                        b.push(" = ")
+                        SyntaxFmt.fmt_expr(arena, pm.def_expr, b, 0)
+                    }
+                    if any_pdoc { b.push(",\n") }
+                    pi = step_inc(pi)
                 }
+                if any_pdoc { SyntaxFmt.push_indent(b, indent) }
+                b.push(")")
                 if d.ret_ty.is_some() {
                     b.push(" ")
                     SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)

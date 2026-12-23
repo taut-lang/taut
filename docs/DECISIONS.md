@@ -977,3 +977,25 @@
     4. 5-tier allocation hierarchy completion (stack/inline `[T; N]`, `Span[T]`, `ScratchArena` B+C landed; completing formal escape-driven stack/inline promotion and slab/pool allocators).
     5. Formalized closure capability tiers (zero-heap non-escaping closures, `inout` capture & single-shot HOF proofs, full `[effect E]` propagation).
     6. Inline conditional expression ergonomics (`select` / concise expression-level `if` forms without violating `D-78` keyword budget).
+
+### D-85 · Unified Formal Verification Syntax Surface & OOP `std.proof` Generics
+- **Zero New Lexer Hard Keywords (`D-01` Locked at 35)**:
+  - All formal verification surface cleanups preserve the 35-keyword lexer budget and land in Pure-Taut `packages/taut-compiler/syntax/` and `std/proof/`.
+- **Single Canonical Block Quantifier Syntax (`forall` / `exists`, `E0459`)**:
+  - Universal and existential quantifiers use strictly space-separated type or range binders with brace-delimited block bodies: `forall x Type { ... }`, `forall i in lo..hi { ... }`, `exists x Type { ... }`, `exists i in lo..hi { ... }`.
+  - Colon binders (`forall x: Type ...`) and colon bodies (`forall i in 0..n: ...`) are hard-retired at parse time with **`E0459`**. `SyntaxFmt` unconditionally formats quantifiers in canonical `{ ... }` block form (with no colons and no `=>`).
+  - Legacy `=> expr` quantifier bodies remain a temporary `v0.7.0` parser compatibility alias only until `comptime` test fixtures finish migrating, and are scheduled for `E0459` retirement at `v0.8.0`.
+- **Dedicated Logical Implication Operator `==>` (`TokKind.Implies`, `=>` Reserved for `match` Arms)**:
+  - `==>` (right-associative, precedence below `..`/`??`/`||`/`&&`) is the sole canonical logical implication operator (`ExprKind.ExImplies`), formatted as `a ==> b` and valid unparenthesized inside `match` guards (`Pat if a ==> b => body`).
+  - `=>` (`TokKind.FatArrow`) is reserved exclusively for `match` arms. Legacy `=>` in expression implication position remains a temporary `v0.7.0` transitional alias strictly until `v0.8.0` rolling bootstrap cutover retires frozen Stage-0 (`0.6.1-stage0-frozen`), which does not lex `==>`.
+- **`old(x)` Pre-State Operator Retained**:
+  - `old(x)` remains the sole canonical pre-state value operator inside `ensures` contracts and proof blocks.
+- **Single Uniform `assert` Grammar (`assert_block` Retired)**:
+  - `assert` has a single canonical statement grammar: `assert <expr> [by { ... }]`. Special-case scoped `assert { ... }` (`assert_block`) is retired normatively; 0-byte erased proof blocks use `ghost { ... }` or `assert P by { ... }`, while `assert { ... }` denotes an ordinary `assert` on a `Bool`-valued block expression.
+  - `SyntaxFmt` normalizes transitional `assert_block` nodes to canonical `ghost { ... assert <pred> }`. Transitional `assert_block` parsing remains strictly until `verify/l0_eval_stmt.taut` and `verify_test.taut` complete migration at `v0.8.0`.
+- **Structured Taut AST for `proof { ... }` & `assert P by { ... }`, Standalone `by { ... }` Retired (`E0459`)**:
+  - Standalone `by { ... }` statements are hard-retired at parse time with **`E0459`** (`by { ... }` is valid exclusively as the proof-hint clause of `assert P by { ... }`).
+  - `proof { ... }` and `assert P by { ... }` parse structured Taut AST statements (`StmtNode.body`: `reveal(f)`, `assert step`, `if`/`match`, structured tactic/lemma calls `intro(n)`, `rewrite(ih)`, `omega()`, `refl()`) as primary, enabling direct compiler verification and future in-process `taut-lean-core` library calls without text-level tactic serialization. Legacy whitespace-separated tactic lines fall back to raw token capture strictly for frozen Stage-0 `std/proof/` compatibility until `v0.8.0`.
+- **Strongly-Typed OOP Generic `std.proof` Handles (`D-02` / `D-62` / `D-70`)**:
+  - `std/proof/pcm.taut` exposes strongly-typed, 0-byte-erased `@linear pub ghost record` OOP handles with package-private fields (`E0235`): `GhostCell[T]` (`.new`, `.read`, `.write`, `.split`, `.join`, `.close`), `Prophecy[T]` (`.new`, `.resolve`), `PcmAuth[T]` (`.new`, `.value`, `.update`, `.agree`, `.close`), and `AtomicInv` (`.open`, `.close`).
+  - Existing `api/taut0.6.txt`-locked procedural `std.proof` functions (`ghost_cell_*`, `pcm_*`, `open_inv`, `close_inv`, `new_prophecy`, `resolve_prophecy`) remain strictly as deprecated backwards-compatible shims (`taut api check`: `0` breaking changes).

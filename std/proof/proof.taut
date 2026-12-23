@@ -8,7 +8,7 @@ pub attr inductive(...args Any)
 pub fn trivial_true()
     ensures true
 {
-    by {
+    proof {
         trivial
     }
 }

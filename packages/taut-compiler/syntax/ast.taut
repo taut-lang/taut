@@ -272,6 +272,8 @@ pub enum TokKind {
     Newline = 91
     Eof = 92
     DocComment = 93
+    // D-85 canonical logical implication (`==>`)
+    Implies = 94
 }
 
 @ffi.repr(UInt8)

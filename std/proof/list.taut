@@ -34,7 +34,7 @@ ghost pure fn list_view_prefix[T Eq](xs List[T], n Int) GhostSeq[T]
     requires 0 <= n && n <= len(xs)
     decreases n
     ensures len(result) == n
-    ensures forall k in 0..n: result.get(k) == xs[k]
+    ensures forall k in 0..n { result.get(k) == xs[k] }
 {
     if n == 0 {
         GhostSeq[T].empty()
@@ -45,7 +45,7 @@ ghost pure fn list_view_prefix[T Eq](xs List[T], n Int) GhostSeq[T]
 
 pub ghost pure fn list_view[T Eq](xs List[T]) GhostSeq[T]
     ensures len(result) == len(xs)
-    ensures forall k in 0..len(xs): result.get(k) == xs[k]
+    ensures forall k in 0..len(xs) { result.get(k) == xs[k] }
 {
     list_view_prefix(xs, len(xs))
 }

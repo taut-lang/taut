@@ -553,7 +553,7 @@ impl Parser {
             if self.eat(TokKind.KwIf) {
                 let prev2 = self.no_struct_lit
                 self.no_struct_lit = true
-                let g_res = self.parse_range()
+                let g_res = self.parse_implies_only()
                 self.no_struct_lit = prev2
                 guard_expr = g_res?
             }
@@ -922,7 +922,7 @@ impl Parser {
             if self.eat(TokKind.KwIf) {
                 let prev2 = self.no_struct_lit
                 self.no_struct_lit = true
-                let g_res = self.parse_range()
+                let g_res = self.parse_implies_only()
                 self.no_struct_lit = prev2
                 guard_expr = g_res?
             }
