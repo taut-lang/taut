@@ -217,14 +217,14 @@ impl ComptimeExpander {
         if recv.kind.tag() != syntax.ExprKind.ExIdent.tag() && recv.kind.tag() != syntax.ExprKind.ExField.tag() {
             return Ok(None)
         }
-        let tq = if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            recv.text
-        } else {
-            ev.ctx.expr_to_str(lhs.lhs)
+        let tq = expr_type_reflection_name(ev.ctx.arena, lhs.lhs)
+        if tq.is_empty() {
+            return Ok(None)
         }
-        let troot = match tq.find(".") {
-            Some(dot) => tq[0..dot]
-            None => tq
+        let (tq_head, _) = split_generic_type_parts(tq)
+        let troot = match tq_head.find(".") {
+            Some(dot) => tq_head[0..dot]
+            None => tq_head
         }
         if list_contains_name(ev.runtime_locals, troot) || list_contains_name(ev.generic_type_params, troot)
             || !ev.ctx.is_known_type_strict(tq) {
@@ -237,6 +237,45 @@ impl ComptimeExpander {
         }
         let folded = ev.ctval_to_ast_expr(flow.val, e.span, 0)?
         Ok(Some(folded))
+    }
+
+    /// Expands macros/comptime inside parameter types, inline `where` refinements (`ParamNode.where_expr`),
+    /// and default argument expressions while isolating parameter names + `self` as runtime locals.
+    pub pure fn expand_decl_params(
+        inout ev ComptimeEvaluator,
+        m ExpandedModule,
+        raw_params List[syntax.ParamNode],
+        depth Int
+    ) Result[List[syntax.ParamNode], ComptimeError] {
+        var nparams List[syntax.ParamNode] = []
+        var pi = 0
+        while pi < len(raw_params) {
+            var pm = raw_params[pi]
+            pm.ty = ComptimeExpander.expand_in_type(ev, m, pm.ty, ct_step_inc(depth))?
+            if pm.where_expr.is_some() {
+                let saved_rt = ev.runtime_locals
+                ev.runtime_locals.push("self")
+                if !pm.name.is_empty() {
+                    ev.runtime_locals.push(pm.name)
+                }
+                var prev_i = 0
+                while prev_i < len(nparams) {
+                    if !nparams[prev_i].name.is_empty() {
+                        ev.runtime_locals.push(nparams[prev_i].name)
+                    }
+                    prev_i = ct_step_inc(prev_i)
+                }
+                let wr = ComptimeExpander.expand_in_expr(ev, m, pm.where_expr, ct_step_inc(depth))
+                ev.runtime_locals = saved_rt
+                pm.where_expr = wr?
+            }
+            if pm.def_expr.is_some() {
+                pm.def_expr = ComptimeExpander.expand_in_expr(ev, m, pm.def_expr, ct_step_inc(depth))?
+            }
+            nparams.push(pm)
+            pi = ct_step_inc(pi)
+        }
+        Ok(nparams)
     }
 
     /// Pushes declaration-level generic type parameter binders (stripping any `: Trait` bound)

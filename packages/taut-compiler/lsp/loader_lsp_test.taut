@@ -370,3 +370,81 @@ fn test_codex_435_r2_item27_loader_fail_closed_controls() {
 
     discard process.Process.spawn_capture("rm", ["-rf", base])
 }
+
+@test
+fn test_v08_lsp_param_where_expr_signature_help_hover_and_d85_parity() {
+    let uri = "file:///ws/d85_specs.taut"
+    let src = """
+pub pure fn helper(n Int) Int { n + 1 }
+
+pub pure fn bounded_check(
+    x Int where 0 <= self && self <= 1024,
+    limit Int where self > 0 = 64
+) Bool
+    requires x > 0 ==> limit >= 1
+    ensures forall i in 0..limit { i < limit }
+{
+    proof {
+        reveal(helper)
+        assert limit > 0
+    }
+    assert (x > 0 ==> helper(x) > 1) by {
+        reveal(helper)
+    }
+    true
+}
+
+pub pure fn caller() Bool {
+    bounded_check(16, 32)
+}
+"""
+    var srv = LspServer.new()
+    let r_init = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    assert len(r_init) == 1 && r_init[0].contains("signatureHelpProvider")
+
+    var td = json.JsonValue.object()
+    td.put("uri", json.JStr(uri))
+    td.put("version", json.JInt(1))
+    td.put("text", json.JStr(src))
+    var p_open = json.JsonValue.object()
+    p_open.put("textDocument", td)
+    let r_open = srv.handle_message(JsonRpcCodec.notification("textDocument/didOpen", p_open))
+    assert len(r_open) == 1 && r_open[0].contains("\"diagnostics\":[]")
+
+    // 1. Hover on `bounded_check` call site (line 20, col 6) MUST preserve ParamNode.where_expr & D-85 `==>` / `forall { ... }`
+    let r_hov = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":6}}}")
+    assert len(r_hov) == 1
+    assert r_hov[0].contains("x Int where ((0 <= self) && (self <= 1024))")
+    assert r_hov[0].contains("limit Int where (self > 0) = 64")
+    assert r_hov[0].contains("requires (x > 0) ==> (limit >= 1)")
+    assert r_hov[0].contains("ensures forall i in 0..limit { (i < limit) }")
+    assert !r_hov[0].contains("ExImplies") && !r_hov[0].contains("ExForall")
+
+    // 2. Signature help on 1st arg (line 20, col 19) & 2nd arg (line 20, col 23) preserves `where` constraints
+    let r_sig0 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/signatureHelp\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":19}}}")
+    assert len(r_sig0) == 1
+    assert r_sig0[0].contains("x Int where ((0 <= self) && (self <= 1024))")
+    assert r_sig0[0].contains("limit Int where (self > 0) = 64")
+    assert r_sig0[0].contains("\"activeParameter\":0")
+
+    let r_sig1 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/signatureHelp\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":23}}}")
+    assert len(r_sig1) == 1 && r_sig1[0].contains("\"activeParameter\":1")
+
+    // 3. Formatting preserves ParamNode.where_expr & D-85 syntax cleanly
+    let r_fmt = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"}}}")
+    assert len(r_fmt) == 1
+    assert r_fmt[0].contains("x Int where ((0 <= self) && (self <= 1024))")
+    assert r_fmt[0].contains("limit Int where (self > 0) = 64")
+
+    // 4. `taut/proofGoals` inside `bounded_check` (line 10, col 8) surfaces `param_where`, `requires` (`==>`),
+    //    `ensures` (`forall { ... }`), `proof`, and `assert_by` goals!
+    let r_pg = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":10,\"character\":8}}}")
+    assert len(r_pg) == 1
+    assert r_pg[0].contains("\"inProof\":true")
+    assert r_pg[0].contains("\"kind\":\"param_where\"")
+    assert r_pg[0].contains("x where ((0 <= self) && (self <= 1024))")
+    assert r_pg[0].contains("(x > 0) ==> (limit >= 1)")
+    assert r_pg[0].contains("forall i in 0..limit { (i < limit) }")
+    assert r_pg[0].contains("\"kind\":\"proof\"")
+    assert r_pg[0].contains("\"kind\":\"assert_by\"")
+}

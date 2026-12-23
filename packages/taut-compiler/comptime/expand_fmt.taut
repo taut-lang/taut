@@ -119,7 +119,7 @@ impl ExpandFmt {
             }
             ExImplies => {
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
-                b.push(" => ")
+                b.push(" ==> ")
                 ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
             }
             ExCoalesce => {
@@ -478,25 +478,95 @@ impl ExpandFmt {
                     b.push(" ")
                     b.push(e.raw_body)
                 }
-                // If body is `{ ... }` block, separate with space; otherwise emit ` => ` so output re-parses cleanly!
-                var body_is_block = false
+                // Canonical D-85 block quantifier form (`forall ... { ... }`, never legacy `=>`):
+                // emit single-expression `{ expr }` inline and multi-statement blocks multi-line.
+                var inline_expr = e.lhs
+                var emit_raw_block = false
                 if e.lhs.is_some() {
                     let bidx = e.lhs.raw() - 1
-                    if bidx >= 0 && bidx < len(arena.exprs) {
-                        body_is_block = arena.exprs[bidx].kind.tag() == syntax.ExprKind.ExBlock.tag()
+                    if bidx >= 0 && bidx < len(arena.exprs)
+                        && arena.exprs[bidx].kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                        let bstmts = arena.exprs[bidx].stmts
+                        if len(bstmts) == 1 {
+                            let sidx = bstmts[0].raw() - 1
+                            if sidx >= 0 && sidx < len(arena.stmts)
+                                && arena.stmts[sidx].kind.tag() == syntax.StmtKind.StExpr.tag()
+                                && arena.stmts[sidx].expr.is_some() {
+                                inline_expr = arena.stmts[sidx].expr
+                            } else {
+                                emit_raw_block = true
+                            }
+                        } else {
+                            emit_raw_block = true
+                        }
                     }
                 }
-                if body_is_block {
+                if emit_raw_block {
                     b.push(" ")
+                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
                 } else {
-                    b.push(" => ")
+                    b.push(" { ")
+                    ExpandFmt.fmt_expr(arena, inline_expr, b, indent, ct_step_inc(depth))
+                    b.push(" }")
                 }
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
             }
             ExMacroCall | ExComptime | ExQuote | ExUnquote => {
                 b.push(e.text)
             }
         }
+    }
+
+    pure fn fmt_proof_block(
+        arena syntax.AstArena,
+        bs syntax.StmtNode,
+        prefix Text,
+        b text.TextBuilder,
+        indent Int,
+        depth Int
+    ) {
+        if len(bs.body) > 0 {
+            b.push(prefix)
+            b.push(" {\n")
+            ExpandFmt.fmt_stmts(arena, bs.body, b, ct_step_inc(indent), ct_step_inc(depth))
+            ExpandFmt.push_indent(b, indent)
+            b.push("}")
+        } else if !bs.name.trim().is_empty() {
+            b.push(prefix)
+            b.push(" { ")
+            b.push(bs.name.trim())
+            b.push(" }")
+        } else {
+            b.push(prefix)
+            b.push(" {}")
+        }
+    }
+
+    pure fn fmt_assert_block_as_ghost(
+        arena syntax.AstArena,
+        body List[syntax.StmtId],
+        b text.TextBuilder,
+        indent Int,
+        depth Int
+    ) {
+        b.push("ghost {\n")
+        let n = len(body)
+        var i = 0
+        while i < n {
+            let sid = body[i]
+            let sidx = sid.raw() - 1
+            if i + 1 == n && sidx >= 0 && sidx < len(arena.stmts)
+                && arena.stmts[sidx].kind.tag() == syntax.StmtKind.StExpr.tag() {
+                ExpandFmt.push_indent(b, ct_step_inc(indent))
+                b.push("assert ")
+                ExpandFmt.fmt_expr(arena, arena.stmts[sidx].expr, b, ct_step_inc(indent), ct_step_inc(depth))
+                b.push("\n")
+            } else {
+                ExpandFmt.fmt_stmt(arena, sid, b, ct_step_inc(indent), ct_step_inc(depth))
+            }
+            i = ct_step_inc(i)
+        }
+        ExpandFmt.push_indent(b, indent)
+        b.push("}\n")
     }
 
     pure fn fmt_stmts(
@@ -652,10 +722,7 @@ impl ExpandFmt {
             }
             StAssert => {
                 if s.name == "assert_block" {
-                    b.push("assert {\n")
-                    ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
-                    ExpandFmt.push_indent(b, indent)
-                    b.push("}\n")
+                    ExpandFmt.fmt_assert_block_as_ghost(arena, s.body, b, indent, depth)
                 } else {
                     b.push("assert ")
                     ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
@@ -664,9 +731,7 @@ impl ExpandFmt {
                         if bidx >= 0 && bidx < len(arena.stmts) {
                             let bs = arena.stmts[bidx]
                             if bs.kind.tag() == syntax.StmtKind.StProof.tag() {
-                                b.push(" by { ")
-                                b.push(bs.name.trim())
-                                b.push(" }")
+                                ExpandFmt.fmt_proof_block(arena, bs, " by", b, indent, depth)
                             }
                         }
                     }
@@ -697,9 +762,8 @@ impl ExpandFmt {
                 b.push("}\n")
             }
             StProof => {
-                b.push("proof { ")
-                b.push(s.name)
-                b.push(" }\n")
+                ExpandFmt.fmt_proof_block(arena, s, "proof", b, indent, depth)
+                b.push("\n")
             }
             StPhase => {
                 b.push("phase ")
@@ -854,6 +918,10 @@ impl ExpandFmt {
                             b.push(" ")
                             ExpandFmt.fmt_type(arena, pm.ty, b, 0)
                         }
+                        if pm.where_expr.is_some() {
+                            b.push(" where ")
+                            ExpandFmt.fmt_expr(arena, pm.where_expr, b, ct_step_inc(indent), 0)
+                        }
                         if pm.has_def && pm.def_expr.is_some() {
                             b.push(" = ")
                             ExpandFmt.fmt_expr(arena, pm.def_expr, b, ct_step_inc(indent), 0)
@@ -882,6 +950,10 @@ impl ExpandFmt {
                         if pm.ty.is_some() {
                             b.push(" ")
                             ExpandFmt.fmt_type(arena, pm.ty, b, 0)
+                        }
+                        if pm.where_expr.is_some() {
+                            b.push(" where ")
+                            ExpandFmt.fmt_expr(arena, pm.where_expr, b, indent, 0)
                         }
                         if pm.has_def && pm.def_expr.is_some() {
                             b.push(" = ")

@@ -302,6 +302,17 @@ impl ComptimeExpander {
                 ct_step_inc(depth)
             )?
             locals.push(d.params[pi].name)
+            if d.params[pi].where_expr.is_some() {
+                var w_locals = locals
+                w_locals.push("self")
+                ComptimeExpander.check_no_comptime_record_in_expr(
+                    ctx,
+                    m,
+                    d.params[pi].where_expr,
+                    w_locals,
+                    ct_step_inc(depth)
+                )?
+            }
             pi = ct_step_inc(pi)
         }
         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.ret_ty, ct_step_inc(depth))?
@@ -466,6 +477,18 @@ impl ComptimeExpander {
                 ct_step_inc(depth)
             )?
             locals.push(d.params[pi].name)
+            if d.params[pi].where_expr.is_some() {
+                var w_locals = locals
+                w_locals.push("self")
+                ComptimeExpander.verify_cross_pkg_in_expr(
+                    ctx,
+                    modules,
+                    m,
+                    d.params[pi].where_expr,
+                    w_locals,
+                    ct_step_inc(depth)
+                )?
+            }
             pi = ct_step_inc(pi)
         }
         var ci = 0
@@ -676,6 +699,7 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
             return Err(ComptimeError.closure_err("unexpanded comptime parameter in `" ++ d.name ++ "`", d.params[pi].span))
         }
         check_type_closed(arena, d.params[pi].ty, ct_step_inc(depth))?
+        check_expr_closed(arena, d.params[pi].where_expr, ct_step_inc(depth))?
         check_expr_closed(arena, d.params[pi].def_expr, ct_step_inc(depth))?
         pi = ct_step_inc(pi)
     }

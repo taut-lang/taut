@@ -523,6 +523,11 @@ impl ComptimeEvaluator {
             self.rewrite_def_site_imports_in_type(d.params[pi].ty, ct_step_inc(depth))
             self.rewrite_def_site_imports_in_expr(d.params[pi].def_expr, locals, ct_step_inc(depth))
             locals.push(d.params[pi].name)
+            if d.params[pi].where_expr.is_some() {
+                var w_locals = locals
+                w_locals.push("self")
+                self.rewrite_def_site_imports_in_expr(d.params[pi].where_expr, w_locals, ct_step_inc(depth))
+            }
             pi = ct_step_inc(pi)
         }
         self.rewrite_def_site_imports_in_type(d.ret_ty, ct_step_inc(depth))

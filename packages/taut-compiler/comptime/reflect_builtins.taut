@@ -210,6 +210,32 @@ impl ComptimeEvaluator {
     ) Result[Option[CtValId], ComptimeError] {
         let argc = len(vals)
 
+        // Target metadata queries reflecting `self.ctx.target` (`ComptimeTarget` / `TargetProfile`)
+        if fname == "target_pointer_width" && argc == 0 {
+            return Ok(Some(self.heap.alloc_int(self.ctx.target.pointer_width)))
+        }
+        if fname == "target_ptr_bytes" && argc == 0 {
+            return Ok(Some(self.heap.alloc_int(self.ctx.target.ptr_bytes)))
+        }
+        if fname == "target_arch" && argc == 0 {
+            return Ok(Some(self.heap.alloc_text(self.ctx.target.arch)))
+        }
+        if fname == "target_os" && argc == 0 {
+            return Ok(Some(self.heap.alloc_text(self.ctx.target.os)))
+        }
+        if fname == "target_endian" && argc == 0 {
+            return Ok(Some(self.heap.alloc_text(self.ctx.target.endian)))
+        }
+        if fname == "target_is_freestanding" && argc == 0 {
+            return Ok(Some(self.heap.alloc_bool(self.ctx.target.freestanding)))
+        }
+        if fname == "target_triple" && argc == 0 {
+            return Ok(Some(self.heap.alloc_text(self.ctx.target.triple)))
+        }
+        if fname == "target_info" && argc == 0 {
+            return Ok(Some(self.ctx.target.box_into_heap(self.heap)))
+        }
+
         if (fname == "rebind_ident" || fname == "subst_ident_ast") && argc == 3 {
             let res = self.eval_rebind_single(vals[0], vals[1], vals[2], fname, sp)?
             return Ok(Some(res))

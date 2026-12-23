@@ -994,7 +994,7 @@ fn g(x Int) Int {
                                                                         ++ "fn mf(k Int) Int { comptime match 7 { k => k + 1 } }\n"
                                                                         ++ "record R { a Int, b Int }\n"
                                                                         ++ "fn recif() R { R { comptime if false { a = 1 } else { a = 2, b = 3 } } }\n"
-                                                                        ++ "fn fmt_check(x R, n Int) Int { assert forall i Int => i == i\nassert forall i in 0..n => i < n\nassert forall i Int @verify.trigger(g(i)) { i == i }\nx.get[Int](1) }"
+                                                                        ++ "fn fmt_check(x R, n Int) Int { assert forall i Int { i == i }\nassert forall i in 0..n { i < n }\nassert forall i Int @verify.trigger(g(i)) { i == i }\nx.get[Int](1) }"
                                                                     )
                                                                     assert out_pat.contains("2 => 1")
                                                                     assert out_pat.contains("3 => 2")
@@ -1005,7 +1005,8 @@ fn g(x Int) Int {
                                                                     assert out_pat.contains("fn mf(k Int) Int {\n    8\n}")
                                                                     assert out_pat.contains("R { a = 2, b = 3 }")
                                                                     assert out_pat.contains("x.get[Int](1)")
-                                                                    assert out_pat.contains("forall i Int => (i == i)")
+                                                                    assert out_pat.contains("forall i Int { (i == i) }")
+                                                                    assert out_pat.contains("forall i in 0..n { (i < n) }")
                                                                     assert out_pat.contains("@verify.trigger(g(i))")
                                                                     assert_expand_err_code("fn f() Int { comptime match 7 { k => { let err = \"bad\"\ncompile_error(err) } } }", "E0901")
                                                                 }

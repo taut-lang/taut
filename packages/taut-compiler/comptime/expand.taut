@@ -76,10 +76,18 @@ impl ComptimeExpander {
 
     /// Full 2-stage multi-module comptime, hygienic macro, and `@derive_impl` expansion pipeline.
     pub pure fn expand_modules(sources List[ModuleSource]) Result[ExpansionResult, ComptimeError] {
-        var ctx = ComptimeContext.new()
+        ComptimeExpander.expand_modules_for_target(sources, ComptimeTarget.host_default())
+    }
+
+    /// Target-aware 2-stage multi-module expansion pipeline (`@target` filter -> Stage 1 -> Stage 2 -> derive -> closure).
+    pub pure fn expand_modules_for_target(
+        sources List[ModuleSource],
+        target ComptimeTarget
+    ) Result[ExpansionResult, ComptimeError] {
+        var ctx = ComptimeContext.with_target(target)
         var modules List[ExpandedModule] = []
 
-        // Parse & import every module into the shared AstArena, collecting imports and attr decls
+        // Parse & import every module into the shared AstArena, applying `@target`/`@cfg` filtering (`D-03`, `D-35`)
         var mi = 0
         while mi < len(sources) {
             let ms = sources[mi]
@@ -89,7 +97,8 @@ impl ComptimeExpander {
                     return Err(ComptimeError.parse_err("parse error in `" ++ ms.file_path ++ "`: " ++ se.message, se.span))
                 }
             }
-            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)?
+            let raw_imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)?
+            let imported = filter_module_target_decls(ctx.arena, raw_imported, target)?
             var imps List[ImportBinding] = []
             var di = 0
             while di < len(imported) {
@@ -971,18 +980,8 @@ impl ComptimeExpander {
         let raw_trait_ty = ev.instantiate_type(d.trait_ty, env, 0)?
         let ntrait_ty = ComptimeExpander.expand_in_type(ev, m, raw_trait_ty, ct_step_inc(depth))?
         let raw_params = ev.instantiate_params(d.params, env, 0)?
-        // Expand macros/comptime inside parameter types & default expressions (P0-6 Case 32, R3 `array`)!
-        var nparams List[syntax.ParamNode] = []
-        var pi = 0
-        while pi < len(raw_params) {
-            var pm = raw_params[pi]
-            pm.ty = ComptimeExpander.expand_in_type(ev, m, pm.ty, ct_step_inc(depth))?
-            if pm.def_expr.is_some() {
-                pm.def_expr = ComptimeExpander.expand_in_expr(ev, m, pm.def_expr, ct_step_inc(depth))?
-            }
-            nparams.push(pm)
-            pi = ct_step_inc(pi)
-        }
+        // Expand macros/comptime inside parameter types, inline `where` refinements, & default expressions!
+        let nparams = ComptimeExpander.expand_decl_params(ev, m, raw_params, depth)?
         let raw_ret = ev.instantiate_type(d.ret_ty, env, 0)?
         let nret = ComptimeExpander.expand_in_type(ev, m, raw_ret, ct_step_inc(depth))?
         let raw_fields = ev.instantiate_fields(d.fields, env, 0)?

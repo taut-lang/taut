@@ -360,7 +360,21 @@ impl ComptimeEvaluator {
                     syntax.ExprId.none()
                 }
                 let new_where = if p.where_expr.is_some() {
-                    self.instantiate_expr(p.where_expr, env, ct_step_inc(depth))?
+                    let saved_rt = self.runtime_locals
+                    self.runtime_locals.push("self")
+                    if !new_name.is_empty() {
+                        self.runtime_locals.push(new_name)
+                    }
+                    var prev_i = 0
+                    while prev_i < len(out) {
+                        if !out[prev_i].name.is_empty() {
+                            self.runtime_locals.push(out[prev_i].name)
+                        }
+                        prev_i = ct_step_inc(prev_i)
+                    }
+                    let wr = self.instantiate_expr(p.where_expr, env, ct_step_inc(depth))
+                    self.runtime_locals = saved_rt
+                    wr?
                 } else {
                     syntax.ExprId.none()
                 }

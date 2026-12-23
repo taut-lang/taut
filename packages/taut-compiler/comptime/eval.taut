@@ -542,9 +542,9 @@ impl ComptimeEvaluator {
         match e.kind {
             ExInt => {
                 let iv = parse_int_lit_text(e.text)
-                let bits = int_lit_bit_width(e.text)
                 let is_uns = int_lit_is_unsigned(e.text)
                 let is_ptr = int_lit_is_ptr_width(e.text)
+                let bits = if is_ptr { self.ctx.target.pointer_width } else { int_lit_bit_width(e.text) }
                 CtFlow.ok(self.heap.alloc_int_typed(iv, bits, is_uns, is_ptr))
             }
             ExFloat => {
@@ -1158,9 +1158,17 @@ impl ComptimeEvaluator {
                 } else if bty == "UInt64" {
                     res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, false))
                 } else if bty == "USize" {
-                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, true))
+                    let pbits = self.ctx.target.pointer_width
+                    match check_narrow_int_range(rn.int_val, pbits, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_typed(v, pbits, true, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
                 } else if bty == "ISize" {
-                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, false, true))
+                    let pbits = self.ctx.target.pointer_width
+                    match check_narrow_int_range(rn.int_val, pbits, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_typed(v, pbits, false, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
                 } else if bty == "Int8" {
                     match check_narrow_int_range(rn.int_val, 8, false, sp) {
                         Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 8, false)) }
@@ -1197,14 +1205,11 @@ impl ComptimeEvaluator {
                 Some(le) => {
                     if le.kind.tag() == syntax.ExprKind.ExIdent.tag()
                         || le.kind.tag() == syntax.ExprKind.ExField.tag() {
-                        let tq = if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                            le.text
-                        } else {
-                            self.ctx.expr_to_str(e.lhs)
-                        }
-                        let troot = match tq.find(".") {
-                            Some(dot) => tq[0..dot]
-                            None => tq
+                        let tq = expr_type_reflection_name(self.ctx.arena, e.lhs)
+                        let (tq_head, _) = split_generic_type_parts(tq)
+                        let troot = match tq_head.find(".") {
+                            Some(dot) => tq_head[0..dot]
+                            None => tq_head
                         }
                         if list_contains_name(self.runtime_locals, troot) {
                             return CtFlow.fail(ComptimeError.eval_err(

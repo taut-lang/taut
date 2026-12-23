@@ -605,6 +605,7 @@ impl AstCloner {
         var pi = 0
         while pi < len(d.params) {
             AstCloner.check_type_depth(arena, d.params[pi].ty, ct_step_inc(depth), max_depth)?
+            AstCloner.check_expr_depth(arena, d.params[pi].where_expr, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, d.params[pi].def_expr, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, d.params[pi].comptime_expr, ct_step_inc(depth), max_depth)?
             pi = ct_step_inc(pi)
