@@ -190,6 +190,8 @@ impl AiDiagEmitter {
             tv.DiagCode.E0884 => ("borrow_view", "use single-origin @mem.borrows(param) in v1")
             tv.DiagCode.E0885 => ("borrow_view", "avoid borrowing owned storage field from hybrid @mem.view in v1")
             tv.DiagCode.E0886 => ("borrow_view", "re-emit SHA-256-sealed view interface with --emit-view-iface")
+            tv.DiagCode.E0860 => ("no_cow", "mutate only uniquely owned or inout values inside @mem.no_cow")
+            tv.DiagCode.E0796 => ("verify_budget", "simplify contracts or raise max_z3_per_fn budget")
             tv.DiagCode.E0001 | tv.DiagCode.E0501 => ("error", "fix semantic error")
         }
     }

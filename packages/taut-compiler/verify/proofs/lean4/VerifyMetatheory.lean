@@ -531,10 +531,11 @@ theorem thm_f32_literal_overflow_witness :
       ((2^25 - 1) * 2^103 : Nat) < 35 * 10^37 ∧
       float_fmt_finite_exp_ok 1 false 40 10000000000000000 false = false ∧
       float_fmt_finite_exp_ok 1 false 38 35000000000000000 false = false ∧
+      float_fmt_finite_exp_ok 1 false 38 34028235677973366 false = false ∧
       float_fmt_finite_exp_ok 2 false 309 10000000000000000 false = false ∧
       float_fmt_finite_exp_ok 1 false 38 34028234663852886 false = true ∧
       float_fmt_finite_exp_ok 2 false 308 17976931348623157 false = true := by
-  refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
+  refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-- Widening `Finite[Float32] → Finite[Float64]` soundness on the exported verifier kernel. -/
 theorem thm_f32_widening_to_f64_sound (is_zero : Bool) (exp10 sig17 : Int) (has_tail : Bool)

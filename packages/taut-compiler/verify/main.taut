@@ -31,6 +31,15 @@ impl PureVerifier {
         PureVerifier.check_parsed_full(parsed, src, strict_overflow, view_ifaces, [])
     }
 
+    /// Runs verification with explicit `VerifyOptions` (including `max_z3_per_fn` budget gate).
+    pub pure fn check_parsed_with_options(
+        parsed syntax.ParseOutput,
+        src Text,
+        opts VerifyOptions
+    ) VerifyReport {
+        PureVerifier.check_parsed_all(parsed, src, opts, [], [])
+    }
+
     /// Full pipeline entrypoint accepting cryptographically verified `.taut.sig` trait-impl witnesses.
     pub pure fn check_parsed_full(
         parsed syntax.ParseOutput,
@@ -39,6 +48,19 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport {
+        let opts = VerifyOptions { strict_overflow = strict_overflow, max_z3_per_fn = 0 }
+        PureVerifier.check_parsed_all(parsed, src, opts, view_ifaces, sig_verified_impls)
+    }
+
+    /// Unified pipeline entrypoint accepting `VerifyOptions`, view interfaces, and `.taut.sig` witnesses.
+    pub pure fn check_parsed_all(
+        parsed syntax.ParseOutput,
+        src Text,
+        opts VerifyOptions,
+        view_ifaces List[ViewInterfaceManifest],
+        sig_verified_impls List[SigImplWitnessKey]
+    ) VerifyReport {
+        let strict_overflow = opts.strict_overflow
         var diags List[Diag] = []
         var pe = 0
         while pe < len(parsed.errors) {
@@ -68,6 +90,7 @@ impl PureVerifier {
 
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
+        l0.with_max_z3_per_fn(opts.max_z3_per_fn)
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
@@ -93,7 +116,9 @@ impl PureVerifier {
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
+        hir.float_sites = l0.clean_float_sites()
         hir.fn_safety = l0.fn_safety_summaries
+        hir.fn_metrics = l0.fn_metrics
         var li = 0
         while li < len(l0.diagnostics) {
             diags.push(l0.diagnostics[li])
@@ -116,6 +141,15 @@ impl PureVerifier {
         while bvi < len(bv.diagnostics) {
             diags.push(bv.diagnostics[bvi])
             bvi = v_inc(bvi)
+        }
+
+        // Pass 4c: Compile-Time `@mem.no_cow` Static Zero-CoW Hot-Path Gate (`Gate P1`, `E0860`)
+        var nocow = NoCowChecker.new()
+        nocow.check_program(parsed.arena, parsed.program, hir)
+        var nci = 0
+        while nci < len(nocow.diagnostics) {
+            diags.push(nocow.diagnostics[nci])
+            nci = v_inc(nci)
         }
 
         // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
@@ -210,6 +244,35 @@ impl PureVerifier {
         }
     }
 
+    /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with explicit `VerifyOptions`.
+    pub pure fn check_source_with_options(src Text, opts VerifyOptions) VerifyReport {
+        match syntax.Parser.parse_source(src) {
+            Err(se) => {
+                let d = Diag {
+                    code = DiagCode.E0001
+                    message = "syntax error: " ++ se.message
+                    hint = "fix syntax error before verification"
+                    line = se.span.line
+                    col = se.span.col
+                }
+                VerifyReport {
+                    ok = false
+                    diagnostics = [d]
+                    proofs = []
+                    clause_outcomes = []
+                    l0_proofs = 0
+                    farkas_certified = 0
+                    bv_certified = 0
+                    clauses_proved = 0
+                    clauses_refuted = 0
+                    clauses_unsupported = 0
+                    hir = VerifiedHir.new(TypeTable.new())
+                }
+            }
+            Ok(parsed) => PureVerifier.check_parsed_with_options(parsed, src, opts)
+        }
+    }
+
     /// Runs the complete Pure-Taut parse -> resolve -> L0/kernel verify -> safety rules pipeline.
     pub pure fn check_source(src Text, strict_overflow Bool) VerifyReport {
         match syntax.Parser.parse_source(src) {
@@ -274,7 +337,25 @@ impl PureVerifier {
         }
         b.push("],\"frames\":")
         b.push(FrameAnalyzer.format_frames_json(report.hir.frames))
-        b.push("}")
+        b.push(",\"fn_metrics\":[")
+        var mi = 0
+        while mi < len(report.hir.fn_metrics) {
+            if mi > 0 { b.push(",") }
+            let m = report.hir.fn_metrics[mi]
+            b.push("{\"fn_name\":\"")
+            push_json_escaped(b, m.fn_name)
+            b.push("\",\"l0_proved\":")
+            b.push_int(m.l0_proved)
+            b.push(",\"l1_z3_queries\":")
+            b.push_int(m.l1_z3_queries)
+            b.push(",\"max_z3_per_fn\":")
+            b.push_int(m.max_z3_per_fn)
+            b.push(",\"budget_exceeded\":")
+            b.push(if m.budget_exceeded { "true" } else { "false" })
+            b.push("}")
+            mi = v_inc(mi)
+        }
+        b.push("]}")
         b.finish()
     }
 
@@ -497,6 +578,7 @@ pub fn main() Int {
         var path = ""
         var strict_ov = false
         var json_mode = false
+        var max_z3 = 0
         var i = 2
         while i < len(argv) {
             let a = argv[i]
@@ -504,6 +586,12 @@ pub fn main() Int {
                 strict_ov = true
             } else if a == "--json" {
                 json_mode = true
+            } else if a == "--max-z3-per-fn" && v_inc(i) < len(argv) {
+                match parse_int_lit(argv[v_inc(i)]) {
+                    Some(v) => { max_z3 = if v < 0 { 0 } else { v } }
+                    None => {}
+                }
+                i = v_inc(i)
             } else if path.is_empty() {
                 path = a
             }
@@ -519,7 +607,8 @@ pub fn main() Int {
                 return 2
             }
             Ok(src) => {
-                let rep = PureVerifier.check_source(src, strict_ov)
+                let opts = VerifyOptions { strict_overflow = strict_ov, max_z3_per_fn = max_z3 }
+                let rep = PureVerifier.check_source_with_options(src, opts)
                 if json_mode {
                     io.println(PureVerifier.format_json(rep))
                 } else {

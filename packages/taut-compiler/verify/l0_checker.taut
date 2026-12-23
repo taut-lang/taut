@@ -64,6 +64,7 @@ pub record L0Verifier {
     pub active_body         List[syntax.StmtId]
     pub active_ensures      List[syntax.ExprId]
     pub active_requires     List[syntax.ExprId]
+    pub active_param_wheres List[(Text, syntax.ExprId)]
     pub active_params       List[Text]
     pub active_all_params   List[Text]
     pub active_inout_params List[Text]
@@ -82,11 +83,15 @@ pub record L0Verifier {
     pub loop_cont_env       L0Env
     pub proved_bits         List[Int]
     pub tainted_bits        List[Int]
+    pub float_proved_bits   List[Int]
+    pub float_tainted_bits  List[Int]
     pub hir_expr_tys        List[SemTypeId]
     pub has_last_call_lin   Bool
     pub last_call_eid       syntax.ExprId
     pub last_call_lin       LinExpr
     pub trait_state         L0TraitState
+    pub max_z3_per_fn       Int
+    pub fn_metrics          List[FnVerifyMetric]
 }
 
 impl L0Verifier {
@@ -151,6 +156,7 @@ impl L0Verifier {
             active_body = []
             active_ensures = []
             active_requires = []
+            active_param_wheres = []
             active_params = []
             active_all_params = []
             active_inout_params = []
@@ -169,12 +175,20 @@ impl L0Verifier {
             loop_cont_env = L0Env.new()
             proved_bits = []
             tainted_bits = []
+            float_proved_bits = []
+            float_tainted_bits = []
             hir_expr_tys = []
             has_last_call_lin = false
             last_call_eid = syntax.ExprId.none()
             last_call_lin = LinExpr.constant(0)
             trait_state = L0TraitState.new()
+            max_z3_per_fn = 0
+            fn_metrics = []
         }
+    }
+
+    pub pure fn with_max_z3_per_fn(inout self, limit Int) {
+        self.max_z3_per_fn = if limit < 0 { 0 } else { limit }
     }
 
     pub pure fn with_target_ptr_width(inout self, bits Int) {
@@ -507,6 +521,8 @@ impl L0Verifier {
         let site_cap = v_inc(len(arena.exprs))
         self.proved_bits = List.filled(site_cap, 0)
         self.tainted_bits = List.filled(site_cap, 0)
+        self.float_proved_bits = List.filled(site_cap, 0)
+        self.float_tainted_bits = List.filled(site_cap, 0)
         self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
         self.unit_inc_fns = precompute_verified_unit_inc_fns(arena)
         self.pure_bool_fns = precompute_pure_bool_helper_decls(arena)
@@ -655,6 +671,7 @@ impl L0Verifier {
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
+        self.active_param_wheres = []
         var tpi = 0
         while tpi < len(d.type_params) {
             let tp = d.type_params[tpi]
@@ -751,9 +768,6 @@ impl L0Verifier {
             }
             self.check_param_default_decl_site(arena, d, pi, p, env, types)
             env.set(p.name, piv)
-            self.seed_param_inline_where(arena, p, all_params, env)
-            self.seed_param_ag_where(arena, p.name, p.ty, types, env)
-            self.seed_list_elem_float_oblig(arena, p.name, p.ty, env, types)
             let p_direct_list = raw_ty_name == "List"
                 && types.find_distinct("List").is_none()
                 && types.find_record("List").is_none()
@@ -797,6 +811,12 @@ impl L0Verifier {
                 || (p_is_list && is_scalar_int_type_head(p_resolved_elem, types))
             let p_is_non_int = pty.kind.is_float_scalar() || list_has_text(self.active_non_refl, p.name)
             env.record_var_type_tags(p.name, p_is_int, p_is_i64, p_is_int_arr, p_is_non_int)
+            self.seed_param_inline_where(arena, p, all_params, env)
+            if p.where_expr.is_some() { self.active_param_wheres.push((p.name, p.where_expr)) }
+            self.seed_param_ag_where(arena, p.name, p.ty, types, env)
+            let p_ag_ob = ag_oblig_for_ast_type(arena, p.ty, types, self.ptr_width_bits, 0)
+            if p_ag_ob.where_expr.is_some() { self.active_param_wheres.push((p.name, p_ag_ob.where_expr)) }
+            self.seed_list_elem_float_oblig(arena, p.name, p.ty, env, types)
             if !effective_tn.is_empty() {
                 let rec_tn = unwrap_underlying_int_head_name(arena, types, effective_tn, 0)
                 match types.find_record(rec_tn) {
@@ -980,6 +1000,10 @@ impl L0Verifier {
             }
             self.apply_last_call_rels_to_target(eff_tail_eid, "$result", exit_env)
             let ens_env = if tail_is_branching { pre_tail_env } else { exit_env }
+            let ret_ag_env = if tail_is_branching && len(env.defers) == 0 { pre_tail_env } else { exit_env }
+            let prev_ghost_ens = self.in_ghost
+            let prev_trap_ens = self.active_may_trap
+            self.in_ghost = true
             self.check_return_ag_boundary(
                 arena,
                 d.name,
@@ -987,7 +1011,7 @@ impl L0Verifier {
                 ret_bounds,
                 res_iv,
                 eff_tail_eid,
-                exit_env,
+                ret_ag_env,
                 types,
                 d.span
             )
@@ -1009,6 +1033,8 @@ impl L0Verifier {
                 )
                 ei = v_inc(ei)
             }
+            self.in_ghost = prev_ghost_ens
+            self.active_may_trap = prev_trap_ens
         }
 
         let qualified_fn = if self.active_self_ty.is_empty() {
@@ -1024,6 +1050,7 @@ impl L0Verifier {
             self.fn_safety_summaries.push(
                 FnSafetySummary.from_slices(qualified_fn, self.proofs, fn_proof_start, self.diagnostics, fn_diag_start)
             )
+            self.record_fn_verify_metric(qualified_fn, fn_proof_start, fn_diag_start, fn_unsup_start, d.span)
             if len(ens_clauses) > 0 && len(self.diagnostics) == fn_diag_start
                 && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start
                 && !list_has_text(self.verified_ensures_fns, qualified_fn) {
@@ -1043,6 +1070,7 @@ impl L0Verifier {
         self.active_body = []
         self.active_ensures = []
         self.active_requires = []
+        self.active_param_wheres = []
         self.active_params = []
         self.active_all_params = []
         self.active_inout_params = []
@@ -1060,6 +1088,7 @@ impl L0Verifier {
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
+        self.active_param_wheres = []
     }
 
     pure fn lookup_active_fn_inouts(self, name Text) Option[List[Bool]] {
@@ -1357,32 +1386,6 @@ impl L0Verifier {
         Interval.top()
     }
 
-    pure fn expr_is_known_finite(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
-        if depth > 8 || !eid.is_some() {
-            return false
-        }
-        match arena_get_expr(arena, eid) {
-            Some(en) => {
-                if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
-                    let fmt = if en.text.ends_with("f32") { FloatFmt.FmtF32 } else { FloatFmt.FmtF64 }
-                    return match DecFloat.parse_lit(en.text) {
-                        Some(d) => d.is_finite_in_fmt(fmt)
-                        None => false
-                    }
-                }
-                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    return env.is_finite_var(en.text)
-                }
-                if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
-                    && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                    return self.expr_is_known_finite(arena, en.lhs, env, v_inc(depth))
-                }
-            }
-            None => {}
-        }
-        false
-    }
-
     pub pure fn check_proved_as_cast(
         inout self,
         arena syntax.AstArena,
@@ -1392,7 +1395,6 @@ impl L0Verifier {
         types TypeTable
     ) {
         if self.suppress_diags || self.defer_helper_ovf || env.is_unreachable() || inner.empty { return }
-        self.check_proved_as_float_cast(arena, en, env, types)
         let oblig = ag_oblig_for_ast_type(arena, en.ty, types, self.ptr_width_bits, 0)
         if !oblig.has_bounds || oblig.bounds.empty { return }
         if oblig.display_name.match("UInt64" | "USize") && expr_is_nonneg_u64_lit(arena, en.lhs) { return }
@@ -1404,5 +1406,40 @@ impl L0Verifier {
                 en.span
             )
         }
+    }
+
+    /// Monotonically records/taints `VerifiedHir.float_sites` (bit 1=`FsNonNaN`, 2=`FsFiniteF64`, 4=`FsFiniteF32`).
+    pub pure fn record_or_taint_float_site(
+        inout self, arena syntax.AstArena, eid syntax.ExprId, env L0Env, types TypeTable
+    ) {
+        if !eid.is_some() || self.suppress_diags || self.in_ghost || env.is_unreachable() { return }
+        let r = eid.raw()
+        if r <= 0 || r >= len(self.float_proved_bits) || r >= len(self.float_tainted_bits) { return }
+        let fv = self.eval_float_expr(arena, eid, env, types, FloatFmt.FmtNone, 0)
+        let ok_nn = fv.is_non_nan && !fv.is_lit_overflow
+        let ok_f64 = fv.is_finite_f64 && !fv.is_lit_overflow
+        let ok_f32 = fv.is_finite_f32 && !fv.is_lit_overflow
+        if ok_nn { self.float_proved_bits[r] = self.float_proved_bits[r] | 1 } else { self.float_tainted_bits[r] = self.float_tainted_bits[r] | 1 }
+        if ok_f64 { self.float_proved_bits[r] = self.float_proved_bits[r] | 2 } else { self.float_tainted_bits[r] = self.float_tainted_bits[r] | 2 }
+        if ok_f32 { self.float_proved_bits[r] = self.float_proved_bits[r] | 4 } else { self.float_tainted_bits[r] = self.float_tainted_bits[r] | 4 }
+    }
+
+    /// Emits deduplicated untainted `VerifiedHir.float_sites` (never promotes `NonNaN` -> `Finite`).
+    pub pure fn clean_float_sites(self) List[FloatSafetySiteEntry] {
+        var out List[FloatSafetySiteEntry] = []
+        var r = 1
+        while r < len(self.float_proved_bits) && r < len(self.float_tainted_bits) {
+            let clean = self.float_proved_bits[r] & (~self.float_tainted_bits[r])
+            if clean != 0 {
+                let k = if (clean & 4) != 0 { FloatSafetyKind.FsFiniteF32 }
+                else if (clean & 2) != 0 { FloatSafetyKind.FsFiniteF64 }
+                else if (clean & 1) != 0 { FloatSafetyKind.FsNonNaN } else { FloatSafetyKind.FsNone }
+                if k.tag() != FloatSafetyKind.FsNone.tag() {
+                    out.push(FloatSafetySiteEntry { expr_id = syntax.ExprId.from(r), kind = k })
+                }
+            }
+            r = v_inc(r)
+        }
+        out
     }
 }

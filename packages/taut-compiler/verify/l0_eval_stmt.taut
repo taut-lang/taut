@@ -354,6 +354,10 @@ impl L0Verifier {
                                                 st.span
                                             )
                                             self.check_escaped_record_wheres(arena, st.expr, env, types, st.span)
+                                        } else {
+                                            self.check_list_elem_compound_ag(
+                                                arena, ln.lhs, st.assign_op, st.expr, env, types, st.span
+                                            )
                                         }
                                         if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
                                             && !self.in_wrapping && !self.in_ghost {
@@ -744,6 +748,7 @@ impl L0Verifier {
                                                         st.span
                                                     )
                                                 }
+                                                let pre_field_env = env.clone_env()
                                                 env.mark_mutated(fkey)
                                                 env.clear_var_len_bounds(fkey)
                                                 env.invalidate_dotted_under(fkey)
@@ -753,7 +758,7 @@ impl L0Verifier {
                                                     None => {}
                                                 }
                                                 self.update_field_assign_float_facts(
-                                                    arena, fkey, st.assign_op, st.expr, env, types
+                                                    arena, ln.lhs, ln.text, fkey, st.assign_op, st.expr, pre_field_env, env, types
                                                 )
                                                 self.check_field_assign_ag(
                                                     arena,
@@ -762,6 +767,7 @@ impl L0Verifier {
                                                     st.assign_op,
                                                     st.expr,
                                                     post_fiv,
+                                                    pre_field_env,
                                                     env,
                                                     types,
                                                     st.span
@@ -1078,6 +1084,7 @@ impl L0Verifier {
                                     if !self.active_in_test && !self.suppress_diags {
                                         if self.check_assert_clause(arena, st.expr, env, types, st.span) {
                                             refine_env_from_cond(arena, st.expr, true, env, 0)
+                                            refine_env_float_cond(arena, st.expr, true, [], [], env)
                                         }
                                     }
                                 } else if !self.active_in_test {
@@ -1094,6 +1101,7 @@ impl L0Verifier {
                                     )
                                     if ares.status.tag() == ClauseStatus.Proved.tag() {
                                         refine_env_from_cond(arena, st.expr, true, env, 0)
+                                        refine_env_float_cond(arena, st.expr, true, [], [], env)
                                     } else {
                                         self.active_may_trap = true
                                         if ares.status.tag() == ClauseStatus.Refuted.tag()

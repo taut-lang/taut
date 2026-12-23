@@ -392,10 +392,14 @@ pub pure fn refine_env_float_cond(
             if polarity {
                 match resolve_subst_arr_key(arena, cn.args[0], eff_sn, eff_se, env, 0) {
                     Some(vn) => {
-                        env.add_finite(vn)
+                        env.add_explicit_finite(vn)
                         let f = env.ext.floats.get_fmt(vn)
-                        let bf = if f.is_some() { f } else { FloatFmt.FmtF64 }
-                        discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(bf))
+                        if f.is_f32() {
+                            env.add_finite_f32(vn)
+                            discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(FloatFmt.FmtF32))
+                        } else {
+                            discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(FloatFmt.FmtF64))
+                        }
                     }
                     None => {}
                 }
@@ -419,10 +423,14 @@ pub pure fn refine_env_float_cond(
             if polarity {
                 match resolve_subst_arr_key(arena, cn.lhs, eff_sn, eff_se, env, 0) {
                     Some(vn) => {
-                        env.add_finite(vn)
+                        env.add_explicit_finite(vn)
                         let f = env.ext.floats.get_fmt(vn)
-                        let bf = if f.is_some() { f } else { FloatFmt.FmtF64 }
-                        discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(bf))
+                        if f.is_f32() {
+                            env.add_finite_f32(vn)
+                            discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(FloatFmt.FmtF32))
+                        } else {
+                            discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(FloatFmt.FmtF64))
+                        }
                     }
                     None => {}
                 }
@@ -533,6 +541,14 @@ pub pure fn refine_env_float_cond(
         }
     }
     if !has_pair || target_var.is_empty() || !c_val.is_finite_in_fmt(FloatFmt.FmtF64) { return }
+    let vfmt_pre = env.ext.floats.get_fmt(target_var)
+    let lit_f32 = match arena_get_expr(arena, lhs_e) { Some(n) => n.text.ends_with("f32"), None => false }
+        || match arena_get_expr(arena, rhs_e) { Some(n) => n.text.ends_with("f32"), None => false }
+    if (vfmt_pre.is_f32() || lit_f32) && !c_val.is_finite_in_fmt(FloatFmt.FmtF32) {
+        // In binary32, `c_val` overflows to `±Inf`: ordered comparison proves `NonNaN` only, NEVER a finite bound!
+        if polarity && eff_op != syntax.BinOpKind.BinNe.tag() { env.add_non_nan(target_var) }
+        return
+    }
     if !polarity {
         // IEEE-754 NaN non-trichotomy: `!(x < c)` ONLY implies `x >= c` when `x` is already known `NonNaN`!
         if !env.is_non_nan_var(target_var) { return }
@@ -608,10 +624,11 @@ pub pure fn refine_env_float_cond(
             env.unreachable = true
             return
         }
-        // Two-sided finite bound `[lo, hi]` proves finiteness in target format!
+        // Two-sided finite bound `[lo, hi]` proves finiteness ONLY in formats where `[lo, hi]` fits!
         let vfmt = env.ext.floats.get_fmt(target_var)
-        let eff_fmt = if vfmt.is_some() { vfmt } else { FloatFmt.FmtF64 }
-        if next.fits_in_fmt(eff_fmt) {
+        if next.fits_in_fmt(FloatFmt.FmtF32) {
+            env.add_finite_f32(target_var)
+        } else if !vfmt.is_f32() && next.fits_in_fmt(FloatFmt.FmtF64) {
             env.add_finite(target_var)
         }
     }
@@ -701,13 +718,17 @@ impl L0Verifier {
                 }
                 var iv = env.ext.floats.get_bound(nm)
                 let fin = env.is_finite_var(nm)
+                let fin32 = env.is_finite_f32_var(nm)
+                let exp_fin = env.is_explicit_finite_var(nm)
                 let nn = env.is_non_nan_var(nm)
                 let eff_fmt = if vfmt.is_some() { vfmt } else { FloatFmt.FmtF64 }
-                if fin {
+                if fin32 || (exp_fin && vfmt.is_f32()) {
+                    iv = iv.intersect(FloatInterval.fmt_bounds(FloatFmt.FmtF32))
+                } else if fin && !vfmt.is_f32() {
                     iv = iv.intersect(FloatInterval.fmt_bounds(eff_fmt))
                 }
-                let f32 = (fin && eff_fmt.is_f32()) || iv.fits_in_fmt(FloatFmt.FmtF32)
-                let f64 = fin || f32 || iv.fits_in_fmt(FloatFmt.FmtF64)
+                let f32 = fin32 || (exp_fin && vfmt.is_f32()) || iv.fits_in_fmt(FloatFmt.FmtF32)
+                let f64 = if vfmt.is_f32() { f32 } else { fin || f32 || iv.fits_in_fmt(FloatFmt.FmtF64) }
                 FloatValFact {
                     is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = nn || f64,
                     fmt = vfmt, iv = iv, is_lit_overflow = false, detail = ""
@@ -739,14 +760,21 @@ impl L0Verifier {
                 return L0Verifier.eval_float_binop_facts(en.bin_op, fa, fb, op_fmt)
             }
             syntax.ExprKind.ExCast => {
+                if en.flag || en.text == ".as?" { return FloatValFact.unknown(FloatFmt.FmtNone) }
                 let dst_oblig = float_ag_oblig_for_ast_type(arena, en.ty, types, 0)
                 let dst_fmt = if dst_oblig.active { dst_oblig.fmt } else { target_fmt }
                 if !dst_fmt.is_some() { return FloatValFact.unknown(FloatFmt.FmtNone) }
-                // Any 64-bit integer fits strictly inside IEEE-754 binary32 & binary64 (`9.22e18 << 3.4e38`)!
+                // Any 64-bit integer fits strictly inside IEEE-754 binary32 & binary64 (`1.84e19 << 3.4e38`)!
                 if expr_is_proven_int_in_env(arena, en.lhs, env, 0) {
                     let iiv = self.eval_expr_silent(arena, en.lhs, env, types)
+                    let src_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                    let src_u = unwrap_underlying_int_head_name(arena, types, src_tn, 0)
+                    let is_u64 = src_tn.match("UInt64" | "USize") || src_u.match("UInt64" | "USize")
                     let fiv = if !iiv.empty {
-                        FloatInterval.range_inc(DecFloat.from_int(iiv.lo), DecFloat.from_int(iiv.hi))
+                        let hi_dec = if is_u64 && iiv.hi >= VERIFY_I64_MAX {
+                            DecFloat.u64_max_upper()
+                        } else { DecFloat.from_int(iiv.hi) }
+                        FloatInterval.range_inc(DecFloat.from_int(iiv.lo), hi_dec)
                     } else {
                         FloatInterval.fmt_bounds(FloatFmt.FmtF32)
                     }
@@ -783,17 +811,20 @@ impl L0Verifier {
                 }
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
                 if !owner_tn.is_empty() {
-                    match types.find_method(owner_tn, en.text) {
-                        Some(mi) => match arena_get_decl(arena, mi.decl_id) {
-                            Some(md) => {
-                                let ro = float_ag_oblig_for_ast_type(arena, md.ret_ty, types, 0)
-                                if ro.active && !ro.literal_only {
-                                    return FloatValFact.from_oblig(ro)
+                    let qm = owner_tn ++ "." ++ en.text
+                    if !list_has_text(self.failed_ensures_fns, qm)
+                        && !(self.active_self_ty == owner_tn && self.active_fn_name == en.text) {
+                        match types.find_method(owner_tn, en.text) {
+                            Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+                                Some(md) => {
+                                    let ro = float_ag_oblig_for_ast_type(arena, md.ret_ty, types, 0)
+                                    if ro.active && !ro.literal_only { return FloatValFact.from_oblig(ro) }
+                                    if ro.active { return self.callee_ensures_float_fact(arena, md, ro.fmt) }
                                 }
+                                None => {}
                             }
                             None => {}
                         }
-                        None => {}
                     }
                 }
                 match types.find_fn(en.text) {
@@ -803,9 +834,8 @@ impl L0Verifier {
                             match arena_get_decl(arena, fs.decl_id) {
                                 Some(fd) => {
                                     let ro = float_ag_oblig_for_ast_type(arena, fd.ret_ty, types, 0)
-                                    if ro.active && !ro.literal_only {
-                                        return FloatValFact.from_oblig(ro)
-                                    }
+                                    if ro.active && !ro.literal_only { return FloatValFact.from_oblig(ro) }
+                                    if ro.active { return self.callee_ensures_float_fact(arena, fd, ro.fmt) }
                                 }
                                 None => {}
                             }
@@ -839,6 +869,9 @@ impl L0Verifier {
                                         if ro.active && !ro.literal_only {
                                             return FloatValFact.from_oblig(ro)
                                         }
+                                        if ro.active {
+                                            return self.callee_ensures_float_fact(arena, fd, ro.fmt)
+                                        }
                                     }
                                     None => {}
                                 }
@@ -864,13 +897,25 @@ impl L0Verifier {
                     Some(fkey) => {
                         let fiv = env.ext.floats.get_bound(fkey)
                         if !fiv.is_top() { fact.iv = fact.iv.intersect(fiv) }
-                        if env.is_finite_var(fkey) {
-                            let ef = if fact.fmt.is_some() { fact.fmt } else { env.ext.floats.get_fmt(fkey) }
-                            fact.is_finite_f64 = true
-                            fact.is_non_nan = true
-                            if ef.is_f32() || fact.iv.fits_in_fmt(FloatFmt.FmtF32) { fact.is_finite_f32 = true }
-                        } else if env.is_non_nan_var(fkey) {
-                            fact.is_non_nan = true
+                        let env_fmt = env.ext.floats.get_fmt(fkey)
+                        let is_f32_fld = fact.fmt.is_f32() || env_fmt.is_f32()
+                        if is_f32_fld {
+                            let f32_ok = fact.is_finite_f32 || env.is_finite_f32_var(fkey)
+                                || env.is_explicit_finite_var(fkey) || fact.iv.fits_in_fmt(FloatFmt.FmtF32)
+                            fact.is_finite_f32 = f32_ok
+                            fact.is_finite_f64 = f32_ok
+                            if f32_ok || env.is_non_nan_var(fkey) { fact.is_non_nan = true }
+                        } else {
+                            if env.is_finite_f32_var(fkey) || fact.iv.fits_in_fmt(FloatFmt.FmtF32) {
+                                fact.is_finite_f32 = true
+                                fact.is_finite_f64 = true
+                                fact.is_non_nan = true
+                            } else if env.is_finite_var(fkey) || fact.iv.fits_in_fmt(FloatFmt.FmtF64) {
+                                fact.is_finite_f64 = true
+                                fact.is_non_nan = true
+                            } else if env.is_non_nan_var(fkey) {
+                                fact.is_non_nan = true
+                            }
                         }
                     }
                     None => {}
@@ -889,12 +934,14 @@ impl L0Verifier {
             }
             syntax.ExprKind.ExIf => {
                 if !en.rhs.is_some() { return FloatValFact.unknown(target_fmt) }
-                var then_env = env.clone_env()
+                var base_env = env.clone_env()
+                if !scrub_expr_effects_for_float_env(arena, en.cond, base_env) {
+                    return FloatValFact.unknown(target_fmt)
+                }
+                var then_env = base_env.clone_env()
                 refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
-                var else_env = env.clone_env()
+                var else_env = base_env.clone_env()
                 refine_env_from_cond_subst(arena, en.cond, false, [], [], self.active_var_names, [], else_env, 0)
-                let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0) || then_env.is_unreachable()
-                let else_div = expr_diverges_all_paths(arena, en.rhs, 0) || else_env.is_unreachable()
                 let slen = len(en.stmts)
                 let last_si = v_dec(slen)
                 let t_tail = if slen > 0 && last_si >= 0 && last_si < len(en.stmts) {
@@ -903,32 +950,121 @@ impl L0Verifier {
                         None => syntax.ExprId.none()
                     }
                 } else { syntax.ExprId.none() }
+                let saved_vn = self.active_var_names
+                let saved_vt = self.active_var_tys
+                let saved_ve = self.active_var_elems
+                let saved_vtid = self.active_var_tids
+                if slen > 1 && !then_env.is_unreachable() {
+                    self.eval_float_prefix_stmts(arena, en.stmts, last_si, then_env, types)
+                }
+                let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0) || then_env.is_unreachable()
+                let else_div = expr_diverges_all_paths(arena, en.rhs, 0) || else_env.is_unreachable()
+                var tf = FloatValFact.unknown(target_fmt)
+                if !then_div {
+                    tf = self.eval_float_expr(arena, t_tail, then_env, types, target_fmt, v_inc(depth))
+                }
+                self.active_var_names = saved_vn
+                self.active_var_tys = saved_vt
+                self.active_var_elems = saved_ve
+                self.active_var_tids = saved_vtid
                 if then_div && !else_div {
                     return self.eval_float_expr(arena, en.rhs, else_env, types, target_fmt, v_inc(depth))
                 }
-                if else_div && !then_div {
-                    return self.eval_float_expr(arena, t_tail, then_env, types, target_fmt, v_inc(depth))
-                }
-                let tf = self.eval_float_expr(arena, t_tail, then_env, types, target_fmt, v_inc(depth))
+                if else_div && !then_div { return tf }
                 let ef = self.eval_float_expr(arena, en.rhs, else_env, types, target_fmt, v_inc(depth))
                 tf.join(ef)
             }
             syntax.ExprKind.ExBlock => {
-                if len(en.stmts) == 1 {
-                    match arena_get_stmt(arena, en.stmts[0]) {
-                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                            return self.eval_float_expr(arena, st.expr, env, types, target_fmt, v_inc(depth))
-                        }
-                        None => {}
-                    }
+                let slen = len(en.stmts)
+                if slen == 0 { return FloatValFact.unknown(target_fmt) }
+                let last_si = v_dec(slen)
+                let b_tail = match arena_get_stmt(arena, en.stmts[last_si]) {
+                    Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() { st.expr } else { syntax.ExprId.none() }
+                    None => syntax.ExprId.none()
                 }
-                FloatValFact.unknown(target_fmt)
+                if !b_tail.is_some() { return FloatValFact.unknown(target_fmt) }
+                var b_env = env.clone_env()
+                let saved_vn = self.active_var_names
+                let saved_vt = self.active_var_tys
+                let saved_ve = self.active_var_elems
+                let saved_vtid = self.active_var_tids
+                if slen > 1 {
+                    self.eval_float_prefix_stmts(arena, en.stmts, last_si, b_env, types)
+                }
+                let res = self.eval_float_expr(arena, b_tail, b_env, types, target_fmt, v_inc(depth))
+                self.active_var_names = saved_vn
+                self.active_var_tys = saved_vt
+                self.active_var_elems = saved_ve
+                self.active_var_tids = saved_vtid
+                res
+            }
+            syntax.ExprKind.ExMatch => {
+                if len(en.arms) == 0 { return FloatValFact.unknown(target_fmt) }
+                let scrut_ty = types.get(self.infer_l0_ty_id(arena, en.lhs, types, 0))
+                if !match_is_exhaustive_for_ty(arena, en.arms, scrut_ty, types) {
+                    return FloatValFact.unknown(target_fmt)
+                }
+                var rem_env = env.clone_env()
+                if !scrub_expr_effects_for_float_env(arena, en.lhs, rem_env) {
+                    return FloatValFact.unknown(target_fmt)
+                }
+                var has_acc = false
+                var acc = FloatValFact.unknown(target_fmt)
+                var ai = 0
+                while ai < len(en.arms) {
+                    let arm = en.arms[ai]
+                    if !arm.pat.is_some() { return FloatValFact.unknown(target_fmt) }
+                    var arm_env = rem_env.clone_env()
+                    narrow_match_repr_enum_arm(arena, en.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
+                    let pbs = collect_pat_bound_names(arena, arm.pat, 0)
+                    let saved_m_vn = self.active_var_names
+                    let saved_m_vt = self.active_var_tys
+                    let saved_m_ve = self.active_var_elems
+                    let saved_m_vtid = self.active_var_tids
+                    var pi = 0
+                    while pi < len(pbs) {
+                        arm_env.reset_local_binding(pbs[pi])
+                        self.set_active_var_ty(pbs[pi], "Any")
+                        pi = v_inc(pi)
+                    }
+                    var guard_ok = true
+                    if arm.guard.is_some() {
+                        guard_ok = scrub_expr_effects_for_float_env(arena, arm.guard, arm_env)
+                        if guard_ok {
+                            refine_env_from_cond_subst(
+                                arena,
+                                arm.guard,
+                                true,
+                                [],
+                                [],
+                                self.active_var_names,
+                                [],
+                                arm_env,
+                                0
+                            )
+                        }
+                    }
+                    if !guard_ok {
+                        self.active_var_names = saved_m_vn; self.active_var_tys = saved_m_vt
+                        self.active_var_elems = saved_m_ve; self.active_var_tids = saved_m_vtid
+                        return FloatValFact.unknown(target_fmt)
+                    }
+                    if !arm_env.is_unreachable() && !expr_diverges_all_paths(arena, arm.body, 0) {
+                        let af = self.eval_float_expr(arena, arm.body, arm_env, types, target_fmt, v_inc(depth))
+                        acc = if !has_acc { af } else { acc.join(af) }
+                        has_acc = true
+                    }
+                    self.active_var_names = saved_m_vn; self.active_var_tys = saved_m_vt
+                    self.active_var_elems = saved_m_ve; self.active_var_tids = saved_m_vtid
+                    ai = v_inc(ai)
+                }
+                if has_acc { acc } else { FloatValFact.unknown(target_fmt) }
             }
             syntax.ExprKind.ExInt | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
                 | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
                 | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
                 | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
-                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple
                 | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
                 | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
                 | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
@@ -939,6 +1075,55 @@ impl L0Verifier {
         }
     }
 
+    pure fn eval_float_prefix_stmts(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        prefix_len Int,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        var prefix List[syntax.StmtId] = []
+        var i = 0
+        while i < prefix_len && i < len(stmts) {
+            prefix.push(stmts[i])
+            i = v_inc(i)
+        }
+        let prev_sup = self.suppress_diags
+        self.suppress_diags = true
+        discard self.eval_stmt_list(arena, prefix, env, types, 0)
+        self.suppress_diags = prev_sup
+    }
+
+    pure fn callee_ensures_float_fact(
+        self,
+        arena syntax.AstArena,
+        fd syntax.DeclNode,
+        ret_fmt FloatFmt
+    ) FloatValFact {
+        var f_ev = L0Env.new()
+        if ret_fmt.is_some() { f_ev.ext.floats.set_fmt("result", ret_fmt) }
+        var ci = 0
+        while ci < len(fd.clauses) {
+            let cid = fd.clauses[ci]
+            if self.classify_decl_clause(arena, fd, ci).tag() == FnClauseKind.FnEnsures.tag() {
+                refine_env_from_cond_subst(arena, cid, true, [], [], [], [], f_ev, 0)
+            }
+            ci = v_inc(ci)
+        }
+        let iv = f_ev.ext.floats.get_bound("result")
+        let f32 = f_ev.is_finite_f32_var("result")
+            || (f_ev.is_explicit_finite_var("result") && ret_fmt.is_f32())
+            || iv.fits_in_fmt(FloatFmt.FmtF32)
+        let f64 = if ret_fmt.is_f32() { f32 } else { f_ev.is_finite_var("result") || f32 || iv.fits_in_fmt(FloatFmt.FmtF64) }
+        let nn = f64 || f_ev.is_non_nan_var("result")
+        let eff_iv = if f64 { iv.intersect(FloatInterval.fmt_bounds(if ret_fmt.is_some() { ret_fmt } else { FloatFmt.FmtF64 })) } else { iv }
+        FloatValFact {
+            is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = nn,
+            fmt = ret_fmt, iv = eff_iv, is_lit_overflow = false, detail = ""
+        }
+    }
+
     /// Sound IEEE-754 binary operator abstract transfer on `FloatValFact`.
     pub pure fn eval_float_binop_facts(
         op syntax.BinOpKind,
@@ -946,10 +1131,18 @@ impl L0Verifier {
         fb FloatValFact,
         op_fmt FloatFmt
     ) FloatValFact {
+        if fa.is_lit_overflow || fb.is_lit_overflow {
+            return FloatValFact {
+                is_finite_f32 = false, is_finite_f64 = false, is_non_nan = false,
+                fmt = op_fmt, iv = FloatInterval.top(), is_lit_overflow = true,
+                detail = if fa.is_lit_overflow { fa.detail } else { fb.detail }
+            }
+        }
         if op.tag() == syntax.BinOpKind.BinAdd.tag() || op.tag() == syntax.BinOpKind.BinSub.tag() {
             let rhs_iv = if op.tag() == syntax.BinOpKind.BinSub.tag() { fb.iv.neg() } else { fb.iv }
-            if fa.is_finite_in(op_fmt) && fb.iv.is_exact_zero() { return fa }
-            if op.tag() == syntax.BinOpKind.BinAdd.tag() && fb.is_finite_in(op_fmt) && fa.iv.is_exact_zero() {
+            if fa.is_finite_in(op_fmt) && fb.is_non_nan && fb.iv.is_exact_zero() { return fa }
+            if op.tag() == syntax.BinOpKind.BinAdd.tag() && fb.is_finite_in(op_fmt)
+                && fa.is_non_nan && fa.iv.is_exact_zero() {
                 return fb
             }
             if fa.is_finite_in(op_fmt) && fb.is_finite_in(op_fmt) {
@@ -1046,6 +1239,22 @@ impl L0Verifier {
         FloatValFact.unknown(op_fmt)
     }
 
+}
+
+pure fn scrub_expr_effects_for_float_env(arena syntax.AstArena, eid syntax.ExprId, inout env L0Env) Bool {
+    let eff = summarize_expr_effects_with_tables(arena, eid, [], env.ext.non_inout_fns, env.ext.has_inout_fns)
+    if eff.has_unknown_node { return false }
+    var wi = 0
+    while wi < len(eff.writes) {
+        env.invalidate_var(eff.writes[wi])
+        wi = v_inc(wi)
+    }
+    var ci = 0
+    while ci < len(eff.call_arg_roots) {
+        env.invalidate_var(eff.call_arg_roots[ci])
+        ci = v_inc(ci)
+    }
+    true
 }
 
 pub pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, types TypeTable, name Text) syntax.TypeId {

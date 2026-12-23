@@ -429,7 +429,15 @@ impl L0Verifier {
                                                 } else {
                                                     ln.lhs
                                                 }
-                                                if self.expr_is_divisible_by(arena, target_eid, mod_d, env) {
+                                                if self.expr_is_divisible_by(arena, target_eid, mod_d, env)
+                                                    || verify_rem_divisible_expr(
+                                                    arena,
+                                                    ln.lhs,
+                                                    mod_d,
+                                                    env,
+                                                    ret_eid,
+                                                    allow_result
+                                                ) {
                                                     return Some(AtomicCheckRes.proved(
                                                             ProofTier.TierL0Interval,
                                                             "exact multiple modulo == 0",
@@ -742,46 +750,6 @@ impl L0Verifier {
                     }
                 }
                 None
-            }
-            None => None
-        }
-    }
-
-    /// For `e = ((numer) / d) * d` with `numer >= 0, d > 0`, returns `(numer - (d - 1), numer)`.
-    pub pure fn extract_div_mul_bounds(
-        inout self,
-        arena syntax.AstArena,
-        eid syntax.ExprId,
-        env L0Env,
-        types TypeTable
-    ) Option[(LinExpr, LinExpr)] {
-        let en = match arena_get_expr(arena, eid) {
-            Some(n) => n
-            None => { return None }
-        }
-        if en.kind.tag() != syntax.ExprKind.ExBinary.tag()
-            || en.bin_op.tag() != syntax.BinOpKind.BinMul.tag() {
-            return None
-        }
-        var q_eid = syntax.ExprId.none()
-        var d = 0
-        match eval_const_int_in_env(arena, en.rhs, env, 0) {
-            Some(c) => { if c > 0 { q_eid = en.lhs; d = c } }
-            None => match eval_const_int_in_env(arena, en.lhs, env, 0) {
-                Some(c) => { if c > 0 { q_eid = en.rhs; d = c } }
-                None => {}
-            }
-        }
-        if d <= 0 || !q_eid.is_some() {
-            return None
-        }
-        match self.extract_nonneg_div_numer(arena, q_eid, d, env, types) {
-            Some(numer_lin) => {
-                let dm1 = d - 1
-                match numer_lin.sub(LinExpr.constant(dm1)) {
-                    Some(lo_lin) => Some((lo_lin, numer_lin))
-                    None => None
-                }
             }
             None => None
         }

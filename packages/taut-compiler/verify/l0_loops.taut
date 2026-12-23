@@ -405,6 +405,9 @@ impl L0Verifier {
                         None => {}
                     }
                 } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && in_e.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+                    if !self.in_wrapping { seed_rem_binding(arena, name, in_e, env) }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && in_e.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
                     // Record `ModZeroFact` and alignment bounds `x <= ((x + d - 1) / d) * d <= x + d - 1`!
                     var mult_d = 0
@@ -1075,6 +1078,7 @@ impl L0Verifier {
                         rem_env = rem_env.join(rem_after_guard)
                     }
                     refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
+                    refine_env_float_cond(arena, arm.guard, true, [], [], arm_env)
                 }
                 let a_iv = self.eval_expr(arena, arm.body, arm_env, types, v_inc(depth))
                 self.active_var_names = saved_vn_arm

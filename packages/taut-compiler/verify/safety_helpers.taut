@@ -1,6 +1,7 @@
 // packages/taut-compiler/verify/safety_helpers.taut
 // Gate outcome-polarity condition helpers (`DEF-130`) and AST type/ident helpers.
 
+import std.ffi
 import std.text
 import taut_compiler.syntax
 
@@ -527,4 +528,772 @@ impl SafetyChecker {
         }
         types.lookup_named_type(tn.name)
     }
+}
+
+// ============================================================================
+// 7. Gate P3: Per-Function Verifiability Budget & Telemetry (`E0796`)
+// ============================================================================
+
+/// Per-function L0 proof count and L1/Z3 escalation budget telemetry (`Gate P3`).
+pub record FnVerifyMetric {
+    pub fn_name         Text
+    pub l0_proved       Int
+    pub l1_z3_queries   Int
+    pub max_z3_per_fn   Int
+    pub budget_exceeded Bool
+}
+
+/// Verification pipeline options (`max_z3_per_fn == 0` disables budget gating).
+pub record VerifyOptions {
+    pub strict_overflow Bool
+    pub max_z3_per_fn   Int
+}
+
+impl VerifyOptions {
+    pub pure fn default() VerifyOptions {
+        VerifyOptions { strict_overflow = false, max_z3_per_fn = 0 }
+    }
+
+    pub pure fn strict() VerifyOptions {
+        VerifyOptions { strict_overflow = true, max_z3_per_fn = 0 }
+    }
+
+    pub pure fn with_max_z3_per_fn(self, limit Int) VerifyOptions {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = if limit < 0 { 0 } else { limit }
+        }
+    }
+}
+
+impl VerifyReport {
+    pub pure fn fn_metrics(self) List[FnVerifyMetric] {
+        self.hir.fn_metrics
+    }
+
+    pub pure fn find_fn_metric(self, fn_name Text) Option[FnVerifyMetric] {
+        var i = 0
+        while i < len(self.hir.fn_metrics) {
+            if self.hir.fn_metrics[i].fn_name == fn_name {
+                return Some(self.hir.fn_metrics[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn total_z3_queries(self) Int {
+        var sum = 0
+        var i = 0
+        while i < len(self.hir.fn_metrics) {
+            let q = self.hir.fn_metrics[i].l1_z3_queries
+            if q > 0 && sum <= VERIFY_I64_MAX - q {
+                sum = sum + q
+            }
+            i = v_inc(i)
+        }
+        sum
+    }
+
+    pub pure fn max_fn_z3_queries(self) Int {
+        var mx = 0
+        var i = 0
+        while i < len(self.hir.fn_metrics) {
+            if self.hir.fn_metrics[i].l1_z3_queries > mx {
+                mx = self.hir.fn_metrics[i].l1_z3_queries
+            }
+            i = v_inc(i)
+        }
+        mx
+    }
+
+    pub pure fn has_budget_exceeded(self) Bool {
+        var i = 0
+        while i < len(self.hir.fn_metrics) {
+            if self.hir.fn_metrics[i].budget_exceeded {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
+/// Counts L1/Z3 escalations for a single function: unproved contract clauses (`clauses_unsupported`)
+/// plus non-clause safety obligations (`E0410`/`E0412`/`E0413`) emitted since `diag_start`.
+pub pure fn count_fn_z3_escalations(unsup_clauses Int, diags List[Diag], diag_start Int) Int {
+    var total = if unsup_clauses > 0 { unsup_clauses } else { 0 }
+    var i = if diag_start < 0 { 0 } else { diag_start }
+    while i < len(diags) {
+        let c = diags[i].code
+        if c.match(DiagCode.E0410 | DiagCode.E0412 | DiagCode.E0413) {
+            total = v_inc(total)
+        }
+        i = v_inc(i)
+    }
+    total
+}
+
+impl L0Verifier {
+    /// Records `FnVerifyMetric` for `qualified_fn` and fails closed with `E0796` if `max_z3_per_fn` is exceeded.
+    pub pure fn record_fn_verify_metric(
+        inout self,
+        qualified_fn Text,
+        fn_proof_start Int,
+        fn_diag_start Int,
+        fn_unsup_start Int,
+        sp syntax.Span
+    ) {
+        let fn_l0 = if len(self.proofs) >= fn_proof_start { len(self.proofs) - fn_proof_start } else { 0 }
+        let unsup = if self.clauses_unsupported >= fn_unsup_start {
+            self.clauses_unsupported - fn_unsup_start
+        } else {
+            0
+        }
+        let fn_z3 = count_fn_z3_escalations(unsup, self.diagnostics, fn_diag_start)
+        let exceeded = self.max_z3_per_fn > 0 && fn_z3 > self.max_z3_per_fn
+        self.fn_metrics.push(FnVerifyMetric {
+                fn_name = qualified_fn
+                l0_proved = fn_l0
+                l1_z3_queries = fn_z3
+                max_z3_per_fn = self.max_z3_per_fn
+                budget_exceeded = exceeded
+        })
+        if exceeded {
+            self.add_diag(
+                DiagCode.E0796,
+                "VerifiabilityBudgetExceeded: function `" ++ qualified_fn ++ "` required "
+                ++ text.from_int(fn_z3) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                ++ text.from_int(self.max_z3_per_fn),
+                "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
+                sp
+            )
+        }
+    }
+}
+
+// ============================================================================
+// 8. Gate P1: Compile-Time `@mem.no_cow` Static Zero-CoW Hot-Path Gate (`E0860`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CowUniqState {
+    CowScalar      = 0
+    CowUniqueOwned = 1
+    CowUniqueInout = 2
+    CowSharedParam = 3
+    CowSharedAlias = 4
+}
+
+impl CowUniqState {
+    pub pure fn is_unique(self) Bool {
+        match self {
+            CowUniqueOwned | CowUniqueInout => true
+            CowScalar | CowSharedParam | CowSharedAlias => false
+        }
+    }
+
+    pub pure fn is_shared(self) Bool {
+        match self {
+            CowSharedParam | CowSharedAlias => true
+            CowScalar | CowUniqueOwned | CowUniqueInout => false
+        }
+    }
+
+    /// Conservative lattice join across control-flow merges (any sharing dominates uniqueness).
+    pub pure fn join(self, other CowUniqState) CowUniqState {
+        if self.tag() == CowUniqState.CowSharedAlias.tag() || other.tag() == CowUniqState.CowSharedAlias.tag() {
+            CowUniqState.CowSharedAlias
+        } else if self.tag() == CowUniqState.CowSharedParam.tag() || other.tag() == CowUniqState.CowSharedParam.tag() {
+            CowUniqState.CowSharedParam
+        } else if self.tag() == CowUniqState.CowUniqueInout.tag() || other.tag() == CowUniqState.CowUniqueInout.tag() {
+            CowUniqState.CowUniqueInout
+        } else if self.tag() == CowUniqState.CowUniqueOwned.tag() || other.tag() == CowUniqState.CowUniqueOwned.tag() {
+            CowUniqState.CowUniqueOwned
+        } else {
+            CowUniqState.CowScalar
+        }
+    }
+}
+
+pub record CowBinding {
+    pub name   Text
+    pub state  CowUniqState
+    pub is_cow Bool
+}
+
+pub record CowCalleeInfo {
+    pub fn_name       Text
+    pub owner_type    Text
+    pub short_name    Text
+    pub is_no_cow     Bool
+    pub param_names   List[Text]
+    pub inout_flags   List[Bool]
+    pub cow_flags     List[Bool]
+    pub self_is_inout Bool
+    pub ret_is_cow    Bool
+}
+
+pub record CowEnv {
+    pub vars     List[CowBinding]
+    pub diverged Bool
+}
+
+impl CowEnv {
+    pub pure fn new() CowEnv {
+        CowEnv { vars = [], diverged = false }
+    }
+
+    pub pure fn clone_env(self) CowEnv {
+        var vs List[CowBinding] = []
+        var i = 0
+        while i < len(self.vars) {
+            vs.push(self.vars[i])
+            i = v_inc(i)
+        }
+        CowEnv { vars = vs, diverged = self.diverged }
+    }
+
+    pub pure fn find_idx(self, name Text) Int {
+        var i = len(self.vars)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.vars[idx].name == name {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+
+    pub pure fn get_state(self, name Text) CowUniqState {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.vars) { self.vars[idx].state } else { CowUniqState.CowScalar }
+    }
+
+    pub pure fn is_cow_var(self, name Text) Bool {
+        let idx = self.find_idx(name)
+        idx >= 0 && idx < len(self.vars) && self.vars[idx].is_cow
+    }
+
+    pub pure fn bind_var(inout self, name Text, state CowUniqState, is_cow Bool) {
+        if name.is_empty() { return }
+        self.vars.push(CowBinding { name = name, state = state, is_cow = is_cow })
+    }
+
+    pub pure fn set_var(inout self, name Text, state CowUniqState, is_cow Bool) {
+        if name.is_empty() { return }
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.vars) {
+            self.vars[idx] = CowBinding { name = name, state = state, is_cow = is_cow }
+        } else {
+            self.vars.push(CowBinding { name = name, state = state, is_cow = is_cow })
+        }
+    }
+
+    pub pure fn mark_aliased(inout self, name Text) {
+        if name.is_empty() { return }
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.vars) && self.vars[idx].is_cow {
+            self.vars[idx] = CowBinding { name = name, state = CowUniqState.CowSharedAlias, is_cow = true }
+        }
+    }
+
+    pub pure fn join(self, other CowEnv, base_count Int) CowEnv {
+        if self.diverged && other.diverged {
+            var d = self.clone_env()
+            d.diverged = true
+            return d
+        }
+        if self.diverged { return other.clone_env() }
+        if other.diverged { return self.clone_env() }
+        var out List[CowBinding] = []
+        var i = 0
+        while i < base_count && i < len(self.vars) {
+            let b = self.vars[i]
+            let st_o = other.get_state(b.name)
+            let cow_o = other.is_cow_var(b.name)
+            let is_c = b.is_cow || cow_o
+            out.push(CowBinding { name = b.name, state = b.state.join(st_o), is_cow = is_c })
+            i = v_inc(i)
+        }
+        CowEnv { vars = out, diverged = false }
+    }
+}
+
+pub record NoCowChecker {
+    pub diagnostics List[Diag]
+    pub callees     List[CowCalleeInfo]
+}
+
+impl NoCowChecker {
+    pub pure fn new() NoCowChecker {
+        NoCowChecker { diagnostics = [], callees = [] }
+    }
+
+    pure fn add_e0860(inout self, msg Text, hint Text, sp syntax.Span) {
+        self.diagnostics.push(Diag.new(DiagCode.E0860, msg, hint, sp))
+    }
+
+    /// Runs static `@mem.no_cow` uniqueness & cross-function `inout` propagation checks over `prog`.
+    pub pure fn check_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode, hir VerifiedHir) {
+        self.collect_callees(arena, prog, hir.types)
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.check_fn_decl(arena, d, hir, "")
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = nocow_impl_owner(arena, d)
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.check_fn_decl(arena, md, hir, owner)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn collect_callees(inout self, arena syntax.AstArena, prog syntax.ProgramNode, types TypeTable) {
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.register_callee(arena, d, "", types)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = nocow_impl_owner(arena, d)
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.register_callee(arena, md, owner, types)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn register_callee(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        owner Text,
+        types TypeTable
+    ) {
+        let qn = if owner.is_empty() { d.name } else { owner ++ "." ++ d.name }
+        let is_nc = attrs_has(d.attrs, "mem.no_cow")
+        var pnames List[Text] = []
+        var inouts List[Bool] = []
+        var cows List[Bool] = []
+        var self_io = false
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            if p.name == "self" {
+                self_io = p.is_inout
+            } else {
+                pnames.push(p.name)
+                inouts.push(p.is_inout)
+                cows.push(nocow_ast_ty_is_cow(arena, p.ty, types, 0))
+            }
+            pi = v_inc(pi)
+        }
+        let ret_cow = nocow_ast_ty_is_cow(arena, d.ret_ty, types, 0)
+        self.callees.push(CowCalleeInfo {
+                fn_name = qn
+                owner_type = owner
+                short_name = d.name
+                is_no_cow = is_nc
+                param_names = pnames
+                inout_flags = inouts
+                cow_flags = cows
+                self_is_inout = self_io
+                ret_is_cow = ret_cow
+        })
+    }
+
+    pure fn find_free_callee(self, name Text) Option[CowCalleeInfo] {
+        var i = 0
+        while i < len(self.callees) {
+            if self.callees[i].owner_type.is_empty() && self.callees[i].short_name == name {
+                return Some(self.callees[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_method_callee(self, mname Text) Option[CowCalleeInfo] {
+        var i = 0
+        while i < len(self.callees) {
+            if !self.callees[i].owner_type.is_empty() && self.callees[i].short_name == mname {
+                return Some(self.callees[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn check_fn_decl(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        hir VerifiedHir,
+        owner Text
+    ) {
+        if len(d.body) == 0 || d.is_ghost || d.is_proof {
+            return
+        }
+        let in_no_cow = attrs_has(d.attrs, "mem.no_cow")
+        var env = CowEnv.new()
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            let p_cow = if p.name == "self" && !owner.is_empty() {
+                nocow_named_ty_is_cow(owner, hir.types, 0)
+            } else {
+                nocow_ast_ty_is_cow(arena, p.ty, hir.types, 0)
+            }
+            let st = if !p_cow {
+                CowUniqState.CowScalar
+            } else if p.is_inout {
+                CowUniqState.CowUniqueInout
+            } else {
+                CowUniqState.CowSharedParam
+            }
+            env.bind_var(p.name, st, p_cow)
+            pi = v_inc(pi)
+        }
+        self.check_stmts(arena, d.body, hir, env, in_no_cow, true, 0)
+    }
+
+    pure fn check_stmts(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        hir VerifiedHir,
+        inout env CowEnv,
+        in_no_cow Bool,
+        emit Bool,
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH { return }
+        var i = 0
+        while i < len(stmts) {
+            if env.diverged { return }
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(sn) => { self.check_stmt(arena, sn, hir, env, in_no_cow, emit, v_inc(depth)) }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn check_stmt(
+        inout self,
+        arena syntax.AstArena,
+        sn syntax.StmtNode,
+        hir VerifiedHir,
+        inout env CowEnv,
+        in_no_cow Bool,
+        emit Bool,
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH { return }
+        match sn.kind {
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert
+                | syntax.StmtKind.StDecl => {}
+            syntax.StmtKind.StPhase => {
+                self.check_stmts(arena, sn.body, hir, env, in_no_cow, emit, v_inc(depth))
+            }
+            syntax.StmtKind.StDefer => {
+                self.check_stmts(arena, sn.body, hir, env, in_no_cow, emit, v_inc(depth))
+                if sn.expr.is_some() { self.check_expr(arena, sn.expr, hir, env, in_no_cow, emit, v_inc(depth)) }
+            }
+            syntax.StmtKind.StBreak | syntax.StmtKind.StContinue => {
+                env.diverged = true
+            }
+            syntax.StmtKind.StReturn => {
+                if sn.expr.is_some() {
+                    self.check_expr(arena, sn.expr, hir, env, in_no_cow, emit, v_inc(depth))
+                }
+                env.diverged = true
+            }
+            syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard => {
+                if sn.expr.is_some() {
+                    self.check_expr(arena, sn.expr, hir, env, in_no_cow, emit, v_inc(depth))
+                }
+            }
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                let ann_cow = nocow_ast_ty_is_cow(arena, sn.ty, hir.types, 0)
+                if sn.expr.is_some() {
+                    self.check_expr(arena, sn.expr, hir, env, in_no_cow, emit, v_inc(depth))
+                    let (st, is_c) = self.eval_value_state(arena, sn.expr, ann_cow, hir, env, v_inc(depth))
+                    env.bind_var(sn.name, st, is_c)
+                } else {
+                    env.bind_var(sn.name, CowUniqState.CowScalar, ann_cow)
+                }
+            }
+            syntax.StmtKind.StAssign => {
+                self.check_assign(arena, sn, hir, env, in_no_cow, emit, v_inc(depth))
+            }
+            syntax.StmtKind.StWhile => {
+                // 2-pass fixed point: Pass 0 propagates loop-carried aliasing; Pass 1 checks mutations & emits E0860.
+                let base_n = len(env.vars)
+                var pass = 0
+                while pass < 2 {
+                    let p_emit = emit && pass == 1
+                    if sn.expr.is_some() {
+                        self.check_expr(arena, sn.expr, hir, env, in_no_cow, p_emit, v_inc(depth))
+                    }
+                    var body_env = env.clone_env()
+                    self.check_stmts(arena, sn.body, hir, body_env, in_no_cow, p_emit, v_inc(depth))
+                    env = env.join(body_env, base_n)
+                    pass = v_inc(pass)
+                }
+            }
+            syntax.StmtKind.StFor => {
+                if sn.expr.is_some() {
+                    self.check_expr(arena, sn.expr, hir, env, in_no_cow, emit, v_inc(depth))
+                }
+                let iter_root = if sn.expr.is_some() { nocow_expr_root(arena, sn.expr) } else { "" }
+                let base_n = len(env.vars)
+                var pass = 0
+                while pass < 2 {
+                    let p_emit = emit && pass == 1
+                    var body_env = env.clone_env()
+                    if !iter_root.is_empty() && body_env.is_cow_var(iter_root) {
+                        body_env.mark_aliased(iter_root)
+                    }
+                    body_env.bind_var(sn.name, CowUniqState.CowScalar, false)
+                    self.check_stmts(arena, sn.body, hir, body_env, in_no_cow, p_emit, v_inc(depth))
+                    env = env.join(body_env, base_n)
+                    pass = v_inc(pass)
+                }
+            }
+        }
+    }
+
+    pure fn check_assign(
+        inout self,
+        arena syntax.AstArena,
+        sn syntax.StmtNode,
+        hir VerifiedHir,
+        inout env CowEnv,
+        in_no_cow Bool,
+        emit Bool,
+        depth Int
+    ) {
+        if sn.expr.is_some() {
+            self.check_expr(arena, sn.expr, hir, env, in_no_cow, emit, v_inc(depth))
+        }
+        let lhs_n = match arena_get_expr(arena, sn.lhs) { Some(n) => n, None => { return } }
+        if lhs_n.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            self.check_index_subexprs(arena, sn.lhs, hir, env, in_no_cow, emit, v_inc(depth))
+            let root = nocow_expr_root(arena, sn.lhs)
+            if in_no_cow && emit && !root.is_empty() && env.get_state(root).is_shared() {
+                self.add_e0860(
+                    "potential CoW clone on shared value `" ++ root ++ "` inside `@mem.no_cow` (index mutation)",
+                    "mutate only freshly owned locals or uniquely owned `inout` parameters without live aliases",
+                    sn.span
+                )
+            }
+            if sn.expr.is_some() { self.mark_expr_cow_copied(arena, sn.expr, env) }
+            return
+        }
+        if lhs_n.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let root = nocow_expr_root(arena, sn.lhs)
+            if in_no_cow && emit && !root.is_empty() && env.is_cow_var(root) && env.get_state(root).is_shared() {
+                self.add_e0860(
+                    "potential CoW clone on shared value `" ++ root ++ "` inside `@mem.no_cow` (field mutation)",
+                    "pass `" ++ root ++ "` as uniquely owned `inout` or avoid aliasing before mutating",
+                    sn.span
+                )
+            }
+            if sn.expr.is_some() {
+                let rhs_root = nocow_expr_root(arena, sn.expr)
+                if !rhs_root.is_empty() && rhs_root != root {
+                    self.mark_expr_cow_copied(arena, sn.expr, env)
+                }
+            }
+            return
+        }
+        if lhs_n.kind.tag() == syntax.ExprKind.ExIdent.tag() && sn.expr.is_some() {
+            let vname = lhs_n.text
+            if nocow_is_self_mutating_proc_call(arena, sn.expr, vname) {
+                return
+            }
+            let was_cow = env.is_cow_var(vname)
+            let (st, is_c) = self.eval_value_state(arena, sn.expr, was_cow, hir, env, v_inc(depth))
+            env.set_var(vname, st, is_c)
+        }
+    }
+
+    pure fn check_index_subexprs(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        hir VerifiedHir,
+        inout env CowEnv,
+        in_no_cow Bool,
+        emit Bool,
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH { return }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    if en.rhs.is_some() { self.check_expr(arena, en.rhs, hir, env, in_no_cow, emit, v_inc(depth)) }
+                    self.check_index_subexprs(arena, en.lhs, hir, env, in_no_cow, emit, v_inc(depth))
+                }
+            }
+            None => {}
+        }
+    }
+
+    pure fn mark_expr_cow_copied(self, arena syntax.AstArena, eid syntax.ExprId, inout env CowEnv) {
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.is_cow_var(en.text) {
+                    env.mark_aliased(en.text)
+                } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    let rt = nocow_expr_root(arena, eid)
+                    if !rt.is_empty() && env.is_cow_var(rt) {
+                        env.mark_aliased(rt)
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    pure fn eval_value_state(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        ann_cow Bool,
+        hir VerifiedHir,
+        inout env CowEnv,
+        depth Int
+    ) (CowUniqState, Bool) {
+        if depth > 24 || !eid.is_some() {
+            return if ann_cow { (CowUniqState.CowSharedAlias, true) } else { (CowUniqState.CowScalar, false) }
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return (CowUniqState.CowScalar, false) }
+        }
+        if en.kind.match(syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat) {
+            return (CowUniqState.CowUniqueOwned, true)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+            let rcow = ann_cow || nocow_named_ty_is_cow(en.text, hir.types, 0)
+            return if rcow { (CowUniqState.CowUniqueOwned, true) } else { (CowUniqState.CowScalar, false) }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            if env.is_cow_var(en.text) {
+                env.mark_aliased(en.text)
+                return (CowUniqState.CowSharedAlias, true)
+            }
+            return (CowUniqState.CowScalar, false)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let rt = nocow_expr_root(arena, eid)
+            let field_is_cow = ann_cow || nocow_field_is_cow(arena, en, hir.types)
+            if field_is_cow && !rt.is_empty() {
+                env.mark_aliased(rt)
+                return (CowUniqState.CowSharedAlias, true)
+            }
+            return (CowUniqState.CowScalar, false)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            if ann_cow {
+                let rt = nocow_expr_root(arena, eid)
+                if !rt.is_empty() { env.mark_aliased(rt) }
+                return (CowUniqState.CowSharedAlias, true)
+            }
+            return (CowUniqState.CowScalar, false)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            if nocow_is_fresh_ctor_method(arena, en) {
+                return (CowUniqState.CowUniqueOwned, true)
+            }
+            match self.find_method_callee(en.text) {
+                Some(mc) => if mc.ret_is_cow { return (CowUniqState.CowUniqueOwned, true) }
+                None => {}
+            }
+            return if ann_cow { (CowUniqState.CowUniqueOwned, true) } else { (CowUniqState.CowScalar, false) }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            let cname = nocow_call_name(arena, en.lhs)
+            if cname.match("Some" | "Ok" | "Err") {
+                if len(en.args) == 1 {
+                    let (ist, icow) = self.eval_value_state(arena, en.args[0], ann_cow, hir, env, v_inc(depth))
+                    return (ist, icow)
+                }
+                return (CowUniqState.CowScalar, false)
+            }
+            if nocow_is_fresh_ctor_fn(cname) {
+                return (CowUniqState.CowUniqueOwned, true)
+            }
+            match self.find_free_callee(cname) {
+                Some(fc) => if fc.ret_is_cow { return (CowUniqState.CowUniqueOwned, true) }
+                None => {}
+            }
+            return if ann_cow { (CowUniqState.CowUniqueOwned, true) } else { (CowUniqState.CowScalar, false) }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            var res_st = CowUniqState.CowScalar
+            var res_cow = ann_cow
+            if len(en.stmts) > 0 {
+                match arena_get_stmt(arena, en.stmts[v_dec(len(en.stmts))]) {
+                    Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        let (s1, c1) = self.eval_value_state(arena, ts.expr, ann_cow, hir, env, v_inc(depth))
+                        res_st = res_st.join(s1)
+                        res_cow = res_cow || c1
+                    }
+                    None => {}
+                }
+            }
+            if en.rhs.is_some() {
+                let (s2, c2) = self.eval_value_state(arena, en.rhs, ann_cow, hir, env, v_inc(depth))
+                res_st = res_st.join(s2)
+                res_cow = res_cow || c2
+            }
+            return (res_st, res_cow)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) > 0 {
+            match arena_get_stmt(arena, en.stmts[v_dec(len(en.stmts))]) {
+                Some(ls) => if ls.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    return self.eval_value_state(arena, ls.expr, ann_cow, hir, env, v_inc(depth))
+                }
+                None => {}
+            }
+        }
+        if ann_cow { (CowUniqState.CowUniqueOwned, true) } else { (CowUniqState.CowScalar, false) }
+    }
+
 }

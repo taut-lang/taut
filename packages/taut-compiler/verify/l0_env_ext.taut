@@ -15,6 +15,7 @@ pub record AssumedDisj {
     pub polarity    Bool
     pub subst_names List[Text]
     pub subst_exprs List[syntax.ExprId]
+    pub self_var    Text
     pub vars        List[Text]
     pub has_unknown Bool
 }
@@ -91,6 +92,7 @@ pub record L0EnvExt {
     pub views              ContainerViewState
     pub span_snaps         SpanSnapshotState
     pub floats             FloatFactState
+    pub rems               RemFactState
 }
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
@@ -178,7 +180,8 @@ pure fn text_list_hits_key(vars List[Text], target Text) Bool {
 }
 
 pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
-    if a.has_unknown || b.has_unknown || a.expr.raw() != b.expr.raw() || a.polarity != b.polarity {
+    if a.has_unknown || b.has_unknown || a.expr.raw() != b.expr.raw() || a.polarity != b.polarity
+        || a.self_var != b.self_var {
         return false
     }
     if len(a.subst_names) != len(b.subst_names) || len(a.subst_exprs) != len(b.subst_exprs)
@@ -187,23 +190,17 @@ pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
     }
     var i = 0
     while i < len(a.subst_names) {
-        if a.subst_names[i] != b.subst_names[i] {
-            return false
-        }
+        if a.subst_names[i] != b.subst_names[i] { return false }
         i = v_inc(i)
     }
     var j = 0
     while j < len(a.subst_exprs) {
-        if a.subst_exprs[j].raw() != b.subst_exprs[j].raw() {
-            return false
-        }
+        if a.subst_exprs[j].raw() != b.subst_exprs[j].raw() { return false }
         j = v_inc(j)
     }
     var k = 0
     while k < len(a.vars) {
-        if a.vars[k] != b.vars[k] {
-            return false
-        }
+        if a.vars[k] != b.vars[k] { return false }
         k = v_inc(k)
     }
     true
@@ -288,6 +285,7 @@ impl L0EnvExt {
             views = ContainerViewState.new()
             span_snaps = SpanSnapshotState.new()
             floats = FloatFactState.new()
+            rems = RemFactState.new()
         }
     }
 
@@ -298,11 +296,15 @@ impl L0EnvExt {
             || len(self.elem_eq_facts) > 0 || len(self.elem_ne_witnesses) > 0
             || len(self.lin_le_facts) > 0 || len(self.local_rel_le) > 0
             || len(self.local_sym_lin) > 0 || self.views.has_any() || self.span_snaps.has_any()
-            || self.floats.has_any()
+            || self.floats.has_any() || self.rems.has_any()
     }
 
     pub pure fn clone_ext(self) L0EnvExt {
         self
+    }
+
+    pub pure fn clear_floats_nested(inout self, target Text) {
+        self.floats.clear_for_key(target, false, true)
     }
 
     /// Atomically scrubs EVERY extended fact mentioning `target` (or nested under `target`).
@@ -319,6 +321,7 @@ impl L0EnvExt {
         self.views.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
         self.span_snaps.clear_for_key(target, reset_own_binding, reset_nested)
         self.floats.clear_for_key(target, reset_own_binding, reset_nested)
+        self.rems.clear_for_key(target, reset_own_binding, reset_nested)
         let dot_pfx = target ++ "."
         let brk_pfx = target ++ "["
         if len(self.assumed_disjs) > 0 {
@@ -495,6 +498,7 @@ impl L0EnvExt {
         let joined_views = self.views.join(other.views, mutated)
         let joined_snaps = self.span_snaps.join(other.span_snaps, mutated)
         let joined_floats = self.floats.join(other.floats, mutated)
+        let joined_rems = self.rems.join(other.rems, mutated)
         if !self.has_any_facts() || !other.has_any_facts() {
             var out = L0EnvExt.new()
             out.nominal_from_types = joined_nfts
@@ -509,6 +513,7 @@ impl L0EnvExt {
             out.views = joined_views
             out.span_snaps = joined_snaps
             out.floats = joined_floats
+            out.rems = joined_rems
             return out
         }
         var ads List[AssumedDisj] = []
@@ -737,33 +742,22 @@ impl L0EnvExt {
             views = joined_views
             span_snaps = joined_snaps
             floats = joined_floats
+            rems = joined_rems
         }
     }
 }
 
 impl L0Env {
     pub pure fn add_assumed_disj_pol(inout self, arena syntax.AstArena, eid syntax.ExprId, pol Bool) {
-        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 {
-            return
-        }
+        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 { return }
         var vars List[Text] = []
-        let unk = collect_expr_var_deps(arena, eid, vars, 0)
-        if unk {
-            return
-        }
+        if collect_expr_var_deps(arena, eid, vars, 0) { return }
         let cand = AssumedDisj {
-            expr = eid
-            polarity = pol
-            subst_names = []
-            subst_exprs = []
-            vars = vars
-            has_unknown = false
+            expr = eid, polarity = pol, subst_names = [], subst_exprs = [], self_var = "", vars = vars, has_unknown = false
         }
         var i = 0
         while i < len(self.ext.assumed_disjs) {
-            if assumed_disj_eq(self.ext.assumed_disjs[i], cand) {
-                return
-            }
+            if assumed_disj_eq(self.ext.assumed_disjs[i], cand) { return }
             i = v_inc(i)
         }
         self.ext.assumed_disjs.push(cand)
@@ -781,23 +775,16 @@ impl L0Env {
         subst_names List[Text],
         subst_exprs List[syntax.ExprId]
     ) {
-        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 || len(subst_names) != len(subst_exprs) {
-            return
-        }
+        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 || len(subst_names) != len(subst_exprs) { return }
         var body_vars List[Text] = []
-        if collect_expr_var_deps(arena, eid, body_vars, 0) {
-            return
-        }
+        if collect_expr_var_deps(arena, eid, body_vars, 0) { return }
         var vars List[Text] = []
         var unk = false
         var ai = 0
         while ai < len(subst_exprs) {
-            if collect_expr_var_deps(arena, subst_exprs[ai], vars, 0) {
-                unk = true
-            }
+            if collect_expr_var_deps(arena, subst_exprs[ai], vars, 0) { unk = true }
             ai = v_inc(ai)
         }
-        // Also collect dependencies of ANY unsubstituted free variables referenced in `eid`.
         var bi = 0
         while bi < len(body_vars) {
             let bv = body_vars[bi]
@@ -810,18 +797,11 @@ impl L0Env {
         }
         if !unk {
             let cand = AssumedDisj {
-                expr = eid
-                polarity = pol
-                subst_names = subst_names
-                subst_exprs = subst_exprs
-                vars = vars
-                has_unknown = false
+                expr = eid, polarity = pol, subst_names = subst_names, subst_exprs = subst_exprs, self_var = "", vars = vars, has_unknown = false
             }
             var di = 0
             while di < len(self.ext.assumed_disjs) {
-                if assumed_disj_eq(self.ext.assumed_disjs[di], cand) {
-                    return
-                }
+                if assumed_disj_eq(self.ext.assumed_disjs[di], cand) { return }
                 di = v_inc(di)
             }
             self.ext.assumed_disjs.push(cand)
@@ -839,11 +819,16 @@ impl L0Env {
     }
 
     pub pure fn add_lin_le_fact(inout self, lin LinExpr) {
-        if len(lin.terms) == 0 || len(self.ext.lin_le_facts) >= 16 {
+        if len(lin.terms) == 0 {
+            if lin.const_val > 0 { self.unreachable = true }
             return
         }
         var i = 0
         while i < len(self.ext.lin_le_facts) {
+            match self.ext.lin_le_facts[i].lin.add(lin) {
+                Some(s) => { if s.is_const() && s.const_val > 0 { self.unreachable = true; return } }
+                None => {}
+            }
             match self.ext.lin_le_facts[i].lin.sub(lin) {
                 Some(d) => {
                     if d.is_const() {
@@ -857,10 +842,12 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        self.ext.lin_le_facts.push(LinLeFact { lin = lin })
+        if len(self.ext.lin_le_facts) < 24 {
+            self.ext.lin_le_facts.push(LinLeFact { lin = lin })
+        }
     }
 
-    /// Returns `true` iff some stored `fact <= 0` implies `diff <= 0` (i.e. `diff - fact` is a constant `<= 0`).
+    /// Returns `true` iff some stored `fact <= 0` (or scaled `rel_le`) implies `diff <= 0`.
     pub pure fn proves_lin_le_via_facts(self, diff LinExpr) Bool {
         var i = 0
         while i < len(self.ext.lin_le_facts) {
@@ -874,7 +861,12 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        false
+        diff.proves_scaled_rel_le_in_env(self)
+    }
+
+    pub pure fn proves_lin_eq_zero_via_facts(self, diff LinExpr) Bool {
+        if !self.proves_lin_le_via_facts(diff) { return false }
+        match diff.neg() { Some(nd) => self.proves_lin_le_via_facts(nd), None => false }
     }
 
     /// Records a point-in-time difference bound `lhs - rhs <= max_diff` even for variables mutated earlier
