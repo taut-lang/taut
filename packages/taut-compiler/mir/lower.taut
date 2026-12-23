@@ -640,6 +640,9 @@ impl AstLowerer {
             }
             return MirType.enum_of(tn.name, inner_key)
         }
+        if (tn.name == "Map" || tn.name.ends_with(".Map")) && len(tn.args) == 2 {
+            return self.resolve_map_type_node(tn)
+        }
         match self.try_resolve_ptr_or_span_type_node(tn) { Some(pt) => { return pt }, None => {} }
         match self.try_resolve_alg_type_node(tn) { Some(at) => { return at }, None => {} }
         self.resolve_type_name(tn.name)

@@ -7,23 +7,66 @@ import std.text
 import taut_compiler.syntax
 
 pub record StdShimNeeds {
-    pub io      Bool
-    pub args    Bool
-    pub env     Bool
-    pub fs      Bool
-    pub process Bool
-    pub crypto  Bool
-    pub json    Bool
-    pub time    Bool
+    pub io          Bool
+    pub args        Bool
+    pub env         Bool
+    pub fs          Bool
+    pub process     Bool
+    pub crypto      Bool
+    pub json        Bool
+    pub time        Bool
+    pub collections Bool
 }
 
 impl StdShimNeeds {
     pub pure fn any(self) Bool {
         self.io || self.args || self.env || self.fs || self.process || self.crypto || self.json || self.time
+            || self.collections
     }
 }
 
 impl AstLowerer {
+    /// Resolves `collections.Map[K, V]` / `Map[K, V]` retaining `V`'s `MirType` key in `elem_name`.
+    pub pure fn resolve_map_type_node(self, tn syntax.TypeNode) MirType {
+        let vty = if len(tn.args) >= 2 { self.resolve_type_id(tn.args[1]) } else { MirType.int64() }
+        var mty = MirType.record_ty("Map", 3)
+        mty.elem_name = AstLowerer.mir_type_key(vty)
+        mty
+    }
+
+    /// Dispatches `Map` methods to RC-safe scalar (`_i`) vs heap-pointer (`_p`) shim variants.
+    pub pure fn resolve_place_or_map_method(self, recv_ty MirType, method Text) Result[Text, Text] {
+        if recv_ty.name == "Map" && self.module.find_func("Map__get_i") >= 0 {
+            let is_rc = !recv_ty.elem_name.is_empty() && self.resolve_type_name(recv_ty.elem_name).is_rc_managed()
+            if method == "get" {
+                return Ok(if is_rc { "Map__get_p" } else { "Map__get_i" })
+            }
+            if method == "set" || method == "insert" {
+                return Ok(if is_rc { "Map__set_p" } else { "Map__set_i" })
+            }
+            if method == "values" {
+                return Ok(if is_rc { "Map__values_p" } else { "Map__values_i" })
+            }
+        }
+        self.find_method_func(recv_ty.name, method)
+    }
+
+    /// Refines `Map__get_{i,p}` / `Map__values_{i,p}` call result `MirType` to `Option[V]` / `List[V]`.
+    pub pure fn refine_map_call_result_ty(inout self, dst MirValId, recv_ty MirType, callee Text) {
+        if recv_ty.name != "Map" || recv_ty.elem_name.is_empty() {
+            return
+        }
+        let idx = dst.raw()
+        if idx < 0 || idx >= len(self.val_tys) {
+            return
+        }
+        if callee == "Map__get_i" || callee == "Map__get_p" {
+            self.val_tys[idx] = MirType.enum_of("Option", recv_ty.elem_name)
+        } else if callee == "Map__values_i" || callee == "Map__values_p" {
+            self.val_tys[idx] = MirType.list_of(recv_ty.elem_name)
+        }
+    }
+
     /// Scans top-level `DkImport` declarations to detect which `std.*` runtime shims are required.
     pub pure fn detect_std_shim_needs(self, decls List[syntax.DeclId]) StdShimNeeds {
         var n_io = false
@@ -34,6 +77,7 @@ impl AstLowerer {
         var n_cryp = false
         var n_json = false
         var n_time = false
+        var n_coll = false
         var i = 0
         while i < len(decls) {
             let did = decls[i]
@@ -50,6 +94,9 @@ impl AstLowerer {
                         else if d.name == "std.crypto" { n_cryp = true }
                         else if d.name == "std.encoding.json" { n_json = true }
                         else if d.name == "std.time" { n_time = true }
+                        else if d.name == "std.collections" || d.name.starts_with("std.collections.") {
+                            n_coll = true
+                        }
                     }
                 }
             }
@@ -64,6 +111,7 @@ impl AstLowerer {
             crypto = n_cryp
             json = n_json
             time = n_time
+            collections = n_coll
         }
     }
 
@@ -72,6 +120,9 @@ impl AstLowerer {
         let b = text.TextBuilder.new()
         if needs.io || needs.fs {
             b.push("extern \"C\" { fn __mir_os_write_fd(fd Int, s Text) Int }\n")
+        }
+        if needs.fs || needs.process {
+            b.push("extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int }\n")
         }
         if needs.io {
             b.push(std_shim_io_src())
@@ -96,6 +147,9 @@ impl AstLowerer {
         }
         if needs.json {
             b.push(std_shim_json_src())
+        }
+        if needs.collections {
+            b.push(std_shim_collections_src())
         }
         b.finish()
     }
@@ -165,7 +219,9 @@ impl AstLowerer {
 }
 
 pure fn builtin_text_helpers_src() Text {
-    "pure fn __text_eq_at(s Text, off Int, needle Text, nlen Int) Bool {\n"
+    let b = text.TextBuilder.new()
+    b.push(
+        "pure fn __text_eq_at(s Text, off Int, needle Text, nlen Int) Bool {\n"
         ++ "    var k = 0\n"
         ++ "    while k < nlen {\n"
         ++ "        if s.byte_at(off + k) != needle.byte_at(k) { return false }\n"
@@ -219,7 +275,9 @@ pure fn builtin_text_helpers_src() Text {
         ++ "        }\n"
         ++ "        if hi == n { self } else if hi <= 0 { \"\" } else { self.slice(0, hi) }\n"
         ++ "    }\n"
-        ++ "    pub pure fn parse_int(self) Result[Int, Text] {\n"
+    )
+    b.push(
+        "    pub pure fn parse_int(self) Result[Int, Text] {\n"
         ++ "        let s = self.trim()\n"
         ++ "        let n = s.len()\n"
         ++ "        if n == 0 { return Err(\"empty integer string\") }\n"
@@ -274,7 +332,9 @@ pure fn builtin_text_helpers_src() Text {
         ++ "    pub pure fn strip_suffix(self, sfx Text) Option[Text] {\n"
         ++ "        if self.ends_with(sfx) { Some(self.slice(0, self.len() - sfx.len())) } else { None }\n"
         ++ "    }\n"
-        ++ "    pub pure fn split(self, sep Text) List[Text] {\n"
+    )
+    b.push(
+        "    pub pure fn split(self, sep Text) List[Text] {\n"
         ++ "        let slen = self.len()\n"
         ++ "        let dlen = sep.len()\n"
         ++ "        if dlen == 0 { return [self] }\n"
@@ -335,6 +395,8 @@ pure fn builtin_text_helpers_src() Text {
         ++ "        b.finish()\n"
         ++ "    }\n"
         ++ "}\n"
+    )
+    b.finish()
 }
 
 pure fn std_shim_io_src() Text {
@@ -535,14 +597,30 @@ pure fn std_shim_fs_src() Text {
         ++ "        }\n"
         ++ "        Ok(data.len())\n"
         ++ "    }\n"
+        ++ "    pub fn mkdirat(dirfd Int, path Text, mode Int) Result[Int, FsError] {\n"
+        ++ "        if __mir_os_mkdir(path) { Ok(0) } else { Err(FsError.IoFailure(\"mkdirat failed: \" ++ path)) }\n"
+        ++ "    }\n"
+        ++ "    pub fn remove_dir_all(path Text) Bool {\n"
+        ++ "        if path.is_empty() || path == \"/\" { return false }\n"
+        ++ "        var out_s = \"\"\n"
+        ++ "        var err_s = \"\"\n"
+        ++ "        __mir_os_spawn_capture(\"rm\", [\"-rf\", path], out_s, err_s) == 0\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub const AT_FDCWD Int = -100\n"
+        ++ "pub record OsFs { dummy Int }\n"
+        ++ "impl OsFs {\n"
+        ++ "    pub fn read(path Text) Result[Text, FsError] { fs.read(path) }\n"
+        ++ "    pub fn read_bytes(path Text) Result[Bytes, FsError] { fs.read_bytes(path) }\n"
+        ++ "    pub fn write(path Text, content Text) Result[Int, FsError] { fs.write(path, content) }\n"
+        ++ "    pub fn write_bytes(path Text, data Bytes) Result[Int, FsError] { fs.write_bytes(path, data) }\n"
+        ++ "    pub fn is_file(path Text) Bool { fs.is_file(path) }\n"
+        ++ "    pub fn is_dir(path Text) Bool { fs.is_dir(path) }\n"
         ++ "}\n"
 }
 
 pure fn std_shim_process_src() Text {
-    "extern \"C\" {\n"
-        ++ "    fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int\n"
-        ++ "}\n"
-        ++ "pub record CommandOutput {\n"
+    "pub record CommandOutput {\n"
         ++ "    pub exit_code Int\n"
         ++ "    pub stdout    Text\n"
         ++ "    pub stderr    Text\n"
@@ -577,7 +655,9 @@ pure fn std_shim_time_src() Text {
 }
 
 pure fn std_shim_crypto_src() Text {
-    "extern \"C\" { fn __mir_os_random_bytes(n Int) Bytes }\n"
+    let b = text.TextBuilder.new()
+    b.push(
+        "extern \"C\" { fn __mir_os_random_bytes(n Int) Bytes }\n"
         ++ "pub enum CryptoError {\n"
         ++ "    InvalidKeyLength(Text)\n"
         ++ "    LowOrderPoint(Text)\n"
@@ -638,7 +718,9 @@ pure fn std_shim_crypto_src() Text {
         ++ "    while it < 40 { g = (2.0 * g + x / (g * g)) / 3.0; it = it + 1 }\n"
         ++ "    __cr_frac32(g)\n"
         ++ "}\n"
-        ++ "impl crypto {\n"
+    )
+    b.push(
+        "impl crypto {\n"
         ++ "    pub fn random_bytes(n Int) Result[Bytes, CryptoError] {\n"
         ++ "        if n < 0 || n > 67108864 {\n"
         ++ "            return Err(CryptoError.RngFailure(\"random_bytes length must be in 0..=67108864\"))\n"
@@ -678,7 +760,9 @@ pure fn std_shim_crypto_src() Text {
         ++ "        }\n"
         ++ "        diff == 0\n"
         ++ "    }\n"
-        ++ "    pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {\n"
+    )
+    b.push(
+        "    pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {\n"
         ++ "        var primes List[Int] = []\n"
         ++ "        var cand = 2\n"
         ++ "        while len(primes) < 64 {\n"
@@ -710,7 +794,9 @@ pure fn std_shim_crypto_src() Text {
         ++ "        var w = List.filled(64, 0)\n"
         ++ "        var off = 0\n"
         ++ "        let plen = padded.len()\n"
-        ++ "        while off < plen {\n"
+    )
+    b.push(
+        "        while off < plen {\n"
         ++ "            var i = 0\n"
         ++ "            while i < 16 {\n"
         ++ "                let p = off + i * 4\n"
@@ -761,10 +847,14 @@ pure fn std_shim_crypto_src() Text {
         ++ "        crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(msg.to_bytes()))\n"
         ++ "    }\n"
         ++ "}\n"
+    )
+    b.finish()
 }
 
 pure fn std_shim_json_src() Text {
-    "pub record JsonEntry {\n"
+    let b = text.TextBuilder.new()
+    b.push(
+        "pub record JsonEntry {\n"
         ++ "    pub key Text\n"
         ++ "    pub val JsonValue\n"
         ++ "}\n"
@@ -831,7 +921,9 @@ pure fn std_shim_json_src() Text {
         ++ "    }\n"
         ++ "    epos = pos; emsg = \"unterminated string\"; \"\"\n"
         ++ "}\n"
-        ++ "pure fn __j_parse_val(s Text, n Int, inout pos Int, inout epos Int, inout emsg Text, depth Int) JsonValue {\n"
+    )
+    b.push(
+        "pure fn __j_parse_val(s Text, n Int, inout pos Int, inout epos Int, inout emsg Text, depth Int) JsonValue {\n"
         ++ "    if depth > 128 { epos = pos; emsg = \"nesting depth exceeded\"; return JsonValue.JNull }\n"
         ++ "    __j_skip_ws(s, n, pos)\n"
         ++ "    if pos >= n { epos = pos; emsg = \"unexpected EOF\"; return JsonValue.JNull }\n"
@@ -878,7 +970,9 @@ pure fn std_shim_json_src() Text {
         ++ "    if c == 116 && pos + 4 <= n && s.slice(pos, pos + 4) == \"true\" { pos = pos + 4; return JsonValue.JBool(true) }\n"
         ++ "    if c == 102 && pos + 5 <= n && s.slice(pos, pos + 5) == \"false\" { pos = pos + 5; return JsonValue.JBool(false) }\n"
         ++ "    if c == 110 && pos + 4 <= n && s.slice(pos, pos + 4) == \"null\" { pos = pos + 4; return JsonValue.JNull }\n"
-        ++ "    if c == 45 || (c >= 48 && c <= 57) {\n"
+    )
+    b.push(
+        "    if c == 45 || (c >= 48 && c <= 57) {\n"
         ++ "        let st = pos\n"
         ++ "        var neg = false\n"
         ++ "        if c == 45 { neg = true; pos = pos + 1 }\n"
@@ -904,7 +998,9 @@ pure fn std_shim_json_src() Text {
         ++ "    }\n"
         ++ "    epos = pos; emsg = \"unexpected token\"; JsonValue.JNull\n"
         ++ "}\n"
-        ++ "pure fn __j_write_esc(tb TextBuilder, s Text) {\n"
+    )
+    b.push(
+        "pure fn __j_write_esc(tb TextBuilder, s Text) {\n"
         ++ "    let n = s.len()\n"
         ++ "    var i = 0\n"
         ++ "    while i < n {\n"
@@ -956,7 +1052,9 @@ pure fn std_shim_json_src() Text {
         ++ "        }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "impl JsonValue {\n"
+    )
+    b.push(
+        "impl JsonValue {\n"
         ++ "    pub pure fn null() JsonValue { JsonValue.JNull }\n"
         ++ "    pub pure fn object() JsonValue { var es List[JsonEntry] = []; JsonValue.JObj(es) }\n"
         ++ "    pub pure fn array() JsonValue { var xs List[JsonValue] = []; JsonValue.JArr(xs) }\n"
@@ -996,7 +1094,9 @@ pure fn std_shim_json_src() Text {
         ++ "        }\n"
         ++ "    }\n"
         ++ "    pub pure fn is_empty(self) Bool { self.len() == 0 }\n"
-        ++ "    pub pure fn as_str(self) Option[Text] {\n"
+    )
+    b.push(
+        "    pub pure fn as_str(self) Option[Text] {\n"
         ++ "        match self {\n"
         ++ "            JsonValue.JStr(s) => Some(s)\n"
         ++ "            JsonValue.JNull | JsonValue.JBool(_) | JsonValue.JInt(_) | JsonValue.JFloat(_) | JsonValue.JArr(_) | JsonValue.JObj(_) => None\n"
@@ -1025,7 +1125,9 @@ pure fn std_shim_json_src() Text {
         ++ "    pub pure fn get_int(self, key Text) Option[Int] { match self.get(key) { Some(v) => v.as_int(), None => None } }\n"
         ++ "    pub pure fn get_float(self, key Text) Option[Float] { match self.get(key) { Some(v) => v.as_float(), None => None } }\n"
         ++ "    pub pure fn get_bool(self, key Text) Option[Bool] { match self.get(key) { Some(v) => v.as_bool(), None => None } }\n"
-        ++ "    pub pure fn set(self, key Text, val JsonValue) JsonValue {\n"
+    )
+    b.push(
+        "    pub pure fn set(self, key Text, val JsonValue) JsonValue {\n"
         ++ "        match self {\n"
         ++ "            JsonValue.JObj(es) => {\n"
         ++ "                var next = es\n"
@@ -1060,4 +1162,116 @@ pure fn std_shim_json_src() Text {
         ++ "    }\n"
         ++ "    pub pure fn display(self) Text { self.stringify() }\n"
         ++ "}\n"
+    )
+    b.finish()
+}
+
+pure fn std_shim_collections_src() Text {
+    let b = text.TextBuilder.new()
+    b.push(
+        "pub record Map {\n"
+        ++ "    pub keys List[Text]\n"
+        ++ "    pub vals_i List[Int]\n"
+        ++ "    pub vals_p List[Text]\n"
+        ++ "}\n"
+        ++ "impl Map {\n"
+        ++ "    pub pure fn new() Map {\n"
+        ++ "        Map { keys = [], vals_i = [], vals_p = [] }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn len(self) Int { len(self.keys) }\n"
+        ++ "    pub pure fn is_empty(self) Bool { len(self.keys) == 0 }\n"
+        ++ "    pub pure fn keys(self) List[Text] { self.keys }\n"
+        ++ "    pub pure fn values_i(self) List[Int] { self.vals_i }\n"
+        ++ "    pub pure fn values_p(self) List[Text] { self.vals_p }\n"
+        ++ "    pub pure fn values(self) List[Int] { self.vals_i }\n"
+        ++ "    pub pure fn clear(inout self) {\n"
+        ++ "        self.keys = []\n"
+        ++ "        self.vals_i = []\n"
+        ++ "        self.vals_p = []\n"
+        ++ "    }\n"
+        ++ "    pub pure fn has(self, k Text) Bool {\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.keys) {\n"
+        ++ "            if self.keys[i] == k { return true }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        false\n"
+        ++ "    }\n"
+    )
+    b.push(
+        "    pub pure fn get_i(self, k Text) Option[Int] {\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.keys) && i < len(self.vals_i) {\n"
+        ++ "            if self.keys[i] == k { return Some(self.vals_i[i]) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        None\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get_p(self, k Text) Option[Text] {\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.keys) && i < len(self.vals_p) {\n"
+        ++ "            if self.keys[i] == k { return Some(self.vals_p[i]) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        None\n"
+        ++ "    }\n"
+        ++ "    pub pure fn set_i(inout self, k Text, v Int) {\n"
+        ++ "        var ks = self.keys\n"
+        ++ "        var vs = self.vals_i\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(ks) && i < len(vs) {\n"
+        ++ "            if ks[i] == k {\n"
+        ++ "                vs[i] = v\n"
+        ++ "                self.vals_i = vs\n"
+        ++ "                return\n"
+        ++ "            }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        ks.push(k)\n"
+        ++ "        vs.push(v)\n"
+        ++ "        self.keys = ks\n"
+        ++ "        self.vals_i = vs\n"
+        ++ "    }\n"
+    )
+    b.push(
+        "    pub pure fn set_p(inout self, k Text, v Text) {\n"
+        ++ "        var ks = self.keys\n"
+        ++ "        var vs = self.vals_p\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(ks) && i < len(vs) {\n"
+        ++ "            if ks[i] == k {\n"
+        ++ "                vs[i] = v\n"
+        ++ "                self.vals_p = vs\n"
+        ++ "                return\n"
+        ++ "            }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        ks.push(k)\n"
+        ++ "        vs.push(v)\n"
+        ++ "        self.keys = ks\n"
+        ++ "        self.vals_p = vs\n"
+        ++ "    }\n"
+        ++ "    pub pure fn get(self, k Text) Option[Int] { self.get_i(k) }\n"
+        ++ "    pub pure fn set(inout self, k Text, v Int) { self.set_i(k, v) }\n"
+        ++ "    pub pure fn insert(inout self, k Text, v Int) { self.set_i(k, v) }\n"
+        ++ "    pub pure fn remove(inout self, k Text) {\n"
+        ++ "        var ks List[Text] = []\n"
+        ++ "        var vi List[Int] = []\n"
+        ++ "        var vp List[Text] = []\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < len(self.keys) {\n"
+        ++ "            if self.keys[i] != k {\n"
+        ++ "                ks.push(self.keys[i])\n"
+        ++ "                if i < len(self.vals_i) { vi.push(self.vals_i[i]) }\n"
+        ++ "                if i < len(self.vals_p) { vp.push(self.vals_p[i]) }\n"
+        ++ "            }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        self.keys = ks\n"
+        ++ "        self.vals_i = vi\n"
+        ++ "        self.vals_p = vp\n"
+        ++ "    }\n"
+        ++ "}\n"
+    )
+    b.finish()
 }

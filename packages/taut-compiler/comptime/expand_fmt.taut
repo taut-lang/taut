@@ -68,6 +68,38 @@ impl ExpandFmt {
         }
     }
 
+    pure fn fmt_sub_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        b text.TextBuilder,
+        indent Int,
+        depth Int,
+        postfix Bool
+    ) {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return
+        }
+        let en = arena.exprs[idx]
+        let k = en.kind.tag()
+        let low = k == syntax.ExprKind.ExCoalesce.tag() || k == syntax.ExprKind.ExRange.tag()
+            || k == syntax.ExprKind.ExImplies.tag()
+        let post_only = postfix
+            && ((k == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() != syntax.UnOpKind.UnAwait.tag())
+            || k == syntax.ExprKind.ExIf.tag() || k == syntax.ExprKind.ExMatch.tag()
+            || k == syntax.ExprKind.ExLambda.tag())
+        if low || post_only {
+            b.push("(")
+            ExpandFmt.fmt_expr(arena, eid, b, indent, depth)
+            b.push(")")
+        } else {
+            ExpandFmt.fmt_expr(arena, eid, b, indent, depth)
+        }
+    }
+
     pure fn fmt_expr(arena syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, indent Int, depth Int) {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
@@ -101,20 +133,20 @@ impl ExpandFmt {
             }
             ExBinary => {
                 b.push("(")
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), false)
                 b.push(" ")
                 b.push(e.text)
                 b.push(" ")
-                ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.rhs, b, indent, ct_step_inc(depth), false)
                 b.push(")")
             }
             ExUnary => {
                 if e.un_op.tag() == syntax.UnOpKind.UnAwait.tag() {
-                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                    ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                     b.push(".await")
                 } else {
                     b.push(e.text)
-                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                    ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), false)
                 }
             }
             ExImplies => {
@@ -137,14 +169,14 @@ impl ExpandFmt {
                 }
             }
             ExCast => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                 b.push(e.text)
                 b.push("(")
                 ExpandFmt.fmt_type(arena, e.ty, b, ct_step_inc(depth))
                 b.push(")")
             }
             ExCall => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                 b.push("(")
                 var i = 0
                 while i < len(e.args) {
@@ -162,7 +194,7 @@ impl ExpandFmt {
                 b.push(")")
             }
             ExMethodCall => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
                 ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, depth)
@@ -183,34 +215,35 @@ impl ExpandFmt {
                 b.push(")")
             }
             ExField | ExTupleIdx => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
                 ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, depth)
             }
             ExIndex => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                 b.push(if e.flag { "??[" } else { "[" })
                 ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
                 b.push("]")
             }
             ExSlice => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
-                b.push("[..")
-                if e.flag {
-                    b.push("=")
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
+                b.push("[")
+                if e.cond.is_some() {
+                    ExpandFmt.fmt_expr(arena, e.cond, b, indent, ct_step_inc(depth))
                 }
+                b.push(if e.flag { "..=" } else { ".." })
                 if e.rhs.is_some() {
                     ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
                 }
                 b.push("]")
             }
             ExTry => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                 b.push("?")
             }
             ExAwait => {
-                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                ExpandFmt.fmt_sub_expr(arena, e.lhs, b, indent, ct_step_inc(depth), true)
                 b.push(".await")
             }
             ExTuple => {

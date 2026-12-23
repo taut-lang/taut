@@ -622,7 +622,12 @@ impl PkgKbcCache {
 
         var mi = 0
         while mi < len(mod_indices) {
-            let lm = proj.modules[mod_indices[mi]]
+            let mid = mod_indices[mi]
+            if mid < 0 || mid >= len(proj.modules) {
+                mi = d_inc(mi)
+                continue
+            }
+            let lm = proj.modules[mid]
             let is_entry = lm.key == entry_mod_key
             var mod_imps List[Text] = []
             var mod_embeds List[mir.MirEmbedBlob] = []
@@ -739,6 +744,18 @@ impl PkgKbcCache {
         let (mod_name, pkgs, full_raw_src, all_embeds, fn_mods) = match prep_opt {
             Some(v) => v
             None => { return Ok(None) }
+        }
+
+        // Fast-fail eligibility pre-check BEFORE full-program expansion/verification so ineligible
+        // multi-package builds (e.g. generic/comptime dependencies) never expand or verify twice!
+        var chk_i = 0
+        while chk_i < len(pkgs) {
+            if !pkgs[chk_i].is_entry {
+                if !PkgKbcCache.extract_pkg_iface_stub(pkgs[chk_i].rewritten_src).eligible {
+                    return Ok(None)
+                }
+            }
+            chk_i = d_inc(chk_i)
         }
 
         // 1. Mandatory fail-closed verification gate (reusing fine-grained Step 2b/2c cache!)

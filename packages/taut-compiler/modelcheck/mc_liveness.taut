@@ -127,6 +127,51 @@ impl McLivenessChecker {
         out
     }
 
+    pure fn out_edges_of(self, u Int) List[EdgeId] {
+        if u >= 0 && u < len(self.graph.out_edges) { self.graph.out_edges[u] } else { [] }
+    }
+
+    pure fn edge_dst_raw(self, eid EdgeId) Int {
+        let ei = eid.raw()
+        if ei >= 0 && ei < len(self.graph.edges) { self.graph.edges[ei].dst.raw() } else { -1 }
+    }
+
+    pure fn state_depth_of(self, u Int) Int {
+        if u >= 0 && u < len(self.graph.state_depths) { self.graph.state_depths[u] } else { MAX_MC_INT }
+    }
+
+    pure fn bool_at(xs List[Bool], idx Int) Bool {
+        idx >= 0 && idx < len(xs) && xs[idx]
+    }
+
+    pure fn int_at(xs List[Int], idx Int, fallback Int) Int {
+        if idx >= 0 && idx < len(xs) { xs[idx] } else { fallback }
+    }
+
+    pure fn opt_int_at(xs List[Option[Int]], idx Int) Option[Int] {
+        if idx >= 0 && idx < len(xs) { xs[idx] } else { None }
+    }
+
+    pure fn opt_edge_at(xs List[Option[EdgeId]], idx Int) Option[EdgeId] {
+        if idx >= 0 && idx < len(xs) { xs[idx] } else { None }
+    }
+
+    pure fn set_bool(inout xs List[Bool], idx Int, val Bool) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
+    pure fn set_int(inout xs List[Int], idx Int, val Int) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
+    pure fn set_opt_int(inout xs List[Option[Int]], idx Int, val Option[Int]) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
+    pure fn set_opt_edge(inout xs List[Option[EdgeId]], idx Int, val Option[EdgeId]) {
+        if idx >= 0 && idx < len(xs) { xs[idx] = val }
+    }
+
     /// Strictly iterative O(|V_sub| + |E_sub|) Tarjan SCC decomposition over `active_nodes`.
     /// Uses an explicit frame stack (`dfs_nodes`, `dfs_edge_pos`) — zero recursion!
     pub pure fn tarjan_sccs(
@@ -148,42 +193,47 @@ impl McLivenessChecker {
         while ai < len(active_nodes) {
             let start = active_nodes[ai]
             ai = mc_step_inc(ai)
-            if start < 0 || start >= n || !in_subset[start] || disc[start].is_some() {
+            if start < 0 || start >= n
+                || !McLivenessChecker.bool_at(in_subset, start)
+                || McLivenessChecker.opt_int_at(disc, start).is_some() {
                 continue
             }
-            disc[start] = Some(timer)
-            low[start] = timer
+            McLivenessChecker.set_opt_int(disc, start, Some(timer))
+            McLivenessChecker.set_int(low, start, timer)
             timer = mc_step_inc(timer)
             tarjan_stack.push(start)
-            on_stack[start] = true
+            McLivenessChecker.set_bool(on_stack, start, true)
             dfs_nodes.push(start)
             dfs_edge_pos.push(0)
 
-            while len(dfs_nodes) > 0 {
+            while len(dfs_nodes) > 0 && len(dfs_edge_pos) > 0 {
                 let top = len(dfs_nodes) - 1
+                if top >= len(dfs_edge_pos) {
+                    break
+                }
                 let u = dfs_nodes[top]
                 let ei = dfs_edge_pos[top]
-                let outs = self.graph.out_edges[u]
-                if ei < len(outs) {
+                let outs = self.out_edges_of(u)
+                if ei >= 0 && ei < len(outs) {
                     dfs_edge_pos[top] = mc_step_inc(ei)
-                    let edge = self.graph.edges[outs[ei].raw()]
-                    let v = edge.dst.raw()
-                    if v < 0 || v >= n || !in_subset[v] {
+                    let v = self.edge_dst_raw(outs[ei])
+                    if v < 0 || v >= n || !McLivenessChecker.bool_at(in_subset, v) {
                         continue
                     }
-                    match disc[v] {
+                    match McLivenessChecker.opt_int_at(disc, v) {
                         None => {
-                            disc[v] = Some(timer)
-                            low[v] = timer
+                            McLivenessChecker.set_opt_int(disc, v, Some(timer))
+                            McLivenessChecker.set_int(low, v, timer)
                             timer = mc_step_inc(timer)
                             tarjan_stack.push(v)
-                            on_stack[v] = true
+                            McLivenessChecker.set_bool(on_stack, v, true)
                             dfs_nodes.push(v)
                             dfs_edge_pos.push(0)
                         }
                         Some(dv) => {
-                            if on_stack[v] && dv < low[u] {
-                                low[u] = dv
+                            if McLivenessChecker.bool_at(on_stack, v)
+                                && dv < McLivenessChecker.int_at(low, u, MAX_MC_INT) {
+                                McLivenessChecker.set_int(low, u, dv)
                             }
                         }
                     }
@@ -192,18 +242,19 @@ impl McLivenessChecker {
                     discard dfs_edge_pos.pop()
                     if len(dfs_nodes) > 0 {
                         let p = dfs_nodes[len(dfs_nodes) - 1]
-                        if low[u] < low[p] {
-                            low[p] = low[u]
+                        let lu = McLivenessChecker.int_at(low, u, MAX_MC_INT)
+                        if lu < McLivenessChecker.int_at(low, p, MAX_MC_INT) {
+                            McLivenessChecker.set_int(low, p, lu)
                         }
                     }
-                    match disc[u] {
+                    match McLivenessChecker.opt_int_at(disc, u) {
                         Some(du) => {
-                            if low[u] == du {
+                            if McLivenessChecker.int_at(low, u, -1) == du {
                                 var comp List[Int] = []
                                 while len(tarjan_stack) > 0 {
                                     match tarjan_stack.pop() {
                                         Some(w) => {
-                                            on_stack[w] = false
+                                            McLivenessChecker.set_bool(on_stack, w, false)
                                             comp.push(w)
                                             if w == u {
                                                 break
@@ -231,10 +282,10 @@ impl McLivenessChecker {
             return false
         }
         let u = comp[0]
-        let outs = self.graph.out_edges[u]
+        let outs = self.out_edges_of(u)
         var i = 0
         while i < len(outs) {
-            if self.graph.edges[outs[i].raw()].dst.raw() == u {
+            if self.edge_dst_raw(outs[i]) == u {
                 return true
             }
             i = mc_step_inc(i)
@@ -244,10 +295,11 @@ impl McLivenessChecker {
 
     /// True iff action `act_name` is enabled on at least one outgoing edge of `sid` in the FULL graph.
     pure fn state_enables_action(self, sid Int, act_name Text) Bool {
-        let outs = self.graph.out_edges[sid]
+        let outs = self.out_edges_of(sid)
         var i = 0
         while i < len(outs) {
-            if self.graph.edges[outs[i].raw()].event_variant == act_name {
+            let eidx = outs[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) && self.graph.edges[eidx].event_variant == act_name {
                 return true
             }
             i = mc_step_inc(i)
@@ -257,10 +309,11 @@ impl McLivenessChecker {
 
     /// True iff concrete event key `ekey` is enabled on at least one outgoing edge of `sid` in the FULL graph.
     pure fn state_enables_event_key(self, sid Int, ekey Text) Bool {
-        let outs = self.graph.out_edges[sid]
+        let outs = self.out_edges_of(sid)
         var i = 0
         while i < len(outs) {
-            if self.graph.edges[outs[i].raw()].event_key == ekey {
+            let eidx = outs[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) && self.graph.edges[eidx].event_key == ekey {
                 return true
             }
             i = mc_step_inc(i)
@@ -272,13 +325,16 @@ impl McLivenessChecker {
     pure fn state_enabled_action_keys(self, sid Int, act_name Text) List[Text] {
         var seen collections.Map[Text, Bool] = collections.Map.new()
         var out List[Text] = []
-        let outs = self.graph.out_edges[sid]
+        let outs = self.out_edges_of(sid)
         var i = 0
         while i < len(outs) {
-            let e = self.graph.edges[outs[i].raw()]
-            if e.event_variant == act_name && !(seen.get(e.event_key) ?? false) {
-                seen.set(e.event_key, true)
-                out.push(e.event_key)
+            let eidx = outs[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) {
+                let e = self.graph.edges[eidx]
+                if e.event_variant == act_name && !(seen.get(e.event_key) ?? false) {
+                    seen.set(e.event_key, true)
+                    out.push(e.event_key)
+                }
             }
             i = mc_step_inc(i)
         }
@@ -315,17 +371,20 @@ impl McLivenessChecker {
         var ci = 0
         while ci < len(comp) {
             let u = comp[ci]
-            let outs = self.graph.out_edges[u]
+            let outs = self.out_edges_of(u)
             var ei = 0
             while ei < len(outs) {
                 let eid = outs[ei]
-                let e = self.graph.edges[eid.raw()]
-                if in_scc[e.dst.raw()] {
-                    if taken_act_edge.get(e.event_variant).is_none() {
-                        taken_act_edge.set(e.event_variant, eid)
-                    }
-                    if taken_key_edge.get(e.event_key).is_none() {
-                        taken_key_edge.set(e.event_key, eid)
+                let eidx = eid.raw()
+                if eidx >= 0 && eidx < len(self.graph.edges) {
+                    let e = self.graph.edges[eidx]
+                    if McLivenessChecker.bool_at(in_scc, e.dst.raw()) {
+                        if taken_act_edge.get(e.event_variant).is_none() {
+                            taken_act_edge.set(e.event_variant, eid)
+                        }
+                        if taken_key_edge.get(e.event_key).is_none() {
+                            taken_key_edge.set(e.event_key, eid)
+                        }
                     }
                 }
                 ei = mc_step_inc(ei)
@@ -457,8 +516,9 @@ impl McLivenessChecker {
                                     var s = 0
                                     while s < len(comp) {
                                         let sid = comp[s]
-                                        if !bad_marked[sid] && self.state_enables_event_key(sid, ekey) {
-                                            bad_marked[sid] = true
+                                        if !McLivenessChecker.bool_at(bad_marked, sid)
+                                            && self.state_enables_event_key(sid, ekey) {
+                                            McLivenessChecker.set_bool(bad_marked, sid, true)
                                             bad_nodes.push(sid)
                                         }
                                         s = mc_step_inc(s)
@@ -497,26 +557,26 @@ impl McLivenessChecker {
         var qh = 0
 
         if require_non_empty && src == dst {
-            let outs = self.graph.out_edges[src]
+            let outs = self.out_edges_of(src)
             var i = 0
             while i < len(outs) {
                 let eid = outs[i]
-                let v = self.graph.edges[eid.raw()].dst.raw()
-                if in_scc[v] {
+                let v = self.edge_dst_raw(eid)
+                if McLivenessChecker.bool_at(in_scc, v) {
                     if v == dst {
                         return [eid]
                     }
-                    if !visited[v] {
-                        visited[v] = true
-                        parent_s[v] = Some(src)
-                        parent_e[v] = Some(eid)
+                    if !McLivenessChecker.bool_at(visited, v) {
+                        McLivenessChecker.set_bool(visited, v, true)
+                        McLivenessChecker.set_opt_int(parent_s, v, Some(src))
+                        McLivenessChecker.set_opt_edge(parent_e, v, Some(eid))
                         queue.push(v)
                     }
                 }
                 i = mc_step_inc(i)
             }
         } else {
-            visited[src] = true
+            McLivenessChecker.set_bool(visited, src, true)
             queue.push(src)
         }
 
@@ -524,22 +584,22 @@ impl McLivenessChecker {
         while qh < len(queue) {
             let u = queue[qh]
             qh = mc_step_inc(qh)
-            let outs = self.graph.out_edges[u]
+            let outs = self.out_edges_of(u)
             var i = 0
             while i < len(outs) {
                 let eid = outs[i]
-                let v = self.graph.edges[eid.raw()].dst.raw()
-                if in_scc[v] {
+                let v = self.edge_dst_raw(eid)
+                if McLivenessChecker.bool_at(in_scc, v) {
                     if v == dst {
-                        parent_s[v] = Some(u)
-                        parent_e[v] = Some(eid)
+                        McLivenessChecker.set_opt_int(parent_s, v, Some(u))
+                        McLivenessChecker.set_opt_edge(parent_e, v, Some(eid))
                         found = true
                         break
                     }
-                    if !visited[v] {
-                        visited[v] = true
-                        parent_s[v] = Some(u)
-                        parent_e[v] = Some(eid)
+                    if !McLivenessChecker.bool_at(visited, v) {
+                        McLivenessChecker.set_bool(visited, v, true)
+                        McLivenessChecker.set_opt_int(parent_s, v, Some(u))
+                        McLivenessChecker.set_opt_edge(parent_e, v, Some(eid))
                         queue.push(v)
                     }
                 }
@@ -557,10 +617,10 @@ impl McLivenessChecker {
         var guard = 0
         let lim = mc_step_inc(n)
         while guard < lim {
-            match parent_e[cur] {
+            match McLivenessChecker.opt_edge_at(parent_e, cur) {
                 Some(eid) => {
                     rev.push(eid)
-                    match parent_s[cur] {
+                    match McLivenessChecker.opt_int_at(parent_s, cur) {
                         Some(p) => {
                             cur = p
                             if cur == src {
@@ -596,27 +656,28 @@ impl McLivenessChecker {
         var cur = entry
         var visited_states = McLivenessChecker.make_bool_vec(len(self.graph.states), false)
         var visited_edges = McLivenessChecker.make_bool_vec(len(self.graph.edges), false)
-        visited_states[entry] = true
+        McLivenessChecker.set_bool(visited_states, entry, true)
 
         // Visit every required witness edge
         var ei = 0
         while ei < len(req_edges) {
             let target_eid = req_edges[ei]
-            if !visited_edges[target_eid.raw()] {
-                let te = self.graph.edges[target_eid.raw()]
+            let te_idx = target_eid.raw()
+            if !McLivenessChecker.bool_at(visited_edges, te_idx) && te_idx >= 0 && te_idx < len(self.graph.edges) {
+                let te = self.graph.edges[te_idx]
                 let leg = self.bfs_path_in_scc(cur, te.src.raw(), in_scc, false)
                 var li = 0
                 while li < len(leg) {
                     let le = leg[li]
                     cycle.push(le)
-                    visited_edges[le.raw()] = true
-                    visited_states[self.graph.edges[le.raw()].dst.raw()] = true
+                    McLivenessChecker.set_bool(visited_edges, le.raw(), true)
+                    McLivenessChecker.set_bool(visited_states, self.edge_dst_raw(le), true)
                     li = mc_step_inc(li)
                 }
                 cycle.push(target_eid)
-                visited_edges[target_eid.raw()] = true
+                McLivenessChecker.set_bool(visited_edges, te_idx, true)
                 cur = te.dst.raw()
-                visited_states[cur] = true
+                McLivenessChecker.set_bool(visited_states, cur, true)
             }
             ei = mc_step_inc(ei)
         }
@@ -625,18 +686,18 @@ impl McLivenessChecker {
         var si = 0
         while si < len(req_states) {
             let target_s = req_states[si]
-            if !visited_states[target_s] {
+            if !McLivenessChecker.bool_at(visited_states, target_s) {
                 let leg = self.bfs_path_in_scc(cur, target_s, in_scc, false)
                 var li = 0
                 while li < len(leg) {
                     let le = leg[li]
                     cycle.push(le)
-                    visited_edges[le.raw()] = true
-                    visited_states[self.graph.edges[le.raw()].dst.raw()] = true
+                    McLivenessChecker.set_bool(visited_edges, le.raw(), true)
+                    McLivenessChecker.set_bool(visited_states, self.edge_dst_raw(le), true)
                     li = mc_step_inc(li)
                 }
                 cur = target_s
-                visited_states[cur] = true
+                McLivenessChecker.set_bool(visited_states, cur, true)
             }
             si = mc_step_inc(si)
         }
@@ -670,9 +731,9 @@ impl McLivenessChecker {
         var j = 1
         while j < len(ordered_seeds) {
             let cur = ordered_seeds[j]
-            let cur_d = self.graph.state_depths[cur]
+            let cur_d = self.state_depth_of(cur)
             var k = j
-            while k > 0 && cur_d < self.graph.state_depths[ordered_seeds[k - 1]] {
+            while k > 0 && cur_d < self.state_depth_of(ordered_seeds[k - 1]) {
                 ordered_seeds[k] = ordered_seeds[k - 1]
                 k = mc_step_dec(k)
             }
@@ -683,9 +744,10 @@ impl McLivenessChecker {
         var si = 0
         while si < len(ordered_seeds) {
             let s = ordered_seeds[si]
-            if s >= 0 && s < n && allowed[s] && !in_bad[s] {
-                in_bad[s] = true
-                stem_len[s] = self.graph.state_depths[s]
+            if s >= 0 && s < n && McLivenessChecker.bool_at(allowed, s)
+                && !McLivenessChecker.bool_at(in_bad, s) {
+                McLivenessChecker.set_bool(in_bad, s, true)
+                McLivenessChecker.set_int(stem_len, s, self.state_depth_of(s))
                 nodes.push(s)
                 queue.push(s)
             }
@@ -696,16 +758,21 @@ impl McLivenessChecker {
         while qh < len(queue) {
             let u = queue[qh]
             qh = mc_step_inc(qh)
-            let outs = self.graph.out_edges[u]
+            let outs = self.out_edges_of(u)
             var ei = 0
             while ei < len(outs) {
                 let eid = outs[ei]
-                let v = self.graph.edges[eid.raw()].dst.raw()
-                if v >= 0 && v < n && allowed[v] && !in_bad[v] {
-                    in_bad[v] = true
-                    bad_parent[v] = Some(u)
-                    bad_edge[v] = Some(eid)
-                    stem_len[v] = mc_step_inc(stem_len[u])
+                let v = self.edge_dst_raw(eid)
+                if v >= 0 && v < n && McLivenessChecker.bool_at(allowed, v)
+                    && !McLivenessChecker.bool_at(in_bad, v) {
+                    McLivenessChecker.set_bool(in_bad, v, true)
+                    McLivenessChecker.set_opt_int(bad_parent, v, Some(u))
+                    McLivenessChecker.set_opt_edge(bad_edge, v, Some(eid))
+                    McLivenessChecker.set_int(
+                        stem_len,
+                        v,
+                        mc_step_inc(McLivenessChecker.int_at(stem_len, u, MAX_MC_INT))
+                    )
                     nodes.push(v)
                     queue.push(v)
                 }
@@ -721,7 +788,7 @@ impl McLivenessChecker {
         var guard = 0
         let lim = mc_step_inc(len(self.graph.states))
         while guard < lim {
-            if cur < 0 || cur >= len(reach.bad_edge) {
+            if cur < 0 || cur >= len(reach.bad_edge) || cur >= len(reach.bad_parent) {
                 break
             }
             match reach.bad_edge[cur] {
@@ -765,10 +832,16 @@ impl McLivenessChecker {
         }
         var i = 0
         while i < len(stem_edges) {
-            let e = self.graph.edges[stem_edges[i].raw()]
-            trace.push(e.event_display)
-            events.push(e.event_display)
-            states_fmt.push(vals.format_val(self.graph.states[e.dst.raw()]))
+            let eidx = stem_edges[i].raw()
+            if eidx >= 0 && eidx < len(self.graph.edges) {
+                let e = self.graph.edges[eidx]
+                trace.push(e.event_display)
+                events.push(e.event_display)
+                let dst_i = e.dst.raw()
+                if dst_i >= 0 && dst_i < len(self.graph.states) {
+                    states_fmt.push(vals.format_val(self.graph.states[dst_i]))
+                }
+            }
             i = mc_step_inc(i)
         }
         if is_stutter {
@@ -777,10 +850,16 @@ impl McLivenessChecker {
             trace.push("<CYCLE_START>")
             var ci = 0
             while ci < len(cycle_edges) {
-                let e = self.graph.edges[cycle_edges[ci].raw()]
-                trace.push(e.event_display)
-                cyc_events.push(e.event_display)
-                states_fmt.push(vals.format_val(self.graph.states[e.dst.raw()]))
+                let eidx = cycle_edges[ci].raw()
+                if eidx >= 0 && eidx < len(self.graph.edges) {
+                    let e = self.graph.edges[eidx]
+                    trace.push(e.event_display)
+                    cyc_events.push(e.event_display)
+                    let dst_i = e.dst.raw()
+                    if dst_i >= 0 && dst_i < len(self.graph.states) {
+                        states_fmt.push(vals.format_val(self.graph.states[dst_i]))
+                    }
+                }
                 ci = mc_step_inc(ci)
             }
             trace.push("<CYCLE_END>")
@@ -812,7 +891,7 @@ impl McLivenessChecker {
         while si < len(reach.nodes) {
             let u = reach.nodes[si]
             if self.is_stutter_fair(u, fairness) {
-                let d = reach.stem_len[u]
+                let d = McLivenessChecker.int_at(reach.stem_len, u, MAX_MC_INT)
                 if d < best_stutter_len {
                     best_stutter_len = d
                     best_stutter = Some(u)
@@ -835,7 +914,7 @@ impl McLivenessChecker {
             var in_sub = McLivenessChecker.make_bool_vec(n, false)
             var ui = 0
             while ui < len(subset) {
-                in_sub[subset[ui]] = true
+                McLivenessChecker.set_bool(in_sub, subset[ui], true)
                 ui = mc_step_inc(ui)
             }
             let sccs = self.tarjan_sccs(subset, in_sub)
@@ -843,13 +922,13 @@ impl McLivenessChecker {
             while ci < len(sccs) {
                 let comp = sccs[ci]
                 ci = mc_step_inc(ci)
-                if !self.is_nontrivial_scc(comp) {
+                if len(comp) == 0 || !self.is_nontrivial_scc(comp) {
                     continue
                 }
                 var in_scc = McLivenessChecker.make_bool_vec(n, false)
                 var k = 0
                 while k < len(comp) {
-                    in_scc[comp[k]] = true
+                    McLivenessChecker.set_bool(in_scc, comp[k], true)
                     k = mc_step_inc(k)
                 }
                 let fev = self.eval_scc_fairness(comp, in_scc, fairness)
@@ -857,13 +936,14 @@ impl McLivenessChecker {
                     Fair => {
                         // Pick entry state in `comp` with shortest stem from `Init`
                         var entry = comp[0]
-                        var entry_len = reach.stem_len[entry]
+                        var entry_len = McLivenessChecker.int_at(reach.stem_len, entry, MAX_MC_INT)
                         var m = 1
                         while m < len(comp) {
                             let cand = comp[m]
-                            if reach.stem_len[cand] < entry_len {
+                            let cand_len = McLivenessChecker.int_at(reach.stem_len, cand, MAX_MC_INT)
+                            if cand_len < entry_len {
                                 entry = cand
-                                entry_len = reach.stem_len[cand]
+                                entry_len = cand_len
                             }
                             m = mc_step_inc(m)
                         }
@@ -882,13 +962,13 @@ impl McLivenessChecker {
                         var pruned = McLivenessChecker.make_bool_vec(n, false)
                         var pi = 0
                         while pi < len(fev.prune_nodes) {
-                            pruned[fev.prune_nodes[pi]] = true
+                            McLivenessChecker.set_bool(pruned, fev.prune_nodes[pi], true)
                             pi = mc_step_inc(pi)
                         }
                         var rem List[Int] = []
                         var ri = 0
                         while ri < len(comp) {
-                            if !pruned[comp[ri]] {
+                            if !McLivenessChecker.bool_at(pruned, comp[ri]) {
                                 rem.push(comp[ri])
                             }
                             ri = mc_step_inc(ri)

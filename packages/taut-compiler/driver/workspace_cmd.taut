@@ -960,7 +960,7 @@ impl CompilerPipeline {
         var seen_imports List[Text] = []
         var file_qual_targets List[List[QualTarget]] = []
         var fi = 0
-        while fi < len(ordered_file_ids) {
+        while fi < len(ordered_file_ids) && fi < len(ordered_file_mods) {
             let fid = ordered_file_ids[fi]
             var qts List[QualTarget] = []
             if fid >= 0 && fid < len(proj.files) {

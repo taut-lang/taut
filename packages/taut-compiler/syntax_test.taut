@@ -1777,3 +1777,50 @@ pub const K Saturating[Int] = 99sint
     assert syntax.is_alg_int_suffix("wint")
     assert syntax.is_alg_int_suffix("sint")
 }
+
+@test
+fn test_fmt_precedence_coalesce_and_unary_postfix_roundtrip() {
+    let src = """
+pub pure fn cmp_opt(a Option[Int], b Option[Int]) Bool {
+    (a ?? return false) == (b ?? return false)
+}
+pub pure fn neg_recv(d Int) UInt64 {
+    (-1).wrapping_sub(d).wrapping_as(UInt64)
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(e) => {
+            io.println("prec parse error: " ++ e.format("prec.taut"))
+            assert false
+        }
+        Ok(p1) => {
+            let d0 = p1.arena.decls[p1.program.decls[0].raw() - 1]
+            let b0 = text.TextBuilder.new()
+            syntax.SyntaxFmt.fmt_stmts_inline(p1.arena, d0.body, b0, 0)
+            let s0 = b0.finish()
+            assert s0.contains("(a ?? return false) == (b ?? return false)")
+            let d1 = p1.arena.decls[p1.program.decls[1].raw() - 1]
+            let b1 = text.TextBuilder.new()
+            syntax.SyntaxFmt.fmt_stmts_inline(p1.arena, d1.body, b1, 0)
+            let s1 = b1.finish()
+            assert s1.contains("(-1).wrapping_sub(d).wrapping_as(UInt64)")
+            let re_src = "pub pure fn cmp_opt(a Option[Int], b Option[Int]) Bool { " ++ s0 ++ " }\n"
+                ++ "pub pure fn neg_recv(d Int) UInt64 { " ++ s1 ++ " }\n"
+            match syntax.Parser.parse_source(re_src) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let b0_re = text.TextBuilder.new()
+                    syntax.SyntaxFmt.fmt_stmts_inline(
+                        p2.arena, p2.arena.decls[p2.program.decls[0].raw() - 1].body, b0_re, 0
+                    )
+                    assert b0_re.finish() == s0
+                    let b1_re = text.TextBuilder.new()
+                    syntax.SyntaxFmt.fmt_stmts_inline(
+                        p2.arena, p2.arena.decls[p2.program.decls[1].raw() - 1].body, b1_re, 0
+                    )
+                    assert b1_re.finish() == s1
+                }
+            }
+        }
+    }
+}

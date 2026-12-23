@@ -125,7 +125,14 @@ impl ComptimeExpander {
             })
             mi = ct_step_inc(mi)
         }
+        ComptimeExpander.expand_loaded_modules(ctx, modules)
+    }
 
+    /// Runs the full 2-stage comptime/macro/derive expansion pipeline on pre-loaded `ctx` and `modules`.
+    pub pure fn expand_loaded_modules(
+        inout ctx ComptimeContext,
+        inout modules List[ExpandedModule]
+    ) Result[ExpansionResult, ComptimeError] {
         // Index initial declarations across all modules so attr scopes and local items are visible
         ComptimeExpander.rebuild_index(ctx, modules, false)
         // Populate each module's exact per-file import & attribute scope (R2 `pkgattr`/`callee`)

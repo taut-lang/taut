@@ -345,7 +345,7 @@ pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], 
     var reqs List[Text] = []
     var enss List[Text] = []
     var ci = 0
-    while ci < ccnt {
+    while ci < starts.len() && ci < is_reqs.len() {
         let pos = starts[ci]
         let is_req = is_reqs[ci]
         let kw_w = if is_req { 8 } else { 7 }

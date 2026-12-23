@@ -66,22 +66,32 @@ impl LibArtifactLinker {
     }
 
     pure fn read_u32_le(buf Bytes, off Int) Result[Int, Text] {
-        if off < 0 || off + 4 > len(buf) {
+        if off < 0 || off >= len(buf) {
+            return Err("truncated .kbc u32 at offset " ++ text.from_int(off))
+        }
+        let o1 = off + 1
+        let o2 = off + 2
+        let o3 = off + 3
+        if o1 >= len(buf) || o2 >= len(buf) || o3 >= len(buf) {
             return Err("truncated .kbc u32 at offset " ++ text.from_int(off))
         }
         let b0 = buf[off].as(Int)
-        let b1 = buf[off + 1].as(Int)
-        let b2 = buf[off + 2].as(Int)
-        let b3 = buf[off + 3].as(Int)
+        let b1 = buf[o1].as(Int)
+        let b2 = buf[o2].as(Int)
+        let b3 = buf[o3].as(Int)
         Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
     }
 
     pure fn read_u16_le(buf Bytes, off Int) Result[Int, Text] {
-        if off < 0 || off + 2 > len(buf) {
+        if off < 0 || off >= len(buf) {
+            return Err("truncated .kbc u16 at offset " ++ text.from_int(off))
+        }
+        let o1 = off + 1
+        if o1 >= len(buf) {
             return Err("truncated .kbc u16 at offset " ++ text.from_int(off))
         }
         let b0 = buf[off].as(Int)
-        let b1 = buf[off + 1].as(Int)
+        let b1 = buf[o1].as(Int)
         Ok(b0 | (b1 << 8))
     }
 
@@ -96,7 +106,7 @@ impl LibArtifactLinker {
         let s = if start < 0 { 0 } else if start > len(src) { len(src) } else { start }
         let e = if end < s { s } else if end > len(src) { len(src) } else { end }
         var i = s
-        while i < e {
+        while i < e && i < len(src) {
             out.push(src[i])
             i = d_inc(i)
         }

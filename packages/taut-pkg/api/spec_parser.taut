@@ -651,11 +651,10 @@ pure fn sp_sort_versioned_paths(
 ) (List[ApiVersion], List[Text]) {
     var vs = vers
     var ps = paths
-    let n = vs.len()
     var i = 1
-    while i < n {
+    while i < vs.len() && i < ps.len() {
         var j = i
-        while j > 0 {
+        while j > 0 && j < vs.len() && j < ps.len() {
             let prev = j - 1
             let cmp = vs[prev].compare(vs[j])
             let swap = (vs[prev].satisfies_floor(vs[j]) && cmp != 0) || (cmp == 0 && ps[prev] > ps[j])
@@ -725,9 +724,8 @@ pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
         ri = api_step_inc(ri)
     }
     let (s_vers, s_paths) = sp_sort_versioned_paths(vers, vpaths)
-    let vn = s_paths.len()
     var vi = 0
-    while vi < vn {
+    while vi < s_paths.len() && vi < s_vers.len() {
         let p = s_paths[vi]
         let ver = s_vers[vi]
         let raw = match fs.read(p) {

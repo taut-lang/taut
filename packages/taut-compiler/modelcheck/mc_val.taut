@@ -269,13 +269,14 @@ pub pure fn sorted_text_indices(keys List[Text]) List[Int] {
     }
     // Insertion sort: optimal & allocation-free for small record field / map / set sizes
     var j = 1
-    while j < n {
+    while j < len(order) {
         let cur = order[j]
-        let cur_k = keys[cur]
+        let cur_k = if cur >= 0 && cur < len(keys) { keys[cur] } else { "" }
         var k = j
         while k > 0 {
             let prev = order[k - 1]
-            if text_lex_lt(cur_k, keys[prev]) {
+            let prev_k = if prev >= 0 && prev < len(keys) { keys[prev] } else { "" }
+            if text_lex_lt(cur_k, prev_k) {
                 order[k] = prev
                 k = mc_step_dec(k)
             } else {
@@ -583,7 +584,7 @@ impl McValArena {
                 tb.push(")")
             }
             MvRecord => {
-                if McValArena.is_std_set(n) {
+                if McValArena.is_std_set(n) && len(n.items) >= 1 {
                     let elem_list = self.get(n.items[0]).items
                     var ekeys List[Text] = []
                     var ei = 0
@@ -595,20 +596,23 @@ impl McValArena {
                     tb.push("S{")
                     var oi = 0
                     while oi < len(ord) {
-                        if oi > 0 { tb.push(",") }
-                        tb.push(ekeys[ord[oi]])
+                        let eidx = ord[oi]
+                        if eidx >= 0 && eidx < len(ekeys) {
+                            if oi > 0 { tb.push(",") }
+                            tb.push(ekeys[eidx])
+                        }
                         oi = mc_step_inc(oi)
                     }
                     tb.push("}")
                     return
                 }
-                if McValArena.is_std_map(n) {
+                if McValArena.is_std_map(n) && len(n.items) >= 2 {
                     let klist = self.get(n.items[0]).items
                     let vlist = self.get(n.items[1]).items
                     let cnt = if len(klist) < len(vlist) { len(klist) } else { len(vlist) }
                     var kkeys List[Text] = []
                     var ki = 0
-                    while ki < cnt {
+                    while ki < cnt && ki < len(klist) {
                         kkeys.push(self.canonical_key(klist[ki]))
                         ki = mc_step_inc(ki)
                     }
@@ -617,10 +621,12 @@ impl McValArena {
                     var oi = 0
                     while oi < len(ord) {
                         let idx = ord[oi]
-                        if oi > 0 { tb.push(",") }
-                        tb.push(kkeys[idx])
-                        tb.push("=")
-                        self.write_canonical_key(vlist[idx], tb, mc_step_inc(depth))
+                        if idx >= 0 && idx < len(kkeys) && idx < len(vlist) {
+                            if oi > 0 { tb.push(",") }
+                            tb.push(kkeys[idx])
+                            tb.push("=")
+                            self.write_canonical_key(vlist[idx], tb, mc_step_inc(depth))
+                        }
                         oi = mc_step_inc(oi)
                     }
                     tb.push("}")
@@ -633,7 +639,7 @@ impl McValArena {
                 var i = 0
                 while i < len(ord) {
                     let idx = ord[i]
-                    if idx < len(n.items) {
+                    if idx >= 0 && idx < len(n.items) && idx < len(n.field_names) {
                         if i > 0 { tb.push(",") }
                         tb.push(n.field_names[idx])
                         tb.push("=")
@@ -713,7 +719,7 @@ impl McValArena {
                 tb.push(")")
             }
             MvRecord => {
-                if McValArena.is_std_set(n) {
+                if McValArena.is_std_set(n) && len(n.items) >= 1 {
                     let elem_list = self.get(n.items[0]).items
                     var ekeys List[Text] = []
                     var ei = 0
@@ -725,20 +731,23 @@ impl McValArena {
                     tb.push("{")
                     var oi = 0
                     while oi < len(ord) {
-                        if oi > 0 { tb.push(", ") }
-                        self.write_format_val(elem_list[ord[oi]], tb, mc_step_inc(depth))
+                        let eidx = ord[oi]
+                        if eidx >= 0 && eidx < len(elem_list) {
+                            if oi > 0 { tb.push(", ") }
+                            self.write_format_val(elem_list[eidx], tb, mc_step_inc(depth))
+                        }
                         oi = mc_step_inc(oi)
                     }
                     tb.push("}")
                     return
                 }
-                if McValArena.is_std_map(n) {
+                if McValArena.is_std_map(n) && len(n.items) >= 2 {
                     let klist = self.get(n.items[0]).items
                     let vlist = self.get(n.items[1]).items
                     let cnt = if len(klist) < len(vlist) { len(klist) } else { len(vlist) }
                     var kkeys List[Text] = []
                     var ki = 0
-                    while ki < cnt {
+                    while ki < cnt && ki < len(klist) {
                         kkeys.push(self.canonical_key(klist[ki]))
                         ki = mc_step_inc(ki)
                     }
@@ -747,10 +756,12 @@ impl McValArena {
                     var oi = 0
                     while oi < len(ord) {
                         let idx = ord[oi]
-                        if oi > 0 { tb.push(", ") }
-                        self.write_format_val(klist[idx], tb, mc_step_inc(depth))
-                        tb.push(": ")
-                        self.write_format_val(vlist[idx], tb, mc_step_inc(depth))
+                        if idx >= 0 && idx < len(klist) && idx < len(vlist) {
+                            if oi > 0 { tb.push(", ") }
+                            self.write_format_val(klist[idx], tb, mc_step_inc(depth))
+                            tb.push(": ")
+                            self.write_format_val(vlist[idx], tb, mc_step_inc(depth))
+                        }
                         oi = mc_step_inc(oi)
                     }
                     tb.push("}")
@@ -762,7 +773,7 @@ impl McValArena {
                 var i = 0
                 while i < len(ord) {
                     let idx = ord[i]
-                    if idx < len(n.items) {
+                    if idx >= 0 && idx < len(n.items) && idx < len(n.field_names) {
                         if i > 0 { tb.push(", ") }
                         tb.push(n.field_names[idx])
                         tb.push(" = ")

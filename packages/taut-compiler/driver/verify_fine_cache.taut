@@ -802,7 +802,7 @@ impl VerifyFineCache {
                 match fs.read(tm_fp) {
                     Ok(raw_tm) => match VerifyFineCache.parse_tautmeta_verified(raw_tm, pkg_key, target_key) {
                         Some(tm_rec) => {
-                            let t_all_opt = if want_profile { Some(time.Instant.now()) } else { None }
+                            let t_all_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
                             var hit_stats = VerifyFineCacheStats.empty(tdep.is_target_dependent, target_key)
                             var hit_prof = VerifyProfileReport.empty(target_path, target_key, tdep.is_target_dependent)
                             match VerifyFineCache.build_tautmeta_hit_report(
@@ -965,14 +965,21 @@ impl VerifyFineCache {
         let qn = if self_ty.is_empty() { d.name } else { self_ty ++ "." ++ d.name }
         let mod_name = VerifyFineCache.lookup_module_for_fn(fn_mod_map, qn, default_module)
         let fidx = VerifyFineCache.find_text_idx(htbl.fn_names, qn)
-        let has_meta = fidx >= 0 && fidx < len(dep_graph.fn_metas)
-        let can_cache = !fns_dir.is_empty() && has_meta && !dep_graph.fn_metas[fidx].is_uncacheable
-        let has_ens = if has_meta { dep_graph.fn_metas[fidx].has_ensures } else { false }
+        let can_cache = !fns_dir.is_empty() && fidx >= 0 && fidx < len(dep_graph.fn_metas)
+            && fidx < len(htbl.fn_iface_shas) && fidx < len(htbl.fn_cone_shas)
+            && fidx < len(htbl.fn_body_shas)
+            && !dep_graph.fn_metas[fidx].is_uncacheable
+        let has_ens = if fidx >= 0 && fidx < len(dep_graph.fn_metas) {
+            dep_graph.fn_metas[fidx].has_ensures
+        } else {
+            false
+        }
 
         var fkey = ""
         var iface_sha = ""
         var cone_sha = ""
-        if can_cache {
+        if can_cache && fidx >= 0 && fidx < len(htbl.fn_iface_shas)
+            && fidx < len(htbl.fn_cone_shas) && fidx < len(htbl.fn_body_shas) {
             iface_sha = htbl.fn_iface_shas[fidx]
             cone_sha = htbl.fn_cone_shas[fidx]
             fkey = VerifyFineCache.fn_cache_key(
@@ -986,7 +993,7 @@ impl VerifyFineCache {
                         raw_f, fkey, target_key, iface_sha, cone_sha
                     ) {
                         Some(seed) => {
-                            let t0_opt = if want_profile { Some(time.Instant.now()) } else { None }
+                            let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
                             sess.l0.apply_cached_fn_seed(d, seed)
                             let us = match t0_opt {
                                 Some(t0) => t0.elapsed_ns() / 1000
@@ -1022,7 +1029,7 @@ impl VerifyFineCache {
 
         // Cache miss (or uncacheable): verify function live!
         let m_before = len(sess.l0.fn_metrics)
-        let t0_opt = if want_profile { Some(time.Instant.now()) } else { None }
+        let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
         let seed_opt = sess.l0.verify_single_fn_incremental(arena, self_ty, d, sess.types_idx, has_ens)
         let us = match t0_opt {
             Some(t0) => t0.elapsed_ns() / 1000
@@ -1040,7 +1047,7 @@ impl VerifyFineCache {
                     saved_seeds.push(fresh_seed)
                     saved_mods.push(mod_name)
                 }
-                if can_cache && counted_fn {
+                if can_cache && counted_fn && fidx >= 0 && fidx < len(dep_graph.fn_metas) {
                     if !fns_dir_ready {
                         discard fs.mkdir_all(fns_dir)
                         fns_dir_ready = true
@@ -1060,8 +1067,9 @@ impl VerifyFineCache {
         if want_profile && counted_fn {
             var fn_l0 = 0
             var fn_z3 = 0
-            if len(sess.l0.fn_metrics) > m_before {
-                let last_m = sess.l0.fn_metrics[d_dec(len(sess.l0.fn_metrics))]
+            let lidx = d_dec(len(sess.l0.fn_metrics))
+            if len(sess.l0.fn_metrics) > m_before && lidx < len(sess.l0.fn_metrics) {
+                let last_m = sess.l0.fn_metrics[lidx]
                 fn_l0 = last_m.l0_proved
                 fn_z3 = last_m.l1_z3_queries
             }

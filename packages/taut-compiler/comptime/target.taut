@@ -619,6 +619,82 @@ pub pure fn expand_program_to_source_for_target(
     Ok(ExpandFmt.format_module(res, 0, opts))
 }
 
+/// Expands an already-parsed single `.taut` program directly (reusing `parsed.arena` with zero
+/// duplicate parse or full-arena clone) and formats valid re-parseable source.
+pub pure fn expand_parsed_to_source_for_target(
+    parsed syntax.ParseOutput,
+    triple Text,
+    opts ExpandFormatOptions
+) Result[Text, ComptimeError] {
+    let target = if triple.is_empty() {
+        ComptimeTarget.host_default()
+    } else {
+        ComptimeTarget.parse(triple)?
+    }
+    var ctx = ComptimeContext.with_target(target)
+    ctx.arena = parsed.arena
+    let imported = filter_module_target_decls(ctx.arena, parsed.program.decls, target)?
+    discard validate_module_embed_attrs(ctx.arena, imported)?
+    var imps List[ImportBinding] = []
+    var di = 0
+    while di < len(imported) {
+        match ctx.get_decl(imported[di]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                    imps.push(ImportBinding.parse_from_decl(d))
+                }
+            }
+            None => {}
+        }
+        di = ct_step_inc(di)
+    }
+    var modules List[ExpandedModule] = [
+        ExpandedModule {
+            module_id = ModuleId.from(1)
+            pkg_name = "main"
+            file_path = "main.taut"
+            imports = imps
+            attr_scope = []
+            decls = imported
+            erased_comptime_decls = []
+            stage2_generated = 0
+        },
+    ]
+    let res = ComptimeExpander.expand_loaded_modules(ctx, modules)?
+    Ok(ExpandFmt.format_module(res, 0, opts))
+}
+
+/// Parses `src` once; if no comptime expansion is needed returns `(false, src, parsed)` directly.
+/// Otherwise expands `parsed` to clean source and drops the pre-expansion `ParseOutput` before
+/// returning `(true, expanded, empty)` so callers re-parse without holding two full AST arenas live.
+pub pure fn expand_or_keep_parsed_for_target(
+    mod_name Text,
+    src Text,
+    triple Text,
+    opts ExpandFormatOptions
+) Result[(Bool, Text, syntax.ParseOutput), Text] {
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
+    }
+    if !arena_needs_comptime_expansion(parsed.arena) {
+        return Ok((false, src, parsed))
+    }
+    let expanded = match expand_parsed_to_source_for_target(parsed, triple, opts) {
+        Ok(s) => s
+        Err(ce) => { return Err(ce.format(mod_name)) }
+    }
+    Ok((
+            true,
+            expanded,
+            syntax.ParseOutput {
+                arena = syntax.AstArena.new()
+                program = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+                errors = []
+            }
+    ))
+}
+
 /// Expands multi-module `.taut` sources for an explicit `ComptimeTarget` and formats valid sources.
 pub pure fn expand_modules_to_sources_for_target(
     sources List[ModuleSource],

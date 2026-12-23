@@ -117,7 +117,7 @@ impl VerifyProfileReport {
         var w_fn = 12
         var w_mod = 8
         var i = 0
-        while i < shown {
+        while i < shown && i < len(sorted) {
             if sorted[i].fn_name.len() > w_fn { w_fn = sorted[i].fn_name.len() }
             if sorted[i].module.len() > w_mod { w_mod = sorted[i].module.len() }
             i = d_inc(i)
@@ -163,7 +163,7 @@ impl VerifyProfileReport {
         b.push_line("")
 
         i = 0
-        while i < shown {
+        while i < shown && i < len(sorted) {
             let e = sorted[i]
             let disp_fn = if e.fn_name.len() > w_fn { e.fn_name[0..w_fn] } else { e.fn_name }
             let disp_mod = if e.module.len() > w_mod { e.module[0..w_mod] } else { e.module }
@@ -191,7 +191,7 @@ impl VerifyProfileReport {
         let limit = if top_n <= 0 { len(sorted) } else if top_n < len(sorted) { top_n } else { len(sorted) }
         var fn_arr List[json.JsonValue] = []
         var i = 0
-        while i < limit {
+        while i < limit && i < len(sorted) {
             let e = sorted[i]
             fn_arr.push(
                 json.JsonValue.object()

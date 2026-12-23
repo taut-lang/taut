@@ -357,7 +357,7 @@ pub pure fn ext_extract_source_entries(
             DkAttr => {
                 if ext_is_pub_export(d.vis) {
                     var lp = ext_tok_at_or_after(tokens, d.span.start.raw())
-                    while lp < tokens.len() && !tokens[lp].is_kind(syntax.TokKind.LParen) {
+                    while lp >= 0 && lp < tokens.len() && !tokens[lp].is_kind(syntax.TokKind.LParen) {
                         lp = api_step_inc(lp)
                     }
                     let ps = ext_extract_params(arena, tokens, d.params, lp, aliases)
@@ -445,9 +445,8 @@ fn ext_collect_pkg_dirs(
         pkg_names.push("std." ++ rel_prefix)
         pkg_paths.push(dir)
     }
-    let sn = sub_names.len()
     var si = 0
-    while si < sn {
+    while si < sub_names.len() && si < sub_paths.len() {
         let next_rel = if rel_prefix.is_empty() {
             sub_names[si]
         } else {
@@ -538,9 +537,8 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
     var rx_src List[Text] = []
     var rx_sym List[Text] = []
 
-    let pn = pkg_names.len()
     var pi = 0
-    while pi < pn {
+    while pi < pkg_names.len() && pi < pkg_paths.len() {
         let pkg_name = pkg_names[pi]
         let dir = pkg_paths[pi]
         let files = api_sort_texts(fs.read_dir(dir))
@@ -574,15 +572,14 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
 
     // Resolve `pub import` re-exports across `std/` packages (e.g. `std.core` / `std.mem`
     // re-exporting canonical symbols from `std.prelude`).
-    let rn = rx_dst.len()
     let base_count = all_entries.len()
     var ri = 0
-    while ri < rn {
+    while ri < rx_dst.len() && ri < rx_src.len() && ri < rx_sym.len() {
         let dst = rx_dst[ri]
         let src = rx_src[ri]
         let sym = rx_sym[ri]
         var ei = 0
-        while ei < base_count {
+        while ei < base_count && ei < all_entries.len() {
             let orig = all_entries[ei]
             if orig.pkg == src && (sym == "*" || orig.name == sym) {
                 var cloned = orig

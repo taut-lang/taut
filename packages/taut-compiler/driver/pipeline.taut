@@ -32,6 +32,23 @@ record KbcCompileOutput {
     report       taut_verify_pure.VerifyReport
 }
 
+record KbcPreparedStage {
+    mod_name       Text
+    kbc_path       Text
+    kbc_bytes      ArtifactBytes
+    kbc_sha        Text
+    fn_count       Int
+    rc_plans       Int
+    gate           spec.GateVerdict
+    check_stats    CheckSummary
+    cov_mode_label Text
+    pkg_kbc_hits   Int
+    pkg_kbc_misses Int
+    exported_syms  List[Text]
+    hdr_src        Text
+    rec_json       Text
+}
+
 pub record CompilerPipeline {
     pub version Text
 }
@@ -184,26 +201,14 @@ impl CompilerPipeline {
         src Text,
         target_triple Text
     ) Result[(Text, syntax.ParseOutput), Text] {
-        let parsed = match syntax.Parser.parse_source(src) {
-            Ok(p) => p
-            Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
+        let (did_expand, out_src, kept_parsed) = ct.expand_or_keep_parsed_for_target(
+            mod_name, src, target_triple, ct.ExpandFormatOptions.clean()
+        )?
+        if !did_expand {
+            return Ok((out_src, kept_parsed))
         }
-        if !ct.arena_needs_comptime_expansion(parsed.arena) {
-            return Ok((src, parsed))
-        }
-        let expanded = if !target_triple.is_empty() {
-            match ct.expand_program_to_source_for_target(src, target_triple, ct.ExpandFormatOptions.clean()) {
-                Ok(s) => s
-                Err(ce) => { return Err(ce.format(mod_name)) }
-            }
-        } else {
-            match ct.expand_program_to_source_with_opts(src, ct.ExpandFormatOptions.clean()) {
-                Ok(s) => s
-                Err(ce) => { return Err(ce.format(mod_name)) }
-            }
-        }
-        match syntax.Parser.parse_source(expanded) {
-            Ok(ep) => Ok((expanded, ep))
+        match syntax.Parser.parse_source(out_src) {
+            Ok(ep) => Ok((out_src, ep))
             Err(pe) => Err(mod_name ++ ": error[E0100]: parse error after comptime expansion: " ++ pe.message)
         }
     }
@@ -993,8 +998,8 @@ impl CompilerPipeline {
         }
         // Run formally verified Perceus RC planner (`DEF-134` proved)
         let planner = mir.PerceusPlanner.new()
-        let plans = match planner.run_module(m) {
-            Ok(ps) => ps
+        let rc_plans = match planner.run_module(m) {
+            Ok(ps) => len(ps)
             Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
         }
         // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed (native freestanding / 32-bit MCU path on `--no-runtime`)
@@ -1022,7 +1027,7 @@ impl CompilerPipeline {
         Ok(KbcCompileOutput {
                 kbc = kbc
                 fn_count = hdr.fn_count
-                rc_plans = len(plans)
+                rc_plans = rc_plans
                 gate = gate
                 summary = summary
                 expanded_src = expanded_src
@@ -1032,12 +1037,15 @@ impl CompilerPipeline {
         })
     }
 
-    /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + native link/archive (`exe`, `--lib shared`,
-    /// `--lib static`, `--lib obj`, `--no-runtime`, `--emit-header`) with ZERO LLVM and ZERO Rust!
-    /// Automatically reuses per-package `.kbc` cache (`PkgKbcCache`) on multi-package builds.
-    pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
-        let target = CompilerPipeline.detect_kova_target(opts.target_override)
-        let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
+    /// Runs frontend/verify/MIR/KBC + header/receipt preparation and writes `.kbc` to disk so
+    /// `compiled` (AST arena, verifier report, and `.kbc` buffer) is released before `kova compile` spawns.
+    fn prepare_kbc_stage(
+        in_path Text,
+        target Text,
+        is_lib_mode Bool,
+        opts CompileOptions,
+        work_dir Text
+    ) Result[KbcPreparedStage, Text] {
         var pkg_kbc_hits = 0
         var pkg_kbc_misses = 0
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
@@ -1077,16 +1085,70 @@ impl CompilerPipeline {
             in_path, compiled.expanded_src, compiled.parsed, compiled.report, opts.coverage_policy, opts.skip_verify
         )?
         if !cov_warn.is_empty() && !opts.quiet_coverage_warn { io.eprintln(cov_warn) }
-        let kbc = compiled.kbc
-        let fn_count = compiled.fn_count
-        let rc_plans = compiled.rc_plans
-        let gate = compiled.gate
-        let check_stats = compiled.summary
-        let kbc_sha = CompilerPipeline.sha256_hex_bytes(kbc)
+        let hdr_src = if !opts.emit_header_path.is_empty() {
+            CHeaderEmitter.emit_header(compiled.parsed.arena, compiled.parsed.program)
+        } else {
+            ""
+        }
+        var rec_json = ""
+        if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
+            let vrep = if compiled.has_report {
+                compiled.report
+            } else {
+                taut_verify_pure.PureVerifier.check_parsed(compiled.parsed, compiled.expanded_src, opts.strict_overflow)
+            }
+            let rec = ReceiptEmitter.emit_parsed_receipt_stamped(
+                in_path, compiled.expanded_src, compiled.parsed, vrep,
+                !opts.skip_verify, opts.strict_coverage, opts.skip_verify, cov_stamp
+            )
+            if !opts.receipt_out_path.is_empty() { rec_json = rec.receipt_json }
+            if opts.strict_coverage && !rec.strict_gate_passed {
+                return Err(
+                    "FAIL-CLOSED `--strict-coverage` rejected `" ++ mod_name
+                    ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
+                    ++ ", functional=" ++ rec.functional_spec_verdict.label()
+                    ++ ", unspec_pub_fns=" ++ text.from_int(len(rec.unspec_pub_fns)) ++ ")"
+                )
+            }
+        }
+        let exported_syms = CHeaderEmitter.collect_ffi_export_symbols(compiled.parsed.arena, compiled.parsed.program)
+        let kbc_sha = CompilerPipeline.sha256_hex_bytes(compiled.kbc)
         if !spec.sha256_hex_len_ok(kbc_sha.len()) {
             return Err("invalid SHA-256 digest length for .kbc")
         }
+        let kbc_path = if !opts.emit_kbc_path.is_empty() {
+            opts.emit_kbc_path
+        } else {
+            loader.PathUtil.join(work_dir, mod_name ++ ".kbc")
+        }
+        match fs.write_bytes(kbc_path, compiled.kbc) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write .kbc `" ++ kbc_path ++ "`: " ++ e.message()) }
+        }
+        Ok(KbcPreparedStage {
+                mod_name = mod_name
+                kbc_path = kbc_path
+                kbc_bytes = ArtifactBytes.from(len(compiled.kbc))
+                kbc_sha = kbc_sha
+                fn_count = compiled.fn_count
+                rc_plans = compiled.rc_plans
+                gate = compiled.gate
+                check_stats = compiled.summary
+                cov_mode_label = cov_stamp.mode.label()
+                pkg_kbc_hits = pkg_kbc_hits
+                pkg_kbc_misses = pkg_kbc_misses
+                exported_syms = exported_syms
+                hdr_src = hdr_src
+                rec_json = rec_json
+        })
+    }
 
+    /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + native link/archive (`exe`, `--lib shared`,
+    /// `--lib static`, `--lib obj`, `--no-runtime`, `--emit-header`) with ZERO LLVM and ZERO Rust!
+    /// Automatically reuses per-package `.kbc` cache (`PkgKbcCache`) on multi-package builds.
+    pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
         let need_work_dir = opts.emit_kbc_path.is_empty()
             || opts.emit_obj_path.is_empty()
             || opts.out_path.is_empty()
@@ -1094,25 +1156,16 @@ impl CompilerPipeline {
             || len(opts.c_srcs) > 0
         let work_dir = if need_work_dir { make_unique_temp_dir("tautc_build")? } else { "" }
         let keep_work_dir = opts.out_path.is_empty() && !(opts.no_runtime && !opts.emit_obj_path.is_empty())
-
-        let kbc_path = if !opts.emit_kbc_path.is_empty() {
-            opts.emit_kbc_path
-        } else {
-            loader.PathUtil.join(work_dir, mod_name ++ ".kbc")
-        }
-        match fs.write_bytes(kbc_path, kbc) {
-            Ok(_) => {}
+        let stage = match CompilerPipeline.prepare_kbc_stage(in_path, target, is_lib_mode, opts, work_dir) {
+            Ok(s) => s
             Err(e) => {
                 remove_temp_dir_best_effort(work_dir)
-                return Err("failed to write .kbc `" ++ kbc_path ++ "`: " ++ e.message())
+                return Err(e)
             }
         }
-
-        let obj_path = if !opts.emit_obj_path.is_empty() {
-            opts.emit_obj_path
-        } else {
-            loader.PathUtil.join(work_dir, mod_name ++ ".o")
-        }
+        let mod_name = stage.mod_name
+        let kbc_path = stage.kbc_path
+        let obj_path = if !opts.emit_obj_path.is_empty() { opts.emit_obj_path } else { loader.PathUtil.join(work_dir, mod_name ++ ".o") }
         let kova_bin = CompilerPipeline.find_kova_bin()
         if !opts.emit_kir_path.is_empty() {
             match CompanionBuildHelper.emit_kir_file(kova_bin, kbc_path, opts.emit_kir_path) {
@@ -1126,29 +1179,20 @@ impl CompilerPipeline {
         }
         var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
         let oflag = opts.opt_level.kova_flag()
-        if !oflag.is_empty() {
-            kova_args.push(oflag)
-        }
+        if !oflag.is_empty() { kova_args.push(oflag) }
         let kj = env.Env.get("TAUT_KOVA_JOBS") ?? ""
         if !kj.is_empty() {
             match kj.parse_int() {
-                Ok(jn) => {
-                    if jn >= 1 && jn <= 64 {
-                        kova_args.push("-j" ++ text.from_int(jn))
-                    }
-                }
+                Ok(jn) => { if jn >= 1 && jn <= 64 { kova_args.push("-j" ++ text.from_int(jn)) } }
                 Err(_) => {}
             }
         }
         let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
         if !kova_res.is_ok() {
-            if opts.emit_kbc_path.is_empty() {
-                discard fs.remove_file(kbc_path)
-            }
+            if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
             remove_temp_dir_best_effort(work_dir)
             return Err("kova compile failed (exit=" ++ text.from_int(kova_res.exit_code) ++ "):\n" ++ kova_res.stderr ++ kova_res.stdout)
         }
-
         if !opts.emit_asm_path.is_empty() {
             match CompanionBuildHelper.emit_asm_file(obj_path, opts.emit_asm_path) {
                 Ok(_) => {}
@@ -1182,8 +1226,7 @@ impl CompilerPipeline {
         // Optional C99 FFI header emission (`--emit-header <path>`)
         var emitted_header_path = ""
         if !opts.emit_header_path.is_empty() {
-            let hdr_src = CHeaderEmitter.emit_header(compiled.parsed.arena, compiled.parsed.program)
-            match fs.write(opts.emit_header_path, hdr_src) {
+            match fs.write(opts.emit_header_path, stage.hdr_src) {
                 Ok(_) => { emitted_header_path = opts.emit_header_path }
                 Err(e) => {
                     if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
@@ -1194,52 +1237,28 @@ impl CompilerPipeline {
             }
         }
 
-        // Optional fail-closed `taut-receipt-v1` emission & `--strict-coverage` gate (`taut#428`),
-        // reusing `compiled.parsed` and `compiled.report` directly (zero re-expand, zero re-parse, zero re-verify!)
+        // Optional fail-closed `taut-receipt-v1` emission (`taut#428`)
         var emitted_receipt_path = ""
-        if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
-            let vrep = if compiled.has_report {
-                compiled.report
-            } else {
-                taut_verify_pure.PureVerifier.check_parsed(compiled.parsed, compiled.expanded_src, opts.strict_overflow)
-            }
-            let rec = ReceiptEmitter.emit_parsed_receipt_stamped(
-                in_path, compiled.expanded_src, compiled.parsed, vrep,
-                !opts.skip_verify, opts.strict_coverage, opts.skip_verify, cov_stamp
-            )
-            if !opts.receipt_out_path.is_empty() {
-                match fs.write(opts.receipt_out_path, rec.receipt_json) {
-                    Ok(_) => { emitted_receipt_path = opts.receipt_out_path }
-                    Err(e) => {
-                        if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                        if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
-                        remove_temp_dir_best_effort(work_dir)
-                        return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message())
-                    }
+        if !opts.receipt_out_path.is_empty() {
+            match fs.write(opts.receipt_out_path, stage.rec_json) {
+                Ok(_) => { emitted_receipt_path = opts.receipt_out_path }
+                Err(e) => {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message())
                 }
-            }
-            if opts.strict_coverage && !rec.strict_gate_passed {
-                if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
-                remove_temp_dir_best_effort(work_dir)
-                return Err(
-                    "FAIL-CLOSED `--strict-coverage` rejected `" ++ mod_name
-                    ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
-                    ++ ", functional=" ++ rec.functional_spec_verdict.label()
-                    ++ ", unspec_pub_fns=" ++ text.from_int(len(rec.unspec_pub_fns)) ++ ")"
-                )
             }
         }
 
         // Finalize native artifact (`LibExe`, `--lib shared`, `--lib static`, `--lib obj`, `--no-runtime`, `--zero-c-rt`)
-        let exported_syms = CHeaderEmitter.collect_ffi_export_symbols(compiled.parsed.arena, compiled.parsed.program)
         let link_out = match LibArtifactLinker.finalize_artifact(
             in_path,
             obj_path,
             out_bin,
             target,
             opts,
-            exported_syms,
+            stage.exported_syms,
             work_dir
         ) {
             Ok(o) => o
@@ -1259,22 +1278,22 @@ impl CompilerPipeline {
 
         Ok(BuildArtifact {
                 out_path = link_out.out_path
-                kbc_bytes = ArtifactBytes.from(len(kbc))
+                kbc_bytes = stage.kbc_bytes
                 obj_bytes = ArtifactBytes.from(len(obj_bytes_raw))
-                kbc_sha256 = kbc_sha
+                kbc_sha256 = stage.kbc_sha
                 obj_sha256 = obj_sha
-                fn_count = fn_count
-                rc_plans = rc_plans
-                gate = gate
-                check_stats = check_stats
+                fn_count = stage.fn_count
+                rc_plans = stage.rc_plans
+                gate = stage.gate
+                check_stats = stage.check_stats
                 zero_c_rt_linked = link_out.zero_c_rt_linked
                 zero_c_obj_bytes = link_out.zero_c_obj_bytes
                 zero_c_obj_sha256 = link_out.zero_c_obj_sha256
                 receipt_path = emitted_receipt_path
                 header_path = emitted_header_path
-                coverage_mode = cov_stamp.mode.label()
-                pkg_kbc_hits = pkg_kbc_hits
-                pkg_kbc_misses = pkg_kbc_misses
+                coverage_mode = stage.cov_mode_label
+                pkg_kbc_hits = stage.pkg_kbc_hits
+                pkg_kbc_misses = stage.pkg_kbc_misses
         })
     }
 

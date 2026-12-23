@@ -157,6 +157,30 @@ jobs:
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
+      - name: Cache Z3 binary on Windows
+        if: runner.os == 'Windows'
+        id: z3-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\taut-ci-z3
+          key: windows-z3-bin-v1-${{ runner.arch }}
+
+      - name: Install Windows Z3 (for Pure-Taut `tautc.exe` verification)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
+            choco install -y z3 --no-progress
+            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
+            New-Item -ItemType Directory -Force -Path "C:\taut-ci-z3" | Out-Null
+            Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
+          }
+          "C:\taut-ci-z3" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "C:\taut-ci-z3;$env:PATH"
+          z3 --version
+
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         shell: bash

@@ -44,7 +44,12 @@ impl ApiCompatChecker {
                     let sym = old_e.display_symbol()
                     match live_by_name.get(old_e.name_group_key()) {
                         Some(cidx) => {
-                            let hint = if cidx >= 0 && cidx < ln { live.entries[cidx].canonical_line } else { "" }
+                            let idx Int = cidx
+                            let hint = if idx >= 0 && idx < live.entries.len() {
+                                live.entries[idx].canonical_line
+                            } else {
+                                ""
+                            }
                             cc_push_violation(
                                 violations,
                                 ApiDiffKind.DkSignatureChanged,
@@ -75,8 +80,9 @@ impl ApiCompatChecker {
                     }
                 }
                 Some(lidx) => {
-                    if lidx >= 0 && lidx < ln {
-                        let new_e = live.entries[lidx]
+                    let idx Int = lidx
+                    if idx >= 0 && idx < live.entries.len() {
+                        let new_e = live.entries[idx]
                         if old_e.canonical_line != new_e.canonical_line {
                             let before = violations.len()
                             cc_compare_entries(old_e, new_e, checks_counter, violations)
@@ -177,8 +183,9 @@ impl ApiCompatChecker {
             match live_idx.get(old_e.key_str) {
                 None => { removed.push(old_e.canonical_line) }
                 Some(lidx) => {
-                    if lidx >= 0 && lidx < live.entries.len() {
-                        let new_e = live.entries[lidx]
+                    let idx Int = lidx
+                    if idx >= 0 && idx < live.entries.len() {
+                        let new_e = live.entries[idx]
                         if old_e.canonical_line != new_e.canonical_line {
                             var tmp_v List[ApiViolation] = []
                             var tmp_c = 0

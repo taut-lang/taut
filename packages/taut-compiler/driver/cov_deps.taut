@@ -291,7 +291,9 @@ pub fn cov_collect_pkg_dep_imports(
 
     // One bounded transitive hop ONLY for external `[dependencies]` (e.g. `taut_lean.formal_core` -> `formal_base`)
     var cursor = 0
-    while cursor < len(dep_paths) && len(dep_paths) < max_dep_files && dep_bytes < max_dep_bytes {
+    while cursor < len(dep_paths) && cursor < len(dep_is_ext)
+        && cursor < len(dep_imps) && cursor < len(dep_quals)
+        && len(dep_paths) < max_dep_files && dep_bytes < max_dep_bytes {
         if dep_is_ext[cursor] {
             let cur_dir = loader.PathUtil.parent_dir(dep_paths[cursor])
             let cur_man = match cov_find_enclosing_manifest(cur_dir) {
@@ -341,8 +343,14 @@ pub fn cov_collect_pkg_dep_imports(
     var rem = len(dep_srcs)
     while rem > 0 {
         rem = d_dec(rem)
-        let stripped = if len(dep_quals[rem]) > 0 { cov_strip_quals(dep_srcs[rem], dep_quals[rem]) } else { dep_srcs[rem] }
-        ordered_deps.push(stripped)
+        if rem < len(dep_srcs) {
+            let stripped = if rem < len(dep_quals) && len(dep_quals[rem]) > 0 {
+                cov_strip_quals(dep_srcs[rem], dep_quals[rem])
+            } else {
+                dep_srcs[rem]
+            }
+            ordered_deps.push(stripped)
+        }
     }
     (ordered_deps, per_file_quals, EmbedAssetResolver.to_verify_lens(embed_blobs))
 }

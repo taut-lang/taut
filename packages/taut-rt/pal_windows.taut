@@ -392,7 +392,7 @@ fn win_ws2_table() Int {
         ptr_write((tbl + 17 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x6F746E5F74656E69, 0x0000000000000070)) // inet_ntop
         ptr_write((tbl + 18 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x636F736C74636F69, 0x000000000074656B)) // ioctlsocket
         ptr_write((tbl + 19 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x006C6C6F50415357, 0))                  // WSAPoll
-        ptr_write((tbl + 20 * 8).as(MutPtr[Int]), GetProcAddress(hmod, c"shutdown").as(Int))                         // shutdown
+        ptr_write((tbl + 20 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x6E776F6474756873, 0))                  // shutdown
         if atomic_cas_raw(p_tbl, 0, tbl, 3, 1) {
             tbl
         } else {

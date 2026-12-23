@@ -427,8 +427,9 @@ pure fn cc_compare_entries(
                             )
                         }
                         Some(nidx) => {
-                            if nidx >= 0 && nidx < live.fields.len() {
-                                let nf = live.fields[nidx]
+                            let idx Int = nidx
+                            if idx >= 0 && idx < live.fields.len() {
+                                let nf = live.fields[idx]
                                 if of.ty != nf.ty {
                                     cc_push_violation(
                                         vs,
@@ -547,8 +548,9 @@ pure fn cc_compare_entries(
                         )
                     }
                     Some(nidx) => {
-                        if nidx >= 0 && nidx < live.variants.len() {
-                            if !cc_texts_equal(ov.payload_tys, live.variants[nidx].payload_tys) {
+                        let idx Int = nidx
+                        if idx >= 0 && idx < live.variants.len() {
+                            if !cc_texts_equal(ov.payload_tys, live.variants[idx].payload_tys) {
                                 cc_push_violation(
                                     vs,
                                     ApiDiffKind.DkEnumIncompatible,
@@ -662,8 +664,9 @@ pure fn cc_compare_entries(
                         )
                     }
                     Some(nidx) => {
-                        if nidx >= 0 && nidx < live.trait_methods.len() {
-                            let nm = live.trait_methods[nidx]
+                        let idx Int = nidx
+                        if idx >= 0 && idx < live.trait_methods.len() {
+                            let nm = live.trait_methods[idx]
                             let msig = sym ++ "." ++ om.name
                             if om.ret_ty != nm.ret_ty || !cc_params_types_match(om.params, nm.params) {
                                 cc_push_violation(

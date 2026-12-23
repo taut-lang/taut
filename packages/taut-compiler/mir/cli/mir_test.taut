@@ -860,6 +860,10 @@ fn find_kova_for_mir_test() Text {
     if !env_bin.is_empty() && fs.is_file(env_bin) {
         return env_bin
     }
+    let kova_env = env.Env.get("KOVA_BIN") ?? ""
+    if !kova_env.is_empty() && fs.is_file(kova_env) {
+        return kova_env
+    }
     let candidates = [
         "../kova/target/kova",
         "../../kova/target/kova",
@@ -1890,5 +1894,93 @@ pub fn main() Int {
             }
         }
         bi = mir.mir_inc(bi)
+    }
+}
+
+@test
+fn test_const_pattern_matching_and_fail_closed_unknown_variant() {
+    let src = """
+pub const K_TY_I8 Int = 1
+pub const K_TY_I16 Int = 2
+pub const K_TY_I32 Int = 3
+pub const K_TY_I64 Int = 4
+pub const BYTE_MARK UInt8 = 7u8
+pub const TAG_ALPHA Text = "alpha"
+pub const TAG_BETA Text = "beta"
+
+pub pure fn is_narrow(ty Int) Bool {
+    ty.match(K_TY_I8 | K_TY_I16 | K_TY_I32)
+}
+
+pub pure fn classify_byte(b UInt8) Int {
+    match b {
+        BYTE_MARK => 10
+        _ => 0
+    }
+}
+
+pub pure fn classify_tag(s Text) Int {
+    match s {
+        TAG_ALPHA => 3
+        TAG_BETA => 5
+        _ => 0
+    }
+}
+
+pub fn main() Int {
+    var score = 0
+    if is_narrow(K_TY_I8) && is_narrow(K_TY_I16) && is_narrow(K_TY_I32) {
+        score = score + 10
+    }
+    if !is_narrow(0) && !is_narrow(K_TY_I64) {
+        score = score + 10
+    }
+    score = score + classify_byte(7u8) + classify_byte(0u8)
+    score = score + classify_tag("alpha") + classify_tag("beta") + classify_tag("gamma")
+    score
+}
+"""
+    var m = match mir.AstLowerer.lower_source("const_pat_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("const_pat MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("const_pat KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("const_pat_mod", kbc)
+    assert rc == 38
+    discard out
+
+    // Fail-closed negative control: unknown constant/variant pattern MUST return Err, never silent 0!
+    let bad_src = """
+pub pure fn bad(x Int) Bool {
+    x.match(NO_SUCH_CONST)
+}
+pub fn main() Int {
+    if bad(0) { 1 } else { 0 }
+}
+"""
+    match mir.AstLowerer.lower_source("bad_pat_const", bad_src) {
+        Ok(_) => {
+            io.println("FAIL-CLOSED VIOLATION: unknown constant pattern silently succeeded!")
+            assert false
+        }
+        Err(msg) => {
+            assert msg.contains("fail-closed")
+        }
     }
 }

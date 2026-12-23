@@ -680,7 +680,7 @@ impl ModelChecker {
 
         // Pass 1: run all non-baseline-dependent cases first
         var i = 0
-        while i < len(specs) {
+        while i < len(specs) && i < len(results) {
             if specs[i].baseline.is_none() {
                 let res = ModelChecker.run_single_spec(rt, specs[i], baseline_status)
                 baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())
@@ -691,7 +691,7 @@ impl ModelChecker {
 
         // Pass 2: run all baseline-paired negative controls
         var j = 0
-        while j < len(specs) {
+        while j < len(specs) && j < len(results) {
             if specs[j].baseline.is_some() {
                 let res = ModelChecker.run_single_spec(rt, specs[j], baseline_status)
                 baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())

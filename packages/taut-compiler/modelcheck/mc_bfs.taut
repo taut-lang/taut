@@ -121,7 +121,7 @@ impl McGraph {
         let lim = mc_step_inc(len(self.states))
         while guard < lim {
             let idx = cur.raw()
-            if idx < 0 || idx >= len(self.parent_edge) {
+            if idx < 0 || idx >= len(self.parent_edge) || idx >= len(self.parent_state) {
                 break
             }
             match self.parent_edge[idx] {
@@ -586,10 +586,16 @@ impl McRuntime {
         }
         var i = 0
         while i < len(stem) {
-            let e = graph.edges[stem[i].raw()]
-            trace.push(e.event_display)
-            events.push(e.event_display)
-            states_fmt.push(self.vals.format_val(graph.states[e.dst.raw()]))
+            let eidx = stem[i].raw()
+            if eidx >= 0 && eidx < len(graph.edges) {
+                let e = graph.edges[eidx]
+                trace.push(e.event_display)
+                events.push(e.event_display)
+                let dst_i = e.dst.raw()
+                if dst_i >= 0 && dst_i < len(graph.states) {
+                    states_fmt.push(self.vals.format_val(graph.states[dst_i]))
+                }
+            }
             i = mc_step_inc(i)
         }
         match extra_event {
@@ -713,6 +719,9 @@ impl McRuntime {
             let cur_id = queue[q_head]
             q_head = mc_step_inc(q_head)
             let cur_idx = cur_id.raw()
+            if cur_idx < 0 || cur_idx >= len(graph.states) || cur_idx >= len(graph.state_depths) {
+                continue
+            }
             let cur_val = graph.states[cur_idx]
             let cur_depth = graph.state_depths[cur_idx]
 
@@ -865,6 +874,11 @@ impl McRuntime {
             }
             if !witnessed {
                 let wlabel = "witness::" ++ witness_cbs[wj].name
+                let init_fmt = if len(graph.states) > 0 {
+                    [self.vals.format_val(graph.states[0])]
+                } else {
+                    []
+                }
                 let v = McExploreViolation.new(
                     McViolationKind.WitnessUnreachable,
                     wlabel,
@@ -872,7 +886,7 @@ impl McRuntime {
                     ["Init"],
                     [],
                     [],
-                    [self.vals.format_val(graph.states[0])]
+                    init_fmt
                 )
                 return McExploreOutput.counterexample(protocol, graph, v)
             }

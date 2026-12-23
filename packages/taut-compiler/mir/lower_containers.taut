@@ -975,6 +975,14 @@ impl AstLowerer {
                 return Ok(dst)
             }
         }
+        if rty.kind.is_int() && method_name == "to_text" && len(arg_vals) == 0 {
+            let iv = self.coerce_mir_int(recv, MirType.int64())
+            let dst = self.fresh_val(MirType.text_ty())
+            var ins = MirInst.make(dst, MirOpKind.OpTextFromInt, MirType.text_ty())
+            ins.a0 = iv
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
         if rty.kind.tag() == MirTypeKind.MtBytes.tag() {
             if method_name == "push" && len(arg_vals) == 1 {
                 var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit(), cow_guard)

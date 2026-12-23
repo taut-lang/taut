@@ -216,8 +216,9 @@ pub pure fn fib_iter(n Int) Int {
     let (kir, nm_out) = fs_test_audit_kbc_object("scalar_lib", kbc, "-O2")
     fs_test_assert_zero_runtime_syms(kir, nm_out)
 
-    // Verify real Kova Oracle + native JIT execution on `fib_iter(10) == 55`
+    // Verify real Kova Oracle (+ native AArch64 MAP_JIT on macOS ARM64) on `fib_iter(10) == 55`
     let kova = find_kova_for_mir_test()
+    let target = detect_kova_target_for_mir_test()
     let dir = fs_test_dir("scalar_jit")
     let kir_p = dir ++ "/mod.kir"
     let rv_obj = dir ++ "/mod_rv32.o"
@@ -225,11 +226,23 @@ pub pure fn fib_iter(n Int) Int {
     assert fs.write_bytes(kir_p, kir.to_bytes()).is_ok()
     assert fs.write_bytes(kbc_p, kbc).is_ok()
     let r_run = process.Process.spawn_capture(kova, ["run", kir_p, "fib_iter", "10"])
+    if !r_run.is_ok() {
+        io.println("kova run failed: " ++ r_run.stderr ++ r_run.stdout)
+    }
     assert r_run.is_ok() && r_run.stdout.contains("55")
-    let r_jit = process.Process.spawn_capture(kova, ["jit", kir_p, "fib_iter", "10"])
-    assert r_jit.is_ok() && r_jit.stdout.contains("55")
+    if target == "aarch64-macos" {
+        // `kova jit` compiles to native AArch64 via macOS MAP_JIT (host ARM64 macOS only).
+        let r_jit = process.Process.spawn_capture(kova, ["jit", kir_p, "fib_iter", "10"])
+        if !r_jit.is_ok() {
+            io.println("kova jit failed: " ++ r_jit.stderr ++ r_jit.stdout)
+        }
+        assert r_jit.is_ok() && r_jit.stdout.contains("55")
+    }
     // Also verify cross-compilation to bare-metal `riscv32` ELF32 object succeeds cleanly!
     let r_rv32 = process.Process.spawn_capture(kova, ["compile", kbc_p, "riscv32", rv_obj, "-O2"])
+    if !r_rv32.is_ok() {
+        io.println("kova compile riscv32 failed: " ++ r_rv32.stderr ++ r_rv32.stdout)
+    }
     assert r_rv32.is_ok()
     fs_test_cleanup(dir, [kir_p, kbc_p, rv_obj])
 }

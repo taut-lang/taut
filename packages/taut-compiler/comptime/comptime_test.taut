@@ -1629,3 +1629,27 @@ pub const NP_NEG Bool = comptime { is_prime(-7) }
     testing.assert_true(is_min_i64_literal_text("9223372036854775808wint"), "wint min magnitude")
     testing.assert_true(is_min_i64_literal_text("9223372036854775808sint"), "sint min magnitude")
 }
+
+@test
+fn test_expand_fmt_preserves_coalesce_and_unary_postfix_precedence() {
+    let src = """
+pub pure fn cmp_opt(a Option[Int], b Option[Int]) Bool {
+    (a ?? return false) == (b ?? return false)
+}
+pub pure fn neg_recv(d Int) UInt64 {
+    (-1).wrapping_sub(d).wrapping_as(UInt64)
+}
+pub pure fn slice_mid(xs Text) Text {
+    xs[1..3]
+}
+"""
+    let out = assert_expand_and_reparse(
+        src,
+        [
+            "(a ?? return false) == (b ?? return false)",
+            "(-1).wrapping_sub(d).wrapping_as(UInt64)",
+            "xs[1..3]"
+        ]
+    )
+    testing.assert_true(out.contains("(-1).wrapping_sub"), "unary receiver stays parenthesized")
+}
