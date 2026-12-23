@@ -284,6 +284,11 @@ jobs:
           }
           Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
           Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "C:\tc", "C:\t" | Out-Null
+          $env:TAUT_CACHE_DIR = "C:\tc"
+          $env:TEMP = "C:\t"
+          $env:TMP = "C:\t"
+          $env:TAUT_KOVA_NO_SPLIT = "1"
           $env:TAUT_STD_DIR = (Join-Path $PWD "std")
           & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
           if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }

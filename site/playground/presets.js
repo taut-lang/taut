@@ -729,7 +729,7 @@ import std.proof
 pub fn add_zero_right(n Int)
     ensures n + 0 == n
 {
-    by {
+    proof {
         intro n
         induction n
         refl
@@ -741,7 +741,7 @@ pub fn add_zero_right(n Int)
 pub fn add_succ_right(a Int, b Int)
     ensures a + (b + 1) == (a + b) + 1
 {
-    by {
+    proof {
         intro a
         intro b
         induction a
