@@ -1,0 +1,800 @@
+// packages/taut-compiler/modelcheck/modelcheck_test.taut
+// Comprehensive FTDD, negative-control, fairness, fail-closed bound, and live real-workspace
+// parity test suite for the 100% Pure-Taut L2-b `@verify.model_check` engine (`taut_modelcheck_pure`).
+
+import std.testing
+import std.text
+
+fn unwrap_case(rep McReport, name Text) McCaseResult {
+    match rep.case_by_name(name) {
+        Some(c) => c
+        None => {
+            testing.assert_true(false, "missing expected case `" ++ name ++ "` in report:\n" ++ rep.format_human())
+            rep.cases[0]
+        }
+    }
+}
+
+// ============================================================================
+// 1. Spec Discovery & Strict E0951 Validation Negative Controls
+// ============================================================================
+
+@test
+fn test_mc_spec_validation_negative_controls() {
+    // Unknown key rejected fail-closed
+    let r_unknown = ModelChecker.check_source(
+        """
+        @verify.model_check(init = f, events = g, bogus_flag = true)
+        pub pure fn check_bad() Bool { true }
+        """
+    )
+    testing.assert_true(!r_unknown.ok && len(r_unknown.errors) == 1, "unknown key must fail with E0951")
+    testing.assert_true(r_unknown.errors[0].contains("E0951"), "expected E0951 code")
+
+    // Positional arg rejected fail-closed
+    let r_pos = ModelChecker.check_source(
+        """
+        @verify.model_check(init_fn)
+        pub pure fn check_pos() Bool { true }
+        """
+    )
+    testing.assert_true(!r_pos.ok && len(r_pos.errors) == 1, "positional arg must fail with E0951")
+
+    // max_states = 0 rejected fail-closed
+    let r_zero_s = ModelChecker.check_source(
+        """
+        @verify.model_check(init = f, events = g, max_states = 0)
+        pub pure fn check_z() Bool { true }
+        """
+    )
+    testing.assert_true(!r_zero_s.ok && r_zero_s.errors[0].contains("max_states"), "max_states = 0 must fail")
+
+    // max_depth = 0 rejected fail-closed
+    let r_zero_d = ModelChecker.check_source(
+        """
+        @verify.model_check(init = f, events = g, max_depth = 0)
+        pub pure fn check_zd() Bool { true }
+        """
+    )
+    testing.assert_true(!r_zero_d.ok && r_zero_d.errors[0].contains("max_depth"), "max_depth = 0 must fail")
+
+    // fault_action without baseline rejected
+    let r_fa = ModelChecker.check_source(
+        """
+        @verify.model_check(init = f, events = g, fault_action = BadEv, expect_violation = "inv")
+        pub pure fn check_fa() Bool { true }
+        """
+    )
+    testing.assert_true(!r_fa.ok && r_fa.errors[0].contains("fault_action"), "fault_action without baseline must fail")
+
+    // baseline without expect_violation rejected
+    let r_base = ModelChecker.check_source(
+        """
+        @verify.model_check(init = f, events = g, baseline = safe_case)
+        pub pure fn check_b() Bool { true }
+        """
+    )
+    testing.assert_true(!r_base.ok && r_base.errors[0].contains("baseline"), "baseline without expect_violation must fail")
+}
+
+// ============================================================================
+// 2. Safety Proof PASS, Safety FAIL Shortest Trace & 3-Arg Transition Invariant
+// ============================================================================
+
+@test
+fn test_mc_safety_pass_fail_and_transition_invariant() {
+    let src = """
+    pub enum CounterEv {
+        Inc
+        Dec
+        Jump
+    }
+
+    pub enum Rej {
+        Disabled
+    }
+
+    pub record Counter {
+        val Int
+        allow_jump Bool
+    }
+
+    pub pure fn init_safe() Counter { Counter { val = 0, allow_jump = false } }
+    pub pure fn init_jump() Counter { Counter { val = 0, allow_jump = true } }
+    pub pure fn all_evs() List[CounterEv] { [Inc, Dec, Jump] }
+
+    pub pure fn inv_bounded(s Counter) Bool { s.val >= 0 && s.val <= 3 }
+    pub pure fn inv_step_one(prev Counter, _ev CounterEv, next Counter) Bool {
+        let diff = next.val - prev.val
+        diff >= -1 && diff <= 1
+    }
+
+    @verify.model_check(
+        name = "counter_safe",
+        init = init_safe,
+        events = all_evs,
+        invariants = [inv_bounded, inv_step_one],
+        max_states = 32
+    )
+    @verify.model_check(
+        name = "counter_jump_fails_safety",
+        init = init_jump,
+        events = all_evs,
+        invariants = [inv_bounded],
+        max_states = 32
+    )
+    @verify.model_check(
+        name = "counter_jump_fails_transition_inv",
+        init = init_jump,
+        events = all_evs,
+        invariants = [inv_step_one],
+        expect_violation = "inv_step_one",
+        max_states = 32
+    )
+    impl StateMachine for Counter {
+        type Event = CounterEv
+        type Rejection = Rej
+
+        pub pure fn step(self, ev CounterEv) Result[Counter, Rej] {
+            match ev {
+                Inc => if self.val < 3 { Ok(Counter { ..self, val = self.val + 1 }) } else { Err(Disabled) }
+                Dec => if self.val > 0 { Ok(Counter { ..self, val = self.val - 1 }) } else { Err(Disabled) }
+                Jump => if self.allow_jump && self.val == 2 { Ok(Counter { ..self, val = 5 }) } else { Err(Disabled) }
+            }
+        }
+    }
+    """
+    let rep = ModelChecker.check_source(src)
+    testing.assert_true(!rep.ok, "report must be not-ok because counter_jump_fails_safety unexpectedly violated")
+    testing.assert_eq_int(len(rep.cases), 3, "expected 3 model-check cases")
+
+    let c_safe = unwrap_case(rep, "counter_safe")
+    testing.assert_true(c_safe.passed && c_safe.verdict.is_exhaustive(), "counter_safe must be ExhaustiveInModel")
+    testing.assert_eq_int(c_safe.states_explored, 4, "0..=3 has exactly 4 unique states")
+    testing.assert_eq_int(c_safe.state_space_sha256.len(), 64, "SHA-256 digest must be 64 hex chars")
+
+    let c_fail = unwrap_case(rep, "counter_jump_fails_safety")
+    testing.assert_true(!c_fail.passed && c_fail.verdict.is_counterexample(), "counter_jump_fails_safety must fail")
+    testing.assert_eq_text(c_fail.violated_invariant ?? "", "inv_bounded", "violated invariant name")
+    // Shortest BFS path to val=5: Inc -> Inc -> Jump (length 3!)
+    testing.assert_eq_int(len(c_fail.counterexample_events), 3, "shortest trace must have 3 events")
+    testing.assert_eq_text(c_fail.counterexample_events[0], "Inc", "step 0 = Inc")
+    testing.assert_eq_text(c_fail.counterexample_events[1], "Inc", "step 1 = Inc")
+    testing.assert_eq_text(c_fail.counterexample_events[2], "Jump", "step 2 = Jump")
+
+    let c_tr = unwrap_case(rep, "counter_jump_fails_transition_inv")
+    testing.assert_true(c_tr.passed && c_tr.verdict.is_counterexample(), "3-arg transition invariant caught")
+    testing.assert_eq_text(c_tr.violated_invariant ?? "", "inv_step_one", "caught inv_step_one")
+}
+
+// ============================================================================
+// 3. Standalone `step` / `fault_step`, `deadlock_free`, and `witnesses`
+// ============================================================================
+
+@test
+fn test_mc_standalone_step_deadlock_and_witnesses() {
+    let src = """
+    pub enum Ev { Next, Reset }
+    pub record Ring { pos Int, allow_reset Bool }
+
+    pub pure fn init_cycle() Ring { Ring { pos = 0, allow_reset = true } }
+    pub pure fn init_sink() Ring { Ring { pos = 0, allow_reset = false } }
+    pub pure fn ring_evs(s Ring) List[Ev] { [Next, Reset] }
+
+    pub pure fn ring_step(s Ring, ev Ev) Result[Ring, Text] {
+        match ev {
+            Next => if s.pos < 2 { Ok(Ring { ..s, pos = s.pos + 1 }) } else { Err("end") }
+            Reset => if s.allow_reset && s.pos == 2 { Ok(Ring { ..s, pos = 0 }) } else { Err("no") }
+        }
+    }
+
+    pub pure fn inv_ok(s Ring) Bool { s.pos >= 0 && s.pos <= 2 }
+    pub pure fn witness_two(s Ring) Bool { s.pos == 2 }
+    pub pure fn witness_unreachable(s Ring) Bool { s.pos == 9 }
+
+    @verify.model_check(
+        name = "ring_deadlock_free_pass",
+        init = init_cycle,
+        events = ring_evs,
+        step = ring_step,
+        invariants = [inv_ok],
+        witnesses = [witness_two],
+        deadlock_free = true,
+        max_states = 16
+    )
+    @verify.model_check(
+        name = "ring_deadlock_detected",
+        init = init_sink,
+        events = ring_evs,
+        step = ring_step,
+        invariants = [inv_ok],
+        deadlock_free = true,
+        expect_violation = "deadlock",
+        max_states = 16
+    )
+    @verify.model_check(
+        name = "ring_unreachable_witness_fails",
+        init = init_cycle,
+        events = ring_evs,
+        step = ring_step,
+        invariants = [inv_ok],
+        witnesses = [witness_unreachable],
+        max_states = 16
+    )
+    pub pure fn check_ring() Bool { true }
+    """
+    let rep = ModelChecker.check_source(src)
+    let c_pass = unwrap_case(rep, "ring_deadlock_free_pass")
+    testing.assert_true(c_pass.passed && c_pass.verdict.is_exhaustive(), "cycle with reachable witness must pass")
+    testing.assert_eq_int(c_pass.states_explored, 3, "3 states in ring")
+    testing.assert_eq_int(c_pass.deadlock_states, 0, "0 deadlock states")
+
+    let c_dl = unwrap_case(rep, "ring_deadlock_detected")
+    testing.assert_true(c_dl.passed && c_dl.verdict.is_counterexample(), "sink must trigger expected deadlock")
+    testing.assert_eq_text(c_dl.violated_invariant ?? "", "deadlock", "violated = deadlock")
+    testing.assert_eq_int(len(c_dl.counterexample_events), 2, "Next -> Next reaches sink")
+
+    let c_wit = unwrap_case(rep, "ring_unreachable_witness_fails")
+    testing.assert_true(!c_wit.passed && c_wit.verdict.is_counterexample(), "unreachable witness must FAIL")
+    testing.assert_eq_text(c_wit.violated_invariant ?? "", "witness::witness_unreachable", "witness violation name")
+}
+
+// ============================================================================
+// 4. Paired `baseline` + `fault_action` + `expect_violation` (Vacuous Rejected!)
+// ============================================================================
+
+@test
+fn test_mc_paired_fault_action_traversed_and_vacuous_rejected() {
+    let src = """
+    pub enum Ev { SafeInc, RealFault, UnrelatedBug }
+    pub record Vault { bal Int, pre_broken Bool }
+
+    pub pure fn init_ok() Vault { Vault { bal = 0, pre_broken = false } }
+    pub pure fn init_pre_broken() Vault { Vault { bal = 0, pre_broken = true } }
+    pub pure fn evs_safe(s Vault) List[Ev] { [SafeInc] }
+    pub pure fn evs_fault(s Vault) List[Ev] { [SafeInc, RealFault] }
+    pub pure fn evs_vacuous(s Vault) List[Ev] { [SafeInc, RealFault, UnrelatedBug] }
+    pub pure fn inv_bal(s Vault) Bool { s.bal <= 2 }
+
+    @verify.model_check(
+        name = "vault_safe",
+        init = init_ok,
+        events = evs_safe,
+        invariants = [inv_bal],
+        max_states = 16
+    )
+    @verify.model_check(
+        name = "vault_fault_genuine",
+        baseline = vault_safe,
+        fault_action = RealFault,
+        init = init_ok,
+        events = evs_fault,
+        invariants = [inv_bal],
+        expect_violation = "inv_bal",
+        max_states = 16
+    )
+    @verify.model_check(
+        name = "vault_fault_vacuous_rejected",
+        baseline = vault_safe,
+        fault_action = RealFault,
+        init = init_pre_broken,
+        events = evs_vacuous,
+        invariants = [inv_bal],
+        expect_violation = "inv_bal",
+        max_states = 16
+    )
+    impl StateMachine for Vault {
+        type Event = Ev
+        type Rejection = Text
+
+        pub pure fn step(self, ev Ev) Result[Vault, Text] {
+            match ev {
+                SafeInc => if self.bal < 2 { Ok(Vault { ..self, bal = self.bal + 1 }) } else { Err("max") }
+                RealFault => if self.bal == 2 { Ok(Vault { ..self, bal = 9 }) } else { Err("no") }
+                UnrelatedBug => if self.pre_broken && self.bal == 0 { Ok(Vault { ..self, bal = 9 }) } else { Err("no") }
+            }
+        }
+    }
+    """
+    let rep = ModelChecker.check_source(src)
+    let c_safe = unwrap_case(rep, "vault_safe")
+    testing.assert_true(c_safe.passed && c_safe.verdict.is_exhaustive(), "vault_safe passes")
+
+    let c_gen = unwrap_case(rep, "vault_fault_genuine")
+    testing.assert_true(c_gen.passed, "genuine fault_action traversal must PASS")
+    testing.assert_true(c_gen.fault_traversed ?? false, "fault_traversed must be Some(true)")
+
+    // Vacuous negative control: UnrelatedBug trips inv_bal at depth 1 WITHOUT ever traversing RealFault!
+    let c_vac = unwrap_case(rep, "vault_fault_vacuous_rejected")
+    testing.assert_true(!c_vac.passed, "vacuous negative control MUST BE REJECTED (passed == false)")
+    testing.assert_true(!(c_vac.fault_traversed ?? true), "fault_traversed must be Some(false)")
+    testing.assert_true((c_vac.reason ?? "").contains("vacuous"), "reason must cite vacuous negative control")
+}
+
+// ============================================================================
+// 5. Strict Fail-Closed `max_states` & `max_depth` Bounds -> `Unknown`
+// ============================================================================
+
+@test
+fn test_mc_fail_closed_bounds_max_states_and_max_depth() {
+    let src = """
+    pub enum StepEv { Up }
+    pub record Chain { n Int }
+
+    pub pure fn init_chain() Chain { Chain { n = 0 } }
+    pub pure fn chain_evs() List[StepEv] { [Up] }
+    pub pure fn inv_always_true(s Chain) Bool { s.n <= 10 }
+
+    @verify.model_check(
+        name = "chain_max_states_truncated",
+        init = init_chain,
+        events = chain_evs,
+        invariants = [inv_always_true],
+        max_states = 3
+    )
+    @verify.model_check(
+        name = "chain_max_depth_truncated",
+        init = init_chain,
+        events = chain_evs,
+        invariants = [inv_always_true],
+        max_states = 32,
+        max_depth = 2
+    )
+    @verify.model_check(
+        name = "chain_max_depth_exact_fit",
+        init = init_chain,
+        events = chain_evs,
+        invariants = [inv_always_true],
+        max_states = 32,
+        max_depth = 5
+    )
+    impl StateMachine for Chain {
+        type Event = StepEv
+        type Rejection = Text
+
+        pub pure fn step(self, ev StepEv) Result[Chain, Text] {
+            match ev {
+                Up => if self.n < 5 { Ok(Chain { n = self.n + 1 }) } else { Err("done") }
+            }
+        }
+    }
+    """
+    let rep = ModelChecker.check_source(src)
+    let c_ms = unwrap_case(rep, "chain_max_states_truncated")
+    testing.assert_true(!c_ms.passed && c_ms.verdict.is_unknown(), "hitting max_states MUST return Unknown")
+    testing.assert_eq_int(c_ms.states_explored, 3, "stopped at 3 states")
+
+    let c_md = unwrap_case(rep, "chain_max_depth_truncated")
+    testing.assert_true(!c_md.passed && c_md.verdict.is_unknown(), "exceeding max_depth MUST return Unknown")
+
+    let c_fit = unwrap_case(rep, "chain_max_depth_exact_fit")
+    testing.assert_true(c_fit.passed && c_fit.verdict.is_exhaustive(), "exact depth 5 fits all 6 states exhaustively")
+    testing.assert_eq_int(c_fit.states_explored, 6, "0..=5 has 6 states")
+}
+
+// ============================================================================
+// 6. Temporal Liveness (`eventually` & `leads_to`), WF, SF & `each(Action)`
+// ============================================================================
+
+@test
+fn test_mc_liveness_wf_sf_and_each_fairness() {
+    // Part A: Classic Crash-Cutpoint Protocol distinguishing Weak Fairness from Strong Fairness!
+    //   S0 (prepared=false, done=false) --Prepare--> S1 (prepared=true, done=false)
+    //   S1 --Crash--> S0   (oscillates S0 <-> S1: Commit is enabled ONLY in S1, NOT in S0!)
+    //   S1 --Commit--> S2  (done=true)
+    // Under WF(Commit): Commit is NOT continuously enabled in {S0, S1} -> FAILS liveness with lasso [Prepare, Crash]!
+    // Under SF(Commit): Commit IS enabled in S1 of {S0, S1} -> SF prunes S1 -> PASSES ExhaustiveInModel!
+    let sf_src = """
+    pub enum CutEv { Prepare, Crash, Commit }
+    pub record CutState { prepared Bool, done Bool }
+
+    pub pure fn init_cut() CutState { CutState { prepared = false, done = false } }
+    pub pure fn cut_evs() List[CutEv] { [Prepare, Crash, Commit] }
+    pub pure fn is_active(s CutState) Bool { !s.done }
+    pub pure fn is_done(s CutState) Bool { s.done }
+
+    @verify.model_check(
+        name = "cutpoint_unfair_fails",
+        init = init_cut,
+        events = cut_evs,
+        eventually = [is_done],
+        expect_violation = "eventually::is_done",
+        max_states = 16
+    )
+    @verify.model_check(
+        name = "cutpoint_wf_insufficient_lasso",
+        init = init_cut,
+        events = cut_evs,
+        leads_to = [(is_active, is_done)],
+        wf = [Prepare, Commit],
+        expect_violation = "leads_to::is_active~>is_done",
+        max_states = 16
+    )
+    @verify.model_check(
+        name = "cutpoint_sf_proves_liveness",
+        init = init_cut,
+        events = cut_evs,
+        leads_to = [(is_active, is_done)],
+        wf = [Prepare],
+        sf = [Commit],
+        max_states = 16
+    )
+    impl StateMachine for CutState {
+        type Event = CutEv
+        type Rejection = Text
+
+        pub pure fn step(self, ev CutEv) Result[CutState, Text] {
+            if self.done { return Err("done") }
+            match ev {
+                Prepare => if !self.prepared { Ok(CutState { prepared = true, done = false }) } else { Err("no") }
+                Crash => if self.prepared { Ok(CutState { prepared = false, done = false }) } else { Err("no") }
+                Commit => if self.prepared { Ok(CutState { prepared = true, done = true }) } else { Err("no") }
+            }
+        }
+    }
+    """
+    let sf_rep = ModelChecker.check_source(sf_src)
+    testing.assert_true(sf_rep.ok, "all 3 WF-vs-SF liveness cases must pass:\n" ++ sf_rep.format_human())
+
+    let c_wf = unwrap_case(sf_rep, "cutpoint_wf_insufficient_lasso")
+    testing.assert_true(c_wf.verdict.is_counterexample(), "WF must find crash-loop lasso")
+    testing.assert_eq_int(len(c_wf.counterexample_cycle_events), 2, "lasso cycle is [Prepare, Crash]")
+
+    let c_sf = unwrap_case(sf_rep, "cutpoint_sf_proves_liveness")
+    testing.assert_true(c_sf.passed && c_sf.verdict.is_exhaustive(), "SF(Commit) must prove liveness exhaustively")
+    testing.assert_eq_int(c_sf.states_explored, 3, "3 states in cutpoint model")
+
+    // Part B: Parameterized `each(Work)` vs Group `Work` Fairness!
+    // Worker 1 can spin infinitely (`Work(1)` self-loop while `!done2`); Worker 2 finishes (`Work(2)` -> `done2 = true`).
+    // Group `weak_fair = [Work]` is satisfied by taking `Work(1)` forever -> FAILS `eventually(done2)`!
+    // Per-event `weak_fair = [each(Work)]` requires `Work(2)` to eventually run -> PASSES `eventually(done2)`!
+    let each_src = """
+    pub enum WorkEv { Work(Int) }
+    pub record DualWorker { done2 Bool }
+
+    pub pure fn init_dw() DualWorker { DualWorker { done2 = false } }
+    pub pure fn dw_evs() List[WorkEv] { [Work(1), Work(2)] }
+    pub pure fn pred_done2(s DualWorker) Bool { s.done2 }
+
+    @verify.model_check(
+        name = "group_wf_allows_worker2_starvation",
+        init = init_dw,
+        events = dw_evs,
+        eventually = [pred_done2],
+        weak_fair = [Work],
+        expect_violation = "eventually::pred_done2",
+        max_states = 16
+    )
+    @verify.model_check(
+        name = "each_wf_prevents_worker2_starvation",
+        init = init_dw,
+        events = dw_evs,
+        eventually = [pred_done2],
+        weak_fair = [each(Work)],
+        max_states = 16
+    )
+    impl StateMachine for DualWorker {
+        type Event = WorkEv
+        type Rejection = Text
+
+        pub pure fn step(self, ev WorkEv) Result[DualWorker, Text] {
+            if self.done2 { return Err("done") }
+            match ev {
+                Work(id) => if id == 1 {
+                    Ok(DualWorker { done2 = false })
+                } else {
+                    Ok(DualWorker { done2 = true })
+                }
+            }
+        }
+    }
+    """
+    let each_rep = ModelChecker.check_source(each_src)
+    testing.assert_true(each_rep.ok, "each(Work) vs group Work fairness must pass:\n" ++ each_rep.format_human())
+    let c_grp = unwrap_case(each_rep, "group_wf_allows_worker2_starvation")
+    testing.assert_eq_int(len(c_grp.counterexample_cycle_events), 1, "Work(1) self-loop starves Work(2)")
+    testing.assert_eq_text(c_grp.counterexample_cycle_events[0], "Work(1)", "starvation cycle takes Work(1)")
+    let c_each = unwrap_case(each_rep, "each_wf_prevents_worker2_starvation")
+    testing.assert_true(c_each.passed && c_each.verdict.is_exhaustive(), "each(Work) rules out Work(1) spin")
+
+    // Verify JSON (`taut-modelcheck-v1`) and human output formatting
+    let j = sf_rep.format_json()
+    testing.assert_true(j.contains("\"schema\":\"taut-modelcheck-v1\""), "JSON schema version present")
+    testing.assert_true(j.contains("\"cutpoint_sf_proves_liveness\""), "JSON contains case name")
+    let h = sf_rep.format_human()
+    testing.assert_true(h.contains("ALL 3 PROTOCOL CHECKS PASSED"), "human summary line present")
+}
+
+// ============================================================================
+// 7. LIVE REAL-WORKSPACE PARITY vs STAGE-0 `taut modelcheck` (27 Production Cases!)
+// ============================================================================
+
+@test
+fn test_mc_live_parity_slab_allocator_model() {
+    let rep = match ModelChecker.check_file("tests/formal/slab_allocator_model.taut") {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "check_file failed: " ++ e)
+            McReport.new("", [], [e])
+        }
+    }
+    testing.assert_true(rep.ok, "slab_allocator_model.taut must pass 4/4:\n" ++ rep.format_human())
+    testing.assert_eq_int(len(rep.cases), 4, "4 protocol cases")
+
+    // Stage-0 parity: 24 states explored, 58 transitions, max_depth 6, 1 deadlock state!
+    let c0 = unwrap_case(rep, "slab_page_protocol_safe")
+    testing.assert_true(c0.passed && c0.verdict.is_exhaustive(), "safe protocol exhaustive")
+    testing.assert_eq_int(c0.states_explored, 24, "Stage-0 parity: 24 states")
+    testing.assert_eq_int(c0.transitions_explored, 58, "Stage-0 parity: 58 transitions")
+    testing.assert_eq_int(c0.max_depth_reached, 6, "Stage-0 parity: max_depth 6")
+
+    // All 3 fault-injection negative controls caught WITH fault_traversed == Some(true)
+    let c1 = unwrap_case(rep, "slab_fault_post_push_touch_uaf")
+    testing.assert_true(c1.passed && (c1.fault_traversed ?? false), "UAF fault traversed")
+    testing.assert_eq_text(c1.violated_invariant ?? "", "inv_zero_page_uaf", "caught inv_zero_page_uaf")
+    testing.assert_eq_int(len(c1.counterexample_events), 5, "Stage-0 parity: 5-event trace")
+
+    let c2 = unwrap_case(rep, "slab_fault_premature_unmap_no_drain")
+    testing.assert_true(c2.passed && (c2.fault_traversed ?? false), "premature unmap fault traversed")
+    testing.assert_eq_text(c2.violated_invariant ?? "", "inv_no_premature_unmap", "caught inv_no_premature_unmap")
+    testing.assert_eq_int(len(c2.counterexample_events), 2, "Stage-0 parity: 2-event trace")
+
+    let c3 = unwrap_case(rep, "slab_fault_missing_cas_lost_free")
+    testing.assert_true(c3.passed && (c3.fault_traversed ?? false), "lost free fault traversed")
+    testing.assert_eq_text(c3.violated_invariant ?? "", "inv_accounting_conservation", "caught accounting")
+    testing.assert_eq_int(len(c3.counterexample_events), 3, "Stage-0 parity: 3-event trace")
+}
+
+@test
+fn test_mc_live_parity_mn_scheduler_and_sched_fairness() {
+    // 1. examples/protocols/mn_scheduler_protocol.taut (7/7 cases — exact Stage-0 state counts!)
+    let rep1 = match ModelChecker.check_file("examples/protocols/mn_scheduler_protocol.taut") {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "check_file mn_scheduler failed: " ++ e)
+            McReport.new("", [], [e])
+        }
+    }
+    testing.assert_true(rep1.ok, "mn_scheduler_protocol.taut must pass 7/7:\n" ++ rep1.format_human())
+    testing.assert_eq_int(len(rep1.cases), 7, "7 protocol cases")
+    testing.assert_eq_int(unwrap_case(rep1, "pm_handoff_safe").states_explored, 12, "Stage-0 parity: 12 states")
+    testing.assert_eq_int(
+        unwrap_case(rep1, "preempt_globrunqput_fair_liveness").states_explored,
+        7,
+        "Stage-0 parity: 7 states"
+    )
+    let lasso = unwrap_case(rep1, "preempt_local_requeue_starvation_lasso")
+    testing.assert_eq_int(lasso.states_explored, 3, "Stage-0 parity: 3 states")
+    testing.assert_eq_int(len(lasso.counterexample_cycle_events), 3, "Stage-0 parity: 3-event starvation lasso")
+    testing.assert_eq_int(
+        unwrap_case(rep1, "channel_detach_m_deadlock_free").states_explored,
+        4,
+        "Stage-0 parity: 4 states"
+    )
+    let cdl = unwrap_case(rep1, "channel_without_detach_m_deadlocks")
+    testing.assert_eq_int(cdl.states_explored, 1, "Stage-0 parity: 1 state")
+    testing.assert_eq_text(cdl.counterexample_trace[1], "<STUTTER>", "Stage-0 parity: Init -> <STUTTER>")
+
+    // 2. std/sync/sched_fairness_test.taut (5/5 cases — exact Stage-0 state counts: 8, 4, 6, 18, 18!)
+    let rep2 = match ModelChecker.check_file("std/sync/sched_fairness_test.taut") {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "check_file sched_fairness_test failed: " ++ e)
+            McReport.new("", [], [e])
+        }
+    }
+    testing.assert_true(rep2.ok, "sched_fairness_test.taut must pass 5/5:\n" ++ rep2.format_human())
+    testing.assert_eq_int(len(rep2.cases), 5, "5 protocol cases")
+    testing.assert_eq_int(
+        unwrap_case(rep2, "mn_alternating_fair_poll_no_lifo_or_ext_starvation").states_explored,
+        8,
+        "Stage-0 parity: 8 states"
+    )
+    testing.assert_eq_int(
+        unwrap_case(rep2, "mn_pure_lifo_starvation_negative_control").states_explored,
+        4,
+        "Stage-0 parity: 4 states"
+    )
+    testing.assert_eq_int(
+        unwrap_case(rep2, "mn_shard_always_first_ext_q_starvation_negative_control").states_explored,
+        6,
+        "Stage-0 parity: 6 states"
+    )
+    testing.assert_eq_int(
+        unwrap_case(rep2, "blocking_pool_bounded_and_graceful_drain").states_explored,
+        18,
+        "Stage-0 parity: 18 states"
+    )
+    testing.assert_eq_int(
+        unwrap_case(rep2, "blocking_pool_shutdown_accept_bug_caught").states_explored,
+        18,
+        "Stage-0 parity: 18 states"
+    )
+}
+
+@test
+fn test_mc_live_parity_fenced_lease_and_tla_protocols() {
+    // 1. examples/protocols/fenced_lease.taut (4/4 cases)
+    let rep_fl = match ModelChecker.check_file("examples/protocols/fenced_lease.taut") {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "check_file fenced_lease failed: " ++ e)
+            McReport.new("", [], [e])
+        }
+    }
+    testing.assert_true(rep_fl.ok, "fenced_lease.taut must pass 4/4:\n" ++ rep_fl.format_human())
+    testing.assert_eq_int(len(rep_fl.cases), 4, "4 protocol cases")
+
+    // 2. examples/protocols/lease_fence.taut (4/4 cases: Map + Set + 3-arg transition inv + eventually + WF!)
+    let rep_lf = match ModelChecker.check_file("examples/protocols/lease_fence.taut") {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "check_file lease_fence failed: " ++ e)
+            McReport.new("", [], [e])
+        }
+    }
+    testing.assert_true(rep_lf.ok, "lease_fence.taut must pass 4/4:\n" ++ rep_lf.format_human())
+    testing.assert_eq_int(len(rep_lf.cases), 4, "4 protocol cases")
+    let lf_safe = unwrap_case(rep_lf, "verify_lease_fence_safe")
+    testing.assert_eq_int(lf_safe.states_explored, 12, "Stage-0 parity: 12 states")
+    testing.assert_eq_int(lf_safe.transitions_explored, 13, "Stage-0 parity: 13 transitions")
+    testing.assert_eq_int(lf_safe.max_depth_reached, 4, "Stage-0 parity: max_depth 4")
+
+    // 3. examples/protocols/barrier_protocol.taut (3/3 cases: TLC 2.19 & Stage-0 exact 245 states + each(ToolCompletes)!)
+    let rep_bp = match ModelChecker.check_file("examples/protocols/barrier_protocol.taut") {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "check_file barrier_protocol failed: " ++ e)
+            McReport.new("", [], [e])
+        }
+    }
+    testing.assert_true(rep_bp.ok, "barrier_protocol.taut must pass 3/3:\n" ++ rep_bp.format_human())
+    testing.assert_eq_int(len(rep_bp.cases), 3, "3 protocol cases")
+    testing.assert_eq_int(
+        unwrap_case(rep_bp, "verify_barrier_safe").states_explored,
+        245,
+        "TLC 2.19 & Stage-0 exact parity: 245 reachable states!"
+    )
+    let bp_live = unwrap_case(rep_bp, "verify_barrier_missing_handler_fairness_fails_liveness")
+    testing.assert_eq_int(bp_live.states_explored, 245, "Stage-0 parity: 245 states")
+    testing.assert_eq_int(len(bp_live.counterexample_events), 3, "3-event stem before <STUTTER>")
+}
+
+@test
+fn test_mc_live_parity_waitfree_drop_registry() {
+    // examples/protocols/waitfree_drop_registry_protocol.taut (6/6 cases — exact Stage-0 parity!)
+    let rep_w = match ModelChecker.check_file("examples/protocols/waitfree_drop_registry_protocol.taut") {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "check_file waitfree_drop_registry failed: " ++ e)
+            McReport.new("", [], [e])
+        }
+    }
+    testing.assert_true(rep_w.ok, "waitfree_drop_registry_protocol.taut must pass 6/6:\n" ++ rep_w.format_human())
+    testing.assert_eq_int(len(rep_w.cases), 6, "6 protocol cases")
+    testing.assert_eq_int(
+        unwrap_case(rep_w, "wf_drop_pub_order_safe").states_explored,
+        42,
+        "Stage-0 parity: 42 states"
+    )
+    let w_inv = unwrap_case(rep_w, "wf_drop_pub_order_fault_inverted")
+    testing.assert_true(w_inv.passed && (w_inv.fault_traversed ?? false), "inverted fault traversed")
+    testing.assert_eq_text(
+        w_inv.violated_invariant ?? "",
+        "inv_no_missed_published_drop",
+        "caught missed published drop"
+    )
+    testing.assert_eq_int(len(w_inv.counterexample_events), 5, "Stage-0 parity: 5-event trace")
+
+    let w_uninit = unwrap_case(rep_w, "wf_drop_pub_order_fault_uninit_head")
+    testing.assert_true(w_uninit.passed && (w_uninit.fault_traversed ?? false), "uninit head fault traversed")
+    testing.assert_eq_text(w_uninit.violated_invariant ?? "", "inv_no_uninit_node_read", "caught uninit node read")
+    testing.assert_eq_int(len(w_uninit.counterexample_events), 5, "Stage-0 parity: 5-event trace")
+
+    testing.assert_eq_int(
+        unwrap_case(rep_w, "wf_drop_override_safe").states_explored,
+        15,
+        "Stage-0 parity: 15 states"
+    )
+    let w_torn = unwrap_case(rep_w, "wf_drop_override_fault_inplace_torn")
+    testing.assert_true(w_torn.passed && (w_torn.fault_traversed ?? false), "inplace torn fault traversed")
+    testing.assert_eq_text(w_torn.violated_invariant ?? "", "inv_zero_torn_pair", "caught torn pair")
+    testing.assert_eq_int(len(w_torn.counterexample_events), 4, "Stage-0 parity: 4-event trace")
+
+    let w_uaf = unwrap_case(rep_w, "wf_drop_override_fault_realloc_uaf")
+    testing.assert_true(w_uaf.passed && (w_uaf.fault_traversed ?? false), "realloc uaf fault traversed")
+    testing.assert_eq_text(w_uaf.violated_invariant ?? "", "inv_zero_realloc_uaf", "caught realloc uaf")
+    testing.assert_eq_int(len(w_uaf.counterexample_events), 5, "Stage-0 parity: 5-event trace")
+}
+
+@test
+fn test_mc_fault_step_machine_key_and_negative_control_edge_cases() {
+    let src = """
+    pub enum Ev { Step }
+    pub record M { x Int }
+
+    pub pure fn m_init() M { M { x = 0 } }
+    pub pure fn m_evs() List[Ev] { [Step] }
+    pub pure fn m_inv(s M) Bool { s.x <= 2 }
+    pub pure fn m_fault_step(s M, ev Ev) Result[M, Text] {
+        match ev {
+            Step => Ok(M { x = s.x + 2 })
+        }
+    }
+
+    impl M {
+        pub pure fn step(self, ev Ev) Result[M, Text] {
+            match ev {
+                Step => if self.x < 2 { Ok(M { x = self.x + 1 }) } else { Err("done") }
+            }
+        }
+    }
+
+    @verify.model_check(
+        name = "m_safe",
+        machine = M,
+        init = m_init,
+        events = m_evs,
+        invariants = [m_inv],
+        max_states = 8
+    )
+    @verify.model_check(
+        name = "m_fault_via_fault_step",
+        baseline = m_safe,
+        init = m_init,
+        events = m_evs,
+        fault_step = m_fault_step,
+        invariants = [m_inv],
+        expect_violation = "m_inv",
+        max_states = 8
+    )
+    @verify.model_check(
+        name = "m_missing_baseline_fails",
+        baseline = nonexistent_safe,
+        init = m_init,
+        events = m_evs,
+        fault_step = m_fault_step,
+        invariants = [m_inv],
+        expect_violation = "m_inv",
+        max_states = 8
+    )
+    @verify.model_check(
+        name = "m_wrong_expected_inv_fails",
+        baseline = m_safe,
+        init = m_init,
+        events = m_evs,
+        fault_step = m_fault_step,
+        invariants = [m_inv],
+        expect_violation = "some_other_inv",
+        max_states = 8
+    )
+    @verify.model_check(
+        name = "m_neg_control_truncated_fails_closed",
+        init = m_init,
+        events = m_evs,
+        fault_step = m_fault_step,
+        invariants = [m_inv],
+        expect_violation = "m_inv",
+        max_states = 1
+    )
+    pub pure fn check_m() Bool { true }
+    """
+    let rep = ModelChecker.check_source(src)
+    testing.assert_true(!rep.ok, "report must reflect negative edge failures")
+
+    let c_safe = unwrap_case(rep, "m_safe")
+    testing.assert_true(c_safe.passed && c_safe.verdict.is_exhaustive(), "machine = M safe passes")
+    testing.assert_eq_int(c_safe.states_explored, 3, "3 states")
+
+    let c_fs = unwrap_case(rep, "m_fault_via_fault_step")
+    testing.assert_true(c_fs.passed && c_fs.verdict.is_counterexample(), "fault_step catches m_inv")
+
+    let c_mb = unwrap_case(rep, "m_missing_baseline_fails")
+    testing.assert_true(!c_mb.passed && (c_mb.reason ?? "").contains("unknown baseline"), "missing baseline fails closed")
+
+    let c_wi = unwrap_case(rep, "m_wrong_expected_inv_fails")
+    testing.assert_true(!c_wi.passed && (c_wi.reason ?? "").contains("expected violation"), "wrong expected inv fails")
+
+    let c_tr = unwrap_case(rep, "m_neg_control_truncated_fails_closed")
+    testing.assert_true(!c_tr.passed && c_tr.verdict.is_unknown(), "truncated neg control MUST fail closed as Unknown")
+}

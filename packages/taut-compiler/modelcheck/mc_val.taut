@@ -1,0 +1,808 @@
+// packages/taut-compiler/modelcheck/mc_val.taut
+// Flat-arena model-checker value store (`McValArena`), CtHeap import/hydration bridge,
+// canonical order-independent state serialization, Stage-0-matching state/event formatting,
+// and virtual `std.collections` (`Map` / `Set`) pure-Taut shim for `ComptimeEvaluator`.
+
+import std.text
+import taut_compiler.syntax
+import taut_comptime_pure as ct
+
+/// Pure-Taut virtual `std.collections` (`Map`, `Set`) shim indexed into `ComptimeContext`
+/// so real protocol specs using `map.Map[K, V]` and `set.Set[T]` execute natively inside
+/// `ComptimeEvaluator` without modifying `packages/taut-compiler/comptime/`.
+pub const MC_STD_COLLECTIONS_SHIM Text = """
+pub record Map[K, V] {
+    pub keys List[K]
+    pub vals List[V]
+}
+
+impl Map {
+    pub pure fn new() Map {
+        Map { keys = [], vals = [] }
+    }
+
+    pub pure fn len(self) Int {
+        len(self.keys)
+    }
+
+    pub pure fn is_empty(self) Bool {
+        len(self.keys) == 0
+    }
+
+    pub pure fn contains_key(self, k Int) Bool {
+        var i = 0
+        while i < len(self.keys) {
+            if self.keys[i] == k {
+                return true
+            }
+            i = i + 1
+        }
+        false
+    }
+
+    pub pure fn has(self, k Int) Bool {
+        self.contains_key(k)
+    }
+
+    pub pure fn get(self, k Int) Option[Int] {
+        var i = 0
+        while i < len(self.keys) && i < len(self.vals) {
+            if self.keys[i] == k {
+                return Some(self.vals[i])
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    pub pure fn get_or(self, k Int, fallback Int) Int {
+        var i = 0
+        while i < len(self.keys) && i < len(self.vals) {
+            if self.keys[i] == k {
+                return self.vals[i]
+            }
+            i = i + 1
+        }
+        fallback
+    }
+
+    pub pure fn set(inout self, k Int, v Int) {
+        var ks = self.keys
+        var vs = self.vals
+        var i = 0
+        while i < len(ks) && i < len(vs) {
+            if ks[i] == k {
+                vs[i] = v
+                self.vals = vs
+                return
+            }
+            i = i + 1
+        }
+        ks.push(k)
+        vs.push(v)
+        self.keys = ks
+        self.vals = vs
+    }
+
+    pub pure fn insert(inout self, k Int, v Int) {
+        self.set(k, v)
+    }
+
+    pub pure fn remove(inout self, k Int) {
+        var ks List[Int] = []
+        var vs List[Int] = []
+        var i = 0
+        while i < len(self.keys) && i < len(self.vals) {
+            if self.keys[i] != k {
+                ks.push(self.keys[i])
+                vs.push(self.vals[i])
+            }
+            i = i + 1
+        }
+        self.keys = ks
+        self.vals = vs
+    }
+
+    pub pure fn keys(self) List[Int] {
+        self.keys
+    }
+
+    pub pure fn values(self) List[Int] {
+        self.vals
+    }
+}
+
+pub record Set[T] {
+    pub elems List[T]
+}
+
+impl Set {
+    pub pure fn new() Set {
+        Set { elems = [] }
+    }
+
+    pub pure fn from_list(xs List[Int]) Set {
+        var s = Set.new()
+        var i = 0
+        while i < len(xs) {
+            s.insert(xs[i])
+            i = i + 1
+        }
+        s
+    }
+
+    pub pure fn len(self) Int {
+        len(self.elems)
+    }
+
+    pub pure fn is_empty(self) Bool {
+        len(self.elems) == 0
+    }
+
+    pub pure fn contains(self, x Int) Bool {
+        var i = 0
+        while i < len(self.elems) {
+            if self.elems[i] == x {
+                return true
+            }
+            i = i + 1
+        }
+        false
+    }
+
+    pub pure fn has(self, x Int) Bool {
+        self.contains(x)
+    }
+
+    pub pure fn insert(inout self, x Int) {
+        if self.contains(x) {
+            return
+        }
+        var es = self.elems
+        es.push(x)
+        self.elems = es
+    }
+
+    pub pure fn remove(inout self, x Int) {
+        var es List[Int] = []
+        var i = 0
+        while i < len(self.elems) {
+            if self.elems[i] != x {
+                es.push(self.elems[i])
+            }
+            i = i + 1
+        }
+        self.elems = es
+    }
+
+    pub pure fn items(self) List[Int] {
+        self.elems
+    }
+
+    pub pure fn to_list(self) List[Int] {
+        self.elems
+    }
+
+    pub pure fn union_with(self, other Set) Set {
+        var out = Set { elems = self.elems }
+        var i = 0
+        while i < len(other.elems) {
+            out.insert(other.elems[i])
+            i = i + 1
+        }
+        out
+    }
+
+    pub pure fn intersection(self, other Set) Set {
+        var out = Set.new()
+        var i = 0
+        while i < len(self.elems) {
+            if other.contains(self.elems[i]) {
+                out.insert(self.elems[i])
+            }
+            i = i + 1
+        }
+        out
+    }
+
+    pub pure fn difference(self, other Set) Set {
+        var out = Set.new()
+        var i = 0
+        while i < len(self.elems) {
+            if !other.contains(self.elems[i]) {
+                out.insert(self.elems[i])
+            }
+            i = i + 1
+        }
+        out
+    }
+
+    pub pure fn is_subset(self, other Set) Bool {
+        var i = 0
+        while i < len(self.elems) {
+            if !other.contains(self.elems[i]) {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+
+    pub pure fn is_disjoint(self, other Set) Bool {
+        var i = 0
+        while i < len(self.elems) {
+            if other.contains(self.elems[i]) {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+}
+"""
+
+/// Deterministic lexicographical `<` comparison on ASCII/UTF-8 bytes of two `Text` strings.
+pub pure fn text_lex_lt(a Text, b Text) Bool {
+    let la = a.len()
+    let lb = b.len()
+    let n = if la < lb { la } else { lb }
+    var i = 0
+    while i < n {
+        let ca = a.byte_at(i)
+        let cb = b.byte_at(i)
+        if ca != cb {
+            return ca < cb
+        }
+        i = mc_step_inc(i)
+    }
+    la < lb
+}
+
+/// Returns a permutation of indices `[0..len(keys)-1]` sorted ascending by `keys[idx]`.
+pub pure fn sorted_text_indices(keys List[Text]) List[Int] {
+    let n = len(keys)
+    var order List[Int] = []
+    var i = 0
+    while i < n {
+        order.push(i)
+        i = mc_step_inc(i)
+    }
+    // Insertion sort: optimal & allocation-free for small record field / map / set sizes
+    var j = 1
+    while j < n {
+        let cur = order[j]
+        let cur_k = keys[cur]
+        var k = j
+        while k > 0 {
+            let prev = order[k - 1]
+            if text_lex_lt(cur_k, keys[prev]) {
+                order[k] = prev
+                k = mc_step_dec(k)
+            } else {
+                break
+            }
+        }
+        order[k] = cur
+        j = mc_step_inc(j)
+    }
+    order
+}
+
+pub record McValNode {
+    pub kind         McValKind
+    pub int_val      Int
+    pub int_bits     Int
+    pub is_unsigned  Bool
+    pub is_ptr_width Bool
+    pub float_val    Float
+    pub is_f32       Bool
+    pub bool_val     Bool
+    pub text_val     Text
+    pub pkg_name     Text
+    pub type_name    Text
+    pub variant_name Text
+    pub field_names  List[Text]
+    pub items        List[McValId]
+    pub bytes_val    List[Int]
+}
+
+impl McValNode {
+    pub pure fn empty(kind McValKind) McValNode {
+        McValNode {
+            kind = kind
+            int_val = 0
+            int_bits = 64
+            is_unsigned = false
+            is_ptr_width = false
+            float_val = 0.0
+            is_f32 = false
+            bool_val = false
+            text_val = ""
+            pkg_name = ""
+            type_name = ""
+            variant_name = ""
+            field_names = []
+            items = []
+            bytes_val = []
+        }
+    }
+}
+
+/// Flat-arena storage for model-checker state & event values (zero cyclic heap objects -> `live = 0`).
+pub record McValArena {
+    pub nodes List[McValNode]
+}
+
+impl McValArena {
+    pub pure fn new() McValArena {
+        McValArena { nodes = [] }
+    }
+
+    pub pure fn alloc(inout self, n McValNode) McValId {
+        self.nodes.push(n)
+        McValId.from(len(self.nodes))
+    }
+
+    pub pure fn get(self, id McValId) McValNode {
+        if !id.is_some() {
+            return McValNode.empty(McValKind.MvUnit)
+        }
+        let idx = id.raw() - 1
+        if idx >= 0 && idx < len(self.nodes) {
+            self.nodes[idx]
+        } else {
+            McValNode.empty(McValKind.MvUnit)
+        }
+    }
+
+    /// Deep-copies a `CtValId` out of `ct.CtHeap` into `self` so `CtHeap` can be reset between steps.
+    @deny(wildcard_match)
+    pub pure fn import_ct_val(inout self, heap ct.CtHeap, id ct.CtValId, depth Int) Result[McValId, Text] {
+        if depth > 64 {
+            return Err("state/event value nesting depth exceeded 64")
+        }
+        let n = heap.get(id)
+        match n.kind {
+            CvUnit => Ok(self.alloc(McValNode.empty(McValKind.MvUnit)))
+            CvInt => {
+                var out = McValNode.empty(McValKind.MvInt)
+                out.int_val = n.int_val
+                out.int_bits = n.int_bits
+                out.is_unsigned = n.is_unsigned
+                out.is_ptr_width = n.is_ptr_width
+                Ok(self.alloc(out))
+            }
+            CvFloat => {
+                var out = McValNode.empty(McValKind.MvFloat)
+                out.float_val = n.float_val
+                out.is_f32 = n.is_f32
+                Ok(self.alloc(out))
+            }
+            CvBool => {
+                var out = McValNode.empty(McValKind.MvBool)
+                out.bool_val = n.bool_val
+                Ok(self.alloc(out))
+            }
+            CvText => {
+                var out = McValNode.empty(McValKind.MvText)
+                out.text_val = n.text_val
+                Ok(self.alloc(out))
+            }
+            CvBytes => {
+                var out = McValNode.empty(McValKind.MvBytes)
+                out.bytes_val = n.bytes_val
+                Ok(self.alloc(out))
+            }
+            CvList => {
+                var children List[McValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    children.push(self.import_ct_val(heap, n.items[i], mc_step_inc(depth))?)
+                    i = mc_step_inc(i)
+                }
+                var out = McValNode.empty(McValKind.MvList)
+                out.items = children
+                Ok(self.alloc(out))
+            }
+            CvTuple => {
+                var children List[McValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    children.push(self.import_ct_val(heap, n.items[i], mc_step_inc(depth))?)
+                    i = mc_step_inc(i)
+                }
+                var out = McValNode.empty(McValKind.MvTuple)
+                out.items = children
+                Ok(self.alloc(out))
+            }
+            CvRecord => {
+                var children List[McValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    children.push(self.import_ct_val(heap, n.items[i], mc_step_inc(depth))?)
+                    i = mc_step_inc(i)
+                }
+                var out = McValNode.empty(McValKind.MvRecord)
+                out.pkg_name = n.pkg_name
+                out.type_name = n.type_name
+                out.field_names = n.field_names
+                out.items = children
+                Ok(self.alloc(out))
+            }
+            CvEnum => {
+                var children List[McValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    children.push(self.import_ct_val(heap, n.items[i], mc_step_inc(depth))?)
+                    i = mc_step_inc(i)
+                }
+                var out = McValNode.empty(McValKind.MvEnum)
+                out.pkg_name = n.pkg_name
+                out.type_name = n.type_name
+                out.variant_name = n.variant_name
+                out.items = children
+                Ok(self.alloc(out))
+            }
+            CvType | CvQuoteExpr | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields | CvQuoteVariants
+                | CvSimdF32x4 | CvSimdF32x8 | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => {
+                Err("unsupported value kind `" ++ n.kind.name() ++ "` in model-check state/event")
+            }
+        }
+    }
+
+    /// Hydrates a stored `McValId` into a fresh `ct.CtHeap` for callback evaluation.
+    @deny(wildcard_match)
+    pub pure fn export_to_ct_heap(self, id McValId, inout heap ct.CtHeap, depth Int) ct.CtValId {
+        if depth > 64 {
+            return heap.alloc_unit()
+        }
+        let n = self.get(id)
+        match n.kind {
+            MvUnit => heap.alloc_unit()
+            MvInt => heap.alloc_int_typed(n.int_val, n.int_bits, n.is_unsigned, n.is_ptr_width)
+            MvFloat => if n.is_f32 { heap.alloc_f32(n.float_val) } else { heap.alloc_float(n.float_val) }
+            MvBool => heap.alloc_bool(n.bool_val)
+            MvText => heap.alloc_text(n.text_val)
+            MvBytes => heap.alloc_bytes(n.bytes_val)
+            MvList => {
+                var items List[ct.CtValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    items.push(self.export_to_ct_heap(n.items[i], heap, mc_step_inc(depth)))
+                    i = mc_step_inc(i)
+                }
+                heap.alloc_list(items)
+            }
+            MvTuple => {
+                var items List[ct.CtValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    items.push(self.export_to_ct_heap(n.items[i], heap, mc_step_inc(depth)))
+                    i = mc_step_inc(i)
+                }
+                heap.alloc_tuple(items)
+            }
+            MvRecord => {
+                var items List[ct.CtValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    items.push(self.export_to_ct_heap(n.items[i], heap, mc_step_inc(depth)))
+                    i = mc_step_inc(i)
+                }
+                heap.alloc_record_in_pkg(n.pkg_name, n.type_name, n.field_names, items)
+            }
+            MvEnum => {
+                var items List[ct.CtValId] = []
+                var i = 0
+                while i < len(n.items) {
+                    items.push(self.export_to_ct_heap(n.items[i], heap, mc_step_inc(depth)))
+                    i = mc_step_inc(i)
+                }
+                heap.alloc_enum_in_pkg(n.pkg_name, n.type_name, n.variant_name, items)
+            }
+        }
+    }
+
+    pure fn is_std_set(n McValNode) Bool {
+        n.kind.tag() == McValKind.MvRecord.tag() && n.type_name == "Set" && len(n.field_names) == 1
+            && n.field_names[0] == "elems" && len(n.items) == 1
+    }
+
+    pure fn is_std_map(n McValNode) Bool {
+        n.kind.tag() == McValKind.MvRecord.tag() && n.type_name == "Map" && len(n.field_names) == 2
+            && n.field_names[0] == "keys" && n.field_names[1] == "vals" && len(n.items) == 2
+    }
+
+    /// Deterministic, collision-free canonical serialization of any state or event value.
+    /// Record fields, `Set` elements, and `Map` entries are sorted canonically so insertion order
+    /// never causes duplicate states in BFS exploration.
+    pub pure fn canonical_key(self, id McValId) Text {
+        let tb = text.TextBuilder.new()
+        self.write_canonical_key(id, tb, 0)
+        tb.finish()
+    }
+
+    @deny(wildcard_match)
+    pure fn write_canonical_key(self, id McValId, tb text.TextBuilder, depth Int) {
+        if depth > 64 {
+            tb.push("<depth>")
+            return
+        }
+        let n = self.get(id)
+        match n.kind {
+            MvUnit => { tb.push("U") }
+            MvInt => {
+                tb.push("I")
+                tb.push_int(n.int_bits)
+                tb.push(if n.is_unsigned { "u:" } else { "s:" })
+                tb.push_int(n.int_val)
+            }
+            MvFloat => {
+                tb.push("F:")
+                tb.push(Text.from_float(n.float_val))
+            }
+            MvBool => {
+                tb.push(if n.bool_val { "B:1" } else { "B:0" })
+            }
+            MvText => {
+                tb.push("T")
+                tb.push_int(n.text_val.len())
+                tb.push(":")
+                tb.push(n.text_val)
+            }
+            MvBytes => {
+                tb.push("Y")
+                tb.push_int(len(n.bytes_val))
+                tb.push(":[")
+                var i = 0
+                while i < len(n.bytes_val) {
+                    if i > 0 { tb.push(",") }
+                    tb.push_int(n.bytes_val[i])
+                    i = mc_step_inc(i)
+                }
+                tb.push("]")
+            }
+            MvList => {
+                tb.push("L[")
+                var i = 0
+                while i < len(n.items) {
+                    if i > 0 { tb.push(",") }
+                    self.write_canonical_key(n.items[i], tb, mc_step_inc(depth))
+                    i = mc_step_inc(i)
+                }
+                tb.push("]")
+            }
+            MvTuple => {
+                tb.push("P(")
+                var i = 0
+                while i < len(n.items) {
+                    if i > 0 { tb.push(",") }
+                    self.write_canonical_key(n.items[i], tb, mc_step_inc(depth))
+                    i = mc_step_inc(i)
+                }
+                tb.push(")")
+            }
+            MvRecord => {
+                if McValArena.is_std_set(n) {
+                    let elem_list = self.get(n.items[0]).items
+                    var ekeys List[Text] = []
+                    var ei = 0
+                    while ei < len(elem_list) {
+                        ekeys.push(self.canonical_key(elem_list[ei]))
+                        ei = mc_step_inc(ei)
+                    }
+                    let ord = sorted_text_indices(ekeys)
+                    tb.push("S{")
+                    var oi = 0
+                    while oi < len(ord) {
+                        if oi > 0 { tb.push(",") }
+                        tb.push(ekeys[ord[oi]])
+                        oi = mc_step_inc(oi)
+                    }
+                    tb.push("}")
+                    return
+                }
+                if McValArena.is_std_map(n) {
+                    let klist = self.get(n.items[0]).items
+                    let vlist = self.get(n.items[1]).items
+                    let cnt = if len(klist) < len(vlist) { len(klist) } else { len(vlist) }
+                    var kkeys List[Text] = []
+                    var ki = 0
+                    while ki < cnt {
+                        kkeys.push(self.canonical_key(klist[ki]))
+                        ki = mc_step_inc(ki)
+                    }
+                    let ord = sorted_text_indices(kkeys)
+                    tb.push("M{")
+                    var oi = 0
+                    while oi < len(ord) {
+                        let idx = ord[oi]
+                        if oi > 0 { tb.push(",") }
+                        tb.push(kkeys[idx])
+                        tb.push("=")
+                        self.write_canonical_key(vlist[idx], tb, mc_step_inc(depth))
+                        oi = mc_step_inc(oi)
+                    }
+                    tb.push("}")
+                    return
+                }
+                tb.push("R:")
+                tb.push(n.type_name)
+                tb.push("{")
+                let ord = sorted_text_indices(n.field_names)
+                var i = 0
+                while i < len(ord) {
+                    let idx = ord[i]
+                    if idx < len(n.items) {
+                        if i > 0 { tb.push(",") }
+                        tb.push(n.field_names[idx])
+                        tb.push("=")
+                        self.write_canonical_key(n.items[idx], tb, mc_step_inc(depth))
+                    }
+                    i = mc_step_inc(i)
+                }
+                tb.push("}")
+            }
+            MvEnum => {
+                tb.push("E:")
+                tb.push(n.type_name)
+                tb.push(".")
+                tb.push(n.variant_name)
+                if len(n.items) > 0 {
+                    tb.push("(")
+                    var i = 0
+                    while i < len(n.items) {
+                        if i > 0 { tb.push(",") }
+                        self.write_canonical_key(n.items[i], tb, mc_step_inc(depth))
+                        i = mc_step_inc(i)
+                    }
+                    tb.push(")")
+                }
+            }
+        }
+    }
+
+    /// Formats a value in Stage-0-matching human-readable display syntax (sorted record fields,
+    /// `{e1, e2}` for `Set`, `{k: v}` for `Map`, `Variant(arg)` for enum payloads).
+    pub pure fn format_val(self, id McValId) Text {
+        let tb = text.TextBuilder.new()
+        self.write_format_val(id, tb, 0)
+        tb.finish()
+    }
+
+    @deny(wildcard_match)
+    pure fn write_format_val(self, id McValId, tb text.TextBuilder, depth Int) {
+        if depth > 64 {
+            tb.push("...")
+            return
+        }
+        let n = self.get(id)
+        match n.kind {
+            MvUnit => { tb.push("()") }
+            MvInt => { tb.push_int(n.int_val) }
+            MvFloat => { tb.push(Text.from_float(n.float_val)) }
+            MvBool => { tb.push(if n.bool_val { "true" } else { "false" }) }
+            MvText => {
+                tb.push("\"")
+                tb.push(n.text_val)
+                tb.push("\"")
+            }
+            MvBytes => {
+                tb.push("Bytes(")
+                tb.push_int(len(n.bytes_val))
+                tb.push(")")
+            }
+            MvList => {
+                tb.push("[")
+                var i = 0
+                while i < len(n.items) {
+                    if i > 0 { tb.push(", ") }
+                    self.write_format_val(n.items[i], tb, mc_step_inc(depth))
+                    i = mc_step_inc(i)
+                }
+                tb.push("]")
+            }
+            MvTuple => {
+                tb.push("(")
+                var i = 0
+                while i < len(n.items) {
+                    if i > 0 { tb.push(", ") }
+                    self.write_format_val(n.items[i], tb, mc_step_inc(depth))
+                    i = mc_step_inc(i)
+                }
+                tb.push(")")
+            }
+            MvRecord => {
+                if McValArena.is_std_set(n) {
+                    let elem_list = self.get(n.items[0]).items
+                    var ekeys List[Text] = []
+                    var ei = 0
+                    while ei < len(elem_list) {
+                        ekeys.push(self.canonical_key(elem_list[ei]))
+                        ei = mc_step_inc(ei)
+                    }
+                    let ord = sorted_text_indices(ekeys)
+                    tb.push("{")
+                    var oi = 0
+                    while oi < len(ord) {
+                        if oi > 0 { tb.push(", ") }
+                        self.write_format_val(elem_list[ord[oi]], tb, mc_step_inc(depth))
+                        oi = mc_step_inc(oi)
+                    }
+                    tb.push("}")
+                    return
+                }
+                if McValArena.is_std_map(n) {
+                    let klist = self.get(n.items[0]).items
+                    let vlist = self.get(n.items[1]).items
+                    let cnt = if len(klist) < len(vlist) { len(klist) } else { len(vlist) }
+                    var kkeys List[Text] = []
+                    var ki = 0
+                    while ki < cnt {
+                        kkeys.push(self.canonical_key(klist[ki]))
+                        ki = mc_step_inc(ki)
+                    }
+                    let ord = sorted_text_indices(kkeys)
+                    tb.push("{")
+                    var oi = 0
+                    while oi < len(ord) {
+                        let idx = ord[oi]
+                        if oi > 0 { tb.push(", ") }
+                        self.write_format_val(klist[idx], tb, mc_step_inc(depth))
+                        tb.push(": ")
+                        self.write_format_val(vlist[idx], tb, mc_step_inc(depth))
+                        oi = mc_step_inc(oi)
+                    }
+                    tb.push("}")
+                    return
+                }
+                tb.push(n.type_name)
+                tb.push(" { ")
+                let ord = sorted_text_indices(n.field_names)
+                var i = 0
+                while i < len(ord) {
+                    let idx = ord[i]
+                    if idx < len(n.items) {
+                        if i > 0 { tb.push(", ") }
+                        tb.push(n.field_names[idx])
+                        tb.push(" = ")
+                        self.write_format_val(n.items[idx], tb, mc_step_inc(depth))
+                    }
+                    i = mc_step_inc(i)
+                }
+                tb.push(" }")
+            }
+            MvEnum => {
+                tb.push(n.variant_name)
+                if len(n.items) > 0 {
+                    tb.push("(")
+                    var i = 0
+                    while i < len(n.items) {
+                        if i > 0 { tb.push(", ") }
+                        self.write_format_val(n.items[i], tb, mc_step_inc(depth))
+                        i = mc_step_inc(i)
+                    }
+                    tb.push(")")
+                }
+            }
+        }
+    }
+
+    /// Extracts the variant / action name of an event value (`Commit(1)` -> `"Commit"`).
+    pub pure fn event_variant_name(self, id McValId) Text {
+        let n = self.get(id)
+        if n.kind.tag() == McValKind.MvEnum.tag() {
+            return n.variant_name
+        }
+        self.format_val(id)
+    }
+
+    /// Returns the runtime record type name of a state value if it is a record.
+    pub pure fn state_type_name(self, id McValId) Text {
+        let n = self.get(id)
+        if n.kind.tag() == McValKind.MvRecord.tag() || n.kind.tag() == McValKind.MvEnum.tag() {
+            return n.type_name
+        }
+        ""
+    }
+}

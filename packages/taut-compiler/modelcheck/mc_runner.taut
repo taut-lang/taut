@@ -1,0 +1,713 @@
+// packages/taut-compiler/modelcheck/mc_runner.taut
+// Public Pure-Taut model-checker facade (`ModelChecker`), paired `baseline`/`fault_action`
+// negative-control enforcement, human-readable CLI reporter, and canonical `taut-modelcheck-v1` JSON emitter.
+
+import std.collections as collections
+import std.encoding.json
+import std.os.fs
+import std.text
+import taut_compiler.syntax
+
+pub const MC_JSON_SCHEMA Text = "taut-modelcheck-v1"
+
+pub record McCaseResult {
+    pub protocol                    Text
+    pub case_name                   Text
+    pub expect_violation            Bool
+    pub passed                      Bool
+    pub verdict                     McVerdict
+    pub violation_kind              Option[McViolationKind]
+    pub states_explored             Int
+    pub transitions_explored        Int
+    pub max_depth_reached           Int
+    pub dedup_hits                  Int
+    pub deadlock_states             Int
+    pub violated_invariant          Option[Text]
+    pub expected_invariant          Option[Text]
+    pub fault_traversed             Option[Bool]
+    pub reason                      Option[Text]
+    pub counterexample_trace        List[Text]
+    pub counterexample_events       List[Text]
+    pub counterexample_cycle_events List[Text]
+    pub counterexample_states       List[Text]
+    pub state_space_sha256          Text
+}
+
+impl McCaseResult {
+    pub pure fn to_json_value(self) json.JsonValue {
+        let mut_trace = McCaseResult.text_list_to_json(self.counterexample_trace)
+        let mut_evs = McCaseResult.text_list_to_json(self.counterexample_events)
+        let mut_cyc = McCaseResult.text_list_to_json(self.counterexample_cycle_events)
+        let mut_sts = McCaseResult.text_list_to_json(self.counterexample_states)
+        let viol_j = match self.violated_invariant {
+            Some(s) => json.JStr(s)
+            None => json.JNull
+        }
+        let exp_j = match self.expected_invariant {
+            Some(s) => json.JStr(s)
+            None => json.JNull
+        }
+        let ft_j = match self.fault_traversed {
+            Some(b) => json.JBool(b)
+            None => json.JNull
+        }
+        let rsn_j = match self.reason {
+            Some(s) => json.JStr(s)
+            None => json.JNull
+        }
+        let vk_j = match self.violation_kind {
+            Some(k) => json.JStr(k.label())
+            None => json.JNull
+        }
+        json.JsonValue.object()
+        .set("protocol", json.JStr(self.protocol))
+        .set("case_name", json.JStr(self.case_name))
+        .set("expect_violation", json.JBool(self.expect_violation))
+        .set("passed", json.JBool(self.passed))
+        .set("verdict", json.JStr(self.verdict.label()))
+        .set("violation_kind", vk_j)
+        .set("states_explored", json.JInt(self.states_explored))
+        .set("transitions_explored", json.JInt(self.transitions_explored))
+        .set("max_depth_reached", json.JInt(self.max_depth_reached))
+        .set("dedup_hits", json.JInt(self.dedup_hits))
+        .set("deadlock_states", json.JInt(self.deadlock_states))
+        .set("violated_invariant", viol_j)
+        .set("expected_invariant", exp_j)
+        .set("fault_traversed", ft_j)
+        .set("reason", rsn_j)
+        .set("counterexample_trace", mut_trace)
+        .set("counterexample_events", mut_evs)
+        .set("counterexample_cycle_events", mut_cyc)
+        .set("counterexample_states", mut_sts)
+        .set("state_space_sha256", json.JStr(self.state_space_sha256))
+    }
+
+    pure fn text_list_to_json(xs List[Text]) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < len(xs) {
+            arr.push(json.JStr(xs[i]))
+            i = mc_step_inc(i)
+        }
+        json.JArr(arr)
+    }
+
+    pub pure fn format_human(self) Text {
+        let tb = text.TextBuilder.new()
+        tb.push("  [")
+        tb.push(if self.passed { "PASS" } else { "FAIL" })
+        tb.push(" | ")
+        tb.push(self.verdict.label())
+        tb.push("] ")
+        tb.push(self.protocol)
+        tb.push(" :: ")
+        tb.push(self.case_name)
+        tb.push(" (")
+        if self.expect_violation {
+            match self.fault_traversed {
+                Some(true) => { tb.push("negative-control, fault-traversed") }
+                Some(false) => { tb.push("negative-control, fault-NOT-traversed") }
+                None => { tb.push("expected-counterexample") }
+            }
+        } else {
+            tb.push("safety-proof")
+        }
+        tb.push(") — ")
+        tb.push_int(self.states_explored)
+        tb.push(" states explored")
+        match self.violated_invariant {
+            Some(v) => {
+                tb.push("\n         caught `")
+                tb.push(v)
+                tb.push("` via trace: ")
+                var ti = 0
+                while ti < len(self.counterexample_trace) {
+                    if ti > 0 { tb.push(" -> ") }
+                    tb.push(self.counterexample_trace[ti])
+                    ti = mc_step_inc(ti)
+                }
+            }
+            None => {}
+        }
+        match self.reason {
+            Some(r) => {
+                tb.push("\n         reason: ")
+                tb.push(r)
+            }
+            None => {}
+        }
+        tb.finish()
+    }
+}
+
+pub record McReport {
+    pub schema_version Text
+    pub source_path    Text
+    pub ok             Bool
+    pub cases          List[McCaseResult]
+    pub errors         List[Text]
+}
+
+impl McReport {
+    pub pure fn new(source_path Text, cases List[McCaseResult], errors List[Text]) McReport {
+        var all_ok = len(errors) == 0
+        var i = 0
+        while i < len(cases) {
+            if !cases[i].passed {
+                all_ok = false
+            }
+            i = mc_step_inc(i)
+        }
+        McReport {
+            schema_version = MC_JSON_SCHEMA
+            source_path = source_path
+            ok = all_ok
+            cases = cases
+            errors = errors
+        }
+    }
+
+    pub pure fn all_passed(self) Bool {
+        self.ok
+    }
+
+    pub pure fn case_by_name(self, name Text) Option[McCaseResult] {
+        var i = 0
+        while i < len(self.cases) {
+            if self.cases[i].case_name == name {
+                return Some(self.cases[i])
+            }
+            i = mc_step_inc(i)
+        }
+        None
+    }
+
+    pub pure fn format_human(self) Text {
+        let tb = text.TextBuilder.new()
+        tb.push("Taut L2-b Protocol Model Checker (")
+        tb.push(self.source_path)
+        tb.push("):\n")
+        var ei = 0
+        while ei < len(self.errors) {
+            tb.push("  [ERROR] ")
+            tb.push(self.errors[ei])
+            tb.push("\n")
+            ei = mc_step_inc(ei)
+        }
+        var ci = 0
+        while ci < len(self.cases) {
+            tb.push(self.cases[ci].format_human())
+            tb.push("\n")
+            ci = mc_step_inc(ci)
+        }
+        if self.ok {
+            tb.push("ALL ")
+            tb.push_int(len(self.cases))
+            tb.push(" PROTOCOL CHECKS PASSED")
+        } else {
+            tb.push("PROTOCOL CHECK FAILED")
+        }
+        tb.finish()
+    }
+
+    pub pure fn format_json(self) Text {
+        var cs List[json.JsonValue] = []
+        var i = 0
+        while i < len(self.cases) {
+            cs.push(self.cases[i].to_json_value())
+            i = mc_step_inc(i)
+        }
+        var errs List[json.JsonValue] = []
+        var ei = 0
+        while ei < len(self.errors) {
+            errs.push(json.JStr(self.errors[ei]))
+            ei = mc_step_inc(ei)
+        }
+        let root = json.JsonValue.object()
+        .set("schema", json.JStr(self.schema_version))
+        .set("source_path", json.JStr(self.source_path))
+        .set("ok", json.JBool(self.ok))
+        .set("cases", json.JArr(cs))
+        .set("errors", json.JArr(errs))
+        root.stringify()
+    }
+}
+
+/// Top-level facade for the 100% Pure-Taut L2-b `@verify.model_check` verification engine.
+pub record ModelChecker {
+    pub version Text
+}
+
+impl ModelChecker {
+    pub pure fn new() ModelChecker {
+        ModelChecker { version = "0.8.0" }
+    }
+
+    pure fn event_display_matches_action(ev_display Text, fault_action Text) Bool {
+        let ev_head = match ev_display.find("(") {
+            Some(lp) => ev_display[0..lp]
+            None => ev_display
+        }
+        let leaf = McSpecExtractor.leaf_name(ev_head)
+        leaf == fault_action
+    }
+
+    pure fn trace_traverses_action(
+        events List[Text],
+        cycle_events List[Text],
+        fault_action Text
+    ) Bool {
+        var i = 0
+        while i < len(events) {
+            if ModelChecker.event_display_matches_action(events[i], fault_action) {
+                return true
+            }
+            i = mc_step_inc(i)
+        }
+        var ci = 0
+        while ci < len(cycle_events) {
+            if ModelChecker.event_display_matches_action(cycle_events[ci], fault_action) {
+                return true
+            }
+            ci = mc_step_inc(ci)
+        }
+        false
+    }
+
+    @deny(wildcard_match)
+    pure fn run_single_spec(
+        inout rt McRuntime,
+        spec McSpec,
+        baseline_status collections.Map[Text, Bool]
+    ) McCaseResult {
+        // Validate paired `baseline` reference exists & passed before accepting negative-control proof
+        match spec.baseline {
+            Some(bname) => {
+                match baseline_status.get(bname) {
+                    None => {
+                        return McCaseResult {
+                            protocol = spec.protocol
+                            case_name = spec.case_name
+                            expect_violation = spec.expects_failure()
+                            passed = false
+                            verdict = McVerdict.SpecError
+                            violation_kind = None
+                            states_explored = 0
+                            transitions_explored = 0
+                            max_depth_reached = 0
+                            dedup_hits = 0
+                            deadlock_states = 0
+                            violated_invariant = None
+                            expected_invariant = spec.expect_violation
+                            fault_traversed = None
+                            reason = Some("unknown baseline case `" ++ bname ++ "`")
+                            counterexample_trace = []
+                            counterexample_events = []
+                            counterexample_cycle_events = []
+                            counterexample_states = []
+                            state_space_sha256 = ""
+                        }
+                    }
+                    Some(b_ok) => {
+                        if !b_ok {
+                            return McCaseResult {
+                                protocol = spec.protocol
+                                case_name = spec.case_name
+                                expect_violation = spec.expects_failure()
+                                passed = false
+                                verdict = McVerdict.SpecError
+                                violation_kind = None
+                                states_explored = 0
+                                transitions_explored = 0
+                                max_depth_reached = 0
+                                dedup_hits = 0
+                                deadlock_states = 0
+                                violated_invariant = None
+                                expected_invariant = spec.expect_violation
+                                fault_traversed = None
+                                reason = Some("paired baseline case `" ++ bname ++ "` did not pass")
+                                counterexample_trace = []
+                                counterexample_events = []
+                                counterexample_cycle_events = []
+                                counterexample_states = []
+                                state_space_sha256 = ""
+                            }
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+
+        // Phase 1: BFS state-space exploration + safety + transition invariants + deadlock + witnesses
+        var exp_out = rt.explore_bfs(spec)
+        let protocol = exp_out.resolved_protocol
+
+        // Phase 2: Iterative Tarjan SCC temporal liveness (`eventually` + `leads_to` with WF/SF)
+        // ONLY runs when BFS completed exhaustively without safety violation or bound truncation!
+        if exp_out.verdict.is_exhaustive() && spec.has_liveness() {
+            let live_chk = McLivenessChecker.new(exp_out.graph)
+            var found_live Option[McExploreViolation] = None
+            var eval_err Option[Text] = None
+
+            var ei = 0
+            while ei < len(spec.eventually) && found_live.is_none() && eval_err.is_none() {
+                let pname = spec.eventually[ei]
+                match rt.eval_predicate_across_states(pname, protocol, exp_out.graph) {
+                    Ok(holds) => {
+                        found_live = live_chk.check_eventually(rt.vals, pname, holds, spec.fairness)
+                    }
+                    Err(e) => { eval_err = Some(e) }
+                }
+                ei = mc_step_inc(ei)
+            }
+
+            var li = 0
+            while li < len(spec.leads_to) && found_live.is_none() && eval_err.is_none() {
+                let lt = spec.leads_to[li]
+                match rt.eval_predicate_across_states(lt.trigger_fn, protocol, exp_out.graph) {
+                    Ok(p_holds) => {
+                        match rt.eval_predicate_across_states(lt.target_fn, protocol, exp_out.graph) {
+                            Ok(q_holds) => {
+                                found_live = live_chk.check_leads_to(rt.vals, lt, p_holds, q_holds, spec.fairness)
+                            }
+                            Err(e) => { eval_err = Some(e) }
+                        }
+                    }
+                    Err(e) => { eval_err = Some(e) }
+                }
+                li = mc_step_inc(li)
+            }
+
+            match eval_err {
+                Some(e) => {
+                    exp_out = McExploreOutput.spec_error(protocol, exp_out.graph, e)
+                }
+                None => {
+                    match found_live {
+                        Some(lv) => {
+                            exp_out = McExploreOutput.counterexample(protocol, exp_out.graph, lv)
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        let digest = exp_out.graph.compute_state_space_sha256()
+        let is_neg = spec.expects_failure()
+
+        match exp_out.verdict {
+            ExhaustiveInModel => {
+                if is_neg {
+                    let exp_name = spec.expect_violation ?? ""
+                    return McCaseResult {
+                        protocol = protocol
+                        case_name = spec.case_name
+                        expect_violation = true
+                        passed = false
+                        verdict = McVerdict.ExhaustiveInModel
+                        violation_kind = None
+                        states_explored = exp_out.graph.states_explored
+                        transitions_explored = exp_out.graph.transitions_explored
+                        max_depth_reached = exp_out.graph.max_depth_reached
+                        dedup_hits = exp_out.graph.dedup_hits
+                        deadlock_states = exp_out.graph.deadlock_states
+                        violated_invariant = None
+                        expected_invariant = spec.expect_violation
+                        fault_traversed = None
+                        reason = Some("expected violation `" ++ exp_name ++ "` but model passed exhaustively")
+                        counterexample_trace = []
+                        counterexample_events = []
+                        counterexample_cycle_events = []
+                        counterexample_states = []
+                        state_space_sha256 = digest
+                    }
+                }
+                McCaseResult {
+                    protocol = protocol
+                    case_name = spec.case_name
+                    expect_violation = false
+                    passed = true
+                    verdict = McVerdict.ExhaustiveInModel
+                    violation_kind = None
+                    states_explored = exp_out.graph.states_explored
+                    transitions_explored = exp_out.graph.transitions_explored
+                    max_depth_reached = exp_out.graph.max_depth_reached
+                    dedup_hits = exp_out.graph.dedup_hits
+                    deadlock_states = exp_out.graph.deadlock_states
+                    violated_invariant = None
+                    expected_invariant = None
+                    fault_traversed = None
+                    reason = None
+                    counterexample_trace = []
+                    counterexample_events = []
+                    counterexample_cycle_events = []
+                    counterexample_states = []
+                    state_space_sha256 = digest
+                }
+            }
+            CounterexampleFound => {
+                let viol = match exp_out.violation {
+                    Some(v) => v
+                    None => {
+                        return McCaseResult {
+                            protocol = protocol
+                            case_name = spec.case_name
+                            expect_violation = is_neg
+                            passed = false
+                            verdict = McVerdict.SpecError
+                            violation_kind = None
+                            states_explored = exp_out.graph.states_explored
+                            transitions_explored = exp_out.graph.transitions_explored
+                            max_depth_reached = exp_out.graph.max_depth_reached
+                            dedup_hits = exp_out.graph.dedup_hits
+                            deadlock_states = exp_out.graph.deadlock_states
+                            violated_invariant = None
+                            expected_invariant = spec.expect_violation
+                            fault_traversed = None
+                            reason = Some("internal error: counterexample missing payload")
+                            counterexample_trace = []
+                            counterexample_events = []
+                            counterexample_cycle_events = []
+                            counterexample_states = []
+                            state_space_sha256 = digest
+                        }
+                    }
+                }
+                if !is_neg {
+                    return McCaseResult {
+                        protocol = protocol
+                        case_name = spec.case_name
+                        expect_violation = false
+                        passed = false
+                        verdict = McVerdict.CounterexampleFound
+                        violation_kind = Some(viol.kind)
+                        states_explored = exp_out.graph.states_explored
+                        transitions_explored = exp_out.graph.transitions_explored
+                        max_depth_reached = exp_out.graph.max_depth_reached
+                        dedup_hits = exp_out.graph.dedup_hits
+                        deadlock_states = exp_out.graph.deadlock_states
+                        violated_invariant = Some(viol.violated_name)
+                        expected_invariant = None
+                        fault_traversed = None
+                        reason = Some(viol.reason)
+                        counterexample_trace = viol.trace
+                        counterexample_events = viol.events
+                        counterexample_cycle_events = viol.cycle_events
+                        counterexample_states = viol.states_formatted
+                        state_space_sha256 = digest
+                    }
+                }
+                // Expected violation (negative control): check exact violation match AND fault traversal!
+                let exp_name = spec.expect_violation ?? ""
+                let name_matches = exp_name.is_empty() || viol.violated_name == exp_name
+                if !name_matches {
+                    return McCaseResult {
+                        protocol = protocol
+                        case_name = spec.case_name
+                        expect_violation = true
+                        passed = false
+                        verdict = McVerdict.CounterexampleFound
+                        violation_kind = Some(viol.kind)
+                        states_explored = exp_out.graph.states_explored
+                        transitions_explored = exp_out.graph.transitions_explored
+                        max_depth_reached = exp_out.graph.max_depth_reached
+                        dedup_hits = exp_out.graph.dedup_hits
+                        deadlock_states = exp_out.graph.deadlock_states
+                        violated_invariant = Some(viol.violated_name)
+                        expected_invariant = spec.expect_violation
+                        fault_traversed = None
+                        reason = Some(
+                            "expected violation `" ++ exp_name ++ "`, but caught `" ++ viol.violated_name ++ "`"
+                        )
+                        counterexample_trace = viol.trace
+                        counterexample_events = viol.events
+                        counterexample_cycle_events = viol.cycle_events
+                        counterexample_states = viol.states_formatted
+                        state_space_sha256 = digest
+                    }
+                }
+                var fault_trav Option[Bool] = None
+                var final_passed = true
+                var final_kind = viol.kind
+                var final_reason Option[Text] = None
+                match spec.fault_action {
+                    Some(fa) => {
+                        let traversed = ModelChecker.trace_traverses_action(viol.events, viol.cycle_events, fa)
+                        fault_trav = Some(traversed)
+                        if !traversed {
+                            final_passed = false
+                            final_kind = McViolationKind.VacuousNegativeControl
+                            final_reason = Some(
+                                "vacuous negative control: violation `" ++ viol.violated_name
+                                ++ "` occurred without traversing `fault_action = " ++ fa ++ "`"
+                            )
+                        }
+                    }
+                    None => {
+                        if spec.baseline.is_some() {
+                            fault_trav = Some(true)
+                        }
+                    }
+                }
+                McCaseResult {
+                    protocol = protocol
+                    case_name = spec.case_name
+                    expect_violation = true
+                    passed = final_passed
+                    verdict = McVerdict.CounterexampleFound
+                    violation_kind = Some(final_kind)
+                    states_explored = exp_out.graph.states_explored
+                    transitions_explored = exp_out.graph.transitions_explored
+                    max_depth_reached = exp_out.graph.max_depth_reached
+                    dedup_hits = exp_out.graph.dedup_hits
+                    deadlock_states = exp_out.graph.deadlock_states
+                    violated_invariant = Some(viol.violated_name)
+                    expected_invariant = spec.expect_violation
+                    fault_traversed = fault_trav
+                    reason = final_reason
+                    counterexample_trace = viol.trace
+                    counterexample_events = viol.events
+                    counterexample_cycle_events = viol.cycle_events
+                    counterexample_states = viol.states_formatted
+                    state_space_sha256 = digest
+                }
+            }
+            Unknown => {
+                // Fail-closed: bound truncation NEVER passes (neither safe proofs nor negative controls!)
+                McCaseResult {
+                    protocol = protocol
+                    case_name = spec.case_name
+                    expect_violation = is_neg
+                    passed = false
+                    verdict = McVerdict.Unknown
+                    violation_kind = Some(McViolationKind.BoundExceeded)
+                    states_explored = exp_out.graph.states_explored
+                    transitions_explored = exp_out.graph.transitions_explored
+                    max_depth_reached = exp_out.graph.max_depth_reached
+                    dedup_hits = exp_out.graph.dedup_hits
+                    deadlock_states = exp_out.graph.deadlock_states
+                    violated_invariant = None
+                    expected_invariant = spec.expect_violation
+                    fault_traversed = None
+                    reason = exp_out.reason
+                    counterexample_trace = []
+                    counterexample_events = []
+                    counterexample_cycle_events = []
+                    counterexample_states = []
+                    state_space_sha256 = digest
+                }
+            }
+            SpecError => {
+                McCaseResult {
+                    protocol = protocol
+                    case_name = spec.case_name
+                    expect_violation = is_neg
+                    passed = false
+                    verdict = McVerdict.SpecError
+                    violation_kind = Some(McViolationKind.EvalFailure)
+                    states_explored = exp_out.graph.states_explored
+                    transitions_explored = exp_out.graph.transitions_explored
+                    max_depth_reached = exp_out.graph.max_depth_reached
+                    dedup_hits = exp_out.graph.dedup_hits
+                    deadlock_states = exp_out.graph.deadlock_states
+                    violated_invariant = None
+                    expected_invariant = spec.expect_violation
+                    fault_traversed = None
+                    reason = exp_out.reason
+                    counterexample_trace = []
+                    counterexample_events = []
+                    counterexample_cycle_events = []
+                    counterexample_states = []
+                    state_space_sha256 = digest
+                }
+            }
+        }
+    }
+
+    /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src`.
+    pub pure fn check_source(src Text) McReport {
+        ModelChecker.check_source_named("<source>", src)
+    }
+
+    /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src`, tagging `source_path`.
+    pub pure fn check_source_named(source_path Text, src Text) McReport {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(se) => {
+                return McReport.new(source_path, [], [se.format(source_path)])
+            }
+        }
+        if len(parsed.errors) > 0 {
+            var errs List[Text] = []
+            var ei = 0
+            while ei < len(parsed.errors) {
+                errs.push(parsed.errors[ei].format(source_path))
+                ei = mc_step_inc(ei)
+            }
+            return McReport.new(source_path, [], errs)
+        }
+        let extractor = McSpecExtractor.new(parsed.arena)
+        let specs = match extractor.extract_specs(parsed.program) {
+            Ok(ss) => ss
+            Err(err) => { return McReport.new(source_path, [], [err]) }
+        }
+        var rt = match McRuntime.from_parsed(source_path, parsed) {
+            Ok(r) => r
+            Err(err) => { return McReport.new(source_path, [], [err]) }
+        }
+
+        // Run baseline cases first if needed; in source order baselines precede their paired negative controls,
+        // and we also support forward-referenced baselines via two-pass execution!
+        var baseline_status collections.Map[Text, Bool] = collections.Map.new()
+        var results List[Option[McCaseResult]] = []
+        var ri = 0
+        while ri < len(specs) {
+            results.push(None)
+            ri = mc_step_inc(ri)
+        }
+
+        // Pass 1: run all non-baseline-dependent cases first
+        var i = 0
+        while i < len(specs) {
+            if specs[i].baseline.is_none() {
+                let res = ModelChecker.run_single_spec(rt, specs[i], baseline_status)
+                baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())
+                results[i] = Some(res)
+            }
+            i = mc_step_inc(i)
+        }
+
+        // Pass 2: run all baseline-paired negative controls
+        var j = 0
+        while j < len(specs) {
+            if specs[j].baseline.is_some() {
+                let res = ModelChecker.run_single_spec(rt, specs[j], baseline_status)
+                baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())
+                results[j] = Some(res)
+            }
+            j = mc_step_inc(j)
+        }
+
+        var final_cases List[McCaseResult] = []
+        var k = 0
+        while k < len(results) {
+            match results[k] {
+                Some(r) => { final_cases.push(r) }
+                None => {}
+            }
+            k = mc_step_inc(k)
+        }
+        McReport.new(source_path, final_cases, [])
+    }
+
+    /// Reads `path` from disk and runs all `@verify.model_check(...)` specs in it.
+    pub fn check_file(path Text) Result[McReport, Text] {
+        let src = match fs.OsFs.read(path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ path ++ "`: " ++ e.message()) }
+        }
+        Ok(ModelChecker.check_source_named(path, src))
+    }
+}

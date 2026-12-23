@@ -1,0 +1,842 @@
+// packages/taut-compiler/modelcheck/mc_bfs.taut
+// Explicit-state BFS state-space explorer backed by Pure-Taut `ComptimeEvaluator`:
+//   - Canonical collision-free state deduplication (`std.collections.Map[Text, Int]`) + SHA-256 digest
+//   - Shortest-path parent-edge reconstruction for minimal counterexample traces
+//   - 1-arg state invariants, 3-arg transition invariants `(prev, ev, next)`, `deadlock_free`, `witnesses`
+//   - Strict fail-closed `max_states` and `max_depth` bounds (`McVerdict.Unknown` on truncation)
+//   - Zero-bloat per-step `CtHeap` rewind via `McValArena` hydration
+
+import std.collections as collections
+import std.crypto
+import std.text
+import taut_compiler.syntax
+import taut_comptime_pure as ct
+
+pub record McEdge {
+    pub src           StateId
+    pub dst           StateId
+    pub event_val     McValId
+    pub event_variant Text
+    pub event_key     Text
+    pub event_display Text
+}
+
+impl McEdge {
+    pub pure fn new(
+        src StateId,
+        dst StateId,
+        event_val McValId,
+        event_variant Text,
+        event_key Text,
+        event_display Text
+    ) McEdge {
+        McEdge {
+            src = src
+            dst = dst
+            event_val = event_val
+            event_variant = event_variant
+            event_key = event_key
+            event_display = event_display
+        }
+    }
+}
+
+pub record McGraph {
+    pub states               List[McValId]
+    pub state_keys           List[Text]
+    pub state_depths         List[Int]
+    pub parent_state         List[Option[StateId]]
+    pub parent_edge          List[Option[EdgeId]]
+    pub edges                List[McEdge]
+    pub out_edges            List[List[EdgeId]]
+    pub states_explored      Int
+    pub transitions_explored Int
+    pub max_depth_reached    Int
+    pub dedup_hits           Int
+    pub deadlock_states      Int
+    pub truncated_reason     Option[Text]
+}
+
+impl McGraph {
+    pub pure fn new() McGraph {
+        McGraph {
+            states = []
+            state_keys = []
+            state_depths = []
+            parent_state = []
+            parent_edge = []
+            edges = []
+            out_edges = []
+            states_explored = 0
+            transitions_explored = 0
+            max_depth_reached = 0
+            dedup_hits = 0
+            deadlock_states = 0
+            truncated_reason = None
+        }
+    }
+
+    pub pure fn add_state(
+        inout self,
+        val McValId,
+        key Text,
+        depth Int,
+        parent Option[StateId],
+        via Option[EdgeId]
+    ) StateId {
+        let idx = len(self.states)
+        self.states.push(val)
+        self.state_keys.push(key)
+        self.state_depths.push(depth)
+        self.parent_state.push(parent)
+        self.parent_edge.push(via)
+        let empty_outs List[EdgeId] = []
+        self.out_edges.push(empty_outs)
+        self.states_explored = mc_step_inc(self.states_explored)
+        if depth > self.max_depth_reached {
+            self.max_depth_reached = depth
+        }
+        StateId.at(idx)
+    }
+
+    pub pure fn add_edge(inout self, edge McEdge) EdgeId {
+        let idx = len(self.edges)
+        let eid = EdgeId.at(idx)
+        let sidx = edge.src.raw()
+        self.edges.push(edge)
+        if sidx >= 0 && sidx < len(self.out_edges) {
+            var outs = self.out_edges[sidx]
+            outs.push(eid)
+            self.out_edges[sidx] = outs
+        }
+        self.transitions_explored = mc_step_inc(self.transitions_explored)
+        eid
+    }
+
+    /// Reconstructs the shortest list of edges from `Init` (`StateId(0)`) to `target`.
+    pub pure fn stem_edges_to(self, target StateId) List[EdgeId] {
+        var rev List[EdgeId] = []
+        var cur = target
+        var guard = 0
+        let lim = mc_step_inc(len(self.states))
+        while guard < lim {
+            let idx = cur.raw()
+            if idx < 0 || idx >= len(self.parent_edge) {
+                break
+            }
+            match self.parent_edge[idx] {
+                Some(eid) => {
+                    rev.push(eid)
+                    match self.parent_state[idx] {
+                        Some(p) => { cur = p }
+                        None => { break }
+                    }
+                }
+                None => { break }
+            }
+            guard = mc_step_inc(guard)
+        }
+        var out List[EdgeId] = []
+        var k = len(rev)
+        while k > 0 {
+            k = mc_step_dec(k)
+            out.push(rev[k])
+        }
+        out
+    }
+
+    /// Computes a deterministic SHA-256 hex digest over all canonical state keys in discovery order.
+    pub pure fn compute_state_space_sha256(self) Text {
+        let tb = text.TextBuilder.new()
+        var i = 0
+        while i < len(self.state_keys) {
+            tb.push_int(i)
+            tb.push(":")
+            tb.push(self.state_keys[i])
+            tb.push("\n")
+            i = mc_step_inc(i)
+        }
+        crypto.crypto_sha256_hex(tb.finish())
+    }
+}
+
+pub record McExploreViolation {
+    pub kind               McViolationKind
+    pub violated_name      Text
+    pub reason             Text
+    pub trace              List[Text]
+    pub events             List[Text]
+    pub cycle_events       List[Text]
+    pub states_formatted   List[Text]
+}
+
+impl McExploreViolation {
+    pub pure fn new(
+        kind McViolationKind,
+        violated_name Text,
+        reason Text,
+        trace List[Text],
+        events List[Text],
+        cycle_events List[Text],
+        states_formatted List[Text]
+    ) McExploreViolation {
+        McExploreViolation {
+            kind = kind
+            violated_name = violated_name
+            reason = reason
+            trace = trace
+            events = events
+            cycle_events = cycle_events
+            states_formatted = states_formatted
+        }
+    }
+}
+
+pub record McExploreOutput {
+    pub resolved_protocol Text
+    pub verdict           McVerdict
+    pub graph             McGraph
+    pub violation         Option[McExploreViolation]
+    pub reason            Option[Text]
+}
+
+impl McExploreOutput {
+    pub pure fn exhaustive(protocol Text, graph McGraph) McExploreOutput {
+        McExploreOutput {
+            resolved_protocol = protocol
+            verdict = McVerdict.ExhaustiveInModel
+            graph = graph
+            violation = None
+            reason = None
+        }
+    }
+
+    pub pure fn counterexample(protocol Text, graph McGraph, v McExploreViolation) McExploreOutput {
+        McExploreOutput {
+            resolved_protocol = protocol
+            verdict = McVerdict.CounterexampleFound
+            graph = graph
+            violation = Some(v)
+            reason = None
+        }
+    }
+
+    pub pure fn unknown(protocol Text, graph McGraph, msg Text) McExploreOutput {
+        McExploreOutput {
+            resolved_protocol = protocol
+            verdict = McVerdict.Unknown
+            graph = graph
+            violation = None
+            reason = Some(msg)
+        }
+    }
+
+    pub pure fn spec_error(protocol Text, graph McGraph, msg Text) McExploreOutput {
+        McExploreOutput {
+            resolved_protocol = protocol
+            verdict = McVerdict.SpecError
+            graph = graph
+            violation = None
+            reason = Some(msg)
+        }
+    }
+}
+
+pub record McCallable {
+    pub name      Text
+    pub pkg_name  Text
+    pub file_path Text
+    pub decl      syntax.DeclNode
+}
+
+impl McCallable {
+    pub pure fn new(name Text, pkg_name Text, file_path Text, decl syntax.DeclNode) McCallable {
+        McCallable {
+            name = name
+            pkg_name = pkg_name
+            file_path = file_path
+            decl = decl
+        }
+    }
+}
+
+/// Pure-Taut execution bridge & BFS state-space explorer for a parsed Taut module.
+pub record McRuntime {
+    pub source_path Text
+    pub eval        ct.ComptimeEvaluator
+    pub vals        McValArena
+}
+
+impl McRuntime {
+    /// Builds a self-contained `McRuntime` with virtual `std.collections` (`Map`, `Set`) + user module indexed.
+    pub pure fn from_parsed(source_path Text, parsed syntax.ParseOutput) Result[McRuntime, Text] {
+        var ctx = ct.ComptimeContext.new()
+        let shim_parsed = match syntax.Parser.parse_source(MC_STD_COLLECTIONS_SHIM) {
+            Ok(p) => p
+            Err(se) => { return Err("internal shim parse error: " ++ se.message) }
+        }
+        let shim_decls = match ct.AstCloner.import_program_decls(shim_parsed.arena, shim_parsed.program, ctx.arena) {
+            Ok(ds) => ds
+            Err(ce) => { return Err("internal shim clone error: " ++ ce.message) }
+        }
+        var si = 0
+        while si < len(shim_decls) {
+            ctx.index_decl("std.collections", "<mc_std_collections>", shim_decls[si], false)
+            si = mc_step_inc(si)
+        }
+        ctx.set_file_scope("std.collections", "<mc_std_collections>", [], [])
+
+        let user_decls = match ct.AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena) {
+            Ok(ds) => ds
+            Err(ce) => { return Err("failed to clone AST for model checking: " ++ ce.message) }
+        }
+        var imps List[ct.ImportBinding] = []
+        var user_defines_map_or_set = false
+        var di = 0
+        while di < len(user_decls) {
+            match ctx.get_decl(user_decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        imps.push(ct.ImportBinding.parse_from_decl(d))
+                    } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && (d.name == "Map" || d.name == "Set") {
+                        user_defines_map_or_set = true
+                    }
+                }
+                None => {}
+            }
+            ctx.index_decl("main", source_path, user_decls[di], false)
+            di = mc_step_inc(di)
+        }
+        if !user_defines_map_or_set {
+            imps.push(ct.ImportBinding {
+                    raw_path = "std.collections.*"
+                    pkg_path = "std.collections"
+                    alias_name = "collections"
+                    is_glob = true
+                    selective_names = []
+            })
+        }
+        ctx.set_file_scope("main", source_path, imps, [])
+        ctx.activate_file_scope("main", source_path)
+
+        Ok(McRuntime {
+                source_path = source_path
+                eval = ct.ComptimeEvaluator.new(ctx)
+                vals = McValArena.new()
+        })
+    }
+
+    pub pure fn resolve_callable(
+        self,
+        raw_name Text,
+        owner_type Text,
+        prefer_method Bool
+    ) Result[McCallable, Text] {
+        let sp = syntax.Span.zero()
+        if raw_name.contains(".") {
+            match raw_name.rfind(".") {
+                Some(dot) => {
+                    let lhs = raw_name[0..dot]
+                    let rhs = raw_name[mc_step_inc(dot)..raw_name.len()]
+                    match self.eval.ctx.lookup_method_checked("", lhs, rhs, prefer_method, sp) {
+                        Ok(Some(mref)) => {
+                            match self.eval.ctx.get_decl(mref.decl_id) {
+                                Some(md) => {
+                                    return Ok(McCallable.new(raw_name, mref.pkg_name, mref.file_path, md))
+                                }
+                                None => {}
+                            }
+                        }
+                        Ok(None) | Err(_) => {}
+                    }
+                    match self.eval.ctx.lookup_method_checked("", lhs, rhs, !prefer_method, sp) {
+                        Ok(Some(mref)) => {
+                            match self.eval.ctx.get_decl(mref.decl_id) {
+                                Some(md) => {
+                                    return Ok(McCallable.new(raw_name, mref.pkg_name, mref.file_path, md))
+                                }
+                                None => {}
+                            }
+                        }
+                        Ok(None) | Err(_) => {}
+                    }
+                    match self.eval.ctx.lookup_fn_checked(raw_name, sp) {
+                        Ok(Some(fref)) => {
+                            match self.eval.ctx.get_decl(fref.decl_id) {
+                                Some(fd) => {
+                                    return Ok(McCallable.new(raw_name, fref.pkg_name, fref.file_path, fd))
+                                }
+                                None => {}
+                            }
+                        }
+                        Ok(None) | Err(_) => {}
+                    }
+                }
+                None => {}
+            }
+            return Err("cannot resolve model-check callable `" ++ raw_name ++ "`")
+        }
+
+        if prefer_method && !owner_type.is_empty() {
+            match self.eval.ctx.lookup_method_checked("", owner_type, raw_name, true, sp) {
+                Ok(Some(mref)) => {
+                    match self.eval.ctx.get_decl(mref.decl_id) {
+                        Some(md) => {
+                            return Ok(McCallable.new(owner_type ++ "." ++ raw_name, mref.pkg_name, mref.file_path, md))
+                        }
+                        None => {}
+                    }
+                }
+                Ok(None) | Err(_) => {}
+            }
+        }
+        match self.eval.ctx.lookup_fn_checked(raw_name, sp) {
+            Ok(Some(fref)) => {
+                match self.eval.ctx.get_decl(fref.decl_id) {
+                    Some(fd) => {
+                        return Ok(McCallable.new(raw_name, fref.pkg_name, fref.file_path, fd))
+                    }
+                    None => {}
+                }
+            }
+            Ok(None) | Err(_) => {}
+        }
+        if !owner_type.is_empty() {
+            match self.eval.ctx.lookup_method_checked("", owner_type, raw_name, true, sp) {
+                Ok(Some(mref)) => {
+                    match self.eval.ctx.get_decl(mref.decl_id) {
+                        Some(md) => {
+                            return Ok(McCallable.new(owner_type ++ "." ++ raw_name, mref.pkg_name, mref.file_path, md))
+                        }
+                        None => {}
+                    }
+                }
+                Ok(None) | Err(_) => {}
+            }
+            match self.eval.ctx.lookup_method_checked("", owner_type, raw_name, false, sp) {
+                Ok(Some(mref)) => {
+                    match self.eval.ctx.get_decl(mref.decl_id) {
+                        Some(md) => {
+                            return Ok(McCallable.new(owner_type ++ "." ++ raw_name, mref.pkg_name, mref.file_path, md))
+                        }
+                        None => {}
+                    }
+                }
+                Ok(None) | Err(_) => {}
+            }
+        }
+        Err("cannot resolve model-check callable `" ++ raw_name ++ "`")
+    }
+
+    @deny(wildcard_match)
+    pure fn invoke_raw(
+        inout self,
+        cb McCallable,
+        arg_vals List[McValId]
+    ) Result[ct.CtValId, Text] {
+        self.eval.heap = ct.CtHeap.new()
+        self.eval.steps = 0
+        self.eval.call_depth = 0
+        self.eval.in_wrapping = false
+        self.eval.ctx.activate_file_scope(cb.pkg_name, cb.file_path)
+        var ct_args List[ct.CtValId] = []
+        var i = 0
+        while i < len(arg_vals) {
+            ct_args.push(self.vals.export_to_ct_heap(arg_vals[i], self.eval.heap, 0))
+            i = mc_step_inc(i)
+        }
+        let outcome = self.eval.invoke_fn_with_writebacks(cb.decl, ct_args, cb.decl.span)
+        match outcome.flow.kind {
+            FlowNormal | FlowReturn => Ok(outcome.flow.val)
+            FlowErr => Err("evaluation error in `" ++ cb.name ++ "`: " ++ outcome.flow.err.message)
+            FlowBreak | FlowContinue => Err("unexpected loop control flow escaping `" ++ cb.name ++ "`")
+        }
+    }
+
+    pub pure fn call_val(inout self, cb McCallable, arg_vals List[McValId]) Result[McValId, Text] {
+        let ct_res = self.invoke_raw(cb, arg_vals)?
+        self.vals.import_ct_val(self.eval.heap, ct_res, 0)
+    }
+
+    pub pure fn call_bool(inout self, cb McCallable, arg_vals List[McValId]) Result[Bool, Text] {
+        let ct_res = self.invoke_raw(cb, arg_vals)?
+        let n = self.eval.heap.get(ct_res)
+        if n.kind.tag() != ct.CtValKind.CvBool.tag() {
+            return Err("predicate `" ++ cb.name ++ "` must return `Bool`, got `" ++ n.kind.name() ++ "`")
+        }
+        Ok(n.bool_val)
+    }
+
+    pub pure fn call_events(inout self, cb McCallable, state_val McValId) Result[List[McValId], Text] {
+        let argc = len(cb.decl.params)
+        let args = if argc == 0 {
+            []
+        } else if argc == 1 {
+            [state_val]
+        } else {
+            return Err("`events` function `" ++ cb.name ++ "` must take 0 or 1 parameter")
+        }
+        let ct_res = self.invoke_raw(cb, args)?
+        let n = self.eval.heap.get(ct_res)
+        if n.kind.tag() != ct.CtValKind.CvList.tag() {
+            return Err("`events` function `" ++ cb.name ++ "` must return `List[Event]`, got `" ++ n.kind.name() ++ "`")
+        }
+        var out List[McValId] = []
+        var i = 0
+        while i < len(n.items) {
+            out.push(self.vals.import_ct_val(self.eval.heap, n.items[i], 0)?)
+            i = mc_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Evaluates `step(state, ev)` returning `Ok(Some(next_state))` if accepted, `Ok(None)` if rejected.
+    pub pure fn call_step(
+        inout self,
+        cb McCallable,
+        state_val McValId,
+        ev_val McValId
+    ) Result[Option[McValId], Text] {
+        let ct_res = self.invoke_raw(cb, [state_val, ev_val])?
+        let n = self.eval.heap.get(ct_res)
+        if n.kind.tag() == ct.CtValKind.CvEnum.tag() {
+            if (n.variant_name == "Ok" || n.variant_name == "Some") && len(n.items) == 1 {
+                let next_v = self.vals.import_ct_val(self.eval.heap, n.items[0], 0)?
+                return Ok(Some(next_v))
+            }
+            if n.variant_name == "Err" || n.variant_name == "None" {
+                return Ok(None)
+            }
+        }
+        let direct = self.vals.import_ct_val(self.eval.heap, ct_res, 0)?
+        Ok(Some(direct))
+    }
+
+    pub pure fn eval_predicate_across_states(
+        inout self,
+        pred_name Text,
+        protocol Text,
+        graph McGraph
+    ) Result[List[Bool], Text] {
+        let cb = self.resolve_callable(pred_name, protocol, false)?
+        var out List[Bool] = []
+        var i = 0
+        while i < len(graph.states) {
+            out.push(self.call_bool(cb, [graph.states[i]])?)
+            i = mc_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    pure fn build_trace_to_state(
+        self,
+        graph McGraph,
+        target StateId,
+        extra_event Option[Text],
+        extra_state Option[McValId]
+    ) (List[Text], List[Text], List[Text]) {
+        let stem = graph.stem_edges_to(target)
+        var trace List[Text] = ["Init"]
+        var events List[Text] = []
+        var states_fmt List[Text] = []
+        if len(graph.states) > 0 {
+            states_fmt.push(self.vals.format_val(graph.states[0]))
+        }
+        var i = 0
+        while i < len(stem) {
+            let e = graph.edges[stem[i].raw()]
+            trace.push(e.event_display)
+            events.push(e.event_display)
+            states_fmt.push(self.vals.format_val(graph.states[e.dst.raw()]))
+            i = mc_step_inc(i)
+        }
+        match extra_event {
+            Some(ev_disp) => {
+                trace.push(ev_disp)
+                events.push(ev_disp)
+            }
+            None => {}
+        }
+        match extra_state {
+            Some(sv) => {
+                states_fmt.push(self.vals.format_val(sv))
+            }
+            None => {}
+        }
+        (trace, events, states_fmt)
+    }
+
+    /// Runs explicit-state BFS exploration, safety & transition invariants, `deadlock_free`,
+    /// `max_states`/`max_depth` fail-closed guards, and `witnesses` reachability checks.
+    pub pure fn explore_bfs(inout self, spec McSpec) McExploreOutput {
+        var graph = McGraph.new()
+        let init_cb = match self.resolve_callable(spec.init_fn, spec.protocol, false) {
+            Ok(c) => c
+            Err(e) => { return McExploreOutput.spec_error(spec.protocol, graph, e) }
+        }
+        let init_val = match self.call_val(init_cb, []) {
+            Ok(v) => v
+            Err(e) => { return McExploreOutput.spec_error(spec.protocol, graph, e) }
+        }
+        let runtime_ty = self.vals.state_type_name(init_val)
+        let protocol = if !runtime_ty.is_empty() { runtime_ty } else { spec.protocol }
+
+        let events_cb = match self.resolve_callable(spec.events_fn, protocol, false) {
+            Ok(c) => c
+            Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+        }
+        let step_cb = if !spec.step_fn.is_empty() {
+            match self.resolve_callable(spec.step_fn, protocol, false) {
+                Ok(c) => c
+                Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+            }
+        } else {
+            match self.resolve_callable("step", protocol, true) {
+                Ok(c) => c
+                Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+            }
+        }
+
+        // Partition invariants into 1-arg state invariants and 3-arg transition invariants `(prev, ev, next)`.
+        var state_invs List[McCallable] = []
+        var trans_invs List[McCallable] = []
+        var ii = 0
+        while ii < len(spec.invariants) {
+            let inv_name = spec.invariants[ii]
+            let icb = match self.resolve_callable(inv_name, protocol, false) {
+                Ok(c) => c
+                Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+            }
+            let arity = len(icb.decl.params)
+            if arity == 1 {
+                state_invs.push(icb)
+            } else if arity == 3 {
+                trans_invs.push(icb)
+            } else {
+                return McExploreOutput.spec_error(
+                    protocol,
+                    graph,
+                    "invariant `" ++ inv_name ++ "` must take 1 parameter `(s)` or 3 parameters `(prev, ev, next)`"
+                )
+            }
+            ii = mc_step_inc(ii)
+        }
+
+        // Resolve witness callables up front so unknown witness names fail closed immediately.
+        var witness_cbs List[McCallable] = []
+        var wi = 0
+        while wi < len(spec.witnesses) {
+            let wname = spec.witnesses[wi]
+            let wcb = match self.resolve_callable(wname, protocol, false) {
+                Ok(c) => c
+                Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+            }
+            witness_cbs.push(wcb)
+            wi = mc_step_inc(wi)
+        }
+
+        // Register initial state `Init` (`StateId(0)`)
+        let init_key = self.vals.canonical_key(init_val)
+        var visited collections.Map[Text, StateId] = collections.Map.new()
+        let init_id = graph.add_state(init_val, init_key, 0, None, None)
+        visited.set(init_key, init_id)
+
+        // Check all 1-arg state invariants on `Init`
+        var si = 0
+        while si < len(state_invs) {
+            let ok_init = match self.call_bool(state_invs[si], [init_val]) {
+                Ok(b) => b
+                Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+            }
+            if !ok_init {
+                let (tr, evs, stf) = self.build_trace_to_state(graph, init_id, None, None)
+                let v = McExploreViolation.new(
+                    McViolationKind.SafetyInvariant,
+                    state_invs[si].name,
+                    "safety invariant `" ++ state_invs[si].name ++ "` violated in initial state",
+                    tr,
+                    evs,
+                    [],
+                    stf
+                )
+                return McExploreOutput.counterexample(protocol, graph, v)
+            }
+            si = mc_step_inc(si)
+        }
+
+        // Strict FIFO BFS exploration queue (guarantees shortest counterexample trace!)
+        var queue List[StateId] = [init_id]
+        var q_head = 0
+        while q_head < len(queue) {
+            let cur_id = queue[q_head]
+            q_head = mc_step_inc(q_head)
+            let cur_idx = cur_id.raw()
+            let cur_val = graph.states[cur_idx]
+            let cur_depth = graph.state_depths[cur_idx]
+
+            let ev_list = match self.call_events(events_cb, cur_val) {
+                Ok(xs) => xs
+                Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+            }
+
+            var accepted_count = 0
+            var ei = 0
+            while ei < len(ev_list) {
+                let ev_val = ev_list[ei]
+                let step_res = match self.call_step(step_cb, cur_val, ev_val) {
+                    Ok(opt) => opt
+                    Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+                }
+                match step_res {
+                    None => {}
+                    Some(next_val) => {
+                        accepted_count = mc_step_inc(accepted_count)
+                        let ev_var = self.vals.event_variant_name(ev_val)
+                        let ev_key = self.vals.canonical_key(ev_val)
+                        let ev_disp = self.vals.format_val(ev_val)
+
+                        // Check 3-arg transition invariants `(prev, ev, next)` BEFORE deduplication!
+                        var ti = 0
+                        while ti < len(trans_invs) {
+                            let ok_tr = match self.call_bool(trans_invs[ti], [cur_val, ev_val, next_val]) {
+                                Ok(b) => b
+                                Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+                            }
+                            if !ok_tr {
+                                let (
+                                    tr,
+                                    evs,
+                                    stf
+                                ) = self.build_trace_to_state(graph, cur_id, Some(ev_disp), Some(next_val))
+                                let v = McExploreViolation.new(
+                                    McViolationKind.TransitionInvariant,
+                                    trans_invs[ti].name,
+                                    "transition invariant `" ++ trans_invs[ti].name ++ "` violated",
+                                    tr,
+                                    evs,
+                                    [],
+                                    stf
+                                )
+                                return McExploreOutput.counterexample(protocol, graph, v)
+                            }
+                            ti = mc_step_inc(ti)
+                        }
+
+                        let next_key = self.vals.canonical_key(next_val)
+                        match visited.get(next_key) {
+                            Some(existing_id) => {
+                                graph.dedup_hits = mc_step_inc(graph.dedup_hits)
+                                let edge = McEdge.new(cur_id, existing_id, ev_val, ev_var, ev_key, ev_disp)
+                                discard graph.add_edge(edge)
+                            }
+                            None => {
+                                // Enforce fail-closed `max_depth` before admitting a deeper unvisited state
+                                let next_depth = mc_step_inc(cur_depth)
+                                match spec.max_depth {
+                                    Some(dlim) => {
+                                        if next_depth > dlim {
+                                            let msg = "max_depth limit (" ++ text.from_int(dlim)
+                                                ++ ") exceeded before exhausting reachable state space"
+                                            graph.truncated_reason = Some(msg)
+                                            return McExploreOutput.unknown(protocol, graph, msg)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                // Enforce fail-closed `max_states` before admitting a new unique state
+                                if graph.states_explored >= spec.max_states {
+                                    let msg = "max_states limit (" ++ text.from_int(spec.max_states)
+                                        ++ ") reached before exhausting reachable state space"
+                                    graph.truncated_reason = Some(msg)
+                                    return McExploreOutput.unknown(protocol, graph, msg)
+                                }
+
+                                let dst_id = StateId.at(len(graph.states))
+                                let edge = McEdge.new(cur_id, dst_id, ev_val, ev_var, ev_key, ev_disp)
+                                let eid = graph.add_edge(edge)
+                                let actual_id = graph.add_state(next_val, next_key, next_depth, Some(cur_id), Some(eid))
+                                visited.set(next_key, actual_id)
+
+                                // Check all 1-arg state invariants on newly discovered state
+                                var iv = 0
+                                while iv < len(state_invs) {
+                                    let ok_st = match self.call_bool(state_invs[iv], [next_val]) {
+                                        Ok(b) => b
+                                        Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+                                    }
+                                    if !ok_st {
+                                        let (tr, evs, stf) = self.build_trace_to_state(graph, actual_id, None, None)
+                                        let v = McExploreViolation.new(
+                                            McViolationKind.SafetyInvariant,
+                                            state_invs[iv].name,
+                                            "safety invariant `" ++ state_invs[iv].name ++ "` violated",
+                                            tr,
+                                            evs,
+                                            [],
+                                            stf
+                                        )
+                                        return McExploreOutput.counterexample(protocol, graph, v)
+                                    }
+                                    iv = mc_step_inc(iv)
+                                }
+                                queue.push(actual_id)
+                            }
+                        }
+                    }
+                }
+                ei = mc_step_inc(ei)
+            }
+
+            if accepted_count == 0 {
+                graph.deadlock_states = mc_step_inc(graph.deadlock_states)
+                if spec.deadlock_free {
+                    let (tr, evs, stf) = self.build_trace_to_state(graph, cur_id, None, None)
+                    let v = McExploreViolation.new(
+                        McViolationKind.Deadlock,
+                        "deadlock",
+                        "deadlock state reached with 0 enabled transitions (`deadlock_free = true`)",
+                        tr,
+                        evs,
+                        [],
+                        stf
+                    )
+                    return McExploreOutput.counterexample(protocol, graph, v)
+                }
+            }
+        }
+
+        // Full reachable graph explored without safety/deadlock violations: verify all reachability `witnesses`
+        var wj = 0
+        while wj < len(witness_cbs) {
+            var witnessed = false
+            var st_i = 0
+            while st_i < len(graph.states) {
+                let ok_w = match self.call_bool(witness_cbs[wj], [graph.states[st_i]]) {
+                    Ok(b) => b
+                    Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
+                }
+                if ok_w {
+                    witnessed = true
+                    break
+                }
+                st_i = mc_step_inc(st_i)
+            }
+            if !witnessed {
+                let wlabel = "witness::" ++ witness_cbs[wj].name
+                let v = McExploreViolation.new(
+                    McViolationKind.WitnessUnreachable,
+                    wlabel,
+                    "reachability witness `" ++ witness_cbs[wj].name ++ "` was never satisfied in any reachable state",
+                    ["Init"],
+                    [],
+                    [],
+                    [self.vals.format_val(graph.states[0])]
+                )
+                return McExploreOutput.counterexample(protocol, graph, v)
+            }
+            wj = mc_step_inc(wj)
+        }
+
+        McExploreOutput.exhaustive(protocol, graph)
+    }
+}

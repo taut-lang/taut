@@ -1,0 +1,9 @@
+[package]
+name = "taut_modelcheck_pure"
+version = "0.8.0"
+edition = "2026"
+description = "Formally verified 100% Pure-Taut L2-b protocol safety, reachability, Tarjan-SCC WF/SF liveness & fault-injection model checker."
+
+[dependencies]
+taut_compiler = { path = ".." }
+taut_comptime_pure = { path = "../comptime" }
