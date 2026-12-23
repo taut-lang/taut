@@ -850,7 +850,7 @@ impl L0Verifier {
         if !elem_name.is_empty() && !list_has_text(for_locals, elem_name) {
             for_locals.push(elem_name)
         }
-        let for_writes = collect_outer_writes_stmts(arena, st.body, for_locals, 0)
+        let for_writes = collect_outer_write_paths_stmts(arena, st.body, for_locals, 0)
         let saved_f_vn = self.active_var_names
         let saved_f_vt = self.active_var_tys
         let saved_f_ve = self.active_var_elems

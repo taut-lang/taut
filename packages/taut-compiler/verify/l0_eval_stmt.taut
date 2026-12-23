@@ -324,7 +324,7 @@ impl L0Verifier {
                                 discard self.eval_stmt_list(arena, st.else_body, else_env, types, v_inc(depth))
                                 if !stmt_list_diverges_all_paths(arena, st.else_body, 0) && !else_env.is_unreachable() {
                                     let el_locals = collect_block_local_decls(arena, st.else_body)
-                                    let el_writes = collect_outer_writes_stmts(arena, st.else_body, [], 0)
+                                    let el_writes = collect_outer_write_paths_stmts(arena, st.else_body, [], 0)
                                     var else_out = pre_bind_env.clone_env()
                                     else_out.commit_block_scope(else_env, el_locals, el_writes)
                                     env = env.join(else_out)
@@ -424,6 +424,17 @@ impl L0Verifier {
                                         env.mark_mutated(ln.text)
                                         env.invalidate_dotted_under(ln.text)
                                         env.clear_parity(ln.text)
+                                        if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                            self.propagate_assign_where_preserved(
+                                                arena,
+                                                types,
+                                                st.lhs,
+                                                ln.text,
+                                                st.expr,
+                                                pre_assign_env,
+                                                env
+                                            )
+                                        }
                                         if !self.is_active_param(ln.text) {
                                             match next_sym_lin {
                                                 Some(nl) => { env.set_sym_lin(ln.text, nl) }
@@ -906,6 +917,7 @@ impl L0Verifier {
                             let prev_ce = self.loop_cont_env.clone_env()
                             let body_locals = collect_block_local_decls(arena, st.body)
                             let body_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
+                            let body_write_paths = collect_outer_write_paths_stmts(arena, st.body, [], 0)
                             let prev_sup = self.suppress_diags
                             self.suppress_diags = true
                             let entry_env = env.clone_env()
@@ -933,12 +945,12 @@ impl L0Verifier {
                                 discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
                                 if !body_env.is_unreachable() {
                                     var step_out = loop_env.clone_env()
-                                    step_out.commit_block_scope(body_env, body_locals, body_writes)
+                                    step_out.commit_block_scope(body_env, body_locals, body_write_paths)
                                     loop_env = if it == 0 { loop_env.join(step_out) } else { loop_env.widen(step_out) }
                                 }
                                 if self.has_loop_cont {
                                     var cont_out = loop_env.clone_env()
-                                    cont_out.commit_block_scope(self.loop_cont_env, body_locals, body_writes)
+                                    cont_out.commit_block_scope(self.loop_cont_env, body_locals, body_write_paths)
                                     loop_env = if it == 0 { loop_env.join(cont_out) } else { loop_env.widen(cont_out) }
                                 }
                                 it = v_inc(it)
@@ -1000,13 +1012,13 @@ impl L0Verifier {
                                 L0Verifier.apply_counting_exit_eqs(post_env, count_eqs, false)
                             } else if self.has_loop_break {
                                 var brk_out = loop_env.clone_env()
-                                brk_out.commit_block_scope(self.loop_break_env, body_locals, body_writes)
+                                brk_out.commit_block_scope(self.loop_break_env, body_locals, body_write_paths)
                                 post_env = post_env.join(brk_out)
                             } else {
                                 post_env = loop_env.clone_env()
                                 var wi = 0
-                                while wi < len(body_writes) {
-                                    post_env.invalidate_var(body_writes[wi])
+                                while wi < len(body_write_paths) {
+                                    post_env.invalidate_var(body_write_paths[wi])
                                     wi = v_inc(wi)
                                 }
                             }
@@ -1019,7 +1031,7 @@ impl L0Verifier {
                             self.loop_cont_env = prev_ce
                             if had_lbl_brk {
                                 var lbl_out = loop_env.clone_env()
-                                lbl_out.commit_block_scope(lbl_brk_env, body_locals, body_writes)
+                                lbl_out.commit_block_scope(lbl_brk_env, body_locals, body_write_paths)
                                 if !self.has_loop_break {
                                     self.loop_break_env = lbl_out
                                     self.has_loop_break = true
@@ -1044,7 +1056,7 @@ impl L0Verifier {
                         StPhase => {
                             if len(st.body) > 0 {
                                 let p_locals = collect_block_local_decls(arena, st.body)
-                                let p_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
+                                let p_writes = collect_outer_write_paths_stmts(arena, st.body, [], 0)
                                 var p_env = env.clone_env()
                                 last_iv = self.eval_stmt_list(arena, st.body, p_env, types, v_inc(depth))
                                 env.commit_block_scope(p_env, p_locals, p_writes)

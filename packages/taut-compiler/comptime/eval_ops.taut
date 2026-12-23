@@ -249,8 +249,56 @@ impl ComptimeEvaluator {
                 if !idx_f.is_normal() {
                     return Err(idx_f.err)
                 }
-                let idx = self.heap.get(idx_f.val).int_val
+                let idx_n = self.heap.get(idx_f.val)
+                let idx = idx_n.int_val
                 let bn = self.heap.get(base.val)
+                if idx_n.kind.tag() == CtValKind.CvList.tag() {
+                    if bn.kind.tag() == CtValKind.CvText.tag() {
+                        if len(idx_n.items) == 0 {
+                            return Ok(ResolvedPlace.invalid(self.heap.alloc_text("")))
+                        }
+                        let lo = self.heap.get(idx_n.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(idx_n.items[len(idx_n.items) - 1]).int_val)
+                        let n = bn.text_val.len()
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        return Ok(ResolvedPlace.invalid(self.heap.alloc_text(bn.text_val[c_lo..c_hi])))
+                    }
+                    if bn.kind.tag() == CtValKind.CvBytes.tag() {
+                        if len(idx_n.items) == 0 {
+                            return Ok(ResolvedPlace.invalid(self.heap.alloc_bytes([])))
+                        }
+                        let lo = self.heap.get(idx_n.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(idx_n.items[len(idx_n.items) - 1]).int_val)
+                        let n = len(bn.bytes_val)
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        var sliced List[Int] = []
+                        var bi = c_lo
+                        while bi < c_hi && bi < len(bn.bytes_val) {
+                            sliced.push(bn.bytes_val[bi])
+                            bi = ct_step_inc(bi)
+                        }
+                        return Ok(ResolvedPlace.invalid(self.heap.alloc_bytes(sliced)))
+                    }
+                    if bn.kind.tag() == CtValKind.CvList.tag() {
+                        if len(idx_n.items) == 0 {
+                            return Ok(ResolvedPlace.invalid(self.heap.alloc_list([])))
+                        }
+                        let lo = self.heap.get(idx_n.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(idx_n.items[len(idx_n.items) - 1]).int_val)
+                        let n = len(bn.items)
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        var sliced List[CtValId] = []
+                        var li = c_lo
+                        while li < c_hi && li < len(bn.items) {
+                            sliced.push(bn.items[li])
+                            li = ct_step_inc(li)
+                        }
+                        return Ok(ResolvedPlace.invalid(self.heap.alloc_list(sliced)))
+                    }
+                }
                 if bn.kind.tag() == CtValKind.CvList.tag() || bn.kind.tag() == CtValKind.CvTuple.tag() {
                     if idx < 0 || idx >= len(bn.items) {
                         return Err(ComptimeError.eval_err("comptime index out of bounds", pe.span))

@@ -122,11 +122,12 @@ pub enum DriverCmd {
     CmdVerifyProofs = 12
     CmdEmitSig = 13
     CmdApi = 14
+    CmdModelCheck = 15
 }
 
 impl DriverCmd {
     pub pure fn parse(word Text) DriverCmd {
-        if word == "--help" || word == "-h" || word == "help" {
+        if word.match("--help" | "-h" | "help") {
             DriverCmd.CmdHelp
         } else if word == "check" {
             DriverCmd.CmdCheck
@@ -152,6 +153,8 @@ impl DriverCmd {
             DriverCmd.CmdEmitSig
         } else if word == "api" {
             DriverCmd.CmdApi
+        } else if word == "modelcheck" {
+            DriverCmd.CmdModelCheck
         } else if word == "--self-test" || word == "self-test" {
             DriverCmd.CmdSelfTest
         } else {

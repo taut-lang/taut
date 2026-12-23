@@ -1036,29 +1036,29 @@ impl FloatFactState {
     }
 
     pub pure fn remove_finite_f32(inout self, name Text) {
-        var w = 0
+        if len(self.finite_f32_vars) == 0 { return }
+        var kept List[Text] = []
         var i = 0
         while i < len(self.finite_f32_vars) {
             if !env_key_is_or_under(self.finite_f32_vars[i], name) {
-                self.finite_f32_vars[w] = self.finite_f32_vars[i]
-                w = v_inc(w)
+                kept.push(self.finite_f32_vars[i])
             }
             i = v_inc(i)
         }
-        while len(self.finite_f32_vars) > w { discard self.finite_f32_vars.pop() }
+        self.finite_f32_vars = kept
     }
 
     pub pure fn remove_explicit_finite(inout self, name Text) {
-        var w = 0
+        if len(self.explicit_finite_vars) == 0 { return }
+        var kept List[Text] = []
         var i = 0
         while i < len(self.explicit_finite_vars) {
             if !env_key_is_or_under(self.explicit_finite_vars[i], name) {
-                self.explicit_finite_vars[w] = self.explicit_finite_vars[i]
-                w = v_inc(w)
+                kept.push(self.explicit_finite_vars[i])
             }
             i = v_inc(i)
         }
-        while len(self.explicit_finite_vars) > w { discard self.explicit_finite_vars.pop() }
+        self.explicit_finite_vars = kept
     }
 
     pub pure fn get_bound(self, name Text) FloatInterval {
@@ -1131,34 +1131,28 @@ impl FloatFactState {
             self.non_nan_vars = k_nn
         }
         if len(self.finite_f32_vars) > 0 {
-            var w = 0
+            var k_f32 List[Text] = []
             var i = 0
             while i < len(self.finite_f32_vars) {
                 let nm = self.finite_f32_vars[i]
                 let hit = (reset_own && nm == target)
                     || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
-                if !hit {
-                    self.finite_f32_vars[w] = nm
-                    w = v_inc(w)
-                }
+                if !hit { k_f32.push(nm) }
                 i = v_inc(i)
             }
-            while len(self.finite_f32_vars) > w { discard self.finite_f32_vars.pop() }
+            self.finite_f32_vars = k_f32
         }
         if len(self.explicit_finite_vars) > 0 {
-            var w = 0
+            var k_ef List[Text] = []
             var i = 0
             while i < len(self.explicit_finite_vars) {
                 let nm = self.explicit_finite_vars[i]
                 let hit = (reset_own && nm == target)
                     || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
-                if !hit {
-                    self.explicit_finite_vars[w] = nm
-                    w = v_inc(w)
-                }
+                if !hit { k_ef.push(nm) }
                 i = v_inc(i)
             }
-            while len(self.explicit_finite_vars) > w { discard self.explicit_finite_vars.pop() }
+            self.explicit_finite_vars = k_ef
         }
         if len(self.bounds) > 0 {
             var k_bs List[FloatBoundEntry] = []

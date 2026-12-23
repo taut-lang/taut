@@ -547,20 +547,35 @@ impl L0Env {
             }
             i = v_inc(i)
         }
+        var outer_write_roots List[Text] = []
         var wi = 0
         while wi < len(outer_written) {
             let wv = outer_written[wi]
+            let wr = key_root_ident(wv)
+            scope_push_unique(outer_write_roots, wr)
             self.mark_mutated(wv)
             scope_push_unique(all_outer_muts, wv)
-            if list_has_text(local_decls, wv) {
+            if list_has_text(local_decls, wr) {
                 // Pathological write-then-shadow: outer variable was mutated before a local `let`/`var`
                 // of the same name shadowed it; `child`'s final value belongs to the inner shadow, so
-                // conservatively widen outer `wv` to Top (fail-closed!).
-                self.set(wv, Interval.top())
-                self.clear_var_len_bounds(wv)
-                self.set_len(wv, Interval.alloc_len())
+                // conservatively widen outer `wr` to Top (fail-closed!).
+                self.mark_mutated(wr)
+                scope_push_unique(all_outer_muts, wr)
+                self.set(wr, Interval.top())
+                self.clear_var_len_bounds(wr)
+                self.set_len(wr, Interval.alloc_len())
             }
             wi = v_inc(wi)
+        }
+        var wpi = 0
+        while wpi < len(child.where_preserved) {
+            let tag = child.where_preserved[wpi]
+            let colon = tag.find(":") ?? -1
+            let pfx = if colon > 0 { tag.slice(0, colon) } else { tag }
+            if !list_has_text(local_decls, key_root_ident(pfx)) && !list_has_text(self.where_preserved, tag) {
+                self.where_preserved.push(tag)
+            }
+            wpi = v_inc(wpi)
         }
         // 2. Commit updated intervals for non-shadowed outer bindings (including dotted places)
         var bi = 0
@@ -584,7 +599,7 @@ impl L0Env {
         while cli < len(child.len_map) {
             let cnm = child.len_map[cli].name
             let croot = key_root_ident(cnm)
-            if cnm != croot && !list_has_text(local_decls, croot) && !list_has_text(outer_written, croot) {
+            if cnm != croot && !list_has_text(local_decls, croot) && !list_has_text(outer_write_roots, croot) {
                 self.set_len(cnm, child.len_map[cli].iv)
             }
             cli = v_inc(cli)
@@ -598,7 +613,7 @@ impl L0Env {
             let ir = key_root_ident(b.idx_var)
             let ar = key_root_ident(b.arr_var)
             if list_has_text(local_decls, ir) || list_has_text(local_decls, ar) {
-                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar) {
+                if !list_has_text(outer_write_roots, ir) && !list_has_text(outer_write_roots, ar) {
                     next_lt.push(b)
                 }
             }
@@ -622,7 +637,7 @@ impl L0Env {
             let ir = key_root_ident(b.idx_var)
             let ar = key_root_ident(b.arr_var)
             if list_has_text(local_decls, ir) || list_has_text(local_decls, ar) {
-                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar) {
+                if !list_has_text(outer_write_roots, ir) && !list_has_text(outer_write_roots, ar) {
                     next_le.push(b)
                 }
             }
@@ -647,8 +662,8 @@ impl L0Env {
             let ar = key_root_ident(b.arr_var)
             if list_has_text(local_decls, ir) || list_has_text(local_decls, ar)
                 || eqlen_token_mentions_any_root(b.idx_var, local_decls) {
-                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar)
-                    && !eqlen_token_mentions_any_root(b.idx_var, outer_written) {
+                if !list_has_text(outer_write_roots, ir) && !list_has_text(outer_write_roots, ar)
+                    && !eqlen_token_mentions_any_root(b.idx_var, outer_write_roots) {
                     next_eq.push(b)
                 }
             }
@@ -751,7 +766,7 @@ impl L0Env {
             let lr = key_root_ident(r.lhs)
             let rr = key_root_ident(r.rhs)
             if !list_has_text(local_decls, lr) && !list_has_text(local_decls, rr)
-                && !list_has_text(outer_written, lr) && !list_has_text(outer_written, rr) {
+                && !list_has_text(outer_write_roots, lr) && !list_has_text(outer_write_roots, rr) {
                 var cj = 0
                 while cj < len(child.ext.local_rel_le) {
                     let cr = child.ext.local_rel_le[cj]
@@ -782,9 +797,9 @@ impl L0Env {
         while pli < len(pre_lsls) {
             let b = pre_lsls[pli]
             let br = key_root_ident(b.name)
-            if !list_has_text(local_decls, br) && !list_has_text(outer_written, br)
+            if !list_has_text(local_decls, br) && !list_has_text(outer_write_roots, br)
                 && !b.lin.mentions_any_root(local_decls)
-                && !b.lin.mentions_any_root(outer_written) {
+                && !b.lin.mentions_any_root(outer_write_roots) {
                 match child.get_local_sym_lin(b.name) {
                     Some(cb) => {
                         if lin_eq_exact(b.lin, cb) {

@@ -7,6 +7,7 @@ import std.encoding.json
 import std.os.fs
 import std.text
 import taut_compiler.syntax
+import taut_comptime_pure as ct
 
 pub const MC_JSON_SCHEMA Text = "taut-modelcheck-v1"
 
@@ -633,6 +634,15 @@ impl ModelChecker {
 
     /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src`, tagging `source_path`.
     pub pure fn check_source_named(source_path Text, src Text) McReport {
+        ModelChecker.check_source_with_deps(source_path, src, [])
+    }
+
+    /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src` with imported modules `deps`.
+    pub pure fn check_source_with_deps(
+        source_path Text,
+        src Text,
+        deps List[ct.ModuleSource]
+    ) McReport {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(se) => {
@@ -653,7 +663,7 @@ impl ModelChecker {
             Ok(ss) => ss
             Err(err) => { return McReport.new(source_path, [], [err]) }
         }
-        var rt = match McRuntime.from_parsed(source_path, parsed) {
+        var rt = match McRuntime.from_parsed_with_deps(source_path, parsed, deps) {
             Ok(r) => r
             Err(err) => { return McReport.new(source_path, [], [err]) }
         }

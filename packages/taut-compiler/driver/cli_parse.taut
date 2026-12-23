@@ -59,7 +59,7 @@ impl DriverCliParser {
                 | spec.DriverCmd.CmdBootstrapCheck | spec.DriverCmd.CmdSelfTest
                 | spec.DriverCmd.CmdUnknown | spec.DriverCmd.CmdExpand
                 | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdEmitSig
-                | spec.DriverCmd.CmdApi => false
+                | spec.DriverCmd.CmdApi | spec.DriverCmd.CmdModelCheck => false
         }
     }
 
@@ -72,7 +72,7 @@ impl DriverCliParser {
             | "--lock-specs" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn"
             | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
             | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
-            | "--s2-compiler" | "--target"
+            | "--s2-compiler" | "--target" | "--max-z3-per-fn"
         )
     }
 
@@ -192,6 +192,18 @@ impl DriverCliParser {
             opts.s2_compiler = val
         } else if key == "--target" {
             opts.target_override = val
+        } else if key == "--max-z3-per-fn" {
+            match val.trim().parse_int() {
+                Ok(n) => {
+                    if n < 0 {
+                        return Err("error: `--max-z3-per-fn` must be a non-negative integer, got `" ++ val ++ "`")
+                    }
+                    opts.max_z3_per_fn = n
+                }
+                Err(_) => {
+                    return Err("error: `--max-z3-per-fn` expects a non-negative integer, got `" ++ val ++ "`")
+                }
+            }
         } else {
             return Err("error: unknown option `" ++ key ++ "` (run `tautc --help`)")
         }

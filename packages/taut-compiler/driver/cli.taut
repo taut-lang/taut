@@ -31,21 +31,22 @@ pub record TautcDriver {
 
 impl TautcDriver {
     pub pure fn new() TautcDriver {
-        TautcDriver { version = "0.7.0" }
+        TautcDriver { version = "0.8.0" }
     }
 
     pub pure fn usage() Text {
         let b = text.TextBuilder.new()
-        b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
+        b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (v0.8.0, D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
-        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--warn-redundant-checks] [--pins <file>] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path...>")
-        b.push_line("  tautc build <file|pkg> [-o <out>] [--backend kova|auto] [--opt O0|O1|O2|O3|Oz | -O0..-Oz] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
+        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--target <triple>] [--warn-redundant-checks] [--pins <file>] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path...>")
+        b.push_line("  tautc build <file|pkg> [-o <out>] [--target <triple>] [--backend kova|auto] [--opt O0|O1|O2|O3|Oz | -O0..-Oz] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--max-z3-per-fn <N>] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc run [--backend kova|auto] [--opt O0|O1|O2|O3|Oz] [--c-src <c>] [-L <dir>] [-l <lib>] <file|pkg> [-- <program-args...>]")
         b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Oz] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
+        b.push_line("  tautc modelcheck [--json] [--std <dir>] <file.taut>")
         b.push_line("  tautc api <dump|check|diff|next> [--baseline <path>|--api-dir <dir>] [--std <dir>] [--out <path>] [--pkg <prefix>] [--require-next] [--json]")
         b.push_line("  tautc emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")
-        b.push_line("  tautc expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
+        b.push_line("  tautc expand [--target <triple>] [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
         b.push_line("  tautc fmt [--check] <file-or-dir...>")
         b.push_line("  tautc lsp [--stdio] [--std <dir>]")
         b.push_line("  tautc verify-receipt [--strict-coverage] <receipt.json>")
@@ -499,14 +500,18 @@ impl TautcDriver {
                                 return 1
                             }
                         }
-                        let (exp_s, parsed_s) = match CompilerPipeline.expand_source_to_parsed(target, raw_s) {
+                        let (exp_s, parsed_s) = match CompilerPipeline.expand_source_to_parsed_for_target(target, raw_s, opts.target_override) {
                             Ok(v) => v
                             Err(msg) => {
                                 io.println(AiDiagEmitter.render_single_error(target, 1, 1, CompilerPipeline.extract_diag_code(msg, "E0100"), "", "parse", msg, [], "fix syntax error"))
                                 return 1
                             }
                         }
-                        let rep_s = taut_verify_pure.PureVerifier.check_parsed(parsed_s, exp_s, opts.strict_overflow)
+                        let rep_s = taut_verify_pure.PureVerifier.check_parsed_with_options(
+                            parsed_s,
+                            exp_s,
+                            CompilerPipeline.verify_options(opts)
+                        )
                         let base_s = CompilerPipeline.summary_from_report(rep_s)
                         if !base_s.ok {
                             io.println(AiDiagEmitter.from_verify_report(target, parsed_s, rep_s))
@@ -729,6 +734,9 @@ impl TautcDriver {
             }
             CmdApi => {
                 ApiCompatRunner.run_argv([])
+            }
+            CmdModelCheck => {
+                ModelCheckCliRunner.run_file(target, opts)
             }
             CmdUnknown => {
                 io.eprintln("error: unknown command `" ++ argv[0] ++ "` (run `tautc --help`)")
@@ -1044,7 +1052,9 @@ impl ProofCoverageReporter {
 
         match syntax.Parser.parse_source(comb_src) {
             Ok(comb_parsed) => {
-                let comb_rep = taut_verify_pure.PureVerifier.check_parsed(comb_parsed, comb_src, opts.strict_overflow)
+                let comb_rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
+                    comb_parsed, comb_src, CompilerPipeline.verify_options(opts)
+                )
                 let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(comb_rep, false, false, false)
                 let comb_auto_recs = cov_collect_auto_recs(comb_rep)
                 // Collect package-wide proved functions across the cohesive AST (preserving cross-file

@@ -1390,4 +1390,52 @@ impl L0Verifier {
             ci = v_inc(ci)
         }
     }
+
+    /// Sound value-copy transfer for `dst = rhs`: when `dst` and `rhs` share the exact same record type `R`
+    /// and `rhs` is a place `src` whose nested `where` obligations are preserved in `pre_env`, transfers
+    /// `where_preserved` and refines post-state invariants onto the corresponding nested paths under `dst`.
+    pub pure fn propagate_assign_where_preserved(
+        self,
+        arena syntax.AstArena,
+        types TypeTable,
+        dst_eid syntax.ExprId,
+        dst_key Text,
+        rhs_eid syntax.ExprId,
+        pre_env L0Env,
+        inout env L0Env
+    ) {
+        if !self.any_record_where || dst_key.is_empty() || !dst_eid.is_some() || !rhs_eid.is_some() { return }
+        let dr = dst_eid.raw()
+        let rr = rhs_eid.raw()
+        if dr <= 0 || dr >= len(self.hir_expr_tys) || rr <= 0 || rr >= len(self.hir_expr_tys) { return }
+        let dtid = self.hir_expr_tys[dr]
+        let rtid = self.hir_expr_tys[rr]
+        if dtid.raw() == 0 || rtid.raw() == 0 { return }
+        let drec = unwrap_underlying_int_head_name(arena, types, types.get(dtid).name, 0)
+        let rrec = unwrap_underlying_int_head_name(arena, types, types.get(rtid).name, 0)
+        if drec.is_empty() || drec != rrec || types.find_record(drec).is_none() { return }
+        let src_key = match expr_arr_key_in_env(arena, rhs_eid, pre_env) {
+            Some(k) => k
+            None => { return }
+        }
+        var d_recs List[Text] = []
+        var d_pfxs List[Text] = []
+        var d_exprs List[syntax.ExprId] = []
+        collect_record_where_obligations(arena, types, drec, dst_key, d_recs, d_pfxs, d_exprs, 0)
+        var s_recs List[Text] = []
+        var s_pfxs List[Text] = []
+        var s_exprs List[syntax.ExprId] = []
+        collect_record_where_obligations(arena, types, rrec, src_key, s_recs, s_pfxs, s_exprs, 0)
+        var wi = 0
+        while wi < len(d_recs) && wi < len(d_pfxs) && wi < len(s_recs) && wi < len(s_pfxs) && wi < len(d_exprs) {
+            if d_recs[wi] == s_recs[wi]
+                && (!pre_env.has_any_mutation_under(s_pfxs[wi]) || pre_env.is_where_preserved(s_pfxs[wi], s_recs[wi])) {
+                env.add_where_preserved(d_pfxs[wi], d_recs[wi])
+                refine_env_from_record_where(
+                    arena, d_exprs[wi], d_pfxs[wi], types.record_field_names(d_recs[wi]), env, 0
+                )
+            }
+            wi = v_inc(wi)
+        }
+    }
 }

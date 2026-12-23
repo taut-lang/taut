@@ -1372,3 +1372,49 @@ pure fn expr_is_bool_compound(arena syntax.AstArena, eid syntax.ExprId) Bool {
         None => false
     }
 }
+
+impl L0Verifier {
+    /// For `e = ((numer) / d) * d`, `x - (x % k)`, or `((numer) / k) * m` (`m >= k`), returns `(lo_lin, hi_lin)`.
+    pure fn extract_div_mul_bounds(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Option[(LinExpr, LinExpr)] {
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return None }
+        }
+        if !self.in_wrapping && en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+            return extract_sub_rem_bounds(arena, en.lhs, en.rhs, env)
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag()
+            || en.bin_op.tag() != syntax.BinOpKind.BinMul.tag() {
+            return None
+        }
+        var q_eid = syntax.ExprId.none()
+        var d = 0
+        match eval_const_int_in_env(arena, en.rhs, env, 0) {
+            Some(c) => { if c > 0 { q_eid = en.lhs; d = c } }
+            None => match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                Some(c) => { if c > 0 { q_eid = en.rhs; d = c } }
+                None => {}
+            }
+        }
+        if d <= 0 || !q_eid.is_some() {
+            return None
+        }
+        match self.extract_nonneg_div_numer(arena, q_eid, d, env, types) {
+            Some(numer_lin) => {
+                let dm1 = d - 1
+                match numer_lin.sub(LinExpr.constant(dm1)) {
+                    Some(lo_lin) => Some((lo_lin, numer_lin))
+                    None => None
+                }
+            }
+            None => extract_scaled_div_mul_bounds(arena, q_eid, d, env)
+        }
+    }
+}

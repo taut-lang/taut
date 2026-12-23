@@ -1224,11 +1224,15 @@ impl CompilerPipeline {
             Err(msg) => { return (CompilerPipeline.check_summary_from_comptime_err(msg), None, "") }
         }
         let raw_src = bp.source
-        let (src, parsed) = match CompilerPipeline.expand_source_to_parsed(path, raw_src) {
+        let (src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(path, raw_src, opts.target_override) {
             Ok(v) => v
             Err(msg) => { return (CompilerPipeline.check_summary_from_comptime_err(msg), None, "") }
         }
-        let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, opts.strict_overflow)
+        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
+            parsed,
+            src,
+            CompilerPipeline.verify_options(opts)
+        )
         var base = CompilerPipeline.summary_from_report(rep)
         base.files_checked = bp.files_bundled
         base.modules_loaded = bp.modules_loaded
@@ -1297,11 +1301,15 @@ impl CompilerPipeline {
             let msum = match CompilerPipeline.bundle_package_dir(mdir, opts.std_override, false) {
                 Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
                 Ok(bp) => {
-                    let (src, parsed) = match CompilerPipeline.expand_source_to_parsed(mdir, bp.source) {
+                    let (src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mdir, bp.source, opts.target_override) {
                         Ok(v) => v
                         Err(e) => { return (CompilerPipeline.check_summary_from_comptime_err(e), "") }
                     }
-                    let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, opts.strict_overflow)
+                    let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
+                        parsed,
+                        src,
+                        CompilerPipeline.verify_options(opts)
+                    )
                     var base = CompilerPipeline.summary_from_report(rep)
                     base.files_checked = bp.files_bundled
                     base.modules_loaded = bp.modules_loaded

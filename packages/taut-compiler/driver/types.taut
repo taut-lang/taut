@@ -299,6 +299,7 @@ pub record CompileOptions {
     pub emit_cex_test_path    Text
     pub three_surface_receipt Bool
     pub strict_overflow                Bool
+    pub max_z3_per_fn                  Int
     pub strict_coverage                Bool
     pub proof_coverage                 Bool
     pub proof_coverage_json            Bool
@@ -372,6 +373,7 @@ impl CompileOptions {
             emit_cex_test_path = ""
             three_surface_receipt = false
             strict_overflow = false
+            max_z3_per_fn = 0
             strict_coverage = false
             proof_coverage = false
             proof_coverage_json = false

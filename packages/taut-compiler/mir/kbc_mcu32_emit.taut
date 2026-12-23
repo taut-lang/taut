@@ -241,6 +241,9 @@ impl KbcFnBuf {
         )
         let addr_p = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, off_v, MK_A0_A1_VID)
         if is_write {
+            if len(args) < 3 {
+                return Err("freestanding MMIO/ptr write intrinsic requires 3 arguments")
+            }
             let val_v = self.coerce_val_for_width(
                 kbc_map_v(m2k, args[2].raw()),
                 kbc_map_v(m2k_ty, args[2].raw()),

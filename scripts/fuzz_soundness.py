@@ -146,7 +146,7 @@ def run_verify(tautc_bin: Path, src: str, tmp_dir: Path, stem: str) -> tuple[boo
             str(tautc_bin),
             "check",
             "--allow-partial-coverage",
-            "--strict-overflow",
+            "--checked-overflow",
             "--json",
             str(taut_file),
         ],

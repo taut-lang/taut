@@ -1,0 +1,138 @@
+// packages/taut-compiler/driver/modelcheck_cmd.taut
+// Native 100% Pure-Taut `tautc modelcheck [--json] [--std <dir>] <file.taut>` Runner:
+// resolves imported `std.*` and local modules (preserving `MC_STD_COLLECTIONS_SHIM` for `std.collections`)
+// so production-driving `@verify.model_check` protocols (e.g. `tests/formal/http_early_reply_model.taut`
+// calling real `std.net.http` wire parsers/encoders) execute directly without Stage-0!
+
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_comptime_pure as ct
+import taut_modelcheck_pure as mc
+
+pub record ModelCheckCliRunner {}
+
+impl ModelCheckCliRunner {
+    pure fn has_text(xs List[Text], needle Text) Bool {
+        var i = 0
+        while i < len(xs) {
+            if xs[i] == needle {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn should_skip_std_pkg(pkg Text) Bool {
+        pkg.match(
+            "std.collections" | "std.text" | "std.verify" | "std.ffi" | "std.core" | "std.sync"
+            | "std.net.reactor" | "std.os.net" | "std.os.process" | "std.os.fs"
+            | "std.os.env" | "std.os.io" | "std.os.args" | "std.time"
+        ) || pkg.starts_with("std.os.")
+    }
+
+    /// Discovers directly and transitively imported pure `std.*` dependency modules for `entry_src`.
+    fn collect_modelcheck_deps(
+        entry_path Text,
+        entry_src Text,
+        std_override Text
+    ) List[ct.ModuleSource] {
+        let norm_entry = loader.PathUtil.normalize(entry_path)
+        let entry_dir = loader.PathUtil.parent_dir(norm_entry)
+        let std_root = loader.StdDiscovery.find_std_root(entry_dir, std_override)
+        var queue List[Text] = []
+        var visited List[Text] = []
+        var out List[ct.ModuleSource] = []
+
+        let entry_parsed = syntax.Parser.parse_source_with_recovery(entry_src)
+        let entry_imps = loader.ImportNormalizer.extract_imports(entry_parsed.arena, entry_parsed.program)
+        var ii = 0
+        while ii < len(entry_imps) {
+            let mk = entry_imps[ii].module_key
+            if mk.starts_with("std.") && !ModelCheckCliRunner.should_skip_std_pkg(mk)
+                && !ModelCheckCliRunner.has_text(queue, mk) {
+                queue.push(mk)
+            }
+            ii = d_inc(ii)
+        }
+
+        var head = 0
+        while head < len(queue) && len(visited) < 32 {
+            let pkg = queue[head]
+            head = d_inc(head)
+            if ModelCheckCliRunner.has_text(visited, pkg) || ModelCheckCliRunner.should_skip_std_pkg(pkg) {
+                continue
+            }
+            visited.push(pkg)
+            if std_root.is_empty() || !pkg.starts_with("std.") {
+                continue
+            }
+            let rel_sub = pkg[4..pkg.len()].replace_all(".", "/")
+            let pkg_dir = loader.PathUtil.join(std_root, rel_sub)
+            if !fs.is_dir(pkg_dir) {
+                continue
+            }
+            let entries = loader.PathUtil.sort_texts(fs.read_dir(pkg_dir))
+            var ei = 0
+            while ei < len(entries) {
+                let nm = entries[ei]
+                if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+                    let fpath = loader.PathUtil.join(pkg_dir, nm)
+                    if fs.is_file(fpath) {
+                        match fs.read(fpath) {
+                            Ok(fsrc) => {
+                                out.push(ct.ModuleSource.new(pkg, fpath, fsrc))
+                                let fp = syntax.Parser.parse_source_with_recovery(fsrc)
+                                let fimps = loader.ImportNormalizer.extract_imports(fp.arena, fp.program)
+                                var fi = 0
+                                while fi < len(fimps) {
+                                    let sub_mk = fimps[fi].module_key
+                                    if sub_mk.starts_with("std.")
+                                        && !ModelCheckCliRunner.should_skip_std_pkg(sub_mk)
+                                        && !ModelCheckCliRunner.has_text(visited, sub_mk)
+                                        && !ModelCheckCliRunner.has_text(queue, sub_mk) {
+                                        queue.push(sub_mk)
+                                    }
+                                    fi = d_inc(fi)
+                                }
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                ei = d_inc(ei)
+            }
+        }
+        out
+    }
+
+    /// Runs `tautc modelcheck [--json] [--std <dir>] <file.taut>` directly via `taut_modelcheck_pure`.
+    pub fn run_file(target Text, opts CompileOptions) Int {
+        if target.is_empty() {
+            io.eprintln("error: `modelcheck` requires <file.taut>")
+            return 2
+        }
+        if !fs.is_file(target) {
+            io.eprintln("error: modelcheck target not found: `" ++ target ++ "`")
+            return 2
+        }
+        let bundled = match CompilerPipeline.bundle_source_with_local_imports(target) {
+            Ok(s) => s
+            Err(e) => {
+                io.eprintln(e)
+                return 1
+            }
+        }
+        let deps = ModelCheckCliRunner.collect_modelcheck_deps(target, bundled, opts.std_override)
+        let rep = mc.ModelChecker.check_source_with_deps(target, bundled, deps)
+        if opts.json_output {
+            io.println(rep.format_json())
+        } else {
+            io.println(rep.format_human())
+        }
+        if rep.ok { 0 } else { 1 }
+    }
+}

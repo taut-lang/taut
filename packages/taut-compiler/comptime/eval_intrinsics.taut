@@ -723,6 +723,31 @@ impl CtHeap {
             }
             return Ok(Some(self.alloc_bytes(bs)))
         }
+        if fname == "bytes_append" && argc == 2 {
+            var bs = self.get(args[0]).bytes_val
+            let other = self.get(args[1]).bytes_val
+            var i = 0
+            while i < len(other) {
+                bs.push(other[i] & 255)
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_bytes(bs)))
+        }
+        if fname == "bytes_append_range" && argc == 4 {
+            var bs = self.get(args[0]).bytes_val
+            let other = self.get(args[1]).bytes_val
+            let lo = self.get(args[2]).int_val
+            let hi = self.get(args[3]).int_val
+            let n = len(other)
+            let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+            let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+            var i = c_lo
+            while i < c_hi && i < len(other) {
+                bs.push(other[i] & 255)
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_bytes(bs)))
+        }
         if fname == "bytes_to_text" && argc == 1 {
             let bs = self.get(args[0]).bytes_val
             return Ok(Some(self.alloc_text(byte_list_to_text(bs, 0, len(bs)))))
@@ -822,7 +847,11 @@ impl CtHeap {
                 CvUnit | CvInt | CvFloat | CvBool | CvRecord | CvEnum | CvType | CvQuoteExpr | CvQuoteItems
                     | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields | CvQuoteVariants | CvSimdF32x4 | CvSimdF32x8
                     | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => {
-                    return Err(ComptimeError.eval_err("len() expects Text, List, Tuple, or Bytes", sp))
+                    return Err(ComptimeError.eval_err(
+                            "len() expects Text, List, Tuple, or Bytes (got " ++ n.kind.name()
+                            ++ " at line " ++ text.from_int(sp.line) ++ ")",
+                            sp
+                    ))
                 }
             }
         }

@@ -270,6 +270,15 @@ pub record McRuntime {
 impl McRuntime {
     /// Builds a self-contained `McRuntime` with virtual `std.collections` (`Map`, `Set`) + user module indexed.
     pub pure fn from_parsed(source_path Text, parsed syntax.ParseOutput) Result[McRuntime, Text] {
+        McRuntime.from_parsed_with_deps(source_path, parsed, [])
+    }
+
+    /// Builds an `McRuntime` with virtual `std.collections` + real imported dependency modules + user module indexed.
+    pub pure fn from_parsed_with_deps(
+        source_path Text,
+        parsed syntax.ParseOutput,
+        deps List[ct.ModuleSource]
+    ) Result[McRuntime, Text] {
         var ctx = ct.ComptimeContext.new()
         let shim_parsed = match syntax.Parser.parse_source(MC_STD_COLLECTIONS_SHIM) {
             Ok(p) => p
@@ -285,6 +294,39 @@ impl McRuntime {
             si = mc_step_inc(si)
         }
         ctx.set_file_scope("std.collections", "<mc_std_collections>", [], [])
+
+        var dpi = 0
+        while dpi < len(deps) {
+            let dep = deps[dpi]
+            if dep.pkg_name != "std.collections" {
+                match syntax.Parser.parse_source(dep.src) {
+                    Ok(dp) => {
+                        match ct.AstCloner.import_program_decls(dp.arena, dp.program, ctx.arena) {
+                            Ok(ddecls) => {
+                                var dimps List[ct.ImportBinding] = []
+                                var ddi = 0
+                                while ddi < len(ddecls) {
+                                    match ctx.get_decl(ddecls[ddi]) {
+                                        Some(dd) => {
+                                            if dd.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                                                dimps.push(ct.ImportBinding.parse_from_decl(dd))
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    ctx.index_decl(dep.pkg_name, dep.file_path, ddecls[ddi], false)
+                                    ddi = mc_step_inc(ddi)
+                                }
+                                ctx.set_file_scope(dep.pkg_name, dep.file_path, dimps, [])
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            dpi = mc_step_inc(dpi)
+        }
 
         let user_decls = match ct.AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena) {
             Ok(ds) => ds

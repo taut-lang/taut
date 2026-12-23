@@ -124,13 +124,9 @@ impl L0Env {
     }
 
     pub pure fn add_where_preserved(inout self, prefix Text, rec_nm Text) {
-        if prefix.is_empty() || rec_nm.is_empty() {
-            return
-        }
+        if prefix.is_empty() || rec_nm.is_empty() { return }
         let tag = prefix ++ ":" ++ rec_nm
-        if !list_has_text(self.where_preserved, tag) {
-            self.where_preserved.push(tag)
-        }
+        if !list_has_text(self.where_preserved, tag) { self.where_preserved.push(tag) }
     }
 
     pub pure fn is_where_preserved(self, prefix Text, rec_nm Text) Bool {
@@ -144,9 +140,7 @@ impl L0Env {
             let tag = self.where_preserved[i]
             let colon = tag.find(":") ?? -1
             let pfx = if colon > 0 { tag.slice(0, colon) } else { tag }
-            if !env_key_is_or_under(target, pfx) && !env_key_is_or_under(pfx, target) {
-                kept.push(tag)
-            }
+            if !env_key_is_or_under(target, pfx) && !env_key_is_or_under(pfx, target) { kept.push(tag) }
             i = v_inc(i)
         }
         self.where_preserved = kept
@@ -1059,19 +1053,16 @@ impl L0Env {
         }
         self.invalidate_arr_len_bounds(root)
         if len(self.finite_vars) > 0 {
-            var w = 0
+            var kept List[Text] = []
             var fi = 0
             while fi < len(self.finite_vars) {
                 let nm = self.finite_vars[fi]
                 if !nm.starts_with(dot_pfx) && !nm.starts_with(brk_pfx) {
-                    self.finite_vars[w] = nm
-                    w = v_inc(w)
+                    kept.push(nm)
                 }
                 fi = v_inc(fi)
             }
-            while len(self.finite_vars) > w {
-                discard self.finite_vars.pop()
-            }
+            self.finite_vars = kept
         }
         if self.ext.floats.has_any() {
             self.ext.clear_floats_nested(root)
@@ -1285,6 +1276,29 @@ impl L0Env {
         out
     }
 
+    pub pure fn merge_where_preserved(self, other L0Env) List[Text] {
+        var out List[Text] = []
+        var pass = 0
+        while pass < 2 {
+            let src = if pass == 0 { self.where_preserved } else { other.where_preserved }
+            var i = 0
+            while i < len(src) {
+                let tag = src[i]
+                if !list_has_text(out, tag) {
+                    let colon = tag.find(":") ?? -1
+                    let pfx = if colon > 0 { tag.slice(0, colon) } else { tag }
+                    if (list_has_text(self.where_preserved, tag) || !self.has_any_mutation_under(pfx))
+                        && (list_has_text(other.where_preserved, tag) || !other.has_any_mutation_under(pfx)) {
+                        out.push(tag)
+                    }
+                }
+                i = v_inc(i)
+            }
+            pass = v_inc(pass)
+        }
+        out
+    }
+
     pub pure fn join(self, other L0Env) L0Env {
         if self.is_unreachable() {
             return other.clone_env()
@@ -1326,7 +1340,7 @@ impl L0Env {
         out.defers = merge_defer_entries(self.defers, other.defers)
         out.has_user_raw_override = self.has_user_raw_override || other.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, other.nominal_raw_vars)
-        out.where_preserved = intersect_text_lists(self.where_preserved, other.where_preserved)
+        out.where_preserved = self.merge_where_preserved(other)
         out.ext = self.ext.join(other.ext, out.mutated_vars)
         out.unreachable = false
         out
@@ -1370,7 +1384,7 @@ impl L0Env {
         out.defers = merge_defer_entries(self.defers, next.defers)
         out.has_user_raw_override = self.has_user_raw_override || next.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, next.nominal_raw_vars)
-        out.where_preserved = intersect_text_lists(self.where_preserved, next.where_preserved)
+        out.where_preserved = self.merge_where_preserved(next)
         out.ext = self.ext.join(next.ext, out.mutated_vars)
         out.ext.floats = self.ext.floats.widen(next.ext.floats, out.mutated_vars)
         out.unreachable = self.unreachable && next.unreachable

@@ -1416,6 +1416,7 @@ impl L0Verifier {
         let r = eid.raw()
         if r <= 0 || r >= len(self.float_proved_bits) || r >= len(self.float_tainted_bits) { return }
         let fv = self.eval_float_expr(arena, eid, env, types, FloatFmt.FmtNone, 0)
+        if r <= 0 || r >= len(self.float_proved_bits) || r >= len(self.float_tainted_bits) { return }
         let ok_nn = fv.is_non_nan && !fv.is_lit_overflow
         let ok_f64 = fv.is_finite_f64 && !fv.is_lit_overflow
         let ok_f32 = fv.is_finite_f32 && !fv.is_lit_overflow

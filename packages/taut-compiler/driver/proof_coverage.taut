@@ -897,8 +897,8 @@ impl ProofCoverageReporter {
             return ProofCoverageReporter.analyze_dir(path, opts)
         }
         let raw = CompilerPipeline.bundle_source_with_local_imports(path)?
-        let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw)?
-        var rep = tv.PureVerifier.check_parsed(parsed, src, opts.strict_overflow); var off = 0
+        let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, raw, opts.target_override)?
+        var rep = tv.PureVerifier.check_parsed_with_options(parsed, src, CompilerPipeline.verify_options(opts)); var off = 0
         let fdir = cov_target_dir(path)
         let has_pkg = fs.is_file(loader.PathUtil.join(fdir, "taut.toml")) || cov_walk_up(fdir, "taut.toml", 4).is_some()
         var sib_srcs List[Text] = []

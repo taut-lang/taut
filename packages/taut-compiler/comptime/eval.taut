@@ -782,12 +782,48 @@ impl ComptimeEvaluator {
                 let ln = self.heap.get(lf.val)
                 let idx = self.heap.get(rf.val).int_val
                 if ln.kind.tag() == CtValKind.CvList.tag() || ln.kind.tag() == CtValKind.CvTuple.tag() {
+                    let rn = self.heap.get(rf.val)
+                    if ln.kind.tag() == CtValKind.CvList.tag() && rn.kind.tag() == CtValKind.CvList.tag() {
+                        if len(rn.items) == 0 {
+                            return CtFlow.ok(self.heap.alloc_list([]))
+                        }
+                        let lo = self.heap.get(rn.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(rn.items[len(rn.items) - 1]).int_val)
+                        let n = len(ln.items)
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        var sliced List[CtValId] = []
+                        var li = c_lo
+                        while li < c_hi && li < len(ln.items) {
+                            sliced.push(ln.items[li])
+                            li = ct_step_inc(li)
+                        }
+                        return CtFlow.ok(self.heap.alloc_list(sliced))
+                    }
                     if idx >= 0 && idx < len(ln.items) {
                         return CtFlow.ok(ln.items[idx])
                     }
                     return CtFlow.fail(ComptimeError.eval_err("list index out of bounds in comptime", e.span))
                 }
                 if ln.kind.tag() == CtValKind.CvBytes.tag() {
+                    let rn = self.heap.get(rf.val)
+                    if rn.kind.tag() == CtValKind.CvList.tag() {
+                        if len(rn.items) == 0 {
+                            return CtFlow.ok(self.heap.alloc_bytes([]))
+                        }
+                        let lo = self.heap.get(rn.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(rn.items[len(rn.items) - 1]).int_val)
+                        let n = len(ln.bytes_val)
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        var sliced List[Int] = []
+                        var bi = c_lo
+                        while bi < c_hi && bi < len(ln.bytes_val) {
+                            sliced.push(ln.bytes_val[bi])
+                            bi = ct_step_inc(bi)
+                        }
+                        return CtFlow.ok(self.heap.alloc_bytes(sliced))
+                    }
                     if idx >= 0 && idx < len(ln.bytes_val) {
                         return CtFlow.ok(self.heap.alloc_int(ln.bytes_val[idx]))
                     }
@@ -835,6 +871,17 @@ impl ComptimeEvaluator {
                 if ln.kind.tag() == CtValKind.CvText.tag() {
                     let c_hi = if hi < 0 { 0 } else if hi > ln.text_val.len() { ln.text_val.len() } else { hi }
                     return CtFlow.ok(self.heap.alloc_text(ln.text_val[0..c_hi]))
+                }
+                if ln.kind.tag() == CtValKind.CvBytes.tag() {
+                    let n = len(ln.bytes_val)
+                    let c_hi = if hi < 0 { 0 } else if hi > n { n } else { hi }
+                    var sliced List[Int] = []
+                    var bi = 0
+                    while bi < c_hi && bi < len(ln.bytes_val) {
+                        sliced.push(ln.bytes_val[bi])
+                        bi = ct_step_inc(bi)
+                    }
+                    return CtFlow.ok(self.heap.alloc_bytes(sliced))
                 }
                 var out List[CtValId] = []
                 var i = 0

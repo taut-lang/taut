@@ -92,7 +92,7 @@ impl L0Verifier {
                 let prev_w = self.in_wrapping
                 self.in_wrapping = true
                 let w_locals = collect_block_local_decls(arena, en.stmts)
-                let w_writes = collect_outer_writes_stmts(arena, en.stmts, [], 0)
+                let w_writes = collect_outer_write_paths_stmts(arena, en.stmts, [], 0)
                 var w_env = env.clone_env()
                 let iv = self.eval_stmt_list(arena, en.stmts, w_env, types, v_inc(depth))
                 self.in_wrapping = prev_w
@@ -101,7 +101,7 @@ impl L0Verifier {
             }
             ExBlock | ExUnsafe => {
                 let b_locals = collect_block_local_decls(arena, en.stmts)
-                let b_writes = collect_outer_writes_stmts(arena, en.stmts, [], 0)
+                let b_writes = collect_outer_write_paths_stmts(arena, en.stmts, [], 0)
                 var b_env = env.clone_env()
                 let iv = self.eval_stmt_list(arena, en.stmts, b_env, types, v_inc(depth))
                 env.commit_block_scope(b_env, b_locals, b_writes)
@@ -482,7 +482,7 @@ impl L0Verifier {
             ExIf => {
                 discard self.eval_expr(arena, en.cond, env, types, v_inc(depth))
                 let then_locals = collect_block_local_decls(arena, en.stmts)
-                let then_writes = collect_outer_writes_stmts(arena, en.stmts, [], 0)
+                let then_writes = collect_outer_write_paths_stmts(arena, en.stmts, [], 0)
                 var then_env = env.clone_env()
                 refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
                 self.apply_active_bool_implies(arena, then_env)

@@ -1116,11 +1116,12 @@ impl MirModule {
         }
 
         let nloc = len(mf.locals)
-        var loc_bad = List.filled(if nloc > 0 { nloc } else { 1 }, false)
-        var loc_stores = List.filled(if nloc > 0 { nloc } else { 1 }, 0)
-        var loc_store_bb = List.filled(if nloc > 0 { nloc } else { 1 }, -1)
+        let loc_cap = if nloc > 0 { nloc } else { 1 }
+        var loc_bad = List.filled(loc_cap, false)
+        var loc_stores = List.filled(loc_cap, 0)
+        var loc_store_bb = List.filled(loc_cap, -1)
         var li = 0
-        while li < nloc {
+        while li < nloc && li < len(loc_bad) {
             if mf.locals[li].is_inout || mf.locals[li].is_mut {
                 loc_bad[li] = true
             }
@@ -1129,7 +1130,7 @@ impl MirModule {
 
         var escaped = List.filled(cap, false)
         var used_other_bb = List.filled(cap, false)
-        var loc_used_other_bb = List.filled(if nloc > 0 { nloc } else { 1 }, false)
+        var loc_used_other_bb = List.filled(loc_cap, false)
 
         bi = 0
         while bi < len(mf.blocks) {
@@ -1198,13 +1199,14 @@ impl MirModule {
                     }
                     MirOpKind.OpLocalAddr => {
                         let lid = ins.local_id.raw()
-                        if lid >= 0 && lid < nloc {
+                        if lid >= 0 && lid < nloc && lid < len(loc_bad) {
                             loc_bad[lid] = true
                         }
                     }
                     MirOpKind.OpLocalStore => {
                         let lid = ins.local_id.raw()
-                        if lid >= 0 && lid < nloc {
+                        if lid >= 0 && lid < nloc && lid < len(loc_bad)
+                            && lid < len(loc_stores) && lid < len(loc_store_bb) {
                             loc_stores[lid] = mir_inc(loc_stores[lid])
                             if loc_stores[lid] > 1 {
                                 loc_bad[lid] = true
@@ -1249,7 +1251,8 @@ impl MirModule {
                 let ins = blk.insts[ii]
                 if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
                     let lid = ins.local_id.raw()
-                    if lid >= 0 && lid < nloc && loc_store_bb[lid] >= 0 && loc_store_bb[lid] != bi {
+                    if lid >= 0 && lid < nloc && lid < len(loc_store_bb) && lid < len(loc_used_other_bb)
+                        && loc_store_bb[lid] >= 0 && loc_store_bb[lid] != bi {
                         loc_used_other_bb[lid] = true
                     }
                 }
@@ -1279,14 +1282,14 @@ impl MirModule {
                     } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() {
                         let dr = ins.dst.raw()
                         let lid = ins.local_id.raw()
-                        if dr < cap && lid >= 0 && lid < nloc && escaped[dr] && !loc_bad[lid] {
+                        if dr < cap && lid >= 0 && lid < nloc && lid < len(loc_bad) && escaped[dr] && !loc_bad[lid] {
                             loc_bad[lid] = true
                             changed = true
                         }
                     } else if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
                         let lid = ins.local_id.raw()
                         let sr = ins.a0.raw()
-                        if sr < cap && lid >= 0 && lid < nloc {
+                        if sr < cap && lid >= 0 && lid < nloc && lid < len(loc_bad) && lid < len(loc_used_other_bb) {
                             let cross_bb_non_entry = loc_used_other_bb[lid] && (def_bb[sr] != 0 || bb0_has_pred)
                             if (loc_bad[lid] || cross_bb_non_entry) && !escaped[sr] {
                                 escaped[sr] = true

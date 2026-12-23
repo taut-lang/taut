@@ -199,8 +199,7 @@ impl Resolver {
                         if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.text == "type" {
                             is_dot_type_prop = true
                             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
-                            if en.text == "size" || en.text == "size_bytes" || en.text == "align"
-                                || en.text == "align_bytes" {
+                            if en.text.match("size" | "size_bytes" | "align" | "align_bytes") {
                                 res = self.types.ty_int()
                             } else if en.text == "name" {
                                 res = self.types.ty_text()
@@ -1057,9 +1056,13 @@ impl Resolver {
                     && (qual_prefix.is_empty() || qual_prefix == "Result")
                 let is_builtin_opt = !scrut_owns_short && (short_v == "Some" || short_v == "None")
                     && (qual_prefix.is_empty() || qual_prefix == "Option")
-                let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
-                    || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some()
-                if is_var_pat {
+                let is_const_pat = !scrut_owns_short && len(pn.sub_pats) == 0 && qual_prefix.is_empty()
+                    && self.find_const_init(pn.name).is_some()
+                let is_var_pat = !is_const_pat && (pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
+                    || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some())
+                if is_const_pat {
+                    // Named immutable `const` pattern (`D-76`: `x.match(K_A | K_B)` / `match x { K_A => ... }`)
+                } else if is_var_pat {
                     if is_builtin_res {
                         if scrut_t.kind.tag() != TyKind.TyResult.tag()
                             && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {

@@ -507,7 +507,7 @@ impl SafetyChecker {
             return SemTypeId.from(0)
         }
         let tn = arena.types[idx]
-        if tn.name == "List" || tn.name == "Option" || tn.name == "Result" {
+        if tn.name.match("List" | "Option" | "Result") {
             // Check already-interned or match primitive/record inside TypeTable
             let found = types.lookup_named_type(tn.name)
             if found.raw() > 0 { return found }
@@ -1269,7 +1269,7 @@ impl NoCowChecker {
             var res_st = CowUniqState.CowScalar
             var res_cow = ann_cow
             if len(en.stmts) > 0 {
-                match arena_get_stmt(arena, en.stmts[v_dec(len(en.stmts))]) {
+                match arena_get_stmt(arena, en.stmts[len(en.stmts) - 1]) {
                     Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         let (s1, c1) = self.eval_value_state(arena, ts.expr, ann_cow, hir, env, v_inc(depth))
                         res_st = res_st.join(s1)
@@ -1286,7 +1286,7 @@ impl NoCowChecker {
             return (res_st, res_cow)
         }
         if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) > 0 {
-            match arena_get_stmt(arena, en.stmts[v_dec(len(en.stmts))]) {
+            match arena_get_stmt(arena, en.stmts[len(en.stmts) - 1]) {
                 Some(ls) => if ls.kind.tag() == syntax.StmtKind.StExpr.tag() {
                     return self.eval_value_state(arena, ls.expr, ann_cow, hir, env, v_inc(depth))
                 }

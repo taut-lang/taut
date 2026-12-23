@@ -23,12 +23,12 @@ pub pure fn v_inc(i Int) Int
 
 /// Safe signed 64-bit integer division (`b != 0`, `I64_MIN / -1` guarded).
 pub pure fn safe_i64_div(a Int, b Int) Int {
-    if b >= 1 || b <= -2 { a / b } else if b == -1 { if a > VERIFY_I64_MIN { 0 - a } else { a } } else { 0 }
+    if b == 0 { 0 } else if b == -1 { if a > VERIFY_I64_MIN { 0 - a } else { a } } else { a / b }
 }
 
 /// Safe signed 64-bit integer remainder (`b != 0`, `I64_MIN % -1` guarded).
 pub pure fn safe_i64_rem(a Int, b Int) Int {
-    if b >= 1 || b <= -2 { a % b } else { 0 }
+    if b == 0 || b == -1 { 0 } else { a % b }
 }
 
 /// Checked non-negative decrement bounded below by 0.
@@ -160,7 +160,7 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
             continue
         }
         // Stop at type suffix like `u64` / `i32`
-        if ch == b'i' || ch == b'u' || ch == b'I' || ch == b'U' {
+        if ch.match(b'i' | b'u' | b'I' | b'U') {
             break
         }
         let d = if ch >= b'0' && ch <= b'9' {
@@ -864,14 +864,12 @@ impl TypeTable {
     }
 
     pub pure fn is_known_type_name(self, name Text) Bool {
-        if name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "Int64"
-            || name == "UInt8" || name == "Byte" || name == "UInt16" || name == "UInt32" || name == "UInt64"
-            || name == "ISize" || name == "USize"
-            || name == "Float" || name == "Float32" || name == "Float64" || name == "Float16" || name == "BFloat16"
-            || name == "Bool"
-            || name == "Text" || name == "Bytes" || name == "Unit" || name == "List" || name == "Map"
-            || name == "Option" || name == "Result" || name == "GhostSeq" || name == "GhostMap"
-            || name == "GhostSet" || name == "GhostMultiset" {
+        if name.match(
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
+            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool"
+            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Option" | "Result"
+            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+        ) {
             return true
         }
         if self.find_record(name).is_some() { return true }
@@ -896,7 +894,7 @@ impl TypeTable {
 
     pub pure fn is_ghost_type(self, id SemTypeId) Bool {
         let t = self.get(id)
-        if t.name == "GhostSeq" || t.name == "GhostMap" || t.name == "GhostSet" || t.name == "GhostMultiset" {
+        if t.name.match("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset") {
             return true
         }
         if t.kind.tag() == TyKind.TyRecord.tag() {
@@ -993,8 +991,7 @@ impl TypeTable {
                     let err_t = if len(tn.args) >= 2 { self.resolve_ast_type(arena, tn.args[1]) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyResult, "Result", ok_t, err_t)
                 }
-                if tn.name == "NonNegative" || tn.name == "Positive" || tn.name == "NonZero"
-                    || tn.name == "Finite" || tn.name == "UnitInterval" {
+                if tn.name.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
                     let inner_id = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
                     let inner_ty = self.get(inner_id)
                     let base_kind = if inner_ty.kind.tag() != TyKind.TyUnknown.tag() {
@@ -1019,8 +1016,7 @@ impl TypeTable {
                     })
                     return tid
                 }
-                if tn.name == "GhostSeq" || tn.name == "GhostMap" || tn.name == "GhostSet"
-                    || tn.name == "GhostMultiset" {
+                if tn.name.match("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset") {
                     let elem = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
                 }

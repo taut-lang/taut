@@ -80,7 +80,7 @@ impl KbcEmitOptions {
     pub pure fn ptr_bytes(self) Int
         ensures result == 4 || result == 8
     {
-        kbc_target_ptr_bytes(self.target_triple)
+        if kbc_target_ptr_bytes(self.target_triple) == 4 { 4 } else { 8 }
     }
 
     /// Returns `true` iff this emission target is a 32-bit architecture (`ptr_bytes == 4`).
@@ -209,7 +209,7 @@ pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes,
 
     var fbs List[KbcFnBuf] = []
     fi = 0
-    while fi < user_nf {
+    while fi < user_nf && fi < len(fn_to_kbc) {
         if fn_to_kbc[fi] >= 0 {
             let fbuf = emit_freestanding_func(m, fi, fn_sret_slots, fn_to_kbc, rt, opts)?
             fbs.push(fbuf)
@@ -288,6 +288,9 @@ pure fn emit_freestanding_func(
     rt KbcRtSyms,
     opts KbcEmitOptions
 ) Result[KbcFnBuf, Text] {
+    if fn_idx < 0 || fn_idx >= len(m.funcs) {
+        return Err("freestanding emitter: invalid function index")
+    }
     let mf = m.funcs[fn_idx]
     let is_32 = opts.is_32bit()
     let ptr_bytes = opts.ptr_bytes()
@@ -463,7 +466,8 @@ pure fn emit_freestanding_func(
                     site_eslots.push(eslots)
                 }
             } else if ins.op.tag() == MirOpKind.OpCall.tag()
-                && ins.imm_int >= 0 && ins.imm_int < len(fn_sret_slots) && fn_sret_slots[ins.imm_int] > 0 {
+                && ins.imm_int >= 0 && ins.imm_int < len(fn_sret_slots) && ins.imm_int < len(m.funcs)
+                && fn_sret_slots[ins.imm_int] > 0 {
                 let cslots = fn_sret_slots[ins.imm_int]
                 let stride = m.pod_slot_stride(m.funcs[ins.imm_int].ret_ty, ptr_bytes)
                 let sv = fb.emit(

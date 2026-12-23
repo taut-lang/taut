@@ -8,5 +8,6 @@ description = "Unified Pure-Taut Self-Hosting Compiler Driver (tautc) & 3-Stage 
 taut_compiler = { path = ".." }
 taut_comptime_pure = { path = "../comptime" }
 taut_verify_pure = { path = "../verify" }
+taut_modelcheck_pure = { path = "../modelcheck" }
 taut_kernel = { path = "../../taut-kernel" }
 taut_pkg = { path = "../../taut-pkg" }

@@ -976,7 +976,7 @@ pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
         }
         var ai = 0
         while ai < len(d.attrs) {
-            if d.attrs[ai].path == "derive_impl" || d.attrs[ai].path == "comptime.check" {
+            if d.attrs[ai].path.match("derive_impl" | "comptime.check" | "target" | "cfg") {
                 return true
             }
             ai = ct_step_inc(ai)

@@ -1027,7 +1027,7 @@ impl MirModule {
                 return Err("freestanding --no-runtime invalid data blob symbol name `" ++ db.name ++ "`")
             }
             var pj = 0
-            while pj < di {
+            while pj < di && pj < len(self.data_blobs) {
                 if self.data_blobs[pj].name == db.name {
                     return Err("freestanding --no-runtime duplicate data blob symbol `" ++ db.name ++ "`")
                 }

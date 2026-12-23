@@ -69,15 +69,36 @@ impl CompilerPipeline {
         "kova"
     }
 
+    /// Maps full target triples (e.g. `riscv32imac`, `thumbv7em-none-eabihf`, `xtensa-esp32`)
+    /// onto Kova's canonical backend target names (`riscv32`, `thumbv7em`, `xtensa`, `wasm32`, etc.).
+    pub pure fn normalize_kova_target(raw Text) Text {
+        let trimmed = raw.trim()
+        match ct.ComptimeTarget.parse(trimmed) {
+            Ok(t) => {
+                if t.arch == "riscv32" { return "riscv32" }
+                if t.arch == "riscv64" { return "riscv64" }
+                if t.arch == "arm32" { return "thumbv7em" }
+                if t.arch == "xtensa" { return "xtensa" }
+                if t.arch == "wasm32" { return "wasm32" }
+                if t.triple.match("aarch64-macos" | "x86_64-macos" | "aarch64-linux" | "x86_64-linux" |
+                    "x86_64-windows") {
+                    return t.triple
+                }
+                trimmed
+            }
+            Err(_) => trimmed
+        }
+    }
+
     /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`).
     pub fn detect_kova_target(override_target Text) Text {
         if !override_target.is_empty() {
-            return override_target
+            return CompilerPipeline.normalize_kova_target(override_target)
         }
         match env.Env.get("TAUT_KOVA_TARGET") {
             Some(t) => {
                 if !t.is_empty() {
-                    return t
+                    return CompilerPipeline.normalize_kova_target(t)
                 }
             }
             None => {}
@@ -98,10 +119,7 @@ impl CompilerPipeline {
     /// Derives a clean module identifier from a `.taut` file path.
     pure fn module_name_from_path(path Text) Text {
         let base = loader.PathUtil.file_name(path)
-        let stem = match base.strip_suffix(".taut") {
-            Some(s) => s
-            None => base
-        }
+        let stem = base.strip_suffix(".taut") ?? base
         if stem.is_empty() { "taut_mod" } else { stem.replace_all("-", "_") }
     }
 
@@ -136,9 +154,26 @@ impl CompilerPipeline {
         }
     }
 
+    /// Builds `taut_verify_pure.VerifyOptions` from driver `CompileOptions` (propagating `--max-z3-per-fn`).
+    pub pure fn verify_options(opts CompileOptions) taut_verify_pure.VerifyOptions {
+        taut_verify_pure.VerifyOptions {
+            strict_overflow = opts.strict_overflow
+            max_z3_per_fn = opts.max_z3_per_fn
+        }
+    }
+
     /// Runs Pure-Taut `comptime` / macro / `@derive_impl` / `.type` expansion and returns BOTH
     /// the expanded source and its `syntax.ParseOutput` (parsing ONCE on the zero-comptime fast path!).
     pub pure fn expand_source_to_parsed(mod_name Text, src Text) Result[(Text, syntax.ParseOutput), Text] {
+        CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, "")
+    }
+
+    /// Target-aware comptime/macro/`@target` expansion (`D-03`, `D-35`, 32-bit MCU/Wasm32 `USize`/`Ptr` layouts).
+    pub pure fn expand_source_to_parsed_for_target(
+        mod_name Text,
+        src Text,
+        target_triple Text
+    ) Result[(Text, syntax.ParseOutput), Text] {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
@@ -146,9 +181,16 @@ impl CompilerPipeline {
         if !ct.arena_needs_comptime_expansion(parsed.arena) {
             return Ok((src, parsed))
         }
-        let expanded = match ct.expand_program_to_source_with_opts(src, ct.ExpandFormatOptions.clean()) {
-            Ok(s) => s
-            Err(ce) => { return Err(ce.format(mod_name)) }
+        let expanded = if !target_triple.is_empty() {
+            match ct.expand_program_to_source_for_target(src, target_triple, ct.ExpandFormatOptions.clean()) {
+                Ok(s) => s
+                Err(ce) => { return Err(ce.format(mod_name)) }
+            }
+        } else {
+            match ct.expand_program_to_source_with_opts(src, ct.ExpandFormatOptions.clean()) {
+                Ok(s) => s
+                Err(ce) => { return Err(ce.format(mod_name)) }
+            }
         }
         match syntax.Parser.parse_source(expanded) {
             Ok(ep) => Ok((expanded, ep))
@@ -206,6 +248,16 @@ impl CompilerPipeline {
             if len(mod_sources) == 0 {
                 return Err("error[E0101]: no local `.taut` modules found in `" ++ path ++ "`")
             }
+            if !opts.target_override.is_empty() {
+                let ct_tgt = match ct.ComptimeTarget.parse(opts.target_override) {
+                    Ok(t) => t
+                    Err(ce) => { return Err(ce.format(path)) }
+                }
+                return match ct.expand_modules_to_sources_for_target(mod_sources, ct_tgt, fmt_opts) {
+                    Ok(out) => Ok(out)
+                    Err(ce) => Err(ce.format(path))
+                }
+            }
             return match ct.expand_modules_to_sources(mod_sources, fmt_opts) {
                 Ok(out) => Ok(out)
                 Err(ce) => Err(ce.format(path))
@@ -213,6 +265,20 @@ impl CompilerPipeline {
         }
         let bundled = CompilerPipeline.bundle_source_with_local_imports(path)?
         let mod_name = CompilerPipeline.module_name_from_path(path)
+        if !opts.target_override.is_empty() {
+            let ct_tgt = match ct.ComptimeTarget.parse(opts.target_override) {
+                Ok(t) => t
+                Err(ce) => { return Err(ce.format(path)) }
+            }
+            return match ct.expand_modules_to_sources_for_target(
+                [ct.ModuleSource.new(mod_name, path, bundled)],
+                ct_tgt,
+                fmt_opts
+            ) {
+                Ok(out) => Ok(out)
+                Err(ce) => Err(ce.format(path))
+            }
+        }
         match ct.expand_modules_to_sources([ct.ModuleSource.new(mod_name, path, bundled)], fmt_opts) {
             Ok(out) => Ok(out)
             Err(ce) => Err(ce.format(path))
@@ -296,8 +362,12 @@ impl CompilerPipeline {
     ) Result[(CheckSummary, LeanExportResult), Text] {
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
         let bundled = bp.source
-        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
-        let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, opts.strict_overflow)
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, opts.target_override)?
+        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
+            parsed,
+            expanded,
+            CompilerPipeline.verify_options(opts)
+        )
         let summary = CompilerPipeline.summary_from_report(rep)
         if !summary.ok {
             return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
@@ -737,8 +807,30 @@ impl CompilerPipeline {
         is_lib_mode Bool,
         no_runtime Bool
     ) Result[KbcCompileOutput, Text] {
-        // Stage 0: Comptime / Macro / `@derive_impl` / `.type` expansion (parses ONCE on zero-comptime fast path!)
-        let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed(mod_name, src) {
+        CompilerPipeline.compile_source_to_kbc_full_budget(
+            mod_name,
+            src,
+            strict_overflow,
+            0,
+            skip_verify,
+            target_triple,
+            is_lib_mode,
+            no_runtime
+        )
+    }
+
+    pure fn compile_source_to_kbc_full_budget(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        skip_verify Bool,
+        target_triple Text,
+        is_lib_mode Bool,
+        no_runtime Bool
+    ) Result[KbcCompileOutput, Text] {
+        // Stage 0: Target-aware Comptime / Macro / `@derive_impl` / `.type` / `@target` expansion
+        let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
             Ok(v) => v
             Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
         }
@@ -761,7 +853,11 @@ impl CompilerPipeline {
         }
         var has_report = false
         if !skip_verify {
-            let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, expanded_src, strict_overflow)
+            let vopts = taut_verify_pure.VerifyOptions {
+                strict_overflow = strict_overflow
+                max_z3_per_fn = max_z3_per_fn
+            }
+            let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, expanded_src, vopts)
             hir = rep.hir
             report = rep
             has_report = true
@@ -791,7 +887,6 @@ impl CompilerPipeline {
         if len(ffi_renames) > 0 {
             LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames)
         }
-        let user_fn_count = len(m.funcs)
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
             Ok(_) => {}
@@ -803,14 +898,23 @@ impl CompilerPipeline {
             Ok(ps) => ps
             Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
         }
-        // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed
+        // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed (native freestanding / 32-bit MCU path on `--no-runtime`)
         let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
-        var kbc = match emitter.emit_module_for_target(m, target_triple) {
-            Ok(bs) => bs
-            Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
-        }
-        if no_runtime {
-            kbc = LibArtifactLinker.strip_unused_runtime_helpers_kbc(kbc, user_fn_count)?
+        let kbc = if no_runtime {
+            let kbc_opts = if mir.kbc_target_is_mcu32(target_triple) {
+                mir.KbcEmitOptions.freestanding_mcu32(target_triple)
+            } else {
+                mir.KbcEmitOptions.for_freestanding(target_triple, !is_lib_mode)
+            }
+            match emitter.emit_module_with_options(m, kbc_opts) {
+                Ok(bs) => bs
+                Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
+            }
+        } else {
+            match emitter.emit_module_for_target(m, target_triple) {
+                Ok(bs) => bs
+                Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+            }
         }
         let hdr = match mir.KbcEmitter.validate_header(kbc) {
             Ok(h) => h
@@ -841,10 +945,11 @@ impl CompilerPipeline {
         }
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
         let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
-        let compiled = match CompilerPipeline.compile_source_to_kbc_full_opts(
+        let compiled = match CompilerPipeline.compile_source_to_kbc_full_budget(
             mod_name,
             bundled,
             opts.strict_overflow,
+            opts.max_z3_per_fn,
             opts.skip_verify,
             target,
             is_lib_mode,
@@ -1097,8 +1202,12 @@ impl CompilerPipeline {
     pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
         let raw_src = bp.source
-        let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw_src)?
-        let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, opts.strict_overflow)
+        let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, raw_src, opts.target_override)?
+        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
+            parsed,
+            src,
+            CompilerPipeline.verify_options(opts)
+        )
         var summary = CompilerPipeline.summary_from_report(rep)
         let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
         var cov_opt Option[ProofCoverageReport] = None
@@ -1182,276 +1291,5 @@ impl CompilerPipeline {
         } else {
             Ok(auditor.audit_json(raw))
         }
-    }
-
-    /// Automated Diverse Double-Compiling (DDC) determinism & cross-compiler check (`IR-0C` Defense 4):
-    ///   - Compiles `target_path` independently in Pass A (`S2A`) and Pass B (`S2B`) inside an isolated
-    ///     per-invocation temp dir, comparing SHA-256 of both `.kbc` and `.o` artifacts.
-    ///   - Type-level evidence separation:
-    ///       * Without `opts.peer_compiler`: emits `SameDriverDoubleBuild` -> `DdcSameDriverOnly`
-    ///         (NEVER `DdcBitExact`, proved by Lean 4 `thm_same_driver_never_bit_exact`).
-    ///       * With `opts.peer_compiler`: invokes the independent peer compiler (`PeerDriverComparison`)
-    ///         and yields `DdcBitExact` ONLY if `S1 == peer`, `S2A == S2B`, AND native exec passes.
-    pub fn bootstrap_check_target(target_path Text, opts CompileOptions) Result[DdcReport, Text] {
-        var stage = StageId.s0()
-        stage = stage.next()
-        let ddc_dir = make_unique_temp_dir("tautc_ddc")?
-
-        var opts_a = opts
-        opts_a.out_path = loader.PathUtil.join(ddc_dir, "s2a")
-        opts_a.emit_kbc_path = loader.PathUtil.join(ddc_dir, "s2a.kbc")
-        opts_a.emit_obj_path = loader.PathUtil.join(ddc_dir, "s2a.o")
-        let art_a = match CompilerPipeline.compile_file_to_native(target_path, opts_a) {
-            Ok(a) => a
-            Err(e) => {
-                remove_temp_dir_best_effort(ddc_dir)
-                return Err("DDC S2A compile failed: " ++ e)
-            }
-        }
-        stage = stage.next()
-
-        var opts_b = opts
-        opts_b.out_path = loader.PathUtil.join(ddc_dir, "s2b")
-        opts_b.emit_kbc_path = loader.PathUtil.join(ddc_dir, "s2b.kbc")
-        opts_b.emit_obj_path = loader.PathUtil.join(ddc_dir, "s2b.o")
-        let art_b = match CompilerPipeline.compile_file_to_native(target_path, opts_b) {
-            Ok(b) => b
-            Err(e) => {
-                remove_temp_dir_best_effort(ddc_dir)
-                return Err("DDC S2B compile failed: " ++ e)
-            }
-        }
-        stage = stage.next()
-
-        let exec_res = process.Process.spawn_capture(art_a.out_path, [])
-
-        var peer_kbc_sha = ""
-        var peer_obj_sha = ""
-        var s1_equiv = false
-        let evidence = if opts.peer_compiler.is_empty() {
-            spec.BootstrapEvidenceKind.SameDriverDoubleBuild
-        } else {
-            spec.BootstrapEvidenceKind.PeerDriverComparison
-        }
-        if !opts.peer_compiler.is_empty() {
-            let pkbc = loader.PathUtil.join(ddc_dir, "peer.kbc")
-            let pobj = loader.PathUtil.join(ddc_dir, "peer.o")
-            let pbin = loader.PathUtil.join(ddc_dir, "peer")
-            let opt_s = opts.opt_level.cli_name()
-            var pargs List[Text] = ["build", target_path, "-o", pbin, "--opt", opt_s, "--emit-kbc", pkbc, "--emit-obj", pobj]
-            if opts.strict_overflow {
-                pargs.push("--strict-overflow")
-            }
-            if opts.skip_verify {
-                pargs.push("--skip-verify")
-            } else if opts.coverage_policy == CoveragePolicy.PartialAllowed {
-                pargs.push("--allow-partial-coverage")
-            } else if opts.coverage_policy == CoveragePolicy.UnprovedOptOut {
-                pargs.push("--unproved")
-            }
-            if !opts.target_override.is_empty() {
-                pargs.push("--target")
-                pargs.push(opts.target_override)
-            }
-            let pres = process.Process.spawn_capture(opts.peer_compiler, pargs)
-            if pres.is_ok() {
-                var read_ok = true
-                match fs.read_bytes(pkbc) {
-                    Ok(pb) => { peer_kbc_sha = CompilerPipeline.sha256_hex_bytes(pb) }
-                    Err(_) => { read_ok = false }
-                }
-                match fs.read_bytes(pobj) {
-                    Ok(po) => { peer_obj_sha = CompilerPipeline.sha256_hex_bytes(po) }
-                    Err(_) => { read_ok = false }
-                }
-                let kbc_ok = spec.ddc_hashes_match(
-                    spec.sha256_hex_len_ok(art_a.kbc_sha256.len()),
-                    spec.sha256_hex_len_ok(peer_kbc_sha.len()),
-                    art_a.kbc_sha256 == peer_kbc_sha
-                )
-                let obj_ok = spec.ddc_hashes_match(
-                    spec.sha256_hex_len_ok(art_a.obj_sha256.len()),
-                    spec.sha256_hex_len_ok(peer_obj_sha.len()),
-                    art_a.obj_sha256 == peer_obj_sha
-                )
-                s1_equiv = read_ok && kbc_ok && obj_ok
-            }
-        }
-
-        remove_temp_dir_best_effort(ddc_dir)
-
-        let s2_kbc_eq = spec.ddc_hashes_match(
-            spec.sha256_hex_len_ok(art_a.kbc_sha256.len()),
-            spec.sha256_hex_len_ok(art_b.kbc_sha256.len()),
-            art_a.kbc_sha256 == art_b.kbc_sha256
-        )
-        let s2_obj_eq = spec.ddc_hashes_match(
-            spec.sha256_hex_len_ok(art_a.obj_sha256.len()),
-            spec.sha256_hex_len_ok(art_b.obj_sha256.len()),
-            art_a.obj_sha256 == art_b.obj_sha256
-        )
-        let det_ok = s2_kbc_eq && s2_obj_eq
-        let status = spec.ddc_status_from_evidence(evidence, det_ok, s1_equiv, exec_res.is_ok())
-        let detail = match status {
-            spec.DdcStatus.DdcBitExact => "0-byte diff verified across peer S1 == S2A == S2B (.kbc & .o) and native exec PASS"
-            spec.DdcStatus.DdcSameDriverOnly => "same-driver determinism verified (S2A == S2B .kbc & .o, native exec PASS; pass --peer-compiler or --s2-compiler for full DDC)"
-            spec.DdcStatus.DdcUnchecked => "DDC unchecked"
-            spec.DdcStatus.DdcDiverged => "DDC mismatch or non-zero native exec exit"
-        }
-        Ok(DdcReport {
-                status = status
-                evidence_kind = evidence
-                stage_reached = stage
-                target_path = target_path
-                kbc_sha256_s2a = art_a.kbc_sha256
-                kbc_sha256_s2b = art_b.kbc_sha256
-                obj_sha256_s2a = art_a.obj_sha256
-                obj_sha256_s2b = art_b.obj_sha256
-                peer_kbc_sha256 = peer_kbc_sha
-                peer_obj_sha256 = peer_obj_sha
-                exec_exit_code = exec_res.exit_code
-                exec_stdout = exec_res.stdout
-                detail = detail
-        })
-    }
-
-    /// Genuine `S2 -> S3` bootstrap fixed-point witness (`IR-0C` Defense 4):
-    ///   1. Compiles `target_path` with the current driver (`S1`) producing `S2` (`.kbc`, `.o`, bin).
-    ///   2. Actually EXECUTES the standalone compiled `s2_compiler_bin` (`tautc` S2 binary)
-    ///      as an independent process to compile `target_path` into `S3` (`.kbc`, `.o`, bin).
-    ///   3. Verifies bit-exact SHA-256 equality of BOTH `.kbc` and `.o` across `S2 == S3` AND
-    ///      executes BOTH native binaries checking exit code 0 and identical stdout.
-    ///   4. Derives verdict through Lean-4-pinned `spec.ddc_status_from_evidence(TrueS2ToS3Bootstrap, ...)`.
-    pub fn bootstrap_s2_to_s3(
-        s2_compiler_bin Text,
-        target_path Text,
-        opts CompileOptions
-    ) Result[DdcReport, Text] {
-        if s2_compiler_bin.is_empty() || !fs.is_file(s2_compiler_bin) {
-            return Err("bootstrap_s2_to_s3 fail-closed: S2 compiler binary not found at `" ++ s2_compiler_bin ++ "`")
-        }
-        var stage = StageId.s0()
-        stage = stage.next()
-        let boot_dir = make_unique_temp_dir("tautc_s2s3")?
-
-        var s2_opts = opts
-        s2_opts.out_path = loader.PathUtil.join(boot_dir, "s2_bin")
-        s2_opts.emit_kbc_path = loader.PathUtil.join(boot_dir, "s2.kbc")
-        s2_opts.emit_obj_path = loader.PathUtil.join(boot_dir, "s2.o")
-        let art_s2 = match CompilerPipeline.compile_file_to_native(target_path, s2_opts) {
-            Ok(a) => a
-            Err(e) => {
-                remove_temp_dir_best_effort(boot_dir)
-                return Err("S1->S2 compile failed: " ++ e)
-            }
-        }
-        stage = stage.next()
-
-        let s3_kbc_path = loader.PathUtil.join(boot_dir, "s3.kbc")
-        let s3_obj_path = loader.PathUtil.join(boot_dir, "s3.o")
-        let s3_bin_path = loader.PathUtil.join(boot_dir, "s3_bin")
-        let opt_s = opts.opt_level.cli_name()
-        var s2_args List[Text] = [
-            "build",
-            target_path,
-            "-o",
-            s3_bin_path,
-            "--opt",
-            opt_s,
-            "--emit-kbc",
-            s3_kbc_path,
-            "--emit-obj",
-            s3_obj_path,
-        ]
-        if opts.skip_verify {
-            s2_args.push("--skip-verify")
-        } else if opts.coverage_policy == CoveragePolicy.PartialAllowed {
-            s2_args.push("--allow-partial-coverage")
-        } else if opts.coverage_policy == CoveragePolicy.UnprovedOptOut {
-            s2_args.push("--unproved")
-        }
-        if !opts.target_override.is_empty() {
-            s2_args.push("--target")
-            s2_args.push(opts.target_override)
-        }
-        if !opts.std_override.is_empty() {
-            s2_args.push("--std")
-            s2_args.push(opts.std_override)
-        }
-        let s3_build = process.Process.spawn_capture(s2_compiler_bin, s2_args)
-        stage = stage.next()
-
-        var s3_kbc_sha = ""
-        var s3_obj_sha = ""
-        var s3_read_ok = false
-        var exec_exit = 1
-        var exec_out = ""
-        var exec_ok = false
-        if s3_build.is_ok() {
-            var k_ok = false
-            var o_ok = false
-            match fs.read_bytes(s3_kbc_path) {
-                Ok(kb) => {
-                    s3_kbc_sha = CompilerPipeline.sha256_hex_bytes(kb)
-                    k_ok = true
-                }
-                Err(_) => {}
-            }
-            match fs.read_bytes(s3_obj_path) {
-                Ok(ob) => {
-                    s3_obj_sha = CompilerPipeline.sha256_hex_bytes(ob)
-                    o_ok = true
-                }
-                Err(_) => {}
-            }
-            s3_read_ok = k_ok && o_ok
-            let s2_exec = process.Process.spawn_capture(art_s2.out_path, [])
-            let s3_exec = process.Process.spawn_capture(s3_bin_path, [])
-            exec_exit = s3_exec.exit_code
-            exec_out = s3_exec.stdout
-            exec_ok = s2_exec.is_ok() && s3_exec.is_ok() && s2_exec.stdout == s3_exec.stdout
-        }
-
-        remove_temp_dir_best_effort(boot_dir)
-
-        let kbc_eq = spec.ddc_hashes_match(
-            spec.sha256_hex_len_ok(art_s2.kbc_sha256.len()),
-            spec.sha256_hex_len_ok(s3_kbc_sha.len()),
-            art_s2.kbc_sha256 == s3_kbc_sha
-        )
-        let obj_eq = spec.ddc_hashes_match(
-            spec.sha256_hex_len_ok(art_s2.obj_sha256.len()),
-            spec.sha256_hex_len_ok(s3_obj_sha.len()),
-            art_s2.obj_sha256 == s3_obj_sha
-        )
-        let indep_ok = s3_build.is_ok() && s3_read_ok && kbc_eq && obj_eq
-        let status = spec.ddc_status_from_evidence(
-            spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap,
-            kbc_eq && obj_eq,
-            indep_ok,
-            exec_ok
-        )
-        let detail = if status.tag() == spec.DdcStatus.DdcBitExact.tag() {
-            "genuine S2->S3 bootstrap fixed point verified (0-byte diff on .kbc & .o + identical native exec PASS)"
-        } else if !s3_build.is_ok() {
-            "S2->S3 compiler execution failed (exit=" ++ text.from_int(s3_build.exit_code) ++ "): " ++ s3_build.stderr
-        } else {
-            "S2->S3 bootstrap diverged or native exec mismatch"
-        }
-        Ok(DdcReport {
-                status = status
-                evidence_kind = spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap
-                stage_reached = stage
-                target_path = target_path
-                kbc_sha256_s2a = art_s2.kbc_sha256
-                kbc_sha256_s2b = s3_kbc_sha
-                obj_sha256_s2a = art_s2.obj_sha256
-                obj_sha256_s2b = s3_obj_sha
-                peer_kbc_sha256 = s3_kbc_sha
-                peer_obj_sha256 = s3_obj_sha
-                exec_exit_code = exec_exit
-                exec_stdout = exec_out
-                detail = detail
-        })
     }
 }
