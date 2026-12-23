@@ -4,9 +4,12 @@
 
 import std.verify
 
-pub const KBC_MAGIC_VAL     Int = 0x0043424B
-pub const KBC_VERSION_VAL   Int = 1
-pub const KBC_FLAG_EXT_META Int = 1
+pub const KBC_MAGIC_VAL       Int = 0x0043424B
+pub const KBC_VERSION_VAL     Int = 1
+pub const KBC_FLAG_EXT_META   Int = 1
+pub const KBC_FLAG_WAVE7_META Int = 8
+pub const KBC32_OBJ_META_ENUM Int = 16777216
+pub const KBC32_OBJ_NF_MASK   Int = 16777215
 
 pub const K_TY_VOID Int = 0
 pub const K_TY_I1   Int = 1
@@ -24,6 +27,7 @@ pub const K_FLAG_NSW      Int = 2
 pub const K_FLAG_NUW      Int = 4
 pub const K_FLAG_OVF      Int = 8
 pub const K_FLAG_NOESCAPE Int = 64
+pub const K_FLAG_VOLATILE Int = 128
 
 pub const K_OP_PARAM      Int = 1
 pub const K_OP_CONST_INT  Int = 2

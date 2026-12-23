@@ -61,8 +61,51 @@ impl KbcEmitOptions {
         }
     }
 
+    /// Freestanding `--no-runtime` 32-bit MCU library mode (`target_c_main = false`, exported entry points).
+    pub pure fn freestanding_mcu32(target_triple Text) KbcEmitOptions {
+        KbcEmitOptions {
+            freestanding = true
+            no_runtime = true
+            target_triple = target_triple
+            target_c_main = false
+            stack_promote = true
+        }
+    }
+
     pub pure fn is_freestanding(self) Bool {
         self.freestanding || self.no_runtime
+    }
+
+    /// Target pointer/word width in bytes (`4` for RV32/ARM32/Thumb/Cortex-M/Xtensa/Wasm32; `8` for 64-bit).
+    pub pure fn ptr_bytes(self) Int
+        ensures result == 4 || result == 8
+    {
+        kbc_target_ptr_bytes(self.target_triple)
+    }
+
+    /// Returns `true` iff this emission target is a 32-bit architecture (`ptr_bytes == 4`).
+    pub pure fn is_32bit(self) Bool {
+        self.ptr_bytes() == 4
+    }
+
+    /// Native integer KBC wire type for machine words (`K_TY_I32` on 32-bit, `K_TY_I64` on 64-bit).
+    pub pure fn word_kty(self) Int {
+        if self.is_32bit() { K_TY_I32 } else { K_TY_I64 }
+    }
+
+    /// Freestanding POD composite header size in bytes (`16` on 32-bit, `32` on 64-bit).
+    pub pure fn pod_header_bytes(self) Int {
+        self.ptr_bytes() * 4
+    }
+
+    /// Returns `true` iff the target supports IEEE-754 `f64` operations natively.
+    pub pure fn supports_f64(self) Bool {
+        kbc_target_supports_f64(self.target_triple)
+    }
+
+    /// Returns `true` iff the target supports hardware `f32` operations natively.
+    pub pure fn supports_f32(self) Bool {
+        kbc_target_supports_f32(self.target_triple)
     }
 }
 
@@ -136,54 +179,48 @@ impl KbcEmitter {
     }
 }
 
-pure fn mir_module_needs_unit_enum_blob(m MirModule) Bool {
-    var fi = 0
-    while fi < len(m.funcs) {
-        let f = m.funcs[fi]
-        var bi = 0
-        while bi < len(f.blocks) {
-            let blk = f.blocks[bi]
-            var ii = 0
-            while ii < len(blk.insts) {
-                let ins = blk.insts[ii]
-                if ins.op.tag() == MirOpKind.OpEnumNew.tag()
-                    && len(ins.args) == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
-                    return true
-                }
-                ii = mir_inc(ii)
-            }
-            bi = mir_inc(bi)
-        }
-        fi = mir_inc(fi)
-    }
-    false
-}
-
 /// Emits a zero-runtime freestanding `.kbc` v1 binary module with 0 libc/runtime helper imports,
+/// target-width (`4B` vs `8B`) pointer/POD layout, static `.rodata`/`.data`/`.bss`/custom sections,
 /// stack-allocated POD records/enums (`OP_STACK_SLOT`), and Stack-SRET POD returns.
 pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes, Text] {
-    discard m.verify_mir_freestanding()?
+    discard m.verify_mir_freestanding_for_target(opts.target_triple)?
     let user_nf = len(m.funcs)
-    let needs_unit_enums = mir_module_needs_unit_enum_blob(m)
-    let rt = KbcRtSyms.freestanding(if needs_unit_enums { len(m.strings) } else { -1 })
+    let is_32 = opts.is_32bit()
+    let max_unit_tag = m.max_unit_enum_tag()
+    let needs_unit_enums = max_unit_tag.is_some()
+    let unit_blob_idx = len(m.strings) + len(m.data_blobs)
+    let rt = KbcRtSyms.freestanding(if needs_unit_enums { unit_blob_idx } else { -1 })
 
     var fn_sret_slots List[Int] = []
+    var fn_to_kbc List[Int] = []
+    var emitted_fn_sections List[Text] = []
     var fi = 0
     while fi < user_nf {
-        fn_sret_slots.push(m.fn_pod_sret_slots(m.funcs[fi], opts.target_c_main))
+        let mf = m.funcs[fi]
+        fn_sret_slots.push(m.fn_pod_sret_slots(mf, opts.target_c_main))
+        if mf.is_extern && mir_is_freestanding_intrinsic(mf.name) {
+            fn_to_kbc.push(-1)
+        } else {
+            fn_to_kbc.push(len(emitted_fn_sections))
+            emitted_fn_sections.push(mf.section_name)
+        }
         fi = mir_inc(fi)
     }
 
     var fbs List[KbcFnBuf] = []
     fi = 0
     while fi < user_nf {
-        let fbuf = emit_freestanding_func(m, fi, fn_sret_slots, rt, opts)?
-        fbs.push(fbuf)
+        if fn_to_kbc[fi] >= 0 {
+            let fbuf = emit_freestanding_func(m, fi, fn_sret_slots, fn_to_kbc, rt, opts)?
+            fbs.push(fbuf)
+        }
         fi = mir_inc(fi)
     }
 
-    // Zero runtime/libc helper functions appended (`total_nf == user_nf`)!
+    // Zero runtime/libc helper functions appended (`total_nf == len(fbs)` <= `user_nf`)!
     let total_nf = len(fbs)
+    let has_wave7 = m.has_custom_sections()
+    let kbc_flags = if has_wave7 { KBC_FLAG_EXT_META | KBC_FLAG_WAVE7_META } else { KBC_FLAG_EXT_META }
     var kbc = Bytes.with_capacity(256)
     let magic = b"KBC"
     kbc.push(magic[0])
@@ -191,7 +228,7 @@ pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes,
     kbc.push(magic[2])
     kbc.push(0u8)
     discard kbc_push_u32_le_checked(kbc, KBC_VERSION_VAL, "kbc fs version")?
-    discard kbc_push_u32_le_checked(kbc, KBC_FLAG_EXT_META, "kbc fs flags")?
+    discard kbc_push_u32_le_checked(kbc, kbc_flags, "kbc fs flags")?
     discard kbc_push_u32_le_checked(kbc, total_nf, "kbc fs fn_count")?
     discard kbc_push_lp_checked(kbc, m.name, "kbc fs mod name")?
 
@@ -204,8 +241,9 @@ pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes,
         fi = mir_inc(fi)
     }
 
-    let total_blobs = if needs_unit_enums { mir_inc(len(m.strings)) } else { len(m.strings) }
-    discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc fs string count")?
+    let total_blobs = unit_blob_idx + (if needs_unit_enums { 1 } else { 0 })
+    var blob_sections List[Text] = []
+    discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc fs blob count")?
     var si = 0
     while si < len(m.strings) {
         let sname = ".str." ++ text.from_int(si)
@@ -215,12 +253,28 @@ pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes,
         discard kbc_push_u32_le_checked(kbc, mir_inc(len(sraw)), "kbc fs str len")?
         kbc.append(sraw)
         kbc.push(0u8)
+        blob_sections.push("")
         si = mir_inc(si)
     }
+    var di = 0
+    while di < len(m.data_blobs) {
+        let db = m.data_blobs[di]
+        discard kbc_append_user_data_blob(kbc, db)?
+        blob_sections.push(db.section_name)
+        di = mir_inc(di)
+    }
     if needs_unit_enums {
-        discard kbc_append_unit_enum_blob(kbc)?
+        if is_32 {
+            discard kbc_append_unit_enum_blob_32(kbc, max_unit_tag ?? 0)?
+        } else {
+            discard kbc_append_unit_enum_blob(kbc)?
+        }
+        blob_sections.push("")
     }
     discard kbc_append_ext_meta_trailer(kbc, total_nf, total_blobs)?
+    if has_wave7 {
+        discard kbc_append_wave7_section_trailer(kbc, emitted_fn_sections, blob_sections)?
+    }
 
     discard KbcEmitter.validate_header(kbc)?
     Ok(kbc)
@@ -230,10 +284,15 @@ pure fn emit_freestanding_func(
     m MirModule,
     fn_idx Int,
     fn_sret_slots List[Int],
+    fn_to_kbc List[Int],
     rt KbcRtSyms,
     opts KbcEmitOptions
 ) Result[KbcFnBuf, Text] {
     let mf = m.funcs[fn_idx]
+    let is_32 = opts.is_32bit()
+    let ptr_bytes = opts.ptr_bytes()
+    let hdr_bytes = opts.pod_header_bytes()
+    let word_ty = opts.word_kty()
     let my_sret = if fn_idx >= 0 && fn_idx < len(fn_sret_slots) { fn_sret_slots[fn_idx] } else { 0 }
     let is_c_main = opts.target_c_main && mf.name == "main"
     var ptys List[Int] = []
@@ -263,8 +322,8 @@ pure fn emit_freestanding_func(
     let vcap = mir_inc(mf.next_val)
     let m2k_len = if vcap > 0 { vcap } else { 1 }
     var m2k = List.filled(m2k_len, 0)
-    var m2k_ty = List.filled(m2k_len, K_TY_I64)
-    var m2k_mty = List.filled(m2k_len, MirType.int64())
+    var m2k_ty = List.filled(m2k_len, word_ty)
+    var m2k_mty = List.filled(m2k_len, if is_32 { MirType.int32() } else { MirType.int64() })
     pi = 0
     while pi < len(mf.params) {
         let mv = mf.params[pi].val.raw()
@@ -309,7 +368,8 @@ pure fn emit_freestanding_func(
     var loc_pod_slots List[Int] = []
     var li = 0
     while li < len(mf.locals) {
-        let pslots = m.pod_slot_count(mf.locals[li].ty)
+        let lty = mf.locals[li].ty
+        let pslots = m.pod_slot_count(lty)
         loc_pod_slots.push(pslots)
         if mf.locals[li].is_inout {
             var pslot = -1
@@ -327,10 +387,22 @@ pure fn emit_freestanding_func(
             loc_slots.push(pslot)
             loc_pod_bufs.push(-1)
         } else {
-            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 8, 8, MK_RAW)
+            let slot_sz = if is_32 && lty.fits_32bit_word() { 4 } else { 8 }
+            let slot_al = if is_32 && kbc_type_of_mir(lty) != K_TY_I64 { 4 } else { 8 }
+            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, slot_sz, slot_al, MK_RAW)
             loc_slots.push(slot)
             if pslots > 0 {
-                let pbuf = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 32 + pslots * 8, 8, MK_RAW)
+                let stride = m.pod_slot_stride(lty, ptr_bytes)
+                let pod_al = if is_32 { 4 } else { 8 }
+                let pbuf = fb.emit(
+                    K_OP_STACK_SLOT,
+                    K_FLAG_NONE,
+                    K_TY_PTR,
+                    0,
+                    hdr_bytes + pslots * stride,
+                    pod_al,
+                    MK_RAW
+                )
                 loc_pod_bufs.push(pbuf)
             } else {
                 loc_pod_bufs.push(-1)
@@ -341,6 +413,7 @@ pure fn emit_freestanding_func(
 
     var site_slots List[Int] = []
     var site_eslots List[Int] = []
+    let pod_al = if is_32 { 4 } else { 8 }
     bi = 0
     while bi < len(mf.blocks) {
         let blk = mf.blocks[bi]
@@ -350,7 +423,16 @@ pure fn emit_freestanding_func(
             if ins.op.tag() == MirOpKind.OpAllocRecord.tag() {
                 let nf = len(ins.args)
                 let aslots = if nf > 0 { nf } else { 1 }
-                let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 32 + aslots * 8, 8, MK_RAW)
+                let stride = m.pod_slot_stride(ins.ty, ptr_bytes)
+                let sv = fb.emit(
+                    K_OP_STACK_SLOT,
+                    K_FLAG_NONE,
+                    K_TY_PTR,
+                    0,
+                    hdr_bytes + aslots * stride,
+                    pod_al,
+                    MK_RAW
+                )
                 site_slots.push(sv)
                 site_eslots.push(aslots)
             } else if ins.op.tag() == MirOpKind.OpEnumNew.tag() {
@@ -367,14 +449,32 @@ pure fn emit_freestanding_func(
                     } else {
                         1
                     }
-                    let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 32 + eslots * 8, 8, MK_RAW)
+                    let stride = m.pod_slot_stride(ins.ty, ptr_bytes)
+                    let sv = fb.emit(
+                        K_OP_STACK_SLOT,
+                        K_FLAG_NONE,
+                        K_TY_PTR,
+                        0,
+                        hdr_bytes + eslots * stride,
+                        pod_al,
+                        MK_RAW
+                    )
                     site_slots.push(sv)
                     site_eslots.push(eslots)
                 }
             } else if ins.op.tag() == MirOpKind.OpCall.tag()
                 && ins.imm_int >= 0 && ins.imm_int < len(fn_sret_slots) && fn_sret_slots[ins.imm_int] > 0 {
                 let cslots = fn_sret_slots[ins.imm_int]
-                let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 32 + cslots * 8, 8, MK_RAW)
+                let stride = m.pod_slot_stride(m.funcs[ins.imm_int].ret_ty, ptr_bytes)
+                let sv = fb.emit(
+                    K_OP_STACK_SLOT,
+                    K_FLAG_NONE,
+                    K_TY_PTR,
+                    0,
+                    hdr_bytes + cslots * stride,
+                    pod_al,
+                    MK_RAW
+                )
                 site_slots.push(sv)
                 site_eslots.push(cslots)
             } else {
@@ -396,28 +496,56 @@ pure fn emit_freestanding_func(
             let ins = blk.insts[ii]
             let sv_slot = if site_idx < len(site_slots) { site_slots[site_idx] } else { -1 }
             let sv_eslots = if site_idx < len(site_eslots) { site_eslots[site_idx] } else { 0 }
-            let kvid = emit_freestanding_inst(
-                fb,
-                m,
-                mf,
-                ins,
-                m2k,
-                m2k_ty,
-                m2k_mty,
-                loc_slots,
-                loc_pod_bufs,
-                loc_pod_slots,
-                sv_slot,
-                sv_eslots,
-                fn_sret_slots,
-                rt
-            )?
-            if ins.dst.is_some() {
-                let dr = ins.dst.raw()
-                if dr >= 0 && dr < len(m2k) {
-                    m2k[dr] = kvid
-                    m2k_ty[dr] = KbcEmitter.inst_result_kty(m, ins, m2k_ty)
-                    m2k_mty[dr] = KbcEmitter.inst_result_mty(m, ins, m2k_mty)
+            if is_32 {
+                let (kvid, res_kty) = fb.emit_inst_32(
+                    m,
+                    mf,
+                    ins,
+                    m2k,
+                    m2k_ty,
+                    m2k_mty,
+                    loc_slots,
+                    loc_pod_bufs,
+                    loc_pod_slots,
+                    sv_slot,
+                    sv_eslots,
+                    fn_sret_slots,
+                    fn_to_kbc,
+                    rt
+                )?
+                if ins.dst.is_some() {
+                    let dr = ins.dst.raw()
+                    if dr >= 0 && dr < len(m2k) {
+                        m2k[dr] = kvid
+                        m2k_ty[dr] = res_kty
+                        m2k_mty[dr] = KbcEmitter.inst_result_mty(m, ins, m2k_mty)
+                    }
+                }
+            } else {
+                let kvid = emit_freestanding_inst(
+                    fb,
+                    m,
+                    mf,
+                    ins,
+                    m2k,
+                    m2k_ty,
+                    m2k_mty,
+                    loc_slots,
+                    loc_pod_bufs,
+                    loc_pod_slots,
+                    sv_slot,
+                    sv_eslots,
+                    fn_sret_slots,
+                    fn_to_kbc,
+                    rt
+                )?
+                if ins.dst.is_some() {
+                    let dr = ins.dst.raw()
+                    if dr >= 0 && dr < len(m2k) {
+                        m2k[dr] = kvid
+                        m2k_ty[dr] = KbcEmitter.inst_result_kty(m, ins, m2k_ty)
+                        m2k_mty[dr] = KbcEmitter.inst_result_mty(m, ins, m2k_mty)
+                    }
                 }
             }
             site_idx = mir_inc(site_idx)
@@ -427,18 +555,34 @@ pure fn emit_freestanding_func(
         match tm.kind {
             MirTermKind.TermJump => {
                 let tgt = tm.target.raw()
-                let jargs = KbcEmitter.coerce_block_args(fb, mf, tgt, tm.args, m2k, m2k_ty, m2k_mty)
+                let jargs = if is_32 {
+                    fb.coerce_block_args_32(mf, tgt, tm.args, m2k, m2k_ty, m2k_mty)
+                } else {
+                    KbcEmitter.coerce_block_args(fb, mf, tgt, tm.args, m2k, m2k_ty, m2k_mty)
+                }
                 fb.emit_jmp(tgt, jargs)
             }
             MirTermKind.TermBranch => {
                 let raw_cv = kbc_map_v(m2k, tm.cond.raw())
                 let raw_cty = kbc_map_v(m2k_ty, tm.cond.raw())
                 let raw_cmty = kbc_map_mty(m2k_mty, tm.cond.raw())
-                let cv = KbcEmitter.coerce_val_mir(fb, raw_cv, raw_cty, raw_cmty, K_TY_I1)
+                let cv = if is_32 {
+                    fb.coerce_val_mir_32(raw_cv, raw_cty, raw_cmty, K_TY_I1)
+                } else {
+                    KbcEmitter.coerce_val_mir(fb, raw_cv, raw_cty, raw_cmty, K_TY_I1)
+                }
                 let t_tgt = tm.target.raw()
                 let e_tgt = tm.else_target.raw()
-                let targs = KbcEmitter.coerce_block_args(fb, mf, t_tgt, tm.args, m2k, m2k_ty, m2k_mty)
-                let fargs = KbcEmitter.coerce_block_args(fb, mf, e_tgt, tm.else_args, m2k, m2k_ty, m2k_mty)
+                let targs = if is_32 {
+                    fb.coerce_block_args_32(mf, t_tgt, tm.args, m2k, m2k_ty, m2k_mty)
+                } else {
+                    KbcEmitter.coerce_block_args(fb, mf, t_tgt, tm.args, m2k, m2k_ty, m2k_mty)
+                }
+                let fargs = if is_32 {
+                    fb.coerce_block_args_32(mf, e_tgt, tm.else_args, m2k, m2k_ty, m2k_mty)
+                } else {
+                    KbcEmitter.coerce_block_args(fb, mf, e_tgt, tm.else_args, m2k, m2k_ty, m2k_mty)
+                }
                 fb.emit_br(cv, t_tgt, targs, e_tgt, fargs)
             }
             MirTermKind.TermReturn => {
@@ -449,16 +593,29 @@ pure fn emit_freestanding_func(
                     let rv = kbc_map_v(m2k, tm.ret_val.raw())
                     let rvt = kbc_map_v(m2k_ty, tm.ret_val.raw())
                     let rvmt = kbc_map_mty(m2k_mty, tm.ret_val.raw())
-                    let rv_p = KbcEmitter.coerce_val_mir(fb, rv, rvt, rvmt, K_TY_PTR)
+                    let rv_p = if is_32 {
+                        fb.coerce_val_mir_32(rv, rvt, rvmt, K_TY_PTR)
+                    } else {
+                        KbcEmitter.coerce_val_mir(fb, rv, rvt, rvmt, K_TY_PTR)
+                    }
                     let is_enum_ret = mf.ret_ty.kind.tag() == MirTypeKind.MtEnum.tag()
-                    fb.emit_copy_pod_words(0, rv_p, my_sret, is_enum_ret, KBC_OBJ_NF_MASK)
+                    if is_32 {
+                        let stride = m.pod_slot_stride(mf.ret_ty, 4)
+                        fb.emit_copy_pod_words_32(m, mf.ret_ty, 0, rv_p, my_sret, stride, is_enum_ret)
+                    } else {
+                        fb.emit_copy_pod_words(0, rv_p, my_sret, is_enum_ret, KBC_OBJ_NF_MASK)
+                    }
                     fb.emit_ret([])
                 } else if is_c_main {
                     if tm.ret_val.is_some() {
                         let rv = kbc_map_v(m2k, tm.ret_val.raw())
                         let rvt = kbc_map_v(m2k_ty, tm.ret_val.raw())
                         let rvmt = kbc_map_mty(m2k_mty, tm.ret_val.raw())
-                        let r32 = KbcEmitter.coerce_val_mir(fb, rv, rvt, rvmt, K_TY_I32)
+                        let r32 = if is_32 {
+                            fb.coerce_val_mir_32(rv, rvt, rvmt, K_TY_I32)
+                        } else {
+                            KbcEmitter.coerce_val_mir(fb, rv, rvt, rvmt, K_TY_I32)
+                        }
                         fb.emit_ret([r32])
                     } else {
                         let z32 = fb.const_int(K_TY_I32, 0)
@@ -470,12 +627,20 @@ pure fn emit_freestanding_func(
                     let rv = kbc_map_v(m2k, tm.ret_val.raw())
                     let rvt = kbc_map_v(m2k_ty, tm.ret_val.raw())
                     let rvmt = kbc_map_mty(m2k_mty, tm.ret_val.raw())
-                    let cv = KbcEmitter.coerce_val_mir(fb, rv, rvt, rvmt, raw_rty)
+                    let cv = if is_32 {
+                        fb.coerce_val_mir_32(rv, rvt, rvmt, raw_rty)
+                    } else {
+                        KbcEmitter.coerce_val_mir(fb, rv, rvt, rvmt, raw_rty)
+                    }
                     fb.emit_ret([cv])
                 }
             }
             MirTermKind.TermSwitch => {
-                discard KbcEmitter.emit_switch_term(fb, mf, tm, m2k, m2k_ty, m2k_mty)?
+                if is_32 {
+                    discard fb.emit_switch_term_32(mf, tm, m2k, m2k_ty, m2k_mty)?
+                } else {
+                    discard KbcEmitter.emit_switch_term(fb, mf, tm, m2k, m2k_ty, m2k_mty)?
+                }
             }
             MirTermKind.TermUnreachable | MirTermKind.TermUnset => {
                 let cur_kbb = fb.cur_bb.raw()
@@ -504,6 +669,7 @@ pure fn emit_freestanding_inst(
     site_slot Int,
     site_eslots Int,
     fn_sret_slots List[Int],
+    fn_to_kbc List[Int],
     rt KbcRtSyms
 ) Result[Int, Text] {
     let a0 = kbc_map_v(m2k, ins.a0.raw())
@@ -623,8 +789,15 @@ pure fn emit_freestanding_inst(
                 return Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.imm_str)
             }
             let callee = m.funcs[cidx]
+            if callee.is_extern && mir_is_freestanding_intrinsic(callee.name) {
+                return fb.emit_freestanding_intrinsic(m, callee.name, ins.args, m2k, m2k_ty, m2k_mty, false)
+            }
             if mir_is_forbidden_freestanding_sym(callee.name) {
                 return Err("freestanding --no-runtime forbids heap/runtime call: " ++ callee.name)
+            }
+            let kbc_cidx = if cidx < len(fn_to_kbc) { fn_to_kbc[cidx] } else { -1 }
+            if kbc_cidx < 0 {
+                return Err("freestanding --no-runtime fail-closed: unmapped callee `" ++ callee.name ++ "`")
             }
             let callee_sret = if cidx < len(fn_sret_slots) { fn_sret_slots[cidx] } else { 0 }
             var cargs List[Int] = []
@@ -652,11 +825,21 @@ pure fn emit_freestanding_inst(
                 ai = mir_inc(ai)
             }
             if callee_sret > 0 {
-                discard fb.emit_call(cidx, K_TY_VOID, cargs)
+                discard fb.emit_call(kbc_cidx, K_TY_VOID, cargs)
                 return Ok(site_slot)
             }
             let call_rty = kbc_type_of_mir(callee.ret_ty)
-            Ok(fb.emit_call(cidx, call_rty, cargs))
+            Ok(fb.emit_call(kbc_cidx, call_rty, cargs))
+        }
+        MirOpKind.OpConstStr => {
+            if ins.imm_int < 0 {
+                let Some(bidx) = m.find_data_blob(ins.imm_str) else {
+                    return Err("freestanding --no-runtime fail-closed: unresolved data blob `" ++ ins.imm_str ++ "`")
+                }
+                Ok(fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW))
+            } else {
+                Ok(fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW))
+            }
         }
         MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe => {
             if a0_mty.kind.tag() == MirTypeKind.MtText.tag() || a1_mty.kind.tag() == MirTypeKind.MtText.tag() {
@@ -672,7 +855,7 @@ pure fn emit_freestanding_inst(
             | MirOpKind.OpFloatParse | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
             Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.op.name())
         }
-        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstUnit
             | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
             | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
             | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot

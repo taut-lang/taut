@@ -972,18 +972,126 @@ pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
     }
 }
 
+pure fn mir_check_freestanding_target_ty(
+    ty MirType,
+    target_triple Text,
+    allow_f64 Bool,
+    allow_f32 Bool,
+    fn_name Text
+) Result[Bool, Text] {
+    match ty.kind {
+        MirTypeKind.MtFloat => {
+            if ty.name == "Float32" {
+                if !allow_f32 {
+                    return Err(
+                        "freestanding 32-bit target `" ++ target_triple
+                        ++ "` forbids unsupported f32 type/op in `" ++ fn_name ++ "`"
+                    )
+                }
+            } else if !allow_f64 {
+                return Err(
+                    "freestanding 32-bit target `" ++ target_triple
+                    ++ "` forbids unsupported f64 type/op in `" ++ fn_name ++ "`"
+                )
+            }
+            Ok(true)
+        }
+        MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+            | MirTypeKind.MtBool | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+            | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes => Ok(true)
+    }
+}
+
 impl MirModule {
     /// Fail-closed static freestanding & `@mem.no_heap` verifier (`0` closed-enum `_ =>` wildcards).
-    /// Verifies that every function in `self` has zero dynamic heap ops, zero hosted/libc/runtime calls,
-    /// and zero escaping non-POD heap records/enums after stack/SRET promotion.
-    /// Returns `Ok(checked_fn_count)` on success or a structured diagnostic on any violation.
+    /// Delegates to `verify_mir_freestanding_for_target("")` for target-neutral 64-bit freestanding verification.
     pub pure fn verify_mir_freestanding(self) Result[Int, Text] {
+        self.verify_mir_freestanding_for_target("")
+    }
+
+    /// Target-aware fail-closed static freestanding & 32-bit MCU verifier (`0` closed-enum `_ =>` wildcards).
+    /// Verifies zero dynamic heap ops, zero hosted/libc/runtime calls, valid static data blob alignments &
+    /// W^X-safe custom section names, resolved blob references, and target FP capability constraints (e.g.
+    /// rejecting `f64` on RV32/Cortex-M4/Xtensa and `f32` on soft-float 32-bit MCUs).
+    pub pure fn verify_mir_freestanding_for_target(self, target_triple Text) Result[Int, Text] {
         discard self.validate_ssa()?
+        let allow_f64 = kbc_target_supports_f64(target_triple)
+        let allow_f32 = kbc_target_supports_f32(target_triple)
+
+        // Validate static data blobs (`.rodata`, `.data`, `.bss`, custom sections) fail-closed
+        var di = 0
+        while di < len(self.data_blobs) {
+            let db = self.data_blobs[di]
+            if db.name.is_empty() || db.name == "__mir_unit_enums" || db.name.starts_with(".str.") {
+                return Err("freestanding --no-runtime invalid data blob symbol name `" ++ db.name ++ "`")
+            }
+            var pj = 0
+            while pj < di {
+                if self.data_blobs[pj].name == db.name {
+                    return Err("freestanding --no-runtime duplicate data blob symbol `" ++ db.name ++ "`")
+                }
+                pj = mir_inc(pj)
+            }
+            if !mir_is_valid_blob_align(db.align) {
+                return Err(
+                    "freestanding --no-runtime invalid alignment on data blob `" ++ db.name
+                    ++ "` (must be power-of-2 in 1..=4096)"
+                )
+            }
+            if !mir_is_valid_section_name(db.section_name, false) {
+                return Err(
+                    "freestanding --no-runtime invalid data section name `" ++ db.section_name
+                    ++ "` on blob `" ++ db.name ++ "`"
+                )
+            }
+            match db.kind {
+                MirDataKind.DkBss => {
+                    if db.bss_size <= 0 || len(db.bytes) != 0 {
+                        return Err("freestanding --no-runtime invalid .bss blob `" ++ db.name ++ "`")
+                    }
+                }
+                MirDataKind.DkRodata | MirDataKind.DkData | MirDataKind.DkTls => {
+                    if db.bss_size != 0 {
+                        return Err("freestanding --no-runtime non-.bss blob `" ++ db.name ++ "` has non-zero bss_size")
+                    }
+                }
+            }
+            di = mir_inc(di)
+        }
+
         var checked_fns = 0
         var fi = 0
         while fi < len(self.funcs) {
             let f = self.funcs[fi]
+            if !mir_is_valid_section_name(f.section_name, true) {
+                return Err(
+                    "freestanding --no-runtime invalid code section name `" ++ f.section_name
+                    ++ "` on function `" ++ f.name ++ "`"
+                )
+            }
             if f.is_extern {
+                if mir_is_freestanding_intrinsic(f.name) {
+                    let bname = mir_intrinsic_blob_name(f.name)
+                    if !bname.is_empty() {
+                        if len(f.params) != 0 {
+                            return Err("freestanding --no-runtime blob intrinsic `" ++ f.name ++ "` must take 0 params")
+                        }
+                        if self.find_data_blob(bname).is_none() {
+                            return Err("freestanding --no-runtime unresolved data blob `" ++ bname ++ "`")
+                        }
+                    } else if f.name.match(
+                        "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" | "__mir_ptr_write32"
+                    ) {
+                        if len(f.params) != 3 {
+                            return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 3 params")
+                        }
+                    } else if len(f.params) != 2 {
+                        return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 2 params")
+                    }
+                    fi = mir_inc(fi)
+                    continue
+                }
                 if mir_is_forbidden_freestanding_sym(f.name) {
                     return Err("freestanding --no-runtime forbids heap/runtime call: " ++ f.name)
                 }
@@ -993,10 +1101,22 @@ impl MirModule {
                         ++ f.ret_ty.name ++ "`"
                     )
                 }
+                discard mir_check_freestanding_target_ty(f.ret_ty, target_triple, allow_f64, allow_f32, f.name)?
+                var epi = 0
+                while epi < len(f.params) {
+                    discard mir_check_freestanding_target_ty(
+                        f.params[epi].ty,
+                        target_triple,
+                        allow_f64,
+                        allow_f32,
+                        f.name
+                    )?
+                    epi = mir_inc(epi)
+                }
                 fi = mir_inc(fi)
                 continue
             }
-            // Validate parameter & return types
+            // Validate parameter, local, and return types
             var pi = 0
             while pi < len(f.params) {
                 let pty = f.params[pi].ty
@@ -1007,6 +1127,7 @@ impl MirModule {
                         ++ ": " ++ pty.name ++ "` in `" ++ f.name ++ "`"
                     )
                 }
+                discard mir_check_freestanding_target_ty(pty, target_triple, allow_f64, allow_f32, f.name)?
                 pi = mir_inc(pi)
             }
             let ret_ok = self.type_is_flat_scalar_pod(f.ret_ty) || f.ret_ty.kind.tag() == MirTypeKind.MtText.tag()
@@ -1015,6 +1136,12 @@ impl MirModule {
                     "freestanding --no-runtime forbids escaping non-POD return type `"
                     ++ f.ret_ty.name ++ "` in `" ++ f.name ++ "`"
                 )
+            }
+            discard mir_check_freestanding_target_ty(f.ret_ty, target_triple, allow_f64, allow_f32, f.name)?
+            var lti = 0
+            while lti < len(f.locals) {
+                discard mir_check_freestanding_target_ty(f.locals[lti].ty, target_triple, allow_f64, allow_f32, f.name)?
+                lti = mir_inc(lti)
             }
 
             // Collect SSA value types, defining opcodes, and CFG dominators for back-edge check
@@ -1036,6 +1163,7 @@ impl MirModule {
                 var bpi = 0
                 while bpi < len(blk.params) {
                     let bp = blk.params[bpi]
+                    discard mir_check_freestanding_target_ty(bp.ty, target_triple, allow_f64, allow_f32, f.name)?
                     if bp.val.raw() >= 0 && bp.val.raw() < cap {
                         val_tys[bp.val.raw()] = bp.ty
                         val_ops[bp.val.raw()] = MirOpKind.OpBlockParam
@@ -1098,6 +1226,19 @@ impl MirModule {
                             ++ " (op `" ++ ins.op.name() ++ "` in `" ++ f.name ++ "`)"
                         )
                     }
+                    discard mir_check_freestanding_target_ty(ins.ty, target_triple, allow_f64, allow_f32, f.name)?
+                    if ins.op.tag() == MirOpKind.OpConstStr.tag() {
+                        if ins.imm_int < 0 {
+                            if ins.imm_str.is_empty() || self.find_data_blob(ins.imm_str).is_none() {
+                                return Err(
+                                    "freestanding --no-runtime unresolved data blob `" ++ ins.imm_str
+                                    ++ "` in `" ++ f.name ++ "`"
+                                )
+                            }
+                        } else if ins.imm_int >= len(self.strings) {
+                            return Err("freestanding --no-runtime string literal index out of range in `" ++ f.name ++ "`")
+                        }
+                    }
                     let a0_ty = if ins.a0.is_some()
                         && ins.a0.raw() < cap { val_tys[ins.a0.raw()] } else { MirType.unit() }
                     let a1_ty = if ins.a1.is_some()
@@ -1156,10 +1297,13 @@ impl MirModule {
                         } else {
                             ins.imm_str
                         }
-                        if mir_is_forbidden_freestanding_sym(cname) {
+                        let is_intrin = ins.imm_int >= 0 && ins.imm_int < len(self.funcs)
+                            && self.funcs[ins.imm_int].is_extern && mir_is_freestanding_intrinsic(cname)
+                        if !is_intrin && mir_is_forbidden_freestanding_sym(cname) {
                             return Err("freestanding --no-runtime forbids heap/runtime call: " ++ cname)
                         }
-                        if ins.imm_int >= 0 && ins.imm_int < len(self.funcs) && self.funcs[ins.imm_int].is_extern {
+                        if !is_intrin && ins.imm_int >= 0 && ins.imm_int < len(self.funcs)
+                            && self.funcs[ins.imm_int].is_extern {
                             var ai = 0
                             while ai < len(ins.args) {
                                 let ar = ins.args[ai].raw()
