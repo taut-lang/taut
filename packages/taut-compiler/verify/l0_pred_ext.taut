@@ -1417,4 +1417,33 @@ impl L0Verifier {
             None => extract_scaled_div_mul_bounds(arena, q_eid, d, env)
         }
     }
+
+    /// Soundness guard for implication refutation (`DEF-243`): since `refine_env_from_cond_subst`
+    /// over-approximates `env ∧ ant`, refuting `cons` under `env ∧ ant` is ONLY a sound refutation
+    /// of `ant => cons` when `ant` itself is proved true on EVERY state in `env`! Otherwise downgrade
+    /// `Refuted` to `Unsupported` (still fail-closed `E0411`, zero false-positive `E0414`).
+    pub pure fn finalize_implication_refutation(
+        inout self,
+        arena syntax.AstArena,
+        res AtomicCheckRes,
+        ant_eid syntax.ExprId,
+        ant_pol Bool,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if res.status.tag() != ClauseStatus.Refuted.tag() {
+            return res
+        }
+        let ant_chk = self.verify_pred_expr(
+            arena, ant_eid, ant_pol, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+        )
+        if ant_chk.status.tag() == ClauseStatus.Proved.tag() {
+            return res
+        }
+        AtomicCheckRes.unsupported("implication antecedent not proved on path: " ++ res.detail)
+    }
 }

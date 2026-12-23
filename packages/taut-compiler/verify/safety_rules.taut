@@ -112,8 +112,9 @@ pub record GateVarWitness {
 }
 
 pub record GhostVarEntry {
-    pub name     Text
-    pub is_ghost Bool
+    pub name         Text
+    pub is_ghost     Bool
+    pub is_lin_ghost Bool
 }
 
 pub record SafetyEnv {
@@ -277,7 +278,23 @@ impl SafetyEnv {
     }
 
     pub pure fn set_ghost_var(inout self, name Text, is_ghost Bool) {
-        self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost })
+        self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost, is_lin_ghost = false })
+    }
+
+    pub pure fn set_ghost_var_ex(inout self, name Text, is_ghost Bool, is_lin_ghost Bool) {
+        self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost, is_lin_ghost = is_lin_ghost })
+    }
+
+    pub pure fn is_lin_ghost_var(self, name Text) Bool {
+        var i = len(self.ghosts)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.ghosts[idx].name == name {
+                return self.ghosts[idx].is_lin_ghost
+            }
+            i = idx
+        }
+        false
     }
 
     pub pure fn is_ghost_var(self, name Text) Bool {
@@ -310,12 +327,13 @@ impl SafetyEnv {
 // ============================================================================
 
 pub record SafetyChecker {
-    pub diagnostics       List[Diag]
-    pub gates             List[GateDeclMeta]
-    pub sinks             List[SinkReqMeta]
-    pub gate_minted_types List[Text]
-    pub unauth_minters    List[UnauthMinterEntry]
-    pub mc_invariants     List[Text]
+    pub diagnostics             List[Diag]
+    pub gates                   List[GateDeclMeta]
+    pub sinks                   List[SinkReqMeta]
+    pub gate_minted_types       List[Text]
+    pub unauth_minters          List[UnauthMinterEntry]
+    pub mc_invariants           List[Text]
+    pub active_ret_is_lin_ghost Bool
 }
 
 impl SafetyChecker {
@@ -327,6 +345,100 @@ impl SafetyChecker {
             gate_minted_types = []
             unauth_minters = []
             mc_invariants = []
+            active_ret_is_lin_ghost = false
+        }
+    }
+
+    /// True iff `id` resolves to a zero-byte `@linear ghost record` typestate capability token (`D-62`/`DEF-242`).
+    pub pure fn is_linear_ghost_record(self, id SemTypeId, types TypeTable) Bool {
+        let t = types.get(id)
+        if t.kind.tag() == TyKind.TyRecord.tag() {
+            match types.find_record(t.name) {
+                Some(r) => { return r.is_linear && r.is_ghost }
+                None => {}
+            }
+        }
+        false
+    }
+
+    pub pure fn is_linear_ghost_record_name(self, name Text, types TypeTable) Bool {
+        if name.is_empty() {
+            return false
+        }
+        match types.find_record(name) {
+            Some(r) => r.is_linear && r.is_ghost
+            None => false
+        }
+    }
+
+    /// True ONLY when `eid` denotes a WHOLE `@linear ghost record` token (never a field read like
+    /// `tok.pending` or `tok.seq`, never a non-linear `ghost record`, never a `ghost fn` call).
+    pub pure fn expr_is_linear_ghost_token(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        hir VerifiedHir,
+        env SafetyEnv
+    ) Bool {
+        let types = hir.types
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return false }
+        }
+        match en.kind {
+            syntax.ExprKind.ExIdent => env.is_lin_ghost_var(en.text)
+            syntax.ExprKind.ExRecordLit => self.is_linear_ghost_record_name(en.text, types)
+            syntax.ExprKind.ExCall => {
+                let cname = self.expr_root_ident(arena, en.lhs)
+                match types.find_fn(cname) {
+                    Some(fs) => !fs.is_ghost && self.is_linear_ghost_record(fs.ret_ty, types)
+                    None => self.is_linear_ghost_record(hir.expr_ty(eid), types)
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                if self.is_linear_ghost_record(hir.expr_ty(eid), types) {
+                    return true
+                }
+                let rty_id = hir.expr_ty(en.lhs)
+                var owner = types.get(rty_id).name
+                if owner.is_empty() {
+                    let rn = self.expr_direct_ident(arena, en.lhs)
+                    if !rn.is_empty() {
+                        let li = env.find_linear_idx(rn)
+                        if li >= 0 && li < len(env.linears) {
+                            owner = env.linears[li].ty_name
+                        }
+                    }
+                }
+                if !owner.is_empty() {
+                    match types.find_method(owner, en.text) {
+                        Some(m) => {
+                            let m_ghost = match arena_get_decl(arena, m.decl_id) {
+                                Some(md) => md.is_ghost
+                                None => false
+                            }
+                            return !m_ghost && self.is_linear_ghost_record(m.ret_ty, types)
+                        }
+                        None => {}
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock => {
+                self.is_linear_ghost_record(hir.expr_ty(eid), types)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
         }
     }
 

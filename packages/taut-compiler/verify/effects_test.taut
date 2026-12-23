@@ -1119,3 +1119,226 @@ fn test_codex_432_r3_all_6_structural_fixes() {
     )
     testing.assert_true(!r_esc_neg.ok && r_esc_neg.has_code(DiagCode.E0622), "known callee store_cb(g) that escapes cb into record must fail closed")
 }
+
+@test
+fn test_def240_raw_atomic_intrinsics_no_heap_and_negative_controls() {
+    // POS: OS kernel `@mem.no_heap` methods calling raw hardware atomics & fences (direct + transitive)
+    let pos_src = """
+pub type ArenaPtr = MutPtr[UInt64]
+impl ArenaPtr {
+    @mem.no_heap
+    pub fn load_acq(self, idx Int) UInt64 {
+        unsafe {
+            let p = self.raw().as(MutPtr[Int])
+            let raw = atomic_load_raw(p, 1)
+            raw.wrapping_as(UInt64)
+        }
+    }
+    @mem.no_heap
+    pub fn store_rel(self, val UInt64) {
+        unsafe {
+            let p = self.raw().as(MutPtr[Int])
+            discard atomic_store_raw(p, val.wrapping_as(Int), 2)
+        }
+    }
+    @mem.no_heap
+    pub fn cas_acq_rel(self, expected UInt64, desired UInt64) Bool {
+        unsafe {
+            let p = self.raw().as(MutPtr[Int])
+            atomic_cas_raw(p, expected.wrapping_as(Int), desired.wrapping_as(Int), 3, 1)
+        }
+    }
+    @mem.no_heap
+    pub fn rmw_and_fence(self, delta Int) Int {
+        unsafe {
+            let p = self.raw().as(MutPtr[Int])
+            let a = atomic_fetch_add_raw(p, delta, 4)
+            let b = atomic_fetch_sub_raw(p, delta, 4)
+            let c = atomic_xchg_raw(p, a, 4)
+            let d = atomic_cas_val_raw(p, c, b, 4, 4)
+            atomic_fence(4)
+            d
+        }
+    }
+    @mem.no_heap
+    pub fn transitive_caller(self, v UInt64) Bool {
+        self.store_rel(v)
+        let cur = self.load_acq(0)
+        self.cas_acq_rel(cur, v)
+    }
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(!r_pos.has_code(DiagCode.E0701), "DEF-240 POS: raw atomic intrinsics & atomic_fence MUST NOT trigger E0701: " ++ PureVerifier.format_human(r_pos))
+
+    // NEG 1: heap-allocating `atomic_new(0)` inside `@mem.no_heap` MUST still fail closed with E0701!
+    let neg_atomic_new = """
+@mem.no_heap
+pub fn bad_atomic_new() Int {
+    let a = atomic_new(0)
+    discard a
+    0
+}
+"""
+    let r_an = PureVerifier.check_source(neg_atomic_new, false)
+    testing.assert_true(!r_an.ok && r_an.has_code(DiagCode.E0701), "DEF-240 NEG 1: atomic_new inside @mem.no_heap MUST fail closed with E0701")
+
+    // NEG 2: combining raw atomic intrinsic with genuine heap allocation inside `@mem.no_heap` MUST fail E0701!
+    let neg_mixed = """
+@mem.no_heap
+pub fn bad_mixed_alloc(p MutPtr[Int]) Int {
+    let xs = [1, 2, 3]
+    unsafe { atomic_fence(4); atomic_load_raw(p, 1) + len(xs) }
+}
+"""
+    let r_mx = PureVerifier.check_source(neg_mixed, false)
+    testing.assert_true(!r_mx.ok && r_mx.has_code(DiagCode.E0701), "DEF-240 NEG 2: genuine heap allocation alongside atomic_load_raw MUST still fail E0701")
+
+    // NEG 3: user-declared `extern "C" fn atomic_load_raw(...)` MUST stay fail-closed (never bypassed by whitelist)!
+    let neg_ext = """
+extern "C" {
+    fn atomic_load_raw(p Int, ord Int) Int
+}
+@mem.no_heap
+pub fn bad_extern_shadow(p Int) Int {
+    atomic_load_raw(p, 1)
+}
+"""
+    let r_ex = PureVerifier.check_source(neg_ext, false)
+    testing.assert_true(!r_ex.ok && r_ex.has_code(DiagCode.E0701), "DEF-240 NEG 3: extern C declaration shadowing atomic_load_raw MUST fail closed with E0701")
+}
+
+@test
+fn test_def241_generic_trait_bound_no_heap_propagation_and_negative_controls() {
+    // POS 1: trait method `@mem.no_heap` propagates cleanly to bounded generic `[C Console]` & transitive callers
+    let pos_src = """
+pub trait Console {
+    @mem.no_heap
+    fn put_byte(self, b UInt8) Bool
+}
+pub trait RichConsole : Console {
+    @mem.no_heap
+    fn flush(self)
+}
+pub trait CopyMark {}
+pub type DummyUart = USize
+impl DummyUart {
+    @mem.no_heap
+    pub fn put_byte(self, b UInt8) Bool {
+        unsafe { atomic_fence(4) }
+        b != 0u8
+    }
+}
+impl Console for DummyUart {}
+
+@mem.no_heap
+pub fn console_try_puts[C Console](con C, b UInt8) Bool {
+    con.put_byte(b)
+}
+@mem.no_heap
+pub fn console_puts[C Console](con C, b UInt8) {
+    discard console_try_puts(con, b)
+}
+@mem.no_heap
+pub fn console_put_nl[C Console](con C) {
+    discard con.put_byte(10u8)
+}
+@mem.no_heap
+pub fn console_multi_bound[C CopyMark + Console](con C, b UInt8) Bool {
+    con.put_byte(b)
+}
+@mem.no_heap
+pub fn console_supertrait[C RichConsole](con C, b UInt8) Bool {
+    con.flush()
+    con.put_byte(b)
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok && !r_pos.has_code(DiagCode.E0701), "DEF-241 POS 1: @mem.no_heap trait methods must propagate to [C Console], multi-bounds & supertraits: " ++ PureVerifier.format_human(r_pos))
+
+    // POS 2: `@mem.no_heap` + `@verify.checkfree` + `pure` on trait method
+    let pos_cf = """
+pub trait FastPort {
+    @mem.no_heap
+    @verify.checkfree
+    pure fn send(self, b UInt8) Bool
+}
+@mem.no_heap
+@verify.checkfree
+pub pure fn send_fast[P FastPort](p P, b UInt8) Bool {
+    p.send(b)
+}
+"""
+    let r_pcf = PureVerifier.check_source(pos_cf, false)
+    testing.assert_true(r_pcf.ok, "DEF-241 POS 2: @mem.no_heap + @verify.checkfree + pure trait method must pass: " ++ PureVerifier.format_human(r_pcf))
+
+    // NEG 1: trait method WITHOUT `@mem.no_heap` MUST fail closed with E0701 even if impl in scope is heap-free!
+    let neg_no_ann = """
+pub trait AllocConsole {
+    fn put_byte(self, b UInt8) Bool
+}
+pub record QuietUart { pub id Int }
+impl AllocConsole for QuietUart {
+    pub fn put_byte(self, b UInt8) Bool { b != 0u8 }
+}
+@mem.no_heap
+pub fn bad_puts[C AllocConsole](con C, b UInt8) Bool {
+    con.put_byte(b)
+}
+"""
+    let r_n1 = PureVerifier.check_source(neg_no_ann, false)
+    testing.assert_true(!r_n1.ok && r_n1.has_code(DiagCode.E0701), "DEF-241 NEG 1: trait method without @mem.no_heap MUST fail closed with E0701")
+
+    // NEG 2: trait method with `@mem.no_heap` but WITHOUT `@verify.checkfree` MUST fail E0622 in `@verify.checkfree` caller!
+    let neg_no_cf = """
+pub trait Console {
+    @mem.no_heap
+    fn put_byte(self, b UInt8) Bool
+}
+@verify.checkfree
+pub fn bad_cf_puts[C Console](con C, b UInt8) Bool {
+    con.put_byte(b)
+}
+"""
+    let r_n2 = PureVerifier.check_source(neg_no_cf, false)
+    testing.assert_true(!r_n2.ok && r_n2.has_code(DiagCode.E0622), "DEF-241 NEG 2: trait method without @verify.checkfree MUST fail closed with E0622")
+
+    // NEG 3: generic type param `C` shadowing unrelated global record `C` MUST use bound `AllocConsole` and fail E0701!
+    let neg_shadow = """
+pub trait AllocConsole {
+    fn put_byte(self, b UInt8) Bool
+}
+pub record C { pub x Int }
+impl C {
+    @mem.no_heap
+    pub fn put_byte(self, b UInt8) Bool { true }
+}
+@mem.no_heap
+pub fn bad_shadow[C AllocConsole](con C, b UInt8) Bool {
+    con.put_byte(b)
+}
+"""
+    let r_n3 = PureVerifier.check_source(neg_shadow, false)
+    testing.assert_true(!r_n3.ok && r_n3.has_code(DiagCode.E0701), "DEF-241 NEG 3: generic param C MUST shadow global record C and fail E0701")
+
+    // NEG 4: concrete impl violating trait `@mem.no_heap` MUST still fail E0701!
+    let neg_impl = """
+pub trait Console {
+    @mem.no_heap
+    fn put_byte(self, b UInt8) Bool
+}
+pub record LeakyUart { pub id Int }
+impl Console for LeakyUart {
+    pub fn put_byte(self, b UInt8) Bool {
+        let xs = [b]
+        len(xs) > 0
+    }
+}
+@mem.no_heap
+pub fn use_con[C Console](con C, b UInt8) Bool {
+    con.put_byte(b)
+}
+"""
+    let r_n4 = PureVerifier.check_source(neg_impl, false)
+    testing.assert_true(!r_n4.ok && r_n4.has_code(DiagCode.E0701), "DEF-241 NEG 4: leaky impl Console MUST fail E0701")
+}

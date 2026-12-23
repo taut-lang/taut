@@ -1298,7 +1298,8 @@ impl ProofCoverageReporter {
                     th,
                     d.name
                 ) {
-                    Ok((_, sha, strength)) => if vs.bad_cl > 0 { m.gap(CoverageGapReason.UnprovedObligation, "Taut contract refuted/unproved despite external Lean pin") } else { m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")") }
+                    Ok((_, sha, strength)) => if vs.refuted_cl > 0
+                        || vs.has_refuted_diag { m.gap(CoverageGapReason.UnprovedObligation, "Taut contract refuted despite external Lean pin") } else if vs.has_hard_safety_diag { m.gap(CoverageGapReason.UnprovedObligation, "hard safety violation (no_heap/ghost/linear/gate) despite external Lean pin") } else { m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")") }
                     Err(e) => m.gap(CoverageGapReason.BrokenExternalLeanPin, e)
                 }
             }

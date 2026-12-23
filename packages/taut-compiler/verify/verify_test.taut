@@ -4898,3 +4898,270 @@ pub fn test_v08_rc2_embed_l0_bounds_and_fail_closed_path_audit() {
     let r_oob = PureVerifier.check_source_with_options(oob_src, opts)
     testing.assert_true(!r_oob.ok, "NEG: index < 80 on 72-byte @embed blob MUST fail bounds check")
 }
+
+@test
+pub fn test_def242_linear_ghost_record_tokens_and_e0703_negative_controls() {
+    // POS: Full OS-kernel `@linear pub ghost record` lifecycle (gate-mint, return, inout update,
+    // by-value handoff, transition returning another `@linear ghost record`, and Unit consume).
+    let pos_src = """
+@ffi.repr(C)
+@linear
+pub ghost record IrqAckObligation {
+    pub seq UInt64
+    pending Bool
+}
+impl IrqAckObligation {
+    @mem.consume
+    @mem.no_heap
+    pub pure fn release_unfired(self) {}
+    @mem.consume
+    @mem.no_heap
+    pub pure fn consume_acked(self) {}
+}
+
+@ffi.repr(C)
+@linear
+pub ghost record TlbShootdownToken {
+    pub gen      UInt64
+    pending_mask UInt64
+    active       Bool
+}
+impl TlbShootdownToken {
+    @mem.consume
+    @mem.no_heap
+    pub pure fn consume_done(self) {}
+}
+
+@ffi.repr(C)
+@linear
+pub ghost record RingClaimTicket {
+    pub pos UInt64
+    issued  Bool
+}
+@ffi.repr(C)
+@linear
+pub ghost record WrittenReservation {
+    pub pos   UInt64
+    published Bool
+}
+impl WrittenReservation {
+    @mem.consume
+    @mem.no_heap
+    pub pure fn finish(self) {}
+}
+impl RingClaimTicket {
+    @mem.consume
+    @mem.no_heap
+    pub fn write_and_publish(self, flag Bool) WrittenReservation {
+        if flag {
+            WrittenReservation { pos = 1u64, published = true }
+        } else {
+            WrittenReservation { pos = 1u64, published = false }
+        }
+    }
+}
+
+pub type KernelTbl = Int
+impl KernelTbl {
+    @verify.gate
+    @mem.no_heap
+    pub fn irq_raise(self, seq UInt64) IrqAckObligation {
+        IrqAckObligation { seq = seq, pending = seq > 0u64 }
+    }
+    @mem.consume
+    @mem.no_heap
+    pub fn irq_ack(self, ob IrqAckObligation) Int {
+        ob.consume_acked()
+        0
+    }
+    @verify.gate
+    @mem.no_heap
+    pub fn begin_tlb(self, gen UInt64) TlbShootdownToken {
+        TlbShootdownToken { gen = gen, pending_mask = 3u64, active = true }
+    }
+    @mem.no_heap
+    pub fn ack_tlb(self, inout tok TlbShootdownToken) Int {
+        tok = TlbShootdownToken { gen = 1u64, pending_mask = 0u64, active = true }
+        0
+    }
+    @mem.consume
+    @mem.no_heap
+    pub fn reclaim_tlb(self, tok TlbShootdownToken) Int {
+        tok.consume_done()
+        0
+    }
+    @verify.gate
+    @mem.no_heap
+    pub fn claim_ring(self) RingClaimTicket {
+        RingClaimTicket { pos = 0u64, issued = true }
+    }
+}
+
+pub fn kernel_flow(tbl KernelTbl, flag Bool) Int {
+    let ob = tbl.irq_raise(1u64)
+    let r1 = tbl.irq_ack(ob)
+    var tok = tbl.begin_tlb(1u64)
+    discard tbl.ack_tlb(tok)
+    let r2 = tbl.reclaim_tlb(tok)
+    let claim = tbl.claim_ring()
+    let wr = claim.write_and_publish(flag)
+    wr.finish()
+    r1 + r2
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok && !r_pos.has_code(DiagCode.E0703) && !r_pos.has_code(DiagCode.E0821), "DEF-242 POS: @linear ghost record lifecycle must pass with 0 E0703/E0821: " ++ PureVerifier.format_human(r_pos))
+
+    // NEG 1: Reading a field of a `@linear ghost record` into a runtime binding/return -> MUST fail E0703!
+    let neg_fld_leak = """
+@linear
+pub ghost record Tok { pub seq Int, pending Bool }
+impl Tok {
+    @mem.consume
+    pub pure fn done(self) {}
+}
+pub fn bad_read_field(tok Tok) Int {
+    let x = tok.seq
+    tok.done()
+    x
+}
+"""
+    let r_n1 = PureVerifier.check_source(neg_fld_leak, false)
+    testing.assert_true(!r_n1.ok && r_n1.has_code(DiagCode.E0703), "DEF-242 NEG 1: reading @linear ghost record field into runtime binding MUST fail E0703")
+
+    // NEG 2: Branching on a `@linear ghost record` field in runtime `if` -> MUST fail E0703!
+    let neg_branch = """
+@linear
+pub ghost record Tok { pub seq Int, pending Bool }
+impl Tok {
+    @mem.consume
+    pub pure fn done(self) {}
+}
+pub fn bad_branch(tok Tok) Int {
+    let r = if tok.pending { 1 } else { 0 }
+    tok.done()
+    r
+}
+"""
+    let r_n2 = PureVerifier.check_source(neg_branch, false)
+    testing.assert_true(!r_n2.ok && r_n2.has_code(DiagCode.E0703), "DEF-242 NEG 2: branching on @linear ghost record field MUST fail E0703")
+
+    // NEG 3: Method on `@linear ghost record` returning field value as runtime Int -> MUST fail E0703!
+    let neg_method_leak = """
+@linear
+pub ghost record Tok { pub secret Int }
+impl Tok {
+    @mem.consume
+    pub fn leak(self) Int { self.secret }
+}
+pub fn call_leak(t Tok) Int { t.leak() }
+"""
+    let r_n3 = PureVerifier.check_source(neg_method_leak, false)
+    testing.assert_true(!r_n3.ok && r_n3.has_code(DiagCode.E0703), "DEF-242 NEG 3: @linear ghost record method leaking field to runtime Int MUST fail E0703")
+
+    // NEG 4: Ordinary NON-linear `ghost record` in runtime function -> MUST STILL fail E0703!
+    let neg_nonlin = """
+pub ghost record PlainGhost { pub x Int }
+pub fn bad_plain_ghost() PlainGhost {
+    PlainGhost { x = 1 }
+}
+"""
+    let r_n4 = PureVerifier.check_source(neg_nonlin, false)
+    testing.assert_true(!r_n4.ok && r_n4.has_code(DiagCode.E0703), "DEF-242 NEG 4: non-linear ghost record returned from runtime fn MUST fail E0703")
+
+    // NEG 5: Unconsumed `@linear ghost record` -> MUST STILL fail E0821!
+    let neg_unconsumed = """
+@linear
+pub ghost record Tok { pub seq Int }
+@verify.gate
+pub fn mint_tok(s Int) Tok { Tok { seq = s } }
+pub fn drop_tok() Int {
+    let t = mint_tok(1)
+    0
+}
+"""
+    let r_n5 = PureVerifier.check_source(neg_unconsumed, false)
+    testing.assert_true(!r_n5.ok && r_n5.has_code(DiagCode.E0821), "DEF-242 NEG 5: unconsumed @linear ghost record MUST still fail E0821")
+
+    // NEG 6: Forging gate-governed `@linear ghost record` outside `@verify.gate` -> MUST STILL fail E0823!
+    let neg_forge = """
+@linear
+pub ghost record Tok { pub seq Int }
+@verify.gate
+pub fn mint_tok(s Int) Tok { Tok { seq = s } }
+pub fn forge_tok() Tok { Tok { seq = 99 } }
+"""
+    let r_n6 = PureVerifier.check_source(neg_forge, false)
+    testing.assert_true(!r_n6.ok && r_n6.has_code(DiagCode.E0823), "DEF-242 NEG 6: forging gate-governed @linear ghost record outside gate MUST still fail E0823")
+}
+
+@test
+pub fn test_def243_implication_no_false_e0414_and_genuine_refutation_controls() {
+    // POS: Valid modular wrap & helper-call implication contracts (mirroring keel/core
+    // `ring_count_raw`, `ticket_lock_acquire_step`, `tlb_shootdown_begin`): L0 MUST NOT emit
+    // false-positive E0414 (clauses_refuted == 0; unproved nonlinear clauses stay E0411 Unsupported!).
+    let pos_src = """
+pub const RING_POS_MAX UInt64 = 0xFFFFFFFFu64
+pub const RING_POS_MOD UInt64 = 0x100000000u64
+
+pub pure fn ring_count_raw(head UInt64, tail UInt64) UInt64
+    ensures (head > RING_POS_MAX || tail > RING_POS_MAX) => result == 17u64
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail >= head && (tail - head) <= 16u64) => result == (tail - head)
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail >= head && (tail - head) > 16u64) => result == 17u64
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail < head && ((RING_POS_MOD - head) + tail) <= 16u64) => result == ((RING_POS_MOD - head) + tail)
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail < head && ((RING_POS_MOD - head) + tail) > 16u64) => result == 17u64
+{
+    if head > RING_POS_MAX {
+        17u64
+    } else if tail > RING_POS_MAX {
+        17u64
+    } else {
+        let rem = RING_POS_MOD - head
+        let sum = rem + tail
+        let d = if sum >= RING_POS_MOD { sum - RING_POS_MOD } else { sum }
+        if d <= 16u64 { d } else { 17u64 }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum AcquireAct { Reject = 0, EnterNow = 1, SpinWait = 2 }
+
+pub pure fn acquire_step(serving UInt64, next_t UInt64) AcquireAct
+    ensures (serving > RING_POS_MAX || next_t > RING_POS_MAX || ring_count_raw(serving, next_t) >= 8u64) => result == AcquireAct.Reject
+    ensures (serving <= RING_POS_MAX && next_t <= RING_POS_MAX && ring_count_raw(serving, next_t) == 0u64) => result == AcquireAct.EnterNow
+    ensures (serving <= RING_POS_MAX && next_t <= RING_POS_MAX && ring_count_raw(serving, next_t) > 0u64 && ring_count_raw(serving, next_t) < 8u64) => result == AcquireAct.SpinWait
+{
+    if serving > RING_POS_MAX || next_t > RING_POS_MAX {
+        AcquireAct.Reject
+    } else {
+        let w = ring_count_raw(serving, next_t)
+        if w == 0u64 { AcquireAct.EnterNow } else if w < 8u64 { AcquireAct.SpinWait } else { AcquireAct.Reject }
+    }
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(!r_pos.has_code(DiagCode.E0414) && r_pos.clauses_refuted == 0, "DEF-243 POS: valid modular/helper implication contracts MUST NOT falsely emit E0414: " ++ PureVerifier.format_human(r_pos))
+
+    // NEG 1: Branch where antecedent IS proved (`x > 0`) and consequent IS false (`2 == 1`) -> MUST fail E0414!
+    let neg_branch = """
+pub pure fn bad_imp_branch(x Int) Int
+    ensures x > 0 => result == 1
+{
+    if x > 0 { 2 } else { 1 }
+}
+"""
+    let r_nb = PureVerifier.check_source(neg_branch, false)
+    testing.assert_true(!r_nb.ok && r_nb.has_code(DiagCode.E0414) && r_nb.clauses_refuted >= 1, "DEF-243 NEG 1: genuinely violated implication on proved branch MUST still fail E0414")
+
+    // NEG 2: Straight-line broken implication caught by concrete counterexample (`ExImplies` in `eval_conc_bool`) -> MUST fail E0414!
+    let neg_straight = """
+pub pure fn bad_imp_straight(x Int) Int
+    ensures x > 0 => result == 1
+{
+    2
+}
+"""
+    let r_ns = PureVerifier.check_source(neg_straight, false)
+    testing.assert_true(!r_ns.ok && r_ns.has_code(DiagCode.E0414) && r_ns.clauses_refuted >= 1, "DEF-243 NEG 2: straight-line violated implication MUST still fail E0414 via concrete counterexample")
+}

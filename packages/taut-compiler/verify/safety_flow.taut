@@ -40,6 +40,10 @@ impl SafetyChecker {
             None => {}
         }
 
+        let prev_ret_lg = self.active_ret_is_lin_ghost
+        let fn_ret_ty = self.lookup_ast_ty(arena, d.ret_ty, types)
+        self.active_ret_is_lin_ghost = self.is_linear_ghost_record(fn_ret_ty, types)
+
         // Seed parameters (linear parameters start LinLive unless inout, @mem.consume, @mem.borrow, or own `impl T` method)
         var pi = 0
         while pi < len(d.params) {
@@ -58,12 +62,14 @@ impl SafetyChecker {
                     env.bind_linear(p.name, lname, 0, false, false, p.span)
                 }
             }
+            let p_lin_ghost = self.is_linear_ghost_record(pty_id, types)
             let p_ghost = in_ghost_fn || types.is_ghost_type(pty_id)
-            env.set_ghost_var(p.name, p_ghost)
+            env.set_ghost_var_ex(p.name, p_ghost, p_lin_ghost)
             pi = v_inc(pi)
         }
 
         self.check_stmts(arena, d.body, hir, env, is_gate_fn, is_test_fn, has_prereq_linear, in_ghost_fn, 0, 0)
+        self.active_ret_is_lin_ghost = prev_ret_lg
 
         // Check all linear bindings are consumed on normal exit
         if !env.diverged {
@@ -160,8 +166,11 @@ impl SafetyChecker {
                 has_prereq_linear, in_ghost, loop_depth, true, v_inc(depth)
             )
             let ann_ty = self.lookup_ast_ty(arena, sn.ty, types)
+            let init_is_lin_ghost = self.expr_is_linear_ghost_token(arena, sn.expr, hir, env)
+            let ann_is_lin_ghost = self.is_linear_ghost_record(ann_ty, types)
             let var_is_ghost = in_ghost || types.is_ghost_type(ann_ty)
-            if !ghost_flow_allowed(var_is_ghost, init_is_ghost) {
+            let allow_lin_ghost_bind = init_is_lin_ghost && (!sn.ty.is_some() || ann_is_lin_ghost)
+            if !allow_lin_ghost_bind && !ghost_flow_allowed(var_is_ghost, init_is_ghost) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost value cannot flow into runtime binding `" ++ sn.name ++ "`",
@@ -170,14 +179,17 @@ impl SafetyChecker {
                 )
             }
             if !sn.name.is_empty() {
-                env.set_ghost_var(sn.name, var_is_ghost || init_is_ghost)
+                env.set_ghost_var_ex(sn.name, var_is_ghost || init_is_ghost, ann_is_lin_ghost || init_is_lin_ghost)
                 // Track gate witness if init is a direct `@verify.gate` call
                 let gate_src = self.expr_direct_gate_name(arena, sn.expr)
                 if !gate_src.is_empty() && !in_ghost {
                     env.set_gate_var(sn.name, gate_src)
                 }
                 // Track `@linear` binding & provenance (`minted_local` / `minted_unauth`)
-                let lin_ty = self.expr_linear_type(arena, sn.expr, ann_ty, types)
+                var lin_ty = self.expr_linear_type(arena, sn.expr, ann_ty, types)
+                if lin_ty.is_empty() && types.is_linear_type(hir.expr_ty(sn.expr)) {
+                    lin_ty = self.extract_linear_record_name(types.get(hir.expr_ty(sn.expr)), types)
+                }
                 if !lin_ty.is_empty() {
                     let is_direct_lit = self.expr_is_linear_lit(arena, sn.expr, lin_ty)
                     let unauth_src = self.expr_direct_unauth_minter(arena, sn.expr)
@@ -227,7 +239,9 @@ impl SafetyChecker {
                 arena, sn.expr, hir, env, is_gate_fn, is_test_fn,
                 has_prereq_linear, in_ghost, loop_depth, true, v_inc(depth)
             )
-            if !ghost_flow_allowed(in_ghost, rv_ghost) {
+            let ret_lin_ghost_ok = self.active_ret_is_lin_ghost
+                && self.expr_is_linear_ghost_token(arena, sn.expr, hir, env)
+            if !ret_lin_ghost_ok && !ghost_flow_allowed(in_ghost, rv_ghost) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost value cannot be returned from non-ghost function",
@@ -305,7 +319,9 @@ impl SafetyChecker {
                 arena, sn.expr, hir, env, is_gate_fn, is_test_fn,
                 has_prereq_linear, in_ghost, loop_depth, is_tail, v_inc(depth)
             )
-            if is_tail && !ghost_flow_allowed(in_ghost, eg) {
+            let tail_lin_ghost_ok = self.active_ret_is_lin_ghost
+                && self.expr_is_linear_ghost_token(arena, sn.expr, hir, env)
+            if is_tail && !tail_lin_ghost_ok && !ghost_flow_allowed(in_ghost, eg) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost expression cannot be the runtime return value of a non-ghost function",
@@ -378,7 +394,7 @@ impl SafetyChecker {
                     var ai = 0
                     while ai < len(en.args) {
                         let fld_is_ghost = match rec_opt {
-                            Some(r) => !en.rhs.is_some() && ai < len(r.fields) && r.fields[ai].is_ghost
+                            Some(r) => r.is_ghost || (!en.rhs.is_some() && ai < len(r.fields) && r.fields[ai].is_ghost)
                             None => false
                         }
                         let fg = self.check_expr(
@@ -682,7 +698,13 @@ impl SafetyChecker {
                     self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, false, en.span)
                 }
             }
-            if !ghost_flow_allowed(in_ghost || callee_is_ghost, ag) {
+            let arg_lin_ghost_ok = self.expr_is_linear_ghost_token(arena, aid, hir, env)
+                && match callee_sig {
+                Some(fs) => !fs.is_ghost && ai < len(fs.param_tys)
+                    && self.is_linear_ghost_record(fs.param_tys[ai], types)
+                None => false
+            }
+            if !arg_lin_ghost_ok && !ghost_flow_allowed(in_ghost || callee_is_ghost, ag) {
                 self.add_diag(
                     DiagCode.E0703,
                     "ghost argument passed to non-ghost function `" ++ callee_name ++ "`",
@@ -692,7 +714,10 @@ impl SafetyChecker {
             }
             ai = v_inc(ai)
         }
-        callee_is_ghost
+        callee_is_ghost || match callee_sig {
+            Some(fs) => types.is_ghost_type(fs.ret_ty)
+            None => false
+        }
     }
 
     pure fn check_method_call_expr(
@@ -710,7 +735,7 @@ impl SafetyChecker {
     ) Bool {
         let types = hir.types
         // Check receiver expression BEFORE consuming `self`
-        var any_g = self.check_expr(
+        let recv_g = self.check_expr(
             arena,
             en.lhs,
             hir,
@@ -724,10 +749,12 @@ impl SafetyChecker {
             v_inc(depth)
         )
         let recv_name = self.expr_direct_ident(arena, en.lhs)
+        var recv_owner = types.get(hir.expr_ty(en.lhs)).name
         if !recv_name.is_empty() {
             let lidx = env.find_linear_idx(recv_name)
             if lidx >= 0 && lidx < len(env.linears) {
                 let ty_name = env.linears[lidx].ty_name
+                if recv_owner.is_empty() { recv_owner = ty_name }
                 let consumes_self = match types.find_method(ty_name, en.text) {
                     Some(m) => m.has_self && !m.is_inout_self
                     None => true
@@ -737,14 +764,56 @@ impl SafetyChecker {
                 }
             }
         }
+        let m_opt = if !recv_owner.is_empty() { types.find_method(recv_owner, en.text) } else { None }
+        let m_is_ghost = match m_opt {
+            Some(m) => match arena_get_decl(arena, m.decl_id) {
+                Some(md) => md.is_ghost
+                None => false
+            }
+            None => false
+        }
+        // D-62 / DEF-242: Whole `@linear ghost record` tokens may invoke non-ghost Unit/token
+        // transition methods (0-byte erased), while field reads & non-linear ghosts STILL fail E0703!
+        let recv_is_lin_ghost = self.expr_is_linear_ghost_token(arena, en.lhs, hir, env)
+        let recv_lin_ghost_method_ok = recv_is_lin_ghost && match m_opt {
+            Some(m) => !m_is_ghost && (types.get(m.ret_ty).kind.tag() == TyKind.TyUnit.tag()
+                || self.is_linear_ghost_record(m.ret_ty, types))
+            None => false
+        }
+        var bad_g = (recv_g && !recv_lin_ghost_method_ok) || m_is_ghost
         var ai = 0
         while ai < len(en.args) {
             let aid = en.args[ai]
-            if self.check_expr(arena, aid, hir, env, is_gate_fn, is_test_fn, has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)) {
-                any_g = true
+            let ag = self.check_expr(
+                arena, aid, hir, env, is_gate_fn, is_test_fn,
+                has_prereq_linear, in_ghost || m_is_ghost, loop_depth, false, v_inc(depth)
+            )
+            if ag {
+                let arg_lin_ghost_ok = self.expr_is_linear_ghost_token(arena, aid, hir, env)
+                    && match m_opt {
+                    Some(m) => {
+                        let pidx = if m.has_self { v_inc(ai) } else { ai }
+                        !m_is_ghost && pidx < len(m.param_tys)
+                            && self.is_linear_ghost_record(m.param_tys[pidx], types)
+                    }
+                    None => false
+                }
+                if !arg_lin_ghost_ok {
+                    bad_g = true
+                }
+            }
+            let arg_is_inout = match m_opt {
+                Some(m) => match arena_get_decl(arena, m.decl_id) {
+                    Some(md) => {
+                        let pidx = if m.has_self { v_inc(ai) } else { ai }
+                        pidx < len(md.params) && md.params[pidx].is_inout
+                    }
+                    None => false
+                }
+                None => false
             }
             let arg_ident = self.expr_direct_ident(arena, aid)
-            if !arg_ident.is_empty() {
+            if !arg_ident.is_empty() && !arg_is_inout {
                 let lidx = env.find_linear_idx(arg_ident)
                 if lidx >= 0 {
                     self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, false, en.span)
@@ -752,7 +821,7 @@ impl SafetyChecker {
             }
             ai = v_inc(ai)
         }
-        if !ghost_flow_allowed(in_ghost, any_g) && recv_name != "GhostSeq" && recv_name != "GhostMap"
+        if !ghost_flow_allowed(in_ghost, bad_g) && recv_name != "GhostSeq" && recv_name != "GhostMap"
             && recv_name != "GhostSet" {
             self.add_diag(
                 DiagCode.E0703,
@@ -761,7 +830,11 @@ impl SafetyChecker {
                 en.span
             )
         }
-        any_g
+        let ret_is_ghost = match m_opt {
+            Some(m) => m_is_ghost || types.is_ghost_type(m.ret_ty)
+            None => false
+        }
+        bad_g || ret_is_ghost
     }
 
     pure fn consume_linear_slot(

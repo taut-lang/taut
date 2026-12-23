@@ -382,6 +382,15 @@ pure fn eval_conc_bool(
             None => None
         }
     }
+    if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+        let a = eval_conc_bool(arena, en.lhs, vals, v_inc(depth))
+        let b = eval_conc_bool(arena, en.rhs, vals, v_inc(depth))
+        return match a {
+            Some(false) => Some(true)
+            Some(true) => b
+            None => match b { Some(true) => Some(true), Some(false) | None => None }
+        }
+    }
     if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
         let op = en.bin_op.tag()
         if op == syntax.BinOpKind.BinAnd.tag() {

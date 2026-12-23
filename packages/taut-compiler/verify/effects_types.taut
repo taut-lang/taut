@@ -257,8 +257,9 @@ pub record FnEffectSummary {
     pub is_no_heap         Bool
     pub is_checkfree       Bool
     pub is_pure            Bool
-    pub fn_type_params     List[Text]
-    pub effect_params      List[Text]
+    pub fn_type_params       List[Text]
+    pub fn_type_param_bounds List[Text]
+    pub effect_params        List[Text]
     pub declared_effects   List[Text]
     pub all_param_names    List[Text]
     pub param_type_names   List[Text]
@@ -283,6 +284,7 @@ impl FnEffectSummary {
             is_checkfree = false
             is_pure = false
             fn_type_params = []
+            fn_type_param_bounds = []
             effect_params = []
             declared_effects = []
             all_param_names = []

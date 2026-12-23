@@ -1,0 +1,380 @@
+// packages/taut-compiler/verify/effects_bounds.taut
+// DEF-240 (zero-heap hardware atomic intrinsics), DEF-241 (generic trait-bound effect
+// propagation with supertrait closure), and type-string / builtin-head helpers for `EffectAnalyzer`.
+
+import std.text
+import taut_compiler.syntax
+
+record TraitSuperInfo {
+    trait_name Text
+    super_name Text
+}
+
+/// Zero-heap raw hardware atomic intrinsics & memory barriers (`DEF-240`).
+/// NOTE: `atomic_new` allocates a heap `AtomicInt` box and MUST NEVER be listed here!
+/// OS-blocking futex syscalls (`atomic_wait32`/`atomic_wait64`/`atomic_notify`) are also excluded.
+pure fn effect_is_zero_heap_atomic_intrinsic(cname Text) Bool {
+    cname.match(
+        "atomic_load_raw" | "atomic_store_raw" | "atomic_cas_raw" | "atomic_cas_val_raw"
+        | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw" | "atomic_fetch_and_raw"
+        | "atomic_fetch_or_raw" | "atomic_fetch_xor_raw" | "atomic_xchg_raw"
+        | "atomic_fence"
+        | "atomic_load" | "atomic_store" | "atomic_cas" | "atomic_cas_val"
+        | "atomic_fetch_add" | "atomic_fetch_sub" | "atomic_swap" | "atomic_xchg"
+    )
+}
+
+/// Extracts parallel generic bound strings aligned 1:1 with `d.type_params`.
+pure fn effect_collect_decl_tbounds(d syntax.DeclNode) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(d.type_params) {
+        out.push(extract_decl_tparam_bound(d, d.type_params[i]))
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Merges enclosing (`impl`/`trait`) and inner (`fn`) generic type parameters and their trait bounds,
+/// keeping `all_tp` and `all_tb` strictly 1:1 aligned.
+pure fn effect_merge_tparams_bounds(
+    enclosing_tp List[Text],
+    enclosing_tb List[Text],
+    d syntax.DeclNode,
+    inout all_tp List[Text],
+    inout all_tb List[Text]
+) {
+    var i = 0
+    while i < len(enclosing_tp) {
+        let tp = enclosing_tp[i]
+        let tb = if i < len(enclosing_tb) { enclosing_tb[i] } else { "" }
+        if !list_has_text(all_tp, tp) {
+            all_tp.push(tp)
+            all_tb.push(tb)
+        }
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < len(d.type_params) {
+        let tp = d.type_params[j]
+        let tb = extract_decl_tparam_bound(d, tp)
+        var existing = -1
+        var k = 0
+        while k < len(all_tp) {
+            if all_tp[k] == tp {
+                existing = k
+                break
+            }
+            k = v_inc(k)
+        }
+        if existing < 0 {
+            all_tp.push(tp)
+            all_tb.push(tb)
+        } else if !tb.is_empty() && existing < len(all_tb) {
+            all_tb[existing] = if all_tb[existing].is_empty() { tb } else { all_tb[existing] ++ " + " ++ tb }
+        }
+        j = v_inc(j)
+    }
+}
+
+/// Splits a trait bound string (`"Console + Copy"` or `"uart.Console + Eq[Int]"`) into normalized trait heads.
+pure fn effect_split_trait_bounds(raw Text) List[Text] {
+    var out List[Text] = []
+    let n = raw.len()
+    if n == 0 {
+        return out
+    }
+    var seg_start = 0
+    var bdepth = 0
+    var i = 0
+    while i <= n {
+        let at_end = i == n
+        if !at_end {
+            let ch = raw.byte_at(i)
+            if ch == b'[' {
+                bdepth = v_inc(bdepth)
+            } else if ch == b']' && bdepth > 0 {
+                bdepth = v_dec(bdepth)
+            }
+        }
+        if at_end || (bdepth == 0 && raw.byte_at(i) == b'+') {
+            if seg_start >= 0 && i >= seg_start && i <= n {
+                let seg = raw[seg_start..i].trim()
+                let head = effect_type_str_head(seg).trim()
+                if !head.is_empty() && !list_has_text(out, head) {
+                    out.push(head)
+                }
+            }
+            seg_start = v_inc(i)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn effect_short_trait_name(name Text) Text {
+    match name.rfind(".") {
+        Some(dp) => if v_inc(dp) < name.len() { name[v_inc(dp)..name.len()] } else { name }
+        None => name
+    }
+}
+
+impl EffectAnalyzer {
+    pure fn fn_tparam_bound_for(self, fn_idx Int, tp Text) Text {
+        if fn_idx < 0 || fn_idx >= len(self.summaries) || tp.is_empty() {
+            return ""
+        }
+        let s = self.summaries[fn_idx]
+        var i = 0
+        while i < len(s.fn_type_params) && i < len(s.fn_type_param_bounds) {
+            if s.fn_type_params[i] == tp {
+                return s.fn_type_param_bounds[i]
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+
+    /// Expands a type parameter's direct `+`-separated bounds through declared supertraits (bounded depth).
+    pure fn expand_bound_traits(self, raw_bounds Text) List[Text] {
+        var traits = effect_split_trait_bounds(raw_bounds)
+        var step = 0
+        while step < 8 {
+            var added = false
+            var ti = 0
+            let cur_n = len(traits)
+            while ti < cur_n && ti < len(traits) {
+                let cur = traits[ti]
+                let cur_short = effect_short_trait_name(cur)
+                var si = 0
+                while si < len(self.trait_supers) {
+                    let ts = self.trait_supers[si]
+                    if ts.trait_name == cur || ts.trait_name == cur_short {
+                        let sup_head = effect_type_str_head(ts.super_name).trim()
+                        if !sup_head.is_empty() && !list_has_text(traits, sup_head) {
+                            traits.push(sup_head)
+                            added = true
+                        }
+                    }
+                    si = v_inc(si)
+                }
+                ti = v_inc(ti)
+            }
+            if !added {
+                break
+            }
+            step = v_inc(step)
+        }
+        traits
+    }
+
+    pure fn find_trait_method_by_name(self, trait_name Text, mname Text) Option[TraitMethodInfo] {
+        match self.find_trait_method(trait_name, mname) {
+            Some(tm) => Some(tm)
+            None => {
+                let short_t = effect_short_trait_name(trait_name)
+                if short_t != trait_name {
+                    self.find_trait_method(short_t, mname)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Infers return type of `c.method(...)` when `c` has a trait-bounded generic type param `[C Trait]`.
+    pure fn lookup_tparam_bound_ret_ty(self, fn_idx Int, tp Text, mname Text) Text {
+        let raw_b = self.fn_tparam_bound_for(fn_idx, tp)
+        if raw_b.is_empty() {
+            return ""
+        }
+        let traits = self.expand_bound_traits(raw_b)
+        var i = 0
+        while i < len(traits) {
+            match self.find_trait_method_by_name(traits[i], mname) {
+                Some(tm) => {
+                    if !tm.ret_type_name.is_empty() {
+                        return tm.ret_type_name
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+
+    /// Soundly propagates trait method effect annotations (`@mem.no_heap`, `@verify.checkfree`, `pure`,
+    /// `inout` callback invalidation, and known `trait_impls` effects) onto bounded generic callers
+    /// (`fn f[C Console](c C) { c.put_byte(...) }`, `DEF-241`). Fails closed (`None`) if no bound
+    /// trait declares `mname`, and unions ALL matching traits if multiple bounds declare `mname`.
+    pure fn analyze_bounded_tparam_method_call(
+        self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        tp Text,
+        mname Text,
+        fn_idx Int,
+        has_l0 Bool,
+        in_wrapping Bool,
+        inout env EffectEnv,
+        outer_decls List[Text],
+        depth Int
+    ) Option[ExprEffectRes] {
+        let raw_b = self.fn_tparam_bound_for(fn_idx, tp)
+        if raw_b.is_empty() {
+            return None
+        }
+        let traits = self.expand_bound_traits(raw_b)
+        var res = ExprEffectRes.empty()
+        var matched = false
+        var ti = 0
+        while ti < len(traits) {
+            match self.find_trait_method_by_name(traits[ti], mname) {
+                Some(tm) => {
+                    matched = true
+                    if !tm.is_no_heap { res.mask.heap_alloc = true }
+                    if !tm.is_checkfree { res.mask.may_trap = true }
+                    if !tm.is_pure { res.mask.io = true }
+                    var ii = 0
+                    while ii < len(tm.inout_param_idxs) {
+                        let ipidx = tm.inout_param_idxs[ii]
+                        let has_self = len(tm.all_param_names) > 0 && tm.all_param_names[0] == "self"
+                        match effect_resolve_call_arg(en.args, en.arg_names, tm.all_param_names, ipidx, has_self) {
+                            Some(aeid) => {
+                                match arena_get_expr(arena, aeid) {
+                                    Some(an) => {
+                                        if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                            let cur_bid = match EffectAnalyzer.lookup_alias(env.aliases, an.text) {
+                                                Some(c) => c.binding_id
+                                                None => 0
+                                            }
+                                            env.record_outer_mutation(an.text, outer_decls)
+                                            env.record_mutated_binding(cur_bid)
+                                            var unk = LocalFnAlias.unknown(an.text)
+                                            unk.is_mut = true
+                                            unk.binding_id = cur_bid
+                                            EffectAnalyzer.set_alias(env.aliases, unk)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                        ii = v_inc(ii)
+                    }
+                    // Also union effects of any known `impl Trait for Type` / default method (mirrors `dyn Trait`)
+                    var tii = 0
+                    while tii < len(self.trait_impls) {
+                        let ti_rec = self.trait_impls[tii]
+                        if ti_rec.trait_name == tm.trait_name && ti_rec.method_name == mname {
+                            let iidx = self.find_idx(ti_rec.impl_fn_name)
+                            if iidx >= 0 && iidx < len(self.summaries) {
+                                discard res.mask.union_with(self.summaries[iidx].total_effects)
+                            }
+                        }
+                        tii = v_inc(tii)
+                    }
+                }
+                None => {}
+            }
+            ti = v_inc(ti)
+        }
+        if !matched {
+            return None
+        }
+        self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
+        Some(res)
+    }
+}
+
+// ============================================================================
+// Parameterized Type-Alias Expansion & Generic Type-String Substitution Helpers
+// ============================================================================
+
+pure fn effect_is_builtin_container_ty(ty Text) Bool {
+    ty.match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Slice"
+        | "Ptr" | "MutPtr" | "CStr" | "Span" | "MutSpan"
+        | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
+        | "Float" | "Float32" | "Float64" | "Bool" | "Char")
+}
+
+/// Returns the base type head before `[...]` (e.g. `"Box[dyn Run]"` -> `"Box"`, `"dyn Run"` -> `"dyn Run"`).
+pure fn effect_type_str_head(ty_str Text) Text {
+    if ty_str.is_empty() || ty_str == effect_unknown_alias_sentinel() || ty_str.starts_with("dyn ") {
+        return ty_str
+    }
+    let n = ty_str.len()
+    var i = 0
+    while i < n {
+        if ty_str.byte_at(i) == b'[' {
+            return ty_str[0..i]
+        }
+        i = v_inc(i)
+    }
+    ty_str
+}
+
+/// Extracts top-level comma-separated generic type arguments inside `[...]` (e.g. `"Box[dyn Run]"` -> `["dyn Run"]`).
+pure fn effect_type_str_args(ty_str Text) List[Text] {
+    var out List[Text] = []
+    let n = ty_str.len()
+    if n < 3 || ty_str.starts_with("dyn ") || ty_str == effect_unknown_alias_sentinel() {
+        return out
+    }
+    var lb = -1
+    var i = 0
+    while i < n {
+        if ty_str.byte_at(i) == b'[' {
+            lb = i
+            break
+        }
+        i = v_inc(i)
+    }
+    if lb < 0 || ty_str.byte_at(n - 1) != b']' {
+        return out
+    }
+    var start = v_inc(lb)
+    var bdepth = 0
+    var p = start
+    while p < n - 1 {
+        let ch = ty_str.byte_at(p)
+        if ch == b'[' {
+            bdepth = v_inc(bdepth)
+        } else if ch == b']' {
+            if bdepth > 0 { bdepth = v_dec(bdepth) }
+        } else if ch == b',' && bdepth == 0 {
+            if start >= 0 && start <= p && p <= n {
+                out.push(ty_str[start..p])
+            }
+            start = v_inc(p)
+        }
+        p = v_inc(p)
+    }
+    if start >= 0 && start <= n - 1 {
+        out.push(ty_str[start..n - 1])
+    }
+    out
+}
+
+pure fn effect_is_json_ty(h Text) Bool { h == "JsonValue" || h.ends_with(".JsonValue") }
+pure fn effect_is_json_method(m Text) Bool {
+    m.match("object" | "array" | "null" | "parse" | "stringify" | "get" | "get_str" | "get_int"
+        | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
+        | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
+        | "is_arr" | "is_obj" | "set" | "push" | "len" | "keys" | "has")
+}
+pure fn effect_is_text_builder_ty(h Text) Bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
+pure fn effect_is_text_builder_method(m Text) Bool {
+    m.match("new" | "with_capacity" | "push" | "push_line" | "push_int" | "push_byte"
+        | "push_char" | "finish" | "len" | "is_empty")
+}
+pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
+    (mod_nm == "sha256" && fn_nm.match("sha256_hex" | "sha256_bytes" | "sha256_text" | "hash"))
+        || (mod_nm == "crypto" && fn_nm.match(
+            "crypto_sha256_hex" | "crypto_sha256_bytes" | "crypto_bytes_to_hex" | "ct_eq"
+            | "sha256_hex" | "sha256_bytes"
+    ))
+}
