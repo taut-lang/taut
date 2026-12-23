@@ -101,8 +101,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
-      - name: Setup Prebuilt Kova Backend (Unix, for standalone Pure-Taut `tautc-pure`)
-        if: runner.os != 'Windows'
+      - name: Setup Prebuilt Kova Backend (for standalone Pure-Taut `tautc`)
         uses: ./.github/actions/setup-kova
 
       - name: Install Linux native link & packaging tools
@@ -113,7 +112,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 clang lld rpm dpkg-dev
 
-      - name: Install macOS Z3 (for Pure-Taut `tautc-pure` verification)
+      - name: Install macOS Z3 (for Pure-Taut `tautc` verification)
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -143,7 +142,8 @@ jobs:
               --cache-dir "${CACHE_DIR}" \
               --install-bin "stage0-bins/${TARGET}/taut"
             cp "stage0-bins/${TARGET}/taut" "${PKG_DIR}/bin/taut"
-            chmod +x "${PKG_DIR}/bin/taut"
+            cp "stage0-bins/${TARGET}/taut" "${PKG_DIR}/bin/tautc-stage0"
+            chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/tautc-stage0"
 
             cp -R std "${PKG_DIR}/share/taut/std"
             if [ -d api ]; then
@@ -160,15 +160,24 @@ jobs:
             if [ "${IS_NATIVE}" = "true" ]; then
               TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
               TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
-              echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
+              echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc) via Kova..."
               # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
               # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
               env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
                 ./target/release/taut build --backend kova --opt O2 \
                 packages/taut-compiler/driver/cli.taut \
-                -o "${PKG_DIR}/bin/tautc-pure"
-              chmod +x "${PKG_DIR}/bin/tautc-pure"
-              "${PKG_DIR}/bin/tautc-pure" --self-test
+                -o "${PKG_DIR}/bin/tautc"
+              chmod +x "${PKG_DIR}/bin/tautc"
+              "${PKG_DIR}/bin/tautc" --self-test
+            elif [ "${TARGET}" = "x86_64-apple-darwin" ] && [ -x "taut-${TAG}-aarch64-apple-darwin/bin/tautc" ]; then
+              echo "Cross-building standalone Pure-Taut compiler (bin/tautc) for x86_64-apple-darwin via Kova..."
+              env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+                "./taut-${TAG}-aarch64-apple-darwin/bin/tautc" build --allow-partial-coverage --opt O2 \
+                --target x86_64-macos \
+                packages/taut-compiler/driver/cli.taut \
+                -o "${PKG_DIR}/bin/tautc"
+              chmod +x "${PKG_DIR}/bin/tautc"
+              file "${PKG_DIR}/bin/tautc" | grep -q "Mach-O 64-bit executable x86_64"
             fi
 
             tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
@@ -182,9 +191,11 @@ jobs:
             done
           fi
 
-      - name: Package archive (Windows)
+      - name: Package, build Pure-Taut `tautc.exe` & smoke-test archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAUT_KOVA_JOBS: "1"
         run: |
           $ErrorActionPreference = "Stop"
           $Tag = "${{ steps.meta.outputs.tag }}"
@@ -193,6 +204,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut\packages" | Out-Null
 
           Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
+          Copy-Item "target\release\taut.exe" "$PkgDir\bin\tautc-stage0.exe"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
@@ -206,6 +218,17 @@ jobs:
             throw "missing bundled share/taut/packages/taut-kernel/main.taut"
           }
           Copy-Item "LICENSE", "README.md" "$PkgDir\"
+
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
+          Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
+          $env:TAUT_STD_DIR = (Join-Path $PWD "std")
+          & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }
+          & "$PkgDir\bin\tautc.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           & "$PkgDir\bin\taut.exe" --version
@@ -317,7 +340,7 @@ jobs:
           cat > release_notes.md <<EOF
           ## Taut ${TAG}
 
-          Multi-platform release of the **Taut** compiler toolchain (\`taut\`, Pure-Taut \`tautc-pure\`, and full \`std/\` library).
+          Multi-platform release of the **Taut** compiler toolchain (Pure-Taut \`tautc\`, frozen Stage-0 \`tautc-stage0\`, backwards-compat \`taut\`, and full \`std/\` library).
 
           ### Quick Install
           **Homebrew (macOS & Linux):**

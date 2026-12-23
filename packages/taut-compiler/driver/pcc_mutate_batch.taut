@@ -11,28 +11,262 @@ import std.os.fs
 import std.text
 import taut_compiler.loader
 import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
 
-pub const MUT_CACHE_SCHEMA Text = "pcc-spec-mutate-cache-v2"
+pub const MUT_CACHE_SCHEMA Text = "pcc-spec-mutate-cache-v3"
+pub const PROOF_CHECK_CACHE_SCHEMA Text = "taut-proof-check-cache-v1"
 
 // ============================================================================
-// Stage 4: Function-Level Content-Addressed Cache (In-Memory + Optional Disk)
+// Cryptographic Verification Policy & Transitive Dependency Digest (`AnTT`-Class Defense)
+// ============================================================================
+
+/// Binds compiler version, solver/axiom mode, strictness/coverage flags, std/toolchain digest,
+/// and transitive external proof/signature dependency digests into every cache key and seal.
+pub record CachePolicyContext {
+    pub compiler_version Text
+    pub solver_mode      Text
+    pub strict_overflow  Bool
+    pub strict_coverage  Bool
+    pub coverage_policy  Text
+    pub std_digest       Text
+    pub dep_digest       Text
+}
+
+impl CachePolicyContext {
+    pub pure fn default() CachePolicyContext {
+        CachePolicyContext {
+            compiler_version = "0.7.0"
+            solver_mode = "taut-lean:strict-zero-axiom"
+            strict_overflow = false
+            strict_coverage = false
+            coverage_policy = "FullCertified"
+            std_digest = "default"
+            dep_digest = "none"
+        }
+    }
+
+    pub pure fn from_opts(opts CompileOptions, solver_mode Text, dep_digest Text) CachePolicyContext {
+        let std_d = if opts.std_override.is_empty() {
+            "default"
+        } else {
+            crypto.crypto_sha256_hex("std:" ++ loader.PathUtil.normalize(opts.std_override))
+        }
+        CachePolicyContext {
+            compiler_version = "0.7.0"
+            solver_mode = solver_mode
+            strict_overflow = opts.strict_overflow
+            strict_coverage = opts.strict_coverage
+            coverage_policy = opts.coverage_policy.receipt_mode_label()
+            std_digest = std_d
+            dep_digest = if dep_digest.is_empty() { "none" } else { dep_digest }
+        }
+    }
+
+    pub pure fn with_solver(self, mode Text) CachePolicyContext {
+        var out = self
+        out.solver_mode = mode
+        out
+    }
+
+    pub pure fn with_dep_digest(self, dd Text) CachePolicyContext {
+        var out = self
+        out.dep_digest = dd
+        out
+    }
+
+    pub pure fn canonical_digest(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("policy-v1|ver="); b.push(self.compiler_version)
+        b.push("|solver="); b.push(self.solver_mode)
+        b.push("|ovf="); b.push(if self.strict_overflow { "1" } else { "0" })
+        b.push("|scov="); b.push(if self.strict_coverage { "1" } else { "0" })
+        b.push("|cov="); b.push(self.coverage_policy)
+        b.push("|std="); b.push(self.std_digest)
+        b.push("|dep="); b.push(self.dep_digest)
+        crypto.crypto_sha256_hex(b.finish())
+    }
+}
+
+pub record CacheDepHasher {}
+
+impl CacheDepHasher {
+    pure fn push_unique_path(inout xs List[Text], p Text) {
+        if p.is_empty() { return }
+        var i = 0
+        while i < len(xs) {
+            if xs[i] == p { return }
+            i = d_inc(i)
+        }
+        xs.push(p)
+    }
+
+    /// Computes a deterministic SHA-256 digest over ALL transitive dependencies of `target_path`:
+    ///   - external `@verify.lean("path#thm")` proof files (resolved upward from `target_path`)
+    ///   - local relative `.taut` imports (`./...`, `../...`)
+    ///   - sibling `*.taut.sig` interface files in `parent_dir(target_path)`
+    ///   - optional `--view-iface` manifest file and `--std` path identity
+    /// Mutating ANY external `.lean` proof, sibling `.taut.sig`, or local import immediately changes
+    /// this digest and invalidates all caches fail-closed!
+    pub fn compute_transitive_dep_digest(
+        target_path Text,
+        src Text,
+        std_override Text,
+        view_iface_path Text
+    ) Text {
+        let base_dir = cov_target_dir(target_path)
+        let repo_root = match cov_walk_up(base_dir, "taut.toml", 6) {
+            Some(tp) => loader.PathUtil.parent_dir(tp)
+            None => base_dir
+        }
+        var dep_paths List[Text] = []
+        let parsed = syntax.Parser.parse_source_with_recovery(src)
+
+        // 1. External `@verify.lean("path#thm")` proof files across all decls & impl methods
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    match cov_lean_pin(parsed.arena, d.attrs) {
+                        Some(Ok((rel_pin, _))) => {
+                            let resolved = cov_walk_up(base_dir, rel_pin, 6) ?? loader.PathUtil.join(repo_root, rel_pin)
+                            CacheDepHasher.push_unique_path(dep_paths, resolved)
+                        }
+                        _ => {}
+                    }
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
+                                Some(md) => match cov_lean_pin(parsed.arena, md.attrs) {
+                                    Some(Ok((rel_pin, _))) => {
+                                        let resolved = cov_walk_up(base_dir, rel_pin, 6)
+                                            ?? loader.PathUtil.join(repo_root, rel_pin)
+                                        CacheDepHasher.push_unique_path(dep_paths, resolved)
+                                    }
+                                    _ => {}
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+
+        // 2. Local relative imports (`./...`, `../...`, `*.taut`)
+        let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
+        var ii = 0
+        while ii < len(imps) {
+            let mk = imps[ii].module_key
+            if mk.starts_with("./") || mk.starts_with("../") || mk.ends_with(".taut") {
+                CacheDepHasher.push_unique_path(dep_paths, loader.PathUtil.join(base_dir, mk))
+            }
+            ii = d_inc(ii)
+        }
+
+        // 3. Sibling `*.taut.sig` interface files in `base_dir`
+        if !base_dir.is_empty() && fs.is_dir(base_dir) {
+            let ents = loader.PathUtil.sort_texts(fs.read_dir(base_dir))
+            var ei = 0
+            while ei < len(ents) {
+                if ents[ei].ends_with(".taut.sig") {
+                    CacheDepHasher.push_unique_path(dep_paths, loader.PathUtil.join(base_dir, ents[ei]))
+                }
+                ei = d_inc(ei)
+            }
+        }
+
+        // 4. Optional `--view-iface` manifest file
+        if !view_iface_path.is_empty() {
+            CacheDepHasher.push_unique_path(dep_paths, loader.PathUtil.normalize(view_iface_path))
+        }
+
+        let sorted = loader.PathUtil.sort_texts(dep_paths)
+        let b = text.TextBuilder.new()
+        b.push("dep-digest-v1|std="); b.push_line(if std_override.is_empty() { "default" } else { std_override })
+        var si = 0
+        while si < len(sorted) {
+            let p = sorted[si]
+            b.push("dep:"); b.push(p); b.push("=")
+            if fs.is_file(p) {
+                match fs.read_bytes(p) {
+                    Ok(bs) => b.push_line(CompilerPipeline.sha256_hex_bytes(bs))
+                    Err(_) => b.push_line("READ_ERR")
+                }
+            } else {
+                b.push_line("MISSING")
+            }
+            si = d_inc(si)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+}
+
+// ============================================================================
+// Stage 4: Sealed Function-Level Content-Addressed Cache (In-Memory + Disk)
 // ============================================================================
 
 pub record MutationAuditCache {
-    cache_dir Text
-    keys      List[Text]
-    reports   List[MutationAuditReport]
-    hit_cnt   Int
-    miss_cnt  Int
+    cache_dir   Text
+    policy      CachePolicyContext
+    keys        List[Text]
+    reports     List[MutationAuditReport]
+    hit_cnt     Int
+    miss_cnt    Int
+    corrupt_cnt Int
 }
 
 impl MutationAuditCache {
     pub pure fn new() MutationAuditCache {
-        MutationAuditCache { cache_dir = "", keys = [], reports = [], hit_cnt = 0, miss_cnt = 0 }
+        MutationAuditCache {
+            cache_dir = ""
+            policy = CachePolicyContext.default()
+            keys = []
+            reports = []
+            hit_cnt = 0
+            miss_cnt = 0
+            corrupt_cnt = 0
+        }
     }
 
     pub pure fn with_dir(dir Text) MutationAuditCache {
-        MutationAuditCache { cache_dir = dir, keys = [], reports = [], hit_cnt = 0, miss_cnt = 0 }
+        MutationAuditCache {
+            cache_dir = dir
+            policy = CachePolicyContext.default()
+            keys = []
+            reports = []
+            hit_cnt = 0
+            miss_cnt = 0
+            corrupt_cnt = 0
+        }
+    }
+
+    pub pure fn with_policy(policy CachePolicyContext) MutationAuditCache {
+        MutationAuditCache {
+            cache_dir = ""
+            policy = policy
+            keys = []
+            reports = []
+            hit_cnt = 0
+            miss_cnt = 0
+            corrupt_cnt = 0
+        }
+    }
+
+    pub pure fn with_dir_and_policy(dir Text, policy CachePolicyContext) MutationAuditCache {
+        MutationAuditCache {
+            cache_dir = dir
+            policy = policy
+            keys = []
+            reports = []
+            hit_cnt = 0
+            miss_cnt = 0
+            corrupt_cnt = 0
+        }
     }
 
     pub pure fn hits(self) Int {
@@ -43,21 +277,76 @@ impl MutationAuditCache {
         self.miss_cnt
     }
 
-    pub pure fn cache_key(fn_name Text, scoped_src Text) Text {
-        crypto.crypto_sha256_hex(MUT_CACHE_SCHEMA ++ ":" ++ fn_name ++ "\n" ++ scoped_src)
+    pub pure fn corrupt_rejects(self) Int {
+        self.corrupt_cnt
     }
 
-    pure fn parse_verdict(s Text) MutVerdict {
-        if s == "MutEquivalent" {
-            MutVerdict.MutEquivalent
+    pub pure fn policy_context(self) CachePolicyContext {
+        self.policy
+    }
+
+    pub pure fn cache_key_with_policy(fn_name Text, scoped_src Text, policy CachePolicyContext) Text {
+        crypto.crypto_sha256_hex(
+            MUT_CACHE_SCHEMA ++ "|policy=" ++ policy.canonical_digest()
+            ++ "|fn=" ++ fn_name ++ "\n" ++ scoped_src
+        )
+    }
+
+    pub pure fn cache_key(fn_name Text, scoped_src Text) Text {
+        MutationAuditCache.cache_key_with_policy(fn_name, scoped_src, CachePolicyContext.default())
+    }
+
+    pub pure fn key_for(self, fn_name Text, scoped_src Text) Text {
+        MutationAuditCache.cache_key_with_policy(fn_name, scoped_src, self.policy)
+    }
+
+    pub pure fn key_for_solver(self, fn_name Text, solver_tag Text, scoped_src Text) Text {
+        let p = self.policy.with_solver(self.policy.solver_mode ++ ":" ++ solver_tag)
+        MutationAuditCache.cache_key_with_policy(fn_name, scoped_src, p)
+    }
+
+    pure fn parse_verdict_strict(s Text) Option[MutVerdict] {
+        if s == "MutKilled" {
+            Some(MutVerdict.MutKilled)
+        } else if s == "MutEquivalent" {
+            Some(MutVerdict.MutEquivalent)
         } else if s == "MutSurvivedWeakSpec" {
-            MutVerdict.MutSurvivedWeakSpec
+            Some(MutVerdict.MutSurvivedWeakSpec)
         } else {
-            MutVerdict.MutKilled
+            None
         }
     }
 
-    pure fn report_to_json(r MutationAuditReport) Text {
+    pure fn compute_entry_sha256(
+        key Text,
+        policy_sha Text,
+        dep_sha Text,
+        r MutationAuditReport
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push(MUT_CACHE_SCHEMA); b.push("|key="); b.push(key)
+        b.push("|policy="); b.push(policy_sha)
+        b.push("|dep="); b.push(dep_sha)
+        b.push("|fn="); b.push(r.fn_name)
+        b.push("|tot="); b.push_int(r.total)
+        b.push("|k="); b.push_int(r.killed)
+        b.push("|e="); b.push_int(r.equivalent)
+        b.push("|w="); b.push_int(r.survived_weak_spec)
+        b.push("|pct="); b.push_int(r.effective_kill_pct)
+        var i = 0
+        while i < len(r.entries) {
+            let e = r.entries[i]
+            b.push("\nE|"); b.push(e.id); b.push("|"); b.push(e.description)
+            b.push("|"); b.push(e.verdict.name()); b.push("|"); b.push(e.detail)
+            b.push("|"); b.push(e.witness)
+            i = d_inc(i)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pure fn report_to_json_sealed(key Text, policy CachePolicyContext, r MutationAuditReport) Text {
+        let policy_sha = policy.canonical_digest()
+        let entry_sha = MutationAuditCache.compute_entry_sha256(key, policy_sha, policy.dep_digest, r)
         var ents List[json.JsonValue] = []
         var i = 0
         while i < len(r.entries) {
@@ -74,6 +363,9 @@ impl MutationAuditCache {
         }
         json.JsonValue.object()
         .set("schema", json.JStr(MUT_CACHE_SCHEMA))
+        .set("cache_key", json.JStr(key))
+        .set("policy_sha256", json.JStr(policy_sha))
+        .set("dep_sha256", json.JStr(policy.dep_digest))
         .set("fn_name", json.JStr(r.fn_name))
         .set("total", json.JInt(r.total))
         .set("killed", json.JInt(r.killed))
@@ -81,54 +373,96 @@ impl MutationAuditCache {
         .set("survived_weak_spec", json.JInt(r.survived_weak_spec))
         .set("effective_kill_pct", json.JInt(r.effective_kill_pct))
         .set("entries", json.JArr(ents))
+        .set("entry_sha256", json.JStr(entry_sha))
         .stringify()
     }
 
-    pure fn report_from_json(raw Text) Option[MutationAuditReport] {
+    /// Strictly fail-closed disk cache deserializer: rejects wrong schema, key/policy/dep mismatch,
+    /// missing required fields, unknown verdicts, count inconsistencies, OR tampered `entry_sha256`.
+    pub pure fn report_from_json_verified(
+        raw Text,
+        expected_key Text,
+        expected_policy_sha Text,
+        expected_dep_sha Text
+    ) Option[MutationAuditReport] {
         let jv = match json.JsonValue.parse(raw) {
             Ok(v) => v
             Err(_) => { return None }
         }
-        if (jv.get_str("schema") ?? "") != MUT_CACHE_SCHEMA {
+        if (jv.get_str("schema") ?? "") != MUT_CACHE_SCHEMA { return None }
+        if (jv.get_str("cache_key") ?? "") != expected_key { return None }
+        if (jv.get_str("policy_sha256") ?? "") != expected_policy_sha { return None }
+        if (jv.get_str("dep_sha256") ?? "") != expected_dep_sha { return None }
+        let claimed_sha = jv.get_str("entry_sha256") ?? return None
+        if claimed_sha.len() != 64 { return None }
+        let fn_name = jv.get_str("fn_name") ?? return None
+        let total = jv.get_int("total") ?? return None
+        let killed = jv.get_int("killed") ?? return None
+        let equivalent = jv.get_int("equivalent") ?? return None
+        let weak = jv.get_int("survived_weak_spec") ?? return None
+        let pct = jv.get_int("effective_kill_pct") ?? return None
+        if total < 0 || total > 1000000 || killed < 0 || equivalent < 0 || weak < 0 || pct < 0 || pct > 100 {
             return None
         }
-        let fn_name = jv.get_str("fn_name") ?? return None
-        let total = jv.get_int("total") ?? 0
-        let killed = jv.get_int("killed") ?? 0
-        let equivalent = jv.get_int("equivalent") ?? 0
-        let weak = jv.get_int("survived_weak_spec") ?? 0
-        let pct = jv.get_int("effective_kill_pct") ?? 0
         var entries List[MutantEntry] = []
+        var k_cnt = 0
+        var e_cnt = 0
+        var w_cnt = 0
         match jv.get("entries") {
             Some(json.JArr(arr)) => {
                 var i = 0
                 while i < len(arr) {
                     let it = arr[i]
-                    let id = it.get_str("id") ?? ""
-                    let desc = it.get_str("description") ?? ""
-                    let vd = MutationAuditCache.parse_verdict(it.get_str("verdict") ?? "MutKilled")
-                    let det = it.get_str("detail") ?? ""
-                    let wit = it.get_str("witness") ?? ""
+                    let id = it.get_str("id") ?? return None
+                    let desc = it.get_str("description") ?? return None
+                    let vstr = it.get_str("verdict") ?? return None
+                    let vd = MutationAuditCache.parse_verdict_strict(vstr) ?? return None
+                    let det = it.get_str("detail") ?? return None
+                    let wit = it.get_str("witness") ?? return None
+                    match vd {
+                        MutVerdict.MutKilled => { k_cnt = d_inc(k_cnt) }
+                        MutVerdict.MutEquivalent => { e_cnt = d_inc(e_cnt) }
+                        MutVerdict.MutSurvivedWeakSpec => { w_cnt = d_inc(w_cnt) }
+                    }
                     entries.push(MutantEntry { id, description = desc, verdict = vd, detail = det, witness = wit })
                     i = d_inc(i)
                 }
             }
             _ => { return None }
         }
-        Some(MutationAuditReport {
-                fn_name = fn_name
-                total = total
-                killed = killed
-                equivalent = equivalent
-                survived_weak_spec = weak
-                effective_kill_pct = pct
-                elapsed_ms = 0
-                lean_invocations = 0
-                concrete_kills = 0
-                concrete_witnesses = 0
-                cache_hit = true
-                entries = entries
-        })
+        if len(entries) != total || k_cnt != killed || e_cnt != equivalent || w_cnt != weak {
+            return None
+        }
+        let non_equiv = total - equivalent
+        if non_equiv <= 0 {
+            if pct != 100 { return None }
+        } else {
+            let num = killed * 100
+            if pct * non_equiv > num || d_inc(pct) * non_equiv <= num {
+                return None
+            }
+        }
+        let rep = MutationAuditReport {
+            fn_name = fn_name
+            total = total
+            killed = killed
+            equivalent = equivalent
+            survived_weak_spec = weak
+            effective_kill_pct = pct
+            elapsed_ms = 0
+            lean_invocations = 0
+            concrete_kills = 0
+            concrete_witnesses = 0
+            cache_hit = true
+            entries = entries
+        }
+        let recomputed_sha = MutationAuditCache.compute_entry_sha256(
+            expected_key, expected_policy_sha, expected_dep_sha, rep
+        )
+        if claimed_sha != recomputed_sha {
+            return None
+        }
+        Some(rep)
     }
 
     pub fn lookup(inout self, key Text) Option[MutationAuditReport] {
@@ -148,16 +482,23 @@ impl MutationAuditCache {
             let fp = loader.PathUtil.join(self.cache_dir, key ++ ".json")
             if fs.is_file(fp) {
                 match fs.read(fp) {
-                    Ok(raw) => match MutationAuditCache.report_from_json(raw) {
-                        Some(rep) => {
-                            self.hit_cnt = d_inc(self.hit_cnt)
-                            self.keys.push(key)
-                            self.reports.push(rep)
-                            return Some(rep)
+                    Ok(raw) => {
+                        let psha = self.policy.canonical_digest()
+                        match MutationAuditCache.report_from_json_verified(raw, key, psha, self.policy.dep_digest) {
+                            Some(rep) => {
+                                self.hit_cnt = d_inc(self.hit_cnt)
+                                self.keys.push(key)
+                                self.reports.push(rep)
+                                return Some(rep)
+                            }
+                            None => {
+                                self.corrupt_cnt = d_inc(self.corrupt_cnt)
+                            }
                         }
-                        None => {}
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        self.corrupt_cnt = d_inc(self.corrupt_cnt)
+                    }
                 }
             }
         }
@@ -181,8 +522,168 @@ impl MutationAuditCache {
         if !self.cache_dir.is_empty() {
             discard fs.mkdir_all(self.cache_dir)
             let fp = loader.PathUtil.join(self.cache_dir, key ++ ".json")
-            discard fs.write(fp, MutationAuditCache.report_to_json(rep))
+            discard fs.write(fp, MutationAuditCache.report_to_json_sealed(key, self.policy, rep))
         }
+    }
+}
+
+// ============================================================================
+// Sealed Proof & Coverage Verification Cache (`taut-proof-check-cache-v1`)
+// ============================================================================
+
+pub record ProofCheckCacheEntry {
+    pub ok               Bool
+    pub total_fns        Int
+    pub auto_proved      Int
+    pub external_lean    Int
+    pub needs_proof      Int
+    pub full_coverage_ok Bool
+    pub detail           Text
+}
+
+pub record ProofCheckCache {
+    cache_dir   Text
+    hit_cnt     Int
+    miss_cnt    Int
+    corrupt_cnt Int
+}
+
+impl ProofCheckCache {
+    pub pure fn with_dir(dir Text) ProofCheckCache {
+        ProofCheckCache { cache_dir = dir, hit_cnt = 0, miss_cnt = 0, corrupt_cnt = 0 }
+    }
+
+    pub pure fn hits(self) Int { self.hit_cnt }
+    pub pure fn misses(self) Int { self.miss_cnt }
+    pub pure fn corrupt_rejects(self) Int { self.corrupt_cnt }
+
+    pub pure fn cache_key(target Text, src_sha Text, policy CachePolicyContext) Text {
+        crypto.crypto_sha256_hex(
+            PROOF_CHECK_CACHE_SCHEMA ++ "|policy=" ++ policy.canonical_digest()
+            ++ "|src=" ++ src_sha ++ "|target=" ++ loader.PathUtil.normalize(target)
+        )
+    }
+
+    pure fn entry_sha256(key Text, policy_sha Text, src_sha Text, dep_sha Text, e ProofCheckCacheEntry) Text {
+        let b = text.TextBuilder.new()
+        b.push(PROOF_CHECK_CACHE_SCHEMA); b.push("|key="); b.push(key)
+        b.push("|policy="); b.push(policy_sha); b.push("|src="); b.push(src_sha)
+        b.push("|dep="); b.push(dep_sha)
+        b.push("|ok="); b.push(if e.ok { "1" } else { "0" })
+        b.push("|tot="); b.push_int(e.total_fns); b.push("|auto="); b.push_int(e.auto_proved)
+        b.push("|ext="); b.push_int(e.external_lean); b.push("|need="); b.push_int(e.needs_proof)
+        b.push("|full="); b.push(if e.full_coverage_ok { "1" } else { "0" })
+        b.push("|det="); b.push(e.detail)
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pub pure fn parse_verified(
+        raw Text,
+        expected_key Text,
+        expected_policy_sha Text,
+        expected_src_sha Text,
+        expected_dep_sha Text
+    ) Option[ProofCheckCacheEntry] {
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != PROOF_CHECK_CACHE_SCHEMA { return None }
+        if (jv.get_str("cache_key") ?? "") != expected_key { return None }
+        if (jv.get_str("policy_sha256") ?? "") != expected_policy_sha { return None }
+        if (jv.get_str("source_sha256") ?? "") != expected_src_sha { return None }
+        if (jv.get_str("dep_sha256") ?? "") != expected_dep_sha { return None }
+        let claimed = jv.get_str("entry_sha256") ?? return None
+        if claimed.len() != 64 { return None }
+        let ok = jv.get_bool("ok") ?? return None
+        let tot = jv.get_int("total_fns") ?? return None
+        let auto_p = jv.get_int("auto_proved") ?? return None
+        let ext_l = jv.get_int("external_lean") ?? return None
+        let need = jv.get_int("needs_proof") ?? return None
+        let full_ok = jv.get_bool("full_coverage_ok") ?? return None
+        let det = jv.get_str("detail") ?? return None
+        if tot < 0 || auto_p < 0 || ext_l < 0 || need < 0 { return None }
+        if d_add(d_add(auto_p, ext_l), need) != tot { return None }
+        if full_ok != (tot > 0 && need == 0) { return None }
+        let ent = ProofCheckCacheEntry {
+            ok = ok
+            total_fns = tot
+            auto_proved = auto_p
+            external_lean = ext_l
+            needs_proof = need
+            full_coverage_ok = full_ok
+            detail = det
+        }
+        if claimed != ProofCheckCache.entry_sha256(expected_key, expected_policy_sha, expected_src_sha, expected_dep_sha, ent) {
+            return None
+        }
+        Some(ent)
+    }
+
+    pub fn check_file_cached(
+        inout self,
+        target_path Text,
+        opts CompileOptions
+    ) Result[(ProofCheckCacheEntry, Bool, Text), Text] {
+        let raw_src = CompilerPipeline.bundle_source_with_local_imports(target_path)?
+        let src_sha = CompilerPipeline.sha256_hex_bytes(raw_src.to_bytes())
+        let dep_sha = CacheDepHasher.compute_transitive_dep_digest(
+            target_path, raw_src, opts.std_override, opts.view_iface_path
+        )
+        let solver_lbl = opts.proof_solver.name() ++ ":" ++ opts.pcc_solver.label()
+        let policy = CachePolicyContext.from_opts(opts, solver_lbl, dep_sha)
+        let psha = policy.canonical_digest()
+        let key = ProofCheckCache.cache_key(target_path, src_sha, policy)
+        let fp = loader.PathUtil.join(self.cache_dir, key ++ ".json")
+
+        if !self.cache_dir.is_empty() && fs.is_file(fp) {
+            match fs.read(fp) {
+                Ok(raw) => match ProofCheckCache.parse_verified(raw, key, psha, src_sha, dep_sha) {
+                    Some(hit) => {
+                        self.hit_cnt = d_inc(self.hit_cnt)
+                        return Ok((hit, true, fp))
+                    }
+                    None => {
+                        self.corrupt_cnt = d_inc(self.corrupt_cnt)
+                    }
+                }
+                Err(_) => {
+                    self.corrupt_cnt = d_inc(self.corrupt_cnt)
+                }
+            }
+        }
+        self.miss_cnt = d_inc(self.miss_cnt)
+        let (summary, cov_opt, _) = CompilerPipeline.check_file_with_policy(target_path, opts)
+        let cov = cov_opt ?? ProofCoverageReporter.analyze_file(target_path, opts)?
+        let eff_ok = summary.ok
+            && (opts.coverage_policy != CoveragePolicy.FullRequired || cov.full_coverage_ok)
+        let ent = ProofCheckCacheEntry {
+            ok = eff_ok
+            total_fns = cov.total_fns
+            auto_proved = cov.auto_proved
+            external_lean = cov.external_lean
+            needs_proof = cov.needs_proof
+            full_coverage_ok = cov.full_coverage_ok
+            detail = cov.gate_detail
+        }
+        if !self.cache_dir.is_empty() {
+            discard fs.mkdir_all(self.cache_dir)
+            let esha = ProofCheckCache.entry_sha256(key, psha, src_sha, dep_sha, ent)
+            let doc = json.JsonValue.object()
+            .set("schema", json.JStr(PROOF_CHECK_CACHE_SCHEMA))
+            .set("cache_key", json.JStr(key))
+            .set("policy_sha256", json.JStr(psha))
+            .set("source_sha256", json.JStr(src_sha))
+            .set("dep_sha256", json.JStr(dep_sha))
+            .set("ok", json.JBool(ent.ok))
+            .set("total_fns", json.JInt(ent.total_fns))
+            .set("auto_proved", json.JInt(ent.auto_proved))
+            .set("external_lean", json.JInt(ent.external_lean))
+            .set("needs_proof", json.JInt(ent.needs_proof))
+            .set("full_coverage_ok", json.JBool(ent.full_coverage_ok))
+            .set("detail", json.JStr(ent.detail))
+            .set("entry_sha256", json.JStr(esha))
+            .stringify()
+            discard fs.write(fp, doc)
+        }
+        Ok((ent, false, fp))
     }
 }
 
@@ -478,7 +979,7 @@ impl PccMutateBatch {
             }
             calls = d_inc(calls)
             match PccKernelGate.run_lean_temp(
-                "tautc_pcc_comb", "mut_combined.lean", fb.finish(), find_taut_lean_bin(), ["verify-file", "--strict"]
+                "tautc_pcc_comb", "mut_combined.lean", fb.finish(), find_taut_lean_bin(), ["verify-file", "--strict", "--no-cache"]
             ) {
                 Ok((passed, _, raw_out)) => {
                     if passed {

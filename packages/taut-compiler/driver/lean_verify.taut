@@ -1,6 +1,6 @@
 // packages/taut-compiler/driver/lean_verify.taut
 // Gate C3: Canonical Pure-Taut `--export-lean4 <dir>` Bundle Writer & Fail-Closed
-// `tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4]` Proof Auditor!
+// `tautc verify-proofs <dir> [--solver kernel|taut-lean|lean4]` Proof Auditor!
 //
 // Security & Soundness Invariants (gated by Lean-4-proved `spec.proof_bundle_gate_ok`):
 //   1. Full canonical `manifest.json` sealed with `manifest_sha256` covering ALL fields
@@ -363,7 +363,7 @@ impl CompilerPipeline {
         })
     }
 
-    /// Gate C3: Strictly fail-closed `tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4]`.
+    /// Gate C3: Strictly fail-closed `tautc verify-proofs <dir> [--solver kernel|taut-lean|lean4]`.
     pub fn verify_proofs_dir(dir Text, solver spec.ProofSolver) ProofVerifyReport {
         if solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
             return ProofVerifyReport.failed(
@@ -505,16 +505,19 @@ impl CompilerPipeline {
         let manifest_ok = true
         let non_empty = len(obl_ids) > 0
 
-        // 2. Verify live source provenance if `source_path` is present on disk (fail closed on read error!)
+        // 2. Verify live source provenance (including transitive local imports) if `source_path` exists on disk
         if !src_path.is_empty() && fs.is_file(src_path) {
-            let live_src = match fs.read(src_path) {
-                Ok(s) => s
-                Err(e) => {
-                    return ProofVerifyReport.failed(
-                        solver,
-                        dir,
-                        "failed to read live source `" ++ src_path ++ "` for provenance verification: " ++ e.message()
-                    )
+            let live_src = match CompilerPipeline.bundle_entry_path(src_path, "", false) {
+                Ok(bp) => bp.source
+                Err(_) => match fs.read(src_path) {
+                    Ok(s) => s
+                    Err(e) => {
+                        return ProofVerifyReport.failed(
+                            solver,
+                            dir,
+                            "failed to read live source `" ++ src_path ++ "` for provenance verification: " ++ e.message()
+                        )
+                    }
                 }
             }
             let expanded_live = match CompilerPipeline.expand_source_for_pipeline(src_path, live_src) {
@@ -660,14 +663,14 @@ impl CompilerPipeline {
             }
             SolverTautLean => {
                 let tl_bin = find_taut_lean_bin()
-                match make_unique_temp_dir("tautc_pure_vp_tl") {
+                match make_unique_temp_dir("tautc_vp_tl") {
                     Err(te) => { detail = te }
                     Ok(tmp_dir) => {
                         var all_tl_ok = true
                         let tmp_spec = loader.PathUtil.join(tmp_dir, spec_file)
                         match fs.write(tmp_spec, spec_src) {
                             Ok(_) => {
-                                let sres = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_spec])
+                                let sres = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--no-cache", "--json", tmp_spec])
                                 if !sres.is_ok() {
                                     all_tl_ok = false
                                     detail = "taut-lean rejected `" ++ spec_file ++ "` (exit="
@@ -692,7 +695,7 @@ impl CompilerPipeline {
                             let tmp_obl = loader.PathUtil.join(tmp_dir, obl_files[ci])
                             match fs.write(tmp_obl, obl_srcs[ci]) {
                                 Ok(_) => {
-                                    let res = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_obl])
+                                    let res = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--no-cache", "--json", tmp_obl])
                                     if !res.is_ok() {
                                         all_tl_ok = false
                                         detail = "taut-lean rejected `" ++ obl_files[ci] ++ "` (exit="
@@ -726,7 +729,7 @@ impl CompilerPipeline {
             }
             SolverLean4 => {
                 let lean_bin = find_official_lean_bin()
-                match make_unique_temp_dir("tautc_pure_vp_l4") {
+                match make_unique_temp_dir("tautc_vp_l4") {
                     Err(te) => { detail = te }
                     Ok(tmp_dir) => {
                         var all_l4_ok = true

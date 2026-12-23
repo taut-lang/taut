@@ -29,9 +29,9 @@ permissions:
 
 jobs:
   # Stage 1: Fast Linux & Windows packages (~1m; zero local Rust compilation!)
-  # Consumes the SHA-256-pinned frozen Stage-0 seed (`taut-lang/taut-stage0`),
-  # overlays latest `std/`, `api/`, and Pure-Taut `packages/`, and compiles
-  # standalone Pure-Taut `bin/tautc-pure` via Kova on Unix hosts.
+  # Consumes the SHA-256-pinned frozen Stage-0 seed (`taut-lang/taut-stage0`, packaged as
+  # `bin/tautc-stage0[.exe]` + backwards-compat `bin/taut[.exe]`), overlays latest `std/`, `api/`,
+  # and Pure-Taut `packages/`, and compiles standalone Pure-Taut `bin/tautc[.exe]` via Kova.
   build-nightly-fast:
     name: Build Nightly (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -63,8 +63,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
-      - name: Setup Prebuilt Kova Backend (Unix, for standalone Pure-Taut `tautc-pure`)
-        if: runner.os != 'Windows'
+      - name: Setup Prebuilt Kova Backend (for standalone Pure-Taut `tautc`)
         uses: ./.github/actions/setup-kova
 
       - name: Install Linux prewarm & native link dependencies
@@ -82,7 +81,7 @@ jobs:
           path: C:\taut-ci-z3
           key: windows-z3-bin-v1-${{ runner.arch }}
 
-      - name: Package, build Pure-Taut `tautc-pure` & smoke-test nightly archive (Unix)
+      - name: Package, build Pure-Taut `tautc` & smoke-test nightly archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         env:
@@ -93,7 +92,8 @@ jobs:
           PKG_DIR="taut-nightly-${TARGET}"
           mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
           cp target/release/taut "${PKG_DIR}/bin/taut"
-          chmod +x "${PKG_DIR}/bin/taut"
+          cp target/release/taut "${PKG_DIR}/bin/tautc-stage0"
+          chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/tautc-stage0"
           cp -R std "${PKG_DIR}/share/taut/std"
           if [ -d api ]; then
             cp -R api "${PKG_DIR}/share/taut/api"
@@ -107,15 +107,15 @@ jobs:
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
           printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/STAGE0_TAG"
 
-          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
+          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc) via Kova..."
           # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
           # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
           env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
             ./target/release/taut build --backend kova --opt O2 \
             packages/taut-compiler/driver/cli.taut \
-            -o "${PKG_DIR}/bin/tautc-pure"
-          chmod +x "${PKG_DIR}/bin/tautc-pure"
-          "${PKG_DIR}/bin/tautc-pure" --self-test
+            -o "${PKG_DIR}/bin/tautc"
+          chmod +x "${PKG_DIR}/bin/tautc"
+          "${PKG_DIR}/bin/tautc" --self-test
 
           if command -v z3 >/dev/null 2>&1; then
             TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
@@ -146,15 +146,18 @@ jobs:
           tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
           ls -lh "dist/${PKG_DIR}.tar.gz"
 
-      - name: Package & smoke-test nightly archive (Windows)
+      - name: Package, build Pure-Taut `tautc.exe` & smoke-test nightly archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAUT_KOVA_JOBS: "1"
         run: |
           $ErrorActionPreference = "Stop"
           $Target = "${{ matrix.target }}"
           $PkgDir = "taut-nightly-$Target"
           New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut\packages" | Out-Null
           Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
+          Copy-Item "target\release\taut.exe" "$PkgDir\bin\tautc-stage0.exe"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
@@ -169,6 +172,17 @@ jobs:
           }
           Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
           Set-Content -Path "$PkgDir\STAGE0_TAG" -Value "${{ steps.stage0.outputs.stage0-tag }}" -NoNewline
+
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
+          Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
+          $env:TAUT_STD_DIR = (Join-Path $PWD "std")
+          & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }
+          & "$PkgDir\bin\tautc.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
@@ -264,7 +278,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt \`taut\` + Pure-Taut \`tautc-pure\` binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
+          NOTES="Rolling prebuilt Pure-Taut \`tautc\` + Stage-0 \`tautc-stage0\` (backwards-compat \`taut\`) binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \
@@ -296,7 +310,7 @@ jobs:
         with:
           target: aarch64-apple-darwin
 
-      - name: Setup Prebuilt Kova Backend (for standalone Pure-Taut `tautc-pure`)
+      - name: Setup Prebuilt Kova Backend (for standalone Pure-Taut `tautc`)
         uses: ./.github/actions/setup-kova
 
       - name: Install macOS Z3 for std_meta prewarm
@@ -307,7 +321,7 @@ jobs:
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
-      - name: Package, build Pure-Taut `tautc-pure` & smoke-test nightly archive (macOS ARM64)
+      - name: Package, build Pure-Taut `tautc` & smoke-test nightly archive (macOS ARM64)
         shell: bash
         env:
           TAUT_KOVA_JOBS: "1"
@@ -317,7 +331,8 @@ jobs:
           PKG_DIR="taut-nightly-${TARGET}"
           mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
           cp target/release/taut "${PKG_DIR}/bin/taut"
-          chmod +x "${PKG_DIR}/bin/taut"
+          cp target/release/taut "${PKG_DIR}/bin/tautc-stage0"
+          chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/tautc-stage0"
           cp -R std "${PKG_DIR}/share/taut/std"
           if [ -d api ]; then
             cp -R api "${PKG_DIR}/share/taut/api"
@@ -331,15 +346,15 @@ jobs:
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
           printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/STAGE0_TAG"
 
-          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
+          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc) via Kova..."
           # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
           # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
           env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
             ./target/release/taut build --backend kova --opt O2 \
             packages/taut-compiler/driver/cli.taut \
-            -o "${PKG_DIR}/bin/tautc-pure"
-          chmod +x "${PKG_DIR}/bin/tautc-pure"
-          "${PKG_DIR}/bin/tautc-pure" --self-test
+            -o "${PKG_DIR}/bin/tautc"
+          chmod +x "${PKG_DIR}/bin/tautc"
+          "${PKG_DIR}/bin/tautc" --self-test
 
           if command -v z3 >/dev/null 2>&1; then
             TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
@@ -444,7 +459,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt \`taut\` + Pure-Taut \`tautc-pure\` binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
+          NOTES="Rolling prebuilt Pure-Taut \`tautc\` + Stage-0 \`tautc-stage0\` (backwards-compat \`taut\`) binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \

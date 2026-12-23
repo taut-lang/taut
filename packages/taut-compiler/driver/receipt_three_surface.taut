@@ -690,7 +690,7 @@ impl ThreeSurfaceReceiptEmitter {
         }
     }
 
-    /// CLI helper for `tautc-pure check --three-surface-receipt [--lock-specs <lock>] [--receipt-out <out>] <file>`.
+    /// CLI helper for `tautc check --three-surface-receipt [--lock-specs <lock>] [--receipt-out <out>] <file>`.
     pub fn run_cli(path Text, opts CompileOptions) PccCliResult {
         let src = match CompilerPipeline.bundle_source_with_local_imports(path) {
             Ok(s) => s

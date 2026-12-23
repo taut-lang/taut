@@ -1,19 +1,20 @@
 // packages/taut-compiler/driver/cli.taut
-// Unified Pure-Taut Self-Hosting Compiler CLI (`tautc-pure`, D-75 Stage 3):
-//   tautc-pure check [--strict-overflow] [--json] [--std <dir>] <path>
-//   tautc-pure build <file.taut> -o <out_bin> [--opt O0|O2|O3] [--emit-kbc <out.kbc>] [--emit-obj <out.o>] [--strict-overflow] [--skip-verify]
-//   tautc-pure run <file.taut> [--opt O0|O2] [--strict-overflow] [--skip-verify]
-//   tautc-pure expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>
-//   tautc-pure fmt [--check] <file.taut>
-//   tautc-pure lsp [--stdio] [--std <dir>]
-//   tautc-pure verify-receipt <receipt.json>
-//   tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--opt O0|O2]
-//   tautc-pure --self-test
-//   tautc-pure --help
+// Unified Pure-Taut Self-Hosting Compiler CLI (`tautc`, D-75 Stage 3):
+//   tautc check [--strict-overflow] [--json] [--std <dir>] <path>
+//   tautc build <file.taut> -o <out_bin> [--opt O0|O2|O3] [--emit-kbc <out.kbc>] [--emit-obj <out.o>] [--strict-overflow] [--skip-verify]
+//   tautc run <file.taut> [--opt O0|O2] [--strict-overflow] [--skip-verify]
+//   tautc expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>
+//   tautc fmt [--check] <file.taut>
+//   tautc lsp [--stdio] [--std <dir>]
+//   tautc verify-receipt <receipt.json>
+//   tautc bootstrap-check <target.taut> [--peer-compiler <bin>] [--opt O0|O2]
+//   tautc --self-test
+//   tautc --help
 
 import taut_kernel
 import std.encoding.json
 import std.os.args
+import std.os.env
 import std.os.fs
 import std.os.io
 import std.text
@@ -35,22 +36,22 @@ impl TautcDriver {
 
     pub pure fn usage() Text {
         let b = text.TextBuilder.new()
-        b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
+        b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
-        b.push_line("  tautc-pure check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path>")
-        b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
-        b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
-        b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--std <dir>] [--skip-verify]")
-        b.push_line("  tautc-pure emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")
-        b.push_line("  tautc-pure expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
-        b.push_line("  tautc-pure fmt [--check] <file.taut>")
-        b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
-        b.push_line("  tautc-pure verify-receipt [--strict-coverage] <receipt.json>")
-        b.push_line("  tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4] [--json]")
-        b.push_line("  tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--s2-compiler <bin>] [--allow-partial-coverage|--unproved] [--opt O0|O2]")
-        b.push_line("  tautc-pure --self-test")
-        b.push_line("  tautc-pure --help")
+        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path>")
+        b.push_line("  tautc build <file|pkg> -o <out> [--opt O0|O2|O3] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
+        b.push_line("  tautc run <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
+        b.push_line("  tautc test <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--std <dir>] [--skip-verify]")
+        b.push_line("  tautc emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")
+        b.push_line("  tautc expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
+        b.push_line("  tautc fmt [--check] <file.taut>")
+        b.push_line("  tautc lsp [--stdio] [--std <dir>]")
+        b.push_line("  tautc verify-receipt [--strict-coverage] <receipt.json>")
+        b.push_line("  tautc verify-proofs <dir> [--solver kernel|taut-lean|lean4] [--json]")
+        b.push_line("  tautc bootstrap-check <target.taut> [--peer-compiler <bin>] [--s2-compiler <bin>] [--allow-partial-coverage|--unproved] [--opt O0|O2]")
+        b.push_line("  tautc --self-test")
+        b.push_line("  tautc --help")
         b.finish()
     }
 
@@ -178,7 +179,7 @@ impl TautcDriver {
         }
 
         let b = text.TextBuilder.new()
-        b.push("TAUTC-PURE SELF-TEST PASS: 6/6 driver pins | verify+taut_kernel+mir+perceus+kbc+lsp+fmt ok | kbc_sha256=")
+        b.push("TAUTC SELF-TEST PASS: 6/6 driver pins | verify+taut_kernel+mir+perceus+kbc+lsp+fmt ok | kbc_sha256=")
         b.push(h1)
         Ok(b.finish())
     }
@@ -365,7 +366,7 @@ impl TautcDriver {
                     opts.target_override = val
                 }
             } else if a.starts_with("-") {
-                io.eprintln("error: unknown option `" ++ a ++ "` (run `tautc-pure --help`)")
+                io.eprintln("error: unknown option `" ++ a ++ "` (run `tautc --help`)")
                 return 2
             } else if target.is_empty() {
                 target = a
@@ -926,10 +927,495 @@ impl TautcDriver {
                 if rep.ok { 0 } else { 1 }
             }
             CmdUnknown => {
-                io.eprintln("error: unknown command `" ++ argv[0] ++ "` (run `tautc-pure --help`)")
+                io.eprintln("error: unknown command `" ++ argv[0] ++ "` (run `tautc --help`)")
                 2
             }
         }
+    }
+}
+
+// ============================================================================
+// Package-Directory Proof Coverage Orchestration (`ProofCoverageReporter.analyze_dir`)
+// ============================================================================
+
+pure fn cov_is_skip_subdir(name Text) Bool {
+    name.is_empty()
+        || name.starts_with(".")
+        || name.match(
+        "target" | "build" | "dist" | "node_modules" | "proofs" | "fixtures"
+        | "tests" | "test" | "selfhost_tests" | "benchmarks" | "examples" | "vendor" | "assets"
+    )
+}
+
+fn cov_discover_dir_taut_files_rec(
+    cur_dir Text,
+    is_root Bool,
+    depth Int,
+    inout out List[Text]
+) {
+    if depth > 16 || len(out) >= 512 {
+        return
+    }
+    let entries = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+    var i = 0
+    while i < len(entries) && len(out) < 512 {
+        let nm = entries[i]
+        let full = loader.PathUtil.join(cur_dir, nm)
+        if fs.is_dir(full) {
+            if !cov_is_skip_subdir(nm) {
+                cov_discover_dir_taut_files_rec(full, false, d_inc(depth), out)
+            }
+        } else if nm.ends_with(".taut") && !nm.ends_with("_test.taut") && fs.is_file(full) {
+            out.push(full)
+        }
+        i = d_inc(i)
+    }
+    discard is_root
+}
+
+fn cov_discover_dir_taut_files(dir_path Text) List[Text] {
+    let norm = loader.PathUtil.normalize(dir_path)
+    var out List[Text] = []
+    cov_discover_dir_taut_files_rec(norm, true, 0, out)
+    loader.PathUtil.sort_texts(out)
+}
+
+pure fn cov_group_files_by_dir(files List[Text]) (List[Text], List[List[Text]]) {
+    var dirs List[Text] = []
+    var groups List[List[Text]] = []
+    var i = 0
+    while i < len(files) {
+        let f = files[i]
+        let d = loader.PathUtil.parent_dir(f)
+        var found = -1
+        var di = 0
+        while di < len(dirs) {
+            if dirs[di] == d {
+                found = di
+                break
+            }
+            di = d_inc(di)
+        }
+        if found >= 0 && found < len(groups) {
+            groups[found].push(f)
+        } else {
+            dirs.push(d)
+            groups.push([f])
+        }
+        i = d_inc(i)
+    }
+    (dirs, groups)
+}
+
+fn cov_collect_local_dep_imports(
+    pdir Text,
+    repo_root Text,
+    srcs List[Text]
+) (List[Text], List[Text]) {
+    var dep_paths List[Text] = []
+    var dep_srcs List[Text] = []
+    var strip_quals List[Text] = []
+    var si = 0
+    while si < len(srcs) {
+        let lines = srcs[si].lines()
+        var li = 0
+        while li < len(lines) {
+            let tr = lines[li].trim()
+            if tr.starts_with("import ") && !tr.starts_with("import std.") {
+                let rest = tr[7..tr.len()].trim()
+                let is_selective = rest.contains(".{")
+                let base_spec = match rest.find(".{") {
+                    Some(bp) => rest[0..bp]
+                    None => rest
+                }
+                let (mod_path, alias) = match base_spec.find(" as ") {
+                    Some(ap) => (base_spec[0..ap].trim(), base_spec[d_add(ap, 4)..base_spec.len()].trim())
+                    None => match base_spec.find(" ") {
+                        Some(sp) => (base_spec[0..sp].trim(), "")
+                        None => (base_spec.trim(), "")
+                    }
+                }
+                if !mod_path.is_empty() && !mod_path.starts_with("\"") {
+                    var last_dot = -1
+                    var ci = 0
+                    while ci < mod_path.len() {
+                        if mod_path.byte_at(ci) == b'.' { last_dot = ci }
+                        ci = d_inc(ci)
+                    }
+                    let last_seg = if last_dot >= 0 && d_inc(last_dot) < mod_path.len() {
+                        mod_path[d_inc(last_dot)..mod_path.len()]
+                    } else { mod_path }
+                    let sub_cand = loader.PathUtil.join(pdir, last_seg)
+                    let repo_cand = if !repo_root.is_empty() {
+                        loader.PathUtil.join(repo_root, mod_path.replace_all(".", "/"))
+                    } else { "" }
+                    let dep_dir = if last_dot >= 0 && fs.is_dir(sub_cand) && sub_cand != pdir {
+                        sub_cand
+                    } else if !repo_cand.is_empty() && fs.is_dir(repo_cand) && repo_cand != pdir {
+                        repo_cand
+                    } else { "" }
+                    if !dep_dir.is_empty() {
+                        let qual = if !alias.is_empty() { alias } else if !is_selective { last_seg } else { "" }
+                        if !qual.is_empty() && !cov_has_text(strip_quals, qual) {
+                            strip_quals.push(qual)
+                        }
+                        let ents = loader.PathUtil.sort_texts(fs.read_dir(dep_dir))
+                        var ei = 0
+                        while ei < len(ents) {
+                            let enm = ents[ei]
+                            if enm.ends_with(".taut") && !enm.ends_with("_test.taut") {
+                                let df = loader.PathUtil.join(dep_dir, enm)
+                                if fs.is_file(df) && !cov_has_text(dep_paths, df) {
+                                    dep_paths.push(df)
+                                    match fs.read(df) {
+                                        Ok(raw_d) => {
+                                            let exp_d = match CompilerPipeline.expand_source_for_pipeline(df, raw_d) {
+                                                Ok(es) => es
+                                                Err(_) => raw_d
+                                            }
+                                            dep_srcs.push(exp_d)
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+                            }
+                            ei = d_inc(ei)
+                        }
+                    }
+                }
+            }
+            li = d_inc(li)
+        }
+        si = d_inc(si)
+    }
+    (dep_srcs, strip_quals)
+}
+
+pure fn cov_strip_quals(src Text, quals List[Text]) Text {
+    var cur = src
+    var i = 0
+    while i < len(quals) {
+        match strip_module_qualifier_tokens(cur, quals[i]) {
+            Ok(s) => { cur = s }
+            Err(_) => {}
+        }
+        i = d_inc(i)
+    }
+    cur
+}
+
+pure fn cov_range_has_no_diags(rep taut_verify_pure.VerifyReport, lo Int, hi Int) Bool {
+    var i = 0
+    while i < len(rep.diagnostics) {
+        let ln = rep.diagnostics[i].line
+        if ln >= lo && ln <= hi {
+            return false
+        }
+        i = d_inc(i)
+    }
+    true
+}
+
+impl ProofCoverageReporter {
+    /// Entry point supporting BOTH a single `.taut` file AND a cohesive package directory.
+    pub fn analyze_path(path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
+        if fs.is_dir(path) {
+            ProofCoverageReporter.analyze_dir(path, opts)
+        } else {
+            ProofCoverageReporter.analyze_file(path, opts)
+        }
+    }
+
+    fn analyze_pkg_unit(
+        pdir Text,
+        pfiles List[Text],
+        opts CompileOptions
+    ) Result[List[ProofCoverageEntry], Text] {
+        let repo_root = match cov_walk_up(pdir, "taut.toml", 6) {
+            Some(tp) => loader.PathUtil.parent_dir(tp)
+            None => ""
+        }
+        let audit_root = match cov_walk_up(pdir, "AGENTS.md", 10) {
+            Some(p) => loader.PathUtil.parent_dir(p)
+            None => if !repo_root.is_empty() {
+                repo_root
+            } else {
+                match cov_walk_up(env.Env.cwd(), "AGENTS.md", 10) {
+                    Some(p) => loader.PathUtil.parent_dir(p)
+                    None => env.Env.cwd()
+                }
+            }
+        }
+
+        // Single-file package dir with no siblings still gets local subdir import resolution (e.g. `gantry/kernels`).
+        var exp_srcs List[Text] = []
+        var parsed_list List[syntax.ParseOutput] = []
+        var line_counts List[Int] = []
+        var fi = 0
+        while fi < len(pfiles) {
+            let fp = pfiles[fi]
+            let raw = match fs.read(fp) {
+                Ok(s) => s
+                Err(e) => { return Err("error[E0101]: failed to read `" ++ fp ++ "`: " ++ e.message()) }
+            }
+            let (exp_s, parsed_s) = match CompilerPipeline.expand_source_to_parsed(fp, raw) {
+                Ok(v) => v
+                Err(_) => match syntax.Parser.parse_source(raw) {
+                    Ok(p) => (raw, p)
+                    Err(pe) => { return Err(fp ++ ": error[E0100]: parse error: " ++ pe.message) }
+                }
+            }
+            exp_srcs.push(exp_s)
+            parsed_list.push(parsed_s)
+            line_counts.push(len(exp_s.lines()))
+            fi = d_inc(fi)
+        }
+
+        let (dep_srcs, strip_quals) = cov_collect_local_dep_imports(pdir, repo_root, exp_srcs)
+
+        // Build ONE cohesive package compilation unit preserving exact per-file 1-based line offsets!
+        var imp_lines List[Text] = []
+        let body_b = text.TextBuilder.new()
+        var dep_line_cnt = 0
+        var di = 0
+        while di < len(dep_srcs) {
+            let dls = dep_srcs[di].lines()
+            var dli = 0
+            while dli < len(dls) {
+                let tr = dls[dli].trim()
+                if tr.starts_with("import ") {
+                    if !cov_has_text(imp_lines, tr) { imp_lines.push(tr) }
+                    body_b.push_line("// stripped")
+                } else {
+                    body_b.push_line(dls[dli])
+                }
+                dep_line_cnt = d_inc(dep_line_cnt)
+                dli = d_inc(dli)
+            }
+            var sep = 0
+            while sep < 6 {
+                body_b.push_line("")
+                dep_line_cnt = d_inc(dep_line_cnt)
+                sep = d_inc(sep)
+            }
+            di = d_inc(di)
+        }
+
+        var file_body_offs List[Int] = []
+        var cur_body_off = dep_line_cnt
+        fi = 0
+        while fi < len(exp_srcs) {
+            file_body_offs.push(cur_body_off)
+            let stripped_q = if len(strip_quals) > 0 { cov_strip_quals(exp_srcs[fi], strip_quals) } else { exp_srcs[fi] }
+            let fls = stripped_q.lines()
+            var fli = 0
+            while fli < len(fls) {
+                let tr = fls[fli].trim()
+                if tr.starts_with("import ") {
+                    if !cov_has_text(imp_lines, tr) { imp_lines.push(tr) }
+                    body_b.push_line("// stripped")
+                } else {
+                    body_b.push_line(fls[fli])
+                }
+                cur_body_off = d_inc(cur_body_off)
+                fli = d_inc(fli)
+            }
+            var sep = 0
+            while sep < 6 {
+                body_b.push_line("")
+                cur_body_off = d_inc(cur_body_off)
+                sep = d_inc(sep)
+            }
+            fi = d_inc(fi)
+        }
+
+        let hdr_b = text.TextBuilder.new()
+        var ii = 0
+        while ii < len(imp_lines) {
+            hdr_b.push_line(imp_lines[ii])
+            ii = d_inc(ii)
+        }
+        let hdr_cnt = len(imp_lines)
+        let comb_src = hdr_b.finish() ++ body_b.finish()
+
+        match syntax.Parser.parse_source(comb_src) {
+            Ok(comb_parsed) => {
+                let comb_rep = taut_verify_pure.PureVerifier.check_parsed(comb_parsed, comb_src, opts.strict_overflow)
+                let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(comb_rep, false, false, false)
+                let comb_auto_recs = cov_collect_auto_recs(comb_rep)
+                // Collect package-wide proved functions across the cohesive AST (preserving cross-file
+                // transparent def chains like `receipt_seal` -> `receipt_canon`/`receipt_surfaces`/`receipt_types`),
+                // plus per-file clean fallback when another sibling file has unrelated diagnostics.
+                var pkg_pfns = ProofCoverageReporter.collect_proved_fns(
+                    comb_parsed.arena,
+                    comb_parsed.program.decls,
+                    comb_eps,
+                    audit_root,
+                    pdir,
+                    comb_rep.ok,
+                    cov_collect_auto_loops(comb_rep, 0),
+                    comb_auto_recs
+                )
+                if !comb_rep.ok {
+                    fi = 0
+                    while fi < len(pfiles) && fi < len(parsed_list) && fi < len(file_body_offs)
+                        && fi < len(line_counts) {
+                        let off_k = d_add(hdr_cnt, file_body_offs[fi])
+                        if cov_range_has_no_diags(comb_rep, d_inc(off_k), d_add(off_k, line_counts[fi])) {
+                            let f_pfns = ProofCoverageReporter.collect_proved_fns(
+                                parsed_list[fi].arena,
+                                parsed_list[fi].program.decls,
+                                comb_eps,
+                                audit_root,
+                                pdir,
+                                true,
+                                cov_collect_auto_loops(comb_rep, off_k),
+                                comb_auto_recs
+                            )
+                            var pi = 0
+                            while pi < len(f_pfns) {
+                                if !cov_has_text(pkg_pfns, f_pfns[pi]) { pkg_pfns.push(f_pfns[pi]) }
+                                pi = d_inc(pi)
+                            }
+                        }
+                        fi = d_inc(fi)
+                    }
+                }
+                var out_entries List[ProofCoverageEntry] = []
+                fi = 0
+                while fi < len(pfiles) && fi < len(exp_srcs) && fi < len(parsed_list) && fi < len(file_body_offs) {
+                    let off_k = d_add(hdr_cnt, file_body_offs[fi])
+                    let f_rep = ProofCoverageReporter.analyze_ctx(
+                        CovCtx {
+                            target = pfiles[fi]
+                            src = exp_srcs[fi]
+                            arena = parsed_list[fi].arena
+                            rep = comb_rep
+                            eps = comb_eps
+                            auto_loops = cov_collect_auto_loops(comb_rep, off_k)
+                            auto_recs = comb_auto_recs
+                            proved_fns = pkg_pfns
+                            root = audit_root
+                            fdir = pdir
+                            off = off_k
+                        },
+                        parsed_list[fi].program.decls
+                    )
+                    var ei = 0
+                    while ei < len(f_rep.entries) {
+                        out_entries.push(f_rep.entries[ei])
+                        ei = d_inc(ei)
+                    }
+                    fi = d_inc(fi)
+                }
+                Ok(out_entries)
+            }
+            Err(_) => {
+                // Conservative per-file fallback if combined unit has duplicate top-level decls across scripts.
+                var fb_entries List[ProofCoverageEntry] = []
+                fi = 0
+                while fi < len(pfiles) {
+                    let fr = ProofCoverageReporter.analyze_file(pfiles[fi], opts)?
+                    var ei = 0
+                    while ei < len(fr.entries) {
+                        fb_entries.push(fr.entries[ei])
+                        ei = d_inc(ei)
+                    }
+                    fi = d_inc(fi)
+                }
+                Ok(fb_entries)
+            }
+        }
+    }
+
+    /// Computes accurate package-wide `ProofCoverageReport` for a directory target, discovering
+    /// all non-test `.taut` files deterministically, verifying each `D-26` package directory as a
+    /// cohesive compilation unit so sibling types/functions are in scope, and attributing every
+    /// entry to its exact source file path and line number.
+    pub fn analyze_dir(dir_path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
+        let files = cov_discover_dir_taut_files(dir_path)
+        if len(files) == 0 {
+            return Ok(ProofCoverageReport {
+                    target = dir_path
+                    total_fns = 0
+                    auto_proved = 0
+                    exact_auto_contracts = 0
+                    transparent_pure_defs = 0
+                    external_lean = 0
+                    external_lean_exact = 0
+                    external_lean_weakened = 0
+                    needs_proof = 0
+                    entries = []
+                    full_coverage_ok = false
+                    gate_detail = "FAIL-CLOSED: vacuous 0/0 package directory rejected by `--require-full-coverage`"
+            })
+        }
+        let (pkg_dirs, pkg_groups) = cov_group_files_by_dir(files)
+        var all_entries List[ProofCoverageEntry] = []
+        var gi = 0
+        while gi < len(pkg_dirs) && gi < len(pkg_groups) {
+            let unit_entries = ProofCoverageReporter.analyze_pkg_unit(pkg_dirs[gi], pkg_groups[gi], opts)?
+            var ei = 0
+            while ei < len(unit_entries) {
+                var e = unit_entries[ei]
+                if e.root_id.starts_with("root_") {
+                    e.root_id = "root_" ++ text.from_int(len(all_entries))
+                }
+                all_entries.push(e)
+                ei = d_inc(ei)
+            }
+            gi = d_inc(gi)
+        }
+        var ac = 0
+        var eac = 0
+        var tc = 0
+        var ec = 0
+        var elex = 0
+        var elwk = 0
+        var nc = 0
+        var k = 0
+        while k < len(all_entries) {
+            let e = all_entries[k]
+            if e.is_transparent_pure { tc = d_inc(tc) }
+            match e.bucket {
+                ProofCoverageBucket.AutoProvedByKernel => { ac = d_inc(ac) }
+                ProofCoverageBucket.ExternalLeanProved => { ec = d_inc(ec) }
+                ProofCoverageBucket.NeedsProofOrSpec => { nc = d_inc(nc) }
+            }
+            match e.proof_strength {
+                ProofStrength.ExactAutoContract => { eac = d_inc(eac) }
+                ProofStrength.TransparentDef => {}
+                ProofStrength.ExternalLeanExact => { elex = d_inc(elex) }
+                ProofStrength.ExternalLeanWeakened => { elwk = d_inc(elwk) }
+                ProofStrength.Unproved => {}
+            }
+            k = d_inc(k)
+        }
+        let tot = len(all_entries)
+        let ok = tot > 0 && nc == 0 && d_add(ac, ec) == tot
+        let msg = if tot == 0 {
+            "FAIL-CLOSED: vacuous 0/0 package directory rejected by `--require-full-coverage`"
+        } else if nc > 0 {
+            "FAIL-CLOSED: " ++ text.from_int(nc) ++ "/" ++ text.from_int(tot)
+                ++ " function(s) in `NeedsProofOrSpec` rejected by `--require-full-coverage`"
+        } else {
+            "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + "
+                ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)"
+        }
+        Ok(ProofCoverageReport {
+                target = dir_path
+                total_fns = tot
+                auto_proved = ac
+                exact_auto_contracts = eac
+                transparent_pure_defs = tc
+                external_lean = ec
+                external_lean_exact = elex
+                external_lean_weakened = elwk
+                needs_proof = nc
+                entries = all_entries
+                full_coverage_ok = ok
+                gate_detail = msg
+        })
     }
 }
 

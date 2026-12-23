@@ -1,6 +1,6 @@
 // packages/taut-compiler/driver/workspace_cmd.taut
 // Gate C2-B: Multi-Package `taut.toml` Workspace & AST/Token-Aware Directory-Package Bundler,
-// `tautc-pure check <pkg|workspace>`, `tautc-pure build <pkg>`, and `tautc-pure test <file|pkg>`.
+// `tautc check <pkg|workspace>`, `tautc build <pkg>`, and `tautc test <file|pkg>`.
 // Strictly respects `D-26` (1 Directory = 1 Package: sibling `.taut` files share package-private symbols)
 // and fails closed on cross-package symbol collisions, private cross-package accesses, qualifier
 // shadowing, wildcard/selective inlined imports, and f-string qualifier interpolations!
@@ -1367,7 +1367,7 @@ impl CompilerPipeline {
         (out_sum, wb.finish())
     }
 
-    /// Runs `tautc-pure test <file|pkg_dir>`: discovers `@test` functions, compiles fail-closed
+    /// Runs `tautc test <file|pkg_dir>`: discovers `@test` functions, compiles fail-closed
     /// through `comptime` -> `verify` -> `mir` -> Kova `-O2`, executes the native binary, and reports results!
     pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text] {
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, true)?
@@ -1404,7 +1404,7 @@ impl CompilerPipeline {
 
         // Unique per-invocation isolated temp directory (OS CSPRNG + atomic mkdir; zero cross-run collisions!)
         let mod_name = CompilerPipeline.module_name_from_path(path)
-        let tmp_run_dir = make_unique_temp_dir("tautc_pure_test_" ++ mod_name)?
+        let tmp_run_dir = make_unique_temp_dir("tautc_test_" ++ mod_name)?
         let harness_src_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_harness.taut")
         let harness_bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
         match fs.write(harness_src_path, harness_src) {

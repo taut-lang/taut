@@ -1,6 +1,6 @@
 // packages/taut-compiler/driver/types.taut
 // Nominal @distinct IDs, checked arithmetic helpers, and canonical OOP DTOs
-// for the unified Pure-Taut compiler driver (`tautc-pure`).
+// for the unified Pure-Taut compiler driver (`tautc`).
 
 import std.ffi
 import std.text
@@ -122,7 +122,7 @@ impl PccSolver {
 // Default-ON Full Proof Coverage Policy (`Endgame #80`)
 // ============================================================================
 
-/// Closed 3-state proof-coverage policy for `tautc-pure check` and `tautc-pure build`.
+/// Closed 3-state proof-coverage policy for `tautc check` and `tautc build`.
 /// Defaults to `FullRequired` (100% proof coverage, fail-closed on gaps or vacuous `0/0`).
 /// Developers may explicitly opt out with `--allow-partial-coverage` or `--unproved`,
 /// which stamps `PartialCoverage`/`Unproved` (`full_coverage_certified=false`) into receipts.

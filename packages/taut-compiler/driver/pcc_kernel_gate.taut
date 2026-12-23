@@ -131,7 +131,7 @@ impl PccKernelGate {
             None => {}
         }
         let (tl_ok, tl_stdout, raw_out) = match PccKernelGate.run_lean_temp(
-            "tautc_pcc_tl", "pcc_core.lean", bundle.lean_source, find_taut_lean_bin(), ["verify-file", "--strict", "--json"]
+            "tautc_pcc_tl", "pcc_core.lean", bundle.lean_source, find_taut_lean_bin(), ["verify-file", "--strict", "--no-cache", "--json"]
         ) {
             Ok(r) => r
             Err(e) => { return PccVerifyVerdict.failed("error[PCC]: " ++ e, e) }

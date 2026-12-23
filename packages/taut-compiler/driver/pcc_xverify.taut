@@ -114,8 +114,8 @@ impl PccMutationAuditor {
         let t0 = time.Instant.now()
         // Stage 1: Isolate `fn_name` + its helper callees/types so untouched siblings are never re-checked!
         let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
-        let ckey = MutationAuditCache.cache_key(fn_name, scoped_src)
-        // Stage 4: Content-addressed cache lookup
+        let ckey = cache.key_for(fn_name, scoped_src)
+        // Stage 4: Content-addressed cache lookup (cryptographically bound to policy + deps)
         match cache.lookup(ckey) {
             Some(hit) => { return Ok(hit) }
             None => {}
@@ -325,7 +325,7 @@ impl PccMutationAuditor {
     ) Result[MutationAuditReport, Text] {
         let t0 = time.Instant.now()
         let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
-        let ckey = MutationAuditCache.cache_key(fn_name ++ ":l0", scoped_src)
+        let ckey = cache.key_for_solver(fn_name, "l0", scoped_src)
         match cache.lookup(ckey) {
             Some(hit) => { return Ok(hit) }
             None => {}
@@ -334,7 +334,8 @@ impl PccMutationAuditor {
             Ok(p) => p
             Err(pe) => { return Err("parse error: " ++ pe.message) }
         }
-        let base_rep = tv.PureVerifier.check_parsed(orig_parsed, scoped_src, false)
+        let strict_ov = cache.policy_context().strict_overflow
+        let base_rep = tv.PureVerifier.check_parsed(orig_parsed, scoped_src, strict_ov)
         if !base_rep.ok || !base_rep.all_clauses_proved() {
             return Err("baseline `" ++ fn_name ++ "` failed L0 verification before mutation audit")
         }
@@ -358,7 +359,7 @@ impl PccMutationAuditor {
                     entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "parse rejected: " ++ pe.message, witness = "" })
                 }
                 Ok(mp) => {
-                    let mrep = tv.PureVerifier.check_parsed(mp, msrc, false)
+                    let mrep = tv.PureVerifier.check_parsed(mp, msrc, strict_ov)
                     if !mrep.ok || !mrep.all_clauses_proved() {
                         killed = d_inc(killed)
                         entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "killed by L0 verifier", witness = "" })
@@ -409,20 +410,31 @@ impl PccMutationAuditor {
         Ok(rep)
     }
 
+    fn verify_baseline_for_policy(bundle mir.HighMirPccBundle, policy CachePolicyContext) PccVerifyVerdict {
+        let sm = policy.solver_mode
+        if sm.starts_with("both") {
+            PccKernelGate.verify_bundle_dual(bundle, false)
+        } else if sm.starts_with("lean4") {
+            PccKernelGate.verify_bundle_lean4(bundle, false)
+        } else {
+            PccKernelGate.verify_bundle_taut_lean(bundle, false)
+        }
+    }
+
     pub fn audit_source_cached(
         src Text,
         fn_name Text,
         inout cache MutationAuditCache
     ) Result[MutationAuditReport, Text] {
         let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
-        let ckey = MutationAuditCache.cache_key(fn_name, scoped_src)
+        let ckey = cache.key_for(fn_name, scoped_src)
         match cache.lookup(ckey) {
             Some(hit) => { return Ok(hit) }
             None => {}
         }
         match mir.HighMirPccExporter.export_source(fn_name, scoped_src) {
             Ok(orig_bundle) => {
-                let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+                let base_v = PccMutationAuditor.verify_baseline_for_policy(orig_bundle, cache.policy_context())
                 if !base_v.ok {
                     return Err("baseline `" ++ fn_name ++ "` failed PCC before mutation audit: " ++ base_v.source_diagnostic)
                 }
@@ -483,12 +495,12 @@ impl PccMutationAuditor {
         if len(target_fns) == 1 {
             let tfn = target_fns[0]
             let scoped = PccMutateFast.extract_scoped_source(src, tfn)
-            let ckey = MutationAuditCache.cache_key(tfn, scoped)
+            let ckey = cache.key_for(tfn, scoped)
             match cache.lookup(ckey) {
                 Some(hit) => { return Ok([hit]) }
                 None => {}
             }
-            let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+            let base_v = PccMutationAuditor.verify_baseline_for_policy(orig_bundle, cache.policy_context())
             if !base_v.ok {
                 return Err("baseline failed PCC before mutation audit:\n" ++ base_v.source_diagnostic)
             }
@@ -517,7 +529,7 @@ impl PccMutationAuditor {
         while ti < n_fns {
             let tfn = target_fns[ti]
             let scoped = PccMutateFast.extract_scoped_source(src, tfn)
-            let ckey = MutationAuditCache.cache_key(tfn, scoped)
+            let ckey = cache.key_for(tfn, scoped)
             fn_ckeys.push(ckey)
             match cache.lookup(ckey) {
                 Some(hit) => {
@@ -542,7 +554,7 @@ impl PccMutationAuditor {
             return Ok(reports)
         }
 
-        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+        let base_v = PccMutationAuditor.verify_baseline_for_policy(orig_bundle, cache.policy_context())
         if !base_v.ok {
             return Err("baseline failed PCC before mutation audit:\n" ++ base_v.source_diagnostic)
         }

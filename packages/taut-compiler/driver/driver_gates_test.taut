@@ -60,7 +60,7 @@ fn test_wave_t5_gate_c2a_verified_math_and_taut_kernel_gate_passed_native_kova()
     let ddir = find_driver_dir_for_gate_tests()
     let repo_root = loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(ddir)))
 
-    // 1. Real production `packages/taut-rt/` modules compiled end-to-end through `tautc-pure`:
+    // 1. Real production `packages/taut-rt/` modules compiled end-to-end through `tautc`:
     let rt_abi_path = loader.PathUtil.join(repo_root, "packages/taut-rt/core/rt_core_abi.taut")
     let rt_pal_path = loader.PathUtil.join(repo_root, "packages/taut-rt/rt_pal.taut")
     let rt_vm_path = loader.PathUtil.join(repo_root, "packages/taut-rt/core/verified_math.taut")

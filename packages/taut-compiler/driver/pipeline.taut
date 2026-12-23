@@ -69,7 +69,7 @@ impl CompilerPipeline {
         "kova"
     }
 
-    /// Detects host Kova target triple (`aarch64-macos`, `aarch64-linux`, `x86_64-linux`).
+    /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`).
     pub fn detect_kova_target(override_target Text) Text {
         if !override_target.is_empty() {
             return override_target
@@ -87,7 +87,7 @@ impl CompilerPipeline {
         let os_s = u_os.stdout.trim()
         let arch_s = u_arch.stdout.trim()
         if os_s == "Darwin" {
-            "aarch64-macos"
+            if arch_s == "x86_64" { "x86_64-macos" } else { "aarch64-macos" }
         } else if arch_s == "aarch64" || arch_s == "arm64" {
             "aarch64-linux"
         } else {
@@ -957,7 +957,15 @@ impl CompilerPipeline {
             zc_bytes = zc_art.obj_bytes
             zc_sha = zc_art.obj_sha256
         } else {
-            let link_res = process.Process.spawn_capture("cc", [obj_path, "-o", out_bin])
+            var cc_args List[Text] = []
+            if target == "x86_64-macos" {
+                cc_args.push("-arch")
+                cc_args.push("x86_64")
+            }
+            cc_args.push(obj_path)
+            cc_args.push("-o")
+            cc_args.push(out_bin)
+            let link_res = process.Process.spawn_capture("cc", cc_args)
             if opts.emit_kbc_path.is_empty() {
                 discard fs.remove_file(kbc_path)
             }
@@ -1259,7 +1267,7 @@ impl CompilerPipeline {
 
     /// Genuine `S2 -> S3` bootstrap fixed-point witness (`IR-0C` Defense 4):
     ///   1. Compiles `target_path` with the current driver (`S1`) producing `S2` (`.kbc`, `.o`, bin).
-    ///   2. Actually EXECUTES the standalone compiled `s2_compiler_bin` (`tautc-pure` S2 binary)
+    ///   2. Actually EXECUTES the standalone compiled `s2_compiler_bin` (`tautc` S2 binary)
     ///      as an independent process to compile `target_path` into `S3` (`.kbc`, `.o`, bin).
     ///   3. Verifies bit-exact SHA-256 equality of BOTH `.kbc` and `.o` across `S2 == S3` AND
     ///      executes BOTH native binaries checking exit code 0 and identical stdout.

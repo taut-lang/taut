@@ -890,11 +890,14 @@ impl ProofCoverageReporter {
     }
 
     pub fn analyze_file(path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
+        if fs.is_dir(path) {
+            return ProofCoverageReporter.analyze_dir(path, opts)
+        }
         let raw = CompilerPipeline.bundle_source_with_local_imports(path)?
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw)?
         var rep = tv.PureVerifier.check_parsed(parsed, src, opts.strict_overflow); var off = 0
         let fdir = cov_target_dir(path)
-        let has_pkg = fs.is_file(loader.PathUtil.join(fdir, "taut.toml"))
+        let has_pkg = fs.is_file(loader.PathUtil.join(fdir, "taut.toml")) || cov_walk_up(fdir, "taut.toml", 4).is_some()
         var sib_srcs List[Text] = []
         if has_pkg {
             let ls0 = src.lines(); var li0 = 0

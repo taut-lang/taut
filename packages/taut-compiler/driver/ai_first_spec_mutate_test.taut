@@ -5,7 +5,7 @@
 //      Case 2 sorted+len no permutation -> WEAK SPEC via `elem_overwrite`, Case 3 strong -> STRONG)
 //   2. Cross-function single-invocation batching + Stage-4 content-addressed cache (`~0 ms` hit)
 //   3. `--write-spec-lock` / `--lock-specs` anti-reward-hacking gate (`E0795`, pos + 6 neg controls)
-//   4. `tautc-pure emit-sig <file|pkg>` contract-only `.taut.sig` + real repo compression benchmark
+//   4. `tautc emit-sig <file|pkg>` contract-only `.taut.sig` + real repo compression benchmark
 //   5. `--ai-json` (`taut-ai-diag-v1`) token-minimal diagnostics + token reduction benchmark
 
 import std.encoding.json
@@ -623,7 +623,7 @@ impl Vault {
     assert agg_b_x100 >= 500
     assert agg_t_x100 >= 500
 
-    // CLI dispatch `tautc-pure emit-sig <file> -o <out.sig> --json`
+    // CLI dispatch `tautc emit-sig <file> -o <out.sig> --json`
     let tmp_dir = match make_unique_temp_dir("tautc_ai_sig") {
         Ok(d) => d
         Err(_) => {

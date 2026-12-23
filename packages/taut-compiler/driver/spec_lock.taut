@@ -1,12 +1,12 @@
 // packages/taut-compiler/driver/spec_lock.taut
 // AI-First `--lock-specs` Anti-Reward-Hacking Gate (`taut-spec-lock-v1`, `E0795`):
-//   - `tautc-pure check --write-spec-lock <lockfile.json> <target>`:
+//   - `tautc check --write-spec-lock <lockfile.json> <target>`:
 //       Extracts every function/method's canonical normalized contract fingerprint
 //       (name, visibility, modifiers, params, return type, normalized requires/ensures/
 //       invariant/decreases/where/@verify.*/@mem.*/@linear attrs, plus type/record `where`
 //       refinements — ignoring whitespace/comments and strictly independent of function body)
 //       and writes a SHA-256-sealed `taut-spec-lock-v1` JSON lockfile.
-//   - `tautc-pure check --lock-specs <lockfile.json> <target>`:
+//   - `tautc check --lock-specs <lockfile.json> <target>`:
 //       Recomputes canonical fingerprints and FAILS CLOSED (`E0795: SpecLockViolation`) if ANY
 //       locked function's contract was modified, weakened, deleted, or had `@allow`/`assume`/
 //       `unsafe` added — while ALLOWING arbitrary function body edits!

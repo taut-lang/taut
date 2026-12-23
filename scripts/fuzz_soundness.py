@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic differential soundness fuzzer for the Pure-Taut verifier (`tautc-pure`).
+"""Deterministic differential soundness fuzzer for the Pure-Taut verifier (`tautc`).
 
 Hunts for FALSE GREENS (soundness bugs where the verifier reports `ok: true` with 0 unproved
 obligations on an unsound program, or where a verified-PASS program traps at runtime, violates
@@ -113,7 +113,7 @@ def ensure_tautc_binary(root: Path, explicit_bin: Optional[str], force_rebuild: 
 
     work_dir = Path("/tmp/taut_soundness_fuzz")
     work_dir.mkdir(parents=True, exist_ok=True)
-    bin_path = work_dir / "tautc-pure"
+    bin_path = work_dir / "tautc"
     src_mtime = latest_compiler_mtime(root)
 
     if not force_rebuild and bin_path.is_file() and bin_path.stat().st_mtime >= src_mtime:
@@ -127,14 +127,14 @@ def ensure_tautc_binary(root: Path, explicit_bin: Optional[str], force_rebuild: 
         )
 
     cli_path = root / "packages/taut-compiler/driver/cli.taut"
-    sys.stderr.write(f"[fuzz] Building standalone tautc-pure -> {bin_path} ...\n")
+    sys.stderr.write(f"[fuzz] Building standalone tautc -> {bin_path} ...\n")
     sys.stderr.flush()
     env = os.environ.copy()
     env.setdefault("TAUT_KOVA_JOBS", "1")
     cmd = [str(stage0), "build", "--backend", "kova", "--opt", "O0", str(cli_path), "-o", str(bin_path)]
     res = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
     if res.returncode != 0:
-        raise RuntimeError(f"Failed to build tautc-pure:\n{res.stdout}\n{res.stderr}")
+        raise RuntimeError(f"Failed to build tautc:\n{res.stdout}\n{res.stderr}")
     return bin_path
 
 
@@ -1255,12 +1255,12 @@ def execute_diff_batch(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Deterministic differential soundness fuzzer for tautc-pure")
+    ap = argparse.ArgumentParser(description="Deterministic differential soundness fuzzer for tautc")
     ap.add_argument("--seed", type=int, default=20261222, help="Deterministic RNG seed")
     ap.add_argument("--cases", type=int, default=300, help="Target total cases across all 6 families")
     ap.add_argument("--quick", action="store_true", help="Fast smoke mode (~60 cases)")
-    ap.add_argument("--tautc-bin", type=str, default=None, help="Path to prebuilt tautc-pure binary")
-    ap.add_argument("--rebuild", action="store_true", help="Force rebuild of /tmp/taut_soundness_fuzz/tautc-pure")
+    ap.add_argument("--tautc-bin", type=str, default=None, help="Path to prebuilt tautc binary")
+    ap.add_argument("--rebuild", action="store_true", help="Force rebuild of /tmp/taut_soundness_fuzz/tautc")
     ap.add_argument("--no-exec", action="store_true", help="Skip Kova execution of verified differential cases")
     ap.add_argument("--json-report", type=str, default=None, help="Write JSON report to this path")
     args = ap.parse_args()
