@@ -1198,7 +1198,8 @@ impl L0Verifier {
         }
         let tn = arena.types[idx]
         if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
-            return types.lookup_named_type(tn.name)
+            let alg_t = types.lookup_alg_ast_type(arena, tn)
+            return if alg_t.raw() > 0 { alg_t } else { types.lookup_named_type(tn.name) }
         }
         types.ty_unknown()
     }

@@ -376,7 +376,7 @@ pub pure fn is_min_i64_literal_text(raw Text) Bool {
             i = ct_step_inc(i)
             continue
         }
-        if ch.match(b'i' | b'u' | b'I' | b'U') {
+        if ch.match(b'i' | b'u' | b'w' | b's' | b'I' | b'U' | b'W' | b'S') {
             break
         }
         if ch >= 0 && ch <= 255 {
@@ -385,6 +385,32 @@ pub pure fn is_min_i64_literal_text(raw Text) Bool {
         i = ct_step_inc(i)
     }
     tb.finish() == "9223372036854775808"
+}
+
+/// Deterministic comptime primality check (`D-86`).
+pub pure fn comptime_is_prime(n Int) Bool {
+    if n < 2 {
+        return false
+    }
+    if n == 2 || n == 3 {
+        return true
+    }
+    if n % 2 == 0 || n % 3 == 0 {
+        return false
+    }
+    var d = 5
+    while d <= n / d
+        invariant d >= 5 && d <= 3037000505
+    {
+        if n % d == 0 || n % (d + 2) == 0 {
+            return false
+        }
+        if d >= 3037000499 {
+            return true
+        }
+        d = d + 6
+    }
+    true
 }
 
 /// Scalar lane-wise float SIMD binary op (`op`: 0=add, 1=sub, 2=mul, 3=div, 4=min, 5=max).
@@ -900,6 +926,10 @@ impl CtHeap {
         if fname == "wrapping_neg" && argc == 1 {
             let a = self.get(args[0]).int_val
             return Ok(Some(self.alloc_int(wrapping { 0 - a })))
+        }
+        if fname == "is_prime" && argc == 1 {
+            let n = self.get(args[0]).int_val
+            return Ok(Some(self.alloc_bool(comptime_is_prime(n))))
         }
         if fname == "float_is_nan" && argc == 1 {
             let f = self.get(args[0]).float_val

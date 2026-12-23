@@ -107,8 +107,7 @@ impl Resolver {
         }
         var res = self.types.ty_unknown()
         if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-            let suf = int_lit_suffix_type_head(en.text)
-            res = if !suf.is_empty() { self.types.lookup_named_type(suf) } else { self.types.ty_int() }
+            res = self.check_alg_int_lit(en, outer_expected_ty)
         } else if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
             res = self.types.ty_float()
         } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
@@ -162,75 +161,81 @@ impl Resolver {
                 }
             }
         } else if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
-            let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            res = if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() { self.types.ty_bool() } else { inner }
+            res = self.check_alg_unary(arena, owner, eid, en, outer_expected_ty, depth)
         } else if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-            let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            let rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
-            let op = en.bin_op.tag()
-            if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
-                || op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
-                || op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
-                || op == syntax.BinOpKind.BinAnd.tag() || op == syntax.BinOpKind.BinOr.tag() {
-                let lt_info = self.types.get(lt)
-                let rt_info = self.types.get(rt)
-                let l_enum = lt_info.kind.tag() == TyKind.TyEnum.tag()
-                let r_enum = rt_info.kind.tag() == TyKind.TyEnum.tag()
-                let l_known = lt_info.kind.tag() != TyKind.TyUnknown.tag() && lt_info.kind.tag() != TyKind.TyError.tag()
-                let r_known = rt_info.kind.tag() != TyKind.TyUnknown.tag() && rt_info.kind.tag() != TyKind.TyError.tag()
-                if (l_enum || r_enum) && l_known && r_known {
-                    let is_eq_ne = op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
-                    if !is_eq_ne {
-                        self.add_diag(
-                            DiagCode.E0205,
-                            "cannot apply ordered comparison to enum `" ++ (if l_enum { lt_info.display_name() } else { rt_info.display_name() }) ++ "`",
-                            "use `.tag()` explicitly for numeric ordering or `==`/`!=` for equality",
-                            en.span
-                        )
-                    } else if !l_enum || !r_enum || lt_info.name != rt_info.name {
-                        self.add_diag(
-                            DiagCode.E0205,
-                            "cannot compare `" ++ lt_info.display_name() ++ "` and `" ++ rt_info.display_name() ++ "` with `==`/`!=`",
-                            "compare values of the same enum type or extract `.tag()` explicitly",
-                            en.span
-                        )
-                    }
-                }
-                res = self.types.ty_bool()
-            } else if op == syntax.BinOpKind.BinConcat.tag() {
-                res = self.types.ty_text()
+            let alg_b = self.check_alg_binary(arena, owner, en, outer_expected_ty, depth)
+            if alg_b.handled {
+                res = alg_b.res_ty
             } else {
-                if !self.types_compatible(lt, rt) {
-                    self.add_diag(
-                        DiagCode.E0205,
-                        "binary operand type mismatch: `" ++ self.types.get(lt).display_name() ++ "` vs `" ++ self.types.get(rt).display_name() ++ "`",
-                        "",
-                        en.span
-                    )
-                }
-                let is_shift = op == syntax.BinOpKind.BinShl.tag() || op == syntax.BinOpKind.BinShr.tag()
-                let lt_info = self.types.get(lt)
-                let rt_info = self.types.get(rt)
-                let lhs_is_unsuffixed_lit = match arena_get_expr(arena, en.lhs) {
-                    Some(ln) => ln.kind.tag() == syntax.ExprKind.ExInt.tag()
-                        && int_lit_suffix_type_head(ln.text).is_empty()
-                    None => false
-                }
-                let rhs_is_unsuffixed_lit = match arena_get_expr(arena, en.rhs) {
-                    Some(rn) => rn.kind.tag() == syntax.ExprKind.ExInt.tag()
-                        && int_lit_suffix_type_head(rn.text).is_empty()
-                    None => false
-                }
-                if !is_shift && lhs_is_unsuffixed_lit && lt_info.kind.tag() == TyKind.TyInt.tag()
-                    && rt_info.is_int_scalar() && rt_info.kind.tag() != TyKind.TyInt.tag() {
-                    self.hir.record_expr_ty(en.lhs, rt)
-                    res = rt
-                } else {
-                    if !is_shift && rhs_is_unsuffixed_lit && rt_info.kind.tag() == TyKind.TyInt.tag()
-                        && lt_info.is_int_scalar() && lt_info.kind.tag() != TyKind.TyInt.tag() {
-                        self.hir.record_expr_ty(en.rhs, lt)
+                let lt = alg_b.lt
+                let rt = alg_b.rt
+                let op = en.bin_op.tag()
+                if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
+                    || op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
+                    || op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
+                    || op == syntax.BinOpKind.BinAnd.tag() || op == syntax.BinOpKind.BinOr.tag() {
+                    let lt_info = self.types.get(lt)
+                    let rt_info = self.types.get(rt)
+                    let l_enum = lt_info.kind.tag() == TyKind.TyEnum.tag()
+                    let r_enum = rt_info.kind.tag() == TyKind.TyEnum.tag()
+                    let l_known = lt_info.kind.tag() != TyKind.TyUnknown.tag()
+                        && lt_info.kind.tag() != TyKind.TyError.tag()
+                    let r_known = rt_info.kind.tag() != TyKind.TyUnknown.tag()
+                        && rt_info.kind.tag() != TyKind.TyError.tag()
+                    if (l_enum || r_enum) && l_known && r_known {
+                        let is_eq_ne = op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
+                        if !is_eq_ne {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "cannot apply ordered comparison to enum `" ++ (if l_enum { lt_info.display_name() } else { rt_info.display_name() }) ++ "`",
+                                "use `.tag()` explicitly for numeric ordering or `==`/`!=` for equality",
+                                en.span
+                            )
+                        } else if !l_enum || !r_enum || lt_info.name != rt_info.name {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "cannot compare `" ++ lt_info.display_name() ++ "` and `" ++ rt_info.display_name() ++ "` with `==`/`!=`",
+                                "compare values of the same enum type or extract `.tag()` explicitly",
+                                en.span
+                            )
+                        }
                     }
-                    res = lt
+                    res = self.types.ty_bool()
+                } else if op == syntax.BinOpKind.BinConcat.tag() {
+                    res = self.types.ty_text()
+                } else {
+                    if !self.types_compatible(lt, rt) {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "binary operand type mismatch: `" ++ self.types.get(lt).display_name() ++ "` vs `" ++ self.types.get(rt).display_name() ++ "`",
+                            "",
+                            en.span
+                        )
+                    }
+                    let is_shift = op == syntax.BinOpKind.BinShl.tag() || op == syntax.BinOpKind.BinShr.tag()
+                    let lt_info = self.types.get(lt)
+                    let rt_info = self.types.get(rt)
+                    let lhs_is_unsuffixed_lit = match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExInt.tag()
+                            && int_lit_suffix_type_head(ln.text).is_empty()
+                        None => false
+                    }
+                    let rhs_is_unsuffixed_lit = match arena_get_expr(arena, en.rhs) {
+                        Some(rn) => rn.kind.tag() == syntax.ExprKind.ExInt.tag()
+                            && int_lit_suffix_type_head(rn.text).is_empty()
+                        None => false
+                    }
+                    if !is_shift && lhs_is_unsuffixed_lit && lt_info.kind.tag() == TyKind.TyInt.tag()
+                        && rt_info.is_int_scalar() && rt_info.kind.tag() != TyKind.TyInt.tag() {
+                        self.hir.record_expr_ty(en.lhs, rt)
+                        res = rt
+                    } else {
+                        if !is_shift && rhs_is_unsuffixed_lit && rt_info.kind.tag() == TyKind.TyInt.tag()
+                            && lt_info.is_int_scalar() && lt_info.kind.tag() != TyKind.TyInt.tag() {
+                            self.hir.record_expr_ty(en.rhs, lt)
+                        }
+                        res = lt
+                    }
                 }
             }
         } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -582,6 +587,7 @@ impl Resolver {
         expected_ret_ty SemTypeId,
         depth Int
     ) SemTypeId {
+        match self.check_alg_method_call(arena, owner, eid, en, expected_ret_ty, depth) { Some(at) => { return at } None => {} }
         if en.text == "offset_of" {
             match arena_get_expr(arena, en.lhs) {
                 Some(rn) => {
@@ -746,6 +752,7 @@ impl Resolver {
 
         // Instance receiver `recv.method(args)`
         let recv_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        match self.check_alg_instance_method(eid, en, recv_id, arg_tys) { Some(at) => { return at } None => {} }
         let recv_t = self.types.get(recv_id)
         if en.text == "raw" && recv_t.is_distinct() {
             match self.types.find_distinct(recv_t.name) {
@@ -860,12 +867,7 @@ impl Resolver {
         expected_ret_ty SemTypeId,
         depth Int
     ) SemTypeId {
-        var arg_tys List[SemTypeId] = []
-        var ai = 0
-        while ai < len(en.args) {
-            arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
-            ai = v_inc(ai)
-        }
+        let arg_tys = self.check_alg_call_args(arena, owner, en, depth)
         match arena_get_expr(arena, en.lhs) {
             Some(cn) => {
                 if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -899,6 +901,10 @@ impl Resolver {
                     if cn.text == "len" {
                         self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "len", "")
                         return self.types.ty_int()
+                    }
+                    if cn.text == "is_prime" {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "is_prime", "")
+                        return self.types.ty_bool()
                     }
                     if cn.text == "yield_val" || cn.text == "block_on" {
                         return if len(arg_tys) >= 1 { arg_tys[0] } else { self.types.ty_int() }

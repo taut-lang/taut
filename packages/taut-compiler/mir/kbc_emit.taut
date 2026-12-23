@@ -472,7 +472,8 @@ impl KbcEmitter {
     }
 
     pure fn mir_type_name_is_rc(m MirModule, tname Text) Bool {
-        if tname.is_empty() {
+        if tname.is_empty()
+            || tname.starts_with("Wrapping[") || tname.starts_with("Saturating[") || tname.starts_with("ModInt[") {
             return false
         }
         if tname.match("Bytes" | "TextBuilder" | "List" | "Option" | "Result") {

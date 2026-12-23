@@ -461,6 +461,9 @@ impl Resolver {
                     let cid = self.types.intern_compound(TyKind.TyResult, "Result", ok_t, er_t)
                     return ("Result[" ++ ok_k ++ ", " ++ er_k ++ "]", cid)
                 }
+                if tn.name.match("Wrapping" | "Saturating" | "ModInt") {
+                    return self.resolve_alg_type_node(arena, tn, subst, v_inc(depth))
+                }
                 // 4. User generic `record` / `enum` / `type` / `alias` with structured `generic_params`!
                 let gargs = if len(tn.generic_args) > 0 {
                     tn.generic_args
@@ -1120,14 +1123,19 @@ impl Resolver {
                 && sl.arg_index >= 0 && sl.arg_index < len(arg_tys)
                 && pi >= 0 && pi < len(param_tys) && pi < len(param_names) {
                 if !self.types_compatible(param_tys[pi], arg_tys[sl.arg_index]) {
-                    self.add_diag(
-                        DiagCode.E0205,
-                        "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
-                        ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
-                        ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
-                        "",
-                        sp
-                    )
+                    if !self.emit_alg_mismatch_if_needed(
+                        param_tys[pi], arg_tys[sl.arg_index],
+                        "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "`", sp
+                    ) {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
+                            ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
+                            ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
+                            "",
+                            sp
+                        )
+                    }
                 }
             }
             si = v_inc(si)

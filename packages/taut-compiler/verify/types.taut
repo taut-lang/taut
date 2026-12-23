@@ -159,8 +159,8 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
             i = v_inc(i)
             continue
         }
-        // Stop at type suffix like `u64` / `i32`
-        if ch.match(b'i' | b'u' | b'I' | b'U') {
+        // Stop at type suffix like `u64` / `i32` / `wu32` / `su8`
+        if ch.match(b'i' | b'u' | b'w' | b's' | b'I' | b'U' | b'W' | b'S') {
             break
         }
         let d = if ch >= b'0' && ch <= b'9' {
@@ -731,6 +731,7 @@ impl TypeTable {
                     let err_t = self.lookup_ast_type(arena, tn.args[1], v_inc(depth))
                     return self.find_compound(TyKind.TyResult, ok_t, err_t)
                 }
+                if tn.name.match("Wrapping" | "Saturating" | "ModInt") { return self.lookup_alg_ast_type(arena, tn) }
                 self.lookup_named_type(tn.name)
             }
             TyTuple => {
@@ -868,7 +869,7 @@ impl TypeTable {
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
             | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool"
             | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Option" | "Result"
-            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
         ) {
             return true
         }
@@ -1335,6 +1336,7 @@ impl VerifiedHir {
 pub record VerifyReport {
     pub ok                  Bool
     pub diagnostics         List[Diag]
+    pub warnings            List[Text]
     pub proofs              List[ProofEntry]
     pub clause_outcomes     List[ClauseOutcome]
     pub l0_proofs           Int

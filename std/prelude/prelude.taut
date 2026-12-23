@@ -248,6 +248,50 @@ pub record Span[T] {
     where len >= 0
 }
 
+/// Contextual untyped integer literal protocol for algebraic integer types (`D-86`).
+/// Types implementing `FromIntLit` accept compile-time-range-checked untyped integer
+/// literals in typed algebraic positions without silent truncation or modular reduction.
+pub trait FromIntLit {
+    pure fn from_int_lit(v Int) Self
+}
+
+/// Deterministic `comptime`-evaluable primality predicate (`D-86`).
+pub pure fn is_prime(n Int) Bool {
+    if n < 2 { return false }
+    if n == 2 || n == 3 { return true }
+    if n % 2 == 0 || n % 3 == 0 { return false }
+    var d = 5
+    while d <= n / d
+        invariant d >= 5 && d <= 3037000505
+    {
+        if n % d == 0 || n % (d + 2) == 0 { return false }
+        if d >= 3037000499 { return true }
+        d = d + 6
+    }
+    true
+}
+
+/// Zero-cost modular two's-complement algebraic ring Z/2^w Z (`D-86`).
+/// Erased in MIR/KBC to unboxed scalar `T` with native wrapping arithmetic and zero overflow traps.
+pub record Wrapping[T Integer] {
+    val T
+}
+
+/// Zero-cost saturating clamped algebraic integer wrapper (`D-86`).
+/// Erased in MIR/KBC to unboxed scalar `T` with exact `[T.min_value(), T.max_value()]` clamping
+/// (including signed `-MIN -> MAX` and `MIN * -1 -> MAX`) and zero overflow traps.
+pub record Saturating[T Integer] {
+    val T
+}
+
+/// Zero-cost modular arithmetic ring Z/P Z for compile-time constant `P >= 2` (`D-86`).
+/// Erased in MIR/KBC to unboxed `Int` maintaining invariant `0 <= self.raw() && self.raw() < P`.
+/// Prime-field F_p division `/` and `.inv()` are enabled strictly when `comptime is_prime(P)`.
+pub record ModInt[const P Int] {
+    val Int
+    where val >= 0
+}
+
 // =========================================================================
 // Pure-Taut Compile-Time `@derive_impl` Generators (ADR-0005, D-80)
 // Single source of truth for `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`,

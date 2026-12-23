@@ -53,14 +53,16 @@ impl Parser {
         if lit.is_kind(TokKind.IntLit) {
             discard self.bump()
             var txt = if neg { "-" ++ lit.text } else { lit.text }
-            // Optional immediately adjacent integer suffix (e.g. `0u8`, `255i32`)
+            var end_sp = lit.span
+            // Optional immediately adjacent integer suffix (e.g. `0u8`, `255i32`, `0wu8`, `255su8`)
             let next_tok = self.peek()
             if next_tok.is_kind(TokKind.Ident) && next_tok.span.start.raw() == lit.span.end.raw() {
                 discard self.bump()
                 txt = txt ++ next_tok.text
+                end_sp = next_tok.span
             }
             let nid = self.arena.alloc_node_id()
-            let node = ExprNode.make(nid, ExprKind.ExInt, txt, start_sp.merge(lit.span))
+            let node = ExprNode.make(nid, ExprKind.ExInt, txt, start_sp.merge(end_sp))
             return Ok(self.arena.alloc_expr(node))
         }
         if !neg && lit.is_kind(TokKind.Ident) {

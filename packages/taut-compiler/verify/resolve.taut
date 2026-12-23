@@ -367,6 +367,15 @@ impl Resolver {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         self.check_fn_body(arena, "", d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkConst.tag() && d.expr.is_some() {
+                        let cty = self.resolve_ast_type_in_resolver(arena, d.ret_ty)
+                        let prev_exp = self.expected_call_ty
+                        self.expected_call_ty = cty
+                        let init_ty = self.check_expr(arena, "", d.expr, 0)
+                        self.expected_call_ty = prev_exp
+                        if cty.raw() != 0 && !self.types_compatible(cty, init_ty) {
+                            discard self.emit_alg_mismatch_if_needed(cty, init_ty, "const `" ++ d.name ++ "`", d.span)
+                        }
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         if d.target_name == "Pod" || d.target_name.ends_with(".Pod") {
                             self.check_pod_impl_d80(d)
@@ -723,12 +732,14 @@ impl Resolver {
         let body_ty = self.check_stmt_list(arena, owner, d.body, ret_ty, 0)
         self.active_ret_ty = prev_ret_ty
         if !self.types_compatible(ret_ty, body_ty) {
-            self.add_diag(
-                DiagCode.E0205,
-                "return type mismatch in `" ++ d.name ++ "`: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `" ++ self.types.get(body_ty).display_name() ++ "`",
-                "",
-                d.span
-            )
+            if !self.emit_alg_mismatch_if_needed(ret_ty, body_ty, "return type mismatch in `" ++ d.name ++ "`", d.span) {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "return type mismatch in `" ++ d.name ++ "`: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `" ++ self.types.get(body_ty).display_name() ++ "`",
+                    "",
+                    d.span
+                )
+            }
         }
         self.syms.truncate_to(mark)
     }
@@ -800,12 +811,14 @@ impl Resolver {
                         self.expected_call_ty = prev_exp
                         let final_ty = if ann_ty.raw() != 0 {
                             if !self.types_compatible(ann_ty, init_ty) {
-                                self.add_diag(
-                                    DiagCode.E0205,
-                                    "type mismatch on `" ++ st.name ++ "`: expected `" ++ self.types.get(ann_ty).display_name() ++ "`, found `" ++ self.types.get(init_ty).display_name() ++ "`",
-                                    "use explicit `.from(...)` or `.raw()` for `@distinct` boundaries",
-                                    st.span
-                                )
+                                if !self.emit_alg_mismatch_if_needed(ann_ty, init_ty, "type mismatch on `" ++ st.name ++ "`", st.span) {
+                                    self.add_diag(
+                                        DiagCode.E0205,
+                                        "type mismatch on `" ++ st.name ++ "`: expected `" ++ self.types.get(ann_ty).display_name() ++ "`, found `" ++ self.types.get(init_ty).display_name() ++ "`",
+                                        "use explicit `.from(...)` or `.raw()` for `@distinct` boundaries",
+                                        st.span
+                                    )
+                                }
                             }
                             ann_ty
                         } else {
@@ -850,18 +863,27 @@ impl Resolver {
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
                         let lty = self.check_expr(arena, owner, st.lhs, v_inc(depth))
-                        let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
-                        if !self.types_compatible(lty, rty) {
-                            self.add_diag(
-                                DiagCode.E0205,
-                                "assignment type mismatch: expected `" ++ self.types.get(lty).display_name() ++ "`, found `" ++ self.types.get(rty).display_name() ++ "`",
-                                "",
-                                st.span
-                            )
+                        if !self.check_alg_assign_stmt(arena, owner, st, lty, depth) {
+                            let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                            if !self.types_compatible(lty, rty) {
+                                if !self.emit_alg_mismatch_if_needed(lty, rty, "assignment type mismatch", st.span) {
+                                    self.add_diag(
+                                        DiagCode.E0205,
+                                        "assignment type mismatch: expected `" ++ self.types.get(lty).display_name() ++ "`, found `" ++ self.types.get(rty).display_name() ++ "`",
+                                        "",
+                                        st.span
+                                    )
+                                }
+                            }
                         }
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        let prev_exp = self.expected_call_ty
+                        if v_inc(i) == len(stmts) && self.alg_info_of(ret_ty).is_some() {
+                            self.expected_call_ty = ret_ty
+                        }
                         last_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        self.expected_call_ty = prev_exp
                     } else if st.kind.tag() == syntax.StmtKind.StDiscard.tag() {
                         discard self.check_expr(arena, owner, st.expr, v_inc(depth))
                         last_ty = self.types.ty_unit()
@@ -879,12 +901,14 @@ impl Resolver {
                             let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
                             self.expected_call_ty = prev_exp
                             if !self.types_compatible(ret_ty, rty) {
-                                self.add_diag(
-                                    DiagCode.E0205,
-                                    "return value mismatch: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `" ++ self.types.get(rty).display_name() ++ "`",
-                                    "",
-                                    st.span
-                                )
+                                if !self.emit_alg_mismatch_if_needed(ret_ty, rty, "return value mismatch", st.span) {
+                                    self.add_diag(
+                                        DiagCode.E0205,
+                                        "return value mismatch: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `" ++ self.types.get(rty).display_name() ++ "`",
+                                        "",
+                                        st.span
+                                    )
+                                }
                             }
                             last_ty = rty
                         } else {

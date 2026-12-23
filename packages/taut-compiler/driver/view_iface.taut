@@ -377,6 +377,7 @@ impl ViewInterfaceLoader {
             return tv.VerifyReport {
                 ok = false
                 diagnostics = iface_diags
+                warnings = []
                 proofs = []
                 clause_outcomes = []
                 l0_proofs = 0
@@ -402,6 +403,7 @@ impl ViewInterfaceLoader {
                             line = 1
                             col = 1
                     }]
+                    warnings = []
                     proofs = []
                     clause_outcomes = []
                     l0_proofs = 0
@@ -479,6 +481,7 @@ impl ViewInterfaceLoader {
                                 line = 1
                                 col = 1
                         }]
+                        warnings = []
                         proofs = []
                         clause_outcomes = []
                         l0_proofs = 0

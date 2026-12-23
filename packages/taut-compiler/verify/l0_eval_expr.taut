@@ -47,6 +47,7 @@ impl L0Verifier {
             }
             ExUnary => {
                 let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                match self.l0_eval_alg_unary(arena, eid, en, types) { Some(aiv) => { return aiv } None => {} }
                 if en.un_op.tag() == syntax.UnOpKind.UnBitNot.tag() {
                     let nh = self.infer_narrow_int_head(arena, en.lhs, types, 0)
                     if is_narrow_int_type_head(nh) {
@@ -171,6 +172,7 @@ impl L0Verifier {
                 }
                 let a = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 let b = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                match self.l0_eval_alg_binary(arena, eid, en, b, env, types) { Some(aiv) => { return aiv } None => {} }
                 if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul |
                     syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem)
                     && (self.is_float_expr(arena, en.lhs, types, 0) || self.is_float_expr(arena, en.rhs, types, 0)) {
@@ -535,6 +537,7 @@ impl L0Verifier {
                     arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                     ai = v_inc(ai)
                 }
+                match self.l0_eval_alg_method(arena, eid, en, recv_iv, arg_ivs, env, types) { Some(aiv) => { return aiv } None => {} }
                 if has_pos_after_named(en.arg_names) {
                     self.add_diag(
                         DiagCode.E0411,

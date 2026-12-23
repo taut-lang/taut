@@ -607,7 +607,10 @@ impl CompilerPipeline {
                 let er_k = if er_m.kind.tag() == mir.MirTypeKind.MtUnit.tag() { "" } else { mir.AstLowerer.mir_type_key(er_m) }
                 mir.MirType.result_of(ok_k, er_k)
             }
-            taut_verify_pure.TyKind.TyRecord => mir.MirType.record_ty(t.name, 1)
+            taut_verify_pure.TyKind.TyRecord => {
+                let alg_i = mir.mir_parse_alg_type_name(t.name, ptr_bits)
+                if alg_i.is_some() { alg_i.erased_ty } else { mir.MirType.record_ty(t.name, 1) }
+            }
             taut_verify_pure.TyKind.TyEnum => mir.MirType.enum_ty(t.name, 2)
             taut_verify_pure.TyKind.TyDistinct => {
                 match types.find_distinct(t.name) {
@@ -904,6 +907,7 @@ impl CompilerPipeline {
         var report = taut_verify_pure.VerifyReport {
             ok = true
             diagnostics = []
+            warnings = []
             proofs = []
             clause_outcomes = []
             l0_proofs = 0

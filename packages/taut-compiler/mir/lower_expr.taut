@@ -354,6 +354,7 @@ impl AstLowerer {
     }
 
     pure fn lower_unary_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+        match self.try_lower_alg_unary(eid, e)? { Some(v) => { return Ok(v) }, None => {} }
         // Fold negated integer literals (`-128i8`, `-32768i16`, `-2147483648i32`, `-9223372036854775808`)
         // directly so MIN values NEVER spuriously overflow-trap!
         if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() && e.lhs.is_some() {
@@ -481,6 +482,7 @@ impl AstLowerer {
             Ok(v) => v
             Err(err) => { return Err(err) }
         }
+        match self.try_lower_alg_binary(eid, e.bin_op, lv, rv)? { Some(v) => { return Ok(v) }, None => {} }
         let is_text_cmp = self.val_type(lv).kind.tag() == MirTypeKind.MtText.tag()
             || self.val_type(rv).kind.tag() == MirTypeKind.MtText.tag()
         if is_text_cmp
@@ -937,7 +939,7 @@ impl AstLowerer {
             }
             if cname.match(
                 "len" | "list_filled" | "byte_at" | "panic" | "unreachable" | "buf_new" | "buf_push_byte"
-                | "buf_push_str" | "buf_push_int" | "buf_finish" | "block_on" | "yield_val" | "print" | "println"
+                | "buf_push_str" | "buf_push_int" | "buf_finish" | "block_on" | "yield_val" | "is_prime" | "print" | "println"
             ) {
                 let arg_vals = self.lower_expr_list(e.args)?
                 if cname == "len" && len(arg_vals) == 1 {
@@ -1022,6 +1024,7 @@ impl AstLowerer {
                 if (cname == "block_on" || cname == "yield_val") && len(arg_vals) == 1 {
                     return Ok(arg_vals[0])
                 }
+                if cname == "is_prime" && len(arg_vals) == 1 { return Ok(self.lower_builtin_is_prime(arg_vals[0])) }
                 if cname == "print" || cname == "println" {
                     if len(arg_vals) > 0 {
                         let av = arg_vals[0]
@@ -1068,6 +1071,7 @@ impl AstLowerer {
     }
 
     pure fn lower_method_call_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+        match self.try_lower_alg_method_call(eid, e)? { Some(v) => { return Ok(v) }, None => {} }
         if e.text == "len" && len(e.args) == 0 {
             match self.try_lower_embed_len_expr(e.lhs) { Some(v) => { return Ok(v) }, None => {} }
         }

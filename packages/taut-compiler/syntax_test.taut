@@ -1714,3 +1714,66 @@ pub pure fn documented_where(
         }
     }
 }
+
+@test
+fn test_d86_algebraic_int_suffixes_lex_parse_fmt_and_zero_collision() {
+    let src = """
+pub const A Wrapping[UInt32] = 0x811c9dc5wu32
+pub const B Wrapping[UInt32] = 0xDEAD_BEEF_wu32
+pub const C Saturating[UInt8] = 255su8
+pub const D Saturating[UInt8] = 255_su8
+pub const E Saturating[Int8] = -128si8
+pub const F Wrapping[Int8] = -128wi8
+pub const G Wrapping[UInt8] = 0xFF_wu8
+pub const H Wrapping[Int] = 42wint
+pub const K Saturating[Int] = 99sint
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(e) => {
+            io.println("d86 parse error: " ++ e.format("d86.taut"))
+            assert false
+        }
+        Ok(p1) => {
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("0x811c9dc5wu32")
+            assert f1.contains("0xDEAD_BEEF_wu32")
+            assert f1.contains("255su8")
+            assert f1.contains("255_su8")
+            assert f1.contains("-128si8")
+            assert f1.contains("-128wi8")
+            assert f1.contains("0xFF_wu8")
+            assert f1.contains("42wint")
+            assert f1.contains("99sint")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2 == f1
+                }
+            }
+        }
+    }
+    // Verify `s` and `m` identifiers parse and format with zero collision
+    let id_src = "pub pure fn alg_ident_ok() Int { let s = 10; let m = 20; s + m }\n"
+    match syntax.Parser.parse_source(id_src) {
+        Err(_) => { assert false }
+        Ok(pid) => {
+            let fn_decl = pid.arena.decls[pid.program.decls[0].raw() - 1]
+            let sb = text.TextBuilder.new()
+            syntax.SyntaxFmt.fmt_stmts_inline(pid.arena, fn_decl.body, sb, 0)
+            let body_txt = sb.finish()
+            assert body_txt.contains("let s = 10")
+            assert body_txt.contains("let m = 20")
+        }
+    }
+    // `s` and `m` must NOT be absorbed as algebraic suffixes (zero collision with future time units).
+    assert !syntax.is_alg_int_suffix("s")
+    assert !syntax.is_alg_int_suffix("m")
+    assert !syntax.is_valid_int_suffix("s")
+    assert !syntax.is_valid_int_suffix("m")
+    assert syntax.is_alg_int_suffix("wu32")
+    assert syntax.is_alg_int_suffix("su8")
+    assert syntax.is_alg_int_suffix("si8")
+    assert syntax.is_alg_int_suffix("wint")
+    assert syntax.is_alg_int_suffix("sint")
+}

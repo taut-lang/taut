@@ -1595,3 +1595,37 @@ fn test_v08_rc2_embed_path_validation_positive_and_fail_closed() {
         i = i + 1
     }
 }
+
+@test
+fn test_d86_comptime_is_prime_and_min_i64_alg_suffix() {
+    let src = """
+pub const P2 Bool = comptime { is_prime(2) }
+pub const P7 Bool = comptime { is_prime(7) }
+pub const P_MOD1 Bool = comptime { is_prime(1000000007) }
+pub const P_MOD2 Bool = comptime { is_prime(998244353) }
+pub const NP0 Bool = comptime { is_prime(0) }
+pub const NP1 Bool = comptime { is_prime(1) }
+pub const NP6 Bool = comptime { is_prime(6) }
+pub const NP9 Bool = comptime { is_prime(9) }
+pub const NP_NEG Bool = comptime { is_prime(-7) }
+"""
+    let out = assert_expand_and_reparse(
+        src,
+        [
+            "pub const P2 Bool = true",
+            "pub const P7 Bool = true",
+            "pub const P_MOD1 Bool = true",
+            "pub const P_MOD2 Bool = true",
+            "pub const NP0 Bool = false",
+            "pub const NP1 Bool = false",
+            "pub const NP6 Bool = false",
+            "pub const NP9 Bool = false",
+            "pub const NP_NEG Bool = false"
+        ]
+    )
+    testing.assert_true(out.contains("P_MOD1 Bool = true"), "comptime is_prime(1000000007)")
+    testing.assert_true(is_min_i64_literal_text("9223372036854775808wi64"), "wi64 min magnitude")
+    testing.assert_true(is_min_i64_literal_text("9223372036854775808si64"), "si64 min magnitude")
+    testing.assert_true(is_min_i64_literal_text("9223372036854775808wint"), "wint min magnitude")
+    testing.assert_true(is_min_i64_literal_text("9223372036854775808sint"), "sint min magnitude")
+}

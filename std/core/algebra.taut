@@ -1,0 +1,510 @@
+// Taut Standard Library — Layer 0: std/core/algebra.taut
+// Zero-cost algebraic integer types (`D-86`):
+//   - `Wrapping[T Integer]` (Z/2^w Z two's-complement modular ring)
+//   - `Saturating[T Integer]` (clamped `[T.min_value(), T.max_value()]` arithmetic)
+//   - `ModInt[const P Int]` (modular ring Z/P Z, prime-field F_p division when `comptime is_prime(P)`)
+//   - `FromIntLit` contextual untyped integer literal protocol
+//   - `is_prime(n Int) Bool` comptime-evaluable primality predicate
+
+import std.mem
+pub import std.prelude.{FromIntLit, Wrapping, Saturating, ModInt, is_prime}
+
+@mem.no_heap
+pure fn _mod_norm(v Int, p Int) Int
+    requires p >= 2
+    ensures result >= 0 && result < p
+{
+    let r = v % p
+    if r < 0 {
+        return r + p
+    }
+    r
+}
+
+@mem.no_heap
+pure fn _mod_add(a Int, b Int, p Int) Int
+    requires p >= 2 && a >= 0 && a < p && b >= 0 && b < p
+    ensures result >= 0 && result < p
+{
+    let gap = p - a
+    if b >= gap {
+        return b - gap
+    }
+    a + b
+}
+
+@mem.no_heap
+pure fn _mod_sub(a Int, b Int, p Int) Int
+    requires p >= 2 && a >= 0 && a < p && b >= 0 && b < p
+    ensures result >= 0 && result < p
+{
+    if a >= b {
+        return a - b
+    }
+    p - (b - a)
+}
+
+@mem.no_heap
+pure fn _mod_neg(a Int, p Int) Int
+    requires p >= 2 && a >= 0 && a < p
+    ensures result >= 0 && result < p
+{
+    if a == 0 {
+        return 0
+    }
+    p - a
+}
+
+@mem.no_heap
+pure fn _mod_mul(a Int, b Int, p Int) Int
+    requires p >= 2 && a >= 0 && a < p && b >= 0 && b < p
+    ensures result >= 0 && result < p
+{
+    if p <= 3037000499 {
+        return (a * b) % p
+    }
+    var acc = 0
+    var x = a
+    var y = b
+    while y > 0
+        invariant acc >= 0 && acc < p
+        invariant x >= 0 && x < p
+        invariant y >= 0
+    {
+        if y % 2 != 0 {
+            acc = _mod_add(acc, x, p)
+        }
+        x = _mod_add(x, x, p)
+        y = y / 2
+    }
+    acc
+}
+
+@mem.no_heap
+pure fn _mod_pow(base Int, exp Int, p Int) Int
+    requires p >= 2 && base >= 0 && base < p && exp >= 0
+    ensures result >= 0 && result < p
+{
+    var acc = 1 % p
+    var b = base
+    var e = exp
+    while e > 0
+        invariant acc >= 0 && acc < p
+        invariant b >= 0 && b < p
+        invariant e >= 0
+    {
+        if e % 2 != 0 {
+            acc = _mod_mul(acc, b, p)
+        }
+        b = _mod_mul(b, b, p)
+        e = e / 2
+    }
+    acc
+}
+
+pure fn _mod_inv_prime(a Int, p Int) Int
+    requires p >= 2 && a >= 0 && a < p
+    ensures result >= 0 && result < p
+{
+    if a == 0 || !is_prime(p) {
+        // @allow(panic: D-86 verifier statically enforces prime P and non-zero operand; Stage-0 defense-in-depth)
+        panic("ModInt inverse requires prime modulus and non-zero operand")
+    }
+    _mod_pow(a, p - 2, p)
+}
+
+impl[T Integer] Wrapping[T] {
+    pub pure fn new(v T) Wrapping[T] {
+        Wrapping { val = v }
+    }
+
+    pub pure fn from_bits(v T) Wrapping[T] {
+        Wrapping { val = v }
+    }
+
+    pub pure fn raw(self) T {
+        self.val
+    }
+}
+
+impl[T Integer + Bitwise] Wrapping[T] {
+    pub pure fn rotate_left(self, n Int) Wrapping[T] {
+        let mask = T.shift_mask()
+        let k = n & mask
+        if k == 0 {
+            return self
+        }
+        let bits = wrapping_add(mask, 1)
+        let hi = self.val.shl(k)
+        let lo = self.val.shr(wrapping_sub(bits, k))
+        Wrapping { val = hi.bit_or(lo) }
+    }
+
+    pub pure fn rotate_right(self, n Int) Wrapping[T] {
+        let mask = T.shift_mask()
+        let k = n & mask
+        if k == 0 {
+            return self
+        }
+        let bits = wrapping_add(mask, 1)
+        let lo = self.val.shr(k)
+        let hi = self.val.shl(wrapping_sub(bits, k))
+        Wrapping { val = lo.bit_or(hi) }
+    }
+}
+
+impl[T Integer] Saturating[T] {
+    pub pure fn new(v T) Saturating[T] {
+        Saturating { val = v }
+    }
+
+    pub pure fn raw(self) T {
+        self.val
+    }
+}
+
+impl[const P Int] ModInt[P] {
+    pub pure fn new(v Int) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        ModInt { val = _mod_norm(v, P) }
+    }
+
+    pub pure fn try_from(v Int) Option[ModInt[P]] {
+        if P < 2 || v < 0 || v >= P {
+            return None
+        }
+        Some(ModInt { val = v })
+    }
+
+    pub pure fn raw(self) Int
+        ensures result >= 0
+    {
+        self.val
+    }
+
+    pub pure fn pow(self, exp NonNegative[Int]) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        let a = _mod_norm(self.val, P)
+        ModInt { val = _mod_pow(a, exp, P) }
+    }
+
+    pub pure fn inv(self) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        let a = _mod_norm(self.val, P)
+        ModInt { val = _mod_inv_prime(a, P) }
+    }
+
+    pub pure fn add(self, other ModInt[P]) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        let a = _mod_norm(self.val, P)
+        let b = _mod_norm(other.val, P)
+        ModInt { val = _mod_add(a, b, P) }
+    }
+
+    pub pure fn sub(self, other ModInt[P]) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        let a = _mod_norm(self.val, P)
+        let b = _mod_norm(other.val, P)
+        ModInt { val = _mod_sub(a, b, P) }
+    }
+
+    pub pure fn mul(self, other ModInt[P]) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        let a = _mod_norm(self.val, P)
+        let b = _mod_norm(other.val, P)
+        ModInt { val = _mod_mul(a, b, P) }
+    }
+
+    pub pure fn div(self, other ModInt[P]) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        let a = _mod_norm(self.val, P)
+        let b = _mod_norm(other.val, P)
+        let inv_b = _mod_inv_prime(b, P)
+        ModInt { val = _mod_mul(a, inv_b, P) }
+    }
+
+    pub pure fn neg(self) ModInt[P] {
+        if P < 2 {
+            // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
+            panic("ModInt modulus P must be >= 2")
+        }
+        let a = _mod_norm(self.val, P)
+        ModInt { val = _mod_neg(a, P) }
+    }
+}
+
+impl[const P Int] Pod for ModInt[P] {}
+
+// Concrete per-width `Wrapping[T]` & `Saturating[T]` trait impls (`PartialEq`, `Eq`,
+// `PartialOrd`, `Ord`, `Zero`, `One`, `Default`, `Pod`, `Bitwise`, `Add`, `Sub`, `Mul`,
+// `Neg`, `FromIntLit`) generated over the integer primitives (Stage-0 monomorphization safe).
+comptime {
+    let is_ptr32 = target_pointer_width() == 32
+    let ptr_bits = if is_ptr32 { "32" } else { "64" }
+    let ptr_mask = if is_ptr32 { "31" } else { "63" }
+    let int_rows = [
+        ("Int",    "64", "63", "0",    "1",    "-9223372036854775808", "9223372036854775807", true),
+        ("Int8",   "8",  "7",  "0i8",  "1i8",  "-128",                 "127",                 true),
+        ("Int16",  "16", "15", "0i16", "1i16", "-32768",               "32767",               true),
+        ("Int32",  "32", "31", "0i32", "1i32", "-2147483648",          "2147483647",          true),
+        ("Int64",  "64", "63", "0i64", "1i64", "-9223372036854775808", "9223372036854775807", true),
+        ("ISize",  ptr_bits, ptr_mask, "0isize", "1isize", if is_ptr32 { "-2147483648" } else { "-9223372036854775808" }, if is_ptr32 { "2147483647" } else { "9223372036854775807" }, true),
+        ("UInt8",  "8",  "7",  "0u8",  "1u8",  "0",                    "255",                 false),
+        ("UInt16", "16", "15", "0u16", "1u16", "0",                    "65535",               false),
+        ("UInt32", "32", "31", "0u32", "1u32", "0",                    "4294967295",          false),
+        ("UInt64", "64", "63", "0u64", "1u64", "0",                    "18446744073709551615", false),
+        ("USize",  ptr_bits, ptr_mask, "0usize", "1usize", "0",        if is_ptr32 { "4294967295" } else { "18446744073709551615" }, false),
+    ]
+    let out = buf_new()
+    for row in int_rows {
+        let ty = row.0
+        let bits = row.1
+        let smask = row.2
+        let z = row.3
+        let o = row.4
+        let lo_str = row.5
+        let hi_str = row.6
+        let is_s = row.7
+        buf_push_str(out, f"""
+impl PartialEq for Wrapping[{ty}] {{
+    pub pure fn eq(self, other Wrapping[{ty}]) Bool {{ self.val == other.val }}
+}}
+impl Eq for Wrapping[{ty}] {{}}
+impl PartialOrd for Wrapping[{ty}] {{
+    pub pure fn partial_cmp(self, other Wrapping[{ty}]) Option[Int] {{
+        if self.val < other.val {{ return Some(-1) }}
+        if self.val > other.val {{ return Some(1) }}
+        Some(0)
+    }}
+}}
+impl Ord for Wrapping[{ty}] {{
+    pub pure fn cmp(self, other Wrapping[{ty}]) Int {{
+        if self.val < other.val {{ return -1 }}
+        if self.val > other.val {{ return 1 }}
+        0
+    }}
+}}
+impl Zero for Wrapping[{ty}] {{
+    pub pure fn zero() Wrapping[{ty}] {{ Wrapping {{ val = {z} }} }}
+}}
+impl One for Wrapping[{ty}] {{
+    pub pure fn one() Wrapping[{ty}] {{ Wrapping {{ val = {o} }} }}
+}}
+impl Default for Wrapping[{ty}] {{
+    pub pure fn default() Wrapping[{ty}] {{ Wrapping {{ val = {z} }} }}
+}}
+impl Pod for Wrapping[{ty}] {{}}
+impl Bitwise for Wrapping[{ty}] {{
+    pub pure fn shift_mask() Int {{ {smask} }}
+    pub pure fn bit_and(self, other Wrapping[{ty}]) Wrapping[{ty}] {{ Wrapping {{ val = self.val & other.val }} }}
+    pub pure fn bit_or(self, other Wrapping[{ty}]) Wrapping[{ty}] {{ Wrapping {{ val = self.val | other.val }} }}
+    pub pure fn bit_xor(self, other Wrapping[{ty}]) Wrapping[{ty}] {{ Wrapping {{ val = self.val ^ other.val }} }}
+    pub pure fn bit_not(self) Wrapping[{ty}] {{ Wrapping {{ val = ~self.val }} }}
+    pub pure fn shl(self, shift Int) Wrapping[{ty}] {{ Wrapping {{ val = self.val << (shift & {smask}) }} }}
+    pub pure fn shr(self, shift Int) Wrapping[{ty}] {{ Wrapping {{ val = self.val >> (shift & {smask}) }} }}
+}}
+impl FromIntLit for Wrapping[{ty}] {{
+    pub pure fn from_int_lit(v Int) Wrapping[{ty}] {{
+        Wrapping {{ val = v.wrapping_as({ty}) }}
+    }}
+}}
+impl Add for Wrapping[{ty}] {{
+    pub pure fn add(self, other Wrapping[{ty}]) Wrapping[{ty}] {{
+        Wrapping {{ val = wrapping_add(self.val.wrapping_as(Int), other.val.wrapping_as(Int)).wrapping_as({ty}) }}
+    }}
+}}
+impl Sub for Wrapping[{ty}] {{
+    pub pure fn sub(self, other Wrapping[{ty}]) Wrapping[{ty}] {{
+        Wrapping {{ val = wrapping_sub(self.val.wrapping_as(Int), other.val.wrapping_as(Int)).wrapping_as({ty}) }}
+    }}
+}}
+impl Mul for Wrapping[{ty}] {{
+    pub pure fn mul(self, other Wrapping[{ty}]) Wrapping[{ty}] {{
+        Wrapping {{ val = wrapping_mul(self.val.wrapping_as(Int), other.val.wrapping_as(Int)).wrapping_as({ty}) }}
+    }}
+}}
+impl Neg for Wrapping[{ty}] {{
+    pub pure fn neg(self) Wrapping[{ty}] {{
+        Wrapping {{ val = wrapping_sub(0, self.val.wrapping_as(Int)).wrapping_as({ty}) }}
+    }}
+}}
+impl PartialEq for Saturating[{ty}] {{
+    pub pure fn eq(self, other Saturating[{ty}]) Bool {{ self.val == other.val }}
+}}
+impl Eq for Saturating[{ty}] {{}}
+impl PartialOrd for Saturating[{ty}] {{
+    pub pure fn partial_cmp(self, other Saturating[{ty}]) Option[Int] {{
+        if self.val < other.val {{ return Some(-1) }}
+        if self.val > other.val {{ return Some(1) }}
+        Some(0)
+    }}
+}}
+impl Ord for Saturating[{ty}] {{
+    pub pure fn cmp(self, other Saturating[{ty}]) Int {{
+        if self.val < other.val {{ return -1 }}
+        if self.val > other.val {{ return 1 }}
+        0
+    }}
+}}
+impl Zero for Saturating[{ty}] {{
+    pub pure fn zero() Saturating[{ty}] {{ Saturating {{ val = {z} }} }}
+}}
+impl One for Saturating[{ty}] {{
+    pub pure fn one() Saturating[{ty}] {{ Saturating {{ val = {o} }} }}
+}}
+impl Default for Saturating[{ty}] {{
+    pub pure fn default() Saturating[{ty}] {{ Saturating {{ val = {z} }} }}
+}}
+impl Pod for Saturating[{ty}] {{}}
+impl FromIntLit for Saturating[{ty}] {{
+    pub pure fn from_int_lit(v Int) Saturating[{ty}] {{
+        Saturating {{ val = v.wrapping_as({ty}) }}
+    }}
+}}
+""")
+            if bits != "64" {
+                buf_push_str(out, f"""
+impl Add for Saturating[{ty}] {{
+    pub pure fn add(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let s = self.val.as(Int) + other.val.as(Int)
+        if s < {lo_str} {{ return Saturating {{ val = {ty}.min_value() }} }}
+        if s > {hi_str} {{ return Saturating {{ val = {ty}.max_value() }} }}
+        Saturating {{ val = s.wrapping_as({ty}) }}
+    }}
+}}
+impl Sub for Saturating[{ty}] {{
+    pub pure fn sub(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let s = self.val.as(Int) - other.val.as(Int)
+        if s < {lo_str} {{ return Saturating {{ val = {ty}.min_value() }} }}
+        if s > {hi_str} {{ return Saturating {{ val = {ty}.max_value() }} }}
+        Saturating {{ val = s.wrapping_as({ty}) }}
+    }}
+}}
+""")
+                    if ty == "UInt32" {
+                        buf_push_str(out, f"""
+impl Mul for Saturating[{ty}] {{
+    pub pure fn mul(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let a = self.val.as(UInt64)
+        let b = other.val.as(UInt64)
+        let p = wrapping_mul(a.wrapping_as(Int), b.wrapping_as(Int)).wrapping_as(UInt64)
+        if p > 4294967295u64 {{ return Saturating {{ val = {ty}.max_value() }} }}
+        Saturating {{ val = p.wrapping_as({ty}) }}
+    }}
+}}
+""")
+                        } else {
+                            buf_push_str(out, f"""
+impl Mul for Saturating[{ty}] {{
+    pub pure fn mul(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let p = self.val.as(Int) * other.val.as(Int)
+        if p < {lo_str} {{ return Saturating {{ val = {ty}.min_value() }} }}
+        if p > {hi_str} {{ return Saturating {{ val = {ty}.max_value() }} }}
+        Saturating {{ val = p.wrapping_as({ty}) }}
+    }}
+}}
+""")
+                            }
+                        } else if is_s {
+                            buf_push_str(out, f"""
+impl Add for Saturating[{ty}] {{
+    pub pure fn add(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let a = self.val.wrapping_as(Int)
+        let b = other.val.wrapping_as(Int)
+        if b > 0 && a > 9223372036854775807 - b {{ return Saturating {{ val = {ty}.max_value() }} }}
+        if b < 0 && a < -9223372036854775808 - b {{ return Saturating {{ val = {ty}.min_value() }} }}
+        Saturating {{ val = wrapping_add(a, b).wrapping_as({ty}) }}
+    }}
+}}
+impl Sub for Saturating[{ty}] {{
+    pub pure fn sub(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let a = self.val.wrapping_as(Int)
+        let b = other.val.wrapping_as(Int)
+        if b < 0 && a > 9223372036854775807 + b {{ return Saturating {{ val = {ty}.max_value() }} }}
+        if b > 0 && a < -9223372036854775808 + b {{ return Saturating {{ val = {ty}.min_value() }} }}
+        Saturating {{ val = wrapping_sub(a, b).wrapping_as({ty}) }}
+    }}
+}}
+impl Mul for Saturating[{ty}] {{
+    pub pure fn mul(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let a = self.val.wrapping_as(Int)
+        let b = other.val.wrapping_as(Int)
+        if a == 0 || b == 0 {{ return Saturating {{ val = {z} }} }}
+        let neg = (a < 0) != (b < 0)
+        let ua = if a < 0 {{ wrapping_sub(0, a).wrapping_as(UInt64) }} else {{ a.wrapping_as(UInt64) }}
+        let ub = if b < 0 {{ wrapping_sub(0, b).wrapping_as(UInt64) }} else {{ b.wrapping_as(UInt64) }}
+        if ub == 0u64 {{ return Saturating {{ val = {z} }} }}
+        let lim = if neg {{ 9223372036854775808u64 }} else {{ 9223372036854775807u64 }}
+        if ua > lim / ub {{
+            return if neg {{ Saturating {{ val = {ty}.min_value() }} }} else {{ Saturating {{ val = {ty}.max_value() }} }}
+        }}
+        Saturating {{ val = wrapping_mul(a, b).wrapping_as({ty}) }}
+    }}
+}}
+""")
+                            } else {
+                                buf_push_str(out, f"""
+impl Add for Saturating[{ty}] {{
+    pub pure fn add(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let a = self.val.wrapping_as(UInt64)
+        let b = other.val.wrapping_as(UInt64)
+        let s = wrapping_add(a.wrapping_as(Int), b.wrapping_as(Int)).wrapping_as(UInt64)
+        if s < a {{ return Saturating {{ val = {ty}.max_value() }} }}
+        Saturating {{ val = s.wrapping_as({ty}) }}
+    }}
+}}
+impl Sub for Saturating[{ty}] {{
+    pub pure fn sub(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let a = self.val.wrapping_as(UInt64)
+        let b = other.val.wrapping_as(UInt64)
+        if a <= b {{ return Saturating {{ val = {z} }} }}
+        Saturating {{ val = wrapping_sub(a.wrapping_as(Int), b.wrapping_as(Int)).wrapping_as({ty}) }}
+    }}
+}}
+impl Mul for Saturating[{ty}] {{
+    pub pure fn mul(self, other Saturating[{ty}]) Saturating[{ty}] {{
+        let a = self.val.wrapping_as(UInt64)
+        let b = other.val.wrapping_as(UInt64)
+        if a == 0u64 || b == 0u64 {{ return Saturating {{ val = {z} }} }}
+        if a > 18446744073709551615u64 / b {{ return Saturating {{ val = {ty}.max_value() }} }}
+        Saturating {{ val = wrapping_mul(a.wrapping_as(Int), b.wrapping_as(Int)).wrapping_as({ty}) }}
+    }}
+}}
+""")
+                                }
+                                if is_s {
+                                    buf_push_str(out, f"""
+impl Neg for Saturating[{ty}] {{
+    pub pure fn neg(self) Saturating[{ty}] {{
+        if self.val == {ty}.min_value() {{
+            return Saturating {{ val = {ty}.max_value() }}
+        }}
+        Saturating {{ val = {z} - self.val }}
+    }}
+}}
+""")
+                                    }
+                                }
+                                buf_finish(out)
+                            }

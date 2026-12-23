@@ -139,7 +139,12 @@ impl EffectAnalyzer {
                     let st_ret = match arena_get_expr(arena, en.lhs) {
                         Some(ln) => if ln.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
                             if ln.text == "BigInt" && en.text.match("zero" | "one" | "from") { "BigInt" }
-                            else if ln.text == "TextBuilder" && en.text == "new" { "TextBuilder" } else { "" }
+                            else if ln.text == "TextBuilder" && en.text == "new" { "TextBuilder" }
+                            else if ln.text.match("Wrapping" | "Saturating" | "ModInt")
+                                && en.text.match("new" | "from_bits") {
+                                ln.text
+                            }
+                            else { "" }
                         } else { "" }
                         None => ""
                     }
@@ -152,6 +157,10 @@ impl EffectAnalyzer {
                     }
                 } else {
                     let rhead = effect_type_str_head(rty)
+                    if rhead.match("Wrapping" | "Saturating" | "ModInt")
+                        && en.text.match("rotate_left" | "rotate_right" | "pow" | "inv") {
+                        return rty
+                    }
                     if effect_is_bigint_ty(rhead) {
                         if en.text.match("abs" | "neg" | "add" | "sub" | "mul" | "div" | "rem" | "pow") {
                             return "BigInt"
@@ -207,7 +216,11 @@ impl EffectAnalyzer {
                     ""
                 }
             }
-            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
+            syntax.ExprKind.ExInt => {
+                let alg_c = alg_suffix_to_canon_type(en.text)
+                if !alg_c.is_empty() { alg_c } else { "" }
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
                 | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
                 | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
                 | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
@@ -456,8 +469,10 @@ impl EffectAnalyzer {
                         && env.lookup_var_ty(recv.text).is_empty()
                         && self.find_idx(recv.text) < 0
                     if recv_is_unshadowed
-                        && (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
-                        || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text))) {
+                        && ((((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
+                            || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
+                        || (recv.text.match("Wrapping" | "Saturating" | "ModInt")
+                            && mname.match("new" | "from_bits" | "try_from"))) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -698,6 +713,8 @@ impl EffectAnalyzer {
                 res.mask.heap_alloc = true; return res
             }
             if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
+                || (recv_head.match("Wrapping" | "Saturating" | "ModInt")
+                && mname.match("new" | "from_bits" | "try_from" | "rotate_left" | "rotate_right" | "pow" | "inv"))
                 || (mname == "name" && len(en.args) == 0 && list_has_text(self.enum_name_types, short_head))
                 || (recv_head.starts_with("syntax.") && mname.match("is_some" | "is_none" | "is_valid" | "is_dummy")) {
                 return res
@@ -1024,7 +1041,7 @@ impl EffectAnalyzer {
             discard res.mask.union_with(EffectMask.all())
             return res
         }
-        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max") {
+        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime") {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             return res
         }

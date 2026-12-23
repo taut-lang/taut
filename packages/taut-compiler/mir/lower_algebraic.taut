@@ -1,0 +1,1333 @@
+// packages/taut-compiler/mir/lower_algebraic.taut
+// D-86: Zero-Cost Algebraic Integer Erasure & MIR Lowering (`Wrapping[T]`, `Saturating[T]`, `ModInt[P]`).
+// Erases all three algebraic types completely to unboxed machine scalars (`i8`/`i16`/`i32`/`i64`)
+// with ZERO heap allocations, ZERO RC, and ZERO `.ovf.` overflow traps.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MirAlgKind {
+    MaNone       = 0
+    MaWrapping   = 1
+    MaSaturating = 2
+    MaModInt     = 3
+}
+
+pub record MirAlgInfo {
+    pub kind       MirAlgKind
+    pub canon_name Text
+    pub inner_name Text
+    pub inner_ty   MirType
+    pub erased_ty  MirType
+    pub bits       Int
+    pub is_signed  Bool
+    pub modulus    Int
+}
+
+impl MirAlgInfo {
+    pub pure fn none() MirAlgInfo {
+        MirAlgInfo {
+            kind = MirAlgKind.MaNone
+            canon_name = ""
+            inner_name = ""
+            inner_ty = MirType.unit()
+            erased_ty = MirType.unit()
+            bits = 0
+            is_signed = false
+            modulus = 0
+        }
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.kind.tag() != MirAlgKind.MaNone.tag()
+    }
+}
+
+pure fn mir_alg_scalar_ty(name Text, ptr_bits Int) Option[MirType] {
+    if name == "Int" || name == "Int64" { return Some(MirType.int64()) }
+    if name == "UInt64" { return Some(MirType.uint64()) }
+    if name == "ISize" { return Some(MirType.isize_ty(ptr_bits)) }
+    if name == "USize" { return Some(MirType.usize_ty(ptr_bits)) }
+    if name == "Int8" { return Some(MirType.int8()) }
+    if name == "UInt8" || name == "Byte" { return Some(MirType.uint8()) }
+    if name == "Int16" { return Some(MirType.int16()) }
+    if name == "UInt16" { return Some(MirType.uint16()) }
+    if name == "Int32" { return Some(MirType.int32()) }
+    if name == "UInt32" { return Some(MirType.uint32()) }
+    None
+}
+
+pure fn mir_alg_unsigned_ty_for_bits(bits Int) MirType {
+    if bits == 8 { return MirType.uint8() }
+    if bits == 16 { return MirType.uint16() }
+    if bits == 32 { return MirType.uint32() }
+    MirType.uint64()
+}
+
+/// Decodes a canonical algebraic type name (`Wrapping[UInt32]`, `Saturating[Int8]`, `ModInt[7]`)
+/// into its unboxed scalar `MirType` and algebraic metadata.
+pub pure fn mir_parse_alg_type_name(name Text, ptr_bits Int) MirAlgInfo {
+    let n = name.len()
+    if n < 9 || name.byte_at(n - 1) != b']' {
+        return MirAlgInfo.none()
+    }
+    if name.starts_with("Wrapping[") && n > 10 {
+        let raw_in = name[9..n - 1].trim()
+        let inner = if raw_in == "Byte" { "UInt8" } else { raw_in }
+        match mir_alg_scalar_ty(inner, ptr_bits) {
+            Some(ity) => {
+                let canon = "Wrapping[" ++ inner ++ "]"
+                let erased = MirType {
+                    kind = ity.kind
+                    name = canon
+                    word_len = 1
+                    elem_name = ""
+                    err_name = ""
+                }
+                return MirAlgInfo {
+                    kind = MirAlgKind.MaWrapping
+                    canon_name = canon
+                    inner_name = inner
+                    inner_ty = ity
+                    erased_ty = erased
+                    bits = ity.kind.int_bits()
+                    is_signed = ity.kind.is_signed_int()
+                    modulus = 0
+                }
+            }
+            None => { return MirAlgInfo.none() }
+        }
+    }
+    if name.starts_with("Saturating[") && n > 12 {
+        let raw_in = name[11..n - 1].trim()
+        let inner = if raw_in == "Byte" { "UInt8" } else { raw_in }
+        match mir_alg_scalar_ty(inner, ptr_bits) {
+            Some(ity) => {
+                let canon = "Saturating[" ++ inner ++ "]"
+                let erased = MirType {
+                    kind = ity.kind
+                    name = canon
+                    word_len = 1
+                    elem_name = ""
+                    err_name = ""
+                }
+                return MirAlgInfo {
+                    kind = MirAlgKind.MaSaturating
+                    canon_name = canon
+                    inner_name = inner
+                    inner_ty = ity
+                    erased_ty = erased
+                    bits = ity.kind.int_bits()
+                    is_signed = ity.kind.is_signed_int()
+                    modulus = 0
+                }
+            }
+            None => { return MirAlgInfo.none() }
+        }
+    }
+    if name.starts_with("ModInt[") && n > 8 {
+        let p_str = name[7..n - 1].trim()
+        let p = AstLowerer.parse_int_literal(p_str)
+        if p >= 2 {
+            let canon = "ModInt[" ++ text.from_int(p) ++ "]"
+            let erased = MirType {
+                kind = MirTypeKind.MtInt
+                name = canon
+                word_len = 1
+                elem_name = ""
+                err_name = ""
+            }
+            return MirAlgInfo {
+                kind = MirAlgKind.MaModInt
+                canon_name = canon
+                inner_name = "Int"
+                inner_ty = MirType.int64()
+                erased_ty = erased
+                bits = 64
+                is_signed = true
+                modulus = p
+            }
+        }
+    }
+    MirAlgInfo.none()
+}
+
+/// Maps a D-86 explicit algebraic literal suffix (`wu8..wint`, `su8..sint`) to its erased `MirType`.
+pub pure fn mir_alg_type_from_suffix(suf Text, ptr_bits Int) Option[MirType] {
+    var canon = ""
+    if suf == "wu8" { canon = "Wrapping[UInt8]" }
+    else if suf == "wu16" { canon = "Wrapping[UInt16]" }
+    else if suf == "wu32" { canon = "Wrapping[UInt32]" }
+    else if suf == "wu64" { canon = "Wrapping[UInt64]" }
+    else if suf == "wusize" { canon = "Wrapping[USize]" }
+    else if suf == "wi8" { canon = "Wrapping[Int8]" }
+    else if suf == "wi16" { canon = "Wrapping[Int16]" }
+    else if suf == "wi32" { canon = "Wrapping[Int32]" }
+    else if suf == "wi64" { canon = "Wrapping[Int64]" }
+    else if suf == "wisize" { canon = "Wrapping[ISize]" }
+    else if suf == "wint" { canon = "Wrapping[Int]" }
+    else if suf == "su8" { canon = "Saturating[UInt8]" }
+    else if suf == "su16" { canon = "Saturating[UInt16]" }
+    else if suf == "su32" { canon = "Saturating[UInt32]" }
+    else if suf == "su64" { canon = "Saturating[UInt64]" }
+    else if suf == "susize" { canon = "Saturating[USize]" }
+    else if suf == "si8" { canon = "Saturating[Int8]" }
+    else if suf == "si16" { canon = "Saturating[Int16]" }
+    else if suf == "si32" { canon = "Saturating[Int32]" }
+    else if suf == "si64" { canon = "Saturating[Int64]" }
+    else if suf == "sisize" { canon = "Saturating[ISize]" }
+    else if suf == "sint" { canon = "Saturating[Int]" }
+    if canon.is_empty() {
+        return None
+    }
+    let info = mir_parse_alg_type_name(canon, ptr_bits)
+    if info.is_some() { Some(info.erased_ty) } else { None }
+}
+
+impl AstLowerer {
+    /// Resolves `Wrapping[T]`, `Saturating[T]`, or `ModInt[P]` AST type nodes directly to erased scalars.
+    pub pure fn try_resolve_alg_type_node(self, tn syntax.TypeNode) Option[MirType] {
+        if !tn.name.match("Wrapping" | "Saturating" | "ModInt") {
+            return None
+        }
+        if tn.name == "ModInt" {
+            var p = 0
+            if len(tn.generic_args) == 1 {
+                let ga = tn.generic_args[0]
+                match ga.kind {
+                    syntax.GenericArgKind.GaConst => {
+                        p = self.eval_alg_const_expr(ga.const_expr)
+                    }
+                    syntax.GenericArgKind.GaType => {
+                        let tidx = ga.ty.raw() - 1
+                        if tidx >= 0 && tidx < len(self.arena.types) {
+                            let pn = self.arena.types[tidx].name
+                            p = self.eval_alg_const_name(pn)
+                        }
+                    }
+                    syntax.GenericArgKind.GaPackSpread | syntax.GenericArgKind.GaComptimeSplice => {}
+                }
+            } else if len(tn.args) == 1 {
+                let tidx = tn.args[0].raw() - 1
+                if tidx >= 0 && tidx < len(self.arena.types) {
+                    p = self.eval_alg_const_name(self.arena.types[tidx].name)
+                }
+            }
+            if p >= 2 {
+                let info = mir_parse_alg_type_name("ModInt[" ++ text.from_int(p) ++ "]", self.ptr_bits)
+                if info.is_some() { return Some(info.erased_ty) }
+            }
+            return None
+        }
+        var inner_nm = ""
+        if len(tn.args) == 1 {
+            let tidx = tn.args[0].raw() - 1
+            if tidx >= 0 && tidx < len(self.arena.types) {
+                inner_nm = self.arena.types[tidx].name
+            }
+        } else if len(tn.generic_args) == 1 {
+            let ga = tn.generic_args[0]
+            let tidx = ga.ty.raw() - 1
+            if tidx >= 0 && tidx < len(self.arena.types) {
+                inner_nm = self.arena.types[tidx].name
+            }
+        }
+        if inner_nm.is_empty() {
+            return None
+        }
+        let info = mir_parse_alg_type_name(tn.name ++ "[" ++ inner_nm ++ "]", self.ptr_bits)
+        if info.is_some() { Some(info.erased_ty) } else { None }
+    }
+
+    pure fn eval_alg_const_name(self, nm Text) Int {
+        let cidx = self.find_const(nm)
+        if cidx >= 0 && cidx < len(self.consts) {
+            return self.consts[cidx].val
+        }
+        AstLowerer.parse_int_literal(nm)
+    }
+
+    pure fn eval_alg_const_expr(self, eid syntax.ExprId) Int {
+        if !eid.is_some() {
+            return 0
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return 0
+        }
+        let en = self.arena.exprs[idx]
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            return AstLowerer.parse_int_literal(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return self.eval_alg_const_name(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            return 0 - self.eval_alg_const_expr(en.lhs)
+        }
+        0
+    }
+
+    pure fn alg_info_of_mir(self, ty MirType) MirAlgInfo {
+        mir_parse_alg_type_name(ty.name, self.ptr_bits)
+    }
+
+    pure fn emit_alg_cast(inout self, v MirValId, dst_ty MirType) MirValId {
+        let src_ty = self.val_type(v)
+        if src_ty.kind.tag() == dst_ty.kind.tag() && src_ty.name == dst_ty.name {
+            return v
+        }
+        let dst = self.fresh_val(dst_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+        ins.a0 = v
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_alg_wrap_binop(inout self, op MirOpKind, a MirValId, b MirValId, ty MirType) MirValId {
+        let dst = self.fresh_val(ty)
+        var ins = MirInst.make(dst, op, ty)
+        ins.a0 = a
+        ins.a1 = b
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_alg_proved_div_rem(inout self, op MirOpKind, a MirValId, b MirValId, ty MirType) MirValId {
+        let dst = self.fresh_val(ty)
+        var ins = MirInst.make(dst, op, ty)
+        ins.a0 = a
+        ins.a1 = b
+        ins.int_meta.mode = if ty.kind.is_signed_int() { MirArithMode.AmProvedNsw } else { MirArithMode.AmProvedNuw }
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn emit_alg_cmp(inout self, op MirOpKind, a MirValId, b MirValId, cmp_ty MirType) MirValId {
+        let dst = self.fresh_val(MirType.bool_ty())
+        var ins = MirInst.make_int_cmp(dst, op, cmp_ty)
+        ins.a0 = a
+        ins.a1 = b
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn set_alg_val_ty(inout self, vid MirValId, ty MirType) {
+        let r = vid.raw()
+        while len(self.val_tys) <= r {
+            self.val_tys.push(ty)
+        }
+        if r >= 0 && r < len(self.val_tys) {
+            self.val_tys[r] = ty
+        }
+    }
+
+    pure fn emit_alg_select(
+        inout self,
+        cond MirValId,
+        t_val MirValId,
+        f_val MirValId,
+        res_ty MirType,
+        lbl Text
+    ) MirValId {
+        let t_bb = self.fresh_block(lbl ++ "_t")
+        let f_bb = self.fresh_block(lbl ++ "_f")
+        let m_bb = self.fresh_block(lbl ++ "_m")
+        let mp = self.cur_fn.add_block_param(m_bb, res_ty)
+        self.set_alg_val_ty(mp, res_ty)
+        self.emit_term(MirTerm.branch(cond, t_bb, [], f_bb, []))
+        self.cur_bb = t_bb
+        self.emit_term(MirTerm.jump(m_bb, [t_val]))
+        self.cur_bb = f_bb
+        self.emit_term(MirTerm.jump(m_bb, [f_val]))
+        self.cur_bb = m_bb
+        mp
+    }
+
+    /// Lowers algebraic unary `-` / `~` (`Some(val)` if algebraic, `None` for non-algebraic).
+    pub pure fn try_lower_alg_unary(
+        inout self,
+        eid syntax.ExprId,
+        e syntax.ExprNode
+    ) Result[Option[MirValId], Text] {
+        // Fold negated signed algebraic literal (`-128si8`, `-128wi8`, `-5`) before unary dispatch
+        if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() && e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < len(self.arena.exprs) {
+                let ln = self.arena.exprs[lidx]
+                if ln.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                    let ity = self.int_literal_type(ln.text, e.lhs)?
+                    let info = self.alg_info_of_mir(ity)
+                    if info.is_some() {
+                        if info.is_signed && info.kind.tag() != MirAlgKind.MaModInt.tag() {
+                            let neg_v = AstLowerer.parse_int_literal_bits("-" ++ ln.text)?
+                            return Ok(Some(self.emit_const_int_typed(neg_v, info.erased_ty)))
+                        }
+                        if info.kind.tag() == MirAlgKind.MaWrapping.tag() {
+                            let mag = AstLowerer.parse_int_literal_bits(ln.text)?
+                            let neg_bits = 0.wrapping_sub(mag)
+                            return Ok(Some(self.emit_const_int_typed(neg_bits, info.erased_ty)))
+                        }
+                    }
+                }
+            }
+        }
+        let hint = self.hint_expr_type(eid)
+        let h_info = self.alg_info_of_mir(hint)
+        // Check if inner expression produces an algebraic type
+        if !h_info.is_some() && e.lhs.is_some() {
+            let l_hint = self.hint_expr_type(e.lhs)
+            if !self.alg_info_of_mir(l_hint).is_some() {
+                let l_place = self.infer_place_type(e.lhs)
+                if !self.alg_info_of_mir(l_place).is_some() {
+                    // Check if inner is a suffixed algebraic literal or nested unary
+                    let lidx = e.lhs.raw() - 1
+                    if lidx >= 0 && lidx < len(self.arena.exprs) {
+                        let ln = self.arena.exprs[lidx]
+                        let may_alg = ln.kind.match(
+                            syntax.ExprKind.ExUnary | syntax.ExprKind.ExBinary | syntax.ExprKind.ExMethodCall
+                            | syntax.ExprKind.ExCall
+                        )
+                        if !may_alg {
+                            return Ok(None)
+                        }
+                    } else {
+                        return Ok(None)
+                    }
+                }
+            }
+        }
+        let sub = self.lower_expr(e.lhs)?
+        let sub_ty = self.val_type(sub)
+        let info = self.alg_info_of_mir(sub_ty)
+        if !info.is_some() {
+            // Not algebraic: emit standard unary op on already-lowered `sub` so `e.lhs` isn't lowered twice!
+            let sub_is_f = sub_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+            let int_res_ty = if sub_ty.kind.is_int() { sub_ty } else { MirType.int64() }
+            let (mop, rty) = match e.un_op {
+                syntax.UnOpKind.UnNot => (MirOpKind.OpNot, MirType.bool_ty())
+                syntax.UnOpKind.UnBitNot => (MirOpKind.OpBitNot, int_res_ty)
+                syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnAwait => (
+                    if self.in_wrapping || sub_is_f { MirOpKind.OpNeg } else { MirOpKind.OpNegOvf },
+                    if sub_is_f { sub_ty } else { int_res_ty }
+                )
+            }
+            let dst = self.fresh_val(rty)
+            var ins = MirInst.make(dst, mop, rty)
+            ins.a0 = sub
+            if mop.tag() == MirOpKind.OpNegOvf.tag() {
+                self.apply_proved_arith_mode(eid, ins)
+            }
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        if e.un_op.tag() == syntax.UnOpKind.UnBitNot.tag() {
+            let dst = self.fresh_val(info.erased_ty)
+            var ins = MirInst.make(dst, MirOpKind.OpBitNot, info.erased_ty)
+            ins.a0 = sub
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match info.kind {
+                MirAlgKind.MaNone => { return Ok(None) }
+                MirAlgKind.MaWrapping => {
+                    let dst = self.fresh_val(info.erased_ty)
+                    var ins = MirInst.make(dst, MirOpKind.OpNeg, info.erased_ty)
+                    ins.a0 = sub
+                    self.emit_inst(ins)
+                    return Ok(Some(dst))
+                }
+                MirAlgKind.MaSaturating => {
+                    let v = self.emit_sat_neg(sub, info)
+                    return Ok(Some(v))
+                }
+                MirAlgKind.MaModInt => {
+                    let v = self.emit_mod_neg(sub, info)
+                    return Ok(Some(v))
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Lowers algebraic binary op (`+`, `-`, `*`, `/`, `&`, `|`, `^`, `<<`, `>>`, comparisons)
+    /// once operands `lv` and `rv` are already lowered (`Some(val)` if algebraic, `None` otherwise).
+    pub pure fn try_lower_alg_binary(
+        inout self,
+        eid syntax.ExprId,
+        op syntax.BinOpKind,
+        lv MirValId,
+        rv MirValId
+    ) Result[Option[MirValId], Text] {
+        let lt = self.val_type(lv)
+        let rt = self.val_type(rv)
+        let li = self.alg_info_of_mir(lt)
+        let ri = self.alg_info_of_mir(rt)
+        if !li.is_some() && !ri.is_some() {
+            return Ok(None)
+        }
+        let info = if li.is_some() { li } else { ri }
+        let is_cmp = op.is_comparison()
+        if is_cmp {
+            let a = self.emit_alg_cast(lv, info.erased_ty)
+            let b = self.emit_alg_cast(rv, info.erased_ty)
+            let mop = match op {
+                syntax.BinOpKind.BinEq => MirOpKind.OpEq
+                syntax.BinOpKind.BinNe => MirOpKind.OpNe
+                syntax.BinOpKind.BinLt => MirOpKind.OpLt
+                syntax.BinOpKind.BinLe => MirOpKind.OpLe
+                syntax.BinOpKind.BinGt => MirOpKind.OpGt
+                syntax.BinOpKind.BinGe => MirOpKind.OpGe
+                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                    | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                    | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => MirOpKind.OpEq
+            }
+            return Ok(Some(self.emit_alg_cmp(mop, a, b, info.erased_ty)))
+        }
+        match info.kind {
+            MirAlgKind.MaNone => Ok(None)
+            MirAlgKind.MaWrapping => {
+                let a = self.emit_alg_cast(lv, info.erased_ty)
+                if op.match(syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr) {
+                    let sh64 = self.emit_alg_cast(rv, MirType.int64())
+                    let mask = self.emit_const_int(info.bits - 1)
+                    let k = self.emit_alg_wrap_binop(MirOpKind.OpBitAnd, sh64, mask, MirType.int64())
+                    let dst = self.fresh_val(info.erased_ty)
+                    var ins = MirInst.make(
+                        dst,
+                        if op.tag() == syntax.BinOpKind.BinShl.tag() { MirOpKind.OpShl } else { MirOpKind.OpShr },
+                        info.erased_ty
+                    )
+                    ins.a0 = a
+                    ins.a1 = k
+                    ins.proved_safe = true
+                    self.emit_inst(ins)
+                    return Ok(Some(dst))
+                }
+                let b = self.emit_alg_cast(rv, info.erased_ty)
+                let mop = match op {
+                    syntax.BinOpKind.BinAdd => MirOpKind.OpAdd
+                    syntax.BinOpKind.BinSub => MirOpKind.OpSub
+                    syntax.BinOpKind.BinMul => MirOpKind.OpMul
+                    syntax.BinOpKind.BinBitAnd => MirOpKind.OpBitAnd
+                    syntax.BinOpKind.BinBitOr => MirOpKind.OpBitOr
+                    syntax.BinOpKind.BinBitXor => MirOpKind.OpBitXor
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                        | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinConcat
+                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                        | syntax.BinOpKind.BinMatMul => {
+                        return Err("unsupported binary operator on `" ++ info.canon_name ++ "`")
+                    }
+                }
+                Ok(Some(self.emit_alg_wrap_binop(mop, a, b, info.erased_ty)))
+            }
+            MirAlgKind.MaSaturating => {
+                let a = self.emit_alg_cast(lv, info.erased_ty)
+                let b = self.emit_alg_cast(rv, info.erased_ty)
+                match op {
+                    syntax.BinOpKind.BinAdd => Ok(Some(self.emit_sat_add(a, b, info)))
+                    syntax.BinOpKind.BinSub => Ok(Some(self.emit_sat_sub(a, b, info)))
+                    syntax.BinOpKind.BinMul => Ok(Some(self.emit_sat_mul(a, b, info)))
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                        | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                        | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinConcat
+                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                        | syntax.BinOpKind.BinMatMul => {
+                        Err("unsupported binary operator on `" ++ info.canon_name ++ "`")
+                    }
+                }
+            }
+            MirAlgKind.MaModInt => {
+                let a = self.emit_alg_cast(lv, info.erased_ty)
+                let b = self.emit_alg_cast(rv, info.erased_ty)
+                match op {
+                    syntax.BinOpKind.BinAdd => Ok(Some(self.emit_mod_add(a, b, info)))
+                    syntax.BinOpKind.BinSub => Ok(Some(self.emit_mod_sub(a, b, info)))
+                    syntax.BinOpKind.BinMul => Ok(Some(self.emit_mod_mul(a, b, info)))
+                    syntax.BinOpKind.BinDiv => {
+                        let proved_nz = self.expr_has_proved(eid, MirProvedFlag.MpfDivNz.bit())
+                        let inv_b = self.emit_mod_inv(b, info, proved_nz)
+                        Ok(Some(self.emit_mod_mul(a, inv_b, info)))
+                    }
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                        | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                        | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinConcat
+                        | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => {
+                        Err("unsupported binary operator on `" ++ info.canon_name ++ "`")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lowers compound assignment (`+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=`) on algebraic values,
+    /// returning `MirValId.none()` when `lhs` is not an algebraic type.
+    pub pure fn try_lower_alg_compound(
+        inout self,
+        aop syntax.AssignOpKind,
+        lhs MirValId,
+        rhs MirValId
+    ) MirValId {
+        let info = self.alg_info_of_mir(self.val_type(lhs))
+        if !info.is_some() {
+            return MirValId.none()
+        }
+        let a = self.emit_alg_cast(lhs, info.erased_ty)
+        match info.kind {
+            MirAlgKind.MaNone => MirValId.none()
+            MirAlgKind.MaWrapping => {
+                if aop.match(syntax.AssignOpKind.AssignShl | syntax.AssignOpKind.AssignShr) {
+                    let sh64 = self.emit_alg_cast(rhs, MirType.int64())
+                    let mask = self.emit_const_int(info.bits - 1)
+                    let k = self.emit_alg_wrap_binop(MirOpKind.OpBitAnd, sh64, mask, MirType.int64())
+                    let dst = self.fresh_val(info.erased_ty)
+                    var ins = MirInst.make(
+                        dst,
+                        if aop.tag() == syntax.AssignOpKind.AssignShl.tag() { MirOpKind.OpShl } else { MirOpKind.OpShr },
+                        info.erased_ty
+                    )
+                    ins.a0 = a
+                    ins.a1 = k
+                    ins.proved_safe = true
+                    self.emit_inst(ins)
+                    return dst
+                }
+                let b = self.emit_alg_cast(rhs, info.erased_ty)
+                match aop {
+                    syntax.AssignOpKind.AssignAdd => self.emit_alg_wrap_binop(MirOpKind.OpAdd, a, b, info.erased_ty)
+                    syntax.AssignOpKind.AssignSub => self.emit_alg_wrap_binop(MirOpKind.OpSub, a, b, info.erased_ty)
+                    syntax.AssignOpKind.AssignMul => self.emit_alg_wrap_binop(MirOpKind.OpMul, a, b, info.erased_ty)
+                    syntax.AssignOpKind.AssignBitAnd => self.emit_alg_wrap_binop(MirOpKind.OpBitAnd, a, b, info.erased_ty)
+                    syntax.AssignOpKind.AssignBitOr => self.emit_alg_wrap_binop(MirOpKind.OpBitOr, a, b, info.erased_ty)
+                    syntax.AssignOpKind.AssignBitXor => self.emit_alg_wrap_binop(MirOpKind.OpBitXor, a, b, info.erased_ty)
+                    syntax.AssignOpKind.AssignEq => b
+                    syntax.AssignOpKind.AssignDiv | syntax.AssignOpKind.AssignShl | syntax.AssignOpKind.AssignShr => MirValId.none()
+                }
+            }
+            MirAlgKind.MaSaturating => {
+                let b = self.emit_alg_cast(rhs, info.erased_ty)
+                match aop {
+                    syntax.AssignOpKind.AssignAdd => self.emit_sat_add(a, b, info)
+                    syntax.AssignOpKind.AssignSub => self.emit_sat_sub(a, b, info)
+                    syntax.AssignOpKind.AssignMul => self.emit_sat_mul(a, b, info)
+                    syntax.AssignOpKind.AssignEq => b
+                    syntax.AssignOpKind.AssignDiv | syntax.AssignOpKind.AssignBitAnd | syntax.AssignOpKind.AssignBitOr
+                        | syntax.AssignOpKind.AssignBitXor | syntax.AssignOpKind.AssignShl
+                        | syntax.AssignOpKind.AssignShr => MirValId.none()
+                }
+            }
+            MirAlgKind.MaModInt => {
+                let b = self.emit_alg_cast(rhs, info.erased_ty)
+                match aop {
+                    syntax.AssignOpKind.AssignAdd => self.emit_mod_add(a, b, info)
+                    syntax.AssignOpKind.AssignSub => self.emit_mod_sub(a, b, info)
+                    syntax.AssignOpKind.AssignMul => self.emit_mod_mul(a, b, info)
+                    syntax.AssignOpKind.AssignDiv => {
+                        let inv_b = self.emit_mod_inv(b, info, false)
+                        self.emit_mod_mul(a, inv_b, info)
+                    }
+                    syntax.AssignOpKind.AssignEq => b
+                    syntax.AssignOpKind.AssignBitAnd | syntax.AssignOpKind.AssignBitOr
+                        | syntax.AssignOpKind.AssignBitXor | syntax.AssignOpKind.AssignShl
+                        | syntax.AssignOpKind.AssignShr => MirValId.none()
+                }
+            }
+        }
+    }
+
+    /// Lowers static (`Wrapping.new`, `Wrapping.from_bits`, `Saturating.new`, `ModInt[P].new`,
+    /// `ModInt[P].try_from`) and instance (`.raw`, `.rotate_left`, `.rotate_right`, `.pow`, `.inv`) calls.
+    pub pure fn try_lower_alg_method_call(
+        inout self,
+        eid syntax.ExprId,
+        e syntax.ExprNode
+    ) Result[Option[MirValId], Text] {
+        // 1. Static calls on `Wrapping` / `Saturating` / `ModInt`
+        if e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < len(self.arena.exprs) {
+                let ln = self.arena.exprs[lidx]
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && self.find_local(ln.text) < 0
+                    && ln.text.match("Wrapping" | "Saturating" | "ModInt") {
+                    if len(e.args) != 1 {
+                        return Err("`" ++ ln.text ++ "." ++ e.text ++ "` expects 1 argument")
+                    }
+                    let av = self.lower_expr(e.args[0])?
+                    var target_ty = self.hint_expr_type(eid)
+                    if ln.text == "ModInt" && e.text == "try_from" {
+                        // Target `ModInt[P]` may come from generic args on `ModInt[P]` or `Option[ModInt[P]]` hint
+                        var m_info = MirAlgInfo.none()
+                        if len(ln.generic_args) == 1 {
+                            let ga = ln.generic_args[0]
+                            let p = match ga.kind {
+                                syntax.GenericArgKind.GaConst => self.eval_alg_const_expr(ga.const_expr)
+                                syntax.GenericArgKind.GaType => {
+                                    let tidx = ga.ty.raw() - 1
+                                    if tidx >= 0 && tidx < len(self.arena.types) {
+                                        self.eval_alg_const_name(self.arena.types[tidx].name)
+                                    } else { 0 }
+                                }
+                                syntax.GenericArgKind.GaPackSpread | syntax.GenericArgKind.GaComptimeSplice => 0
+                            }
+                            if p >= 2 {
+                                m_info = mir_parse_alg_type_name("ModInt[" ++ text.from_int(p) ++ "]", self.ptr_bits)
+                            }
+                        } else if target_ty.name == "Option" && !target_ty.elem_name.is_empty() {
+                            m_info = mir_parse_alg_type_name(target_ty.elem_name, self.ptr_bits)
+                        }
+                        if !m_info.is_some() {
+                            return Err("cannot resolve modulus P for `ModInt.try_from`")
+                        }
+                        return Ok(Some(self.emit_mod_try_from(av, m_info)))
+                    }
+                    if !self.alg_info_of_mir(target_ty).is_some() && len(ln.generic_args) == 1 {
+                        let synth_tn = syntax.TypeNode {
+                            id = syntax.NodeId.dummy()
+                            kind = syntax.TypeKind.TyNamed
+                            name = ln.text
+                            args = []
+                            generic_args = ln.generic_args
+                            param_inout = []
+                            ret_ty = syntax.TypeId.none()
+                            arr_len = syntax.ExprId.none()
+                            effects = []
+                            span = ln.span
+                        }
+                        match self.try_resolve_alg_type_node(synth_tn) {
+                            Some(t) => { target_ty = t }
+                            None => {}
+                        }
+                    }
+                    if !self.alg_info_of_mir(target_ty).is_some() && ln.text.match("Wrapping" | "Saturating") {
+                        let aty = self.val_type(av)
+                        let canon = ln.text ++ "[" ++ aty.name ++ "]"
+                        let ai = mir_parse_alg_type_name(canon, self.ptr_bits)
+                        if ai.is_some() {
+                            target_ty = ai.erased_ty
+                        }
+                    }
+                    let info = self.alg_info_of_mir(target_ty)
+                    if !info.is_some() {
+                        return Err("cannot resolve algebraic type for `" ++ ln.text ++ "." ++ e.text ++ "`")
+                    }
+                    if info.kind.tag() == MirAlgKind.MaModInt.tag() {
+                        return Ok(Some(self.emit_mod_new(av, info)))
+                    }
+                    return Ok(Some(self.emit_alg_cast(av, info.erased_ty)))
+                }
+            }
+        }
+        // 2. Instance calls on algebraic receiver
+        let pty = self.infer_place_type(e.lhs)
+        let hty = self.hint_expr_type(e.lhs)
+        if !self.alg_info_of_mir(pty).is_some() && !self.alg_info_of_mir(hty).is_some() {
+            return Ok(None)
+        }
+        let recv = self.lower_expr(e.lhs)?
+        let info = self.alg_info_of_mir(self.val_type(recv))
+        if !info.is_some() {
+            return Ok(None)
+        }
+        if e.text == "raw" && len(e.args) == 0 {
+            return Ok(Some(self.emit_alg_cast(recv, info.inner_ty)))
+        }
+        match info.kind {
+            MirAlgKind.MaNone => Ok(None)
+            MirAlgKind.MaWrapping => {
+                if e.text.match("rotate_left" | "rotate_right") && len(e.args) == 1 {
+                    let n_val = self.lower_expr(e.args[0])?
+                    let is_left = e.text == "rotate_left"
+                    return Ok(Some(self.emit_wrap_rotate(recv, n_val, info, is_left)))
+                }
+                Err("unknown method `" ++ e.text ++ "` on `" ++ info.canon_name ++ "`")
+            }
+            MirAlgKind.MaSaturating => {
+                Err("unknown method `" ++ e.text ++ "` on `" ++ info.canon_name ++ "`")
+            }
+            MirAlgKind.MaModInt => {
+                if e.text == "pow" && len(e.args) == 1 {
+                    let exp_v = self.lower_expr(e.args[0])?
+                    let exp64 = self.emit_alg_cast(exp_v, MirType.int64())
+                    return Ok(Some(self.emit_mod_pow(recv, exp64, info)))
+                }
+                if e.text == "inv" && len(e.args) == 0 {
+                    let proved_nz = self.expr_has_proved(eid, MirProvedFlag.MpfDivNz.bit())
+                    return Ok(Some(self.emit_mod_inv(recv, info, proved_nz)))
+                }
+                Err("unknown method `" ++ e.text ++ "` on `" ++ info.canon_name ++ "`")
+            }
+        }
+    }
+
+    /// Lowers standalone builtin `is_prime(n)` with zero overflow traps when not defined as a user fn.
+    pub pure fn lower_builtin_is_prime(inout self, n_val MirValId) MirValId {
+        let n = self.emit_alg_cast(n_val, MirType.int64())
+        let c2 = self.emit_const_int(2)
+        let c3 = self.emit_const_int(3)
+        let c5 = self.emit_const_int(5)
+        let c6 = self.emit_const_int(6)
+        let z = self.emit_const_int(0)
+        let max_d = self.emit_const_int(3037000499)
+        let done_bb = self.fresh_block("isp_done")
+        let res_p = self.cur_fn.add_block_param(done_bb, MirType.bool_ty())
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(MirType.bool_ty())
+        }
+        self.val_tys[res_p.raw()] = MirType.bool_ty()
+        let fv = self.emit_const_bool(false)
+        let tv = self.emit_const_bool(true)
+
+        let lt2 = self.emit_alg_cmp(MirOpKind.OpLt, n, c2, MirType.int64())
+        let chk23_bb = self.fresh_block("isp_23")
+        self.emit_term(MirTerm.branch(lt2, done_bb, [fv], chk23_bb, []))
+
+        self.cur_bb = chk23_bb
+        let le3 = self.emit_alg_cmp(MirOpKind.OpLe, n, c3, MirType.int64())
+        let chk_m2_bb = self.fresh_block("isp_m2")
+        self.emit_term(MirTerm.branch(le3, done_bb, [tv], chk_m2_bb, []))
+
+        self.cur_bb = chk_m2_bb
+        let r2 = self.emit_alg_proved_div_rem(MirOpKind.OpRem, n, c2, MirType.int64())
+        let d2 = self.emit_alg_cmp(MirOpKind.OpEq, r2, z, MirType.int64())
+        let chk_m3_bb = self.fresh_block("isp_m3")
+        self.emit_term(MirTerm.branch(d2, done_bb, [fv], chk_m3_bb, []))
+
+        self.cur_bb = chk_m3_bb
+        let r3 = self.emit_alg_proved_div_rem(MirOpKind.OpRem, n, c3, MirType.int64())
+        let d3 = self.emit_alg_cmp(MirOpKind.OpEq, r3, z, MirType.int64())
+        let loop_hd = self.fresh_block("isp_loop")
+        let d_p = self.cur_fn.add_block_param(loop_hd, MirType.int64())
+        while len(self.val_tys) <= d_p.raw() {
+            self.val_tys.push(MirType.int64())
+        }
+        self.val_tys[d_p.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(d3, done_bb, [fv], loop_hd, [c5]))
+
+        self.cur_bb = loop_hd
+        let q = self.emit_alg_proved_div_rem(MirOpKind.OpDiv, n, d_p, MirType.int64())
+        let cont = self.emit_alg_cmp(MirOpKind.OpLe, d_p, q, MirType.int64())
+        let body_bb = self.fresh_block("isp_body")
+        self.emit_term(MirTerm.branch(cont, body_bb, [], done_bb, [tv]))
+
+        self.cur_bb = body_bb
+        let rd = self.emit_alg_proved_div_rem(MirOpKind.OpRem, n, d_p, MirType.int64())
+        let hit_d = self.emit_alg_cmp(MirOpKind.OpEq, rd, z, MirType.int64())
+        let body2_bb = self.fresh_block("isp_body2")
+        self.emit_term(MirTerm.branch(hit_d, done_bb, [fv], body2_bb, []))
+
+        self.cur_bb = body2_bb
+        let d2v = self.emit_alg_wrap_binop(MirOpKind.OpAdd, d_p, c2, MirType.int64())
+        let rd2 = self.emit_alg_proved_div_rem(MirOpKind.OpRem, n, d2v, MirType.int64())
+        let hit_d2 = self.emit_alg_cmp(MirOpKind.OpEq, rd2, z, MirType.int64())
+        let step_bb = self.fresh_block("isp_step")
+        self.emit_term(MirTerm.branch(hit_d2, done_bb, [fv], step_bb, []))
+
+        self.cur_bb = step_bb
+        let at_lim = self.emit_alg_cmp(MirOpKind.OpGe, d_p, max_d, MirType.int64())
+        let next_bb = self.fresh_block("isp_next")
+        self.emit_term(MirTerm.branch(at_lim, done_bb, [tv], next_bb, []))
+
+        self.cur_bb = next_bb
+        let d_next = self.emit_alg_wrap_binop(MirOpKind.OpAdd, d_p, c6, MirType.int64())
+        self.emit_term(MirTerm.jump(loop_hd, [d_next]))
+
+        self.cur_bb = done_bb
+        res_p
+    }
+
+    // ------------------------------------------------------------------------
+    // Wrapping bit-rotation (exact logical rotation across all 8 widths, 0 traps)
+    // ------------------------------------------------------------------------
+    pure fn emit_wrap_rotate(
+        inout self,
+        v MirValId,
+        n_val MirValId,
+        info MirAlgInfo,
+        is_left Bool
+    ) MirValId {
+        let u_ty = mir_alg_unsigned_ty_for_bits(info.bits)
+        let n64 = self.emit_alg_cast(n_val, MirType.int64())
+        let mask = self.emit_const_int(info.bits - 1)
+        let k = self.emit_alg_wrap_binop(MirOpKind.OpBitAnd, n64, mask, MirType.int64())
+        let z = self.emit_const_int(0)
+        let is_z = self.emit_alg_cmp(MirOpKind.OpEq, k, z, MirType.int64())
+
+        let rot_bb = self.fresh_block("wrot_do")
+        let done_bb = self.fresh_block("wrot_done")
+        let res_p = self.cur_fn.add_block_param(done_bb, info.erased_ty)
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(info.erased_ty)
+        }
+        self.val_tys[res_p.raw()] = info.erased_ty
+        self.emit_term(MirTerm.branch(is_z, done_bb, [v], rot_bb, []))
+
+        self.cur_bb = rot_bb
+        let u = self.emit_alg_cast(v, u_ty)
+        let bits_c = self.emit_const_int(info.bits)
+        let inv_k = self.emit_alg_wrap_binop(MirOpKind.OpSub, bits_c, k, MirType.int64())
+        let p1 = self.fresh_val(u_ty)
+        var i1 = MirInst.make(p1, if is_left { MirOpKind.OpShl } else { MirOpKind.OpShr }, u_ty)
+        i1.a0 = u
+        i1.a1 = k
+        i1.proved_safe = true
+        self.emit_inst(i1)
+        let p2 = self.fresh_val(u_ty)
+        var i2 = MirInst.make(p2, if is_left { MirOpKind.OpShr } else { MirOpKind.OpShl }, u_ty)
+        i2.a0 = u
+        i2.a1 = inv_k
+        i2.proved_safe = true
+        self.emit_inst(i2)
+        let comb = self.emit_alg_wrap_binop(MirOpKind.OpBitOr, p1, p2, u_ty)
+        let res = self.emit_alg_cast(comb, info.erased_ty)
+        self.emit_term(MirTerm.jump(done_bb, [res]))
+
+        self.cur_bb = done_bb
+        res_p
+    }
+
+    // ------------------------------------------------------------------------
+    // Saturating exact clamping across all 8 widths (0 `.ovf.` traps, 0 UB)
+    // ------------------------------------------------------------------------
+    pure fn emit_sat_clamp_i64(inout self, raw64 MirValId, info MirAlgInfo) MirValId {
+        let lo = self.emit_const_int(info.inner_ty.kind.int_min_i64())
+        let hi = self.emit_const_int(info.inner_ty.kind.int_max_i64())
+        let lt_lo = self.emit_alg_cmp(MirOpKind.OpLt, raw64, lo, MirType.int64())
+        let c1 = self.emit_alg_select(lt_lo, lo, raw64, MirType.int64(), "sat_lo")
+        let gt_hi = self.emit_alg_cmp(MirOpKind.OpGt, c1, hi, MirType.int64())
+        let c2 = self.emit_alg_select(gt_hi, hi, c1, MirType.int64(), "sat_hi")
+        self.emit_alg_cast(c2, info.erased_ty)
+    }
+
+    pure fn emit_sat_clamp_u64_narrow(inout self, raw64 MirValId, info MirAlgInfo) MirValId {
+        let hi = self.emit_const_int_typed(info.inner_ty.kind.int_max_i64(), MirType.uint64())
+        let gt_hi = self.emit_alg_cmp(MirOpKind.OpGt, raw64, hi, MirType.uint64())
+        let clamped = self.emit_alg_select(gt_hi, hi, raw64, MirType.uint64(), "satu_hi")
+        self.emit_alg_cast(clamped, info.erased_ty)
+    }
+
+    pure fn emit_sat_neg(inout self, a MirValId, info MirAlgInfo) MirValId {
+        if info.bits < 64 {
+            let a64 = self.emit_alg_cast(a, MirType.int64())
+            let neg64 = self.fresh_val(MirType.int64())
+            var ni = MirInst.make(neg64, MirOpKind.OpNeg, MirType.int64())
+            ni.a0 = a64
+            self.emit_inst(ni)
+            return self.emit_sat_clamp_i64(neg64, info)
+        }
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let min_c = self.emit_const_int(-9223372036854775808)
+        let max_c = self.emit_const_int(9223372036854775807)
+        let is_min = self.emit_alg_cmp(MirOpKind.OpEq, a64, min_c, MirType.int64())
+        let neg64 = self.fresh_val(MirType.int64())
+        var ni = MirInst.make(neg64, MirOpKind.OpNeg, MirType.int64())
+        ni.a0 = a64
+        self.emit_inst(ni)
+        let res64 = self.emit_alg_select(is_min, max_c, neg64, MirType.int64(), "sat_neg64")
+        self.emit_alg_cast(res64, info.erased_ty)
+    }
+
+    pure fn emit_sat_add(inout self, a MirValId, b MirValId, info MirAlgInfo) MirValId {
+        if info.bits < 64 && info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.int64())
+            let b64 = self.emit_alg_cast(b, MirType.int64())
+            let sum = self.emit_alg_wrap_binop(MirOpKind.OpAdd, a64, b64, MirType.int64())
+            return self.emit_sat_clamp_i64(sum, info)
+        }
+        if info.bits < 64 && !info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.uint64())
+            let b64 = self.emit_alg_cast(b, MirType.uint64())
+            let sum = self.emit_alg_wrap_binop(MirOpKind.OpAdd, a64, b64, MirType.uint64())
+            return self.emit_sat_clamp_u64_narrow(sum, info)
+        }
+        if !info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.uint64())
+            let b64 = self.emit_alg_cast(b, MirType.uint64())
+            let sum = self.emit_alg_wrap_binop(MirOpKind.OpAdd, a64, b64, MirType.uint64())
+            let ov = self.emit_alg_cmp(MirOpKind.OpLt, sum, a64, MirType.uint64())
+            let umax = self.emit_const_int_typed(-1, MirType.uint64())
+            let res = self.emit_alg_select(ov, umax, sum, MirType.uint64(), "satu64_add")
+            return self.emit_alg_cast(res, info.erased_ty)
+        }
+        // 64-bit signed saturating add
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let b64 = self.emit_alg_cast(b, MirType.int64())
+        let z = self.emit_const_int(0)
+        let i_max = self.emit_const_int(9223372036854775807)
+        let i_min = self.emit_const_int(-9223372036854775808)
+        let b_pos = self.emit_alg_cmp(MirOpKind.OpGt, b64, z, MirType.int64())
+        let pos_bb = self.fresh_block("sati64_add_p")
+        let neg_bb = self.fresh_block("sati64_add_n")
+        let done_bb = self.fresh_block("sati64_add_d")
+        let res_p = self.cur_fn.add_block_param(done_bb, MirType.int64())
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(MirType.int64())
+        }
+        self.val_tys[res_p.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(b_pos, pos_bb, [], neg_bb, []))
+
+        self.cur_bb = pos_bb
+        let gap_p = self.emit_alg_wrap_binop(MirOpKind.OpSub, i_max, b64, MirType.int64())
+        let ov_p = self.emit_alg_cmp(MirOpKind.OpGt, a64, gap_p, MirType.int64())
+        let sum_p = self.emit_alg_wrap_binop(MirOpKind.OpAdd, a64, b64, MirType.int64())
+        let r_p = self.emit_alg_select(ov_p, i_max, sum_p, MirType.int64(), "sati64_ap")
+        self.emit_term(MirTerm.jump(done_bb, [r_p]))
+
+        self.cur_bb = neg_bb
+        let gap_n = self.emit_alg_wrap_binop(MirOpKind.OpSub, i_min, b64, MirType.int64())
+        let ov_n = self.emit_alg_cmp(MirOpKind.OpLt, a64, gap_n, MirType.int64())
+        let sum_n = self.emit_alg_wrap_binop(MirOpKind.OpAdd, a64, b64, MirType.int64())
+        let r_n = self.emit_alg_select(ov_n, i_min, sum_n, MirType.int64(), "sati64_an")
+        self.emit_term(MirTerm.jump(done_bb, [r_n]))
+
+        self.cur_bb = done_bb
+        self.emit_alg_cast(res_p, info.erased_ty)
+    }
+
+    pure fn emit_sat_sub(inout self, a MirValId, b MirValId, info MirAlgInfo) MirValId {
+        if info.bits < 64 && info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.int64())
+            let b64 = self.emit_alg_cast(b, MirType.int64())
+            let diff = self.emit_alg_wrap_binop(MirOpKind.OpSub, a64, b64, MirType.int64())
+            return self.emit_sat_clamp_i64(diff, info)
+        }
+        if !info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.uint64())
+            let b64 = self.emit_alg_cast(b, MirType.uint64())
+            let under = self.emit_alg_cmp(MirOpKind.OpLe, a64, b64, MirType.uint64())
+            let z = self.emit_const_int_typed(0, MirType.uint64())
+            let diff = self.emit_alg_wrap_binop(MirOpKind.OpSub, a64, b64, MirType.uint64())
+            let res = self.emit_alg_select(under, z, diff, MirType.uint64(), "satu_sub")
+            return self.emit_alg_cast(res, info.erased_ty)
+        }
+        // 64-bit signed saturating sub
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let b64 = self.emit_alg_cast(b, MirType.int64())
+        let z = self.emit_const_int(0)
+        let i_max = self.emit_const_int(9223372036854775807)
+        let i_min = self.emit_const_int(-9223372036854775808)
+        let b_neg = self.emit_alg_cmp(MirOpKind.OpLt, b64, z, MirType.int64())
+        let neg_bb = self.fresh_block("sati64_sub_n")
+        let pos_bb = self.fresh_block("sati64_sub_p")
+        let done_bb = self.fresh_block("sati64_sub_d")
+        let res_p = self.cur_fn.add_block_param(done_bb, MirType.int64())
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(MirType.int64())
+        }
+        self.val_tys[res_p.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(b_neg, neg_bb, [], pos_bb, []))
+
+        self.cur_bb = neg_bb
+        let gap_n = self.emit_alg_wrap_binop(MirOpKind.OpAdd, i_max, b64, MirType.int64())
+        let ov_n = self.emit_alg_cmp(MirOpKind.OpGt, a64, gap_n, MirType.int64())
+        let diff_n = self.emit_alg_wrap_binop(MirOpKind.OpSub, a64, b64, MirType.int64())
+        let r_n = self.emit_alg_select(ov_n, i_max, diff_n, MirType.int64(), "sati64_sn")
+        self.emit_term(MirTerm.jump(done_bb, [r_n]))
+
+        self.cur_bb = pos_bb
+        let gap_p = self.emit_alg_wrap_binop(MirOpKind.OpAdd, i_min, b64, MirType.int64())
+        let ov_p = self.emit_alg_cmp(MirOpKind.OpLt, a64, gap_p, MirType.int64())
+        let diff_p = self.emit_alg_wrap_binop(MirOpKind.OpSub, a64, b64, MirType.int64())
+        let r_p = self.emit_alg_select(ov_p, i_min, diff_p, MirType.int64(), "sati64_sp")
+        self.emit_term(MirTerm.jump(done_bb, [r_p]))
+
+        self.cur_bb = done_bb
+        self.emit_alg_cast(res_p, info.erased_ty)
+    }
+
+    pure fn emit_sat_mul(inout self, a MirValId, b MirValId, info MirAlgInfo) MirValId {
+        if info.bits < 64 && info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.int64())
+            let b64 = self.emit_alg_cast(b, MirType.int64())
+            let prod = self.emit_alg_wrap_binop(MirOpKind.OpMul, a64, b64, MirType.int64())
+            return self.emit_sat_clamp_i64(prod, info)
+        }
+        if info.bits < 64 && !info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.uint64())
+            let b64 = self.emit_alg_cast(b, MirType.uint64())
+            let prod = self.emit_alg_wrap_binop(MirOpKind.OpMul, a64, b64, MirType.uint64())
+            return self.emit_sat_clamp_u64_narrow(prod, info)
+        }
+        if !info.is_signed {
+            let a64 = self.emit_alg_cast(a, MirType.uint64())
+            let b64 = self.emit_alg_cast(b, MirType.uint64())
+            let z = self.emit_const_int_typed(0, MirType.uint64())
+            let umax = self.emit_const_int_typed(-1, MirType.uint64())
+            let bz = self.emit_alg_cmp(MirOpKind.OpEq, b64, z, MirType.uint64())
+            let nz_bb = self.fresh_block("satu64_mul_nz")
+            let done_bb = self.fresh_block("satu64_mul_d")
+            let res_p = self.cur_fn.add_block_param(done_bb, MirType.uint64())
+            while len(self.val_tys) <= res_p.raw() {
+                self.val_tys.push(MirType.uint64())
+            }
+            self.val_tys[res_p.raw()] = MirType.uint64()
+            self.emit_term(MirTerm.branch(bz, done_bb, [z], nz_bb, []))
+
+            self.cur_bb = nz_bb
+            let lim = self.emit_alg_proved_div_rem(MirOpKind.OpDiv, umax, b64, MirType.uint64())
+            let ov = self.emit_alg_cmp(MirOpKind.OpGt, a64, lim, MirType.uint64())
+            let prod = self.emit_alg_wrap_binop(MirOpKind.OpMul, a64, b64, MirType.uint64())
+            let r = self.emit_alg_select(ov, umax, prod, MirType.uint64(), "satu64_m")
+            self.emit_term(MirTerm.jump(done_bb, [r]))
+
+            self.cur_bb = done_bb
+            return self.emit_alg_cast(res_p, info.erased_ty)
+        }
+        // 64-bit signed saturating mul (handles `I64_MIN * -1 -> I64_MAX`, zero traps!)
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let b64 = self.emit_alg_cast(b, MirType.int64())
+        let z = self.emit_const_int(0)
+        let i_max = self.emit_const_int(9223372036854775807)
+        let i_min = self.emit_const_int(-9223372036854775808)
+        let bz = self.emit_alg_cmp(MirOpKind.OpEq, b64, z, MirType.int64())
+        let nz_bb = self.fresh_block("sati64_mul_nz")
+        let done_bb = self.fresh_block("sati64_mul_d")
+        let res_p = self.cur_fn.add_block_param(done_bb, MirType.int64())
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(MirType.int64())
+        }
+        self.val_tys[res_p.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(bz, done_bb, [z], nz_bb, []))
+
+        self.cur_bb = nz_bb
+        let a_neg = self.emit_alg_cmp(MirOpKind.OpLt, a64, z, MirType.int64())
+        let b_neg = self.emit_alg_cmp(MirOpKind.OpLt, b64, z, MirType.int64())
+        let na = self.fresh_val(MirType.int64())
+        var nai = MirInst.make(na, MirOpKind.OpNeg, MirType.int64())
+        nai.a0 = a64
+        self.emit_inst(nai)
+        let nb = self.fresh_val(MirType.int64())
+        var nbi = MirInst.make(nb, MirOpKind.OpNeg, MirType.int64())
+        nbi.a0 = b64
+        self.emit_inst(nbi)
+        let abs_a_i = self.emit_alg_select(a_neg, na, a64, MirType.int64(), "sat_absa")
+        let abs_b_i = self.emit_alg_select(b_neg, nb, b64, MirType.int64(), "sat_absb")
+        let ua = self.emit_alg_cast(abs_a_i, MirType.uint64())
+        let ub = self.emit_alg_cast(abs_b_i, MirType.uint64())
+        let one_i = self.emit_const_int(1)
+        let zero_i = self.emit_const_int(0)
+        let a_n_i = self.emit_alg_select(a_neg, one_i, zero_i, MirType.int64(), "sat_ani")
+        let b_n_i = self.emit_alg_select(b_neg, one_i, zero_i, MirType.int64(), "sat_bni")
+        let res_neg = self.emit_alg_cmp(MirOpKind.OpNe, a_n_i, b_n_i, MirType.int64())
+        let lim_neg = self.emit_const_int_typed(-9223372036854775808, MirType.uint64())
+        let lim_pos = self.emit_const_int_typed(9223372036854775807, MirType.uint64())
+        let lim = self.emit_alg_select(res_neg, lim_neg, lim_pos, MirType.uint64(), "sat_mlim")
+        let q = self.emit_alg_proved_div_rem(MirOpKind.OpDiv, lim, ub, MirType.uint64())
+        let ov = self.emit_alg_cmp(MirOpKind.OpGt, ua, q, MirType.uint64())
+        let sat_ext = self.emit_alg_select(res_neg, i_min, i_max, MirType.int64(), "sat_mext")
+        let prod = self.emit_alg_wrap_binop(MirOpKind.OpMul, a64, b64, MirType.int64())
+        let r = self.emit_alg_select(ov, sat_ext, prod, MirType.int64(), "sat_mfin")
+        self.emit_term(MirTerm.jump(done_bb, [r]))
+
+        self.cur_bb = done_bb
+        self.emit_alg_cast(res_p, info.erased_ty)
+    }
+
+    // ------------------------------------------------------------------------
+    // `ModInt[P]` unboxed `i64` arithmetic & prime-field inverse (0 `.ovf.` traps)
+    // ------------------------------------------------------------------------
+    pure fn emit_mod_new(inout self, v MirValId, info MirAlgInfo) MirValId {
+        let v64 = self.emit_alg_cast(v, MirType.int64())
+        let p_c = self.emit_const_int(info.modulus)
+        let z = self.emit_const_int(0)
+        let r = self.emit_alg_proved_div_rem(MirOpKind.OpRem, v64, p_c, MirType.int64())
+        let neg = self.emit_alg_cmp(MirOpKind.OpLt, r, z, MirType.int64())
+        let adj = self.emit_alg_wrap_binop(MirOpKind.OpAdd, r, p_c, MirType.int64())
+        let norm = self.emit_alg_select(neg, adj, r, MirType.int64(), "mod_new")
+        self.emit_alg_cast(norm, info.erased_ty)
+    }
+
+    pure fn emit_mod_try_from(inout self, v MirValId, info MirAlgInfo) MirValId {
+        let v64 = self.emit_alg_cast(v, MirType.int64())
+        let z = self.emit_const_int(0)
+        let p_c = self.emit_const_int(info.modulus)
+        let ge0 = self.emit_alg_cmp(MirOpKind.OpGe, v64, z, MirType.int64())
+        let lt_p = self.emit_alg_cmp(MirOpKind.OpLt, v64, p_c, MirType.int64())
+        let ok_cond = self.emit_bool_and_val(ge0, lt_p)
+        let opt_ty = MirType.enum_of("Option", info.canon_name)
+        let ok_bb = self.fresh_block("mod_tf_ok")
+        let none_bb = self.fresh_block("mod_tf_none")
+        let merge_bb = self.fresh_block("mod_tf_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        self.emit_term(MirTerm.branch(ok_cond, ok_bb, [], none_bb, []))
+
+        self.cur_bb = ok_bb
+        let mv = self.emit_alg_cast(v64, info.erased_ty)
+        let sv = self.fresh_val(opt_ty)
+        var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+        s_ins.imm_int = 1
+        s_ins.imm_str = "Option"
+        s_ins.args = [mv]
+        self.emit_inst(s_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(opt_ty)
+        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        n_ins.imm_int = 0
+        n_ins.imm_str = "Option"
+        self.emit_inst(n_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+
+        self.cur_bb = merge_bb
+        res_p
+    }
+
+    pure fn emit_mod_neg(inout self, a MirValId, info MirAlgInfo) MirValId {
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let z = self.emit_const_int(0)
+        let p_c = self.emit_const_int(info.modulus)
+        let is_z = self.emit_alg_cmp(MirOpKind.OpEq, a64, z, MirType.int64())
+        let diff = self.emit_alg_wrap_binop(MirOpKind.OpSub, p_c, a64, MirType.int64())
+        let res = self.emit_alg_select(is_z, z, diff, MirType.int64(), "mod_neg")
+        self.emit_alg_cast(res, info.erased_ty)
+    }
+
+    pure fn emit_mod_add_i64(inout self, a64 MirValId, b64 MirValId, p Int) MirValId {
+        let p_c = self.emit_const_int(p)
+        let gap = self.emit_alg_wrap_binop(MirOpKind.OpSub, p_c, a64, MirType.int64())
+        let wrap = self.emit_alg_cmp(MirOpKind.OpGe, b64, gap, MirType.int64())
+        let wrapped = self.emit_alg_wrap_binop(MirOpKind.OpSub, b64, gap, MirType.int64())
+        let direct = self.emit_alg_wrap_binop(MirOpKind.OpAdd, a64, b64, MirType.int64())
+        self.emit_alg_select(wrap, wrapped, direct, MirType.int64(), "mod_add")
+    }
+
+    pure fn emit_mod_add(inout self, a MirValId, b MirValId, info MirAlgInfo) MirValId {
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let b64 = self.emit_alg_cast(b, MirType.int64())
+        let res = self.emit_mod_add_i64(a64, b64, info.modulus)
+        self.emit_alg_cast(res, info.erased_ty)
+    }
+
+    pure fn emit_mod_sub(inout self, a MirValId, b MirValId, info MirAlgInfo) MirValId {
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let b64 = self.emit_alg_cast(b, MirType.int64())
+        let p_c = self.emit_const_int(info.modulus)
+        let ge = self.emit_alg_cmp(MirOpKind.OpGe, a64, b64, MirType.int64())
+        let d_pos = self.emit_alg_wrap_binop(MirOpKind.OpSub, a64, b64, MirType.int64())
+        let b_sub_a = self.emit_alg_wrap_binop(MirOpKind.OpSub, b64, a64, MirType.int64())
+        let d_neg = self.emit_alg_wrap_binop(MirOpKind.OpSub, p_c, b_sub_a, MirType.int64())
+        let res = self.emit_alg_select(ge, d_pos, d_neg, MirType.int64(), "mod_sub")
+        self.emit_alg_cast(res, info.erased_ty)
+    }
+
+    pure fn emit_mod_mul_i64(inout self, a64 MirValId, b64 MirValId, p Int) MirValId {
+        if p <= 3037000499 {
+            let prod = self.emit_alg_wrap_binop(MirOpKind.OpMul, a64, b64, MirType.int64())
+            let p_c = self.emit_const_int(p)
+            return self.emit_alg_proved_div_rem(MirOpKind.OpRem, prod, p_c, MirType.int64())
+        }
+        // Large-modulus Russian-peasant loop (`P > 3037000499`, zero overflow traps)
+        let z = self.emit_const_int(0)
+        let one = self.emit_const_int(1)
+        let hd = self.fresh_block("mmul_hd")
+        let acc_p = self.cur_fn.add_block_param(hd, MirType.int64())
+        let x_p = self.cur_fn.add_block_param(hd, MirType.int64())
+        let y_p = self.cur_fn.add_block_param(hd, MirType.int64())
+        self.set_alg_val_ty(acc_p, MirType.int64())
+        self.set_alg_val_ty(x_p, MirType.int64())
+        self.set_alg_val_ty(y_p, MirType.int64())
+        self.emit_term(MirTerm.jump(hd, [z, a64, b64]))
+
+        self.cur_bb = hd
+        let gt0 = self.emit_alg_cmp(MirOpKind.OpGt, y_p, z, MirType.int64())
+        let body_bb = self.fresh_block("mmul_body")
+        let done_bb = self.fresh_block("mmul_done")
+        self.emit_term(MirTerm.branch(gt0, body_bb, [], done_bb, []))
+
+        self.cur_bb = body_bb
+        let bit = self.emit_alg_wrap_binop(MirOpKind.OpBitAnd, y_p, one, MirType.int64())
+        let is_odd = self.emit_alg_cmp(MirOpKind.OpNe, bit, z, MirType.int64())
+        let acc_added = self.emit_mod_add_i64(acc_p, x_p, p)
+        let acc_next = self.emit_alg_select(is_odd, acc_added, acc_p, MirType.int64(), "mmul_acc")
+        let x_next = self.emit_mod_add_i64(x_p, x_p, p)
+        let y_next = self.fresh_val(MirType.int64())
+        var shr_i = MirInst.make(y_next, MirOpKind.OpShr, MirType.int64())
+        shr_i.a0 = y_p
+        shr_i.a1 = one
+        shr_i.proved_safe = true
+        self.emit_inst(shr_i)
+        self.emit_term(MirTerm.jump(hd, [acc_next, x_next, y_next]))
+
+        self.cur_bb = done_bb
+        acc_p
+    }
+
+    pure fn emit_mod_mul(inout self, a MirValId, b MirValId, info MirAlgInfo) MirValId {
+        let a64 = self.emit_alg_cast(a, MirType.int64())
+        let b64 = self.emit_alg_cast(b, MirType.int64())
+        let res = self.emit_mod_mul_i64(a64, b64, info.modulus)
+        self.emit_alg_cast(res, info.erased_ty)
+    }
+
+    pure fn emit_mod_pow(inout self, base MirValId, exp64 MirValId, info MirAlgInfo) MirValId {
+        let b0 = self.emit_alg_cast(base, MirType.int64())
+        let z = self.emit_const_int(0)
+        let one = self.emit_const_int(1)
+        let hd = self.fresh_block("mpow_hd")
+        let acc_p = self.cur_fn.add_block_param(hd, MirType.int64())
+        let b_p = self.cur_fn.add_block_param(hd, MirType.int64())
+        let e_p = self.cur_fn.add_block_param(hd, MirType.int64())
+        self.set_alg_val_ty(acc_p, MirType.int64())
+        self.set_alg_val_ty(b_p, MirType.int64())
+        self.set_alg_val_ty(e_p, MirType.int64())
+        self.emit_term(MirTerm.jump(hd, [one, b0, exp64]))
+
+        self.cur_bb = hd
+        let gt0 = self.emit_alg_cmp(MirOpKind.OpGt, e_p, z, MirType.int64())
+        let body_bb = self.fresh_block("mpow_body")
+        let done_bb = self.fresh_block("mpow_done")
+        self.emit_term(MirTerm.branch(gt0, body_bb, [], done_bb, []))
+
+        self.cur_bb = body_bb
+        let bit = self.emit_alg_wrap_binop(MirOpKind.OpBitAnd, e_p, one, MirType.int64())
+        let is_odd = self.emit_alg_cmp(MirOpKind.OpNe, bit, z, MirType.int64())
+        let acc_mul = self.emit_mod_mul_i64(acc_p, b_p, info.modulus)
+        let acc_next = self.emit_alg_select(is_odd, acc_mul, acc_p, MirType.int64(), "mpow_acc")
+        let b_next = self.emit_mod_mul_i64(b_p, b_p, info.modulus)
+        let e_next = self.fresh_val(MirType.int64())
+        var shr_i = MirInst.make(e_next, MirOpKind.OpShr, MirType.int64())
+        shr_i.a0 = e_p
+        shr_i.a1 = one
+        shr_i.proved_safe = true
+        self.emit_inst(shr_i)
+        self.emit_term(MirTerm.jump(hd, [acc_next, b_next, e_next]))
+
+        self.cur_bb = done_bb
+        self.emit_alg_cast(acc_p, info.erased_ty)
+    }
+
+    pure fn emit_mod_inv(inout self, a MirValId, info MirAlgInfo, proved_nz Bool) MirValId {
+        if !proved_nz {
+            let a64 = self.emit_alg_cast(a, MirType.int64())
+            let z = self.emit_const_int(0)
+            let is_z = self.emit_alg_cmp(MirOpKind.OpEq, a64, z, MirType.int64())
+            let trap_bb = self.fresh_block("minv_z")
+            let ok_bb = self.fresh_block("minv_ok")
+            self.emit_term(MirTerm.branch(is_z, trap_bb, [], ok_bb, []))
+            self.cur_bb = trap_bb
+            self.emit_inst(MirInst.make(MirValId.none(), MirOpKind.OpTrap, MirType.unit()))
+            self.emit_term(MirTerm.unreachable_term())
+            self.cur_bb = ok_bb
+        }
+        let exp = self.emit_const_int(info.modulus - 2)
+        self.emit_mod_pow(a, exp, info)
+    }
+}

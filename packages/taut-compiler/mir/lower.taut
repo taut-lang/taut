@@ -300,6 +300,7 @@ impl AstLowerer {
         if suf == "u64" { return Ok(MirType.uint64()) }
         if suf == "isize" { return Ok(MirType.isize_ty(self.ptr_bits)) }
         if suf == "usize" { return Ok(MirType.usize_ty(self.ptr_bits)) }
+        match mir_alg_type_from_suffix(suf, self.ptr_bits) { Some(at) => { return Ok(at) }, None => {} }
         Err("unsupported integer literal suffix `" ++ suf ++ "` in `" ++ raw ++ "`")
     }
 
@@ -437,6 +438,8 @@ impl AstLowerer {
         if tname == "Text" || tname == "CStr" {
             return MirType.text_ty()
         }
+        let alg_info = mir_parse_alg_type_name(tname, self.ptr_bits)
+        if alg_info.is_some() { return alg_info.erased_ty }
         match self.try_resolve_ptr_or_span_name(tname) { Some(pt) => { return pt }, None => {} }
         if tname == "Unit" || tname == "()" || tname.is_empty() {
             return MirType.unit()
@@ -635,6 +638,7 @@ impl AstLowerer {
             return MirType.enum_of(tn.name, inner_key)
         }
         match self.try_resolve_ptr_or_span_type_node(tn) { Some(pt) => { return pt }, None => {} }
+        match self.try_resolve_alg_type_node(tn) { Some(at) => { return at }, None => {} }
         self.resolve_type_name(tn.name)
     }
 

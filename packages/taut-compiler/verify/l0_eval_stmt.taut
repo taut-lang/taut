@@ -532,6 +532,7 @@ impl L0Verifier {
                                                 types,
                                                 st.span
                                             )
+                                        } else if self.l0_eval_alg_compound_assign(arena, st, ln.text, rhs_iv, env, types) {
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                                             let cur_iv = env.get(ln.text)
                                             let r = cur_iv.add(rhs_iv)

@@ -753,6 +753,8 @@ impl AstLowerer {
     }
 
     pub pure fn emit_compound_binop(inout self, aop syntax.AssignOpKind, lhs MirValId, rhs MirValId) MirValId {
+        let alg_v = self.try_lower_alg_compound(aop, lhs, rhs)
+        if alg_v.is_some() { return alg_v }
         let lty = self.val_type(lhs)
         let rty = if lty.kind.is_int() { lty } else { MirType.int64() }
         let is_shift = aop.tag() == syntax.AssignOpKind.AssignShl.tag()

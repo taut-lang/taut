@@ -1,0 +1,1319 @@
+// packages/taut-compiler/verify/algebraic_nums.taut
+// D-86: Algebraic Integer Types (`Wrapping[T]`, `Saturating[T]`, `ModInt[P]`),
+// Option 2 `FromIntLit` Contextual Literal Typing, Fail-Closed Compile-Time Range &
+// Primality Checks (`E0414` / `E0301`), Zero-Overflow L0 Verification (`@verify.checkfree`),
+// and Transitional `W0460` Warning for Legacy `wrapping { ... }` Blocks.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Canonical algebraic wrapper family tag (`D-86`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum AlgKind {
+    AlgNone       = 0
+    AlgWrapping   = 1
+    AlgSaturating = 2
+    AlgModInt     = 3
+}
+
+/// Decoded algebraic type metadata extracted from canonical `SemType` names.
+pub record AlgTypeInfo {
+    pub kind       AlgKind
+    pub canon_name Text
+    pub inner_name Text
+    pub bits       Int
+    pub is_signed  Bool
+    pub modulus    Int
+}
+
+impl AlgTypeInfo {
+    pub pure fn none() AlgTypeInfo {
+        AlgTypeInfo {
+            kind = AlgKind.AlgNone
+            canon_name = ""
+            inner_name = ""
+            bits = 0
+            is_signed = false
+            modulus = 0
+        }
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.kind.tag() != AlgKind.AlgNone.tag()
+    }
+}
+
+/// Result of algebraic binary expression typechecking without double-checking operands.
+pub record AlgBinOutcome {
+    pub handled Bool
+    pub res_ty  SemTypeId
+    pub lt      SemTypeId
+    pub rt      SemTypeId
+}
+
+/// Deterministic primality predicate matching `std.prelude.is_prime` (`D-86`).
+pub pure fn alg_is_prime(n Int) Bool {
+    if n < 2 {
+        return false
+    }
+    if n == 2 || n == 3 {
+        return true
+    }
+    if n % 2 == 0 || n % 3 == 0 {
+        return false
+    }
+    var d = 5
+    while d <= n / d
+        invariant d >= 5 && d <= 3037000505
+    {
+        if n % d == 0 || n % (d + 2) == 0 {
+            return false
+        }
+        if d >= 3037000499 {
+            return true
+        }
+        d = d + 6
+    }
+    true
+}
+
+/// Returns `(is_int_scalar, bit_width, is_signed)` for a primitive integer type name.
+pub pure fn alg_int_scalar_info(name Text) (Bool, Int, Bool) {
+    if name == "Int8" { return (true, 8, true) }
+    if name == "Int16" { return (true, 16, true) }
+    if name == "Int32" { return (true, 32, true) }
+    if name.match("Int64" | "Int" | "ISize") { return (true, 64, true) }
+    if name == "UInt8" || name == "Byte" { return (true, 8, false) }
+    if name == "UInt16" { return (true, 16, false) }
+    if name == "UInt32" { return (true, 32, false) }
+    if name == "UInt64" || name == "USize" { return (true, 64, false) }
+    (false, 0, false)
+}
+
+/// Normalizes integer type aliases (`Byte` -> `UInt8`) for canonical algebraic wrapper names.
+pub pure fn alg_norm_inner_name(name Text) Text {
+    if name == "Byte" { "UInt8" } else { name }
+}
+
+/// Parses a canonical algebraic type name (`Wrapping[UInt32]`, `Saturating[Int8]`, `ModInt[7]`).
+pub pure fn parse_alg_type_name(name Text) AlgTypeInfo {
+    let n = name.len()
+    if n < 8 || name.byte_at(v_dec(n)) != b']' {
+        return AlgTypeInfo.none()
+    }
+    if name.starts_with("Wrapping[") && n > 10 {
+        let raw_inner = name.slice(9, v_dec(n)).trim()
+        let inner = alg_norm_inner_name(raw_inner)
+        let (ok, bits, is_s) = alg_int_scalar_info(inner)
+        if !ok {
+            return AlgTypeInfo.none()
+        }
+        return AlgTypeInfo {
+            kind = AlgKind.AlgWrapping
+            canon_name = "Wrapping[" ++ inner ++ "]"
+            inner_name = inner
+            bits = bits
+            is_signed = is_s
+            modulus = 0
+        }
+    }
+    if name.starts_with("Saturating[") && n > 12 {
+        let raw_inner = name.slice(11, v_dec(n)).trim()
+        let inner = alg_norm_inner_name(raw_inner)
+        let (ok, bits, is_s) = alg_int_scalar_info(inner)
+        if !ok {
+            return AlgTypeInfo.none()
+        }
+        return AlgTypeInfo {
+            kind = AlgKind.AlgSaturating
+            canon_name = "Saturating[" ++ inner ++ "]"
+            inner_name = inner
+            bits = bits
+            is_signed = is_s
+            modulus = 0
+        }
+    }
+    if name.starts_with("ModInt[") && n > 8 {
+        let p_str = name.slice(7, v_dec(n)).trim()
+        match parse_int_lit(p_str) {
+            Some(p) => {
+                return AlgTypeInfo {
+                    kind = AlgKind.AlgModInt
+                    canon_name = "ModInt[" ++ text.from_int(p) ++ "]"
+                    inner_name = "Int"
+                    bits = 64
+                    is_signed = true
+                    modulus = p
+                }
+            }
+            None => { return AlgTypeInfo.none() }
+        }
+    }
+    AlgTypeInfo.none()
+}
+
+/// Extracts the algebraic suffix from a numeric literal token (`0x811c9dc5wu32` -> `"wu32"`,
+/// `0xDEAD_BEEF_wu32` -> `"wu32"`, `255_su8` -> `"su8"`, `42` -> `""`).
+pub pure fn alg_extract_lit_suffix(raw Text) Text {
+    let s = raw.trim()
+    let n = s.len()
+    if n < 3 {
+        return ""
+    }
+    var i = 0
+    if s.byte_at(0) == b'-' || s.byte_at(0) == b'+' {
+        i = 1
+    }
+    if i + 1 < n && s.byte_at(i) == b'0' {
+        let p = s.byte_at(v_inc(i))
+        if p.match(b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
+            i = v_inc(v_inc(i))
+        }
+    }
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        let ch = s.byte_at(i)
+        if ch == b'w' || ch == b's' {
+            return s.slice(i, n)
+        }
+        i = v_inc(i)
+    }
+    ""
+}
+
+/// Maps an algebraic literal token (`0x811c9dc5wu32`, `255su8`, `128si8`) to its canonical type name
+/// (`"Wrapping[UInt32]"`, `"Saturating[UInt8]"`, `"Saturating[Int8]"`), or `""` if not algebraic.
+pub pure fn alg_suffix_to_canon_type(raw Text) Text {
+    let suf = alg_extract_lit_suffix(raw)
+    if suf.is_empty() {
+        return ""
+    }
+    if suf == "wu8" { return "Wrapping[UInt8]" }
+    if suf == "wu16" { return "Wrapping[UInt16]" }
+    if suf == "wu32" { return "Wrapping[UInt32]" }
+    if suf == "wu64" { return "Wrapping[UInt64]" }
+    if suf == "wusize" { return "Wrapping[USize]" }
+    if suf == "wi8" { return "Wrapping[Int8]" }
+    if suf == "wi16" { return "Wrapping[Int16]" }
+    if suf == "wi32" { return "Wrapping[Int32]" }
+    if suf == "wi64" { return "Wrapping[Int64]" }
+    if suf == "wisize" { return "Wrapping[ISize]" }
+    if suf == "wint" { return "Wrapping[Int]" }
+    if suf == "su8" { return "Saturating[UInt8]" }
+    if suf == "su16" { return "Saturating[UInt16]" }
+    if suf == "su32" { return "Saturating[UInt32]" }
+    if suf == "su64" { return "Saturating[UInt64]" }
+    if suf == "susize" { return "Saturating[USize]" }
+    if suf == "si8" { return "Saturating[Int8]" }
+    if suf == "si16" { return "Saturating[Int16]" }
+    if suf == "si32" { return "Saturating[Int32]" }
+    if suf == "si64" { return "Saturating[Int64]" }
+    if suf == "sisize" { return "Saturating[ISize]" }
+    if suf == "sint" { return "Saturating[Int]" }
+    ""
+}
+
+/// Returns true iff `raw` is a bare untyped integer literal (no primitive or algebraic suffix).
+pub pure fn alg_is_untyped_int_lit_text(raw Text) Bool {
+    int_lit_suffix_type_head(raw).is_empty() && alg_suffix_to_canon_type(raw).is_empty()
+}
+
+/// Returns true iff `eid` is an untyped integer literal or negated untyped integer literal.
+pub pure fn alg_expr_is_untyped_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                return alg_is_untyped_int_lit_text(en.text)
+            }
+            if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(inner) => inner.kind.tag() == syntax.ExprKind.ExInt.tag()
+                        && alg_is_untyped_int_lit_text(inner.text)
+                    None => false
+                }
+            } else {
+                false
+            }
+        }
+        None => false
+    }
+}
+
+/// Parses the non-negative magnitude of an integer literal into `UInt64` with exact overflow check.
+pub pure fn alg_lit_magnitude_u64(raw Text) (Bool, UInt64) {
+    let s = raw.trim()
+    let n = s.len()
+    if n == 0 {
+        return (false, 0u64)
+    }
+    var i = 0
+    if s.byte_at(0) == b'-' || s.byte_at(0) == b'+' {
+        i = 1
+    }
+    if i >= n {
+        return (false, 0u64)
+    }
+    var base = 10u64
+    if i + 1 < n && s.byte_at(i) == b'0' {
+        let p = s.byte_at(v_inc(i))
+        if p == b'x' || p == b'X' {
+            base = 16u64
+            i = v_inc(v_inc(i))
+        } else if p == b'b' || p == b'B' {
+            base = 2u64
+            i = v_inc(v_inc(i))
+        } else if p == b'o' || p == b'O' {
+            base = 8u64
+            i = v_inc(v_inc(i))
+        }
+    }
+    let max_before_mul = if base == 16u64 {
+        0x0FFFFFFFFFFFFFFFu64
+    } else if base == 2u64 {
+        0x7FFFFFFFFFFFFFFFu64
+    } else if base == 8u64 {
+        0x1FFFFFFFFFFFFFFFu64
+    } else {
+        1844674407370955161u64
+    }
+    var acc = 0u64
+    var digits = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'_' {
+            i = v_inc(i)
+            continue
+        }
+        if ch.match(b'i' | b'u' | b'w' | b's' | b'I' | b'U' | b'W' | b'S') {
+            break
+        }
+        var d = -1
+        if ch >= b'0' && ch <= b'9' {
+            d = (ch.as(Int)) - (b'0'.as(Int))
+        } else if base == 16u64 && ch >= b'a' && ch <= b'f' {
+            d = 10 + ((ch.as(Int)) - (b'a'.as(Int)))
+        } else if base == 16u64 && ch >= b'A' && ch <= b'F' {
+            d = 10 + ((ch.as(Int)) - (b'A'.as(Int)))
+        }
+        if d < 0 || d.as(UInt64) >= base {
+            return (false, 0u64)
+        }
+        if acc > max_before_mul {
+            return (false, 0u64)
+        }
+        let prod = acc.wrapping_as(Int).wrapping_mul(base.wrapping_as(Int)).wrapping_as(UInt64)
+        let rem_cap = (-1).wrapping_sub(d).wrapping_as(UInt64)
+        if prod > rem_cap {
+            return (false, 0u64)
+        }
+        acc = prod.wrapping_as(Int).wrapping_add(d).wrapping_as(UInt64)
+        digits = v_inc(digits)
+        i = v_inc(i)
+    }
+    if digits == 0 {
+        return (false, 0u64)
+    }
+    (true, acc)
+}
+
+/// Fail-closed exact range validator for untyped or explicitly suffixed literals against `AlgTypeInfo`.
+pub pure fn alg_lit_in_range(raw Text, is_neg Bool, info AlgTypeInfo) Bool {
+    let (ok, mag) = alg_lit_magnitude_u64(raw)
+    if !ok {
+        return false
+    }
+    match info.kind {
+        AlgKind.AlgNone => false
+        AlgKind.AlgModInt => {
+            if info.modulus < 2 || is_neg {
+                return false
+            }
+            mag < info.modulus.as(UInt64)
+        }
+        AlgKind.AlgWrapping | AlgKind.AlgSaturating => {
+            if !info.is_signed {
+                if is_neg {
+                    return false
+                }
+                if info.bits == 8 { return mag <= 255u64 }
+                if info.bits == 16 { return mag <= 65535u64 }
+                if info.bits == 32 { return mag <= 4294967295u64 }
+                return true
+            }
+            if is_neg {
+                if info.bits == 8 { return mag <= 128u64 }
+                if info.bits == 16 { return mag <= 32768u64 }
+                if info.bits == 32 { return mag <= 2147483648u64 }
+                return mag <= 9223372036854775808u64
+            }
+            if info.bits == 8 { return mag <= 127u64 }
+            if info.bits == 16 { return mag <= 32767u64 }
+            if info.bits == 32 { return mag <= 2147483647u64 }
+            mag <= 9223372036854775807u64
+        }
+    }
+}
+
+impl AlgTypeInfo {
+    /// Exact L0 abstract interval seeded for any value of algebraic type `self`.
+    pub pure fn interval(self) Interval {
+        match self.kind {
+            AlgKind.AlgNone => Interval.top()
+            AlgKind.AlgModInt => {
+                if self.modulus >= 2 {
+                    Interval.range(0, v_dec(self.modulus))
+                } else {
+                    Interval.top()
+                }
+            }
+            AlgKind.AlgWrapping | AlgKind.AlgSaturating => {
+                if self.is_signed {
+                    if self.bits == 8 { return Interval.range(-128, 127) }
+                    if self.bits == 16 { return Interval.range(-32768, 32767) }
+                    if self.bits == 32 { return Interval.range(-2147483648, 2147483647) }
+                    return Interval.top()
+                }
+                if self.bits == 8 { return Interval.range(0, 255) }
+                if self.bits == 16 { return Interval.range(0, 65535) }
+                if self.bits == 32 { return Interval.range(0, 4294967295) }
+                Interval.non_neg()
+            }
+        }
+    }
+
+    /// Returns `(has_ref, ref_lo, ref_hi)` for interning `self` in `TypeTable`.
+    pub pure fn ref_bounds(self) (Bool, Int, Int) {
+        let iv = self.interval()
+        if !iv.is_top() && !iv.empty {
+            (true, iv.lo, iv.hi)
+        } else {
+            (false, VERIFY_I64_MIN, VERIFY_I64_MAX)
+        }
+    }
+}
+
+impl TypeTable {
+    /// Interns a canonical algebraic type (`Wrapping[T]`, `Saturating[T]`, `ModInt[P]`) with exact bounds.
+    pub pure fn intern_alg_type(inout self, info AlgTypeInfo) SemTypeId {
+        if !info.is_some() {
+            return self.ty_error()
+        }
+        var i = 0
+        while i < len(self.types) {
+            let t = self.types[i]
+            if t.kind.tag() == TyKind.TyRecord.tag() && t.name == info.canon_name {
+                return t.id
+            }
+            i = v_inc(i)
+        }
+        let inner_tid = self.lookup_named_type(info.inner_name)
+        let (has_r, rlo, rhi) = info.ref_bounds()
+        let id = SemTypeId.from(len(self.types))
+        self.types.push(Ty {
+                id = id
+                kind = TyKind.TyRecord
+                name = info.canon_name
+                elem = inner_tid
+                extra = SemTypeId.from(0)
+                has_ref = has_r
+                ref_lo = rlo
+                ref_hi = rhi
+        })
+        id
+    }
+
+    /// Interns an algebraic type from its canonical name (`"Wrapping[UInt32]"` etc.).
+    pub pure fn intern_alg_by_name(inout self, canon_name Text) SemTypeId {
+        let info = parse_alg_type_name(canon_name)
+        if !info.is_some() {
+            return self.ty_unknown()
+        }
+        self.intern_alg_type(info)
+    }
+
+    /// Read-only lookup for an already-interned algebraic type matching an AST `TypeNode`.
+    pub pure fn lookup_alg_ast_type(self, arena syntax.AstArena, tn syntax.TypeNode) SemTypeId {
+        if !tn.name.match("Wrapping" | "Saturating" | "ModInt") {
+            return self.ty_unknown()
+        }
+        var canon = ""
+        if tn.name == "ModInt" {
+            var p_str = ""
+            if len(tn.generic_args) == 1 {
+                let ga = tn.generic_args[0]
+                match ga.kind {
+                    syntax.GenericArgKind.GaConst => {
+                        match eval_const_int_expr(arena, ga.const_expr, 0) {
+                            Some(v) => { p_str = text.from_int(v) }
+                            None => {}
+                        }
+                    }
+                    syntax.GenericArgKind.GaType => {
+                        let tidx = ga.ty.raw() - 1
+                        if tidx >= 0 && tidx < len(arena.types) {
+                            p_str = arena.types[tidx].name
+                        }
+                    }
+                    syntax.GenericArgKind.GaPackSpread | syntax.GenericArgKind.GaComptimeSplice => {}
+                }
+            } else if len(tn.args) == 1 {
+                let tidx = tn.args[0].raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) {
+                    p_str = arena.types[tidx].name
+                }
+            }
+            if !p_str.is_empty() {
+                canon = "ModInt[" ++ p_str ++ "]"
+            }
+        } else if len(tn.args) == 1 {
+            let tidx = tn.args[0].raw() - 1
+            if tidx >= 0 && tidx < len(arena.types) {
+                let inner = alg_norm_inner_name(arena.types[tidx].name)
+                canon = tn.name ++ "[" ++ inner ++ "]"
+            }
+        } else if len(tn.generic_args) == 1 {
+            let ga = tn.generic_args[0]
+            let tidx = ga.ty.raw() - 1
+            if tidx >= 0 && tidx < len(arena.types) {
+                let inner = alg_norm_inner_name(arena.types[tidx].name)
+                canon = tn.name ++ "[" ++ inner ++ "]"
+            }
+        }
+        if canon.is_empty() {
+            return self.ty_unknown()
+        }
+        var i = 0
+        while i < len(self.types) {
+            if self.types[i].kind.tag() == TyKind.TyRecord.tag() && self.types[i].name == canon {
+                return self.types[i].id
+            }
+            i = v_inc(i)
+        }
+        self.ty_unknown()
+    }
+}
+
+impl Resolver {
+    /// Returns decoded `AlgTypeInfo` if `tid` is a `Wrapping[T]`, `Saturating[T]`, or `ModInt[P]`.
+    pub pure fn alg_info_of(self, tid SemTypeId) AlgTypeInfo {
+        let t = self.types.get(tid)
+        if t.kind.tag() != TyKind.TyRecord.tag() {
+            return AlgTypeInfo.none()
+        }
+        parse_alg_type_name(t.name)
+    }
+
+    /// Emits `E0301` when an algebraic type mismatches another type (strict variable non-mixing),
+    /// returning `true` if either type is algebraic (so caller skips duplicate `E0205`).
+    pub pure fn emit_alg_mismatch_if_needed(
+        inout self,
+        expected SemTypeId,
+        actual SemTypeId,
+        ctx Text,
+        sp syntax.Span
+    ) Bool {
+        let ei = self.alg_info_of(expected)
+        let ai = self.alg_info_of(actual)
+        if !ei.is_some() && !ai.is_some() {
+            return false
+        }
+        self.add_diag(
+            DiagCode.E0301,
+            ctx ++ ": cannot mix algebraic type `" ++ self.types.get(expected).display_name()
+            ++ "` with `" ++ self.types.get(actual).display_name() ++ "`",
+            "use explicit `.raw()` or constructor `.new(...)` to cross algebraic type boundaries",
+            sp
+        )
+        true
+    }
+
+    /// Resolves `Wrapping[T]`, `Saturating[T]`, or `ModInt[P]` type annotations & generic arguments.
+    pub pure fn resolve_alg_type_node(
+        inout self,
+        arena syntax.AstArena,
+        tn syntax.TypeNode,
+        subst GenericSubst,
+        depth Int
+    ) (Text, SemTypeId) {
+        let gargs = if len(tn.generic_args) > 0 {
+            tn.generic_args
+        } else {
+            Resolver.synth_generic_args_from_types(arena, tn.args)
+        }
+        if tn.name == "ModInt" {
+            if len(gargs) != 1 {
+                self.add_diag(
+                    DiagCode.E0202,
+                    "`ModInt[P]` requires exactly 1 compile-time integer modulus `P >= 2`",
+                    "write `ModInt[7]` or `ModInt[1000000007]`",
+                    tn.span
+                )
+                return ("ModInt", self.types.ty_error())
+            }
+            let p_key = self.extract_alg_const_arg_key(arena, gargs[0], subst)
+            match parse_int_lit(p_key) {
+                Some(p) => {
+                    if p < 2 {
+                        self.add_diag(
+                            DiagCode.E0414,
+                            "`ModInt[" ++ text.from_int(p) ++ "]` requires compile-time modulus `P >= 2`",
+                            "choose an integer modulus `P >= 2` (or a prime `P` for field division)",
+                            tn.span
+                        )
+                        return ("ModInt[" ++ text.from_int(p) ++ "]", self.types.ty_error())
+                    }
+                    let info = AlgTypeInfo {
+                        kind = AlgKind.AlgModInt
+                        canon_name = "ModInt[" ++ text.from_int(p) ++ "]"
+                        inner_name = "Int"
+                        bits = 64
+                        is_signed = true
+                        modulus = p
+                    }
+                    let tid = self.types.intern_alg_type(info)
+                    return (info.canon_name, tid)
+                }
+                None => {
+                    // Unresolved generic const param `ModInt[P]` inside generic declaration
+                    let cname = "ModInt[" ++ p_key ++ "]"
+                    let tid = self.types.intern_generic_inst(TyKind.TyRecord, cname, self.types.ty_int())
+                    return (cname, tid)
+                }
+            }
+        }
+        if len(gargs) != 1 {
+            self.add_diag(
+                DiagCode.E0202,
+                "`" ++ tn.name ++ "[T]` requires exactly 1 integer type parameter `T`",
+                "write `" ++ tn.name ++ "[UInt32]` or `" ++ tn.name ++ "[Int8]`",
+                tn.span
+            )
+            return (tn.name, self.types.ty_error())
+        }
+        let ga0 = gargs[0]
+        let (ek, etid) = self.canonicalize_type_under_subst(arena, ga0.ty, subst, v_inc(depth))
+        let inner_norm = alg_norm_inner_name(ek)
+        let (ok, bits, is_s) = alg_int_scalar_info(inner_norm)
+        if ok {
+            let akind = if tn.name == "Wrapping" { AlgKind.AlgWrapping } else { AlgKind.AlgSaturating }
+            let info = AlgTypeInfo {
+                kind = akind
+                canon_name = tn.name ++ "[" ++ inner_norm ++ "]"
+                inner_name = inner_norm
+                bits = bits
+                is_signed = is_s
+                modulus = 0
+            }
+            let tid = self.types.intern_alg_type(info)
+            return (info.canon_name, tid)
+        }
+        let et = self.types.get(etid)
+        if et.kind.tag() != TyKind.TyUnknown.tag() && et.kind.tag() != TyKind.TyError.tag() {
+            self.add_diag(
+                DiagCode.E0205,
+                "`" ++ tn.name ++ "[" ++ ek ++ "]` requires an integer type parameter (`T: Integer`), found `" ++ ek ++ "`",
+                "",
+                tn.span
+            )
+            return (tn.name ++ "[" ++ ek ++ "]", self.types.ty_error())
+        }
+        let cname = tn.name ++ "[" ++ ek ++ "]"
+        let tid = self.types.intern_generic_inst(TyKind.TyRecord, cname, etid)
+        (cname, tid)
+    }
+
+    pure fn extract_alg_const_arg_key(
+        self,
+        arena syntax.AstArena,
+        ga syntax.GenericArgNode,
+        subst GenericSubst
+    ) Text {
+        match ga.kind {
+            syntax.GenericArgKind.GaConst => {
+                match self.eval_const_generic_arg_key(arena, ga.const_expr, subst) {
+                    Some(k) => k
+                    None => {
+                        let b = text.TextBuilder.new()
+                        syntax.SyntaxFmt.fmt_expr(arena, ga.const_expr, b, 0)
+                        b.finish().trim()
+                    }
+                }
+            }
+            syntax.GenericArgKind.GaType => {
+                let tidx = ga.ty.raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) {
+                    let tn = arena.types[tidx]
+                    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+                        match subst.find(tn.name) {
+                            Some(se) => { return se.canon_key }
+                            None => {}
+                        }
+                        let cinit = self.find_const_init(tn.name)
+                        if cinit.is_some() {
+                            match eval_const_int_expr(arena, cinit, 0) {
+                                Some(cv) => { return text.from_int(cv) }
+                                None => {}
+                            }
+                        }
+                        return tn.name
+                    }
+                }
+                syntax.SyntaxFmt.type_to_text(arena, ga.ty).trim()
+            }
+            syntax.GenericArgKind.GaPackSpread | syntax.GenericArgKind.GaComptimeSplice => "_"
+        }
+    }
+
+    /// Checks an integer literal `ExInt` with D-86 explicit suffixes and Option 2 `FromIntLit` coercion.
+    pub pure fn check_alg_int_lit(inout self, en syntax.ExprNode, expected_ty SemTypeId) SemTypeId {
+        let alg_canon = alg_suffix_to_canon_type(en.text)
+        if !alg_canon.is_empty() {
+            let info = parse_alg_type_name(alg_canon)
+            if !alg_lit_in_range(en.text, false, info) {
+                self.add_diag(
+                    DiagCode.E0414,
+                    "integer literal `" ++ en.text ++ "` is out of range for `" ++ info.canon_name ++ "`",
+                    "algebraic literals never silently truncate; adjust the literal or widen the type",
+                    en.span
+                )
+            }
+            return self.types.intern_alg_type(info)
+        }
+        let suf = int_lit_suffix_type_head(en.text)
+        if !suf.is_empty() {
+            return self.types.lookup_named_type(suf)
+        }
+        let exp_info = self.alg_info_of(expected_ty)
+        if exp_info.is_some() {
+            if !alg_lit_in_range(en.text, false, exp_info) {
+                self.add_diag(
+                    DiagCode.E0414,
+                    "integer literal `" ++ en.text ++ "` is out of range for `" ++ exp_info.canon_name ++ "`",
+                    "untyped literals in `FromIntLit` contexts fail closed instead of silently truncating or reducing",
+                    en.span
+                )
+            }
+            return expected_ty
+        }
+        self.types.ty_int()
+    }
+
+    /// Checks unary `-` / `~` / `!` on algebraic literals, algebraic values, and general expressions.
+    pub pure fn check_alg_unary(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        expected_ty SemTypeId,
+        depth Int
+    ) SemTypeId {
+        let is_neg = en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
+        let is_bnot = en.un_op.tag() == syntax.UnOpKind.UnBitNot.tag()
+        if !is_neg && !is_bnot {
+            let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            return if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() { self.types.ty_bool() } else { inner }
+        }
+        if is_neg {
+            match arena_get_expr(arena, en.lhs) {
+                Some(inner) => {
+                    if inner.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                        let alg_canon = alg_suffix_to_canon_type(inner.text)
+                        if !alg_canon.is_empty() {
+                            let info = parse_alg_type_name(alg_canon)
+                            let tid = self.types.intern_alg_type(info)
+                            if info.is_signed {
+                                if !alg_lit_in_range(inner.text, true, info) {
+                                    self.add_diag(
+                                        DiagCode.E0414,
+                                        "integer literal `-" ++ inner.text ++ "` is out of range for `" ++ info.canon_name ++ "`",
+                                        "",
+                                        en.span
+                                    )
+                                }
+                            } else if info.kind.tag() == AlgKind.AlgWrapping.tag() {
+                                // Unary wrapping negation on unsigned `Wrapping[UInt*]` literal (e.g. `-1wu8 == 255wu8`)
+                                if !alg_lit_in_range(inner.text, false, info) {
+                                    self.add_diag(
+                                        DiagCode.E0414,
+                                        "integer literal `" ++ inner.text ++ "` is out of range for `" ++ info.canon_name ++ "`",
+                                        "",
+                                        inner.span
+                                    )
+                                }
+                            } else {
+                                self.add_diag(
+                                    DiagCode.E0301,
+                                    "unary `-` is not supported on unsigned `" ++ info.canon_name ++ "`",
+                                    "use a signed `Saturating[Int*]` type or `Wrapping[UInt*]`",
+                                    en.span
+                                )
+                            }
+                            self.hir.record_expr_ty(en.lhs, tid)
+                            return tid
+                        }
+                        if alg_is_untyped_int_lit_text(inner.text) {
+                            let exp_info = self.alg_info_of(expected_ty)
+                            if exp_info.is_some() {
+                                if !alg_lit_in_range(inner.text, true, exp_info) {
+                                    self.add_diag(
+                                        DiagCode.E0414,
+                                        "integer literal `-" ++ inner.text ++ "` is out of range for `" ++ exp_info.canon_name ++ "`",
+                                        "negative untyped literals fail closed for unsigned and `ModInt[P]` targets; use `ModInt[P].new(-k)` to reduce explicitly",
+                                        en.span
+                                    )
+                                }
+                                self.hir.record_expr_ty(en.lhs, expected_ty)
+                                return expected_ty
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        let prev_exp = self.expected_call_ty
+        if is_neg || is_bnot {
+            let exp_info = self.alg_info_of(expected_ty)
+            if exp_info.is_some() {
+                self.expected_call_ty = expected_ty
+            }
+        }
+        let inner_ty = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        self.expected_call_ty = prev_exp
+        let info = self.alg_info_of(inner_ty)
+        if !info.is_some() {
+            return inner_ty
+        }
+        if is_neg && info.kind.tag() == AlgKind.AlgSaturating.tag() && !info.is_signed {
+            self.add_diag(
+                DiagCode.E0301,
+                "unary `-` is not supported on unsigned `" ++ info.canon_name ++ "`",
+                "use a signed `Saturating[Int*]` type",
+                en.span
+            )
+            return self.types.ty_error()
+        }
+        if is_bnot && info.kind.tag() != AlgKind.AlgWrapping.tag() {
+            self.add_diag(
+                DiagCode.E0301,
+                "bitwise `~` is only supported on `Wrapping[T]`, not `" ++ info.canon_name ++ "`",
+                "",
+                en.span
+            )
+            return self.types.ty_error()
+        }
+        inner_ty
+    }
+
+    /// Checks binary expressions involving algebraic types & `FromIntLit` contextual propagation,
+    /// returning `(handled, res_ty, lt, rt)` so operands are NEVER double-checked.
+    pub pure fn check_alg_binary(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        expected_ty SemTypeId,
+        depth Int
+    ) AlgBinOutcome {
+        let op = en.bin_op
+        if op.match(syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinConcat) {
+            let lt0 = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            let rt0 = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            return AlgBinOutcome { handled = false, res_ty = self.types.ty_unknown(), lt = lt0, rt = rt0 }
+        }
+        let is_cmp = op.match(
+            syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+            | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+            | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+        )
+        let is_shift = op.match(syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr)
+        let exp_info = if !is_cmp { self.alg_info_of(expected_ty) } else { AlgTypeInfo.none() }
+        let lhs_untyped = alg_expr_is_untyped_lit(arena, en.lhs)
+        let rhs_untyped = alg_expr_is_untyped_lit(arena, en.rhs)
+
+        var lt = self.types.ty_unknown()
+        var rt = self.types.ty_unknown()
+        let prev_exp = self.expected_call_ty
+        if exp_info.is_some() {
+            self.expected_call_ty = expected_ty
+            lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            self.expected_call_ty = if is_shift { SemTypeId.from(0) } else { expected_ty }
+            rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            self.expected_call_ty = prev_exp
+        } else if lhs_untyped && !rhs_untyped && !is_shift {
+            self.expected_call_ty = SemTypeId.from(0)
+            rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            let r_info = self.alg_info_of(rt)
+            self.expected_call_ty = if r_info.is_some() { rt } else { SemTypeId.from(0) }
+            lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            self.expected_call_ty = prev_exp
+        } else {
+            self.expected_call_ty = SemTypeId.from(0)
+            lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+            let l_info = self.alg_info_of(lt)
+            self.expected_call_ty = if !is_shift && l_info.is_some() { lt } else { SemTypeId.from(0) }
+            rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+            self.expected_call_ty = prev_exp
+        }
+
+        let li = self.alg_info_of(lt)
+        let ri = self.alg_info_of(rt)
+        if !li.is_some() && !ri.is_some() {
+            return AlgBinOutcome { handled = false, res_ty = self.types.ty_unknown(), lt = lt, rt = rt }
+        }
+        // Shift on `Wrapping[T]`: LHS must be `Wrapping[T]`, RHS must be integer scalar (not another wrapper)
+        if is_shift {
+            if li.kind.tag() != AlgKind.AlgWrapping.tag() {
+                self.add_diag(
+                    DiagCode.E0301,
+                    "bit-shift operator is only supported on `Wrapping[T]`, not `" ++ self.types.get(lt).display_name() ++ "`",
+                    "",
+                    en.span
+                )
+                return AlgBinOutcome { handled = true, res_ty = self.types.ty_error(), lt = lt, rt = rt }
+            }
+            let rt_t = self.types.get(rt)
+            if ri.is_some()
+                || (!rt_t.is_int_scalar() && rt_t.kind.tag() != TyKind.TyUnknown.tag() && rt_t.kind.tag() != TyKind.TyError.tag()) {
+                self.add_diag(
+                    DiagCode.E0301,
+                    "shift count for `" ++ li.canon_name ++ "` must be an integer scalar, found `" ++ rt_t.display_name() ++ "`",
+                    "",
+                    en.span
+                )
+                return AlgBinOutcome { handled = true, res_ty = self.types.ty_error(), lt = lt, rt = rt }
+            }
+            return AlgBinOutcome { handled = true, res_ty = lt, lt = lt, rt = rt }
+        }
+        // Strict variable non-mixing: both operands MUST have identical canonical algebraic type!
+        let lt_err = self.types.get(lt).kind.tag() == TyKind.TyError.tag()
+        let rt_err = self.types.get(rt).kind.tag() == TyKind.TyError.tag()
+        if !lt_err && !rt_err && (!li.is_some() || !ri.is_some() || li.canon_name != ri.canon_name) {
+            self.add_diag(
+                DiagCode.E0301,
+                "cannot mix `" ++ self.types.get(lt).display_name() ++ "` and `" ++ self.types.get(rt).display_name() ++ "`",
+                "extract `.raw()` or convert explicitly before combining different numeric types",
+                en.span
+            )
+            return AlgBinOutcome {
+                handled = true
+                res_ty = if is_cmp { self.types.ty_bool() } else { self.types.ty_error() }
+                lt = lt
+                rt = rt
+            }
+        }
+        let info = if li.is_some() { li } else { ri }
+        if is_cmp {
+            let is_ord = op.match(
+                syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+                | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+            )
+            if is_ord && info.kind.tag() == AlgKind.AlgModInt.tag() {
+                self.add_diag(
+                    DiagCode.E0301,
+                    "ordered comparison is not defined on modular ring `" ++ info.canon_name ++ "`",
+                    "compare `.raw()` values explicitly or use `==`/`!=`",
+                    en.span
+                )
+            }
+            return AlgBinOutcome { handled = true, res_ty = self.types.ty_bool(), lt = lt, rt = rt }
+        }
+        // Validate arithmetic / bitwise operator legality per `AlgKind`
+        match info.kind {
+            AlgKind.AlgNone => AlgBinOutcome { handled = false, res_ty = self.types.ty_unknown(), lt = lt, rt = rt }
+            AlgKind.AlgWrapping => {
+                if op.match(
+                    syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                ) {
+                    return AlgBinOutcome { handled = true, res_ty = lt, lt = lt, rt = rt }
+                }
+                self.add_diag(
+                    DiagCode.E0301,
+                    "operator is not defined on `" ++ info.canon_name ++ "`",
+                    "extract `.raw()` for checked division or remainder",
+                    en.span
+                )
+                AlgBinOutcome { handled = true, res_ty = self.types.ty_error(), lt = lt, rt = rt }
+            }
+            AlgKind.AlgSaturating => {
+                if op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
+                    return AlgBinOutcome { handled = true, res_ty = lt, lt = lt, rt = rt }
+                }
+                self.add_diag(
+                    DiagCode.E0301,
+                    "operator is not defined on `" ++ info.canon_name ++ "`",
+                    "Saturating[T] supports `+`, `-`, `*`, and signed unary `-`",
+                    en.span
+                )
+                AlgBinOutcome { handled = true, res_ty = self.types.ty_error(), lt = lt, rt = rt }
+            }
+            AlgKind.AlgModInt => {
+                if op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
+                    return AlgBinOutcome { handled = true, res_ty = lt, lt = lt, rt = rt }
+                }
+                if op.tag() == syntax.BinOpKind.BinDiv.tag() {
+                    if !alg_is_prime(info.modulus) {
+                        self.add_diag(
+                            DiagCode.E0301,
+                            "`" ++ info.canon_name ++ "` division `/` requires a prime modulus (`"
+                            ++ text.from_int(info.modulus) ++ "` is composite)",
+                            "prime-field division is enabled strictly when `comptime is_prime(P)` holds",
+                            en.span
+                        )
+                        return AlgBinOutcome { handled = true, res_ty = self.types.ty_error(), lt = lt, rt = rt }
+                    }
+                    return AlgBinOutcome { handled = true, res_ty = lt, lt = lt, rt = rt }
+                }
+                self.add_diag(
+                    DiagCode.E0301,
+                    "operator is not defined on `" ++ info.canon_name ++ "`",
+                    "ModInt[P] supports `+`, `-`, `*`, unary `-`, `.pow(exp)`, and prime-field `/` / `.inv()`",
+                    en.span
+                )
+                AlgBinOutcome { handled = true, res_ty = self.types.ty_error(), lt = lt, rt = rt }
+            }
+        }
+    }
+
+    /// Resolves static (`Wrapping.new`, `Saturating.new`, `ModInt[7].new`, `ModInt[7].try_from`)
+    /// and instance (`.raw`, `.rotate_left`, `.rotate_right`, `.pow`, `.inv`) algebraic method calls.
+    pub pure fn check_alg_method_call(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        expected_ret_ty SemTypeId,
+        depth Int
+    ) Option[SemTypeId] {
+        // 1. Static type-qualified calls: `Wrapping[T].new(v)`, `Wrapping.new(v)`, `Saturating.new(v)`, `ModInt[P].new(v)`
+        match arena_get_expr(arena, en.lhs) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && self.syms.lookup(rn.text).is_none()
+                    && rn.text.match("Wrapping" | "Saturating" | "ModInt") {
+                    let fam = rn.text
+                    var target_tid = self.types.ty_unknown()
+                    if len(rn.generic_args) > 0 {
+                        let synth_tn = syntax.TypeNode {
+                            id = syntax.NodeId.dummy()
+                            kind = syntax.TypeKind.TyNamed
+                            name = fam
+                            args = []
+                            generic_args = rn.generic_args
+                            param_inout = []
+                            ret_ty = syntax.TypeId.none()
+                            arr_len = syntax.ExprId.none()
+                            effects = []
+                            span = rn.span
+                        }
+                        let (_, tid) = self.resolve_alg_type_node(arena, synth_tn, GenericSubst.empty(), v_inc(depth))
+                        target_tid = tid
+                    } else {
+                        let exp_t = self.types.get(expected_ret_ty)
+                        if fam == "ModInt" && en.text == "try_from"
+                            && exp_t.kind.tag() == TyKind.TyOption.tag()
+                            && self.alg_info_of(exp_t.elem).kind.tag() == AlgKind.AlgModInt.tag() {
+                            target_tid = exp_t.elem
+                        } else if self.alg_info_of(expected_ret_ty).is_some() {
+                            let ei = self.alg_info_of(expected_ret_ty)
+                            if (fam == "Wrapping" && ei.kind.tag() == AlgKind.AlgWrapping.tag())
+                                || (fam == "Saturating" && ei.kind.tag() == AlgKind.AlgSaturating.tag())
+                                || (fam == "ModInt" && ei.kind.tag() == AlgKind.AlgModInt.tag()) {
+                                target_tid = expected_ret_ty
+                            }
+                        }
+                    }
+                    if len(en.args) != 1 {
+                        self.add_diag(
+                            DiagCode.E0202,
+                            "`" ++ fam ++ "." ++ en.text ++ "` expects exactly 1 argument",
+                            "",
+                            en.span
+                        )
+                        return Some(self.types.ty_error())
+                    }
+                    let arg_ty = self.check_expr(arena, owner, en.args[0], v_inc(depth))
+                    let arg_t = self.types.get(arg_ty)
+                    if fam == "ModInt" {
+                        if !en.text.match("new" | "try_from") {
+                            self.add_diag(
+                                DiagCode.E0207,
+                                "unknown associated method `" ++ en.text ++ "` on `ModInt`",
+                                "",
+                                en.span
+                            )
+                            return Some(self.types.ty_error())
+                        }
+                        if !arg_t.is_int_scalar() && arg_t.kind.tag() != TyKind.TyUnknown.tag()
+                            && arg_t.kind.tag() != TyKind.TyError.tag() {
+                            self.add_diag(
+                                DiagCode.E0301,
+                                "`ModInt." ++ en.text ++ "` expects an integer argument, found `" ++ arg_t.display_name() ++ "`",
+                                "",
+                                en.span
+                            )
+                        }
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, en.text, fam)
+                        if en.text == "try_from" {
+                            return Some(self.types.intern_compound(TyKind.TyOption, "Option", target_tid, self.types.ty_unknown()))
+                        }
+                        return Some(target_tid)
+                    }
+                    let ok_meth = (fam == "Wrapping" && en.text.match("new" | "from_bits"))
+                        || (fam == "Saturating" && en.text == "new")
+                    if !ok_meth {
+                        self.add_diag(
+                            DiagCode.E0207,
+                            "unknown associated method `" ++ en.text ++ "` on `" ++ fam ++ "`",
+                            "",
+                            en.span
+                        )
+                        return Some(self.types.ty_error())
+                    }
+                    if !arg_t.is_int_scalar() && arg_t.kind.tag() != TyKind.TyUnknown.tag()
+                        && arg_t.kind.tag() != TyKind.TyError.tag() {
+                        self.add_diag(
+                            DiagCode.E0301,
+                            "`" ++ fam ++ "." ++ en.text ++ "` expects an integer scalar, found `" ++ arg_t.display_name() ++ "`",
+                            "",
+                            en.span
+                        )
+                        return Some(self.types.ty_error())
+                    }
+                    if target_tid.raw() == 0 && arg_t.is_int_scalar() {
+                        let inner_n = alg_norm_inner_name(arg_t.name)
+                        let (is_i, bits, is_s) = alg_int_scalar_info(inner_n)
+                        if is_i {
+                            let ak = if fam == "Wrapping" { AlgKind.AlgWrapping } else { AlgKind.AlgSaturating }
+                            target_tid = self.types.intern_alg_type(AlgTypeInfo {
+                                    kind = ak
+                                    canon_name = fam ++ "[" ++ inner_n ++ "]"
+                                    inner_name = inner_n
+                                    bits = bits
+                                    is_signed = is_s
+                                    modulus = 0
+                            })
+                        }
+                    }
+                    self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, en.text, fam)
+                    return Some(target_tid)
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Checks instance methods on an already-checked algebraic receiver (`recv_id`).
+    pub pure fn check_alg_instance_method(
+        inout self,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        recv_id SemTypeId,
+        arg_tys List[SemTypeId]
+    ) Option[SemTypeId] {
+        let info = self.alg_info_of(recv_id)
+        if !info.is_some() {
+            return None
+        }
+        if en.text == "raw" && len(arg_tys) == 0 {
+            self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "raw", info.canon_name)
+            return Some(self.types.lookup_named_type(info.inner_name))
+        }
+        match info.kind {
+            AlgKind.AlgNone => None
+            AlgKind.AlgWrapping => {
+                if en.text.match("rotate_left" | "rotate_right") && len(arg_tys) == 1 {
+                    let at = self.types.get(arg_tys[0])
+                    if !at.is_int_scalar() && at.kind.tag() != TyKind.TyUnknown.tag()
+                        && at.kind.tag() != TyKind.TyError.tag() {
+                        self.add_diag(
+                            DiagCode.E0301,
+                            "`" ++ en.text ++ "` expects an integer shift count, found `" ++ at.display_name() ++ "`",
+                            "",
+                            en.span
+                        )
+                    }
+                    self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, en.text, info.canon_name)
+                    return Some(recv_id)
+                }
+                self.add_diag(
+                    DiagCode.E0207,
+                    "unknown method `" ++ en.text ++ "` on `" ++ info.canon_name ++ "`",
+                    "",
+                    en.span
+                )
+                Some(self.types.ty_error())
+            }
+            AlgKind.AlgSaturating => {
+                self.add_diag(
+                    DiagCode.E0207,
+                    "unknown method `" ++ en.text ++ "` on `" ++ info.canon_name ++ "`",
+                    "",
+                    en.span
+                )
+                Some(self.types.ty_error())
+            }
+            AlgKind.AlgModInt => {
+                if en.text == "pow" && len(arg_tys) == 1 {
+                    let at = self.types.get(arg_tys[0])
+                    if !at.is_int_scalar() && at.kind.tag() != TyKind.TyUnknown.tag()
+                        && at.kind.tag() != TyKind.TyError.tag() {
+                        self.add_diag(
+                            DiagCode.E0301,
+                            "`ModInt.pow` expects an integer exponent, found `" ++ at.display_name() ++ "`",
+                            "",
+                            en.span
+                        )
+                    }
+                    self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "pow", info.canon_name)
+                    return Some(recv_id)
+                }
+                if en.text == "inv" && len(arg_tys) == 0 {
+                    if !alg_is_prime(info.modulus) {
+                        self.add_diag(
+                            DiagCode.E0301,
+                            "`" ++ info.canon_name ++ ".inv()` requires a prime modulus (`"
+                            ++ text.from_int(info.modulus) ++ "` is composite)",
+                            "prime-field inverse is enabled strictly when `comptime is_prime(P)` holds",
+                            en.span
+                        )
+                        return Some(self.types.ty_error())
+                    }
+                    self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "inv", info.canon_name)
+                    return Some(recv_id)
+                }
+                self.add_diag(
+                    DiagCode.E0207,
+                    "unknown method `" ++ en.text ++ "` on `" ++ info.canon_name ++ "`",
+                    "",
+                    en.span
+                )
+                Some(self.types.ty_error())
+            }
+        }
+    }
+
+    /// Checks a `StAssign` statement when LHS is algebraic (supports `FromIntLit` RHS and compound assigns).
+    pub pure fn check_alg_assign_stmt(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        st syntax.StmtNode,
+        lty SemTypeId,
+        depth Int
+    ) Bool {
+        let li = self.alg_info_of(lty)
+        if !li.is_some() {
+            return false
+        }
+        let is_shift = st.assign_op.match(syntax.AssignOpKind.AssignShl | syntax.AssignOpKind.AssignShr)
+        let prev_exp = self.expected_call_ty
+        self.expected_call_ty = if is_shift { SemTypeId.from(0) } else { lty }
+        let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+        self.expected_call_ty = prev_exp
+        let ri = self.alg_info_of(rty)
+        let r_t = self.types.get(rty)
+        if is_shift {
+            if li.kind.tag() != AlgKind.AlgWrapping.tag() {
+                self.add_diag(
+                    DiagCode.E0301,
+                    "compound shift assignment is only supported on `Wrapping[T]`",
+                    "",
+                    st.span
+                )
+            } else if ri.is_some()
+                || (!r_t.is_int_scalar() && r_t.kind.tag() != TyKind.TyUnknown.tag() && r_t.kind.tag() != TyKind.TyError.tag()) {
+                self.add_diag(DiagCode.E0301, "shift assignment count must be an integer scalar", "", st.span)
+            }
+            return true
+        }
+        if r_t.kind.tag() != TyKind.TyError.tag() && r_t.kind.tag() != TyKind.TyUnknown.tag()
+            && (!ri.is_some() || ri.canon_name != li.canon_name) {
+            self.add_diag(
+                DiagCode.E0301,
+                "assignment type mismatch: cannot mix `" ++ li.canon_name ++ "` with `" ++ r_t.display_name() ++ "`",
+                "",
+                st.span
+            )
+            return true
+        }
+        match st.assign_op {
+            syntax.AssignOpKind.AssignEq => {}
+            syntax.AssignOpKind.AssignAdd | syntax.AssignOpKind.AssignSub | syntax.AssignOpKind.AssignMul => {}
+            syntax.AssignOpKind.AssignDiv => {
+                if li.kind.tag() != AlgKind.AlgModInt.tag() || !alg_is_prime(li.modulus) {
+                    self.add_diag(
+                        DiagCode.E0301,
+                        "compound `/=` on `" ++ li.canon_name ++ "` requires prime `ModInt[P]`",
+                        "",
+                        st.span
+                    )
+                }
+            }
+            syntax.AssignOpKind.AssignBitAnd | syntax.AssignOpKind.AssignBitOr | syntax.AssignOpKind.AssignBitXor => {
+                if li.kind.tag() != AlgKind.AlgWrapping.tag() {
+                    self.add_diag(
+                        DiagCode.E0301,
+                        "bitwise compound assignment is only supported on `Wrapping[T]`",
+                        "",
+                        st.span
+                    )
+                }
+            }
+            syntax.AssignOpKind.AssignShl | syntax.AssignOpKind.AssignShr => {
+                self.add_diag(
+                    DiagCode.E0301,
+                    "compound assignment operator is not supported on `" ++ li.canon_name ++ "`",
+                    "",
+                    st.span
+                )
+            }
+        }
+        true
+    }
+
+    /// Checks call arguments with Option 2 `FromIntLit` propagation when target params are algebraic.
+    pub pure fn check_alg_call_args(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        depth Int
+    ) List[SemTypeId] {
+        var param_tys List[SemTypeId] = []
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => {
+                if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match self.types.find_fn(cn.text) {
+                        Some(fsig) => { param_tys = fsig.param_tys }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+        var arg_tys List[SemTypeId] = []
+        var ai = 0
+        while ai < len(en.args) {
+            let prev_exp = self.expected_call_ty
+            if ai < len(param_tys) && self.alg_info_of(param_tys[ai]).is_some() {
+                self.expected_call_ty = param_tys[ai]
+            } else {
+                self.expected_call_ty = SemTypeId.from(0)
+            }
+            arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
+            self.expected_call_ty = prev_exp
+            ai = v_inc(ai)
+        }
+        arg_tys
+    }
+}

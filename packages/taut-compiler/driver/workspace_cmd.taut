@@ -1228,7 +1228,12 @@ impl CompilerPipeline {
         if eff_policy == CoveragePolicy.FullRequired && !cov.full_coverage_ok {
             return (ReceiptCoverageStamp.fail_summary_for_coverage(base, path, cov, stamp), Some(cov), "")
         }
-        let warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
+        var warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
+        var wi = 0
+        while wi < len(rep.warnings) {
+            warn = if warn.is_empty() { rep.warnings[wi] } else { warn ++ "\n" ++ rep.warnings[wi] }
+            wi = d_inc(wi)
+        }
         (ReceiptCoverageStamp.attach_to_summary(base, stamp), Some(cov), warn)
     }
 

@@ -1050,3 +1050,26 @@ impl DeclNode {
         }
     }
 }
+
+/// Returns true iff `suf` is a hex-safe D-86 algebraic integer literal suffix
+/// (`wu*`/`wi*`/`wint` for `Wrapping[T]`, `su*`/`si*`/`sint` for `Saturating[T]`).
+pub pure fn is_alg_int_suffix(suf Text) Bool {
+    suf.match(
+        "wu8" | "wu16" | "wu32" | "wu64" | "wusize" |
+        "wi8" | "wi16" | "wi32" | "wi64" | "wisize" | "wint" |
+        "su8" | "su16" | "su32" | "su64" | "susize" |
+        "si8" | "si16" | "si32" | "si64" | "sisize" | "sint"
+    )
+}
+
+/// Returns true iff `suf` is a valid primitive or D-86 algebraic numeric literal suffix.
+pub pure fn is_valid_int_suffix(suf Text) Bool {
+    if is_alg_int_suffix(suf) {
+        return true
+    }
+    suf.match(
+        "i8" | "i16" | "i32" | "i64" | "isize" |
+        "u8" | "u16" | "u32" | "u64" | "usize" |
+        "f16" | "f32" | "f64" | "bf16"
+    )
+}

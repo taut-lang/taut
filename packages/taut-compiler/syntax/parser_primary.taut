@@ -50,7 +50,7 @@ impl Parser {
     }
 
     pure fn parse_primary_literal(inout self, tok Token) Result[ExprId, SyntaxError] {
-        let sp = tok.span
+        var sp = tok.span
         if tok.is_kind(TokKind.IntLit) || tok.is_kind(TokKind.FloatLit) {
             discard self.bump()
             var txt = tok.text
@@ -58,6 +58,7 @@ impl Parser {
             if nxt.is_kind(TokKind.Ident) && nxt.span.start.raw() == tok.span.end.raw() {
                 discard self.bump()
                 txt = txt ++ nxt.text
+                sp = sp.merge(nxt.span)
             }
             let kind = if tok.is_kind(TokKind.FloatLit) { ExprKind.ExFloat } else { ExprKind.ExInt }
             let nid = self.arena.alloc_node_id()
