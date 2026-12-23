@@ -39,10 +39,10 @@ impl TautcDriver {
         b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (v0.8.0, D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
-        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--target <triple>] [--warn-redundant-checks] [--pins <file>] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path...>")
-        b.push_line("  tautc build <file|pkg> [-o <out>] [--target <triple>] [--backend kova|auto] [--opt O0|O1|O2|O3|Oz | -O0..-Oz] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--max-z3-per-fn <N>] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
+        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--profile-slow-fns [N]] [--profile-json <path>] [--cache-dir <dir>] [--no-cache] [--target <triple>] [--warn-redundant-checks] [--pins <file>] [--three-surface-receipt] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--ai-json] [--std <dir>] <path...>")
+        b.push_line("  tautc build <file|pkg> [-o <out>] [--target <triple>] [--backend kova|auto] [--opt O0|O1|O2|O3|Oz | -O0..-Oz] [--cache-dir <dir>] [--no-cache] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--max-z3-per-fn <N>] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc run [--backend kova|auto] [--opt O0|O1|O2|O3|Oz] [--c-src <c>] [-L <dir>] [-l <lib>] <file|pkg> [-- <program-args...>]")
-        b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Oz] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
+        b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Oz] [--cache-dir <dir>] [--no-cache] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
         b.push_line("  tautc modelcheck [--json] [--std <dir>] <file.taut>")
         b.push_line("  tautc api <dump|check|diff|next> [--baseline <path>|--api-dir <dir>] [--std <dir>] [--out <path>] [--pkg <prefix>] [--require-next] [--json]")
         b.push_line("  tautc emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")
@@ -481,7 +481,9 @@ impl TautcDriver {
                         }
                     }
                 } else if fs.is_dir(target) {
-                    let (summary, warn) = CompilerPipeline.check_workspace_or_package_with_policy(target, opts)
+                    let (summary, warn, _, prof) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(
+                        target, opts
+                    )
                     if !warn.is_empty() && !opts.ai_json { io.eprintln(warn) }
                     if opts.ai_json {
                         io.println(AiDiagEmitter.from_check_summary(target, summary))
@@ -489,6 +491,15 @@ impl TautcDriver {
                         io.println(summary.json_body)
                     } else {
                         io.println(summary.format_human())
+                    }
+                    if opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty() {
+                        match VerifyFineCache.emit_profile_outputs(prof, opts) {
+                            Ok(_) => {}
+                            Err(e) => {
+                                io.eprintln(e)
+                                return 1
+                            }
+                        }
                     }
                     if summary.ok { 0 } else { 1 }
                 } else {
@@ -521,7 +532,9 @@ impl TautcDriver {
                         io.println(AiDiagEmitter.from_check_summary(target, summary_ai))
                         return if summary_ai.ok { 0 } else { 1 }
                     }
-                    let (summary, cov_opt, warn) = CompilerPipeline.check_file_with_policy(target, opts)
+                    let (summary, cov_opt, warn, _, prof) = VerifyFineCache.check_file_with_policy_and_profile(
+                        target, opts
+                    )
                     if !warn.is_empty() { io.eprintln(warn) }
                     if opts.json_output {
                         io.println(summary.json_body)
@@ -531,6 +544,15 @@ impl TautcDriver {
                             match cov_opt {
                                 Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }
                                 None => {}
+                            }
+                        }
+                    }
+                    if opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty() {
+                        match VerifyFineCache.emit_profile_outputs(prof, opts) {
+                            Ok(_) => {}
+                            Err(e) => {
+                                io.eprintln(e)
+                                return 1
                             }
                         }
                     }

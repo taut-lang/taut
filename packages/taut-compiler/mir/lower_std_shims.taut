@@ -603,13 +603,16 @@ pure fn std_shim_process_src() Text {
 }
 
 pure fn std_shim_time_src() Text {
-    "extern \"C\" { fn __mir_os_now_ms() Int }\n"
-        ++ "pub record Instant { pub start_ms Int }\n"
+    "extern \"C\" { fn __mir_os_now_ns() Int }\n"
+        ++ "pub record Instant { pub start_ns Int }\n"
         ++ "impl Instant {\n"
-        ++ "    pub fn now() Instant { Instant { start_ms = __mir_os_now_ms() } }\n"
+        ++ "    pub fn now() Instant { Instant { start_ns = __mir_os_now_ns() } }\n"
+        ++ "    pub fn elapsed_ns(self) Int {\n"
+        ++ "        let now = __mir_os_now_ns()\n"
+        ++ "        if now >= self.start_ns { now - self.start_ns } else { 0 }\n"
+        ++ "    }\n"
         ++ "    pub fn elapsed_ms(self) Int {\n"
-        ++ "        let now = __mir_os_now_ms()\n"
-        ++ "        if now >= self.start_ms { now - self.start_ms } else { 0 }\n"
+        ++ "        self.elapsed_ns() / 1000000\n"
         ++ "    }\n"
         ++ "}\n"
 }

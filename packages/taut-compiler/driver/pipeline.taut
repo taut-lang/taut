@@ -728,6 +728,7 @@ impl CompilerPipeline {
             call_bindings = cbinds
             embed_blobs = []
             prune_roots = []
+            extern_fn_names = []
         }
     }
 
@@ -1033,29 +1034,44 @@ impl CompilerPipeline {
 
     /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + native link/archive (`exe`, `--lib shared`,
     /// `--lib static`, `--lib obj`, `--no-runtime`, `--emit-header`) with ZERO LLVM and ZERO Rust!
+    /// Automatically reuses per-package `.kbc` cache (`PkgKbcCache`) on multi-package builds.
     pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
-        let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
-        let bundled = bp.source
-        let mod_name = if !bp.pkg_name.is_empty() {
-            bp.pkg_name.replace_all("-", "_")
-        } else {
-            CompilerPipeline.module_name_from_path(in_path)
-        }
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
         let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
-        let compiled = match CompilerPipeline.compile_source_to_kbc_full_with_embeds(
-            mod_name,
-            bundled,
-            opts.strict_overflow,
-            opts.max_z3_per_fn,
-            opts.skip_verify,
-            target,
-            is_lib_mode,
-            opts.no_runtime,
-            bp.embeds
-        ) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
+        var pkg_kbc_hits = 0
+        var pkg_kbc_misses = 0
+        var mod_name = CompilerPipeline.module_name_from_path(in_path)
+        let compiled = match PkgKbcCache.try_compile_incremental_kbc(in_path, target, opts, false, "")? {
+            Some(inc) => {
+                pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits
+                pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses
+                KbcCompileOutput {
+                    kbc = inc.kbc
+                    fn_count = inc.fn_count
+                    rc_plans = inc.rc_plans
+                    gate = inc.gate
+                    summary = inc.summary
+                    expanded_src = inc.expanded_src
+                    parsed = inc.parsed
+                    has_report = inc.has_report
+                    report = inc.report
+                }
+            }
+            None => {
+                let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+                if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
+                CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+                    mod_name,
+                    bp.source,
+                    opts.strict_overflow,
+                    opts.max_z3_per_fn,
+                    opts.skip_verify,
+                    target,
+                    is_lib_mode,
+                    opts.no_runtime,
+                    bp.embeds
+                )?
+            }
         }
         let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
             in_path, compiled.expanded_src, compiled.parsed, compiled.report, opts.coverage_policy, opts.skip_verify
@@ -1257,6 +1273,8 @@ impl CompilerPipeline {
                 receipt_path = emitted_receipt_path
                 header_path = emitted_header_path
                 coverage_mode = cov_stamp.mode.label()
+                pkg_kbc_hits = pkg_kbc_hits
+                pkg_kbc_misses = pkg_kbc_misses
         })
     }
 

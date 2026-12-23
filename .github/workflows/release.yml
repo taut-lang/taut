@@ -34,43 +34,79 @@ permissions:
   contents: write
 
 jobs:
+  # Deconflict macos-latest release packaging dry-runs on PRs so release.yml never
+  # self-starves ci.yml's macOS runner pool; full 6-platform builds always run on
+  # v* tags and workflow_dispatch, while Linux/Windows PR dry-runs stay active.
+  prepare-matrix:
+    name: Plan Release Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.plan.outputs.include }}
+    steps:
+      - name: Compute platform matrix
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          entries = [
+              {
+                  "target": "aarch64-apple-darwin",
+                  "extra_targets": "x86_64-apple-darwin",
+                  "label": "aarch64 + x86_64-apple-darwin",
+                  "os": "macos-latest",
+                  "ext": "tar.gz",
+                  "linux_pkg": False,
+              },
+              {
+                  "target": "x86_64-unknown-linux-gnu",
+                  "os": "ubuntu-latest",
+                  "ext": "tar.gz",
+                  "linux_pkg": True,
+                  "deb_arch": "amd64",
+                  "rpm_arch": "x86_64",
+              },
+              {
+                  "target": "aarch64-unknown-linux-gnu",
+                  "os": "ubuntu-24.04-arm",
+                  "ext": "tar.gz",
+                  "linux_pkg": True,
+                  "deb_arch": "arm64",
+                  "rpm_arch": "aarch64",
+              },
+              {
+                  "target": "x86_64-pc-windows-msvc",
+                  "os": "windows-latest",
+                  "ext": "zip",
+                  "linux_pkg": False,
+              },
+              {
+                  "target": "aarch64-pc-windows-msvc",
+                  "os": "windows-11-arm",
+                  "ext": "zip",
+                  "linux_pkg": False,
+              },
+          ]
+
+          if os.environ.get("EVENT_NAME") == "pull_request":
+              entries = [e for e in entries if e["os"] != "macos-latest"]
+
+          print("include=" + json.dumps(entries, separators=(",", ":")))
+          PY
+
   build-archives:
     name: Package (${{ matrix.label || matrix.target }})
+    needs: prepare-matrix
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # macOS (64-bit ARM64 & Intel packaged from SHA-256-pinned Stage-0 + latest Pure-Taut std/packages)
-          - target: aarch64-apple-darwin
-            extra_targets: x86_64-apple-darwin
-            label: aarch64 + x86_64-apple-darwin
-            os: macos-latest
-            ext: tar.gz
-            linux_pkg: false
-          # Linux (64-bit AMD64 & ARM64)
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            ext: tar.gz
-            linux_pkg: true
-            deb_arch: amd64
-            rpm_arch: x86_64
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-            ext: tar.gz
-            linux_pkg: true
-            deb_arch: arm64
-            rpm_arch: aarch64
-          # Windows (64-bit AMD64 & ARM64)
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            ext: zip
-            linux_pkg: false
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-            ext: zip
-            linux_pkg: false
+        include: ${{ fromJSON(needs.prepare-matrix.outputs.include) }}
 
     steps:
       - name: Checkout repository

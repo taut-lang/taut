@@ -1188,227 +1188,30 @@ impl CompilerPipeline {
         }
     }
 
-    /// Default-ON full proof coverage check for a single `.taut` file (Endgame #80).
-    /// Enforces `FullRequired` by default; emits stamped summary + stderr warning on opt-outs.
+    /// Default-ON full proof coverage check for a single `.taut` file (Endgame #80),
+    /// backed by target-aware `.tautmeta` + fine-grained per-function verification cache.
     pub fn check_file_with_policy(
         path Text,
         opts CompileOptions
     ) (CheckSummary, Option[ProofCoverageReport], Text) {
-        let bp = match CompilerPipeline.bundle_entry_path(path, opts.std_override, false) {
-            Ok(b) => b
-            Err(msg) => { return (CompilerPipeline.check_summary_from_comptime_err(msg), None, "") }
-        }
-        let raw_src = bp.source
-        let (src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(path, raw_src, opts.target_override) {
-            Ok(v) => v
-            Err(msg) => { return (CompilerPipeline.check_summary_from_comptime_err(msg), None, "") }
-        }
-        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
-            parsed,
-            src,
-            CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
-        )
-        var base = CompilerPipeline.summary_from_report(rep)
-        base.files_checked = bp.files_bundled
-        base.modules_loaded = bp.modules_loaded
-        if !base.ok {
-            return (base, None, "")
-        }
-        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
-        if eff_policy == CoveragePolicy.UnprovedOptOut {
-            let stamp = ReceiptCoverageStamp.unproved()
-            return (
-                ReceiptCoverageStamp.attach_to_summary(base, stamp),
-                None,
-                ProofCoverageReporter.format_unproved_warning(path)
-            )
-        }
-        let cov = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
-        let stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
-        if eff_policy == CoveragePolicy.FullRequired && !cov.full_coverage_ok {
-            return (ReceiptCoverageStamp.fail_summary_for_coverage(base, path, cov, stamp), Some(cov), "")
-        }
-        var warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
-        var wi = 0
-        while wi < len(rep.warnings) {
-            warn = if warn.is_empty() { rep.warnings[wi] } else { warn ++ "\n" ++ rep.warnings[wi] }
-            wi = d_inc(wi)
-        }
-        (ReceiptCoverageStamp.attach_to_summary(base, stamp), Some(cov), warn)
+        let (summary, cov_opt, warn, _, _) = VerifyFineCache.check_file_with_policy_and_profile(path, opts)
+        (summary, cov_opt, warn)
     }
 
-    /// Default-ON full proof coverage check for a directory package or `[workspace]` (Endgame #80).
+    /// Default-ON full proof coverage check for a directory package or `[workspace]` (Endgame #80),
+    /// backed by target-aware `.tautmeta` + fine-grained per-function verification cache.
     pub fn check_workspace_or_package_with_policy(
         dir Text,
         opts CompileOptions
     ) (CheckSummary, Text) {
-        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
-        if eff_policy == CoveragePolicy.UnprovedOptOut {
-            let base = CompilerPipeline.check_workspace_or_package(dir, opts.strict_overflow, opts.std_override)
-            return (
-                ReceiptCoverageStamp.attach_to_summary(base, ReceiptCoverageStamp.unproved()),
-                ProofCoverageReporter.format_unproved_warning(dir)
-            )
-        }
-        let norm_dir = loader.PathUtil.normalize(dir)
-        let man = match loader.ManifestParser.load_dir(norm_dir) {
-            Ok(m) => m
-            Err(e) => { return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "") }
-        }
-        let target_dirs = if len(man.members) > 0 {
-            match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
-                Ok(ds) => ds
-                Err(e) => { return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "") }
-            }
-        } else {
-            [norm_dir]
-        }
-        var total_files = 0
-        var total_mods = 0
-        var total_l0 = 0
-        var total_fk = 0
-        var total_bv = 0
-        var total_cp = 0
-        var total_cr = 0
-        var total_cu = 0
-        var all_ok = true
-        var all_msgs List[Text] = []
-        let wb = text.TextBuilder.new()
-        var has_warn = false
-        var mi = 0
-        while mi < len(target_dirs) {
-            let mdir = target_dirs[mi]
-            let msum = match CompilerPipeline.bundle_package_dir(mdir, opts.std_override, false) {
-                Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
-                Ok(bp) => {
-                    let (src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mdir, bp.source, opts.target_override) {
-                        Ok(v) => v
-                        Err(e) => { return (CompilerPipeline.check_summary_from_comptime_err(e), "") }
-                    }
-                    let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
-                        parsed,
-                        src,
-                        CompilerPipeline.verify_options(opts)
-                    )
-                    var base = CompilerPipeline.summary_from_report(rep)
-                    base.files_checked = bp.files_bundled
-                    base.modules_loaded = bp.modules_loaded
-                    if !base.ok {
-                        base
-                    } else {
-                        let cov = ProofCoverageReporter.analyze_parsed(mdir, src, parsed, rep, 0)
-                        let stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
-                        if eff_policy == CoveragePolicy.FullRequired && !cov.full_coverage_ok {
-                            ReceiptCoverageStamp.fail_summary_for_coverage(base, mdir, cov, stamp)
-                        } else {
-                            if eff_policy == CoveragePolicy.PartialAllowed {
-                                if has_warn { wb.push("\n") }
-                                wb.push(cov.format_partial_warning())
-                                has_warn = true
-                            }
-                            ReceiptCoverageStamp.attach_to_summary(base, stamp)
-                        }
-                    }
-                }
-            }
-            total_files = d_add(total_files, msum.files_checked)
-            total_mods = d_add(total_mods, msum.modules_loaded)
-            total_l0 = d_add(total_l0, msum.l0_proofs.raw())
-            total_fk = d_add(total_fk, msum.farkas_certified.raw())
-            total_bv = d_add(total_bv, msum.bv_certified.raw())
-            total_cp = d_add(total_cp, msum.clauses_proved.raw())
-            total_cr = d_add(total_cr, msum.clauses_refuted.raw())
-            total_cu = d_add(total_cu, msum.clauses_unsupported.raw())
-            if !msum.ok {
-                all_ok = false
-                var di = 0
-                while di < len(msum.messages) {
-                    all_msgs.push(msum.messages[di])
-                    di = d_inc(di)
-                }
-            }
-            mi = d_inc(mi)
-        }
-        let jb = json.JsonValue.object()
-        .set("ok", json.JBool(all_ok && len(all_msgs) == 0 && total_cr == 0 && total_cu == 0))
-        .set("coverage_mode", json.JStr(eff_policy.receipt_mode_label()))
-        .set("full_coverage_certified", json.JBool(all_ok && eff_policy == CoveragePolicy.FullRequired))
-        .set("files_checked", json.JInt(total_files))
-        .set("modules", json.JInt(total_mods))
-        .set("clauses_proved", json.JInt(total_cp))
-        .set("diagnostics", json.JInt(len(all_msgs)))
-        .stringify()
-        let out_sum = CheckSummary {
-            ok = all_ok && len(all_msgs) == 0 && total_cr == 0 && total_cu == 0
-            files_checked = total_files
-            modules_loaded = total_mods
-            l0_proofs = ProofTotal.from(if total_l0 < 0 { 0 } else { total_l0 })
-            farkas_certified = ProofTotal.from(if total_fk < 0 { 0 } else { total_fk })
-            bv_certified = ProofTotal.from(if total_bv < 0 { 0 } else { total_bv })
-            clauses_proved = ProofTotal.from(if total_cp < 0 { 0 } else { total_cp })
-            clauses_refuted = DiagTotal.from(if total_cr < 0 { 0 } else { total_cr })
-            clauses_unsupported = DiagTotal.from(if total_cu < 0 { 0 } else { total_cu })
-            diag_count = DiagTotal.from(len(all_msgs))
-            messages = all_msgs
-            json_body = jb
-        }
-        (out_sum, wb.finish())
+        let (summary, warn, _, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(dir, opts)
+        (summary, warn)
     }
 
-    /// Runs `tautc test <file|pkg_dir> [--filter <pat>] [--exact]`: discovers `@test` functions,
-    /// applies `--filter` (failing closed if 0 match), compiles fail-closed via Kova, and executes!
+    /// Runs `tautc test <file|pkg_dir> [--filter <pat>] [--exact]` with content-addressed per-package
+    /// `.kbc` incremental caching so leaf test edits reuse cached dependency `.kbc` units.
     pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text] {
-        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, true)?
-        let bundled = bp.source
-        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
-        let all_tests = discover_test_fn_names(parsed.arena, parsed.program)
-        if len(all_tests) == 0 {
-            return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
-        }
-        let tests = CliMultiPathRunner.filter_test_names(all_tests, opts.test_filter, opts.test_exact)
-        if len(tests) == 0 {
-            return Err(
-                "error: `--filter " ++ opts.test_filter ++ "` matched 0 of "
-                ++ text.from_int(len(all_tests)) ++ " `@test` function(s) in `" ++ path ++ "`"
-            )
-        }
-        let filtered_out = len(all_tests) - len(tests)
-
-        // Synthesize deterministic native test harness `pub fn main() Int`
-        let base_no_main = strip_top_level_main_fn(expanded)
-        let harness_src = CliMultiPathRunner.build_test_harness(base_no_main, tests, filtered_out)
-
-        // Unique per-invocation isolated temp directory (OS CSPRNG + atomic mkdir; zero cross-run collisions!)
-        let raw_mod = CompilerPipeline.module_name_from_path(path)
-        let mod_name = if raw_mod.is_empty() || raw_mod.match("." | "..") { "taut_test" } else { raw_mod }
-        let tmp_run_dir = make_unique_temp_dir("tautc_test_" ++ mod_name)?
-        let harness_src_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_harness.taut")
-        let harness_bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
-        match fs.write(harness_src_path, harness_src) {
-            Ok(_) => {}
-            Err(e) => {
-                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-                return Err("failed to write test harness: " ++ e.message())
-            }
-        }
-
-        var bopts = opts
-        bopts.out_path = harness_bin_path
-        if !bopts.explicit_require_full_coverage && !bopts.strict_coverage
-            && !bopts.skip_verify && bopts.coverage_policy == CoveragePolicy.FullRequired {
-            bopts.coverage_policy = CoveragePolicy.PartialAllowed
-            bopts.quiet_coverage_warn = true
-        }
-        let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
-        let art = match build_res {
-            Ok(a) => a
-            Err(e) => {
-                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-                return Err(e)
-            }
-        }
-        let run_res = process.Process.spawn_capture(art.out_path, [])
-        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-        Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr))
+        let (rc, cnt, out, err, _) = PkgKbcCache.run_test_path_with_stats(path, opts)?
+        Ok((rc, cnt, out, err))
     }
 }

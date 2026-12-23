@@ -54,6 +54,7 @@ import "../../mir/kbc_freestanding.taut"
 import "../../mir/kbc_rt_abi.taut"
 import "../../mir/kbc_os_abi.taut"
 import "../../mir/kbc_emit.taut"
+import "../../mir/kbc_pkg_merge.taut"
 import "../../mir/lower.taut"
 import "../../mir/mir_embed.taut"
 import "../../mir/lower_call_bind.taut"
@@ -100,6 +101,9 @@ import "../../verify/l0_call_contracts.taut"
 import "../../verify/l0_contracts.taut"
 import "../../verify/l0_contracts_paths.taut"
 import "../../verify/l0_checker.taut"
+import "../../verify/verify_target_dep.taut"
+import "../../verify/verify_fn_deps.taut"
+import "../../verify/verify_incr.taut"
 import "../../verify/trait_law_verify.taut"
 import "../../verify/trait_law_calls.taut"
 import "../../verify/l0_ergonomics.taut"
@@ -434,6 +438,7 @@ pub fn main() Int {
         call_bindings = m_cbinds
         embed_blobs = []
         prune_roots = []
+        extern_fn_names = []
     }
     var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm

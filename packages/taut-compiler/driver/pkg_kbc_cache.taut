@@ -1,0 +1,1010 @@
+// packages/taut-compiler/driver/pkg_kbc_cache.taut
+// Step 2d: Content-Addressed Per-Package `.kbc` Incremental Object Cache & Bounded Peak RSS.
+//
+// For multi-package `tautc build` and `tautc test` invocations:
+//   - Compiles each imported dependency package into a SHA-256-sealed content-addressed `.kbc` unit
+//     (`taut-pkg-kbc-v1`) keyed by target, pointer width, flags, own source digest, and upstream
+//     interface digests (`record`/`enum`/`type`/`const`/`pub fn` signatures).
+//   - Releases each package's `AstArena`, `VerifiedHir`, and `MirModule` immediately upon returning
+//     from `compile_or_load_pkg_unit`, keeping peak RSS bounded by a single package at a time.
+//   - Reuses cached `.kbc` bytes for every unchanged dependency package (0 MIR re-lowering,
+//     0 Perceus RC re-planning, 0 KBC re-emission) and stitches all units via pure wire-level
+//     `mir.KbcPkgMerger.merge_units`!
+//   - Fails closed on corrupted `.kbc` / tampered seals / upstream layout changes, and safely falls
+//     back to whole-bundle lowering on unsupported cross-package features (generics/macros/Wave7).
+
+import std.crypto
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_comptime_pure as ct
+import taut_verify_pure as tv
+
+pub const PKG_KBC_CACHE_SCHEMA Text = "taut-pkg-kbc-v1"
+
+pub record PkgKbcCacheStats {
+    pub used_incremental_merge Bool
+    pub total_packages         Int
+    pub pkg_kbc_hits           Int
+    pub pkg_kbc_misses         Int
+    pub corrupt_rejects        Int
+}
+
+impl PkgKbcCacheStats {
+    pub pure fn unused() PkgKbcCacheStats {
+        PkgKbcCacheStats {
+            used_incremental_merge = false
+            total_packages = 0
+            pkg_kbc_hits = 0
+            pkg_kbc_misses = 0
+            corrupt_rejects = 0
+        }
+    }
+}
+
+record PreparedPkgSource {
+    mod_key        Text
+    is_entry       Bool
+    hoisted_imps   List[Text]
+    rewritten_src  Text
+    embeds         List[mir.MirEmbedBlob]
+}
+
+record PkgIfaceStub {
+    stub_src        Text
+    iface_digest    Text
+    extern_fn_names List[Text]
+    eligible        Bool
+}
+
+record PkgUnitOutcome {
+    kbc             Bytes
+    iface_stub      Text
+    iface_digest    Text
+    extern_fn_names List[Text]
+    cache_hit       Bool
+    corrupt_reject  Bool
+    fn_count        Int
+    rc_plans        Int
+}
+
+pub record IncrementalKbcResult {
+    pub kbc          Bytes
+    pub fn_count     Int
+    pub rc_plans     Int
+    pub gate         spec.GateVerdict
+    pub summary      CheckSummary
+    pub expanded_src Text
+    pub parsed       syntax.ParseOutput
+    pub has_report   Bool
+    pub report       tv.VerifyReport
+    pub cache_stats  PkgKbcCacheStats
+}
+
+pub record PkgKbcCache {}
+
+impl PkgKbcCache {
+    /// Resolves active per-package `.kbc` cache directory (empty string disables disk caching).
+    pub fn resolve_cache_dir(opts CompileOptions) Text {
+        if opts.no_cache {
+            return ""
+        }
+        if !opts.cache_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(opts.cache_dir), "pkg-kbc-v1")
+        }
+        let env_dir = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+        if !env_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(env_dir), "pkg-kbc-v1")
+        }
+        let home = (env.Env.get("HOME") ?? "").trim()
+        if !home.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".cache/taut/tautc-pkg-kbc-v1")
+        }
+        ""
+    }
+
+    pure fn safe_span_slice(src Text, sp syntax.Span) Text {
+        let n = src.len()
+        let s = sp.start.raw()
+        let e = sp.end.raw()
+        if s >= 0 && e > s && e <= n { src[s..e].trim() } else { "" }
+    }
+
+    /// Formats a bodyless function stub (`pub [pure] fn name(params) RetTy {}`) preserving exact
+    /// parameter names, types, `inout` flags, defaults, and return type for downstream MIR lowering.
+    pure fn format_fn_stub(arena syntax.AstArena, src Text, d syntax.DeclNode, owner_ty Text) Text {
+        let b = text.TextBuilder.new()
+        if d.vis.tag() == syntax.VisKind.VisPub.tag() { b.push("pub ") }
+        if d.is_pure { b.push("pure ") }
+        b.push("fn ")
+        b.push(d.name)
+        b.push("(")
+        var pi = 0
+        while pi < len(d.params) {
+            if pi > 0 { b.push(", ") }
+            let p = d.params[pi]
+            if p.is_inout { b.push("inout ") }
+            b.push(p.name)
+            if p.ty.is_some() {
+                let tidx = p.ty.raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) {
+                    let ts = PkgKbcCache.safe_span_slice(src, arena.types[tidx].span)
+                    if !ts.is_empty() {
+                        b.push(" ")
+                        b.push(ts)
+                    } else if !arena.types[tidx].name.is_empty() {
+                        b.push(" ")
+                        b.push(arena.types[tidx].name)
+                    }
+                }
+            } else if p.name != "self" && !owner_ty.is_empty() {
+                b.push(" ")
+                b.push(owner_ty)
+            }
+            pi = d_inc(pi)
+        }
+        b.push(")")
+        if d.ret_ty.is_some() {
+            let ridx = d.ret_ty.raw() - 1
+            if ridx >= 0 && ridx < len(arena.types) {
+                let rs = PkgKbcCache.safe_span_slice(src, arena.types[ridx].span)
+                if !rs.is_empty() {
+                    b.push(" ")
+                    b.push(rs)
+                } else if !arena.types[ridx].name.is_empty() {
+                    b.push(" ")
+                    b.push(arena.types[ridx].name)
+                }
+            }
+        }
+        b.push(" {}")
+        b.finish()
+    }
+
+    pure fn attrs_has_any_path(attrs List[syntax.AttrNode], p Text) Bool {
+        var i = 0
+        while i < len(attrs) {
+            if attrs[i].path == p { return true }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn enum_has_name_derive(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
+        var i = 0
+        while i < len(attrs) {
+            if attrs[i].path == "derive" {
+                var ai = 0
+                while ai < len(attrs[i].args) {
+                    let eid = attrs[i].args[ai].raw()
+                    if eid > 0 && eid <= len(arena.exprs) {
+                        if arena.exprs[eid - 1].text.match("EnumName" | "Name") {
+                            return true
+                        }
+                    }
+                    ai = d_inc(ai)
+                }
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    /// Extracts a compact interface stub (records, enums, types, consts, and empty-body fn/method
+    /// signatures) + `extern_fn_names` for a non-entry dependency package.
+    /// Returns `eligible = false` fail-closed on cross-package generics, macros, async fns, or Wave7 sections.
+    pure fn extract_pkg_iface_stub(pkg_src Text) PkgIfaceStub {
+        let parsed = match syntax.Parser.parse_source(pkg_src) {
+            Ok(p) => p
+            Err(_) => {
+                return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+            }
+        }
+        if ct.arena_needs_comptime_expansion(parsed.arena) {
+            return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+        }
+        let arena = parsed.arena
+        let b = text.TextBuilder.new()
+        var ext_fns List[Text] = []
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if PkgKbcCache.attrs_has_any_path(d.attrs, "codegen.link_section")
+                        || PkgKbcCache.attrs_has_any_path(d.attrs, "ffi.export")
+                        || d.is_async || d.is_comptime {
+                        return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+                    }
+                    let dk = d.kind.tag()
+                    if dk == syntax.DeclKind.DkMacro.tag() || dk == syntax.DeclKind.DkComptime.tag()
+                        || dk == syntax.DeclKind.DkMacroCall.tag() || dk == syntax.DeclKind.DkTrait.tag() {
+                        return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+                    }
+                    if dk == syntax.DeclKind.DkRecord.tag() || dk == syntax.DeclKind.DkEnum.tag()
+                        || dk == syntax.DeclKind.DkUnion.tag() || dk == syntax.DeclKind.DkTypeAlias.tag()
+                        || dk == syntax.DeclKind.DkConst.tag() || dk == syntax.DeclKind.DkStaticVar.tag()
+                        || dk == syntax.DeclKind.DkExtern.tag() {
+                        if len(d.type_params) > 0 {
+                            return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+                        }
+                        let raw_d = PkgKbcCache.safe_span_slice(pkg_src, d.span)
+                        if !raw_d.is_empty() {
+                            b.push_line(raw_d)
+                        }
+                        if dk == syntax.DeclKind.DkEnum.tag() && PkgKbcCache.enum_has_name_derive(arena, d.attrs) {
+                            ext_fns.push(d.name ++ "__name")
+                        }
+                    } else if dk == syntax.DeclKind.DkFn.tag() {
+                        if !d.is_ghost && !d.is_proof {
+                            if len(d.type_params) > 0 {
+                                return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+                            }
+                            b.push_line(PkgKbcCache.format_fn_stub(arena, pkg_src, d, ""))
+                            if !ws_text_list_has(ext_fns, d.name) {
+                                ext_fns.push(d.name)
+                            }
+                        }
+                    } else if dk == syntax.DeclKind.DkImpl.tag() {
+                        if len(d.type_params) > 0 || !d.target_name.is_empty() {
+                            return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+                        }
+                        b.push("impl "); b.push(d.name); b.push_line(" {")
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        if len(md.type_params) > 0 || md.is_async {
+                                            return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
+                                        }
+                                        b.push("    ")
+                                        b.push_line(PkgKbcCache.format_fn_stub(arena, pkg_src, md, d.name))
+                                        let mfull = d.name ++ "__" ++ md.name
+                                        if !ws_text_list_has(ext_fns, mfull) {
+                                            ext_fns.push(mfull)
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                        b.push_line("}")
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        let stub_s = b.finish()
+        let dig = crypto.crypto_sha256_hex("pkg-iface-v1|" ++ stub_s)
+        PkgIfaceStub {
+            stub_src = stub_s
+            iface_digest = dig
+            extern_fn_names = ext_fns
+            eligible = true
+        }
+    }
+
+    pure fn pkg_kbc_cache_key(
+        mod_key Text,
+        target Text,
+        ptr_bits Int,
+        is_lib_mode Bool,
+        is_entry Bool,
+        strict_overflow Bool,
+        pkg_src_sha Text,
+        dep_ifaces_sha Text,
+        embed_sha Text
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push(PKG_KBC_CACHE_SCHEMA)
+        b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
+        b.push("|mod="); b.push(mod_key)
+        b.push("|tgt="); b.push(target)
+        b.push("|pb="); b.push_int(ptr_bits)
+        b.push("|lib="); b.push(if is_lib_mode { "1" } else { "0" })
+        b.push("|ent="); b.push(if is_entry { "1" } else { "0" })
+        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
+        b.push("|src="); b.push(pkg_src_sha)
+        b.push("|dep="); b.push(dep_ifaces_sha)
+        b.push("|emb="); b.push(embed_sha)
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pure fn meta_seal(
+        key Text,
+        target Text,
+        dep_sha Text,
+        kbc_sha Text,
+        iface_digest Text,
+        fn_count Int,
+        rc_plans Int,
+        stub_src Text,
+        ext_fns List[Text]
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push(PKG_KBC_CACHE_SCHEMA)
+        b.push("|k="); b.push(key)
+        b.push("|t="); b.push(target)
+        b.push("|d="); b.push(dep_sha)
+        b.push("|kbc="); b.push(kbc_sha)
+        b.push("|if="); b.push(iface_digest)
+        b.push("|nf="); b.push_int(fn_count)
+        b.push("|rc="); b.push_int(rc_plans)
+        b.push("|stub="); b.push(stub_src)
+        var i = 0
+        while i < len(ext_fns) {
+            b.push("|e="); b.push(ext_fns[i])
+            i = d_inc(i)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pure fn serialize_kbc_meta(
+        key Text,
+        target Text,
+        dep_sha Text,
+        kbc_sha Text,
+        iface_digest Text,
+        fn_count Int,
+        rc_plans Int,
+        stub_src Text,
+        ext_fns List[Text]
+    ) Text {
+        let seal = PkgKbcCache.meta_seal(
+            key, target, dep_sha, kbc_sha, iface_digest, fn_count, rc_plans, stub_src, ext_fns
+        )
+        json.JsonValue.object()
+        .set("schema", json.JStr(PKG_KBC_CACHE_SCHEMA))
+        .set("cache_key", json.JStr(key))
+        .set("target", json.JStr(target))
+        .set("dep_ifaces_sha256", json.JStr(dep_sha))
+        .set("kbc_sha256", json.JStr(kbc_sha))
+        .set("iface_digest", json.JStr(iface_digest))
+        .set("fn_count", json.JInt(fn_count))
+        .set("rc_plans", json.JInt(rc_plans))
+        .set("stub_src", json.JStr(stub_src))
+        .set("extern_fn_names", VerifyFineCache.texts_to_jarr(ext_fns))
+        .set("meta_sha256", json.JStr(seal))
+        .stringify()
+    }
+
+    pure fn parse_kbc_meta_verified(
+        raw Text,
+        expected_key Text,
+        expected_target Text,
+        expected_dep_sha Text,
+        actual_kbc_sha Text
+    ) Option[(Text, Text, List[Text], Int, Int)] {
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != PKG_KBC_CACHE_SCHEMA { return None }
+        if (jv.get_str("cache_key") ?? "") != expected_key { return None }
+        if (jv.get_str("target") ?? "") != expected_target { return None }
+        if (jv.get_str("dep_ifaces_sha256") ?? "") != expected_dep_sha { return None }
+        if (jv.get_str("kbc_sha256") ?? "") != actual_kbc_sha { return None }
+        let claimed = jv.get_str("meta_sha256") ?? return None
+        if claimed.len() != 64 { return None }
+        let idig = jv.get_str("iface_digest") ?? return None
+        let fn_cnt = jv.get_int("fn_count") ?? return None
+        let rc_cnt = jv.get_int("rc_plans") ?? return None
+        let stub = jv.get_str("stub_src") ?? return None
+        if fn_cnt < 0 || rc_cnt < 0 { return None }
+        var ext_fns List[Text] = []
+        match jv.get("extern_fn_names") {
+            Some(json.JArr(arr)) => {
+                var i = 0
+                while i < len(arr) {
+                    match arr[i] {
+                        json.JStr(s) => ext_fns.push(s)
+                        _ => { return None }
+                    }
+                    i = d_inc(i)
+                }
+            }
+            _ => { return None }
+        }
+        let recomputed = PkgKbcCache.meta_seal(
+            expected_key, expected_target, expected_dep_sha, actual_kbc_sha,
+            idig, fn_cnt, rc_cnt, stub, ext_fns
+        )
+        if claimed != recomputed { return None }
+        Some((stub, idig, ext_fns, fn_cnt, rc_cnt))
+    }
+
+    /// Loads or lowers ONE package into a `.kbc` unit inside an isolated scope so that its
+    /// `AstArena` and `MirModule` are immediately released by Perceus RC upon return (bounded RSS!).
+    fn compile_or_load_pkg_unit(
+        pkg PreparedPkgSource,
+        upstream_stubs Text,
+        upstream_externs List[Text],
+        upstream_ifaces_sha Text,
+        target Text,
+        ptr_bits Int,
+        is_lib_mode Bool,
+        strict_overflow Bool,
+        cache_dir Text
+    ) Result[Option[PkgUnitOutcome], Text] {
+        let pkg_src_sha = crypto.crypto_sha256_hex(pkg.rewritten_src)
+        let embed_sha = VerifyFineCache.embed_lens_digest(pkg.embeds)
+        let key = PkgKbcCache.pkg_kbc_cache_key(
+            pkg.mod_key, target, ptr_bits, is_lib_mode, pkg.is_entry,
+            strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha
+        )
+        var corrupt = false
+        if !cache_dir.is_empty() {
+            let kbc_fp = loader.PathUtil.join(cache_dir, key ++ ".kbc")
+            let meta_fp = loader.PathUtil.join(cache_dir, key ++ ".kbcmeta.json")
+            if fs.is_file(kbc_fp) && fs.is_file(meta_fp) {
+                match fs.read_bytes(kbc_fp) {
+                    Ok(kbc_bs) => match mir.KbcEmitter.validate_header(kbc_bs) {
+                        Ok(_) => {
+                            let actual_sha = CompilerPipeline.sha256_hex_bytes(kbc_bs)
+                            match fs.read(meta_fp) {
+                                Ok(raw_m) => match PkgKbcCache.parse_kbc_meta_verified(
+                                    raw_m, key, target, upstream_ifaces_sha, actual_sha
+                                ) {
+                                    Some((stub, idig, ext_fns, fcnt, rcnt)) => {
+                                        return Ok(Some(PkgUnitOutcome {
+                                                    kbc = kbc_bs
+                                                    iface_stub = stub
+                                                    iface_digest = idig
+                                                    extern_fn_names = ext_fns
+                                                    cache_hit = true
+                                                    corrupt_reject = false
+                                                    fn_count = fcnt
+                                                    rc_plans = rcnt
+                                        }))
+                                    }
+                                    None => { corrupt = true }
+                                }
+                                Err(_) => { corrupt = true }
+                            }
+                        }
+                        Err(_) => { corrupt = true }
+                    }
+                    Err(_) => { corrupt = true }
+                }
+            }
+        }
+
+        // Cache MISS: extract stub (for non-entry deps) & lower ONLY this package's functions!
+        var stub_src = ""
+        var iface_dig = ""
+        var own_ext_fns List[Text] = []
+        if !pkg.is_entry {
+            let st = PkgKbcCache.extract_pkg_iface_stub(pkg.rewritten_src)
+            if !st.eligible {
+                return Ok(None)
+            }
+            stub_src = st.stub_src
+            iface_dig = st.iface_digest
+            own_ext_fns = st.extern_fn_names
+        }
+
+        let ub = text.TextBuilder.new()
+        var hi = 0
+        while hi < len(pkg.hoisted_imps) {
+            ub.push_line(pkg.hoisted_imps[hi])
+            hi = d_inc(hi)
+        }
+        if !upstream_stubs.is_empty() {
+            ub.push_line(upstream_stubs)
+        }
+        ub.push_line(pkg.rewritten_src)
+        let unit_src = ub.finish()
+
+        let (_, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(pkg.mod_key, unit_src, target) {
+            Ok(v) => v
+            Err(_) => { return Ok(None) }
+        }
+        var cfg = mir.MirLowerConfig.for_target(ptr_bits)
+        cfg.embed_blobs = pkg.embeds
+        cfg.extern_fn_names = upstream_externs
+        var m = match mir.AstLowerer.lower_program_with_config(pkg.mod_key, parsed.arena, parsed.program, cfg) {
+            Ok(mm) => mm
+            Err(_) => { return Ok(None) }
+        }
+        if m.has_custom_sections() {
+            return Ok(None)
+        }
+        match m.validate_ssa() {
+            Ok(_) => {}
+            Err(e) => { return Err("MIR SSA validation failed in `" ++ pkg.mod_key ++ "`: " ++ e) }
+        }
+        let planner = mir.PerceusPlanner.new()
+        let plans = match planner.run_module(m) {
+            Ok(ps) => ps
+            Err(e) => { return Err("Perceus RC planning failed in `" ++ pkg.mod_key ++ "`: " ++ e) }
+        }
+        let emitter = mir.KbcEmitter { target_c_main = pkg.is_entry && !is_lib_mode }
+        let kbc = match emitter.emit_module_for_target(m, target) {
+            Ok(bs) => bs
+            Err(_) => { return Ok(None) }
+        }
+        let hdr = mir.KbcEmitter.validate_header(kbc)?
+        if !cache_dir.is_empty() {
+            discard fs.mkdir_all(cache_dir)
+            let kbc_fp = loader.PathUtil.join(cache_dir, key ++ ".kbc")
+            let meta_fp = loader.PathUtil.join(cache_dir, key ++ ".kbcmeta.json")
+            let kbc_sha = CompilerPipeline.sha256_hex_bytes(kbc)
+            discard fs.write_bytes(kbc_fp, kbc)
+            discard fs.write(
+                meta_fp,
+                PkgKbcCache.serialize_kbc_meta(
+                    key, target, upstream_ifaces_sha, kbc_sha, iface_dig,
+                    hdr.fn_count, len(plans), stub_src, own_ext_fns
+                )
+            )
+        }
+        Ok(Some(PkgUnitOutcome {
+                    kbc = kbc
+                    iface_stub = stub_src
+                    iface_digest = iface_dig
+                    extern_fn_names = own_ext_fns
+                    cache_hit = false
+                    corrupt_reject = corrupt
+                    fn_count = hdr.fn_count
+                    rc_plans = len(plans)
+        }))
+    }
+
+    /// Prepares per-module AST/token-rewritten sources for a multi-package project while preserving
+    /// exact `D-26` symbol visibility, alpha-renaming, and topological ordering.
+    fn prepare_multi_pkg_sources(
+        pkg_dir Text,
+        entry_file Text,
+        std_override Text,
+        include_tests Bool,
+        extra_entry_tail Text
+    ) Result[Option[(Text, List[PreparedPkgSource], Text, List[mir.MirEmbedBlob], List[FnModuleBinding])], Text] {
+        let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
+        if !proj.is_ok() {
+            let eb = text.TextBuilder.new()
+            var ei = 0
+            while ei < len(proj.errors) {
+                if ei > 0 { eb.push("\n") }
+                eb.push(proj.errors[ei].display())
+                ei = d_inc(ei)
+            }
+            return Err(eb.finish())
+        }
+        let entry_mod_key = proj.manifest.name.replace_all("-", "_")
+        var inlined_mod_keys List[Text] = []
+        var mod_indices List[Int] = []
+        var all_syms List[ModSymEntry] = []
+        var priv_renames List[PrivRename] = []
+        var all_embeds List[mir.MirEmbedBlob] = []
+        var oi = 0
+        while oi < len(proj.topo_order) {
+            let mid = proj.topo_order[oi].raw()
+            if mid >= 0 && mid < len(proj.modules) {
+                let lm = proj.modules[mid]
+                if should_inline_std_module(lm.key) {
+                    return Ok(None)
+                }
+                if lm.origin.tag() != loader.DepOrigin.OriginStd.tag() {
+                    inlined_mod_keys.push(lm.key)
+                    mod_indices.push(mid)
+                    var fi = 0
+                    while fi < len(lm.file_ids) {
+                        let fid = lm.file_ids[fi].raw()
+                        if fid >= 0 && fid < len(proj.files) {
+                            let lf = proj.files[fid]
+                            let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
+                            discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
+                            collect_file_top_level_syms(
+                                entry_mod_key, lm.key, lf.arena, lf.program, all_syms, priv_renames
+                            )?
+                        }
+                        fi = d_inc(fi)
+                    }
+                }
+            }
+            oi = d_inc(oi)
+        }
+        // Per-package caching activates whenever there are >= 2 local/workspace packages!
+        if len(mod_indices) < 2 {
+            return Ok(None)
+        }
+
+        let norm_entry_file = if entry_file.is_empty() { "" } else { loader.PathUtil.normalize(entry_file) }
+        let fn_mods = VerifyFineCache.collect_fn_modules_from_project(proj)
+        var pkgs List[PreparedPkgSource] = []
+        var all_hoisted List[Text] = []
+        let full_b = text.TextBuilder.new()
+
+        var mi = 0
+        while mi < len(mod_indices) {
+            let lm = proj.modules[mod_indices[mi]]
+            let is_entry = lm.key == entry_mod_key
+            var mod_imps List[Text] = []
+            var mod_embeds List[mir.MirEmbedBlob] = []
+            let mb = text.TextBuilder.new()
+            var fi = 0
+            while fi < len(lm.file_ids) {
+                let fid = lm.file_ids[fi].raw()
+                if fid >= 0 && fid < len(proj.files) {
+                    let lf = proj.files[fid]
+                    let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
+                    discard EmbedAssetResolver.merge_unique(mod_embeds, fembeds)?
+                    var qts List[QualTarget] = []
+                    var ii = 0
+                    while ii < len(lf.imports) {
+                        let imp = lf.imports[ii]
+                        let mk = imp.module_key
+                        let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
+                            mk
+                        } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) {
+                            entry_mod_key ++ "." ++ mk
+                        } else { "" }
+                        if !eff_mk.is_empty() {
+                            if imp.raw_path.contains("{") {
+                                discard ws_validate_selective_import(lf.path, eff_mk, lm.key, imp.raw_path, all_syms)?
+                            } else if !imp.raw_path.contains(".*") {
+                                let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
+                                if !q.is_empty() {
+                                    let prev_t = ws_find_qual_target(qts, q)
+                                    if !prev_t.is_empty() && prev_t != eff_mk {
+                                        return Err("error[E0104]: ambiguous import qualifier `" ++ q ++ "` in `" ++ lf.path ++ "`")
+                                    }
+                                    if prev_t.is_empty() {
+                                        qts.push(QualTarget { qual = q, target_mod = eff_mk })
+                                    }
+                                }
+                            }
+                        } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
+                            let imp_stmt = if !imp.alias.is_empty() {
+                                "import " ++ mk ++ " as " ++ imp.alias
+                            } else {
+                                "import " ++ mk
+                            }
+                            if !ws_text_list_has(mod_imps, imp_stmt) { mod_imps.push(imp_stmt) }
+                            if !ws_text_list_has(all_hoisted, imp_stmt) { all_hoisted.push(imp_stmt) }
+                        }
+                        ii = d_inc(ii)
+                    }
+                    let strip_main = !is_entry
+                        || (!extra_entry_tail.is_empty())
+                        || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
+                    let rewritten = rewrite_inlined_file_ast_aware(
+                        lm.key, lf, qts, all_syms, priv_renames, strip_main
+                    )?
+                    mb.push(rewritten)
+                    mb.push_line("")
+                }
+                fi = d_inc(fi)
+            }
+            if is_entry && !extra_entry_tail.is_empty() {
+                mb.push_line(extra_entry_tail)
+            }
+            let mod_src = mb.finish()
+            pkgs.push(PreparedPkgSource {
+                    mod_key = lm.key
+                    is_entry = is_entry
+                    hoisted_imps = mod_imps
+                    rewritten_src = mod_src
+                    embeds = mod_embeds
+            })
+            mi = d_inc(mi)
+        }
+
+        // Compose canonical full raw source (for verification gate & coverage checks)
+        var hi = 0
+        while hi < len(all_hoisted) {
+            full_b.push_line(all_hoisted[hi])
+            hi = d_inc(hi)
+        }
+        if len(all_hoisted) > 0 { full_b.push_line("") }
+        mi = 0
+        while mi < len(pkgs) {
+            full_b.push_line(pkgs[mi].rewritten_src)
+            mi = d_inc(mi)
+        }
+        Ok(Some((entry_mod_key, pkgs, full_b.finish(), all_embeds, fn_mods)))
+    }
+
+    /// Attempts incremental per-package `.kbc` compilation + wire-level merge for a multi-package
+    /// `build` or `test` target. Returns `Ok(None)` when single-package or ineligible so the caller
+    /// falls back cleanly to monolithic compilation with zero regressions.
+    pub fn try_compile_incremental_kbc(
+        in_path Text,
+        target Text,
+        opts CompileOptions,
+        include_tests Bool,
+        extra_entry_tail Text
+    ) Result[Option[IncrementalKbcResult], Text] {
+        if opts.no_runtime || opts.lib_kind.is_lib() || opts.no_cache {
+            return Ok(None)
+        }
+        let norm_p = loader.PathUtil.normalize(in_path)
+        let (pkg_dir, entry_file) = if fs.is_dir(norm_p) {
+            (norm_p, "")
+        } else {
+            let pdir = loader.PathUtil.parent_dir(norm_p)
+            if !fs.is_file(loader.PathUtil.join(pdir, "taut.toml")) {
+                return Ok(None)
+            }
+            (pdir, norm_p)
+        }
+        let prep_opt = PkgKbcCache.prepare_multi_pkg_sources(
+            pkg_dir, entry_file, opts.std_override, include_tests, extra_entry_tail
+        )?
+        let (mod_name, pkgs, full_raw_src, all_embeds, fn_mods) = match prep_opt {
+            Some(v) => v
+            None => { return Ok(None) }
+        }
+
+        // 1. Mandatory fail-closed verification gate (reusing fine-grained Step 2b/2c cache!)
+        //    Skip full-program expansion/parse when `--skip-verify` is explicitly requested.
+        var expanded_src = full_raw_src
+        var parsed = syntax.ParseOutput {
+            arena = syntax.AstArena.new()
+            program = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+            errors = []
+        }
+        var summary = CheckSummary.ok_empty()
+        var gate = spec.GateVerdict.GateSkipped
+        var has_report = false
+        var report = tv.VerifyReport {
+            ok = true
+            diagnostics = []
+            warnings = []
+            proofs = []
+            clause_outcomes = []
+            l0_proofs = 0
+            farkas_certified = 0
+            bv_certified = 0
+            clauses_proved = 0
+            clauses_refuted = 0
+            clauses_unsupported = 0
+            hir = tv.VerifiedHir.new(tv.TypeTable.new())
+        }
+        if !opts.skip_verify {
+            let (exp_s, p_out) = CompilerPipeline.expand_source_to_parsed_for_target(
+                mod_name, full_raw_src, target
+            )?
+            expanded_src = exp_s
+            parsed = p_out
+            let (rep, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+                in_path, mod_name, full_raw_src, expanded_src, parsed, all_embeds, fn_mods, opts
+            )
+            report = rep
+            has_report = true
+            summary = CompilerPipeline.summary_from_report(rep)
+            let clauses_ok = spec.verify_gate_all_clauses_proved(
+                summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
+            )
+            if !clauses_ok || !summary.all_clauses_proved()
+                || !spec.verify_gate_fail_closed(summary.ok)
+                || !spec.verify_gate_allows_emit(clauses_ok, false) {
+                return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
+            }
+            gate = spec.GateVerdict.GatePassed
+        } else {
+            if !spec.verify_gate_allows_emit(false, opts.skip_verify) {
+                return Err("FAIL-CLOSED internal gate violation")
+            }
+        }
+
+        // 2. Per-package `.kbc` unit compilation / cache lookup (bounded peak RSS: 1 package at a time!)
+        let ptr_bits = mir.MirType.target_ptr_bits(target)
+        let kbc_cache_dir = PkgKbcCache.resolve_cache_dir(opts)
+        var unit_kbcs List[Bytes] = []
+        var total_rc_plans = 0
+        var stats = PkgKbcCacheStats {
+            used_incremental_merge = true
+            total_packages = len(pkgs)
+            pkg_kbc_hits = 0
+            pkg_kbc_misses = 0
+            corrupt_rejects = 0
+        }
+        var stub_parts List[Text] = []
+        var dep_dig_parts List[Text] = ["deps-v1"]
+        var upstream_externs List[Text] = []
+
+        var pi = 0
+        while pi < len(pkgs) {
+            let sb = text.TextBuilder.new()
+            var si = 0
+            while si < len(stub_parts) {
+                sb.push_line(stub_parts[si])
+                si = d_inc(si)
+            }
+            let cur_stubs = sb.finish()
+
+            let db = text.TextBuilder.new()
+            var di_p = 0
+            while di_p < len(dep_dig_parts) {
+                db.push(dep_dig_parts[di_p])
+                di_p = d_inc(di_p)
+            }
+            let cur_dep_sha = crypto.crypto_sha256_hex(db.finish())
+
+            let uo_opt = PkgKbcCache.compile_or_load_pkg_unit(
+                pkgs[pi], cur_stubs, upstream_externs, cur_dep_sha,
+                target, ptr_bits, false, opts.strict_overflow, kbc_cache_dir
+            )?
+            match uo_opt {
+                None => { return Ok(None) }
+                Some(uo) => {
+                    unit_kbcs.push(uo.kbc)
+                    total_rc_plans = d_add(total_rc_plans, uo.rc_plans)
+                    if uo.cache_hit {
+                        stats.pkg_kbc_hits = d_inc(stats.pkg_kbc_hits)
+                    } else {
+                        stats.pkg_kbc_misses = d_inc(stats.pkg_kbc_misses)
+                    }
+                    if uo.corrupt_reject {
+                        stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
+                    }
+                    if !uo.iface_stub.is_empty() {
+                        stub_parts.push(uo.iface_stub)
+                    }
+                    dep_dig_parts.push("|" ++ pkgs[pi].mod_key ++ "=" ++ uo.iface_digest)
+                    var ei = 0
+                    while ei < len(uo.extern_fn_names) {
+                        if !ws_text_list_has(upstream_externs, uo.extern_fn_names[ei]) {
+                            upstream_externs.push(uo.extern_fn_names[ei])
+                        }
+                        ei = d_inc(ei)
+                    }
+                }
+            }
+            pi = d_inc(pi)
+        }
+
+        // 3. Deterministic wire-level merge of all cached + newly lowered `.kbc` units
+        let merged_kbc = match mir.KbcPkgMerger.merge_units(mod_name, unit_kbcs) {
+            Ok(bs) => bs
+            Err(_) => { return Ok(None) }
+        }
+        let hdr = mir.KbcEmitter.validate_header(merged_kbc)?
+        Ok(Some(IncrementalKbcResult {
+                    kbc = merged_kbc
+                    fn_count = hdr.fn_count
+                    rc_plans = total_rc_plans
+                    gate = gate
+                    summary = summary
+                    expanded_src = expanded_src
+                    parsed = parsed
+                    has_report = has_report
+                    report = report
+                    cache_stats = stats
+        }))
+    }
+
+    pure fn build_test_main_only(tests List[Text], filtered_out Int) Text {
+        let hb = text.TextBuilder.new()
+        hb.push_line("pub fn main() Int {")
+        var ti = 0
+        while ti < len(tests) {
+            let tn = tests[ti]
+            hb.push("    ")
+            hb.push(tn)
+            hb.push_line("()")
+            hb.push("    println(\"  test ")
+            hb.push(tn)
+            hb.push_line(" ... ok\")")
+            ti = d_inc(ti)
+        }
+        hb.push("    println(\"test result: ok. ")
+        hb.push_int(len(tests))
+        hb.push(" passed; 0 failed")
+        if filtered_out > 0 {
+            hb.push("; ")
+            hb.push_int(filtered_out)
+            hb.push(" filtered out")
+        }
+        hb.push_line("\")")
+        hb.push_line("    0")
+        hb.push_line("}")
+        hb.finish()
+    }
+
+    /// Runs `tautc test` with per-package `.kbc` incremental caching: unchanged dependency packages
+    /// reuse cached `.kbc` units (0 re-lowering), lowering ONLY the leaf test package + harness!
+    pub fn run_test_path_with_stats(
+        path Text,
+        opts CompileOptions
+    ) Result[(Int, Int, Text, Text, PkgKbcCacheStats), Text] {
+        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, true)?
+        let bundled = bp.source
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
+        let all_tests = discover_test_fn_names(parsed.arena, parsed.program)
+        if len(all_tests) == 0 {
+            return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
+        }
+        let tests = CliMultiPathRunner.filter_test_names(all_tests, opts.test_filter, opts.test_exact)
+        if len(tests) == 0 {
+            return Err(
+                "error: `--filter " ++ opts.test_filter ++ "` matched 0 of "
+                ++ text.from_int(len(all_tests)) ++ " `@test` function(s) in `" ++ path ++ "`"
+            )
+        }
+        let filtered_out = len(all_tests) - len(tests)
+        let raw_mod = CompilerPipeline.module_name_from_path(path)
+        let mod_name = if raw_mod.is_empty() || raw_mod.match("." | "..") { "taut_test" } else { raw_mod }
+        var bopts = opts
+        if !bopts.explicit_require_full_coverage && !bopts.strict_coverage
+            && !bopts.skip_verify && bopts.coverage_policy == CoveragePolicy.FullRequired {
+            bopts.coverage_policy = CoveragePolicy.PartialAllowed
+            bopts.quiet_coverage_warn = true
+        }
+        let target = CompilerPipeline.detect_kova_target(bopts.target_override)
+        let main_tail = PkgKbcCache.build_test_main_only(tests, filtered_out)
+
+        // Fast incremental path for multi-package projects (reuses cached dep `.kbc` units!)
+        match PkgKbcCache.try_compile_incremental_kbc(path, target, bopts, true, main_tail)? {
+            Some(inc) => {
+                let tmp_run_dir = make_unique_temp_dir("tautc_test_" ++ mod_name)?
+                let kbc_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ ".kbc")
+                let obj_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ ".o")
+                let bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
+                match fs.write_bytes(kbc_path, inc.kbc) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                        return Err("failed to write test .kbc: " ++ e.message())
+                    }
+                }
+                let kova_bin = CompilerPipeline.find_kova_bin()
+                var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+                let oflag = bopts.opt_level.kova_flag()
+                if !oflag.is_empty() { kova_args.push(oflag) }
+                let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
+                if !kova_res.is_ok() {
+                    discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                    return Err("kova compile failed: " ++ kova_res.stderr ++ kova_res.stdout)
+                }
+                bopts.out_path = bin_path
+                let link_res = LibArtifactLinker.finalize_artifact(
+                    path, obj_path, bin_path, target, bopts, [], tmp_run_dir
+                )
+                let out_bin = match link_res {
+                    Ok(lo) => lo.out_path
+                    Err(e) => {
+                        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                        return Err(e)
+                    }
+                }
+                let run_res = process.Process.spawn_capture(out_bin, [])
+                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                return Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr, inc.cache_stats))
+            }
+            None => {}
+        }
+
+        // Single-package / monolithic fallback
+        let base_no_main = strip_top_level_main_fn(expanded)
+        let harness_src = CliMultiPathRunner.build_test_harness(base_no_main, tests, filtered_out)
+        let tmp_run_dir = make_unique_temp_dir("tautc_test_" ++ mod_name)?
+        let harness_src_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_harness.taut")
+        let harness_bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
+        match fs.write(harness_src_path, harness_src) {
+            Ok(_) => {}
+            Err(e) => {
+                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                return Err("failed to write test harness: " ++ e.message())
+            }
+        }
+        bopts.out_path = harness_bin_path
+        let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
+        let art = match build_res {
+            Ok(a) => a
+            Err(e) => {
+                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                return Err(e)
+            }
+        }
+        let run_res = process.Process.spawn_capture(art.out_path, [])
+        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+        Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr, PkgKbcCacheStats.unused()))
+    }
+}

@@ -128,8 +128,14 @@ impl ComptimeTarget {
         if norm.match("wasm32-wasi" | "wasm32-wasip1" | "wasm32-wasip2") {
             return Ok(ComptimeTarget.make32("wasm32-wasi", "wasm32", "wasi", false))
         }
-        if norm.match("x86-linux" | "i686-linux" | "i686-unknown-linux-gnu") {
+        if norm.match("x86-linux" | "linux-x86" | "i686-linux" | "i686-unknown-linux-gnu") {
             return Ok(ComptimeTarget.make32("x86-linux", "x86", "linux", false))
+        }
+        if norm.match(
+            "x86-windows" | "windows-x86" | "i686-windows" | "windows-i686"
+            | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
+        ) {
+            return Ok(ComptimeTarget.make32("x86-windows", "x86", "windows", false))
         }
         Err(ComptimeError.eval_err("unsupported or unknown comptime target triple `" ++ raw ++ "`", syntax.Span.zero()))
     }

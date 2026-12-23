@@ -81,8 +81,9 @@ pub record MirLowerConfig {
     pub proved_sites   List[MirProvedSiteHint]
     pub resolved_calls List[MirResolvedCallHint]
     pub call_bindings  List[MirCallBindingHint]
-    pub embed_blobs    List[MirEmbedBlob]
-    pub prune_roots    List[Text]
+    pub embed_blobs     List[MirEmbedBlob]
+    pub prune_roots     List[Text]
+    pub extern_fn_names List[Text]
 }
 
 pub record AstLowerer {
@@ -96,6 +97,7 @@ pub record AstLowerer {
     pub consts          List[ConstBinding]
     pub embed_blobs     List[MirEmbedBlob]
     pub prune_roots     List[Text]
+    pub extern_fn_names List[Text]
     pub bitfields       List[MirBitfieldDef]
     pub self_type       Text
     pub next_blk        Int
@@ -190,6 +192,7 @@ impl AstLowerer {
             consts = []
             embed_blobs = cfg.embed_blobs
             prune_roots = cfg.prune_roots
+            extern_fn_names = cfg.extern_fn_names
             bitfields = []
             self_type = ""
             next_blk = 1
@@ -1073,7 +1076,8 @@ impl AstLowerer {
                                     }
                                 } else {
                                     let new_fid = len(self.module.funcs)
-                                    match self.register_fn_sig(d, d.name, "", false) {
+                                    let is_ext = mir_text_list_has(self.extern_fn_names, d.name)
+                                    match self.register_fn_sig(d, d.name, "", is_ext) {
                                         Ok(_) => { self.record_fn_decl_id(new_fid, did) }
                                         Err(e) => { return Err(e) }
                                     }
@@ -1114,7 +1118,9 @@ impl AstLowerer {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
                                             let new_mfid = len(self.module.funcs)
-                                            match self.register_fn_sig(md, pfx ++ md.name, owner_ty, false) {
+                                            let mfull = pfx ++ md.name
+                                            let m_ext = mir_text_list_has(self.extern_fn_names, mfull)
+                                            match self.register_fn_sig(md, mfull, owner_ty, m_ext) {
                                                 Ok(_) => { self.record_fn_decl_id(new_mfid, mdid) }
                                                 Err(e) => { return Err(e) }
                                             }
@@ -1146,7 +1152,8 @@ impl AstLowerer {
                         let mname = d.name ++ "__name"
                         if self.module.find_func(mname) < 0 {
                             let fid = MirFuncId.from(len(self.module.funcs))
-                            var f = MirFunc.new(fid, mname, MirType.text_ty(), false)
+                            let is_ext_en = mir_text_list_has(self.extern_fn_names, mname)
+                            var f = MirFunc.new(fid, mname, MirType.text_ty(), is_ext_en)
                             let pv = f.alloc_val()
                             f.params.push(MirParam { name = "self", ty = MirType.enum_ty(d.name, 2), val = pv, is_inout = false })
                             self.module.funcs.push(f)
@@ -1209,7 +1216,9 @@ impl AstLowerer {
                     let d = self.arena.decls[idx]
                     match d.kind {
                         syntax.DeclKind.DkFn => {
-                            if !d.is_ghost && !d.is_proof && (!use_reach || mir_text_list_has(reach, d.name)) {
+                            if !d.is_ghost && !d.is_proof
+                                && !mir_text_list_has(self.extern_fn_names, d.name)
+                                && (!use_reach || mir_text_list_has(reach, d.name)) {
                                 if d.is_async {
                                     match self.lower_async_fn(d, d.name) {
                                         Ok(_) => {}
@@ -1238,6 +1247,7 @@ impl AstLowerer {
                                     if midx >= 0 && midx < len(self.arena.decls) {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof
+                                            && !mir_text_list_has(self.extern_fn_names, pfx ++ md.name)
                                             && (!use_reach || ((mir_text_list_has(reach, owner_ty) || owner_ty.match("Text" | "List" | "Bytes" | "Option" | "Result")) && mir_text_list_has(reach, md.name))) {
                                             match self.lower_fn_body(md, pfx ++ md.name, owner_ty) {
                                                 Ok(_) => {}
@@ -1272,7 +1282,8 @@ impl AstLowerer {
                         let eidx = self.module.find_enum(d.name)
                         if eidx >= 0 && eidx < len(self.module.enums) {
                             let fidx = self.module.find_func(d.name ++ "__name")
-                            if fidx >= 0 && fidx < len(self.module.funcs) && len(self.module.funcs[fidx].blocks) > 0
+                            if fidx >= 0 && fidx < len(self.module.funcs) && !self.module.funcs[fidx].is_extern
+                                && len(self.module.funcs[fidx].blocks) > 0
                                 && len(self.module.funcs[fidx].blocks[0].insts) == 0 {
                                 let ed_copy = self.module.enums[eidx]
                                 self.emit_enum_name_fn(ed_copy)

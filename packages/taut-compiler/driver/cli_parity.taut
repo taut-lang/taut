@@ -815,6 +815,8 @@ impl CliMultiPathRunner {
     /// Executes `tautc check [flags] <path1> <path2> ...` across multiple files/directories.
     pub fn run_check_multi(paths List[Text], opts CompileOptions) Int {
         var all_ok = true
+        var agg_prof = VerifyProfileReport.empty("multi", "target=any", false)
+        var has_prof = false
         var pi = 0
         while pi < len(paths) {
             let p = paths[pi]
@@ -822,7 +824,18 @@ impl CliMultiPathRunner {
                 discard RedundantCheckAuditor.warn_path(p, opts)
             }
             if fs.is_dir(p) {
-                let (summary, warn) = CompilerPipeline.check_workspace_or_package_with_policy(p, opts)
+                let (
+                    summary,
+                    warn,
+                    _,
+                    prof
+                ) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(p, opts)
+                if !has_prof {
+                    agg_prof = prof
+                    has_prof = true
+                } else {
+                    agg_prof.merge_into(prof)
+                }
                 if !warn.is_empty() && !opts.ai_json { io.eprintln(warn) }
                 if opts.ai_json {
                     io.println(AiDiagEmitter.from_check_summary(p, summary))
@@ -833,7 +846,13 @@ impl CliMultiPathRunner {
                 }
                 if !summary.ok { all_ok = false }
             } else {
-                let (summary, cov_opt, warn) = CompilerPipeline.check_file_with_policy(p, opts)
+                let (summary, cov_opt, warn, _, prof) = VerifyFineCache.check_file_with_policy_and_profile(p, opts)
+                if !has_prof {
+                    agg_prof = prof
+                    has_prof = true
+                } else {
+                    agg_prof.merge_into(prof)
+                }
                 if !warn.is_empty() && !opts.ai_json { io.eprintln(warn) }
                 if opts.ai_json {
                     io.println(AiDiagEmitter.from_check_summary(p, summary))
@@ -851,6 +870,15 @@ impl CliMultiPathRunner {
                 if !summary.ok { all_ok = false }
             }
             pi = d_inc(pi)
+        }
+        if has_prof && (opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty()) {
+            match VerifyFineCache.emit_profile_outputs(agg_prof, opts) {
+                Ok(_) => {}
+                Err(e) => {
+                    io.eprintln(e)
+                    return 1
+                }
+            }
         }
         if all_ok { 0 } else { 1 }
     }

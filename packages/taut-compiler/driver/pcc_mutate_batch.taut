@@ -15,7 +15,7 @@ import taut_compiler.syntax
 import taut_verify_pure as tv
 
 pub const MUT_CACHE_SCHEMA Text = "pcc-spec-mutate-cache-v3"
-pub const PROOF_CHECK_CACHE_SCHEMA Text = "taut-proof-check-cache-v1"
+pub const PROOF_CHECK_CACHE_SCHEMA Text = "taut-proof-check-cache-v2"
 
 // ============================================================================
 // Cryptographic Verification Policy & Transitive Dependency Digest (`AnTT`-Class Defense)
@@ -31,18 +31,20 @@ pub record CachePolicyContext {
     pub coverage_policy  Text
     pub std_digest       Text
     pub dep_digest       Text
+    pub target_key       Text
 }
 
 impl CachePolicyContext {
     pub pure fn default() CachePolicyContext {
         CachePolicyContext {
-            compiler_version = "0.7.0"
+            compiler_version = "0.8.0"
             solver_mode = "taut-lean:strict-zero-axiom"
             strict_overflow = false
             strict_coverage = false
             coverage_policy = "FullCertified"
             std_digest = "default"
             dep_digest = "none"
+            target_key = "target=any"
         }
     }
 
@@ -52,15 +54,27 @@ impl CachePolicyContext {
         } else {
             crypto.crypto_sha256_hex("std:" ++ loader.PathUtil.normalize(opts.std_override))
         }
+        let tk = if opts.target_override.is_empty() {
+            "target=any"
+        } else {
+            tv.TargetDepAnalyzer.canonical_target_key(true, opts.target_override)
+        }
         CachePolicyContext {
-            compiler_version = "0.7.0"
+            compiler_version = "0.8.0"
             solver_mode = solver_mode
             strict_overflow = opts.strict_overflow
             strict_coverage = opts.strict_coverage
             coverage_policy = opts.coverage_policy.receipt_mode_label()
             std_digest = std_d
             dep_digest = if dep_digest.is_empty() { "none" } else { dep_digest }
+            target_key = tk
         }
+    }
+
+    pub pure fn with_target_key(self, tk Text) CachePolicyContext {
+        var out = self
+        out.target_key = tk
+        out
     }
 
     pub pure fn with_solver(self, mode Text) CachePolicyContext {
@@ -77,13 +91,14 @@ impl CachePolicyContext {
 
     pub pure fn canonical_digest(self) Text {
         let b = text.TextBuilder.new()
-        b.push("policy-v1|ver="); b.push(self.compiler_version)
+        b.push("policy-v2|ver="); b.push(self.compiler_version)
         b.push("|solver="); b.push(self.solver_mode)
         b.push("|ovf="); b.push(if self.strict_overflow { "1" } else { "0" })
         b.push("|scov="); b.push(if self.strict_coverage { "1" } else { "0" })
         b.push("|cov="); b.push(self.coverage_policy)
         b.push("|std="); b.push(self.std_digest)
         b.push("|dep="); b.push(self.dep_digest)
+        b.push("|tkey="); b.push(self.target_key)
         crypto.crypto_sha256_hex(b.finish())
     }
 }
@@ -627,8 +642,17 @@ impl ProofCheckCache {
         let dep_sha = CacheDepHasher.compute_transitive_dep_digest(
             target_path, raw_src, opts.std_override, opts.view_iface_path
         )
+        let tdep = tv.TargetDepAnalyzer.analyze_source(raw_src)
+        let eff_tgt = if !tdep.is_target_dependent {
+            ""
+        } else if !opts.target_override.is_empty() {
+            opts.target_override
+        } else {
+            CompilerPipeline.detect_kova_target("")
+        }
+        let tk = tv.TargetDepAnalyzer.canonical_target_key(tdep.is_target_dependent, eff_tgt)
         let solver_lbl = opts.proof_solver.name() ++ ":" ++ opts.pcc_solver.label()
-        let policy = CachePolicyContext.from_opts(opts, solver_lbl, dep_sha)
+        let policy = CachePolicyContext.from_opts(opts, solver_lbl, dep_sha).with_target_key(tk)
         let psha = policy.canonical_digest()
         let key = ProofCheckCache.cache_key(target_path, src_sha, policy)
         let fp = loader.PathUtil.join(self.cache_dir, key ++ ".json")

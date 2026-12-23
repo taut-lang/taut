@@ -73,7 +73,12 @@ impl DriverCliParser {
             | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
             | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
             | "--s2-compiler" | "--target" | "--max-z3-per-fn"
+            | "--profile-json" | "--cache-dir" | "--profile-slow-fns"
         )
+    }
+
+    pure fn is_strict_value_option(a Text) Bool {
+        DriverCliParser.is_value_option(a) && a != "--profile-slow-fns"
     }
 
     pure fn apply_value_option(
@@ -204,6 +209,25 @@ impl DriverCliParser {
                     return Err("error: `--max-z3-per-fn` expects a non-negative integer, got `" ++ val ++ "`")
                 }
             }
+        } else if key == "--profile-slow-fns" {
+            match val.trim().parse_int() {
+                Ok(n) => {
+                    if n <= 0 {
+                        return Err("error: `--profile-slow-fns` expects a positive integer >= 1, got `" ++ val ++ "`")
+                    }
+                    opts.profile_slow_fns_enabled = true
+                    opts.profile_slow_fns_print = true
+                    opts.profile_slow_fns_top = n
+                }
+                Err(_) => {
+                    return Err("error: `--profile-slow-fns` expects a positive integer >= 1, got `" ++ val ++ "`")
+                }
+            }
+        } else if key == "--profile-json" {
+            opts.profile_slow_fns_enabled = true
+            opts.profile_json_path = val
+        } else if key == "--cache-dir" {
+            opts.cache_dir = val
         } else {
             return Err("error: unknown option `" ++ key ++ "` (run `tautc --help`)")
         }
@@ -316,6 +340,28 @@ impl DriverCliParser {
                 opts.strict_wired = true
             } else if a == "--exact" {
                 opts.test_exact = true
+            } else if a == "--no-cache" {
+                opts.no_cache = true
+            } else if a == "--profile-slow-fns" {
+                opts.profile_slow_fns_enabled = true
+                opts.profile_slow_fns_print = true
+                opts.profile_slow_fns_top = 20
+                let next_i = d_inc(i)
+                if next_i < len(argv) {
+                    let cand = argv[next_i].trim()
+                    match cand.parse_int() {
+                        Ok(n) => {
+                            if n <= 0 {
+                                return DriverCliParser.fail_parse(
+                                    "error: `--profile-slow-fns` expects a positive integer >= 1, got `" ++ cand ++ "`"
+                                )
+                            }
+                            opts.profile_slow_fns_top = n
+                            i = next_i
+                        }
+                        Err(_) => {}
+                    }
+                }
             } else if a.starts_with("-O") && a.len() >= 3 {
                 if !spec.OptLevel.is_valid_str(a) {
                     return DriverCliParser.fail_parse(
@@ -391,7 +437,7 @@ impl DriverCliParser {
                 opts.show_spans = true
             } else if a == "--stdio" {
                 // default mode for `lsp`
-            } else if DriverCliParser.is_value_option(a) {
+            } else if DriverCliParser.is_strict_value_option(a) {
                 let next_i = d_inc(i)
                 if next_i >= len(argv) {
                     return DriverCliParser.fail_parse("error: option `" ++ a ++ "` requires a value")

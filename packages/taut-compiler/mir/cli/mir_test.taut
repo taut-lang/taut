@@ -744,6 +744,7 @@ pub fn use_both() Int {
         embed_blobs = []
         prune_roots = []
         bitfields = []
+        extern_fn_names = []
     }
 
     // Qualified `"E.V"` MUST resolve identically to unqualified `"V"` on `E` (tag 7)!

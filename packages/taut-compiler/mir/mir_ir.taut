@@ -814,6 +814,7 @@ impl MirType {
             return 64
         }
         if target_triple.contains("wasm32") || target_triple.contains("i686") || target_triple.contains("i386")
+            || target_triple.ends_with("-x86") || target_triple.starts_with("x86-") || target_triple == "x86"
             || target_triple.contains("armv7") || target_triple.contains("arm32") || target_triple.contains("thumb")
             || target_triple.contains("cortex-m") || target_triple.contains("riscv32")
             || target_triple.contains("xtensa") {

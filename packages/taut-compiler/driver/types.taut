@@ -322,9 +322,15 @@ pub record CompileOptions {
     pub pins_root             Text
     pub pins_scan             Text
     pub strict_wired          Bool
-    pub test_filter           Text
-    pub test_exact            Bool
-    pub run_args              List[Text]
+    pub test_filter                Text
+    pub test_exact                 Bool
+    pub run_args                   List[Text]
+    pub profile_slow_fns_enabled   Bool
+    pub profile_slow_fns_print     Bool
+    pub profile_slow_fns_top       Int
+    pub profile_json_path          Text
+    pub cache_dir                  Text
+    pub no_cache                   Bool
 }
 
 impl CompileOptions {
@@ -399,6 +405,12 @@ impl CompileOptions {
             test_filter = ""
             test_exact = false
             run_args = []
+            profile_slow_fns_enabled = false
+            profile_slow_fns_print = false
+            profile_slow_fns_top = 20
+            profile_json_path = ""
+            cache_dir = ""
+            no_cache = false
         }
     }
 }
@@ -493,6 +505,8 @@ pub record BuildArtifact {
     pub receipt_path      Text
     pub header_path       Text
     pub coverage_mode     Text
+    pub pkg_kbc_hits      Int
+    pub pkg_kbc_misses    Int
 }
 
 pub record DdcReport {

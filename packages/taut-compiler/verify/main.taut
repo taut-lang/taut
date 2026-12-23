@@ -186,6 +186,145 @@ impl PureVerifier {
         }
     }
 
+    /// Starts an incremental per-function verification session (Passes 1, 2, 2b + L0 state setup)
+    /// so the driver can selectively skip cached functions or time individual functions with zero
+    /// overhead on the non-incremental path.
+    pub pure fn begin_incremental(
+        parsed syntax.ParseOutput,
+        src Text,
+        opts VerifyOptions,
+        view_ifaces List[ViewInterfaceManifest],
+        sig_verified_impls List[SigImplWitnessKey]
+    ) IncrVerifySession {
+        var diags List[Diag] = []
+        var pe = 0
+        while pe < len(parsed.errors) {
+            let se = parsed.errors[pe]
+            diags.push(Diag {
+                    code = DiagCode.E0001
+                    message = "syntax error: " ++ se.message
+                    hint = ""
+                    line = se.span.line
+                    col = se.span.col
+            })
+            pe = v_inc(pe)
+        }
+        var resolver = Resolver.new()
+        var hir = resolver.resolve_program(parsed.arena, parsed.program)
+        var ri = 0
+        while ri < len(resolver.diagnostics) {
+            diags.push(resolver.diagnostics[ri])
+            ri = v_inc(ri)
+        }
+        let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        hir.frames = frames
+
+        var l0 = L0Verifier.with_source(opts.strict_overflow, src)
+        l0.with_max_z3_per_fn(opts.max_z3_per_fn)
+        if opts.ptr_width_bits > 0 {
+            l0.with_target_ptr_width(opts.ptr_width_bits)
+        }
+        if len(opts.embed_lens) > 0 {
+            l0.with_embed_lens(opts.embed_lens)
+        }
+        l0.with_frames(frames)
+        l0.with_trait_laws(hir.trait_laws)
+        l0.with_sig_verified_impls(sig_verified_impls)
+        l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+        var vi_l0 = 0
+        while vi_l0 < len(view_ifaces) {
+            let vmf = view_ifaces[vi_l0]
+            if vmf.hash_verified && vmf.format == VIEW_IFACE_FORMAT {
+                var vfi = 0
+                while vfi < len(vmf.fns) {
+                    let vf = vmf.fns[vfi]
+                    let vqn = if vf.owner_type.is_empty() { vf.name } else { vf.owner_type ++ "." ++ vf.name }
+                    if !vqn.is_empty() && !list_has_text(l0.verified_ensures_fns, vqn) {
+                        l0.verified_ensures_fns.push(vqn)
+                    }
+                    vfi = v_inc(vfi)
+                }
+            }
+            vi_l0 = v_inc(vi_l0)
+        }
+        let types_idx = l0.init_program_state(parsed.arena, parsed.program, hir.types)
+        IncrVerifySession { diags, hir, l0, types_idx }
+    }
+
+    /// Finalizes an incremental verification session (trait obligations + Safety + BorrowView + NoCow + Effects).
+    pub pure fn finish_incremental(
+        parsed syntax.ParseOutput,
+        src Text,
+        view_ifaces List[ViewInterfaceManifest],
+        sess IncrVerifySession
+    ) VerifyReport {
+        var diags = sess.diags
+        var hir = sess.hir
+        var l0 = sess.l0
+        l0.finish_program_incremental(parsed.arena, parsed.program, sess.types_idx)
+        hir.trait_laws = l0.trait_state.registry
+        hir.private_summaries = l0.private_summaries
+        hir.proved_sites = l0.clean_proved_sites()
+        hir.float_sites = l0.clean_float_sites()
+        hir.fn_safety = l0.fn_safety_summaries
+        hir.fn_metrics = l0.fn_metrics
+        var li = 0
+        while li < len(l0.diagnostics) {
+            diags.push(l0.diagnostics[li])
+            li = v_inc(li)
+        }
+
+        var safety = SafetyChecker.new()
+        safety.check_program(parsed.arena, parsed.program, hir)
+        var si = 0
+        while si < len(safety.diagnostics) {
+            diags.push(safety.diagnostics[si])
+            si = v_inc(si)
+        }
+
+        var bv = BorrowViewChecker.with_verified_ifaces(view_ifaces)
+        bv.check_program(parsed.arena, parsed.program, hir)
+        var bvi = 0
+        while bvi < len(bv.diagnostics) {
+            diags.push(bv.diagnostics[bvi])
+            bvi = v_inc(bvi)
+        }
+
+        var nocow = NoCowChecker.new()
+        nocow.check_program(parsed.arena, parsed.program, hir)
+        var nci = 0
+        while nci < len(nocow.diagnostics) {
+            diags.push(nocow.diagnostics[nci])
+            nci = v_inc(nci)
+        }
+
+        var eff_analyzer = EffectAnalyzer.with_source(src)
+        eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
+        hir.effects = eff_analyzer.summaries
+        var ei = 0
+        while ei < len(eff_analyzer.diagnostics) {
+            diags.push(eff_analyzer.diagnostics[ei])
+            ei = v_inc(ei)
+        }
+
+        let all_clauses_ok = l0.all_clauses_proved()
+        let warnings = collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
+        VerifyReport {
+            ok = len(diags) == 0 && all_clauses_ok
+            diagnostics = diags
+            warnings = warnings
+            proofs = l0.proofs
+            clause_outcomes = l0.clause_outcomes
+            l0_proofs = l0.l0_proofs
+            farkas_certified = l0.farkas_certified
+            bv_certified = l0.bv_certified
+            clauses_proved = l0.clauses_proved
+            clauses_refuted = l0.clauses_refuted
+            clauses_unsupported = l0.clauses_unsupported
+            hir = hir
+        }
+    }
+
     /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with verified view interfaces.
     pub pure fn check_source_with_view_ifaces(
         src Text,

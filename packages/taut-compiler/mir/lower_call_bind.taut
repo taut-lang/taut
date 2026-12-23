@@ -34,6 +34,7 @@ impl MirLowerConfig {
             call_bindings = []
             embed_blobs = []
             prune_roots = []
+            extern_fn_names = []
         }
     }
 
@@ -47,6 +48,7 @@ impl MirLowerConfig {
             call_bindings = []
             embed_blobs = []
             prune_roots = []
+            extern_fn_names = []
         }
     }
 }
