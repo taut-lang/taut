@@ -786,7 +786,10 @@ impl AstLowerer {
                 if p.bound_lo.is_some() {
                     let bidx = p.bound_lo.raw() - 1
                     if bidx >= 0 && bidx < len(self.arena.exprs) {
-                        iv = self.try_const_int_expr(self.arena.exprs[bidx])
+                        let Some(cv_int) = self.eval_const_int_expr(self.arena.exprs[bidx]) else {
+                            return Err("MIR lower fail-closed: invalid non-constant integer pattern")
+                        }
+                        iv = cv_int
                     }
                 } else {
                     iv = AstLowerer.parse_int_literal(p.name)
@@ -834,13 +837,19 @@ impl AstLowerer {
                 if p.bound_lo.is_some() {
                     let li = p.bound_lo.raw() - 1
                     if li >= 0 && li < len(self.arena.exprs) {
-                        lo_v = self.try_const_int_expr(self.arena.exprs[li])
+                        let Some(lv_int) = self.eval_const_int_expr(self.arena.exprs[li]) else {
+                            return Err("MIR lower fail-closed: invalid range pattern lower bound")
+                        }
+                        lo_v = lv_int
                     }
                 }
                 if p.bound_hi.is_some() {
                     let hi = p.bound_hi.raw() - 1
                     if hi >= 0 && hi < len(self.arena.exprs) {
-                        hi_v = self.try_const_int_expr(self.arena.exprs[hi])
+                        let Some(hv_int) = self.eval_const_int_expr(self.arena.exprs[hi]) else {
+                            return Err("MIR lower fail-closed: invalid range pattern upper bound")
+                        }
+                        hi_v = hv_int
                     }
                 }
                 let lc = if sty.kind.is_int() { self.emit_const_int_typed(lo_v, sty) } else { self.emit_const_int(lo_v) }

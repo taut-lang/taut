@@ -1730,3 +1730,165 @@ pub fn main() Int {
     let bad_kw = "pub pure fn scale_kw(a Int, *, factor Int = 2) Int { a * factor }\npub fn main() Int { scale_kw(5, 3) }\n"
     assert mir.AstLowerer.lower_source("bad_kw_mir", bad_kw).is_err()
 }
+
+@test
+fn test_const_eval_mcu32_shifts_bitwise_and_fail_closed_controls() {
+    let src = """
+pub type IrqMask = UInt32
+
+pub const ARMV7M_MPU_XN_BIT UInt32 = 1u32 << 28u32
+pub const RV32_MCAUSE_INT_BIT UInt32 = 1u32 << 31u32
+pub const CAST_XN UInt32 = 1.as(UInt32) << 28u32
+pub const BIT_A UInt32 = 1u32 << 1u32
+pub const BIT_B UInt32 = 1u32 << 5u32
+pub const CHAINED_MASK UInt32 = (BIT_A | BIT_B | (1u32 << 4u32)) ^ BIT_A
+pub const INV_U32 UInt32 = ~0u32
+pub const HALF_U32 UInt32 = (~0u32) >> 1u32
+pub const LOW_BYTE UInt32 = (~0u32) & 0xFFu32
+pub const HIGH_U64_SHIFTED UInt64 = (1u64 << 63u64) >> 1u64
+pub const U64_DIV_MAX UInt64 = 0xFFFFFFFFFFFFFFFFu64 / 2u64
+pub const U64_REM_MAX UInt64 = 0xFFFFFFFFFFFFFFFFu64 % 10u64
+pub const SIGNED_SHR Int32 = (-8i32) >> 1i32
+pub const DIV_RES Int = 43 / 5
+pub const REM_RES Int = 43 % 5
+pub const WRAP_NEG_U32 UInt32 = wrapping { -1u32 }
+pub const WRAP_CAST_U8 UInt8 = (-1).wrapping_as(UInt8)
+pub const NOMINAL_IRQ IrqMask = IrqMask.from(1u32 << 8u32)
+pub const NOMINAL_PLUS UInt32 = NOMINAL_IRQ.raw() | 3u32
+pub const I64_MIN_LIT Int = -9223372036854775808
+pub const I64_MIN_EXPR Int = -9223372036854775807 - 1
+pub const RANGE_LO Int = 1 << 4
+pub const RANGE_HI Int = 1 << 5
+
+pub enum ShiftTags {
+    TagA = 1 << 4
+    TagB = (1 << 5) | 1
+}
+
+pub pure fn armv7m_mpu_rasr_wx_safe(rasr UInt32) Bool {
+    let ap = (rasr >> 24u32) & 7u32
+    let is_reserved = ap == 4u32
+    let is_ro = ap.match(5u32 | 6u32 | 7u32)
+    let is_xn = (rasr & ARMV7M_MPU_XN_BIT) != 0u32
+    !is_reserved && (is_ro || is_xn)
+}
+
+pub pure fn get_xn_bit() UInt32 {
+    ARMV7M_MPU_XN_BIT
+}
+
+pub pure fn get_mcause_int_bit() UInt32 {
+    RV32_MCAUSE_INT_BIT
+}
+
+pub pure fn match_const_range(x Int) Int {
+    match x {
+        RANGE_LO..=RANGE_HI => 1
+        _ => 0
+    }
+}
+
+pub fn main() Int {
+    let rw_exec_unsafe = 1u32 << 24u32
+    let rw_nx_safe = (1u32 << 24u32) | ARMV7M_MPU_XN_BIT
+    let mpu_ok = !armv7m_mpu_rasr_wx_safe(rw_exec_unsafe) && armv7m_mpu_rasr_wx_safe(rw_nx_safe)
+    let shift_ok = ARMV7M_MPU_XN_BIT == 268435456u32
+        && CAST_XN == 268435456u32
+        && RV32_MCAUSE_INT_BIT == 2147483648u32
+        && CHAINED_MASK == 48u32
+        && INV_U32 == 4294967295u32
+        && HALF_U32 == 2147483647u32
+        && LOW_BYTE == 255u32
+        && HIGH_U64_SHIFTED == 4611686018427387904u64
+        && U64_DIV_MAX == 9223372036854775807u64
+        && U64_REM_MAX == 5u64
+        && SIGNED_SHR == -4i32
+        && DIV_RES == 8
+        && REM_RES == 3
+        && WRAP_NEG_U32 == 4294967295u32
+        && WRAP_CAST_U8 == 255u8
+        && NOMINAL_PLUS == 259u32
+        && I64_MIN_LIT == I64_MIN_EXPR
+        && match_const_range(20) == 1
+        && match_const_range(15) == 0
+    if mpu_ok && shift_ok {
+        println("CONST_EVAL_KOVA_OK")
+        return 23
+    }
+    println("CONST_EVAL_KOVA_FAIL")
+    1
+}
+"""
+    var m = match mir.AstLowerer.lower_source("const_eval_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("const_eval MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    // Prove emitted MIR holds exact constants (268435456 and 2147483648), NEVER silent 0!
+    let xn_fi = m.find_func("get_xn_bit")
+    assert xn_fi >= 0 && len(m.funcs[xn_fi].blocks) > 0 && len(m.funcs[xn_fi].blocks[0].insts) > 0
+    assert m.funcs[xn_fi].blocks[0].insts[0].imm_int == 268435456
+    let mc_fi = m.find_func("get_mcause_int_bit")
+    assert mc_fi >= 0 && len(m.funcs[mc_fi].blocks) > 0 && len(m.funcs[mc_fi].blocks[0].insts) > 0
+    assert m.funcs[mc_fi].blocks[0].insts[0].imm_int == 2147483648
+    let dumped = m.dump()
+    assert dumped.contains("268435456") && dumped.contains("2147483648")
+    // Verify ShiftTags discriminants evaluated accurately (`1 << 4 == 16`, `(1 << 5) | 1 == 33`)
+    let eidx = m.find_enum("ShiftTags")
+    assert eidx >= 0
+    assert m.enums[eidx].variant_tags[0] == 16
+    assert m.enums[eidx].variant_tags[1] == 33
+
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("const_eval KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("const_eval_mod", kbc)
+    assert rc == 23 && out.contains("CONST_EVAL_KOVA_OK")
+
+    // Fail-closed negative controls: EVERY invalid/unsupported const expr MUST return Err, NEVER silent 0!
+    let bad_cases List[Text] = [
+        "pub const X Int = 10 / 0\npub fn main() Int { X }\n",
+        "pub const X Int = 10 % 0\npub fn main() Int { X }\n",
+        "pub const X UInt32 = 10u32 / 0u32\npub fn main() Int { 0 }\n",
+        "pub const X Int = (-9223372036854775807 - 1) / -1\npub fn main() Int { X }\n",
+        "pub const X Int = (-9223372036854775807 - 1) % -1\npub fn main() Int { X }\n",
+        "pub const X UInt32 = 1u32 << 32u32\npub fn main() Int { 0 }\n",
+        "pub const X UInt32 = 1u32 >> 32u32\npub fn main() Int { 0 }\n",
+        "pub const X Int = 1 << 64\npub fn main() Int { X }\n",
+        "pub const X Int = 1 << -1\npub fn main() Int { X }\n",
+        "pub const X Int = 1 >> -1\npub fn main() Int { X }\n",
+        "pub const X Int = UNDEFINED_CONST | 1\npub fn main() Int { X }\n",
+        "pub pure fn f(a Int) Int { a + 1 }\npub const X Int = f(1)\npub fn main() Int { X }\n",
+        "pub const X UInt32 = (-1).as!(UInt32)\npub fn main() Int { 0 }\n",
+        "pub enum BadDiscr { A = 1 / 0 }\npub fn main() Int { 0 }\n",
+    ]
+    var bi = 0
+    while bi < len(bad_cases) {
+        match mir.AstLowerer.lower_source("bad_const_" ++ text.from_int(bi), bad_cases[bi]) {
+            Ok(_) => {
+                io.println("FAIL-CLOSED VIOLATION: bad const case #" ++ text.from_int(bi) ++ " succeeded!")
+                assert false
+            }
+            Err(msg) => {
+                if !msg.contains("fail-closed") {
+                    io.println("UNEXPECTED ERR on bad const case #" ++ text.from_int(bi) ++ ": " ++ msg)
+                    assert false
+                }
+            }
+        }
+        bi = mir.mir_inc(bi)
+    }
+}

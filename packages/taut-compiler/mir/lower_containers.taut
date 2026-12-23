@@ -159,7 +159,7 @@ impl AstLowerer {
         let rn = self.arena.exprs[ri]
         // `self >= k` / `self > k` / `self <= k` / `self < k`
         if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "self" {
-            let kval = self.try_const_int_expr(rn)
+            let Some(kval) = self.eval_const_int_expr(rn) else { return }
             match en.bin_op {
                 syntax.BinOpKind.BinGe => {
                     has_lo = true
@@ -185,7 +185,7 @@ impl AstLowerer {
                     | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => {}
             }
         } else if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "self" {
-            let kval = self.try_const_int_expr(ln)
+            let Some(kval) = self.eval_const_int_expr(ln) else { return }
             match en.bin_op {
                 syntax.BinOpKind.BinLe => {
                     has_lo = true
@@ -211,55 +211,6 @@ impl AstLowerer {
                     | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => {}
             }
         }
-    }
-
-    pub pure fn try_const_int_expr(self, en syntax.ExprNode) Int {
-        self.try_const_int_expr_d(en, 0)
-    }
-
-    pure fn try_const_int_expr_d(self, en syntax.ExprNode, depth Int) Int {
-        if depth > 12 {
-            return 0
-        }
-        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-            return AstLowerer.parse_int_literal(en.text)
-        }
-        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            let cidx = self.find_const(en.text)
-            if cidx >= 0 && cidx < len(self.consts) {
-                return self.consts[cidx].val
-            }
-            return 0
-        }
-        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-            if en.lhs.is_some() {
-                let sub_i = en.lhs.raw() - 1
-                if sub_i >= 0 && sub_i < len(self.arena.exprs) {
-                    let v = self.try_const_int_expr_d(self.arena.exprs[sub_i], mir_inc(depth))
-                    return wrapping { 0 - v }
-                }
-            }
-        }
-        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.lhs.is_some() && en.rhs.is_some() {
-            let li = en.lhs.raw() - 1
-            let ri = en.rhs.raw() - 1
-            if li >= 0 && li < len(self.arena.exprs) && ri >= 0 && ri < len(self.arena.exprs) {
-                let lv = self.try_const_int_expr_d(self.arena.exprs[li], mir_inc(depth))
-                let rv = self.try_const_int_expr_d(self.arena.exprs[ri], mir_inc(depth))
-                match en.bin_op {
-                    syntax.BinOpKind.BinAdd => { return wrapping { lv + rv } }
-                    syntax.BinOpKind.BinSub => { return wrapping { lv - rv } }
-                    syntax.BinOpKind.BinMul => { return wrapping { lv * rv } }
-                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
-                        | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
-                        | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
-                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
-                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinConcat
-                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => {}
-                }
-            }
-        }
-        0
     }
 
     /// Registers a `type Name = Base [where ...]` (including `@distinct` nominal types with 0-byte erasure).
@@ -1364,6 +1315,9 @@ impl AstLowerer {
         }
         if cb.ty.kind.tag() == MirTypeKind.MtText.tag() {
             return self.emit_const_str(cb.str_val)
+        }
+        if cb.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
+            return self.emit_const_float_lit(cb.str_val)
         }
         if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
             return self.emit_const_bool(cb.val != 0)

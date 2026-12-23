@@ -24,47 +24,6 @@ impl StdShimNeeds {
 }
 
 impl AstLowerer {
-    /// Registers a top-level scalar, boolean, string, or `@embed(...)` static `.rodata` `const`.
-    pub pure fn register_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
-        if self.register_embed_const_decl(d)? {
-            return Ok(true)
-        }
-        if !d.expr.is_some() { return Ok(false) }
-        let eidx = d.expr.raw() - 1
-        if eidx < 0 || eidx >= len(self.arena.exprs) { return Ok(false) }
-        let en = self.arena.exprs[eidx]
-        let is_str = en.kind.tag() == syntax.ExprKind.ExStr.tag() || en.kind.tag() == syntax.ExprKind.ExCStr.tag()
-        let cty = if d.ret_ty.is_some() {
-            self.resolve_type_id(d.ret_ty)
-        } else if is_str {
-            MirType.text_ty()
-        } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
-            MirType.bool_ty()
-        } else if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-            match self.int_literal_type(en.text, d.expr) {
-                Ok(t) => t
-                Err(_) => MirType.int64()
-            }
-        } else {
-            MirType.int64()
-        }
-        let cval = if is_str {
-            0
-        } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
-            if en.text == "true" { 1 } else { 0 }
-        } else {
-            self.try_const_int_expr(en)
-        }
-        self.consts.push(ConstBinding {
-                name = d.name
-                val = cval
-                str_val = if is_str { en.text } else { "" }
-                ty = cty
-                is_embed_blob = false
-        })
-        Ok(true)
-    }
-
     /// Scans top-level `DkImport` declarations to detect which `std.*` runtime shims are required.
     pub pure fn detect_std_shim_needs(self, decls List[syntax.DeclId]) StdShimNeeds {
         var n_io = false

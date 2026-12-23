@@ -259,17 +259,7 @@ impl AstLowerer {
         if idx < 0 || idx >= len(self.arena.exprs) {
             return 0
         }
-        let en = self.arena.exprs[idx]
-        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-            return AstLowerer.parse_int_literal(en.text)
-        }
-        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            return self.eval_alg_const_name(en.text)
-        }
-        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-            return 0 - self.eval_alg_const_expr(en.lhs)
-        }
-        0
+        self.eval_const_int_expr(self.arena.exprs[idx]) ?? 0
     }
 
     pure fn alg_info_of_mir(self, ty MirType) MirAlgInfo {

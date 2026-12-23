@@ -461,3 +461,634 @@ impl AstLowerer {
         Ok(formal_vals)
     }
 }
+
+const MIR_CONST_I64_MIN Int = -9223372036854775807 - 1
+
+record MirConstEvalVal {
+    val           Int
+    bits          Int
+    is_unsigned   Bool
+    is_unsuffixed Bool
+    is_bool       Bool
+}
+
+impl MirConstEvalVal {
+    pure fn make(val Int, bits Int, is_unsigned Bool, is_unsuffixed Bool) MirConstEvalVal {
+        let norm = if bits > 0 && bits < 64 {
+            mir_int_trunc_bits(val, bits, !is_unsigned)
+        } else {
+            val
+        }
+        MirConstEvalVal {
+            val = norm
+            bits = bits
+            is_unsigned = is_unsigned
+            is_unsuffixed = is_unsuffixed
+            is_bool = false
+        }
+    }
+
+    pure fn make_bool(b Bool) MirConstEvalVal {
+        MirConstEvalVal {
+            val = if b { 1 } else { 0 }
+            bits = 64
+            is_unsigned = false
+            is_unsuffixed = false
+            is_bool = true
+        }
+    }
+
+    pure fn with_val(self, v Int) MirConstEvalVal {
+        MirConstEvalVal.make(v, self.bits, self.is_unsigned, self.is_unsuffixed)
+    }
+
+    pure fn min_signed(self) Int {
+        if self.bits == 8 {
+            -128
+        } else if self.bits == 16 {
+            -32768
+        } else if self.bits == 32 {
+            -2147483648
+        } else {
+            MIR_CONST_I64_MIN
+        }
+    }
+
+    pure fn as_u64(self) UInt64 {
+        let masked = if self.bits > 0 && self.bits < 64 {
+            mir_int_trunc_bits(self.val, self.bits, false)
+        } else {
+            self.val
+        }
+        masked.wrapping_as(UInt64)
+    }
+
+    pure fn as_signed(self) Int {
+        if self.bits > 0 && self.bits < 64 {
+            mir_int_trunc_bits(self.val, self.bits, true)
+        } else {
+            self.val
+        }
+    }
+
+    pure fn mir_type(self) MirType {
+        if self.is_bool {
+            return MirType.bool_ty()
+        }
+        if self.bits == 8 {
+            return if self.is_unsigned { MirType.uint8() } else { MirType.int8() }
+        }
+        if self.bits == 16 {
+            return if self.is_unsigned { MirType.uint16() } else { MirType.int16() }
+        }
+        if self.bits == 32 {
+            return if self.is_unsigned { MirType.uint32() } else { MirType.int32() }
+        }
+        if self.is_unsigned { MirType.uint64() } else { MirType.int64() }
+    }
+
+    pure fn combine_bin(a MirConstEvalVal, b MirConstEvalVal) MirConstEvalVal {
+        if a.is_unsuffixed && !b.is_unsuffixed {
+            return MirConstEvalVal.make(0, b.bits, b.is_unsigned, false)
+        }
+        if !a.is_unsuffixed && b.is_unsuffixed {
+            return MirConstEvalVal.make(0, a.bits, a.is_unsigned, false)
+        }
+        let bits = if a.bits >= b.bits { a.bits } else { b.bits }
+        let is_uns = a.is_unsigned || b.is_unsigned
+        MirConstEvalVal.make(0, bits, is_uns, a.is_unsuffixed && b.is_unsuffixed)
+    }
+}
+
+impl AstLowerer {
+    pure fn const_int_suffix_info(self, suf Text) Option[(Int, Bool, Bool)] {
+        if suf.is_empty() { return Some((64, false, true)) }
+        if suf.match("i8" | "wi8" | "si8") { return Some((8, false, false)) }
+        if suf.match("u8" | "wu8" | "su8") { return Some((8, true, false)) }
+        if suf.match("i16" | "wi16" | "si16") { return Some((16, false, false)) }
+        if suf.match("u16" | "wu16" | "su16") { return Some((16, true, false)) }
+        if suf.match("i32" | "wi32" | "si32") { return Some((32, false, false)) }
+        if suf.match("u32" | "wu32" | "su32") { return Some((32, true, false)) }
+        if suf.match("i64" | "wi64" | "si64" | "wint" | "sint") { return Some((64, false, false)) }
+        if suf.match("u64" | "wu64" | "su64") { return Some((64, true, false)) }
+        if suf.match("isize" | "wisize" | "sisize") { return Some((self.ptr_bits, false, false)) }
+        if suf.match("usize" | "wusize" | "susize") { return Some((self.ptr_bits, true, false)) }
+        None
+    }
+
+    pure fn const_val_from_binding(self, cidx Int) Option[MirConstEvalVal] {
+        if cidx < 0 || cidx >= len(self.consts) {
+            return None
+        }
+        let cb = self.consts[cidx]
+        if cb.is_embed_blob {
+            return None
+        }
+        if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
+            return Some(MirConstEvalVal.make_bool(cb.val != 0))
+        }
+        if !cb.ty.kind.is_int() {
+            return None
+        }
+        let bits = cb.ty.kind.int_bits()
+        if bits <= 0 {
+            return None
+        }
+        Some(MirConstEvalVal.make(cb.val, bits, cb.ty.kind.is_unsigned_int(), false))
+    }
+
+    pure fn eval_const_single_stmt_expr(
+        self,
+        stmts List[syntax.StmtId],
+        depth Int,
+        in_wrap Bool
+    ) Option[MirConstEvalVal] {
+        if len(stmts) != 1 || !stmts[0].is_some() {
+            return None
+        }
+        let sidx = stmts[0].raw() - 1
+        if sidx < 0 || sidx >= len(self.arena.stmts) {
+            return None
+        }
+        let st = self.arena.stmts[sidx]
+        if st.kind.tag() != syntax.StmtKind.StExpr.tag() || !st.expr.is_some() {
+            return None
+        }
+        let eidx = st.expr.raw() - 1
+        if eidx < 0 || eidx >= len(self.arena.exprs) {
+            return None
+        }
+        self.eval_const_int_val_d(self.arena.exprs[eidx], mir_inc(depth), in_wrap)
+    }
+
+    pure fn eval_const_int_cast(self, sv MirConstEvalVal, en syntax.ExprNode) Option[MirConstEvalVal] {
+        if en.text == ".as?" || en.flag {
+            return None
+        }
+        let dst_ty = self.resolve_type_id(en.ty)
+        if dst_ty.kind.tag() == MirTypeKind.MtBool.tag() {
+            return Some(MirConstEvalVal.make_bool(sv.val != 0))
+        }
+        if !dst_ty.kind.is_int() {
+            return None
+        }
+        let dbits = dst_ty.kind.int_bits()
+        let duns = dst_ty.kind.is_unsigned_int()
+        if en.text == ".as!" {
+            if !sv.is_unsigned && duns {
+                let s = sv.as_signed()
+                if s < 0 || (dbits < 64 && s > dst_ty.kind.int_max_i64()) {
+                    return None
+                }
+            } else if sv.is_unsigned && duns {
+                if dbits < sv.bits && sv.as_u64() > dst_ty.kind.int_max_i64().wrapping_as(UInt64) {
+                    return None
+                }
+            } else if sv.is_unsigned && !duns {
+                if dbits <= sv.bits && sv.as_u64() > dst_ty.kind.int_max_i64().wrapping_as(UInt64) {
+                    return None
+                }
+            } else if dbits < sv.bits {
+                let s = sv.as_signed()
+                if s < dst_ty.kind.int_min_i64() || s > dst_ty.kind.int_max_i64() {
+                    return None
+                }
+            }
+        }
+        Some(MirConstEvalVal.make(sv.val, dbits, duns, false))
+    }
+
+    pure fn eval_const_int_bin(self, en syntax.ExprNode, depth Int, in_wrap Bool) Option[MirConstEvalVal] {
+        if !en.lhs.is_some() || !en.rhs.is_some() {
+            return None
+        }
+        let li = en.lhs.raw() - 1
+        let ri = en.rhs.raw() - 1
+        if li < 0 || li >= len(self.arena.exprs) || ri < 0 || ri >= len(self.arena.exprs) {
+            return None
+        }
+        let Some(lv) = self.eval_const_int_val_d(self.arena.exprs[li], mir_inc(depth), in_wrap) else {
+            return None
+        }
+        let Some(rv) = self.eval_const_int_val_d(self.arena.exprs[ri], mir_inc(depth), in_wrap) else {
+            return None
+        }
+        let comb = MirConstEvalVal.combine_bin(lv, rv)
+        match en.bin_op {
+            syntax.BinOpKind.BinAdd => Some(comb.with_val(wrapping { lv.val + rv.val }))
+            syntax.BinOpKind.BinSub => Some(comb.with_val(wrapping { lv.val - rv.val }))
+            syntax.BinOpKind.BinMul => Some(comb.with_val(wrapping { lv.val * rv.val }))
+            syntax.BinOpKind.BinDiv => {
+                if comb.is_unsigned {
+                    let ua = comb.with_val(lv.val).as_u64()
+                    let ub = comb.with_val(rv.val).as_u64()
+                    if ub == 0u64 { return None }
+                    return Some(comb.with_val((ua / ub).wrapping_as(Int)))
+                }
+                let sa = comb.with_val(lv.val).as_signed()
+                let sb = comb.with_val(rv.val).as_signed()
+                if sb == 0 || (sa == comb.min_signed() && sb == -1) { return None }
+                Some(comb.with_val(wrapping { sa / sb }))
+            }
+            syntax.BinOpKind.BinRem => {
+                if comb.is_unsigned {
+                    let ua = comb.with_val(lv.val).as_u64()
+                    let ub = comb.with_val(rv.val).as_u64()
+                    if ub == 0u64 { return None }
+                    return Some(comb.with_val((ua % ub).wrapping_as(Int)))
+                }
+                let sa = comb.with_val(lv.val).as_signed()
+                let sb = comb.with_val(rv.val).as_signed()
+                if sb == 0 || (sa == comb.min_signed() && sb == -1) { return None }
+                Some(comb.with_val(wrapping { sa % sb }))
+            }
+            syntax.BinOpKind.BinBitOr => Some(comb.with_val(lv.val | rv.val))
+            syntax.BinOpKind.BinBitXor => Some(comb.with_val(lv.val ^ rv.val))
+            syntax.BinOpKind.BinBitAnd => Some(comb.with_val(lv.val & rv.val))
+            syntax.BinOpKind.BinShl => {
+                let w = lv.bits
+                if w <= 0 || w > 64 || rv.val < 0 || rv.val >= w { return None }
+                Some(lv.with_val(wrapping { lv.val << rv.val }))
+            }
+            syntax.BinOpKind.BinShr => {
+                let w = lv.bits
+                if w <= 0 || w > 64 || rv.val < 0 || rv.val >= w { return None }
+                if lv.is_unsigned {
+                    let ua = lv.as_u64()
+                    let ush = rv.val.wrapping_as(UInt64)
+                    return Some(lv.with_val((wrapping { ua >> ush }).wrapping_as(Int)))
+                }
+                let sa = lv.as_signed()
+                Some(lv.with_val(wrapping { sa >> rv.val }))
+            }
+            syntax.BinOpKind.BinEq => Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).val == comb.with_val(rv.val).val))
+            syntax.BinOpKind.BinNe => Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).val != comb.with_val(rv.val).val))
+            syntax.BinOpKind.BinLt => {
+                if comb.is_unsigned {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_u64() < comb.with_val(rv.val).as_u64()))
+                } else {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_signed() < comb.with_val(rv.val).as_signed()))
+                }
+            }
+            syntax.BinOpKind.BinLe => {
+                if comb.is_unsigned {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_u64() <= comb.with_val(rv.val).as_u64()))
+                } else {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_signed() <= comb.with_val(rv.val).as_signed()))
+                }
+            }
+            syntax.BinOpKind.BinGt => {
+                if comb.is_unsigned {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_u64() > comb.with_val(rv.val).as_u64()))
+                } else {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_signed() > comb.with_val(rv.val).as_signed()))
+                }
+            }
+            syntax.BinOpKind.BinGe => {
+                if comb.is_unsigned {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_u64() >= comb.with_val(rv.val).as_u64()))
+                } else {
+                    Some(MirConstEvalVal.make_bool(comb.with_val(lv.val).as_signed() >= comb.with_val(rv.val).as_signed()))
+                }
+            }
+            syntax.BinOpKind.BinAnd => Some(MirConstEvalVal.make_bool(lv.val != 0 && rv.val != 0))
+            syntax.BinOpKind.BinOr => Some(MirConstEvalVal.make_bool(lv.val != 0 || rv.val != 0))
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul => None
+        }
+    }
+
+    pure fn eval_const_int_val_d(self, en syntax.ExprNode, depth Int, in_wrap Bool) Option[MirConstEvalVal] {
+        if depth > 64 {
+            return None
+        }
+        match en.kind {
+            syntax.ExprKind.ExInt => {
+                let (_, suf) = AstLowerer.split_int_literal_suffix(en.text)
+                let Some((bits, is_uns, is_unsuf)) = self.const_int_suffix_info(suf) else { return None }
+                match AstLowerer.parse_int_literal_bits(en.text) {
+                    Ok(v) => Some(MirConstEvalVal.make(v, bits, is_uns, is_unsuf))
+                    Err(_) => None
+                }
+            }
+            syntax.ExprKind.ExBool => Some(MirConstEvalVal.make_bool(en.text == "true"))
+            syntax.ExprKind.ExIdent => {
+                if self.find_local(en.text) >= 0 {
+                    return None
+                }
+                match self.const_val_from_binding(self.find_const(en.text)) {
+                    Some(v) => Some(v)
+                    None => match en.text.rfind(".") {
+                        Some(di) => {
+                            let suf_i = mir_inc(di)
+                            if suf_i < en.text.len() {
+                                self.const_val_from_binding(self.find_const(en.text[suf_i..en.text.len()]))
+                            } else {
+                                None
+                            }
+                        }
+                        None => None
+                    }
+                }
+            }
+            syntax.ExprKind.ExField => {
+                if !en.lhs.is_some() { return None }
+                let lidx = en.lhs.raw() - 1
+                if lidx < 0 || lidx >= len(self.arena.exprs) { return None }
+                let ln = self.arena.exprs[lidx]
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && ln.text != "self"
+                    && self.find_local(ln.text) < 0
+                    && self.module.find_enum(ln.text) < 0
+                    && self.module.find_record(ln.text) < 0 {
+                    return self.const_val_from_binding(self.find_const(en.text))
+                }
+                None
+            }
+            syntax.ExprKind.ExUnary => {
+                if !en.lhs.is_some() { return None }
+                let sub_i = en.lhs.raw() - 1
+                if sub_i < 0 || sub_i >= len(self.arena.exprs) { return None }
+                let sub_n = self.arena.exprs[sub_i]
+                match en.un_op {
+                    syntax.UnOpKind.UnNeg => {
+                        if sub_n.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                            let (_, suf) = AstLowerer.split_int_literal_suffix(sub_n.text)
+                            let Some((bits, is_uns, is_unsuf)) = self.const_int_suffix_info(suf) else { return None }
+                            if is_uns {
+                                let Ok(mag) = AstLowerer.parse_int_literal_bits(sub_n.text) else { return None }
+                                if mag == 0 {
+                                    return Some(MirConstEvalVal.make(0, bits, true, is_unsuf))
+                                }
+                                if in_wrap {
+                                    return Some(MirConstEvalVal.make(wrapping { 0 - mag }, bits, true, is_unsuf))
+                                }
+                                return None
+                            }
+                            return match AstLowerer.parse_int_literal_bits("-" ++ sub_n.text) {
+                                Ok(nv) => Some(MirConstEvalVal.make(nv, bits, false, is_unsuf))
+                                Err(_) => None
+                            }
+                        }
+                        let Some(sv) = self.eval_const_int_val_d(sub_n, mir_inc(depth), in_wrap) else { return None }
+                        if sv.is_unsigned {
+                            if sv.val == 0 { return Some(sv) }
+                            return if in_wrap { Some(sv.with_val(wrapping { 0 - sv.val })) } else { None }
+                        }
+                        if sv.val == sv.min_signed() && !in_wrap { return None }
+                        Some(sv.with_val(wrapping { 0 - sv.val }))
+                    }
+                    syntax.UnOpKind.UnBitNot => {
+                        let Some(sv) = self.eval_const_int_val_d(sub_n, mir_inc(depth), in_wrap) else { return None }
+                        Some(sv.with_val(~sv.val))
+                    }
+                    syntax.UnOpKind.UnNot => {
+                        let Some(sv) = self.eval_const_int_val_d(sub_n, mir_inc(depth), in_wrap) else { return None }
+                        Some(MirConstEvalVal.make_bool(sv.val == 0))
+                    }
+                    syntax.UnOpKind.UnAwait => None
+                }
+            }
+            syntax.ExprKind.ExBinary => self.eval_const_int_bin(en, depth, in_wrap)
+            syntax.ExprKind.ExCast => {
+                if !en.lhs.is_some() { return None }
+                let lidx = en.lhs.raw() - 1
+                if lidx < 0 || lidx >= len(self.arena.exprs) { return None }
+                let Some(sv) = self.eval_const_int_val_d(self.arena.exprs[lidx], mir_inc(depth), in_wrap) else {
+                    return None
+                }
+                self.eval_const_int_cast(sv, en)
+            }
+            syntax.ExprKind.ExWrapping => self.eval_const_single_stmt_expr(en.stmts, depth, true)
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe => self.eval_const_single_stmt_expr(en.stmts, depth, in_wrap)
+            syntax.ExprKind.ExComptime => {
+                if en.text != "comptime" { return None }
+                if len(en.stmts) == 1 {
+                    return self.eval_const_single_stmt_expr(en.stmts, depth, in_wrap)
+                }
+                if len(en.stmts) == 0 && en.lhs.is_some() {
+                    let lidx = en.lhs.raw() - 1
+                    if lidx >= 0 && lidx < len(self.arena.exprs) {
+                        return self.eval_const_int_val_d(self.arena.exprs[lidx], mir_inc(depth), in_wrap)
+                    }
+                }
+                None
+            }
+            syntax.ExprKind.ExMethodCall => {
+                if !en.lhs.is_some() { return None }
+                let lidx = en.lhs.raw() - 1
+                if lidx < 0 || lidx >= len(self.arena.exprs) { return None }
+                let ln = self.arena.exprs[lidx]
+                if en.text == "from" && len(en.args) == 1 && ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let didx = self.module.find_distinct(ln.text)
+                    if didx >= 0 && didx < len(self.module.distincts) {
+                        let bty = self.module.distincts[didx].base_ty
+                        if bty.kind.is_int() && en.args[0].is_some() {
+                            let aidx = en.args[0].raw() - 1
+                            if aidx >= 0 && aidx < len(self.arena.exprs) {
+                                let Some(av) = self.eval_const_int_val_d(self.arena.exprs[aidx], mir_inc(depth), in_wrap) else {
+                                    return None
+                                }
+                                return Some(MirConstEvalVal.make(av.val, bty.kind.int_bits(), bty.kind.is_unsigned_int(), false))
+                            }
+                        }
+                    }
+                }
+                if en.text == "raw" && len(en.args) == 0 {
+                    return self.eval_const_int_val_d(ln, mir_inc(depth), in_wrap)
+                }
+                if en.text == "tag" && len(en.args) == 0 {
+                    if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.lhs.is_some() {
+                        let e_lidx = ln.lhs.raw() - 1
+                        if e_lidx >= 0 && e_lidx < len(self.arena.exprs)
+                            && self.arena.exprs[e_lidx].kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            let (ei, vi) = self.find_enum_variant(self.arena.exprs[e_lidx].text, ln.text)
+                            if ei >= 0 && ei < len(self.module.enums) && vi >= 0
+                                && vi < len(self.module.enums[ei].variant_tags) {
+                                return Some(MirConstEvalVal.make(self.module.enums[ei].variant_tags[vi], 64, false, false))
+                            }
+                        }
+                    } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        let (ei, vi) = self.find_enum_variant("", ln.text)
+                        if ei >= 0 && ei < len(self.module.enums) && vi >= 0
+                            && vi < len(self.module.enums[ei].variant_tags) {
+                            return Some(MirConstEvalVal.make(self.module.enums[ei].variant_tags[vi], 64, false, false))
+                        }
+                    }
+                }
+                None
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => None
+        }
+    }
+
+    /// Evaluates a compile-time constant integer (or boolean) expression fail-closed (`None` on unsupported/invalid).
+    pub pure fn eval_const_int_expr(self, en syntax.ExprNode) Option[Int] {
+        match self.eval_const_int_val_d(en, 0, self.in_wrapping) {
+            Some(v) => Some(v.val)
+            None => None
+        }
+    }
+
+    /// Compatibility wrapper returning `0` on `None`; fail-closed callers MUST use `eval_const_int_expr`.
+    pub pure fn try_const_int_expr(self, en syntax.ExprNode) Int {
+        self.eval_const_int_expr(en) ?? 0
+    }
+
+    pure fn eval_const_text_expr_d(self, en syntax.ExprNode, depth Int) Option[Text] {
+        if depth > 64 {
+            return None
+        }
+        if en.kind.tag() == syntax.ExprKind.ExStr.tag() || en.kind.tag() == syntax.ExprKind.ExCStr.tag() {
+            return Some(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let cidx = self.find_const(en.text)
+            if cidx >= 0 && cidx < len(self.consts) && !self.consts[cidx].is_embed_blob
+                && self.consts[cidx].ty.kind.tag() == MirTypeKind.MtText.tag() {
+                return Some(self.consts[cidx].str_val)
+            }
+            return None
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.tag() == syntax.BinOpKind.BinConcat.tag()
+            && en.lhs.is_some() && en.rhs.is_some() {
+            let li = en.lhs.raw() - 1
+            let ri = en.rhs.raw() - 1
+            if li >= 0 && li < len(self.arena.exprs) && ri >= 0 && ri < len(self.arena.exprs) {
+                let Some(ls) = self.eval_const_text_expr_d(self.arena.exprs[li], mir_inc(depth)) else { return None }
+                let Some(rs) = self.eval_const_text_expr_d(self.arena.exprs[ri], mir_inc(depth)) else { return None }
+                return Some(ls ++ rs)
+            }
+        }
+        None
+    }
+
+    pure fn eval_const_float_lit_text(self, en syntax.ExprNode) Option[Text] {
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            return Some(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
+            && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
+            && en.lhs.is_some() {
+            let lidx = en.lhs.raw() - 1
+            if lidx >= 0 && lidx < len(self.arena.exprs)
+                && self.arena.exprs[lidx].kind.tag() == syntax.ExprKind.ExFloat.tag() {
+                return Some("-" ++ self.arena.exprs[lidx].text)
+            }
+        }
+        None
+    }
+
+    /// Registers a top-level scalar, boolean, float, string, or `@embed(...)` static `.rodata` `const` fail-closed.
+    pub pure fn register_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
+        if self.register_embed_const_decl(d)? {
+            return Ok(true)
+        }
+        if !d.expr.is_some() { return Ok(false) }
+        let eidx = d.expr.raw() - 1
+        if eidx < 0 || eidx >= len(self.arena.exprs) { return Ok(false) }
+        let en = self.arena.exprs[eidx]
+        let has_ret_ty = d.ret_ty.is_some()
+        var is_array_ty = false
+        if has_ret_ty {
+            let rtidx = d.ret_ty.raw() - 1
+            if rtidx >= 0 && rtidx < len(self.arena.types) {
+                is_array_ty = self.arena.types[rtidx].kind.tag() == syntax.TypeKind.TyArray.tag()
+            }
+        }
+        let explicit_ty = if has_ret_ty { self.resolve_type_id(d.ret_ty) } else { MirType.unit() }
+        // Non-scalar aggregate/container `const`s (e.g. `List`/`[T; N]`/record/tuple/enum) are not representable
+        // as scalar `ConstBinding`; skip without pushing a bogus `0` so any reference fails closed at use site.
+        if is_array_ty
+            || en.kind.match(
+            syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExTuple
+        )
+            || (has_ret_ty
+            && explicit_ty.kind.match(
+                MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+                | MirTypeKind.MtTuple | MirTypeKind.MtUnit | MirTypeKind.MtPtr
+        )) {
+            return Ok(false)
+        }
+        match self.eval_const_text_expr_d(en, 0) {
+            Some(sv) => {
+                let cty = if has_ret_ty { explicit_ty } else { MirType.text_ty() }
+                self.consts.push(ConstBinding {
+                        name = d.name
+                        val = 0
+                        str_val = sv
+                        ty = cty
+                        is_embed_blob = false
+                })
+                return Ok(true)
+            }
+            None => {
+                if has_ret_ty && explicit_ty.kind.tag() == MirTypeKind.MtText.tag() {
+                    return Err("MIR lower fail-closed: unsupported non-constant Text expression in `const " ++ d.name ++ "`")
+                }
+            }
+        }
+        match self.eval_const_float_lit_text(en) {
+            Some(fv_txt) => {
+                let is_f32 = fv_txt.ends_with("f32") || fv_txt.ends_with("F32")
+                let cty = if has_ret_ty { explicit_ty } else if is_f32 { MirType.float32() } else { MirType.float64() }
+                self.consts.push(ConstBinding {
+                        name = d.name
+                        val = 0
+                        str_val = fv_txt
+                        ty = cty
+                        is_embed_blob = false
+                })
+                return Ok(true)
+            }
+            None => {
+                if has_ret_ty && explicit_ty.kind.tag() == MirTypeKind.MtFloat.tag() {
+                    return Err("MIR lower fail-closed: unsupported non-constant Float expression in `const " ++ d.name ++ "`")
+                }
+            }
+        }
+        let Some(cv) = self.eval_const_int_val_d(en, 0, self.in_wrapping) else {
+            return Err("MIR lower fail-closed: unsupported or invalid constant expression in `const " ++ d.name ++ "`")
+        }
+        let cty = if has_ret_ty {
+            explicit_ty
+        } else if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            match self.int_literal_type(en.text, d.expr) {
+                Ok(t) => t
+                Err(_) => cv.mir_type()
+            }
+        } else {
+            cv.mir_type()
+        }
+        let cval = if cty.kind.tag() == MirTypeKind.MtBool.tag() {
+            if cv.val != 0 { 1 } else { 0 }
+        } else if cty.kind.is_int() {
+            let bits = cty.kind.int_bits()
+            if bits > 0 && bits < 64 {
+                mir_int_trunc_bits(cv.val, bits, cty.kind.is_signed_int())
+            } else {
+                cv.val
+            }
+        } else {
+            cv.val
+        }
+        self.consts.push(ConstBinding {
+                name = d.name
+                val = cval
+                str_val = ""
+                ty = cty
+                is_embed_blob = false
+        })
+        Ok(true)
+    }
+}

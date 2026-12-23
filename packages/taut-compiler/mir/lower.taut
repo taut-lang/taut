@@ -1002,7 +1002,10 @@ impl AstLowerer {
                                 if v.discr.is_some() {
                                     let didx = v.discr.raw() - 1
                                     if didx >= 0 && didx < len(self.arena.exprs) {
-                                        tag_val = self.try_const_int_expr(self.arena.exprs[didx])
+                                        let Some(tv) = self.eval_const_int_expr(self.arena.exprs[didx]) else {
+                                            return Err("MIR lower fail-closed: invalid enum discriminant on `" ++ d.name ++ "." ++ v.name ++ "`")
+                                        }
+                                        tag_val = tv
                                     }
                                 }
                                 vtags.push(tag_val)
