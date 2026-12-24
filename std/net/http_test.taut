@@ -1760,3 +1760,38 @@ fn http_wire_direct_monomorphized_handler_zero_alloc_and_delay() {
     stop.store(1, sync.ORDER_SEQ_CST)
     assert srv.join() >= 5
 }
+
+@test
+fn http_wire_rfc9110_rfc9112_compliance_edge_cases() {
+    // 1. RFC 9110 §5.6.7 IMF-fixdate formatting & dated HEAD/OPTIONS/Text/Bytes writers
+    assert http_format_imf_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+    assert http_format_imf_date(1798165560) == "Fri, 25 Dec 2026 02:26:00 GMT"
+    var out = bytes_new(256)
+    http_wire_write_head_dated_into(out, 200, "text/plain", 7, "Thu, 01 Jan 1970 00:00:00 GMT", true)
+    assert out.to_text().contains("Date: Thu, 01 Jan 1970 00:00:00 GMT\r\nContent-Length: 7\r\n")
+    out = bytes_clear(out)
+    http_wire_write_options_dated_into(out, "GET, HEAD, POST, OPTIONS", "Thu, 01 Jan 1970 00:00:00 GMT", true)
+    assert out.to_text().contains("Allow: GET, HEAD, POST, OPTIONS\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\n")
+
+    // 2. RFC 9112 §3.2.2 absolute-form target + Host matching & mismatch rejection
+    var req = HttpWireRequest.empty()
+    var cb Option[Bytes] = None
+    let abs_ok = Bytes.from_text("GET http://127.0.0.1:8080/spec/headers HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n")
+    let r_abs_ok = parse_http_wire_into_range(abs_ok, 0, abs_ok.len(), 8192, req, cb)
+    assert r_abs_ok == abs_ok.len()
+    assert req.path_eq(abs_ok, "/spec/headers")
+    assert req.method_eq(abs_ok, "GET")
+
+    let abs_bad = Bytes.from_text("GET http://evil.example.com/spec HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n")
+    assert parse_http_wire_into_range(abs_bad, 0, abs_bad.len(), 8192, req, cb) == -3
+
+    // 3. Non-ASCII byte (>= 127) in URL rejected (400)
+    let bad_url = Bytes.from_text("GET /café HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    assert parse_http_wire_into_range(bad_url, 0, bad_url.len(), 8192, req, cb) == -3
+
+    // 4. RFC 9110 §10.1.1 Expect: 100-continue (-5) & unknown Expect (-4 -> 417)
+    let exp100 = Bytes.from_text("POST /spec HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+    assert parse_http_wire_into_range(exp100, 0, exp100.len(), 8192, req, cb) == -5
+    let exp_bad = Bytes.from_text("POST /spec HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nExpect: bogus-token\r\n\r\n")
+    assert parse_http_wire_into_range(exp_bad, 0, exp_bad.len(), 8192, req, cb) == -4
+}

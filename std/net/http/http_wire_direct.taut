@@ -9,6 +9,167 @@
 import std.os.net as os_net
 import std.sync
 import std.net.reactor
+import std.time as time
+
+/// Formats a Unix timestamp (seconds) as an RFC 9110 §5.6.7 IMF-fixdate string
+/// (e.g. `"Thu, 25 Dec 2026 02:26:00 GMT"`).
+pub pure fn http_format_imf_date(unix_secs Int) Text {
+    let dt = time.unix_secs_to_datetime(unix_secs)
+    let dow = match dt.weekday() {
+        0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed", 4 => "Thu", 5 => "Fri", _ => "Sat"
+    }
+    let mon = match dt.month {
+        1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun"
+        7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec"
+    }
+    let d2 = if dt.day < 10 { f"0{dt.day}" } else { f"{dt.day}" }
+    let h2 = if dt.hour < 10 { f"0{dt.hour}" } else { f"{dt.hour}" }
+    let m2 = if dt.minute < 10 { f"0{dt.minute}" } else { f"{dt.minute}" }
+    let s2 = if dt.second < 10 { f"0{dt.second}" } else { f"{dt.second}" }
+    f"{dow}, {d2} {mon} {dt.year} {h2}:{m2}:{s2} GMT"
+}
+
+/// Appends an HTTP/1.1 `HEAD` response (headers + `Content-Length`, zero body bytes) directly into `out`.
+pub pure fn http_wire_write_head_into(
+    inout out Bytes,
+    status Int,
+    content_type Text,
+    content_len Int,
+    keep_alive Bool
+) {
+    http_wire_write_head_dated_into(out, status, content_type, content_len, "", keep_alive)
+}
+
+/// Appends an HTTP/1.1 `HEAD` response with an optional RFC 9110 `Date` header value into `out`.
+pub pure fn http_wire_write_head_dated_into(
+    inout out Bytes,
+    status Int,
+    content_type Text,
+    content_len Int,
+    imf_date Text,
+    keep_alive Bool
+) {
+    if status == 200 {
+        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+    } else {
+        out = bytes_push_text(out, "HTTP/1.1 ")
+        http_bytes_push_int_into(out, status)
+        out = bytes_push_text(out, " ")
+        out = bytes_push_text(out, http_status_reason(status))
+        out = bytes_push_text(out, "\r\nContent-Type: ")
+    }
+    out = bytes_push_text(out, content_type)
+    if len(imf_date) > 0 {
+        out = bytes_push_text(out, "\r\nDate: ")
+        out = bytes_push_text(out, imf_date)
+    }
+    out = bytes_push_text(out, "\r\nContent-Length: ")
+    http_bytes_push_int_into(out, if content_len < 0 { 0 } else { content_len })
+    if keep_alive {
+        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+    } else {
+        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+    }
+}
+
+/// Appends an HTTP/1.1 `200 OK` `OPTIONS` response with an `Allow` header directly into `out`.
+pub pure fn http_wire_write_options_into(
+    inout out Bytes,
+    allow Text,
+    keep_alive Bool
+) {
+    http_wire_write_options_dated_into(out, allow, "", keep_alive)
+}
+
+/// Appends an HTTP/1.1 `200 OK` `OPTIONS` response with `Allow` + optional `Date` header into `out`.
+pub pure fn http_wire_write_options_dated_into(
+    inout out Bytes,
+    allow Text,
+    imf_date Text,
+    keep_alive Bool
+) {
+    out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nAllow: ")
+    out = bytes_push_text(out, allow)
+    if len(imf_date) > 0 {
+        out = bytes_push_text(out, "\r\nDate: ")
+        out = bytes_push_text(out, imf_date)
+    }
+    if keep_alive {
+        out = bytes_push_text(out, "\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")
+    } else {
+        out = bytes_push_text(out, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+}
+
+/// Appends an HTTP/1.1 response with `Text` body and optional RFC 9110 `Date` header into `out`.
+pub pure fn http_wire_write_text_dated_into(
+    inout out Bytes,
+    status Int,
+    content_type Text,
+    body Text,
+    imf_date Text,
+    keep_alive Bool
+) {
+    if status == 200 {
+        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+    } else {
+        out = bytes_push_text(out, "HTTP/1.1 ")
+        http_bytes_push_int_into(out, status)
+        out = bytes_push_text(out, " ")
+        out = bytes_push_text(out, http_status_reason(status))
+        out = bytes_push_text(out, "\r\nContent-Type: ")
+    }
+    out = bytes_push_text(out, content_type)
+    if len(imf_date) > 0 {
+        out = bytes_push_text(out, "\r\nDate: ")
+        out = bytes_push_text(out, imf_date)
+    }
+    out = bytes_push_text(out, "\r\nContent-Length: ")
+    http_bytes_push_int_into(out, len(body))
+    if keep_alive {
+        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+    } else {
+        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+    }
+    if len(body) > 0 {
+        out = bytes_push_text(out, body)
+    }
+}
+
+/// Appends an HTTP/1.1 response with raw `Bytes` body and optional RFC 9110 `Date` header into `out`.
+pub pure fn http_wire_write_bytes_dated_into(
+    inout out Bytes,
+    status Int,
+    content_type Text,
+    body Bytes,
+    imf_date Text,
+    keep_alive Bool
+) {
+    if status == 200 {
+        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+    } else {
+        out = bytes_push_text(out, "HTTP/1.1 ")
+        http_bytes_push_int_into(out, status)
+        out = bytes_push_text(out, " ")
+        out = bytes_push_text(out, http_status_reason(status))
+        out = bytes_push_text(out, "\r\nContent-Type: ")
+    }
+    out = bytes_push_text(out, content_type)
+    if len(imf_date) > 0 {
+        out = bytes_push_text(out, "\r\nDate: ")
+        out = bytes_push_text(out, imf_date)
+    }
+    out = bytes_push_text(out, "\r\nContent-Length: ")
+    http_bytes_push_int_into(out, body.len())
+    if keep_alive {
+        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+    } else {
+        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+    }
+    if body.len() > 0 {
+        out = bytes_append(out, body)
+    }
+}
 
 const HTTP_WIRE_DIRECT_RX_CAP Int = 16384
 
@@ -173,6 +334,17 @@ fn http_wire_direct_drain[H HttpWireHandler](
                 }
             }
         } else if next_off == -1 {
+            draining = false
+        } else if next_off == -5 {
+            // RFC 9110 §10.1.1 Expect: 100-continue — send interim 100 Continue while awaiting body
+            out_batch = bytes_push_text(out_batch, "HTTP/1.1 100 Continue\r\n\r\n")
+            draining = false
+        } else if next_off == -4 {
+            out_batch = bytes_push_text(
+                out_batch,
+                "HTTP/1.1 417 Expectation Failed\r\nContent-Length: 18\r\nConnection: close\r\n\r\nexpectation failed"
+            )
+            batch_close = true
             draining = false
         } else if next_off == -2 {
             out_batch = bytes_push_text(
