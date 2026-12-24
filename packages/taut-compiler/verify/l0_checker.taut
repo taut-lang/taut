@@ -55,8 +55,10 @@ pub record L0Verifier {
     pub active_var_elems      List[Text]
     pub active_var_tids       List[SemTypeId]
     pub active_fn_inouts      List[FnParamInoutEntry]
-    pub active_tparam_names   List[Text]
-    pub active_tparam_bounds  List[Text]
+    pub active_tparam_names     List[Text]
+    pub active_tparam_bounds    List[Text]
+    pub enclosing_tparam_names  List[Text]
+    pub enclosing_tparam_bounds List[Text]
     pub active_where_recs     List[Text]
     pub active_where_prefixes List[Text]
     pub active_where_exprs    List[syntax.ExprId]
@@ -150,6 +152,8 @@ impl L0Verifier {
             active_fn_inouts = []
             active_tparam_names = []
             active_tparam_bounds = []
+            enclosing_tparam_names = []
+            enclosing_tparam_bounds = []
             active_where_recs = []
             active_where_prefixes = []
             active_where_exprs = []
@@ -520,6 +524,16 @@ impl L0Verifier {
                         }
                         DkImpl => {
                             self.active_self_ty = d.name
+                            self.enclosing_tparam_names = []
+                            self.enclosing_tparam_bounds = []
+                            var eti = 0
+                            while eti < len(d.type_params) {
+                                let tp = d.type_params[eti]
+                                self.enclosing_tparam_names.push(tp)
+                                let rb = extract_decl_tparam_bound(d, tp)
+                                self.enclosing_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(rb))
+                                eti = v_inc(eti)
+                            }
                             var mi = 0
                             while mi < len(d.methods) {
                                 match arena_get_decl(arena, d.methods[mi]) {
@@ -532,6 +546,8 @@ impl L0Verifier {
                                 }
                                 mi = v_inc(mi)
                             }
+                            self.enclosing_tparam_names = []
+                            self.enclosing_tparam_bounds = []
                             self.active_self_ty = ""
                         }
                         DkImport | DkRecord | DkEnum | DkUnion | DkTrait | DkTypeAlias | DkConst | DkStaticVar
@@ -573,6 +589,13 @@ impl L0Verifier {
         self.active_fn_inouts = []
         self.active_tparam_names = []
         self.active_tparam_bounds = []
+        self.trait_state.assumed_preds = []
+        var egi = 0
+        while egi < len(self.enclosing_tparam_names) && egi < len(self.enclosing_tparam_bounds) {
+            self.active_tparam_names.push(self.enclosing_tparam_names[egi])
+            self.active_tparam_bounds.push(self.enclosing_tparam_bounds[egi])
+            egi = v_inc(egi)
+        }
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
@@ -580,9 +603,11 @@ impl L0Verifier {
         var tpi = 0
         while tpi < len(d.type_params) {
             let tp = d.type_params[tpi]
-            self.active_tparam_names.push(tp)
-            let raw_b = extract_decl_tparam_bound(d, tp)
-            self.active_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(raw_b))
+            if !list_has_text(self.active_tparam_names, tp) {
+                self.active_tparam_names.push(tp)
+                let raw_b = extract_decl_tparam_bound(d, tp)
+                self.active_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(raw_b))
+            }
             tpi = v_inc(tpi)
         }
         var int_params List[Text] = []
@@ -663,8 +688,8 @@ impl L0Verifier {
             } else if raw_ty_name == "Finite" || raw_ty_name == "UnitInterval" || pty.kind.is_float_scalar()
                 || float_ag_oblig_for_ast_type(arena, p.ty, types, 0).active {
                 self.seed_param_float_facts(arena, p.name, p.ty, pty, types, env)
-            } else if list_has_text(d.type_params, raw_ty_name) {
-                let bounds_txt = extract_decl_tparam_bound(d, raw_ty_name)
+            } else if list_has_text(self.active_tparam_names, raw_ty_name) {
+                let bounds_txt = self.lookup_active_tparam_bounds(raw_ty_name)
                 if self.trait_state.registry.bounds_have_law_kind(bounds_txt, TraitLawKind.TlNonNeg) {
                     piv = piv.intersect(Interval.non_neg())
                     int_params.push(p.name)
@@ -715,7 +740,11 @@ impl L0Verifier {
                 || (p_under.is_empty() && pty.kind.match(TyKind.TyInt | TyKind.TyInt64))
             let p_is_int_arr = pty.kind.tag() == TyKind.TyBytes.tag()
                 || (p_is_list && is_scalar_int_type_head(p_resolved_elem, types))
-            let p_is_non_int = pty.kind.is_float_scalar() || list_has_text(self.active_non_refl, p.name)
+            let p_is_non_int = pty.kind.is_float_scalar()
+                || list_has_text(self.active_non_refl, p.name)
+                || list_has_text(self.active_finite_vars, p.name)
+                || raw_ty_name.match("Finite" | "UnitInterval")
+                || (!p_is_int && list_has_text(self.active_tparam_names, raw_ty_name) && !list_has_text(int_params, p.name))
             env.record_var_type_tags(p.name, p_is_int, p_is_i64, p_is_int_arr, p_is_non_int)
             self.seed_param_inline_where(arena, p, all_params, env)
             if p.where_expr.is_some() { self.active_param_wheres.push((p.name, p.where_expr)) }

@@ -88,20 +88,23 @@ impl L0Verifier {
                 )
             }
         }
-        // Snapshot unmutated caller argument keys BEFORE frame invalidation!
+        // Snapshot caller argument keys BEFORE frame invalidation!
+        // `arg_keys` tracks unmutated args for general postconditions; `span_arg_keys` additionally
+        // tracks `inout` `MutSpan` arguments whose `.len` field is structurally preserved across calls.
         var arg_keys List[Text] = []
+        var span_arg_keys List[Text] = []
         var arg_inouts List[Bool] = []
         var aki = 0
         while aki < len(ord_args) {
             let pidx = wrapping { off + aki }
             let is_io = pidx >= 0 && pidx < len(tms.param_inout) && tms.param_inout[pidx]
             arg_inouts.push(is_io)
-            let k = if !is_io {
-                expr_arr_key_in_env(arena, ord_args[aki], env) ?? ""
-            } else {
-                ""
-            }
+            let raw_k = expr_arr_key_in_env(arena, ord_args[aki], env) ?? ""
+            let k = if !is_io { raw_k } else { "" }
             arg_keys.push(k)
+            let p_is_span = pidx >= 0 && pidx < len(tms.param_tys)
+                && strip_type_mod_prefix(types.get(tms.param_tys[pidx]).name).match("MutSpan" | "Span")
+            span_arg_keys.push(if !is_io || p_is_span { raw_k } else { "" })
             aki = v_inc(aki)
         }
         let recv_key = if tms.has_self && !tms.is_inout_self {
@@ -150,6 +153,10 @@ impl L0Verifier {
         self.trait_state.last_call_rels_eid = syntax.ExprId.none()
         self.trait_state.last_call_rels = []
         self.trait_state.last_call_le_lens = []
+        self.trait_state.last_ok_eid = syntax.ExprId.none()
+        self.trait_state.last_ok_iv = Interval.top()
+        self.trait_state.last_ok_rels = []
+        self.trait_state.last_ok_le_lens = []
         if len(tms.clauses) == 0 {
             return Some(ret_iv)
         }
@@ -193,6 +200,10 @@ impl L0Verifier {
             }
             ep_i = v_inc(ep_i)
         }
+        var ok_iv = Interval.top()
+        var ok_rels List[RelDiffBound] = []
+        var ok_le_lens List[Text] = []
+        var has_ok_contract = false
         var ci = 0
         while ci < len(tms.clauses) {
             let cid = tms.clauses[ci]
@@ -202,13 +213,70 @@ impl L0Verifier {
                 self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
             }
             if is_ens {
-                refine_env_from_cond_subst(arena, cid, true, [], [], ens_pnames, [], ens_env, 0)
-                let riv = ens_env.get("result")
-                if !riv.empty {
-                    ret_iv = ret_iv.intersect(riv)
+                // Support `ensures match result { Ok(n) => P, Err(_) => true }` (e.g., `Reader.read`)
+                match extract_result_ok_ensures_arm(arena, cid) {
+                    Some((ok_var, ok_body)) => {
+                        var work_arena = arena
+                        let sub_body = if ok_var != "result" {
+                            clone_expr_subst(work_arena, ok_body, [ok_var], ["result"], 0)
+                        } else {
+                            ok_body
+                        }
+                        var ok_env = ens_env.clone_env()
+                        ok_env.set("result", Interval.top())
+                        ok_env.record_var_type_tags("result", true, true, false, false)
+                        refine_env_from_cond_subst(work_arena, sub_body, true, [], [], ens_pnames, [], ok_env, 0)
+                        let oiv = ok_env.get("result")
+                        if !oiv.empty {
+                            ok_iv = ok_iv.intersect(oiv)
+                            has_ok_contract = true
+                        }
+                        var ori = 0
+                        while ori < len(ok_env.rel_le) {
+                            let r = ok_env.rel_le[ori]
+                            let ml = map_trait_ensures_key(r.lhs, recv_key, tms.param_names, off, span_arg_keys)
+                            let mr = map_trait_ensures_key(r.rhs, recv_key, tms.param_names, off, span_arg_keys)
+                            if !ml.is_empty() && !mr.is_empty() && (ml == "$call_res" || mr == "$call_res") {
+                                ok_rels.push(RelDiffBound { lhs = ml, rhs = mr, max_diff = r.max_diff })
+                                has_ok_contract = true
+                            }
+                            ori = v_inc(ori)
+                        }
+                        var olli = 0
+                        while olli < len(ok_env.le_len) {
+                            let lb = ok_env.le_len[olli]
+                            if lb.idx_var == "result" {
+                                let ma = map_trait_ensures_key(
+                                    lb.arr_var,
+                                    recv_key,
+                                    tms.param_names,
+                                    off,
+                                    span_arg_keys
+                                )
+                                if !ma.is_empty() && ma != "$call_res" {
+                                    ok_le_lens.push(ma)
+                                    has_ok_contract = true
+                                }
+                            }
+                            olli = v_inc(olli)
+                        }
+                    }
+                    None => {
+                        refine_env_from_cond_subst(arena, cid, true, [], [], ens_pnames, [], ens_env, 0)
+                        let riv = ens_env.get("result")
+                        if !riv.empty {
+                            ret_iv = ret_iv.intersect(riv)
+                        }
+                    }
                 }
             }
             ci = v_inc(ci)
+        }
+        if has_ok_contract && eid.is_some() {
+            self.trait_state.last_ok_eid = eid
+            self.trait_state.last_ok_iv = ok_iv
+            self.trait_state.last_ok_rels = ok_rels
+            self.trait_state.last_ok_le_lens = ok_le_lens
         }
         // Project relational `ens_env.rel_le` involving `"result"` back onto unmutated caller args!
         var out_rels List[RelDiffBound] = []
@@ -387,6 +455,33 @@ impl L0Verifier {
                         None => {}
                     }
                 }
+                if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+                    // Fail closed if a trait method on a non-reflexive type param returns `Self` or Float!
+                    var tpi = 0
+                    while tpi < len(self.active_tparam_names) && tpi < len(self.active_tparam_bounds) {
+                        let tp = self.active_tparam_names[tpi]
+                        let tpb = self.active_tparam_bounds[tpi]
+                        if !self.trait_state.registry.bounds_have_law_kind(tpb, TraitLawKind.TlEqRefl) {
+                            let recv_is_tp = self.expr_may_be_non_reflexive(arena, en.lhs, env, v_inc(depth))
+                                || expr_is_ident_named(arena, en.lhs, tp)
+                            if recv_is_tp {
+                                match self.trait_state.registry.find_method_for_bounds(tpb, en.text) {
+                                    Some(tms) => if tms.ret_ast_ty.is_some() {
+                                        let ridx = tms.ret_ast_ty.raw() - 1
+                                        if ridx >= 0 && ridx < len(arena.types) {
+                                            let rn = arena.types[ridx].name
+                                            if rn == "Self" || rn == tp || rn.match("Float" | "Float32" | "Float64") {
+                                                return true
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        tpi = v_inc(tpi)
+                    }
+                }
                 if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
                     && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
                     return self.expr_may_be_non_reflexive(arena, en.lhs, env, v_inc(depth))
@@ -438,6 +533,7 @@ impl L0Verifier {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExFloat.tag() { return true }
                 if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    if list_has_text(env.ext.int_scalar_vars, en.text) { return false }
                     if env.ext.floats.get_fmt(en.text).is_some() { return true }
                     let vty = self.lookup_active_var_ty(en.text)
                     return vty.match(
@@ -487,11 +583,38 @@ impl L0Verifier {
         ord_args List[syntax.ExprId],
         env L0Env
     ) Bool {
-        if len(ord_args) != 2 || len(fs.param_names) != 2 || len(fs.clauses) == 0 {
+        if len(fs.clauses) == 0
+            || !list_has_text(self.verified_ensures_fns, callee_name)
+            || list_has_text(self.failed_ensures_fns, callee_name) {
             return false
         }
-        if !list_has_text(self.verified_ensures_fns, callee_name)
-            || list_has_text(self.failed_ensures_fns, callee_name) {
+        if len(ord_args) == 4 && len(fs.param_names) == 4 {
+            if !expr_struct_eq_pure(arena, ord_args[0], ord_args[2], env, 0)
+                || !expr_struct_eq_pure(arena, ord_args[1], ord_args[3], env, 0) {
+                return false
+            }
+            let ak = expr_arr_key(arena, ord_args[1]) ?? ""
+            if ak.is_empty() || !list_has_text(env.ext.int_elem_arrs, ak) {
+                return false
+            }
+            var ci = 0
+            while ci < len(fs.clauses) {
+                if self.classify_clause(arena, fs.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
+                    && expr_is_zero_iff_signed_seq_eq(
+                    arena,
+                    fs.clauses[ci],
+                    fs.param_names[0],
+                    fs.param_names[1],
+                    fs.param_names[2],
+                    fs.param_names[3]
+                ) {
+                    return true
+                }
+                ci = v_inc(ci)
+            }
+            return false
+        }
+        if len(ord_args) != 2 || len(fs.param_names) != 2 {
             return false
         }
         if !expr_struct_eq_pure(arena, ord_args[0], ord_args[1], env, 0) {
@@ -545,6 +668,39 @@ impl L0Verifier {
             Some(AtomicCheckRes.refuted("reflexive `x.eq(x)` cannot be false"))
         }
     }
+}
+
+pure fn extract_result_ok_ensures_arm(arena syntax.AstArena, cid syntax.ExprId) Option[(Text, syntax.ExprId)] {
+    let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExMatch.tag()
+        || !expr_is_ident_named(arena, en.lhs, "result")
+        || len(en.arms) == 0 {
+        return None
+    }
+    var ai = 0
+    while ai < len(en.arms) {
+        let arm = en.arms[ai]
+        if !arm.guard.is_some() {
+            match arena_get_pat(arena, arm.pat) {
+                Some(pat) => if pat.kind.tag() == syntax.PatKind.PatVariant.tag()
+                    && len(pat.sub_pats) == 1 {
+                    let sv = scope_pat_short_variant(pat.name)
+                    if sv == "Ok" || sv == "Some" {
+                        match arena_get_pat(arena, pat.sub_pats[0]) {
+                            Some(sp) => if sp.kind.tag() == syntax.PatKind.PatIdent.tag()
+                                && !sp.name.is_empty() {
+                                return Some((sp.name, arm.body))
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        ai = v_inc(ai)
+    }
+    None
 }
 
 pure fn map_trait_ensures_key(
@@ -766,6 +922,9 @@ pub pure fn cmp_zero_is_symmetric(
 ) Bool {
     if len(cmp_md.params) != 2 || len(cmp_md.body) == 0 {
         return false
+    }
+    if cmp_body_is_verified_signed_lex_call(arena, cmp_md, types, verified_ensures, failed_ensures) {
+        return true
     }
     let p0 = cmp_md.params[0].name
     let p1 = cmp_md.params[1].name

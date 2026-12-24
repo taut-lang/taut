@@ -330,3 +330,143 @@ pub pure fn client_ok(x Float64, y Float32, u UnitInterval[Float64]) Finite[Floa
         i = d_inc(i)
     }
 }
+
+@test
+fn test_trait_law_chain_cross_module_idem_subread_and_negatives() {
+    // Library A defines:
+    //   - `pub trait Key: Eq {}` (zero whitelist)
+    //   - `pub trait Idem` with general user `@verify.law` (`x.op().op() == x.op()`, NO `Eq`!) + `pub trait SubIdem: Idem {}`
+    //   - `pub trait BoundedRead` + `pub trait SubRead: BoundedRead {}`
+    //   - `pub trait MyReader` with `Result[Int, IoErr]` `ensures match result { Ok(n) => ..., Err(_) => true }` + `pub trait SubReader: MyReader {}`
+    //   - Verified concrete impls (`ClampBit`, `FastBounded`)
+    let lib_a_src = """
+pub trait Key: Eq {}
+
+pub trait Idem {
+    pure fn op(self) Self
+
+    @verify.law
+    pure fn law_idem(x Self) Bool {
+        x.op().op() == x.op()
+    }
+}
+
+pub trait SubIdem: Idem {}
+
+pub record ClampBit { pub v Int }
+
+impl Idem for ClampBit {
+    pub pure fn op(self) ClampBit {
+        let hidden_secret = 4242
+        discard hidden_secret
+        if self.v > 0 { ClampBit { v = 1 } } else { ClampBit { v = 0 } }
+    }
+}
+
+impl SubIdem for ClampBit {}
+
+pub trait BoundedRead {
+    fn read_some(self, max Int) Int
+        requires max >= 0
+        ensures result >= 0 && result <= max
+}
+
+pub trait SubRead: BoundedRead {}
+
+pub record IoErr { pub code Int }
+pub record MutSpan[T] { pub len NonNegative[Int] }
+
+pub trait MyReader {
+    fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoErr]
+        ensures match result {
+            Ok(n) => n >= 0 && n <= dst.len
+            Err(_) => true
+        }
+}
+
+pub trait SubReader: MyReader {}
+"""
+    let rep_a = match SigEmitter.emit_verified_source("lib_a.taut", lib_a_src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "emit_verified_source lib_a failed: " ++ e)
+            return
+        }
+    }
+    let sig_a = rep_a.sig_text
+    testing.assert_true(!sig_a.contains("hidden_secret"), ".taut.sig MUST strip ClampBit.op body")
+    testing.assert_true(sig_a.contains("pub trait SubIdem: Idem"), ".taut.sig MUST preserve SubIdem: Idem")
+    testing.assert_true(sig_a.contains("law_idem"), ".taut.sig MUST preserve law_idem")
+    testing.assert_true(sig_a.contains("x.op().op() == x.op()"), ".taut.sig MUST preserve law_idem body")
+    testing.assert_true(sig_a.contains("pub trait SubRead: BoundedRead"), ".taut.sig MUST preserve SubRead: BoundedRead")
+    testing.assert_true(sig_a.contains("pub trait SubReader: MyReader"), ".taut.sig MUST preserve SubReader: MyReader")
+    testing.assert_true(sig_a.contains("Idem:ClampBit"), ".taut.sig MUST carry verified Idem:ClampBit witness")
+
+    // Verify lossless parse roundtrip of `lib_a.taut.sig`
+    match SigEmitter.parse_sig(sig_a) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "parse_sig(lib_a.taut.sig) failed: " ++ e) }
+    }
+
+    // Independently compiled Library B sees ONLY `lib_a.taut.sig`!
+    let lib_b_ok = """
+pub fn check_key[T Key](x T) Bool
+    ensures result == true
+{
+    x == x
+}
+
+pub fn check_key_trans[T Key](a T, b T, c T) Bool
+    requires a == b && b == c
+    ensures result == true
+{
+    a == c
+}
+
+pub fn apply_twice[T SubIdem](x T) Bool
+    ensures result == true
+{
+    x.op().op() == x.op()
+}
+
+pub fn use_subread[R SubRead](r R, max Int) Int
+    requires max >= 0
+    ensures result >= 0 && result <= max
+{
+    let n = r.read_some(max)
+    assert n >= 0 && n <= max
+    n
+}
+
+pub fn read_step[R SubReader](inout r R, inout buf MutSpan[UInt8]) Result[Int, IoErr] {
+    let n = r.read(buf)?
+    assert n >= 0 && n <= buf.len
+    Ok(n)
+}
+"""
+    let r_b = SigEmitter.check_caller_against_sig(sig_a, lib_b_ok)
+    let bmsg = if len(r_b.diagnostics) > 0 { r_b.diagnostics[0].message } else { "" }
+    testing.assert_true(r_b.ok && r_b.all_clauses_proved(), "Library B against ONLY lib_a.taut.sig MUST pass: " ++ bmsg)
+
+    // Cross-module negative controls against `lib_a.taut.sig`
+    let bad_idem_b = """
+pub record BadIdemB { pub v Int }
+impl Idem for BadIdemB {
+    pub pure fn op(self) BadIdemB {
+        BadIdemB { v = self.v + 1 }
+    }
+}
+"""
+    let rb1 = SigEmitter.check_caller_against_sig(sig_a, bad_idem_b)
+    testing.assert_true(!rb1.ok, "cross-module impl Idem for BadIdemB MUST be rejected against lib_a.taut.sig")
+    testing.assert_true(SigEmitter.emit_verified_source("bad_idem.taut", lib_a_src ++ "\n" ++ bad_idem_b).is_err(), "emit_verified_source MUST reject BadIdemB")
+
+    let bad_rd_b = """
+pub record BadReaderB {}
+impl BoundedRead for BadReaderB {
+    fn read_some(self, max Int) Int { max + 1 }
+}
+"""
+    let rb2 = SigEmitter.check_caller_against_sig(sig_a, bad_rd_b)
+    testing.assert_true(!rb2.ok && rb2.has_code(tv.DiagCode.E0414), "cross-module BrokenReader MUST be rejected against lib_a.taut.sig")
+}

@@ -78,6 +78,10 @@ impl ops.Eq for IoError {}
 /// Reads up to `dst.len()` bytes into `dst`, returning the number of bytes read (`0` indicates EOF).
 pub trait Reader {
     fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError]
+        ensures match result {
+        Ok(n) => n >= 0 && n <= dst.len
+        Err(_) => true
+    }
 }
 
 /// Portable byte-stream writer trait (zero-copy, Tier-0 / `@mem.no_heap`-compatible).

@@ -398,6 +398,9 @@ impl io.Reader for TcpIo {
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
         }
+        if n > cap {
+            return Err(io.IoError.InvalidInput("taut_net_read_ptr returned byte count exceeding buffer length"))
+        }
         Ok(n)
     }
 }
@@ -745,6 +748,9 @@ impl io.Reader for UnixIo {
         }
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        if n > cap {
+            return Err(io.IoError.InvalidInput("taut_net_read_ptr returned byte count exceeding buffer length"))
         }
         Ok(n)
     }

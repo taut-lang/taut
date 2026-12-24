@@ -264,6 +264,8 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
             }
             None => {}
         }
+    } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+        return env.check_rel_diff_pair_ne(dp)
     }
     None
 }
@@ -1243,7 +1245,7 @@ impl L0Verifier {
         }
         match self.verify_float_contract_pred(arena, eid, polarity, cur_env, ret_eid, allow_result, types) { Some(fr) => { return fr }, None => {} }
         match self.verify_bool_result_eq_lit(arena, eid, polarity, cur_env, ret_eid, allow_result, types, depth) { Some(br) => { return br }, None => {} }
-        match self.verify_trait_eq_method_refl(arena, eid, polarity, cur_env) { Some(tr) => { return tr }, None => {} }
+        match self.verify_via_trait_laws(arena, eid, polarity, cur_env, types, depth) { Some(tr) => { return tr }, None => {} }
         // Pure Bool predicate calls (`bv_valid_width`), `forall` range quantifiers, & biconditionals
         match self.verify_bool_bicond_or_pred_call(
             arena,
@@ -1352,6 +1354,11 @@ impl L0Verifier {
                         arena, en.lhs, en.rhs, cur_env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
                     )
                     if df.status.tag() == ClauseStatus.Proved.tag() { return df }
+                } else {
+                    match verify_lex_exists_and_bool_eq_pred(arena, eid, polarity, cur_env) {
+                        Some(lr) => if lr.status.tag() == ClauseStatus.Proved.tag() { return lr }
+                        None => {}
+                    }
                 }
                 return direct
             }

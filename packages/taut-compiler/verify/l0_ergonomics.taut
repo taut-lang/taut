@@ -821,6 +821,23 @@ impl L0Verifier {
     ) Interval {
         if en.lhs.is_some() {
             discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+            if self.trait_state.last_ok_eid.is_some()
+                && self.trait_state.last_ok_eid.raw() == en.lhs.raw() {
+                if (len(self.trait_state.last_ok_rels) > 0 || len(self.trait_state.last_ok_le_lens) > 0)
+                    && eid.is_some() {
+                    self.trait_state.last_call_rels_eid = eid
+                    self.trait_state.last_call_rels = self.trait_state.last_ok_rels
+                    self.trait_state.last_call_le_lens = self.trait_state.last_ok_le_lens
+                }
+                let ok_iv = self.trait_state.last_ok_iv
+                let pay_tid = self.resolve_opt_res_payload_ty(arena, en.lhs, false, types)
+                let pay_iv = if pay_tid.raw() > 0 {
+                    self.initial_interval_for_ty(types.get(pay_tid), types)
+                } else {
+                    Interval.top()
+                }
+                return ok_iv.intersect(pay_iv)
+            }
             match arena_get_expr(arena, en.lhs) {
                 Some(ln) => {
                     if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "None" {

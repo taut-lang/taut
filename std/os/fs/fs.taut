@@ -362,6 +362,9 @@ impl io.Reader for FileIo {
         if n < 0 {
             return Err(io.IoError.Other("file read failed"))
         }
+        if n > cap {
+            return Err(io.IoError.InvalidInput("taut_sys_fs_read_ptr returned byte count exceeding buffer length"))
+        }
         Ok(n)
     }
 }

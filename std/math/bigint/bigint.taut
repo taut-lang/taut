@@ -64,6 +64,43 @@ pure fn bigint_mag_cmp(a List[Int], b List[Int]) Int
     0
 }
 
+pure fn bigint_cmp_raw(a_neg Bool, a_limbs List[Int], b_neg Bool, b_limbs List[Int]) Int
+    ensures result >= -1 && result <= 1
+    ensures (result == 0) == ((len(a_limbs) == 0 && len(b_limbs) == 0) || (a_neg == b_neg && len(a_limbs) == len(b_limbs) && forall k in 0..len(a_limbs) { a_limbs[k] == b_limbs[k] }))
+    ensures (result < 0) == (!(len(a_limbs) == 0 && len(b_limbs) == 0) && ((a_neg && !b_neg) || (a_neg == b_neg && ((!a_neg && (len(a_limbs) < len(b_limbs) || (len(a_limbs) == len(b_limbs) && exists k in 0..len(a_limbs) { a_limbs[k] < b_limbs[k] && forall j in (k + 1)..len(a_limbs) { a_limbs[j] == b_limbs[j] } }))) || (a_neg && (len(a_limbs) > len(b_limbs) || (len(a_limbs) == len(b_limbs) && exists k in 0..len(a_limbs) { a_limbs[k] > b_limbs[k] && forall j in (k + 1)..len(a_limbs) { a_limbs[j] == b_limbs[j] } })))))))
+{
+    if len(a_limbs) == 0 && len(b_limbs) == 0 {
+        return 0
+    }
+    let la = len(a_limbs)
+    let lb = len(b_limbs)
+    if a_neg != b_neg {
+        return if a_neg { -1 } else { 1 }
+    }
+    if la < lb {
+        return if a_neg { 1 } else { -1 }
+    }
+    if la > lb {
+        return if a_neg { -1 } else { 1 }
+    }
+    var i = la - 1
+    while i >= 0
+        invariant -1 <= i && i < la
+        invariant forall k in (i + 1)..la { a_limbs[k] == b_limbs[k] }
+    {
+        let av = a_limbs[i]
+        let bv = b_limbs[i]
+        if av < bv {
+            return if a_neg { 1 } else { -1 }
+        }
+        if av > bv {
+            return if a_neg { -1 } else { 1 }
+        }
+        i -= 1
+    }
+    0
+}
+
 pure fn bigint_mag_add(a List[Int], b List[Int]) List[Int] {
     let la = len(a)
     let lb = len(b)
@@ -355,17 +392,7 @@ impl BigInt {
     }
 
     pub pure fn cmp(self, other BigInt) Int {
-        let a_zero = len(self.limbs) == 0
-        let b_zero = len(other.limbs) == 0
-        if a_zero && b_zero {
-            return 0
-        }
-        if self.neg != other.neg {
-            return if self.neg { -1 } else { 1 }
-        }
-        let mc = bigint_mag_cmp(self.limbs, other.limbs)
-        let sign = if self.neg { -1 } else { 1 }
-        sign * mc
+        bigint_cmp_raw(self.neg, self.limbs, other.neg, other.limbs)
     }
 
     pub pure fn eq(self, other BigInt) Bool {

@@ -2833,4 +2833,14 @@ def float_fact_join_finite (a_fin : Bool) (b_fin : Bool) : Bool :=
 def float_fact_join_non_nan (a_fin : Bool) (a_nn : Bool) (b_fin : Bool) (b_nn : Bool) : Bool :=
   (a_fin || a_nn) && (b_fin || b_nn)
 
+-- Wave L1 Trait Law Chain Decision Kernels (`trait_laws.taut`)
+def trait_law_witness_valid (has_cycle : Bool) (contracts_ok : Bool) (laws_proved : Int) (laws_checked : Int) : Bool :=
+  (!has_cycle) && contracts_ok && (laws_checked >= 0) && (laws_proved == laws_checked)
+
+def trait_sig_witness_gate_ok (sig_present : Bool) (hash_ok : Bool) (witness_verified : Bool) (has_cycle : Bool) : Bool :=
+  sig_present && hash_ok && witness_verified && (!has_cycle)
+
+def trait_impl_subtyping_ok (req_contravariant : Bool) (ens_covariant : Bool) (all_laws_proved : Bool) : Bool :=
+  req_contravariant && ens_covariant && all_laws_proved
+
 end main

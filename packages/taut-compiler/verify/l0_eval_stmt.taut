@@ -21,6 +21,7 @@ impl L0Verifier {
         let saved_var_tys = self.active_var_tys
         let saved_var_elems = self.active_var_elems
         let saved_var_tids = self.active_var_tids
+        let saved_non_refl = self.active_non_refl
         var last_iv = Interval.top()
         var ret_join = Interval.bottom()
         var i = 0
@@ -838,6 +839,7 @@ impl L0Verifier {
             self.active_var_tys = saved_var_tys
             self.active_var_elems = saved_var_elems
             self.active_var_tids = saved_var_tids
+            self.active_non_refl = saved_non_refl
         }
         if !ret_join.empty {
             ret_join.join(last_iv)

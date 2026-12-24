@@ -411,3 +411,408 @@ pub pure fn bad_zero_div_zero() Bool
     let r_nan = PureVerifier.check_source(bad_nan_div, false)
     testing.assert_true(!r_nan.ok && r_nan.clauses_refuted >= 1, "0.0 / 0.0 (NaN) MUST be refuted for nan_v == nan_v")
 }
+
+@test
+pub fn test_trait_law_chain_custom_idem_ord_hash_and_bounded_read() {
+    // 1. General user-defined law (`Idem` + `SubIdem: Idem`) — ZERO hardcoding to `Eq`!
+    let idem_ok = """
+pub trait Idem {
+    pure fn op(self) Self
+
+    @verify.law
+    pure fn law_idem(x Self) Bool {
+        x.op().op() == x.op()
+    }
+}
+
+pub trait SubIdem: Idem {}
+
+pub fn apply_twice[T SubIdem](x T) Bool
+    ensures result == true
+{
+    x.op().op() == x.op()
+}
+
+pub record ClampBit {
+    pub v Int
+}
+
+impl Idem for ClampBit {
+    pub pure fn op(self) ClampBit {
+        if self.v > 0 { ClampBit { v = 1 } } else { ClampBit { v = 0 } }
+    }
+}
+
+impl SubIdem for ClampBit {}
+"""
+    let r_idem = PureVerifier.check_source(idem_ok, false)
+    let imsg = if len(r_idem.diagnostics) > 0 { r_idem.diagnostics[0].message } else { "" }
+    testing.assert_true(r_idem.ok && r_idem.all_clauses_proved(), "Idem/SubIdem generic caller & ClampBit impl MUST pass: " ++ imsg)
+    testing.assert_true(r_idem.hir.trait_laws.has_verified_impl("Idem", "ClampBit"), "ClampBit must have verified Idem witness")
+    testing.assert_true(r_idem.hir.trait_laws.has_verified_impl("SubIdem", "ClampBit"), "ClampBit must have verified SubIdem witness")
+
+    // 2. Eq (refl, sym, trans), Ord (cmp_eq, trans), and Hash (hash_eq) — both impl proofs & generic reuse!
+    let alg_ok = """
+pub trait Key: Eq {}
+pub trait HashKey: Key + Hash {}
+
+pub fn key_sym[T Key](a T, b T) Bool
+    requires a == b
+    ensures result == true
+{
+    b == a
+}
+
+pub fn key_sym_if[T Key](a T, b T) Bool
+    ensures result == true
+{
+    if a == b { b == a } else { true }
+}
+
+pub fn key_trans[T Key](a T, b T, c T) Bool
+    requires a == b && b == c
+    ensures result == true
+{
+    a == c
+}
+
+pub fn ord_cmp_implies_eq[T Ord](a T, b T) Bool
+    requires a.cmp(b) == 0
+    ensures result == true
+{
+    a == b
+}
+
+pub fn ord_eq_implies_cmp[T Ord](a T, b T) Bool
+    requires a == b
+    ensures result == true
+{
+    a.cmp(b) == 0
+}
+
+pub fn ord_trans[T Ord](a T, b T, c T) Bool
+    requires a.cmp(b) <= 0 && b.cmp(c) <= 0
+    ensures result == true
+{
+    a.cmp(c) <= 0
+}
+
+pub fn hash_congruence[K HashKey](a K, b K) Bool
+    requires a == b
+    ensures result == true
+{
+    a.hash() == b.hash()
+}
+
+pub fn hash_congruence_if[K Eq + Hash](a K, b K) Bool
+    ensures result == true
+{
+    if a == b { a.hash() == b.hash() } else { true }
+}
+
+pub record GoodOrd {
+    pub v Int
+}
+
+impl Eq for GoodOrd {
+    pub pure fn eq(self, other GoodOrd) Bool {
+        self.v == other.v
+    }
+}
+
+impl Ord for GoodOrd {
+    pub pure fn cmp(self, other GoodOrd) Int {
+        if self.v < other.v { -1 } else if self.v > other.v { 1 } else { 0 }
+    }
+}
+
+pub record GoodHash {
+    pub id   Int
+    pub meta Int
+}
+
+impl Eq for GoodHash {
+    pub pure fn eq(self, other GoodHash) Bool {
+        self.id == other.id
+    }
+}
+
+impl Hash for GoodHash {
+    pub pure fn hash(self) NonNegative[Int] {
+        if self.id < 0 { 0 } else { self.id }
+    }
+}
+"""
+    let r_alg = PureVerifier.check_source(alg_ok, false)
+    let amsg = if len(r_alg.diagnostics) > 0 { r_alg.diagnostics[0].message } else { "" }
+    testing.assert_true(r_alg.ok && r_alg.all_clauses_proved(), "Eq/Ord/Hash generic laws & concrete impls MUST pass: " ++ amsg)
+    testing.assert_true(r_alg.hir.trait_laws.has_verified_impl("Ord", "GoodOrd"), "GoodOrd must have verified Ord witness")
+    testing.assert_true(r_alg.hir.trait_laws.has_verified_impl("Hash", "GoodHash"), "GoodHash must have verified Hash witness")
+
+    // 3. Trait method contract inheritance (`BoundedRead` -> `SubRead` AND `Result`-returning `Reader.read` -> `SubReader`)
+    let read_ok = """
+pub trait BoundedRead {
+    fn read_some(self, max Int) Int
+        requires max >= 0
+        ensures result >= 0 && result <= max
+}
+
+pub trait SubRead: BoundedRead {}
+
+pub fn use_subread[R SubRead](r R, max Int) Int
+    requires max >= 0
+    ensures result >= 0 && result <= max
+{
+    let n = r.read_some(max)
+    assert n >= 0 && n <= max
+    n
+}
+
+pub record IoErr { pub code Int }
+pub record MutSpan[T] { pub len NonNegative[Int] }
+
+pub trait MyReader {
+    fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoErr]
+        ensures match result {
+            Ok(n) => n >= 0 && n <= dst.len
+            Err(_) => true
+        }
+}
+
+pub trait SubReader: MyReader {}
+
+pub fn read_step[R SubReader](inout r R, inout buf MutSpan[UInt8]) Result[Int, IoErr] {
+    let n = r.read(buf)?
+    assert n >= 0 && n <= buf.len
+    Ok(n)
+}
+"""
+    let r_rd = PureVerifier.check_source(read_ok, false)
+    let rmsg = if len(r_rd.diagnostics) > 0 { r_rd.diagnostics[0].message } else { "" }
+    testing.assert_true(r_rd.ok && r_rd.all_clauses_proved(), "BoundedRead/SubRead and Result Reader/SubReader MUST pass: " ++ rmsg)
+}
+
+@test
+pub fn test_trait_law_chain_mandatory_negative_controls() {
+    // NC1: `trait BadKey: PartialEq` -> `[T BadKey]` asserting `x == x` REJECTED!
+    let nc_bad_key = """
+pub trait BadKey: PartialEq {}
+pub fn bad_key_refl[T BadKey](x T) Bool
+    ensures result == true
+{
+    x == x
+}
+"""
+    let r1 = PureVerifier.check_source(nc_bad_key, false)
+    testing.assert_true(!r1.ok && r1.clauses_refuted >= 1, "NC1: trait BadKey: PartialEq MUST reject x == x")
+
+    // NC2: `[T PartialEq + BadOp]` asserting `x.op() == x.op()`, `let y = x.op(); y == y`, and `let y = x; y == y` REJECTED!
+    let nc_bad_op = """
+pub trait BadOp {
+    pure fn op(self) Self
+}
+pub fn bad_op_refl[T PartialEq + BadOp](x T) Bool
+    ensures result == true
+{
+    x.op() == x.op()
+}
+"""
+    let r2 = PureVerifier.check_source(nc_bad_op, false)
+    testing.assert_true(!r2.ok, "NC2a: [T PartialEq + BadOp] MUST reject x.op() == x.op()")
+
+    let nc_bad_let_op = """
+pub trait BadOp {
+    pure fn op(self) Self
+}
+pub fn bad_let_op_refl[T PartialEq + BadOp](x T) Bool
+    ensures result == true
+{
+    let y = x.op()
+    y == y
+}
+"""
+    let r2b = PureVerifier.check_source(nc_bad_let_op, false)
+    testing.assert_true(!r2b.ok && r2b.clauses_refuted >= 1, "NC2b: [T PartialEq + BadOp] MUST reject let y = x.op(); y == y")
+
+    let nc_bad_let_copy = """
+pub fn bad_let_copy_refl[T PartialEq](x T) Bool
+    ensures result == true
+{
+    let y = x
+    y == y
+}
+"""
+    let r2c = PureVerifier.check_source(nc_bad_let_copy, false)
+    testing.assert_true(!r2c.ok && r2c.clauses_refuted >= 1, "NC2c: [T PartialEq] MUST reject let y = x; y == y")
+
+    // NC3: `impl Idem for BrokenIdem` (`op(x) = x.v + 1`) -> REJECTED at impl site!
+    let nc_broken_idem = """
+pub trait Idem {
+    pure fn op(self) Self
+
+    @verify.law
+    pure fn law_idem(x Self) Bool {
+        x.op().op() == x.op()
+    }
+}
+pub record BrokenIdem { pub v Int }
+impl Idem for BrokenIdem {
+    pub pure fn op(self) BrokenIdem {
+        BrokenIdem { v = self.v + 1 }
+    }
+}
+"""
+    let r3 = PureVerifier.check_source(nc_broken_idem, false)
+    testing.assert_true(!r3.ok && (r3.has_code(DiagCode.E0414) || r3.has_code(DiagCode.E0411)), "NC3: BrokenIdem MUST be rejected at impl site")
+    testing.assert_true(!r3.hir.trait_laws.has_verified_impl("Idem", "BrokenIdem"), "NC3: BrokenIdem MUST NOT record verified witness")
+
+    // NC4: Non-transitive `impl Eq for TolEq` (`abs(self.v - other.v) <= 1`) -> REJECTED at impl site!
+    let nc_tol_eq = """
+pub record TolEq { pub v Int }
+impl Eq for TolEq {
+    pub pure fn eq(self, other TolEq) Bool {
+        self.v - other.v >= -1 && self.v - other.v <= 1
+    }
+}
+"""
+    let r4 = PureVerifier.check_source(nc_tol_eq, false)
+    testing.assert_true(!r4.ok && (r4.has_code(DiagCode.E0414) || r4.has_code(DiagCode.E0411)), "NC4: non-transitive TolEq MUST be rejected")
+    testing.assert_true(!r4.hir.trait_laws.has_verified_impl("Eq", "TolEq"), "NC4: TolEq MUST NOT record verified witness")
+
+    // NC5: Inconsistent `impl Ord for BadCmp` (`cmp` returns `1` while `eq` checks `v == v`) -> REJECTED!
+    let nc_bad_cmp = """
+pub record BadCmp { pub v Int }
+impl Eq for BadCmp {
+    pub pure fn eq(self, other BadCmp) Bool {
+        self.v == other.v
+    }
+}
+impl Ord for BadCmp {
+    pub pure fn cmp(self, other BadCmp) Int {
+        1
+    }
+}
+"""
+    let r5 = PureVerifier.check_source(nc_bad_cmp, false)
+    testing.assert_true(!r5.ok && (r5.has_code(DiagCode.E0414) || r5.has_code(DiagCode.E0411)), "NC5: inconsistent Ord.cmp returning 1 MUST be rejected")
+    testing.assert_true(!r5.hir.trait_laws.has_verified_impl("Ord", "BadCmp"), "NC5: BadCmp MUST NOT record verified Ord witness")
+
+    // NC6: Non-transitive `impl Ord for CyclicOrd` (Rock-Paper-Scissors cycle 0 < 1 < 2 < 0) -> REJECTED!
+    let nc_cyc_ord = """
+pub record CyclicOrd {
+    pub v Int where self >= 0 && self <= 2
+}
+impl Eq for CyclicOrd {
+    pub pure fn eq(self, other CyclicOrd) Bool {
+        self.v == other.v
+    }
+}
+impl Ord for CyclicOrd {
+    pub pure fn cmp(self, other CyclicOrd) Int {
+        if self.v == other.v { 0 }
+        else if (self.v == 0 && other.v == 1) || (self.v == 1 && other.v == 2) || (self.v == 2 && other.v == 0) { -1 }
+        else { 1 }
+    }
+}
+"""
+    let r6 = PureVerifier.check_source(nc_cyc_ord, false)
+    testing.assert_true(!r6.ok && (r6.has_code(DiagCode.E0414) || r6.has_code(DiagCode.E0411)), "NC6: cyclic non-transitive Ord MUST be rejected")
+    testing.assert_true(!r6.hir.trait_laws.has_verified_impl("Ord", "CyclicOrd"), "NC6: CyclicOrd MUST NOT record verified Ord witness")
+
+    // NC7: Inconsistent `impl Hash for BadHash` (hashes `meta` not equated by `eq`) -> REJECTED!
+    let nc_bad_hash = """
+pub record BadHash {
+    pub id   Int
+    pub meta Int
+}
+impl Eq for BadHash {
+    pub pure fn eq(self, other BadHash) Bool {
+        self.id == other.id
+    }
+}
+impl Hash for BadHash {
+    pub pure fn hash(self) NonNegative[Int] {
+        if self.meta < 0 { 0 } else { self.meta }
+    }
+}
+"""
+    let r7 = PureVerifier.check_source(nc_bad_hash, false)
+    testing.assert_true(!r7.ok && r7.has_code(DiagCode.E0414), "NC7: Hash reading non-equated field MUST be rejected")
+    testing.assert_true(!r7.hir.trait_laws.has_verified_impl("Hash", "BadHash"), "NC7: BadHash MUST NOT record verified Hash witness")
+
+    // NC8: `impl BoundedRead for BrokenReader` (returns `max + 1`) -> REJECTED!
+    let nc_broken_rd = """
+pub trait BoundedRead {
+    fn read_some(self, max Int) Int
+        requires max >= 0
+        ensures result >= 0 && result <= max
+}
+pub record BrokenReader {}
+impl BoundedRead for BrokenReader {
+    fn read_some(self, max Int) Int {
+        max + 1
+    }
+}
+"""
+    let r8 = PureVerifier.check_source(nc_broken_rd, false)
+    testing.assert_true(!r8.ok && r8.has_code(DiagCode.E0414), "NC8: BrokenReader returning max + 1 MUST be rejected")
+    testing.assert_true(!r8.hir.trait_laws.has_verified_impl("BoundedRead", "BrokenReader"), "NC8: BrokenReader MUST NOT record verified witness")
+
+    // NC9: `T: Numeric` & `T: Floating` MUST NOT assume float associativity, reflexivity, or `Finite op Finite -> Finite`!
+    let nc_num_assoc = """
+pub fn bad_num_assoc[T Numeric](a T, b T, c T) Bool
+    ensures result == true
+{
+    (a + b) + c == a + (b + c)
+}
+"""
+    let r9a = PureVerifier.check_source(nc_num_assoc, false)
+    testing.assert_true(!r9a.ok, "NC9a: [T Numeric] MUST NOT prove float associativity (a+b)+c == a+(b+c)")
+
+    let nc_flt_assoc = """
+pub fn bad_flt_assoc[T Floating](a T, b T, c T) Bool
+    ensures result == true
+{
+    (a + b) + c == a + (b + c)
+}
+"""
+    let r9b = PureVerifier.check_source(nc_flt_assoc, false)
+    testing.assert_true(!r9b.ok, "NC9b: [T Floating] MUST NOT prove float associativity (a+b)+c == a+(b+c)")
+
+    let nc_flt_fin_add = """
+pub fn bad_flt_fin_add[T Floating](a Finite[T], b Finite[T]) Finite[T] {
+    a + b
+}
+"""
+    let r9c = PureVerifier.check_source(nc_flt_fin_add, false)
+    testing.assert_true(!r9c.ok, "NC9c: [T Floating] MUST NOT assume Finite[T] + Finite[T] -> Finite[T]")
+
+    let nc_flt_fin_assoc = """
+pub fn bad_flt_fin_assoc[T Floating](a Finite[T], b Finite[T], c Finite[T]) Bool
+    ensures result == true
+{
+    (a + b) + c == a + (b + c)
+}
+"""
+    let r9d = PureVerifier.check_source(nc_flt_fin_assoc, false)
+    testing.assert_true(!r9d.ok, "NC9d: [T Floating] Finite[T] MUST NOT assume float associativity")
+
+    let nc_num_refl = """
+pub fn bad_num_refl[T Numeric](x T) Bool
+    ensures result == true
+{
+    x == x
+}
+"""
+    let r9e = PureVerifier.check_source(nc_num_refl, false)
+    testing.assert_true(!r9e.ok, "NC9e: [T Numeric] MUST NOT assume x == x")
+
+    // NC10: 3-cycle trait inheritance `A: B`, `B: C`, `C: A` -> REJECTED with E0207!
+    let nc_3cyc = """
+pub trait Cyc3A: Cyc3B {}
+pub trait Cyc3B: Cyc3C {}
+pub trait Cyc3C: Cyc3A {}
+"""
+    let r10 = PureVerifier.check_source(nc_3cyc, false)
+    testing.assert_true(!r10.ok && r10.has_code(DiagCode.E0207), "NC10: 3-cycle trait inheritance MUST fail closed with E0207")
+}

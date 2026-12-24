@@ -1150,6 +1150,10 @@ impl L0Verifier {
                 eff_ret_iv = eff_ret_iv.intersect(cr)
             }
         }
+        let prev_assumed = self.trait_state.assumed_preds
+        if ant_pol && ant_eid.is_some() {
+            self.trait_state.assumed_preds.push(ant_eid)
+        }
         let fast = self.verify_pred_expr(
             arena,
             cons_eid,
@@ -1161,6 +1165,7 @@ impl L0Verifier {
             types,
             v_inc(depth)
         )
+        self.trait_state.assumed_preds = prev_assumed
         if fast.status.tag() == ClauseStatus.Proved.tag() { return fast }
         match self.verify_via_assumed_disj_split(
             arena,

@@ -490,7 +490,10 @@ impl L0Verifier {
                 var then_env = env.clone_env()
                 refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
                 self.apply_active_bool_implies(arena, then_env)
+                let prev_ap = self.trait_state.assumed_preds
+                if en.cond.is_some() { self.trait_state.assumed_preds.push(en.cond) }
                 let t_iv = self.eval_stmt_list(arena, en.stmts, then_env, types, v_inc(depth))
+                self.trait_state.assumed_preds = prev_ap
                 let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0) || then_env.is_unreachable()
                 var then_out = env.clone_env()
                 if then_div {

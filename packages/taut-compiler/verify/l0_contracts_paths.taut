@@ -169,13 +169,8 @@ impl L0Verifier {
                         discard self.eval_expr_silent_mut(arena, re.cond, cond_env, types)
                         var then_env = cond_env.clone_env()
                         refine_env_from_cond_subst(arena, re.cond, true, [], [], self.active_var_names, [], then_env, 0)
-                        let s_then = self.verify_ensures_on_branch_stmts(
-                            arena,
-                            ecid,
-                            re.stmts,
-                            then_env,
-                            types,
-                            v_inc(depth)
+                        let s_then = self.verify_ensures_with_cond_assumed(
+                            arena, ecid, re.cond, re.stmts, then_env, types, v_inc(depth)
                         )
                         var else_env = cond_env.clone_env()
                         refine_env_from_cond_subst(
