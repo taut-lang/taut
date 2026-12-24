@@ -695,23 +695,6 @@ impl L0Verifier {
                     match self.find_frame_summary(owner_tn ++ "." ++ en.text) {
                         Some(fsum) => {
                             applied_method_frame = true
-                            let m_off = if len(fsum.params) > 0 && fsum.params[0].param_name == "self" { 1 } else { 0 }
-                            if call_has_named_args(en.arg_names) {
-                                match order_call_arg_indices(en.args, en.arg_names, fsum.param_names_list(), m_off) {
-                                    Ok(_) => {}
-                                    Err(msg) => {
-                                        self.add_diag(
-                                            DiagCode.E0411,
-                                            "invalid method call arguments to `" ++ fsum.fn_name ++ "`: " ++ msg,
-                                            "place all positional arguments before named arguments and match declared parameter names",
-                                            en.span
-                                        )
-                                        self.invalidate_single_arg(arena, en.lhs, env)
-                                        self.invalidate_all_call_args(arena, en.args, env)
-                                        return Interval.top()
-                                    }
-                                }
-                            }
                             if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
                                 discard self.check_frame_call_inout_aliasing(
                                     arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
@@ -1012,7 +995,7 @@ impl L0Verifier {
                                             if !list_has_text(self.non_inout_fns, cn.text) {
                                                 self.active_bool_implies = []
                                             }
-                                            self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
+                                            self.apply_call_frame_args(arena, ord_args, ord_arg_names, 0, fsum, env)
                                         }
                                         None => {
                                             self.active_bool_implies = []

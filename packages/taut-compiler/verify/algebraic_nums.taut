@@ -1281,7 +1281,8 @@ impl Resolver {
         true
     }
 
-    /// Checks call arguments with Option 2 `FromIntLit` propagation when target params are algebraic.
+    /// Checks call arguments with expected-type propagation (both `FromIntLit` algebraic params
+    /// and instantiated generic params, respecting named-argument reordering).
     pub pure fn check_alg_call_args(
         inout self,
         arena syntax.AstArena,
@@ -1290,11 +1291,15 @@ impl Resolver {
         depth Int
     ) List[SemTypeId] {
         var param_tys List[SemTypeId] = []
+        var param_names List[Text] = []
         match arena_get_expr(arena, en.lhs) {
             Some(cn) => {
                 if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     match self.types.find_fn(cn.text) {
-                        Some(fsig) => { param_tys = fsig.param_tys }
+                        Some(fsig) => {
+                            param_tys = fsig.param_tys
+                            param_names = fsig.param_names
+                        }
                         None => {}
                     }
                 }
@@ -1304,9 +1309,23 @@ impl Resolver {
         var arg_tys List[SemTypeId] = []
         var ai = 0
         while ai < len(en.args) {
+            var pslot = ai
+            if ai < len(en.arg_names) && !en.arg_names[ai].is_empty() {
+                pslot = -1
+                var pi = 0
+                while pi < len(param_names) {
+                    if param_names[pi] == en.arg_names[ai] {
+                        pslot = pi
+                        break
+                    }
+                    pi = v_inc(pi)
+                }
+            }
             let prev_exp = self.expected_call_ty
-            if ai < len(param_tys) && self.alg_info_of(param_tys[ai]).is_some() {
-                self.expected_call_ty = param_tys[ai]
+            if pslot >= 0 && pslot < len(param_tys)
+                && (self.alg_info_of(param_tys[pslot]).is_some()
+                || self.types.get(param_tys[pslot]).name.contains("[")) {
+                self.expected_call_ty = param_tys[pslot]
             } else {
                 self.expected_call_ty = SemTypeId.from(0)
             }

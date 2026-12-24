@@ -450,6 +450,26 @@ impl AstLowerer {
                             dst_st.a0 = fv
                             self.emit_inst(dst_st)
                             def_scope.push(LocalScopeEntry { name = pm_name, lid = d_lid })
+                        } else if slot_map[dsi] >= 0 && slot_map[dsi] < len(arg_exprs) {
+                            // Bind caller's writable local slot directly for `inout` params so dependent
+                            // defaults (e.g. `b Int = x` or `b Int = mark(log, 3)`) see the bound `inout` param!
+                            let io_eid = arg_exprs[slot_map[dsi]]
+                            if io_eid.is_some() {
+                                let io_idx = io_eid.raw() - 1
+                                if io_idx >= 0 && io_idx < len(self.arena.exprs) {
+                                    let io_en = self.arena.exprs[io_idx]
+                                    if io_en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        var si_l = len(saved_scope)
+                                        while si_l > 0 {
+                                            si_l = si_l - 1
+                                            if saved_scope[si_l].name == io_en.text {
+                                                def_scope.push(LocalScopeEntry { name = pm_name, lid = saved_scope[si_l].lid })
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

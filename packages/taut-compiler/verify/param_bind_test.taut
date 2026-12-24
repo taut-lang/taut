@@ -17,7 +17,7 @@ pub fn test_wave_l1b_kwonly_fn_and_generic_pos_and_neg() {
 pub record MatrixKW[M Int, N Int, *, DType = Float32] {
     pub tag Int
 }
-pub record Tensor[...Shape Int, *, DType = Float32] {
+pub record Tensor[...Shape Int, DType = Float32] {
     pub tag Int
 }
 pub pure fn scale_kw(a Int, *, factor Int = 2) Int {
@@ -55,7 +55,7 @@ pub pure fn use_ok() Int {
     testing.assert_true(!r3.ok && r3.has_code(DiagCode.E0202), "positional into `, *,` generic fn param MUST fail with E0202")
 
     // Negative 4: type arg passed positionally into const variadic pack `...Shape Int` -> E0205
-    let bad_pack_kind = "pub record Tensor[...Shape Int, *, DType = Float32] { pub tag Int }\npub pure fn bad(t Tensor[3, 4, Float16]) Int { t.tag }\n"
+    let bad_pack_kind = "pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }\npub pure fn bad(t Tensor[3, 4, Float16]) Int { t.tag }\n"
     let r4 = PureVerifier.check_source(bad_pack_kind, false)
     testing.assert_true(!r4.ok && r4.has_code(DiagCode.E0205), "type arg in const variadic pack MUST fail with E0205")
 
@@ -370,4 +370,133 @@ pub pure fn bad_exp() Matrix[3, 4, Float16] {
 """
     let rme = PureVerifier.check_source(bad_mat_explicit, false)
     testing.assert_true(!rme.ok && rme.has_code(DiagCode.E0205), "explicit BFloat16 vs expected Float16 MUST reject E0205")
+}
+
+@test
+pub fn test_wave_l1_gap_closures_borrow_pack_expected_alias_and_noncircular() {
+    // 1. Gap 2A: `@mem.borrows(buf)` AFTER variadic `...xs Int` consumes `VerifiedHir.call_bindings` `slot_map` -> E0880!
+    let pack_borrow_bad = """
+pub record Span[T] { pub ptr Int pub len Int }
+impl[T] Span[T] {
+    @mem.borrows(b)
+    pub pure fn from_bytes(b Bytes) Span[UInt8] { Span { ptr = 0, len = len(b) } }
+    pub pure fn get_byte(self, idx Int) UInt8 requires idx >= 0 && idx < self.len { 0u8 }
+}
+@mem.borrows(buf)
+pub pure fn view_after_pack(...xs Int, buf Bytes) Span[UInt8]
+    ensures result.len == len(buf)
+{
+    Span[UInt8].from_bytes(buf)
+}
+pub fn bad_pack_borrow(inout b Bytes) UInt8
+    requires len(b) > 0
+{
+    let v = view_after_pack(1, 2, buf = b)
+    b.clear()
+    v.get_byte(0)
+}
+"""
+    let r_pb = PureVerifier.check_source(pack_borrow_bad, false)
+    testing.assert_true(!r_pb.ok && r_pb.has_code(DiagCode.E0880), "@mem.borrows(buf) after `...xs Int` MUST reject E0880 via VerifiedHir.call_bindings")
+
+    // 2. Gap 2B: Variadic method with named arg MUST NOT hit false-positive E0411 in L0!
+    let var_meth_ok = """
+pub record Acc { pub base Int }
+impl Acc {
+    pub pure fn sum_var(self, ...xs Int, offset Int = 0) Int {
+        self.base + offset
+    }
+}
+pub pure fn call_var_meth(a Acc) Int {
+    a.sum_var(1, 2, offset = 3)
+}
+"""
+    testing.assert_true(PureVerifier.check_source(var_meth_ok, false).ok, "variadic method with named arg MUST PASS L0")
+
+    // 3. Gap 3A & 3B: Expected-type generic inference across trailing return, assignment, call arg (pos & named),
+    //    named formal generic unification, AND fail-closed E0202 on missing required `, *,` generic param!
+    let exp_src = """
+pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
+pub pure fn make_mat[M Int, N Int, DType = Float32]() Matrix[M, N, DType] {
+    Matrix { tag = M + N }
+}
+pub pure fn make_mat_named[M Int, N Int, DType = Float32]() Matrix[N = N, M = M, DType = DType] {
+    Matrix { tag = M + N }
+}
+pub pure fn take_f16(m Matrix[3, 4, Float16]) Int { m.tag }
+pub pure fn ret_tail() Matrix[3, 4, Float16] {
+    make_mat[3, 4]()
+}
+pub pure fn ret_named_unify() Matrix[3, 4, Float16] {
+    make_mat_named[3, 4]()
+}
+pub pure fn use_assign_and_arg() Int {
+    var m Matrix[3, 4, Float16] = make_mat[3, 4]()
+    m = make_mat[3, 4]()
+    take_f16(make_mat[3, 4]()) + take_f16(m = make_mat[3, 4]()) + m.tag
+}
+pub pure fn alloc_kw[T, *, Align Int](x T) Int { Align }
+pub pure fn call_alloc_ok() Int { alloc_kw[Align = 16](42) }
+"""
+    testing.assert_true(PureVerifier.check_source(exp_src, false).ok, "expected-type inference across tail/assign/call-arg and named formal unification MUST PASS")
+
+    let bad_req_gen_kw = "pub pure fn alloc_kw[T, *, Align Int](x T) Int { Align }\npub pure fn bad() Int { alloc_kw(42) }\n"
+    let r_rgk = PureVerifier.check_source(bad_req_gen_kw, false)
+    testing.assert_true(!r_rgk.ok && r_rgk.has_code(DiagCode.E0202), "missing required `, *,` generic param Align MUST fail with E0202")
+
+    // 4. Gap 4A & 4B: Non-circular Float refinement defaults, non-interval `alias ... where` defaults, & narrow int defaults!
+    let flt_def_ok = "pub pure fn f(x Finite[Float64], y Finite[Float64] = x) Finite[Float64] { y }\n"
+    testing.assert_true(PureVerifier.check_source(flt_def_ok, false).ok, "x Finite[Float64], y Finite[Float64] = x MUST PASS")
+    let flt_def_bad = "pub pure fn f(x Float64, y Finite[Float64] = x) Finite[Float64] { y }\n"
+    let r_fdb = PureVerifier.check_source(flt_def_bad, false)
+    testing.assert_true(!r_fdb.ok && r_fdb.has_code(DiagCode.E0411), "x Float64, y Finite[Float64] = x MUST reject E0411 (non-circular)")
+
+    let even_ok = "pub alias Even = Int where self % 2 == 0\npub pure fn f(x Even, y Even = x) Even { y }\n"
+    testing.assert_true(PureVerifier.check_source(even_ok, false).ok, "x Even, y Even = x MUST PASS")
+    let even_bad = "pub alias Even = Int where self % 2 == 0\npub pure fn f(x Int, y Even = x) Even { y }\n"
+    let r_eb = PureVerifier.check_source(even_bad, false)
+    testing.assert_true(!r_eb.ok && r_eb.has_code(DiagCode.E0411), "x Int, y Even = x MUST reject E0411")
+
+    let u8_bad = "pub pure fn f(x UInt8 = 300) UInt8 { x }\n"
+    let r_u8 = PureVerifier.check_source(u8_bad, false)
+    testing.assert_true(!r_u8.ok && r_u8.has_code(DiagCode.E0411), "x UInt8 = 300 MUST reject E0411")
+
+    // 5. Gap 6C: Transparent generic `alias` unfolds cleanly vs nominal `type` stays distinct!
+    let alias_hdr = """
+pub record Matrix[R Int, C Int, DType = Float32] { pub tag Int }
+pub alias Vec[N Int, DType = Float32] = Matrix[N, 1, DType]
+pub type NomVec[N Int, DType = Float32] = Matrix[N, 1, DType]
+pub pure fn take_mat41(m Matrix[4, 1, Float32]) Int { m.tag }
+pub pure fn take_mat41_f16(m Matrix[4, 1, Float16]) Int { m.tag }
+"""
+    let alias_ok = alias_hdr ++ """
+pub pure fn use_vec(v1 Vec[4], v2 Vec[4, Float32], v3 Vec[4, DType = Float32], v4 Vec[4, DType = Float16]) Int {
+    take_mat41(v1) + take_mat41(v2) + take_mat41(v3) + take_mat41_f16(v4)
+}
+"""
+    testing.assert_true(PureVerifier.check_source(alias_ok, false).ok, "transparent generic alias Vec[4] == Matrix[4, 1, Float32] MUST PASS")
+
+    let alias_bad = alias_hdr ++ "pub pure fn bad(v Vec[4, DType = Float16]) Int { take_mat41(v) }\n"
+    let r_ab = PureVerifier.check_source(alias_bad, false)
+    testing.assert_true(!r_ab.ok && r_ab.has_code(DiagCode.E0205), "Vec[4, DType = Float16] != Matrix[4, 1, Float32] MUST reject E0205")
+
+    let nom_bad = alias_hdr ++ "pub pure fn bad(v NomVec[4]) Int { take_mat41(v) }\n"
+    let r_nb = PureVerifier.check_source(nom_bad, false)
+    testing.assert_true(!r_nb.ok && r_nb.has_code(DiagCode.E0205), "nominal type NomVec[4] != Matrix[4, 1, Float32] MUST reject E0205")
+
+    // 6. Gap 1B: Module-qualified generic type static call `mod.Matrix[3, 4, DType = Float16].new()`!
+    let mod_qual_hdr = """
+import std.math
+pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
+impl[M Int, N Int, DType] Matrix[M, N, DType] {
+    pub pure fn new(tag Int) Matrix[M, N, DType] { Matrix { tag = tag } }
+}
+pub pure fn take_f32(m Matrix[3, 4, Float32]) Int { m.tag }
+pub pure fn take_f16(m Matrix[3, 4, Float16]) Int { m.tag }
+"""
+    let mod_qual_ok = mod_qual_hdr ++ "pub pure fn ok() Int { take_f16(math.Matrix[3, 4, DType = Float16].new(1)) }\n"
+    testing.assert_true(PureVerifier.check_source(mod_qual_ok, false).ok, "module-qualified generic static call matching Float16 MUST PASS")
+    let mod_qual_bad = mod_qual_hdr ++ "pub pure fn bad() Int { take_f32(math.Matrix[3, 4, DType = Float16].new(1)) }\n"
+    let r_mqb = PureVerifier.check_source(mod_qual_bad, false)
+    testing.assert_true(!r_mqb.ok && r_mqb.has_code(DiagCode.E0205), "module-qualified Matrix[3, 4, DType = Float16].new() != Float32 MUST reject E0205")
 }

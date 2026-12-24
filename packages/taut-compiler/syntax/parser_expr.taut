@@ -817,6 +817,21 @@ impl Parser {
                         break
                     }
                 }
+            } else if self.at(TokKind.KwTrue) || self.at(TokKind.KwFalse) {
+                saw_type_shape = true
+                let btok = self.bump()
+                let cnid = self.arena.alloc_node_id()
+                let ctid = self.arena.alloc_type(TypeNode.make(cnid, TypeKind.TyNamed, btok.text, btok.span))
+                let bnid = self.arena.alloc_node_id()
+                let beid = self.arena.alloc_expr(ExprNode.make(bnid, ExprKind.ExBool, btok.text, btok.span))
+                parsed_types.push(ctid)
+                parsed_gargs.push(GenericArgNode {
+                        label = arg_label
+                        kind = GenericArgKind.GaConst
+                        ty = ctid
+                        const_expr = beid
+                        span = item_sp.merge(btok.span)
+                })
             } else if self.at_macro_call_start() {
                 let ce_sp = self.peek().span
                 match self.parse_postfix() {

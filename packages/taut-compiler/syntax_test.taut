@@ -1379,7 +1379,7 @@ fn test_wave_l1b_unified_generics_kwonly_and_shared_param_binder() {
 pub record Matrix[M Int, N Int, DType = Float32] {
     pub tag Int
 }
-pub record Tensor[...Shape Int, *, DType = Float32] {
+pub record Tensor[...Shape Int, DType = Float32] {
     pub tag Int
 }
 pub fn make_mat[M Int, N Int, *, DType = Float32](a Int, *, scale Int = 2) Matrix[3, 4, DType = Float16] {
@@ -1444,7 +1444,6 @@ pub fn make_mat[M Int, N Int, *, DType = Float32](a Int, *, scale Int = 2) Matri
             assert !fmted.contains("__named_const:")
             assert fmted.contains("Matrix[M Int, N Int, DType = Float32]")
             assert fmted.contains("Tensor[...Shape Int, DType = Float32]")
-                || fmted.contains("Tensor[...Shape Int, *, DType = Float32]")
             assert fmted.contains("*, scale Int = 2")
             assert fmted.contains("Matrix[3, 4, DType = Float16]")
             // Roundtrip reparse succeeds cleanly
@@ -1457,9 +1456,62 @@ pub fn make_mat[M Int, N Int, *, DType = Float32](a Int, *, scale Int = 2) Matri
     assert syntax.Parser.parse_source("fn bad2(a Int, *, b Int, *, c Int) Int { a }\n").is_err()
     assert syntax.Parser.parse_source("fn bad3(*, ...xs Int) Int { 0 }\n").is_err()
     assert syntax.Parser.parse_source("fn bad4(...a Int, ...b Int) Int { 0 }\n").is_err()
+    assert syntax.Parser.parse_source("fn bad5(...xs Int, *, scale Int = 2) Int { 0 }\n").is_err()
     assert syntax.Parser.parse_source("record BadG1[T, *] { x T }\n").is_err()
     assert syntax.Parser.parse_source("record BadG2[T, *, U, *, V] { x T }\n").is_err()
     assert syntax.Parser.parse_source("record BadG3[*, ...Shape Int] { x Int }\n").is_err()
+    assert syntax.Parser.parse_source("record BadG4[...Shape Int, *, DType = Float32] { x Int }\n").is_err()
+
+    // 2b. Orthogonal `is_variadic` across Type/Const/Effect, leading `*`, required kw-only after defaulted kw-only,
+    //     and Bool const generic args in BOTH type & expression positions!
+    let ortho_src = """
+pub record TuplePack[...Ts, Tag = Int] { pub n Int }
+pub record Config[Strict Bool = false] { pub n Int }
+pub fn run_eff[...effect Es](*, host Text, port Int = 80, mode Int) Config[Strict = true] {
+    let c Config[Strict = true] = make_cfg[Strict = true](host = host, mode = mode)
+    c
+}
+"""
+    match syntax.Parser.parse_source(ortho_src) {
+        Err(e) => {
+            io.println("ortho parse failed: " ++ e.format("ortho.taut"))
+            assert false
+        }
+        Ok(po) => {
+            let d_tp = po.arena.decls[po.program.decls[0].raw() - 1]
+            assert d_tp.generic_params[0].kind.tag() == syntax.GenericParamKind.GpType.tag()
+            assert d_tp.generic_params[0].is_variadic
+            assert d_tp.generic_params[1].named_only && d_tp.generic_params[1].has_def
+
+            let d_cfg = po.arena.decls[po.program.decls[1].raw() - 1]
+            assert d_cfg.generic_params[0].kind.tag() == syntax.GenericParamKind.GpConst.tag()
+            assert d_cfg.generic_params[0].has_def
+
+            let d_fn2 = po.arena.decls[po.program.decls[2].raw() - 1]
+            assert d_fn2.generic_params[0].kind.tag() == syntax.GenericParamKind.GpEffect.tag()
+            assert d_fn2.generic_params[0].is_variadic
+            assert len(d_fn2.params) == 3
+            assert d_fn2.params[0].named_only && !d_fn2.params[0].has_def
+            assert d_fn2.params[1].named_only && d_fn2.params[1].has_def
+            assert d_fn2.params[2].named_only && !d_fn2.params[2].has_def
+
+            // Identical Bool `GaConst` generic args in type position and expression position
+            let rty2 = po.arena.types[d_fn2.ret_ty.raw() - 1]
+            assert len(rty2.generic_args) == 1
+            assert rty2.generic_args[0].label_text() == "Strict"
+            assert rty2.generic_args[0].kind.tag() == syntax.GenericArgKind.GaConst.tag()
+            let st_cfg = po.arena.stmts[d_fn2.body[0].raw() - 1]
+            let call_cfg = po.arena.exprs[st_cfg.expr.raw() - 1]
+            let callee_cfg = po.arena.exprs[call_cfg.lhs.raw() - 1]
+            assert len(callee_cfg.generic_args) == 1
+            assert callee_cfg.generic_args[0].label_text() == "Strict"
+            assert callee_cfg.generic_args[0].kind.tag() == syntax.GenericArgKind.GaConst.tag()
+
+            let f_o = syntax.SyntaxFmt.format_program(po.arena, po.program)
+            assert f_o.contains("...effect Es") && f_o.contains("(*, host Text, port Int = 80, mode Int)")
+            assert syntax.Parser.parse_source(f_o).is_ok()
+        }
+    }
 
     // 3. Direct shared `CallParamBinder` engine & `is_well_formed()` invariant checks
     let specs = [

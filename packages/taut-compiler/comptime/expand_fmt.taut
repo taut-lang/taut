@@ -845,6 +845,59 @@ impl ExpandFmt {
         b.push("]")
     }
 
+    pure fn fmt_generic_params(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        b text.TextBuilder
+    ) {
+        var use_structured = len(d.generic_params) > 0
+        var ci = 0
+        while use_structured && ci < len(d.generic_params) {
+            if d.generic_params[ci].name == "__comptime_splice" {
+                use_structured = false
+            }
+            ci = ct_step_inc(ci)
+        }
+        if !use_structured {
+            ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+            return
+        }
+        b.push("[")
+        var emitted_star = false
+        var saw_var = false
+        var gi = 0
+        while gi < len(d.generic_params) {
+            let gp = d.generic_params[gi]
+            if gi > 0 { b.push(", ") }
+            if gp.named_only && !emitted_star && !saw_var {
+                b.push("*, ")
+                emitted_star = true
+            }
+            if gp.is_variadic {
+                b.push("...")
+                saw_var = true
+            }
+            if gp.kind.tag() == syntax.GenericParamKind.GpEffect.tag() {
+                b.push("effect ")
+            }
+            b.push(gp.name)
+            if !gp.bound_text.is_empty() {
+                b.push(" ")
+                b.push(gp.bound_text)
+            }
+            if gp.has_def {
+                b.push(" = ")
+                if gp.def_expr.is_some() {
+                    ExpandFmt.fmt_expr(arena, gp.def_expr, b, 0, 0)
+                } else if gp.def_type.is_some() {
+                    ExpandFmt.fmt_type(arena, gp.def_type, b, 0)
+                }
+            }
+            gi = ct_step_inc(gi)
+        }
+        b.push("]")
+    }
+
     pub pure fn fmt_decl(
         arena syntax.AstArena,
         did syntax.DeclId,
@@ -916,7 +969,7 @@ impl ExpandFmt {
                 if d.is_pure { b.push("pure ") }
                 b.push("fn ")
                 b.push(d.name)
-                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                ExpandFmt.fmt_generic_params(arena, d, b)
                 b.push("(")
                 var has_param_doc = false
                 var pd_i = 0
@@ -1029,7 +1082,7 @@ impl ExpandFmt {
                 if d.is_ghost { b.push("ghost ") }
                 b.push("record ")
                 b.push(d.name)
-                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                ExpandFmt.fmt_generic_params(arena, d, b)
                 b.push(" {\n")
                 var fi = 0
                 while fi < len(d.fields) {
@@ -1071,7 +1124,7 @@ impl ExpandFmt {
             DkEnum => {
                 b.push("enum ")
                 b.push(d.name)
-                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                ExpandFmt.fmt_generic_params(arena, d, b)
                 b.push(" {\n")
                 var vi = 0
                 while vi < len(d.variants) {
@@ -1144,7 +1197,7 @@ impl ExpandFmt {
             DkTrait => {
                 b.push("trait ")
                 b.push(d.name)
-                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                ExpandFmt.fmt_generic_params(arena, d, b)
                 if len(d.supertraits) > 0 {
                     b.push(": ")
                     var si = 0
@@ -1165,7 +1218,7 @@ impl ExpandFmt {
             }
             DkImpl => {
                 b.push("impl")
-                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                ExpandFmt.fmt_generic_params(arena, d, b)
                 b.push(" ")
                 if d.trait_ty.is_some() {
                     ExpandFmt.fmt_type(arena, d.trait_ty, b, 0)
@@ -1203,7 +1256,7 @@ impl ExpandFmt {
             DkTypeAlias => {
                 b.push(if d.is_distinct { "type " } else { "alias " })
                 b.push(d.name)
-                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                ExpandFmt.fmt_generic_params(arena, d, b)
                 if len(d.supertraits) > 0 {
                     b.push(": ")
                     var bi = 0

@@ -1207,6 +1207,63 @@ comptime {
     // Negative control: positional argument into `, *,` keyword-only parameter MUST fail at comptime!
     let bad_kw = "comptime fn kw(a Int, *, b Int = 1) Int { a + b }\ncomptime { let v = kw(1, 2); quote items { pub const K Int = unquote(v) } }\n"
     testing.assert_true(ComptimeExpander.expand_source(bad_kw).is_err(), "comptime MUST reject positional arg into `, *,` param")
+
+    // Parity for required keyword-only param after defaulted keyword-only param, module-scope const in default,
+    // AND `ExpandFmt` + `quote items` preservation of generic defaults, `, *,`, `...Shape`, and `...effect Es`!
+    let mod_and_gen_src = """
+const MOD_BASE Int = 100
+comptime fn dep_mod(a Int, b Int = a + MOD_BASE, c Int = b + 1) Int {
+    a * 10000 + b * 100 + c
+}
+comptime fn connect(host Int, port Int, *, timeout_ms Int = 5000, mode Int) Int {
+    host * 100000 + port * 1000 + timeout_ms + mode
+}
+pub record MatrixKW[R Int, C Int, *, DType = Float32] {
+    pub tag Int
+}
+pub record TensorPack[...Shape Int, DType = Float32] {
+    pub tag Int
+}
+pub fn run_eff[...effect Es](*, mode Int) Int {
+    mode
+}
+comptime {
+    let a = 999
+    let MOD_BASE = 5000
+    let dm_trail = dep_mod(7)
+    let dm_gap = dep_mod(7, c = 9)
+    let c_def = connect(1, 8, mode = 3)
+    let c_named = connect(1, 8, mode = 3, timeout_ms = 200)
+    quote items {
+        pub const CT_DM_TRAIL Int = unquote(dm_trail)
+        pub const CT_DM_GAP Int = unquote(dm_gap)
+        pub const CT_CONN_DEF Int = unquote(c_def)
+        pub const CT_CONN_NAMED Int = unquote(c_named)
+        pub record QuotedMat[M Int, N Int, *, DType = Float16] {
+            pub v Int
+        }
+    }
+}
+"""
+    match expand_program_to_source_with_opts(mod_and_gen_src, ExpandFormatOptions.clean()) {
+        Ok(exp2) => {
+            testing.assert_true(exp2.contains("pub const CT_DM_TRAIL Int = 80808"), "dep_mod(7) uses module MOD_BASE=100: " ++ exp2)
+            testing.assert_true(exp2.contains("pub const CT_DM_GAP Int = 80709"), "dep_mod(7, c=9) matches callee_env parity: " ++ exp2)
+            testing.assert_true(exp2.contains("pub const CT_CONN_DEF Int = 113003"), "connect(1, 8, mode=3) defaults timeout_ms=5000: " ++ exp2)
+            testing.assert_true(exp2.contains("pub const CT_CONN_NAMED Int = 108203"), "connect(1, 8, mode=3, timeout_ms=200): " ++ exp2)
+            testing.assert_true(exp2.contains("MatrixKW[R Int, C Int, *, DType = Float32]"), "ExpandFmt MUST preserve generic `, *,` & default: " ++ exp2)
+            testing.assert_true(exp2.contains("TensorPack[...Shape Int, DType = Float32]"), "ExpandFmt MUST preserve generic `...` & default: " ++ exp2)
+            testing.assert_true(exp2.contains("run_eff[...effect Es](*, mode Int)"), "ExpandFmt MUST preserve `...effect Es` & leading `*`: " ++ exp2)
+            testing.assert_true(exp2.contains("QuotedMat[M Int, N Int, *, DType = Float16]"), "quote items MUST preserve generic `, *,` & default: " ++ exp2)
+            testing.assert_true(syntax.Parser.parse_source(exp2).is_ok(), "expanded source must reparse cleanly")
+        }
+        Err(e) => {
+            testing.assert_true(false, "mod_and_gen_src comptime failed: " ++ e.format("l1b_ct2.taut"))
+        }
+    }
+    // Missing required keyword-only param `mode` after defaulted `timeout_ms` MUST fail at comptime!
+    let bad_req_kw = "comptime fn connect(h Int, p Int, *, timeout_ms Int = 5000, mode Int) Int { h + p + timeout_ms + mode }\ncomptime { let v = connect(1, 8, timeout_ms = 200); quote items { pub const X Int = unquote(v) } }\n"
+    testing.assert_true(ComptimeExpander.expand_source(bad_req_kw).is_err(), "comptime MUST reject missing required `, *,` param")
 }
 
 // =========================================================================

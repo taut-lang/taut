@@ -652,6 +652,8 @@ impl L0Verifier {
                     piv = piv.intersect(Interval.range(0, 4294967295))
                 }
             }
+            // Verify parameter `pi`'s default BEFORE seeding ANY constraint of `pi` into `env` (Rule 4)!
+            self.check_param_default_decl_site(arena, d, pi, p, env, types)
             if raw_ty_name == "NonNegative" {
                 piv = piv.intersect(Interval.non_neg())
             } else if raw_ty_name == "Positive" {
@@ -671,7 +673,6 @@ impl L0Verifier {
                     self.active_non_refl.push(p.name)
                 }
             }
-            self.check_param_default_decl_site(arena, d, pi, p, env, types)
             env.set(p.name, piv)
             let p_direct_list = raw_ty_name == "List"
                 && types.find_distinct("List").is_none()

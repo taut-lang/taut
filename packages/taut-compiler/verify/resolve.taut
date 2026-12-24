@@ -864,7 +864,12 @@ impl Resolver {
                     } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
                         let lty = self.check_expr(arena, owner, st.lhs, v_inc(depth))
                         if !self.check_alg_assign_stmt(arena, owner, st, lty, depth) {
+                            let prev_exp = self.expected_call_ty
+                            if self.types.get(lty).name.contains("[") {
+                                self.expected_call_ty = lty
+                            }
                             let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                            self.expected_call_ty = prev_exp
                             if !self.types_compatible(lty, rty) {
                                 if !self.emit_alg_mismatch_if_needed(lty, rty, "assignment type mismatch", st.span) {
                                     self.add_diag(
@@ -879,7 +884,8 @@ impl Resolver {
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         let prev_exp = self.expected_call_ty
-                        if v_inc(i) == len(stmts) && self.alg_info_of(ret_ty).is_some() {
+                        if v_inc(i) == len(stmts)
+                            && (self.alg_info_of(ret_ty).is_some() || self.types.get(ret_ty).name.contains("[")) {
                             self.expected_call_ty = ret_ty
                         }
                         last_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
