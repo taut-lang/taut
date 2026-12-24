@@ -163,15 +163,16 @@ impl PccMutateFast {
         var list_lid = -1
         var li = 0
         while li < len(f.locals) {
-            locals.push(0)
             if f.locals[li].is_inout && f.locals[li].ty.kind.tag() == mir.MirTypeKind.MtRecord.tag()
                 && inout_rec_lid < 0 {
                 inout_rec_lid = li
             }
+            var init_v = 0
             if f.locals[li].ty.kind.tag() == mir.MirTypeKind.MtList.tag() && list_lid < 0 {
                 list_lid = li
-                locals[li] = 1
+                init_v = 1
             }
+            locals.push(init_v)
             li = d_inc(li)
         }
         var pi = 0
@@ -265,33 +266,46 @@ impl PccMutateFast {
                     }
                     mir.MirOpKind.OpListLen => {
                         let lh = PccMutateFast.get_val(vals, ins.a0)
-                        let li0 = if lh >= 1 && lh <= len(list_pool) { d_dec(lh) } else { 0 }
+                        let li0 = if lh >= 1 && lh <= len(list_pool) { lh - 1 } else { 0 }
+                        if li0 < 0 || li0 >= len(list_pool) {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
                         PccMutateFast.set_val(vals, ins.dst, len(list_pool[li0]))
                     }
                     mir.MirOpKind.OpListGet => {
                         let lh = PccMutateFast.get_val(vals, ins.a0)
-                        let li0 = if lh >= 1 && lh <= len(list_pool) { d_dec(lh) } else { 0 }
+                        let li0 = if lh >= 1 && lh <= len(list_pool) { lh - 1 } else { 0 }
+                        if li0 < 0 || li0 >= len(list_pool) {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
+                        let cur_l = list_pool[li0]
                         let idx = PccMutateFast.get_val(vals, ins.a1)
-                        if idx < 0 || idx >= len(list_pool[li0]) {
+                        if idx < 0 || idx >= len(cur_l) {
                             return ExtEvalState.trap(MirEvalStatus.EvTrapAssert)
                         }
-                        PccMutateFast.set_val(vals, ins.dst, list_pool[li0][idx])
+                        PccMutateFast.set_val(vals, ins.dst, cur_l[idx])
                     }
                     mir.MirOpKind.OpListSet => {
                         let lh = PccMutateFast.get_val(vals, ins.a0)
-                        let li0 = if lh >= 1 && lh <= len(list_pool) { d_dec(lh) } else { 0 }
+                        let li0 = if lh >= 1 && lh <= len(list_pool) { lh - 1 } else { 0 }
+                        if li0 < 0 || li0 >= len(list_pool) {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
+                        var cl = list_pool[li0]
                         let idx = PccMutateFast.get_val(vals, ins.a1)
-                        if idx < 0 || idx >= len(list_pool[li0]) {
+                        if idx < 0 || idx >= len(cl) {
                             return ExtEvalState.trap(MirEvalStatus.EvTrapAssert)
                         }
                         let nv = if len(ins.args) > 0 { PccMutateFast.get_val(vals, ins.args[0]) } else { 0 }
-                        var cl = list_pool[li0]
                         cl[idx] = nv
                         list_pool[li0] = cl
                     }
                     mir.MirOpKind.OpListPush => {
                         let lh = PccMutateFast.get_val(vals, ins.a0)
-                        let li0 = if lh >= 1 && lh <= len(list_pool) { d_dec(lh) } else { 0 }
+                        let li0 = if lh >= 1 && lh <= len(list_pool) { lh - 1 } else { 0 }
+                        if li0 < 0 || li0 >= len(list_pool) {
+                            return ExtEvalState.trap(MirEvalStatus.EvUnsupported)
+                        }
                         let nv = if len(ins.args) > 0 {
                             PccMutateFast.get_val(vals, ins.args[0])
                         } else {
@@ -403,11 +417,16 @@ impl PccMutateFast {
             match tm.kind {
                 mir.MirTermKind.TermReturn => {
                     let rv = PccMutateFast.get_val(vals, tm.ret_val)
-                    let out_l = if f.ret_ty.kind.tag() == mir.MirTypeKind.MtList.tag()
+                    let ridx = if f.ret_ty.kind.tag() == mir.MirTypeKind.MtList.tag()
                         && rv >= 1 && rv <= len(list_pool) {
-                        list_pool[d_dec(rv)]
+                        rv - 1
                     } else {
-                        list_pool[0]
+                        0
+                    }
+                    let out_l = if ridx >= 0 && ridx < len(list_pool) {
+                        list_pool[ridx]
+                    } else {
+                        []
                     }
                     return ExtEvalState.ok(rv, rec_fields, out_l)
                 }
