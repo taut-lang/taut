@@ -1,0 +1,109 @@
+// packages/taut-nn/param.taut — Learnable `Parameter` & Composable `ParamGroup`
+// Companion module to `autograd.taut` within the `taut_nn` package (keeps `autograd.taut <= 1,450 LOC`).
+
+pub record ParamData {
+    rows Int
+    cols Int
+    data List[Float]
+    grad List[Float]
+}
+
+/// Learnable weight/bias tensor cell (mirrors `torch.nn.Parameter`) carrying static `rows`/`cols: Dim`.
+pub record Parameter {
+    rows Dim
+    cols Dim
+    cell Mutex[ParamData]
+}
+
+impl Parameter {
+    pub fn new(rows Dim, cols Dim, data List[Float]) Parameter
+        ensures result.rows == rows && result.cols == cols
+    {
+        Parameter {
+            rows,
+            cols,
+            cell = Mutex.new(ParamData {
+                    rows,
+                    cols,
+                    data,
+                    grad = ag_zeros_f64(len(data)),
+            }),
+        }
+    }
+
+    pub fn data(self) List[Float] {
+        self.cell.get().data
+    }
+
+    pub fn set_data(self, data List[Float]) {
+        var pd = self.cell.get()
+        pd.data = data
+        self.cell.set(pd)
+    }
+
+    pub fn grad(self) List[Float] {
+        self.cell.get().grad
+    }
+
+    pub fn zero_grad(self) {
+        var pd = self.cell.get()
+        pd.grad = ag_zeros_f64(len(pd.data))
+        self.cell.set(pd)
+    }
+
+    pub fn tensor(self) GradTensor
+        ensures result.rows == self.rows && result.cols == self.cols
+    {
+        let pd = self.cell.get()
+        GradTensor {
+            rows = self.rows,
+            cols = self.cols,
+            id = -1,
+            leaf_data = pd.data,
+            use_leaf_data = false,
+            param = Some(self),
+            graph = None,
+        }
+    }
+
+    /// Creates a differentiable view using custom forward values (e.g. FP16 quantized shadow weights)
+    /// while accumulating analytical backward gradients directly into this master `Parameter`!
+    pub fn tensor_with_values(self, values List[Float]) GradTensor
+        ensures result.rows == self.rows && result.cols == self.cols
+    {
+        GradTensor {
+            id = -1,
+            rows = self.rows,
+            cols = self.cols,
+            leaf_data = values,
+            use_leaf_data = true,
+            param = Some(self),
+            graph = None,
+        }
+    }
+}
+
+/// Composable parameter list supporting `+` concatenation (`blk.parameters() + head.parameters()`).
+pub record ParamGroup {
+    items List[Parameter]
+}
+
+impl ParamGroup {
+    pub pure fn empty() ParamGroup {
+        ParamGroup { items = [] }
+    }
+
+    pub pure fn add(self, rhs ParamGroup) ParamGroup {
+        var out = self.items
+        var i = 0
+        while i < len(rhs.items) {
+            out = push(out, rhs.items[i])
+            i += 1
+        }
+        ParamGroup { items = out }
+    }
+
+    pub pure fn len(self) Int {
+        len(self.items)
+    }
+}
