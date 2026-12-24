@@ -702,9 +702,13 @@ impl L0Verifier {
                                 discard self.check_frame_call_inout_aliasing(
                                     arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                 )
+                                let saved_sc_snap = self.save_span_cursor_snap_before_mut(
+                                    arena, owner_tn, en.text, en.lhs, fsum.params[0], env
+                                )
                                 self.apply_method_self_frame_with_ensured_lens(
                                     arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
+                                self.restore_span_cursor_snap_after_mut(owner_tn, en.text, saved_sc_snap, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                                 self.mark_method_call_inout_wheres(
                                     arena,
@@ -807,9 +811,14 @@ impl L0Verifier {
                                         arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                     )
                                 }
+                                let eff_sc_owner = if !owner_tn.is_empty() { owner_tn } else { owner_pfx }
+                                let saved_sc_snap = self.save_span_cursor_snap_before_mut(
+                                    arena, eff_sc_owner, en.text, en.lhs, fsum.params[0], env
+                                )
                                 self.apply_method_self_frame_with_ensured_lens(
                                     arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
+                                self.restore_span_cursor_snap_after_mut(eff_sc_owner, en.text, saved_sc_snap, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                             } else {
                                 if matches_tparam || (owner_tn.is_empty() && len(fsum.params) == len(en.args)) {

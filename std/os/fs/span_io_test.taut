@@ -134,19 +134,19 @@ fn test_distinct_fs_handles() {
 fn test_file_std_io_reader_writer_unification() {
     let path = "/tmp/taut_stdio_unify_file_" ++ time_now_ns().to_text() ++ ".bin"
 
-    // 1. Write via `std.io.BufWriter[FileIo]` + `std.io.write_all` + `flush()` + `into_inner()`
-    let wf = match File.open(path, mode = "w") {
-        Ok(f) => f.into_io()
+    // 1. Write via `std.io.BufWriter[FileStream]` (`file.io()`) + `std.io.write_all` + `flush()` + `into_inner()`
+    let wf_owner = match File.open(path, mode = "w") {
+        Ok(f) => f
         Err(_) => {
             assert false
             panic("failed to open temp file for std.io write")
         }
     }
-    var bw = match io.BufWriter.with_capacity(wf, 8) {
+    var bw = match io.BufWriter.with_capacity(wf_owner.io(), 8) {
         Ok(w) => w
         Err(_) => {
             assert false
-            panic("failed to create BufWriter[FileIo]")
+            panic("failed to create BufWriter[FileStream]")
         }
     }
     let p1 = Bytes.from_text("hello-")
@@ -160,12 +160,14 @@ fn test_file_std_io_reader_writer_unification() {
         Ok(f) => f
         Err(_) => {
             assert false
-            panic("BufWriter[FileIo].into_inner failed")
+            panic("BufWriter[FileStream].into_inner failed")
         }
     }
-    assert wf_back.into_inner().close()
+    assert wf_back.is_open()
+    assert wf_owner.close()
+    assert !wf_back.is_open()
 
-    // 2. Read back via `std.io.read_exact` directly on `FileIo`
+    // 2. Read back via `std.io.read_exact` directly on owning `FileIo`
     var rf = match FileIo.open(path, mode = "r") {
         Ok(f) => f
         Err(_) => {
@@ -195,14 +197,21 @@ fn test_file_std_io_reader_writer_unification() {
         Err(io.IoError.UnexpectedEof(_)) => {}
         _ => { assert false }
     }
+    assert rf.close()
 
-    // 4. Rewind & read bounded prefix via `std.io.LimitReader[FileIo]` + `read_to_bytes_bounded`
-    assert rf.seek(0, SEEK_START).is_ok()
-    var lim = match io.LimitReader.new(rf, 11) {
+    // 4. Read bounded prefix via `std.io.LimitReader[FileStream]` (`file.io()`) + `read_to_bytes_bounded`
+    let rf2_owner = match File.open(path, mode = "r") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to reopen temp file for LimitReader")
+        }
+    }
+    var lim = match io.LimitReader.new(rf2_owner.io(), 11) {
         Ok(lr) => lr
         Err(_) => {
             assert false
-            panic("LimitReader.new(FileIo) failed")
+            panic("LimitReader.new(FileStream) failed")
         }
     }
     let got_bs = match io.read_to_bytes_bounded(lim, 64) {
@@ -216,18 +225,187 @@ fn test_file_std_io_reader_writer_unification() {
     assert got_bs.to_text() == "hello-stdio"
     assert lim.remaining() == 0
 
-    // 5. Closed `FileIo` fails closed with `IoError.Other` across `read_exact` & `write_all`
-    var closed_f = lim.into_inner()
-    assert closed_f.close()
-    match io.read_exact(closed_f, eof_span) {
+    // 5. Closing host `File` causes `FileStream` & `FileIo` to fail closed with `IoError.Other`
+    var closed_stream = lim.into_inner()
+    assert rf2_owner.close()
+    match io.read_exact(closed_stream, eof_span) {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }
-    match io.write_all(closed_f, mem.Span[UInt8].from_bytes(p1)) {
+    match io.write_all(closed_stream, mem.Span[UInt8].from_bytes(p1)) {
         Err(io.IoError.Other(_)) => {}
         _ => { assert false }
     }
 
     arena.release()
     assert remove_file(path)
+}
+
+@test
+fn test_file_io_copy_short_reads_and_buf_reader() {
+    let src_path = "/tmp/taut_file_io_copy_src_" ++ time_now_ns().to_text() ++ ".bin"
+    let dst_path = "/tmp/taut_file_io_copy_dst_" ++ time_now_ns().to_text() ++ ".bin"
+    let payload_txt = "The quick brown fox jumps over 12345!"
+    let payload_bs = Bytes.from_text(payload_txt)
+
+    // 1. Copy from in-memory `io.Cursor` -> real `FileIo` via `io.copy`
+    var src_cur = io.Cursor.from_text(payload_txt)
+    var wf = match File.open(src_path, mode = "w") {
+        Ok(f) => f.into_io()
+        Err(_) => {
+            assert false
+            panic("failed to open src_path for write")
+        }
+    }
+    assert wf.handle().to_fd() == wf.descriptor()
+    match io.copy(src_cur, wf) {
+        Ok(n) => { assert n == payload_bs.len() }
+        Err(_) => { assert false }
+    }
+    assert wf.flush().is_ok()
+    assert wf.close()
+
+    // 2. File-to-file `io.copy_with_buf` using a tiny 5-byte scratch span (forces repeated short reads & short writes!)
+    var arena = mem.ScratchArena.with_capacity(128)
+    var rf_src = match FileIo.open(src_path, mode = "r") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open src_path for read")
+        }
+    }
+    var wf_dst = match FileIo.open(dst_path, mode = "w") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open dst_path for write")
+        }
+    }
+    let tiny_sl = arena.alloc_zeroed(5)
+    var tiny_buf = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + tiny_sl.off).as(MutPtr[UInt8]), 5) }
+    match io.copy_with_buf(rf_src, wf_dst, tiny_buf) {
+        Ok(copied) => { assert copied == payload_bs.len() }
+        Err(_) => { assert false }
+    }
+    assert wf_dst.flush().is_ok()
+    assert wf_dst.close()
+
+    // 3. Rewind with `seek_checked` + direct `io.copy` from `FileIo` -> `BytesWriter` and verify exact content
+    assert rf_src.seek_checked(0, SEEK_START).is_ok()
+    var bw_sink = io.BytesWriter.new()
+    match io.copy(rf_src, bw_sink) {
+        Ok(copied) => {
+            assert copied == payload_bs.len()
+            assert bw_sink.as_bytes().to_text() == payload_txt
+        }
+        Err(_) => { assert false }
+    }
+    assert rf_src.close()
+
+    // 4. `BufReader[FileStream]` (`file.io()`) + `io.read_exact` over copied file + EOF `Ok(0)`
+    let rf_dst = match File.open(dst_path, mode = "r") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open dst_path for BufReader")
+        }
+    }
+    var buf_rd = match io.BufReader.with_capacity(rf_dst.io(), 8) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            panic("BufReader.with_capacity failed")
+        }
+    }
+    let rx_sl = arena.alloc_zeroed(37)
+    var rx_sp = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[UInt8]), 37) }
+    assert io.read_exact(buf_rd, rx_sp).is_ok()
+    if rx_sp.len() == 37 && payload_bs.len() == 37 {
+        var i = 0
+        while i < 37 {
+            assert rx_sp.get_byte(i) == payload_bs.get(i)
+            i += 1
+        }
+    } else {
+        assert false
+    }
+    let eof_sl = arena.alloc_zeroed(4)
+    var eof_sp = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + eof_sl.off).as(MutPtr[UInt8]), 4) }
+    match buf_rd.read(eof_sp) {
+        Ok(n) => { assert n == 0 }
+        Err(_) => { assert false }
+    }
+    let rd_inner = buf_rd.into_inner()
+    assert rd_inner.handle().to_fd() == rf_dst.descriptor()
+    assert rf_dst.close()
+
+    arena.release()
+    assert remove_file(src_path)
+    assert remove_file(dst_path)
+}
+
+@test
+fn test_file_io_short_read_eof_and_error_preservation() {
+    let small_path = "/tmp/taut_file_io_err_" ++ time_now_ns().to_text() ++ ".bin"
+    var arena = mem.ScratchArena.with_capacity(64)
+    let probe_sl = arena.alloc_zeroed(8)
+    var probe_sp = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + probe_sl.off).as(MutPtr[UInt8]), 8) }
+
+    // 1. Write 5 bytes & verify reading from write-only FileIo returns `Err(IoError.Other)` (NOT -1 and NOT fake EOF Ok(0))
+    var small_w = match FileIo.open(small_path, mode = "w") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open small_path for write")
+        }
+    }
+    let short5 = Bytes.from_text("hello")
+    assert io.write_all(small_w, mem.Span[UInt8].from_bytes(short5)).is_ok()
+    assert small_w.flush().is_ok()
+    match small_w.read(probe_sp) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+    assert small_w.close()
+
+    // 2. Partial short-read (Ok(5)) followed by EOF (Ok(0)) -> `io.read_exact` preserves `IoError.UnexpectedEof`!
+    var small_r = match FileIo.open(small_path, mode = "r") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open small_path for read")
+        }
+    }
+    match io.read_exact(small_r, probe_sp) {
+        Err(io.IoError.UnexpectedEof(_)) => {}
+        _ => { assert false }
+    }
+
+    // 3. Writing to a read-only FileIo returns `Err(IoError.Other)` (NEVER -1 or Ok(0)!)
+    match small_r.write(mem.Span[UInt8].from_bytes(short5)) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+    match io.write_all(small_r, mem.Span[UInt8].from_bytes(short5)) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+    assert small_r.close()
+
+    // 4. Closed FileIo fails closed across read, write, and flush with `Err(IoError.Other)`
+    match small_r.read(probe_sp) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+    match small_r.write(mem.Span[UInt8].from_bytes(short5)) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+    match small_r.flush() {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+
+    arena.release()
+    assert remove_file(small_path)
 }

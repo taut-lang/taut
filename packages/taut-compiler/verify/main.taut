@@ -60,6 +60,19 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport {
+        PureVerifier.check_parsed_all_with_sig_fns(parsed, src, opts, view_ifaces, sig_verified_impls, [], false)
+    }
+
+    /// Unified pipeline entrypoint also carrying cryptographically verified `.taut.sig` function/borrow witnesses.
+    pub pure fn check_parsed_all_with_sig_fns(
+        parsed syntax.ParseOutput,
+        src Text,
+        opts VerifyOptions,
+        view_ifaces List[ViewInterfaceManifest],
+        sig_verified_impls List[SigImplWitnessKey],
+        sig_verified_fns List[Text],
+        enforce_sig_witness Bool
+    ) VerifyReport {
         let strict_overflow = opts.strict_overflow
         var diags List[Diag] = []
         var pe = 0
@@ -118,6 +131,15 @@ impl PureVerifier {
             }
             vi_l0 = v_inc(vi_l0)
         }
+        // Pre-seed verified callee `ensures` from cryptographically verified `.taut.sig` witnesses!
+        var sf_i = 0
+        while sf_i < len(sig_verified_fns) {
+            let sfn = sig_verified_fns[sf_i]
+            if !sfn.is_empty() && !list_has_text(l0.verified_ensures_fns, sfn) {
+                l0.verified_ensures_fns.push(sfn)
+            }
+            sf_i = v_inc(sf_i)
+        }
         l0.verify_program(parsed.arena, parsed.program, hir.types)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
@@ -141,7 +163,7 @@ impl PureVerifier {
         }
 
         // Pass 4b: Milestone 1 Cross-Module Compiler-Checked Borrow Views (`@mem.view` + `@mem.borrows`, `E0880`–`E0886`)
-        var bv = BorrowViewChecker.with_verified_ifaces(view_ifaces)
+        var bv = BorrowViewChecker.with_verified_ifaces_and_sig_fns(view_ifaces, sig_verified_fns, enforce_sig_witness)
         bv.check_program(parsed.arena, parsed.program, hir)
         var bvi = 0
         while bvi < len(bv.diagnostics) {
@@ -365,6 +387,17 @@ impl PureVerifier {
         strict_overflow Bool,
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport {
+        PureVerifier.check_source_with_sig_witnesses_and_fns(src, strict_overflow, sig_verified_impls, [], false)
+    }
+
+    /// Runs verification with cryptographically verified `.taut.sig` trait-impl & fn/borrow witnesses.
+    pub pure fn check_source_with_sig_witnesses_and_fns(
+        src Text,
+        strict_overflow Bool,
+        sig_verified_impls List[SigImplWitnessKey],
+        sig_verified_fns List[Text],
+        enforce_sig_witness Bool
+    ) VerifyReport {
         match syntax.Parser.parse_source(src) {
             Err(se) => {
                 let d = Diag {
@@ -389,7 +422,12 @@ impl PureVerifier {
                     hir = VerifiedHir.new(TypeTable.new())
                 }
             }
-            Ok(parsed) => PureVerifier.check_parsed_full(parsed, src, strict_overflow, [], sig_verified_impls)
+            Ok(parsed) => {
+                let opts = if strict_overflow { VerifyOptions.strict() } else { VerifyOptions.default() }
+                PureVerifier.check_parsed_all_with_sig_fns(
+                    parsed, src, opts, [], sig_verified_impls, sig_verified_fns, enforce_sig_witness
+                )
+            }
         }
     }
 

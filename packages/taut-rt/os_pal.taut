@@ -14,6 +14,7 @@ extern "C" fn fopen(path CStr, mode CStr) FileStreamPtr
 extern "C" fn fread(dst MutPtr[CVoid], elem_sz USize, count USize, fp FileStreamPtr) USize
 extern "C" fn fwrite(src Ptr[CVoid], elem_sz USize, count USize, fp FileStreamPtr) USize
 extern "C" fn fflush(fp FileStreamPtr) CInt
+extern "C" fn ferror(fp FileStreamPtr) CInt
 extern "C" fn fclose(fp FileStreamPtr) CInt
 extern "C" fn getchar() CInt
 extern "C" fn strerror(err CInt) CStr
@@ -551,7 +552,11 @@ pub fn rt_sys_fs_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int {
     if (dst.as(Int)) == 0 { return PalStatus.Err.code() }
     unsafe {
         let cap = if max_bytes > 16777216 { 16777216 } else { max_bytes }
-        fread(dst.as(MutPtr[CVoid]), 1usize, cap.as(USize), fp.as_file_stream()).as!(Int)
+        let got = fread(dst.as(MutPtr[CVoid]), 1usize, cap.as(USize), fp.as_file_stream()).as!(Int)
+        if got == 0 && ferror(fp.as_file_stream()) != 0i32 {
+            return PalStatus.Err.code()
+        }
+        got
     }
 }
 
@@ -564,7 +569,11 @@ pub fn rt_sys_fs_write_ptr(fd Int, src Ptr[UInt8], count Int) Int {
     if count == 0 { return 0 }
     if (src.as(Int)) == 0 { return PalStatus.Err.code() }
     unsafe {
-        fwrite(src.as(Ptr[CVoid]), 1usize, count.as(USize), fp.as_file_stream()).as!(Int)
+        let wrote = fwrite(src.as(Ptr[CVoid]), 1usize, count.as(USize), fp.as_file_stream()).as!(Int)
+        if wrote == 0 && ferror(fp.as_file_stream()) != 0i32 {
+            return PalStatus.Err.code()
+        }
+        wrote
     }
 }
 

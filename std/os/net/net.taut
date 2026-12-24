@@ -421,6 +421,9 @@ impl io.Writer for TcpIo {
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
         }
+        if n > count {
+            return Err(io.IoError.InvalidInput("taut_net_write_ptr returned byte count exceeding buffer length"))
+        }
         Ok(n)
     }
 
@@ -771,6 +774,9 @@ impl io.Writer for UnixIo {
         }
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        if n > count {
+            return Err(io.IoError.InvalidInput("taut_net_write_ptr returned byte count exceeding buffer length"))
         }
         Ok(n)
     }

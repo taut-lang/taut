@@ -94,8 +94,9 @@ impl MirModule {
             i = mir_inc(i)
         }
         if fn_name.match(
-            "Span__from_bytes" | "Span__subspan" | "MutSpan__as_span"
-            | "MutSpan__subspan" | "Cursor__as_span" | "SpanCursor__new"
+            "Span__from_bytes" | "Span__subspan" | "Span__slice" | "MutSpan__as_span"
+            | "MutSpan__subspan" | "MutSpan__slice" | "Cursor__as_span" | "SpanCursor__new"
+            | "SpanCursor__as_span"
         ) {
             return 0
         }

@@ -88,6 +88,10 @@ pub trait Reader {
 /// Writes up to `src.len()` bytes from `src`, returning the number of bytes written.
 pub trait Writer {
     fn write(inout self, src Span[UInt8]) Result[Int, IoError]
+        ensures match result {
+        Ok(n) => n >= 0 && n <= src.len
+        Err(_) => true
+    }
     fn flush(inout self) Result[Unit, IoError]
 }
 
@@ -174,6 +178,11 @@ pub fn copy_all[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError] {
     let res = copy_with_buf(r, w, msp)
     unsafe { discard raw_free(raw, 4096) }
     res
+}
+
+/// Copies all bytes from `r` into `w`, returning total bytes copied (canonical alias for `copy_all`).
+pub fn copy[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError] {
+    copy_all(r, w)
 }
 
 /// Reads all bytes from `r` into an owned `Bytes` buffer, enforcing a strict `max_bytes` ceiling.
@@ -278,18 +287,24 @@ impl Cursor {
     }
 
     /// Resets the read cursor back to byte offset `0`.
-    pub fn reset(inout self) {
+    pub fn reset(inout self)
+        ensures self.pos == 0
+    {
         self.pos = 0
     }
 
     /// Returns a compiler-checked zero-copy borrowed `Span[UInt8]` covering the unread portion of this cursor.
     @mem.borrows(self)
-    pub fn as_span(self) Span[UInt8] {
+    pub fn as_span(self) Span[UInt8]
+        ensures result.len == (if self.pos >= bytes_len(self.data) { 0 } else { bytes_len(self.data) - self.pos })
+        ensures result.len >= 0
+    {
         let full = Span[UInt8].from_bytes(self.data)
-        if self.pos >= full.len() {
+        let total = full.len()
+        if self.pos >= total {
             Span[UInt8].empty()
         } else {
-            full.subspan(self.pos, full.len() - self.pos)
+            full.subspan(self.pos, total - self.pos)
         }
     }
 }
@@ -328,18 +343,34 @@ pub record SpanCursor {
 impl SpanCursor {
     /// Creates a new `SpanCursor` positioned at byte offset `0`, inheriting `data`'s borrow origin.
     @mem.borrows(data)
-    pub pure fn new(data Span[UInt8]) SpanCursor {
+    pub pure fn new(data Span[UInt8]) SpanCursor
+        ensures result.pos == 0
+    {
         SpanCursor { data = data, pos = 0 }
     }
 
-    /// Returns the current read offset.
+    /// Returns the total length of the borrowed slice in bytes.
+    pub pure fn len(self) Int
+        ensures result == self.data.len
+        ensures result >= 0
+    {
+        self.data.len()
+    }
+
+    /// Returns `true` when no unread bytes remain within this borrowed slice.
+    pub pure fn is_empty(self) Bool {
+        self.remaining() == 0
+    }
+
+    /// Returns the current read offset within this borrowed slice (`0`-based relative to slice start).
     pub pure fn position(self) Int
+        ensures result == self.pos
         ensures result >= 0
     {
         self.pos
     }
 
-    /// Returns the number of unread bytes remaining.
+    /// Returns the number of unread bytes remaining within this borrowed slice.
     pub pure fn remaining(self) Int
         ensures result >= 0
     {
@@ -347,14 +378,49 @@ impl SpanCursor {
         if self.pos >= total { 0 } else { total - self.pos }
     }
 
-    /// Resets the read position back to `0`.
-    pub fn reset(inout self) {
+    /// Repositions the read offset within this borrowed slice (`0 <= pos <= self.data.len`).
+    /// Mutates only the cursor's own `pos` while keeping the borrowed slice & host buffer frozen.
+    pub fn seek(inout self, pos Int) Result[Int, IoError]
+        ensures self.data.len == old(self.data.len)
+        ensures match result {
+        Ok(p) => p == pos && self.pos == pos && p >= 0 && p <= self.data.len
+        Err(_) => self.pos == old(self.pos)
+    }
+    {
+        if pos < 0 || pos > self.data.len() {
+            return Err(IoError.InvalidInput("SpanCursor.seek offset out of slice bounds"))
+        }
+        self.pos = pos
+        Ok(pos)
+    }
+
+    /// Resets the read position back to `0` within this borrowed slice (preserving slice base offset & length).
+    pub fn reset(inout self)
+        ensures self.pos == 0
+        ensures self.data.len == old(self.data.len)
+    {
         self.pos = 0
+    }
+
+    /// Returns a compiler-checked zero-copy borrowed `Span[UInt8]` covering the unread tail of this slice.
+    @mem.borrows(self)
+    pub fn as_span(self) Span[UInt8]
+        ensures result.len == (if self.pos >= self.data.len { 0 } else { self.data.len - self.pos })
+        ensures result.len >= 0
+    {
+        let total = self.data.len()
+        if self.pos >= total {
+            Span[UInt8].empty()
+        } else {
+            self.data.subspan(self.pos, total - self.pos)
+        }
     }
 }
 
 impl Reader for SpanCursor {
-    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError]
+        ensures self.data.len == old(self.data.len)
+    {
         let total = self.data.len()
         let start = self.pos
         let dlen = dst.len()
@@ -435,6 +501,141 @@ impl Writer for BytesWriter {
 
     pub fn flush(inout self) Result[Unit, IoError] {
         Ok(())
+    }
+}
+
+/// Fixed-capacity buffered `Reader` adapter that amortizes small reads from `R`.
+pub record BufReader[R Reader] {
+    inner  R
+    buf    Bytes
+    pos    Int
+    filled Int
+    cap    Int
+    where cap >= 1 && pos >= 0 && filled >= 0 && pos <= filled
+}
+
+impl[R Reader] BufReader[R] {
+    /// Creates a `BufReader` with a default 4096-byte internal buffer.
+    pub pure fn new(inner R) BufReader[R] {
+        BufReader { inner = inner, buf = bytes_new(0), pos = 0, filled = 0, cap = 4096 }
+    }
+
+    /// Creates a `BufReader` with explicit fixed buffer capacity `cap` (`1 <= cap <= 67108864`).
+    pub pure fn with_capacity(inner R, cap Int) Result[BufReader[R], IoError] {
+        if cap < 1 || cap > 67108864 {
+            return Err(IoError.InvalidInput("BufReader capacity must be in 1..=67108864"))
+        }
+        Ok(BufReader { inner = inner, buf = bytes_new(0), pos = 0, filled = 0, cap = cap })
+    }
+
+    /// Returns the fixed buffer capacity in bytes.
+    pub pure fn capacity(self) Int
+        ensures result >= 1
+    {
+        self.cap
+    }
+
+    /// Returns the number of currently buffered, unread bytes.
+    pub pure fn buffered(self) Int
+        ensures result >= 0
+    {
+        self.filled - self.pos
+    }
+
+    /// Consumes the adapter and returns the underlying reader.
+    pub pure fn into_inner(self) R {
+        let inner = self.inner
+        inner
+    }
+}
+
+impl[R Reader] Reader for BufReader[R] {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+        let dlen = dst.len()
+        if dlen == 0 {
+            return Ok(0)
+        }
+        let avail = self.filled - self.pos
+        if avail > 0 {
+            let take = if dlen < avail { dlen } else { avail }
+            let start = self.pos
+            if start + take <= self.buf.len() {
+                var i = 0
+                while i < take
+                    invariant i >= 0 && dst.len == dlen
+                {
+                    dst.set_byte(i, bytes_get(self.buf, start + i))
+                    i += 1
+                }
+                self.pos = start + take
+                if self.pos == self.filled {
+                    self.pos = 0
+                    self.filled = 0
+                    self.buf = bytes_clear(self.buf)
+                }
+                return Ok(take)
+            }
+            self.pos = 0
+            self.filled = 0
+            self.buf = bytes_clear(self.buf)
+        }
+        let cap = self.cap
+        if dlen >= cap {
+            let n = self.inner.read(dst)?
+            if n < 0 || n > dst.len() {
+                return Err(IoError.InvalidInput("inner Reader.read returned out-of-range byte count"))
+            }
+            return Ok(n)
+        }
+        let raw = unsafe { raw_alloc(cap) }
+        if (raw.as(Int)) == 0 {
+            return Err(IoError.Other("failed to allocate BufReader refill buffer"))
+        }
+        var msp = unsafe { MutSpan[UInt8].from_raw(raw, cap) }
+        let n = match self.inner.read(msp) {
+            Err(e) => {
+                unsafe { discard raw_free(raw, cap) }
+                return Err(e)
+            }
+            Ok(v) => v
+        }
+        let mlen = msp.len()
+        if n < 0 || n > cap || n > mlen {
+            unsafe { discard raw_free(raw, cap) }
+            return Err(IoError.InvalidInput("inner Reader.read returned out-of-range byte count"))
+        }
+        if n == 0 {
+            unsafe { discard raw_free(raw, cap) }
+            return Ok(0)
+        }
+        let take = if dlen < n { dlen } else { n }
+        var i = 0
+        while i < take
+            invariant i >= 0 && dst.len == dlen && msp.len == mlen
+        {
+            dst.set_byte(i, msp.get_byte(i))
+            i += 1
+        }
+        if take < n {
+            let rem = n - take
+            var nb = bytes_new(rem)
+            var j = take
+            while j < n
+                invariant j >= 0 && j <= n && msp.len == mlen
+            {
+                nb = bytes_push(nb, msp.get_byte(j))
+                j += 1
+            }
+            self.buf = nb
+            self.pos = 0
+            self.filled = rem
+        } else {
+            self.pos = 0
+            self.filled = 0
+            self.buf = bytes_clear(self.buf)
+        }
+        unsafe { discard raw_free(raw, cap) }
+        Ok(take)
     }
 }
 
@@ -543,7 +744,8 @@ impl[R Reader] LimitReader[R] {
 
     /// Consumes the adapter and returns the underlying reader.
     pub pure fn into_inner(self) R {
-        self.inner
+        let inner = self.inner
+        inner
     }
 }
 

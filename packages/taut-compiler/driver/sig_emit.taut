@@ -945,15 +945,98 @@ impl SigEmitter {
         out
     }
 
+    /// Extracts cryptographically verified `pub` fn/method witnesses ONLY when the
+    /// `.taut.sig` carries a matching `// taut.sig.witness.sha256:` digest (fail-closed!).
+    pub pure fn extract_verified_sig_fns(sig_text Text) List[Text] {
+        let lines = sig_text.lines()
+        var witness_line = ""
+        var claimed_sha = ""
+        let payload_b = text.TextBuilder.new()
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            if ln.starts_with("// taut.sig.witness.sha256: ") && ln.len() > 28 {
+                claimed_sha = ln[28..ln.len()].trim()
+            } else {
+                if ln.starts_with("// taut.sig.witness.fns: ") && ln.len() > 25 {
+                    witness_line = ln[25..ln.len()].trim()
+                }
+                payload_b.push_line(ln)
+            }
+            i = d_inc(i)
+        }
+        if claimed_sha.is_empty() || witness_line.is_empty() {
+            return []
+        }
+        if SigEmitter.sha256_text(payload_b.finish()) != claimed_sha {
+            return []
+        }
+        var out List[Text] = []
+        let entries = witness_line.split(",")
+        var ei = 0
+        while ei < len(entries) {
+            let item = entries[ei].trim()
+            if !item.is_empty() {
+                out.push(item)
+            }
+            ei = d_inc(ei)
+        }
+        out
+    }
+
     /// Verifies a separately compiled caller against ONLY an emitted `.taut.sig` (zero bodies!).
     pub pure fn check_caller_against_sig(sig_text Text, caller_src Text) tv.VerifyReport {
         let verified_impls = SigEmitter.extract_verified_sig_impls(sig_text)
+        let verified_fns = SigEmitter.extract_verified_sig_fns(sig_text)
         let combined = SigEmitter.sig_to_parseable_source(sig_text) ++ "\n" ++ caller_src
-        tv.PureVerifier.check_source_with_sig_witnesses(combined, false, verified_impls)
+        tv.PureVerifier.check_source_with_sig_witnesses_and_fns(combined, false, verified_impls, verified_fns, true)
+    }
+
+    pure fn collect_verified_pub_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) Text {
+        let fb = text.TextBuilder.new()
+        var fcnt = 0
+        var di = 0
+        while di < len(prog.decls) {
+            match tv.arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                        && d.vis.tag() == syntax.VisKind.VisPub.tag()
+                        && !SigEmitter.has_test_attr(d.attrs) {
+                        if fcnt > 0 { fb.push(",") }
+                        fb.push(d.name)
+                        fcnt = d_inc(fcnt)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        && !SigEmitter.is_private_type_decl(arena, d.name) {
+                        let is_tr = !d.target_name.is_empty()
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                        && !SigEmitter.has_test_attr(md.attrs)
+                                        && (is_tr || md.vis.tag() == syntax.VisKind.VisPub.tag()) {
+                                        if fcnt > 0 { fb.push(",") }
+                                        fb.push(d.name)
+                                        fb.push(".")
+                                        fb.push(md.name)
+                                        fcnt = d_inc(fcnt)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        fb.finish()
     }
 
     /// Verifies `src` with `PureVerifier` FIRST (fail-closed!) and emits a SHA-256-sealed `.taut.sig`
-    /// carrying verified trait/supertrait/`@verify.law`/method-contract/`impl` witnesses.
+    /// carrying verified trait/supertrait/`@verify.law`/method-contract/`impl` & `@mem.borrows` witnesses.
     pub pure fn emit_verified_source(target Text, src Text) Result[SigEmitReport, Text] {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
@@ -979,11 +1062,16 @@ impl SigEmitter {
             wi = d_inc(wi)
         }
         let impls_str = wb.finish()
+        let fns_str = SigEmitter.collect_verified_pub_fn_names(parsed.arena, parsed.program)
         let out_b = text.TextBuilder.new()
         out_b.push(base.sig_text)
         if !impls_str.is_empty() {
             out_b.push("// taut.sig.witness.impls: ")
             out_b.push_line(impls_str)
+        }
+        if !fns_str.is_empty() {
+            out_b.push("// taut.sig.witness.fns: ")
+            out_b.push_line(fns_str)
         }
         let payload = out_b.finish()
         let digest = SigEmitter.sha256_text(payload)

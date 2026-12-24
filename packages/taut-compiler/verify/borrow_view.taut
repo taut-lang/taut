@@ -160,6 +160,8 @@ pub record BorrowViewChecker {
     pub records            List[ViewRecMeta]
     pub fns                List[ViewFnMeta]
     pub verified_ifaces    List[ViewInterfaceManifest]
+    pub sig_verified_fns   List[Text]
+    pub enforce_sig_witness Bool
     pub local_nonview_span Bool
     pub imported_mods      List[Text]
     pub has_any_iface_err  Bool
@@ -223,6 +225,8 @@ impl BorrowViewChecker {
             records = []
             fns = []
             verified_ifaces = []
+            sig_verified_fns = []
+            enforce_sig_witness = false
             local_nonview_span = false
             imported_mods = []
             has_any_iface_err = false
@@ -235,6 +239,18 @@ impl BorrowViewChecker {
     pub pure fn with_verified_ifaces(ifaces List[ViewInterfaceManifest]) BorrowViewChecker {
         var c = BorrowViewChecker.new()
         c.verified_ifaces = ifaces
+        c
+    }
+
+    pub pure fn with_verified_ifaces_and_sig_fns(
+        ifaces List[ViewInterfaceManifest],
+        sig_fns List[Text],
+        enforce_sig Bool
+    ) BorrowViewChecker {
+        var c = BorrowViewChecker.new()
+        c.verified_ifaces = ifaces
+        c.sig_verified_fns = sig_fns
+        c.enforce_sig_witness = enforce_sig
         c
     }
 
@@ -620,6 +636,81 @@ impl BorrowViewChecker {
                 origin_kind = OriginKind.StaticOrEmpty
                 borrows_param = ""
                 borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "seek"
+                owner_type = "SpanCursor"
+                param_names = ["self", "pos"]
+                param_is_view = [true, false]
+                param_is_inout = [true, false]
+                ret_ty = "Result[Int, IoError]"
+                ret_is_view = false
+                origin_kind = OriginKind.StaticOrEmpty
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "read"
+                owner_type = "SpanCursor"
+                param_names = ["self", "dst"]
+                param_is_view = [true, true]
+                param_is_inout = [true, true]
+                ret_ty = "Result[Int, IoError]"
+                ret_is_view = false
+                origin_kind = OriginKind.StaticOrEmpty
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "as_span"
+                owner_type = "SpanCursor"
+                param_names = ["self"]
+                param_is_view = [true]
+                param_is_inout = [false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "slice"
+                owner_type = "Span"
+                param_names = ["self", "start", "end"]
+                param_is_view = [true, false, false]
+                param_is_inout = [false, false, false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "slice"
+                owner_type = "MutSpan"
+                param_names = ["self", "start", "end"]
+                param_is_view = [true, false, false]
+                param_is_inout = [false, false, false]
+                ret_ty = "MutSpan[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
                 is_pub = true
                 is_unsafe = false
                 from_verified_if = true
@@ -1032,6 +1123,16 @@ impl BorrowViewChecker {
             }
         }
 
+        var from_sig_if = false
+        if self.enforce_sig_witness && len(d.body) == 0 && ret_is_view && !d.is_unsafe
+            && okind.tag() == OriginKind.Borrowed.tag() {
+            let qn = if owner_type.is_empty() { d.name } else { owner_type ++ "." ++ d.name }
+            from_sig_if = true
+            if !list_has_text(self.sig_verified_fns, qn) {
+                okind = OriginKind.Unknown
+            }
+        }
+
         self.upsert_fn_meta(ViewFnMeta {
                 name = d.name
                 owner_type = owner_type
@@ -1045,7 +1146,7 @@ impl BorrowViewChecker {
                 borrows_param_idx = borrows_idx
                 is_pub = is_pub
                 is_unsafe = d.is_unsafe
-                from_verified_if = false
+                from_verified_if = from_sig_if
         })
     }
 
@@ -1253,7 +1354,7 @@ impl BorrowViewChecker {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         self.register_fn_decl_meta(arena, d, "")
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        let owner = d.name
                         var mi = 0
                         while mi < len(d.methods) {
                             match arena_get_decl(arena, d.methods[mi]) {
@@ -1281,7 +1382,7 @@ impl BorrowViewChecker {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         self.check_fn_body_views(arena, d, "")
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        let owner = d.name
                         var mi = 0
                         while mi < len(d.methods) {
                             match arena_get_decl(arena, d.methods[mi]) {

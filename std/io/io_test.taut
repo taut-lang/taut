@@ -192,7 +192,175 @@ fn test_cursor_span_cursor_and_read_exact() {
     sc.reset()
     assert sc.position() == 0 && sc.remaining() == 8
 
+    // Slice offset preservation: Span.slice + Cursor.as_span + SpanCursor.{read, seek, reset, as_span}
+    // `reset()` MUST reset cursor position to `0` within the slice (offset 5), NOT underlying buffer index 0!
+    let full_bytes = text_to_bytes("0123456789ABCDEF")
+    let full_sp = Span[UInt8].from_bytes(full_bytes)
+    if full_sp.len() == 16 {
+        let mid_sp = full_sp.slice(4, 10)
+        assert mid_sp.len() == 6
+        if mid_sp.len() == 6 {
+            assert mid_sp.get_byte(0) == 52u8 // '4'
+            assert mid_sp.get_byte(5) == 57u8 // '9'
+            let nested_sp = mid_sp.slice(2, 5)
+            assert nested_sp.len() == 3
+            if nested_sp.len() == 3 {
+                assert nested_sp.get_byte(0) == 54u8 // '6'
+                assert nested_sp.get_byte(2) == 56u8 // '8'
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+
+    var off_cur = Cursor.from_text("0123456789ABCDEF")
+    if buf.len() == 8 {
+        var head5 = buf.subspan(0, 5)
+        assert read_exact(off_cur, head5).is_ok()
+    } else {
+        assert false
+    }
+    assert off_cur.position() == 5 && off_cur.remaining() == 11
+
+    let tail_sp = off_cur.as_span()
+    assert tail_sp.len() == 11
+    var off_sc = SpanCursor.new(tail_sp)
+    assert off_sc.len() == 11 && off_sc.position() == 0 && off_sc.remaining() == 11 && !off_sc.is_empty()
+
+    if buf.len() == 8 {
+        var c4 = buf.subspan(0, 4)
+        assert read_exact(off_sc, c4).is_ok()
+        assert off_sc.position() == 4 && off_sc.remaining() == 7
+        if c4.len() == 4 {
+            assert c4.get_byte(0) == 53u8 // '5' (buffer offset 5, NOT '0')
+            assert c4.get_byte(3) == 56u8 // '8'
+        } else {
+            assert false
+        }
+
+        let rem_sc_sp = off_sc.as_span()
+        assert rem_sc_sp.len() == 7
+        if rem_sc_sp.len() == 7 {
+            assert rem_sc_sp.get_byte(0) == 57u8 // '9' (buffer offset 5 + 4 = 9)
+            assert rem_sc_sp.get_byte(6) == 70u8 // 'F'
+        } else {
+            assert false
+        }
+
+        // Cursor self-mutability via seek + out-of-bounds negative controls
+        match off_sc.seek(2) {
+            Ok(p) => { assert p == 2 && off_sc.position() == 2 && off_sc.remaining() == 9 }
+            Err(_) => { assert false }
+        }
+        match off_sc.seek(-1) {
+            Err(InvalidInput(_)) => { assert off_sc.position() == 2 }
+            _ => { assert false }
+        }
+        match off_sc.seek(12) {
+            Err(InvalidInput(_)) => { assert off_sc.position() == 2 }
+            _ => { assert false }
+        }
+        assert read_exact(off_sc, c4).is_ok()
+        if c4.len() == 4 {
+            assert c4.get_byte(0) == 55u8 // '7' (buffer offset 5 + 2 = 7)
+            assert c4.get_byte(3) == 65u8 // 'A' (buffer offset 5 + 5 = 10)
+        } else {
+            assert false
+        }
+
+        // Resetting `off_sc` resets position to 0 WITHIN the slice (buffer offset 5 == '5', NOT buffer index 0 == '0'!)
+        off_sc.reset()
+        assert off_sc.position() == 0 && off_sc.remaining() == 11 && off_sc.len() == 11
+        assert read_exact(off_sc, c4).is_ok()
+        if c4.len() == 4 {
+            assert c4.get_byte(0) == 53u8 // '5'
+            assert c4.get_byte(1) == 54u8 // '6'
+            assert c4.get_byte(2) == 55u8 // '7'
+            assert c4.get_byte(3) == 56u8 // '8'
+        } else {
+            assert false
+        }
+
+        // Draining remainder hits exact EOF (Ok(0)) and UnexpectedEof on subsequent read_exact
+        var rest7 = buf.subspan(0, 7)
+        assert read_exact(off_sc, rest7).is_ok()
+        assert off_sc.is_empty() && off_sc.remaining() == 0
+        match off_sc.read(c4) {
+            Ok(n) => { assert n == 0 }
+            Err(_) => { assert false }
+        }
+        match read_exact(off_sc, c4) {
+            Err(UnexpectedEof(_)) => {}
+            _ => { assert false }
+        }
+    } else {
+        assert false
+    }
+
     unsafe { discard raw_free(raw, 8) }
+}
+
+@test
+fn test_buf_reader_and_copy_alias() {
+    match BufReader.with_capacity(Cursor.from_text("abc"), 0) {
+        Err(InvalidInput(_)) => {}
+        _ => { assert false }
+    }
+
+    var br = match BufReader.with_capacity(ChunkedReader.new(text_to_bytes("abcdefghijklmnopqrstuvwxyz"), 5), 8) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            panic("unreachable")
+        }
+    }
+    assert br.capacity() == 8 && br.buffered() == 0
+
+    let raw = unsafe { raw_alloc(12) }
+    assert (raw.as(Int)) != 0
+    var scratch = unsafe { MutSpan[UInt8].from_raw(raw, 12) }
+
+    // 2-byte read refills 5 bytes from ChunkedReader (max_chunk=5), returns 2, leaves 3 buffered
+    if scratch.len() == 12 {
+        var s2 = scratch.subspan(0, 2)
+        match br.read(s2) {
+            Ok(n) => {
+                assert n == 2
+                assert br.buffered() == 3
+            }
+            Err(_) => { assert false }
+        }
+        if s2.len() == 2 {
+            assert s2.get_byte(0) == 97u8  // 'a'
+            assert s2.get_byte(1) == 98u8  // 'b'
+        } else {
+            assert false
+        }
+
+        // Drain remaining stream via `io.copy` into `BytesWriter`
+        var sink = BytesWriter.new()
+        match copy(br, sink) {
+            Ok(n) => {
+                assert n == 24
+                assert bytes_to_text(sink.as_bytes()) == "cdefghijklmnopqrstuvwxyz"
+                assert br.buffered() == 0
+            }
+            Err(_) => { assert false }
+        }
+        // Subsequent read at EOF returns Ok(0)
+        match br.read(s2) {
+            Ok(n) => { assert n == 0 }
+            Err(_) => { assert false }
+        }
+    } else {
+        assert false
+    }
+
+    unsafe { discard raw_free(raw, 12) }
 }
 
 @test

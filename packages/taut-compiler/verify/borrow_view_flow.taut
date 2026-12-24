@@ -109,7 +109,7 @@ pure fn bv_is_builtin_mutating_method(mname Text) Bool {
         | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain"
         | "retain" | "split_off" | "push_byte" | "push_u16_le" | "push_u32_le"
         | "push_u64_le" | "push_text" | "set_byte" | "write_u8" | "write_u32_le"
-        | "write_u64_le" | "release" | "close" | "reset"
+        | "write_u64_le" | "release" | "close" | "reset" | "seek"
     )
 }
 
@@ -118,10 +118,10 @@ pure fn bv_is_builtin_mutating_free_fn(fname Text) Bool {
     fname.match("bytes_set" | "bytes_push" | "bytes_clear" | "bytes_append" | "push" | "drop")
 }
 
-/// Returns true ONLY for view-exclusive consumer methods (`get_byte`, `subspan`, `as_span`, `read_byte`).
+/// Returns true ONLY for view-exclusive consumer methods (`get_byte`, `subspan`, `slice`, `as_span`, `read_byte`).
 /// (Never includes universal container methods like `.len()`/`.get()`/`.is_empty()` to prevent false `E0886`!)
 pure fn bv_is_view_read_method(mname Text) Bool {
-    mname.match("get_byte" | "subspan" | "as_span" | "read_byte")
+    mname.match("get_byte" | "subspan" | "slice" | "as_span" | "read_byte")
 }
 
 impl BorrowViewChecker {
@@ -1105,8 +1105,8 @@ impl BorrowViewChecker {
             }
             None => {}
         }
-        // Fallback for `subspan` / `as_span` when receiver type wasn't explicitly annotated
-        if en.text == "subspan" && len(en.args) == 2 && rv {
+        // Fallback for `subspan` / `slice` / `as_span` when receiver type wasn't explicitly annotated
+        if en.text.match("subspan" | "slice") && len(en.args) == 2 && rv {
             return (true, rty, ro)
         }
         if en.text == "as_span" && len(en.args) == 0 {
