@@ -359,19 +359,24 @@ pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
     var out = ag_zeros_f64(sz)
     var r = 0
     while r < x.rows {
-        var mx = -1000000000.0
-        var c = 0
+        let base = r * x.cols
+        if base >= sz {
+            break
+        }
+        var mx = x.data[base]
+        var c = 1
         while c < x.cols {
-            let idx = r * x.cols + c
+            let idx = base + c
             if idx < sz && x.data[idx] > mx { mx = x.data[idx] }
             c += 1
         }
         var sum_e = 0.0
         var c2 = 0
         while c2 < x.cols {
-            let idx = r * x.cols + c2
+            let idx = base + c2
             if idx < sz {
-                let e = nn_exp(x.data[idx] - mx)
+                let diff = x.data[idx] - mx
+                let e = if diff < -745.0 { 0.0 } else { nn_exp(diff) }
                 out[idx] = e
                 sum_e += e
             }

@@ -1,0 +1,557 @@
+// packages/taut-nn/finite/finite_test.taut
+// Milestone F2 + Part A Comprehensive FTDD Positive & Negative Test Suite:
+//   - Mode 1: Ordinary `Tensor` ops & exact honest `softmax([-MAX, +MAX]) -> [0.0, 1.0]`
+//   - Mode 2: `Tensor.try_into_finite`, FP32->FP16 & FP64->FP32 target-format writeback checks
+//             (strictly catching `70000.0f32 -> FP16 +Inf`), `FiniteTensor` reuse & `get_finite`,
+//             explicit `into_tensor()` escape + re-certification, and proved bounded-input matmul
+//             fast path (`K * B_a * B_b <= target_max`) with explicit FP16/FP32/FP64 overflow controls
+//   - Mode 3: `NumericDebugMode` (`Off` / `OpOutputBoundary` / `OpIntermediateStep`) proving
+//             0 false alarms on `softmax([-MAX, +MAX])` at output boundary vs exact intermediate
+//             `shift_sub_max = -Inf` catch at step granularity, plus first-operator pipeline pinpointing
+//   - Part A: Heterogeneous `Matrix[2, 3] @ Matrix[3, 4] -> Matrix[2, 4]` (default `Float32` vs `Float16`)
+
+import std.core as types
+import std.testing
+import taut_gpu.tensor as gtensor
+
+pure fn mm_f32_2x3_3x4(a gtensor.Matrix[2, 3], b gtensor.Matrix[3, 4]) gtensor.Matrix[2, 4] {
+    a @ b
+}
+
+pure fn mm_f32_named_equiv(
+    a gtensor.Matrix[2, 3, DType = Float32],
+    b gtensor.Matrix[3, 4, Float32]
+) gtensor.Matrix[2, 4, DType = Float32] {
+    a @ b
+}
+
+pure fn mm_f16_2x3_3x4(
+    a gtensor.Matrix[2, 3, Float16],
+    b gtensor.Matrix[3, 4, DType = Float16]
+) gtensor.Matrix[2, 4, Float16] {
+    a @ b
+}
+
+@test
+fn test_mode1_ordinary_ops_and_honest_softmax_extreme_range() {
+    // 1. Ordinary matmul, add, scale work with zero hidden traps
+    let a = match Tensor.new(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid 2x3 tensor")
+            return
+        }
+    }
+    let b = match Tensor.new(3, 2, [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid 3x2 tensor")
+            return
+        }
+    }
+    let c = match a.matmul(b) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid 2x3 @ 3x2 matmul")
+            return
+        }
+    }
+    testing.assert_eq(c.rows, 2, "c.rows == 2")
+    testing.assert_eq(c.cols, 2, "c.cols == 2")
+    testing.assert_true(c.data[0] == 58.0 && c.data[1] == 64.0, "row 0 exact [58, 64]")
+    testing.assert_true(c.data[2] == 139.0 && c.data[3] == 154.0, "row 1 exact [139, 154]")
+
+    // 2. Exact honesty on Softmax: `softmax([-MAX, +MAX])` has finite inputs, intermediate `[-Inf, 0.0]`,
+    //    and exact finite output `[0.0, 1.0]`!
+    let extreme = match Tensor.from_row([0.0 - F64_MAX_FINITE, F64_MAX_FINITE]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid extreme row")
+            return
+        }
+    }
+    let sm = extreme.softmax()
+    testing.assert_true(sm.data[0].is_finite() && sm.data[1].is_finite(), "softmax([-MAX, +MAX]) output MUST be finite")
+    testing.assert_true(sm.data[0] == 0.0, "softmax([-MAX, +MAX])[0] == 0.0")
+    testing.assert_true(sm.data[1] == 1.0, "softmax([-MAX, +MAX])[1] == 1.0")
+
+    // 3. Softmax must honestly propagate NaN (never silently mask NaN into finite!)
+    let nan_in = match Tensor.from_row([0.0 / 0.0, 1.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid nan row")
+            return
+        }
+    }
+    let sm_nan = nan_in.softmax()
+    testing.assert_true(sm_nan.data[0].is_nan() && sm_nan.data[1].is_nan(), "softmax(NaN) must honestly propagate NaN")
+}
+
+@test
+fn test_mode2_try_into_finite_first_index_and_encapsulated_reuse() {
+    // 1. Positive: clean finite tensor certifies once, exposes `Finite[Float64]`, and reuses across consumers
+    let ok_t = match Tensor.new(2, 2, [1.5, -2.5, 3.0, 4.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid 2x2 tensor")
+            return
+        }
+    }
+    let ft = match ok_t.try_into_finite() {
+        Ok(f) => f
+        Err(_) => {
+            testing.assert_true(false, "clean tensor must certify finite")
+            return
+        }
+    }
+    testing.assert_true(ft.was_rescanned(), "try_into_finite performs one boundary scan")
+    testing.assert_eq(ft.rows(), 2, "ft.rows == 2")
+    testing.assert_eq(ft.cols(), 2, "ft.cols == 2")
+    testing.assert_eq(ft.numel(), 4, "ft.numel == 4")
+    match ft.get_finite(0) {
+        Some(v) => testing.assert_true(v == 1.5, "get_finite(0) == 1.5")
+        None => testing.assert_true(false, "get_finite(0) must be Some")
+    }
+    testing.assert_true(ft.get_finite(9).is_none(), "out-of-bounds get_finite returns None")
+
+    // Certified read-only consumers reuse invariant without redundant rescanning
+    testing.assert_true(ft.max_abs() == 4.0, "max_abs == 4.0")
+    testing.assert_true(ft.sum() == 6.0, "sum == 6.0")
+    testing.assert_true(ft.l2_norm_sq() == 33.5, "l2_norm_sq == 33.5")
+    match ft.dot_with(ft) {
+        Ok(d) => testing.assert_true(d == 33.5, "dot_with(self) == l2_norm_sq")
+        Err(_) => testing.assert_true(false, "dot_with same len must succeed")
+    }
+
+    // Explicit `into_tensor()` escape -> mutation -> re-certification catches newly injected +Inf!
+    var escaped = ft.into_tensor()
+    escaped.data[2] = 1.0 / 0.0
+    match escaped.try_into_finite() {
+        Ok(_) => testing.assert_true(false, "mutated +Inf tensor MUST fail re-certification")
+        Err(rep) => {
+            testing.assert_eq(rep.flat_index, 2, "first non-finite at index 2")
+            testing.assert_true(rep.kind == NonFiniteKind.PosInf, "kind == PosInf")
+            testing.assert_true(rep.target_fmt == FiniteTargetFmt.F64, "target_fmt == F64")
+        }
+    }
+
+    // 2. Negative controls: exact first flat index across NaN, PosInf, NegInf (including multiple bad elements)
+    let bad_nan = match Tensor.from_row([1.0, 2.0, 0.0 / 0.0, 1.0 / 0.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "row")
+            return
+        }
+    }
+    match bad_nan.try_into_finite() {
+        Ok(_) => testing.assert_true(false, "NaN must be rejected")
+        Err(rep) => {
+            testing.assert_eq(rep.flat_index, 2, "must report FIRST bad index 2 (NaN before +Inf at 3)")
+            testing.assert_true(rep.kind == NonFiniteKind.NaN, "kind == NaN")
+            testing.assert_true(rep.value.is_nan(), "reported value is NaN")
+        }
+    }
+
+    let bad_ninf = match Tensor.from_row([0.0, -1.0 / 0.0, 0.0 / 0.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "row")
+            return
+        }
+    }
+    match bad_ninf.try_into_finite() {
+        Ok(_) => testing.assert_true(false, "-Inf must be rejected")
+        Err(rep) => {
+            testing.assert_eq(rep.flat_index, 1, "first bad index 1 (-Inf)")
+            testing.assert_true(rep.kind == NonFiniteKind.NegInf, "kind == NegInf")
+            testing.assert_true(rep.value < 0.0 && rep.value.is_infinite(), "reported value is -Inf")
+        }
+    }
+}
+
+@test
+fn test_mode2_target_format_writeback_f16_and_f32_overflow_catches() {
+    // 1. Positive FP32 -> FP16 exact max finite boundary (`65504.0f32`, `-65504.0f32`) PASSES!
+    let ok_f32 = match TensorF32.new(1, 3, [-65504.0f32, 1.5f32, 65504.0f32]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid f32 tensor")
+            return
+        }
+    }
+    let fin_f32 = match ok_f32.try_into_finite() {
+        Ok(f) => f
+        Err(_) => {
+            testing.assert_true(false, "finite f32 must certify")
+            return
+        }
+    }
+    match fin_f32.get_finite(1) {
+        Some(v) => testing.assert_true(v == 1.5f32, "FiniteF32Tensor.get_finite returns Finite[Float32]")
+        None => testing.assert_true(false, "get_finite(1) must be Some")
+    }
+    let fin_f16 = match fin_f32.try_writeback_finite_f16() {
+        Ok(h) => h
+        Err(_) => {
+            testing.assert_true(false, "+/-65504.0f32 MUST fit IEEE-754 FP16")
+            return
+        }
+    }
+    match fin_f16.get_as_finite_f32(2) {
+        Some(v) => testing.assert_true(v == 65504.0f32, "FP16 roundtrip preserves 65504.0f32")
+        None => testing.assert_true(false, "FP16 element 2 must be finite")
+    }
+
+    // 2. CRITICAL NEGATIVE CONTROL: `70000.0f32` IS finite in FP32, yet overflows to FP16 `+Inf`!
+    //    `try_into_finite()` succeeds in FP32, while `try_writeback_finite_f16()` MUST FAIL CLOSED!
+    let ovf_pos_f32 = match TensorF32.new(1, 3, [1.0f32, 70000.0f32, 2.0f32]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid f32")
+            return
+        }
+    }
+    let cert_f32 = match ovf_pos_f32.try_into_finite() {
+        Ok(f) => f
+        Err(_) => {
+            testing.assert_true(false, "70000.0f32 is finite in FP32")
+            return
+        }
+    }
+    match cert_f32.try_writeback_finite_f16() {
+        Ok(_) => testing.assert_true(false, "FALSE GREEN: 70000.0f32 MUST fail closed at FP16 writeback!")
+        Err(rep) => {
+            testing.assert_eq(rep.flat_index, 1, "first FP16 overflow at flat_index 1")
+            testing.assert_true(rep.kind == NonFiniteKind.PosInf, "70000.0f32 -> FP16 PosInf")
+            testing.assert_true(rep.target_fmt == FiniteTargetFmt.F16, "target_fmt == F16")
+            testing.assert_true(rep.value == 70000.0, "reported original value 70000.0")
+        }
+    }
+
+    // 3. Negative FP32 -> FP16 negative overflow (`-70000.0f32 -> FP16 NegInf`) and exact RNE midpoint `65520.0f32`
+    let ovf_neg_f32 = match TensorF32.new(1, 2, [0.0f32, -70000.0f32]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid f32")
+            return
+        }
+    }
+    match ovf_neg_f32.try_writeback_finite_f16() {
+        Ok(_) => testing.assert_true(false, "-70000.0f32 MUST fail closed at FP16 writeback")
+        Err(rep) => {
+            testing.assert_eq(rep.flat_index, 1, "index 1")
+            testing.assert_true(rep.kind == NonFiniteKind.NegInf, "kind == NegInf")
+            testing.assert_true(rep.target_fmt == FiniteTargetFmt.F16, "target_fmt == F16")
+        }
+    }
+
+    let rne_mid = match TensorF32.new(1, 1, [65520.0f32]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid f32")
+            return
+        }
+    }
+    match rne_mid.try_writeback_finite_f16() {
+        Ok(_) => testing.assert_true(false, "65520.0f32 RNE overflow midpoint MUST fail closed at FP16 writeback")
+        Err(rep) => {
+            testing.assert_eq(rep.flat_index, 0, "index 0")
+            testing.assert_true(rep.kind == NonFiniteKind.PosInf, "kind == PosInf")
+        }
+    }
+
+    // 4. Negative FP64 -> FP32 writeback overflow (`1e40` finite in FP64 -> FP32 `+Inf`)
+    let ovf_f64_to_f32 = match Tensor.from_row([1.0, 1.0e40]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "valid f64")
+            return
+        }
+    }
+    testing.assert_true(ovf_f64_to_f32.try_into_finite().is_ok(), "1e40 is finite in FP64")
+    match ovf_f64_to_f32.try_writeback_finite_f32() {
+        Ok(_) => testing.assert_true(false, "1e40 MUST fail closed at FP32 writeback")
+        Err(rep) => {
+            testing.assert_eq(rep.flat_index, 1, "index 1")
+            testing.assert_true(rep.kind == NonFiniteKind.PosInf, "kind == PosInf")
+            testing.assert_true(rep.target_fmt == FiniteTargetFmt.F32, "target_fmt == F32")
+        }
+    }
+}
+
+@test
+fn test_mode2_bounded_matmul_fast_path_and_overflow_negative_controls() {
+    // 1. Bound predicate positive & negative controls across FP16, FP32, FP64
+    testing.assert_true(matmul_bound_fits_target(4, 100.0, 100.0, FiniteTargetFmt.F16), "4*100*100=40000 <= 65504 fits F16")
+    testing.assert_true(!matmul_bound_fits_target(8, 100.0, 100.0, FiniteTargetFmt.F16), "8*100*100=80000 > 65504 MUST fail F16")
+    testing.assert_true(matmul_bound_fits_target(16, 1.0e15, 1.0e15, FiniteTargetFmt.F32), "16e30 <= 3.4e38 fits F32")
+    testing.assert_true(!matmul_bound_fits_target(16, 1.0e20, 1.0e20, FiniteTargetFmt.F32), "16e40 > 3.4e38 MUST fail F32")
+    testing.assert_true(!matmul_bound_fits_target(4, 1.0e160, 1.0e160, FiniteTargetFmt.F64), "4e320 > 1.79e308 MUST fail F64")
+    testing.assert_true(!matmul_bound_fits_target(2, -1.0, 1.0, FiniteTargetFmt.F16), "negative bound MUST fail")
+    testing.assert_true(!matmul_bound_fits_target(2, 0.0 / 0.0, 1.0, FiniteTargetFmt.F16), "NaN bound MUST fail")
+
+    // 2. Positive FP16 bounded matmul fast path: K=4, |a|<=100, |b|<=100 -> 40000 <= 65504 -> ZERO output rescan!
+    let a_raw = match Tensor.new(1, 4, [100.0, 100.0, 100.0, 100.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "a_raw")
+            return
+        }
+    }
+    let b_raw = match Tensor.new(4, 1, [100.0, 100.0, 100.0, 100.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "b_raw")
+            return
+        }
+    }
+    let a_b = match a_raw.try_into_bounded(100.0) {
+        Ok(bt) => bt
+        Err(_) => {
+            testing.assert_true(false, "a_raw fits bound 100.0")
+            return
+        }
+    }
+    let b_b = match b_raw.try_into_bounded(100.0) {
+        Ok(bt) => bt
+        Err(_) => {
+            testing.assert_true(false, "b_raw fits bound 100.0")
+            return
+        }
+    }
+    let c_f16 = match a_b.matmul_finite_f16_fast(b_b) {
+        Ok(h) => h
+        Err(_) => {
+            testing.assert_true(false, "K=4, B=100, 40000<=65504 MUST pass FP16 fast path")
+            return
+        }
+    }
+    testing.assert_true(!c_f16.was_rescanned(), "proved bounded fast path performs ZERO output rescan")
+    match c_f16.get_as_finite_f32(0) {
+        Some(v) => testing.assert_true(v == 40000.0f32, "exact FP16 output 40000.0")
+        None => testing.assert_true(false, "expected finite 40000.0")
+    }
+
+    // 3. Negative FP16 bounded matmul fast path: K=8, |a|<=100, |b|<=100 -> 80000 > 65504 -> REFUSED fail-closed!
+    let a8_raw = match Tensor.new(1, 8, List.filled(8, 100.0)) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "a8_raw")
+            return
+        }
+    }
+    let b8_raw = match Tensor.new(8, 1, List.filled(8, 100.0)) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "b8_raw")
+            return
+        }
+    }
+    let a8_b = match a8_raw.try_into_bounded(100.0) {
+        Ok(bt) => bt
+        Err(_) => {
+            testing.assert_true(false, "a8_b")
+            return
+        }
+    }
+    let b8_b = match b8_raw.try_into_bounded(100.0) {
+        Ok(bt) => bt
+        Err(_) => {
+            testing.assert_true(false, "b8_b")
+            return
+        }
+    }
+    match a8_b.matmul_finite_f16_fast(b8_b) {
+        Ok(_) => testing.assert_true(false, "FALSE GREEN: K*B_a*B_b=80000 > 65504 MUST refuse FP16 fast path!")
+        Err(rep) => {
+            testing.assert_true(rep.target_fmt == FiniteTargetFmt.F16, "target_fmt == F16")
+            testing.assert_true(rep.kind == NonFiniteKind.PosInf, "kind == PosInf")
+        }
+    }
+    // Same K=8, B=100 still PASSES FP32 & FP64 fast paths (80000 <= FLT32_MAX)!
+    let c8_f32 = match a8_b.matmul_finite_f32_fast(b8_b) {
+        Ok(f) => f
+        Err(_) => {
+            testing.assert_true(false, "80000 fits FP32 fast path")
+            return
+        }
+    }
+    testing.assert_true(!c8_f32.was_rescanned(), "FP32 bounded fast path has 0 output rescan")
+    match c8_f32.get_finite(0) {
+        Some(v) => testing.assert_true(v == 80000.0f32, "exact FP32 output 80000.0")
+        None => testing.assert_true(false, "expected finite 80000.0")
+    }
+
+    // 4. Negative: `try_into_bounded` rejects element exceeding declared bound (`101.0 > 100.0`)
+    let over_b = match Tensor.from_row([50.0, 101.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "over_b")
+            return
+        }
+    }
+    match over_b.try_into_bounded(100.0) {
+        Ok(_) => testing.assert_true(false, "element 101.0 > bound 100.0 MUST fail closed")
+        Err(rep) => testing.assert_eq(rep.flat_index, 1, "bound violation reported at index 1")
+    }
+}
+
+@test
+fn test_mode3_numeric_debug_mode_two_granularities_and_first_op_pinpointing() {
+    let extreme = match Tensor.from_row([0.0 - F64_MAX_FINITE, F64_MAX_FINITE]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "extreme")
+            return
+        }
+    }
+
+    // 1. Mode `Off`: zero debug overhead, zero anomalies recorded even on overflowing ops
+    var ctx_off = NumericDebugContext.new(NumericDebugMode.Off)
+    let sm_off = ctx_off.softmax("softmax_extreme", extreme)
+    testing.assert_true(sm_off.data[0] == 0.0 && sm_off.data[1] == 1.0, "Off mode computes exact [0.0, 1.0]")
+    testing.assert_true(!ctx_off.has_anomaly(), "Off mode records 0 anomalies")
+
+    // 2. Mode `OpOutputBoundary`:
+    //    (a) `softmax([-MAX, +MAX])` -> output `[0.0, 1.0]` -> ZERO FALSE ALARMS!
+    var ctx_out = NumericDebugContext.new(NumericDebugMode.OpOutputBoundary)
+    let sm_out = ctx_out.softmax("softmax_extreme", extreme)
+    testing.assert_true(sm_out.data[0] == 0.0 && sm_out.data[1] == 1.0, "OpOutputBoundary computes exact [0.0, 1.0]")
+    testing.assert_true(!ctx_out.has_anomaly(), "OpOutputBoundary MUST have 0 false alarms on softmax([-MAX, +MAX])")
+
+    //    (b) Multi-op pipeline: op1 (`add_ok`) passes, op2 (`mm_overflow`) overflows to +Inf, op3 (`scale_after`) also +Inf
+    //        -> `first_anomaly()` pinpoints EXACT FIRST operator `mm_overflow`!
+    let big = match Tensor.new(1, 1, [1.0e200]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "big")
+            return
+        }
+    }
+    let small = match Tensor.new(1, 1, [1.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "small")
+            return
+        }
+    }
+    let s1 = match ctx_out.add("add_ok", small, small) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "add_ok")
+            return
+        }
+    }
+    testing.assert_true(s1.data[0] == 2.0 && !ctx_out.has_anomaly(), "add_ok is clean")
+    let mm_ovf = match ctx_out.matmul("mm_overflow", big, big) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "mm_overflow executes")
+            return
+        }
+    }
+    discard ctx_out.scale("scale_after", mm_ovf, 2.0)
+    match ctx_out.first_anomaly() {
+        Some(an) => {
+            testing.assert_true(an.op_name == "mm_overflow", "first_anomaly pinpoints mm_overflow")
+            testing.assert_true(an.stage == "output_boundary", "stage == output_boundary")
+            testing.assert_eq(an.flat_index, 0, "flat_index == 0")
+            testing.assert_true(an.kind == NonFiniteKind.PosInf, "kind == PosInf")
+        }
+        None => testing.assert_true(false, "OpOutputBoundary MUST catch mm_overflow")
+    }
+
+    //    (c) FP32 -> FP16 writeback overflow (`70000.0f32`) caught immediately in `OpOutputBoundary`!
+    ctx_out.clear()
+    let f32_ovf = match TensorF32.new(1, 2, [10.0f32, 70000.0f32]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "f32_ovf")
+            return
+        }
+    }
+    let wb_res = ctx_out.writeback_f16("cast_f16", f32_ovf)
+    testing.assert_true(wb_res.is_err(), "writeback_f16 must fail closed on 70000.0f32")
+    match ctx_out.first_anomaly() {
+        Some(an) => {
+            testing.assert_true(an.op_name == "cast_f16", "op_name == cast_f16")
+            testing.assert_true(an.stage == "writeback_f16", "stage == writeback_f16")
+            testing.assert_eq(an.flat_index, 1, "flat_index == 1")
+            testing.assert_true(an.kind == NonFiniteKind.PosInf, "kind == PosInf")
+        }
+        None => testing.assert_true(false, "OpOutputBoundary MUST catch FP16 writeback overflow")
+    }
+
+    // 3. Mode `OpIntermediateStep`:
+    //    (a) `softmax([-MAX, +MAX])`: catches intermediate `x_0 - max = -Inf` at `intermediate:shift_sub_max`,
+    //        while still returning exact `[0.0, 1.0]` output!
+    var ctx_step = NumericDebugContext.new(NumericDebugMode.OpIntermediateStep)
+    let sm_step = ctx_step.softmax("softmax_extreme", extreme)
+    testing.assert_true(sm_step.data[0] == 0.0 && sm_step.data[1] == 1.0, "output still exact [0.0, 1.0]")
+    match ctx_step.first_anomaly() {
+        Some(an) => {
+            testing.assert_true(an.op_name == "softmax_extreme", "op_name == softmax_extreme")
+            testing.assert_true(an.stage == "intermediate:shift_sub_max", "stage == intermediate:shift_sub_max")
+            testing.assert_eq(an.flat_index, 0, "flat_index == 0")
+            testing.assert_true(an.kind == NonFiniteKind.NegInf, "kind == NegInf")
+        }
+        None => testing.assert_true(false, "OpIntermediateStep MUST catch intermediate -Inf in softmax([-MAX, +MAX])")
+    }
+
+    //    (b) Clean finite softmax produces 0 anomalies even in `OpIntermediateStep`!
+    ctx_step.clear()
+    let mild = match Tensor.from_row([1.0, 2.0, 3.0]) {
+        Ok(t) => t
+        Err(_) => {
+            testing.assert_true(false, "mild")
+            return
+        }
+    }
+    let sm_mild = ctx_step.softmax("softmax_mild", mild)
+    testing.assert_true(!ctx_step.has_anomaly(), "clean finite softmax has 0 anomalies in OpIntermediateStep")
+    let sum_p = sm_mild.data[0] + sm_mild.data[1] + sm_mild.data[2]
+    testing.assert_true(sum_p > 0.999999 && sum_p < 1.000001, "probabilities sum to 1.0")
+
+    //    (c) `OpIntermediateStep` catches matmul intermediate product overflow at `intermediate:mul_term`!
+    ctx_step.clear()
+    discard ctx_step.matmul("mm_step_ovf", big, big)
+    match ctx_step.first_anomaly() {
+        Some(an) => {
+            testing.assert_true(an.op_name == "mm_step_ovf", "op_name == mm_step_ovf")
+            testing.assert_true(an.stage == "intermediate:mul_term", "stage == intermediate:mul_term")
+            testing.assert_true(an.kind == NonFiniteKind.PosInf, "kind == PosInf")
+        }
+        None => testing.assert_true(false, "OpIntermediateStep MUST catch intermediate mul_term overflow")
+    }
+}
+
+@test
+fn test_part_a_matrix_default_f32_and_f16_heterogeneous_matmul_runtime() {
+    // 1. Default DType = Float32: `Matrix[2, 3] @ Matrix[3, 4] -> Matrix[2, 4]`
+    let a gtensor.Matrix[2, 3] = gtensor.tensor2d_from_data(2, 3, [
+            1.0f32, 2.0f32, 3.0f32,
+            4.0f32, 5.0f32, 6.0f32,
+    ])
+    let b gtensor.Matrix[3, 4] = gtensor.tensor2d_from_data(3, 4, [
+            1.0f32, 0.0f32, 2.0f32, 1.0f32,
+            0.0f32, 1.0f32, 1.0f32, 0.0f32,
+            1.0f32, 1.0f32, 0.0f32, 2.0f32,
+    ])
+    let c gtensor.Matrix[2, 4] = mm_f32_2x3_3x4(a, b)
+    let c_named gtensor.Matrix[2, 4, DType = Float32] = mm_f32_named_equiv(a, b)
+    testing.assert_eq(c.rows, 2, "c.rows == 2")
+    testing.assert_eq(c.cols, 4, "c.cols == 4")
+    // Row 0: [1+0+3, 0+2+3, 2+2+0, 1+0+6] = [4, 5, 4, 7]
+    // Row 1: [4+0+6, 0+5+6, 8+5+0, 4+0+12] = [10, 11, 13, 16]
+    testing.assert_true(c.data[0] == 4.0f32 && c.data[3] == 7.0f32, "f32 row 0 exact")
+    testing.assert_true(c.data[4] == 10.0f32 && c.data[7] == 16.0f32, "f32 row 1 exact")
+    testing.assert_true(c_named.data[7] == 16.0f32, "named DType = Float32 equivalence exact")
+
+    // 2. Explicit `Float16`: `Matrix[2, 3, Float16] @ Matrix[3, 4, DType = Float16] -> Matrix[2, 4, Float16]`
+    let ah gtensor.Matrix[2, 3, Float16] = gtensor.tensor2d_to_f16(a)
+    let bh gtensor.Matrix[3, 4, DType = Float16] = gtensor.tensor2d_to_f16(b)
+    let ch gtensor.Matrix[2, 4, Float16] = mm_f16_2x3_3x4(ah, bh)
+    testing.assert_eq(ch.rows, 2, "ch.rows == 2")
+    testing.assert_eq(ch.cols, 4, "ch.cols == 4")
+    testing.assert_true(ch.data[0].as(Float32) == 4.0f32 && ch.data[7].as(Float32) == 16.0f32, "f16 matmul exact")
+}

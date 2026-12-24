@@ -1111,4 +1111,41 @@ impl AstLowerer {
         })
         Ok(true)
     }
+
+    /// Lowers `@` (`BinMatMul`) to the resolved `matmul(self, other)` method call when an
+    /// `impl MatMul` or inherent `matmul` exists, failing closed otherwise (`Int @ Int`).
+    pub pure fn lower_matmul_binop(
+        inout self,
+        eid syntax.ExprId,
+        lv MirValId,
+        rv MirValId
+    ) Result[MirValId, Text] {
+        let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
+        if rc_kind == MirCallHintKind.MchInstance.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
+            let trait_mname = rc_owner ++ "__MatMul__" ++ rc_target
+            if self.module.find_func(trait_mname) >= 0 {
+                return self.emit_direct_call(trait_mname, [lv, rv])
+            }
+            let mname = self.find_method_func(rc_owner, rc_target)?
+            if !mname.is_empty() {
+                return self.emit_direct_call(mname, [lv, rv])
+            }
+        }
+        let l_ty = self.val_type(lv)
+        if !l_ty.name.is_empty()
+            && !l_ty.kind.is_int()
+            && l_ty.kind.tag() != MirTypeKind.MtFloat.tag()
+            && l_ty.kind.tag() != MirTypeKind.MtBool.tag() {
+            let base_nm = mir_strip_generic_args(l_ty.name)
+            let trait_mname = base_nm ++ "__MatMul__matmul"
+            if self.module.find_func(trait_mname) >= 0 {
+                return self.emit_direct_call(trait_mname, [lv, rv])
+            }
+            let mname = self.find_method_func(base_nm, "matmul")?
+            if !mname.is_empty() {
+                return self.emit_direct_call(mname, [lv, rv])
+            }
+        }
+        Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
+    }
 }

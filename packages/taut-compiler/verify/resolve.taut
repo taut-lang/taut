@@ -23,6 +23,7 @@ pub record Resolver {
     pub const_inits      List[ConstInitEntry]
     pub imported_mods    List[Text]
     pub drop_types       List[Text]
+    pub matmul_impls     List[MatMulImplInfo]
     pub active_ret_ty    SemTypeId
     pub expected_call_ty SemTypeId
 }
@@ -38,6 +39,7 @@ impl Resolver {
             const_inits = []
             imported_mods = []
             drop_types = []
+            matmul_impls = []
             active_ret_ty = SemTypeId.from(0)
             expected_call_ty = SemTypeId.from(0)
         }
@@ -325,8 +327,11 @@ impl Resolver {
                             }
                             emi = v_inc(emi)
                         }
+                    } else if d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
+                        self.check_trait_decl_generics(arena, d)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         let owner_name = d.name
+                        self.register_matmul_impl(arena, d, prog.decls[j])
                         if d.target_name == "Drop" || d.target_name.ends_with(".Drop") {
                             if !list_has_text(self.drop_types, owner_name) {
                                 self.drop_types.push(owner_name)

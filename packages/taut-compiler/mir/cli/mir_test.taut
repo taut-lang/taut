@@ -2000,3 +2000,75 @@ pub fn main() Int {
         }
     }
 }
+
+@test
+fn test_mir_heterogeneous_matmul_lower_and_native_exec() {
+    let src = """
+pub trait MatMul[Rhs = Self] {
+    type Output
+    pure fn matmul(self, other Rhs) Self.Output
+}
+
+pub record Matrix[M Int, N Int, DType = Float32] {
+    pub rows Int
+    pub cols Int
+    pub acc  Int
+}
+
+impl[M Int, K Int, N Int, DType] MatMul[Matrix[K, N, DType]] for Matrix[M, K, DType] {
+    type Output = Matrix[M, N, DType]
+    pub pure fn matmul(self, other Matrix[K, N, DType]) Matrix[M, N, DType] {
+        Matrix {
+            rows = self.rows
+            cols = other.cols
+            acc = self.acc * other.acc + self.cols
+        }
+    }
+}
+
+pub pure fn run_mm(a Matrix[2, 3], b Matrix[3, 4]) Matrix[2, 4] {
+    a @ b
+}
+
+pub fn main() Int {
+    let a = Matrix { rows = 2, cols = 3, acc = 5 }
+    let b = Matrix { rows = 3, cols = 4, acc = 7 }
+    let c = run_mm(a, b)
+    c.rows * 100 + c.cols * 10 + (c.acc - 38)
+}
+"""
+    var m = match mir.AstLowerer.lower_source("matmul_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("matmul MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    assert dumped.contains("OpCall @Matrix__MatMul__matmul")
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("matmul KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("matmul_mod", kbc)
+    // rows=2, cols=4, acc = 5*7 + 3 = 38 => 2*100 + 4*10 + 0 = 240
+    assert rc == 240
+    discard out
+
+    // Fail-closed negative control: `Int @ Int` with no MatMul impl MUST fail closed
+    let bad_mm = "pub fn bad(a Int, b Int) Int { a @ b }\n"
+    match mir.AstLowerer.lower_source("bad_mm_int", bad_mm) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("MatMul") }
+    }
+}

@@ -203,6 +203,8 @@ impl Resolver {
                     res = self.types.ty_bool()
                 } else if op == syntax.BinOpKind.BinConcat.tag() {
                     res = self.types.ty_text()
+                } else if op == syntax.BinOpKind.BinMatMul.tag() {
+                    res = self.check_matmul_binary(arena, eid, en, lt, rt)
                 } else {
                     if !self.types_compatible(lt, rt) {
                         self.add_diag(

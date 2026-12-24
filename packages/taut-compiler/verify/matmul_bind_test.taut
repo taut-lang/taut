@@ -1,0 +1,193 @@
+// packages/taut-compiler/verify/matmul_bind_test.taut
+// Part A FTDD Test Suite: Heterogeneous `MatMul[Rhs = Self]` (`[M, K] @ [K, N] -> [M, N]`)
+// with associated `type Output` and default generic parameters (`Matrix[M Int, N Int, DType = Float32]`).
+//
+// Covers:
+//   1. Positive: `Matrix[2, 3] @ Matrix[3, 4] -> Matrix[2, 4]` (default `DType = Float32`)
+//   2. Positive: `Matrix[3, 4] == Matrix[3, 4, Float32] == Matrix[3, 4, DType = Float32] != Matrix[3, 4, DType = Float16]`
+//   3. Positive: `Matrix[2, 3, Float16] @ Matrix[3, 4, Float16] -> Matrix[2, 4, Float16]`
+//   4. Positive: chained `(a @ b) @ c`, polymorphic `mm[M, K, N, DType]`, non-generic `Mat2x3 @ Vec3 -> Vec2`,
+//                and homogeneous default `Rhs = Self` (`impl MatMul for Square2`)
+//   5. Negative: inner-dim mismatch (`Matrix[2, 3] @ Matrix[5, 4]`) -> E0205
+//   6. Negative: dtype mismatch (`Matrix[2, 3, Float32] @ Matrix[3, 4, Float16]`) -> E0205
+//   7. Negative: wrong result shape (`let bad Matrix[2, 5] = a @ b`), symbolic inner-dim mismatch (`M,K @ P,N`),
+//                missing `MatMul` impl (`Int @ Int`), and missing `type Output` -> E0205 / E0501
+
+import std.testing
+import taut_compiler.syntax
+
+@test
+pub fn test_part_a_heterogeneous_matmul_positive_and_negative_controls() {
+    let hdr = """
+pub trait MatMul[Rhs = Self] {
+    type Output
+    pure fn matmul(self, other Rhs) Self.Output
+}
+pub record Matrix[M Int, N Int, DType = Float32] {
+    pub tag Int
+}
+impl[M Int, K Int, N Int, DType] MatMul[Matrix[K, N, DType]] for Matrix[M, K, DType] {
+    type Output = Matrix[M, N, DType]
+    pub pure fn matmul(self, other Matrix[K, N, DType]) Matrix[M, N, DType] {
+        Matrix { tag = self.tag + other.tag }
+    }
+}
+pub record Square2 {
+    pub v Int
+}
+impl MatMul for Square2 {
+    type Output = Square2
+    pub pure fn matmul(self, other Self) Self.Output {
+        Square2 { v = self.v * other.v }
+    }
+}
+pub record Mat2x3 { pub v Int }
+pub record Vec3 { pub v Int }
+pub record Vec2 { pub v Int }
+impl MatMul[Vec3] for Mat2x3 {
+    type Output = Vec2
+    pub pure fn matmul(self, other Vec3) Vec2 {
+        Vec2 { v = self.v + other.v }
+    }
+}
+"""
+    // 1. Positive: default Float32, named DType = Float32, explicit Float16, chained, polymorphic,
+    //    default Rhs = Self (Square2), and heterogeneous non-generic (Mat2x3 @ Vec3 -> Vec2)
+    let ok_src = hdr ++ """
+pub pure fn mm_f32_default(a Matrix[2, 3], b Matrix[3, 4]) Matrix[2, 4] {
+    a @ b
+}
+pub pure fn mm_f32_equiv(a Matrix[2, 3, Float32], b Matrix[3, 4, DType = Float32]) Matrix[2, 4, DType = Float32] {
+    a @ b
+}
+pub pure fn mm_f16(a Matrix[2, 3, Float16], b Matrix[3, 4, DType = Float16]) Matrix[2, 4, Float16] {
+    a @ b
+}
+pub pure fn mm_chained(a Matrix[2, 3], b Matrix[3, 4], c Matrix[4, 5]) Matrix[2, 5] {
+    (a @ b) @ c
+}
+pub pure fn mm_poly[M Int, K Int, N Int, DType](a Matrix[M, K, DType], b Matrix[K, N, DType]) Matrix[M, N, DType] {
+    a @ b
+}
+pub pure fn mm_square_default_rhs(a Square2, b Square2) Square2 {
+    a @ b
+}
+pub pure fn mm_mat_vec(m Mat2x3, v Vec3) Vec2 {
+    m @ v
+}
+"""
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    let ok_err = if len(r_ok.diagnostics) > 0 { r_ok.diagnostics[0].format() } else { "" }
+    testing.assert_true(r_ok.ok, "heterogeneous MatMul positives MUST PASS: " ++ ok_err)
+
+    // Verify `VerifiedHir.resolved_calls` records `Matrix.matmul` for `@`
+    var saw_mm_call = false
+    var rci = 0
+    while rci < len(r_ok.hir.resolved_calls) {
+        let rc = r_ok.hir.resolved_calls[rci]
+        if rc.kind.tag() == ResolvedCallKind.RcInstanceMethod.tag()
+            && rc.target == "matmul" && rc.owner_type == "Matrix" {
+            saw_mm_call = true
+        }
+        rci = v_inc(rci)
+    }
+    testing.assert_true(saw_mm_call, "VerifiedHir.resolved_calls must record Matrix.matmul for `@`")
+
+    // 2. Negative 1: Inner-dimension mismatch (`Matrix[2, 3] @ Matrix[5, 4]`) -> E0205
+    let bad_inner_dim = hdr ++ """
+pub pure fn bad_dim(a Matrix[2, 3], b Matrix[5, 4]) Matrix[2, 4] {
+    a @ b
+}
+"""
+    let r1 = PureVerifier.check_source(bad_inner_dim, false)
+    testing.assert_true(!r1.ok && r1.has_code(DiagCode.E0205), "inner-dim mismatch Matrix[2, 3] @ Matrix[5, 4] MUST fail with E0205")
+
+    // 3. Negative 2: DType mismatch (`Matrix[2, 3, Float32] @ Matrix[3, 4, Float16]`) -> E0205
+    let bad_dtype = hdr ++ """
+pub pure fn bad_dt(a Matrix[2, 3, Float32], b Matrix[3, 4, Float16]) Matrix[2, 4] {
+    a @ b
+}
+"""
+    let r2 = PureVerifier.check_source(bad_dtype, false)
+    testing.assert_true(!r2.ok && r2.has_code(DiagCode.E0205), "dtype mismatch Float32 @ Float16 MUST fail with E0205")
+
+    // 4. Negative 3: Default Float32 vs explicit Float16 mismatch (`Matrix[2, 3] @ Matrix[3, 4, DType = Float16]`) -> E0205
+    let bad_def_dtype = hdr ++ """
+pub pure fn bad_def_dt(a Matrix[2, 3], b Matrix[3, 4, DType = Float16]) Matrix[2, 4] {
+    a @ b
+}
+"""
+    let r3 = PureVerifier.check_source(bad_def_dtype, false)
+    testing.assert_true(!r3.ok && r3.has_code(DiagCode.E0205), "default Float32 @ explicit Float16 MUST fail with E0205")
+
+    // 5. Negative 4: Wrong output shape (`Matrix[2, 3] @ Matrix[3, 4]` assigned to `Matrix[2, 5]`) -> E0205
+    let bad_out_shape = hdr ++ """
+pub pure fn bad_out(a Matrix[2, 3], b Matrix[3, 4]) Matrix[2, 5] {
+    a @ b
+}
+"""
+    let r4 = PureVerifier.check_source(bad_out_shape, false)
+    testing.assert_true(!r4.ok && r4.has_code(DiagCode.E0205), "output shape mismatch Matrix[2, 4] vs Matrix[2, 5] MUST fail with E0205")
+
+    // 6. Negative 5: Symbolic inner-dim mismatch (`Matrix[M, K] @ Matrix[P, N]`) -> E0205
+    let bad_sym = hdr ++ """
+pub pure fn bad_sym[M Int, K Int, P Int, N Int](a Matrix[M, K], b Matrix[P, N]) Matrix[M, N] {
+    a @ b
+}
+"""
+    let r5 = PureVerifier.check_source(bad_sym, false)
+    testing.assert_true(!r5.ok && r5.has_code(DiagCode.E0205), "symbolic inner-dim mismatch K vs P MUST fail with E0205")
+
+    // 7. Negative 6: Mismatched RHS on default `Rhs = Self` (`Square2 @ Vec3`) -> E0205
+    let bad_sq = hdr ++ """
+pub pure fn bad_sq(a Square2, b Vec3) Square2 {
+    a @ b
+}
+"""
+    let r6 = PureVerifier.check_source(bad_sq, false)
+    testing.assert_true(!r6.ok && r6.has_code(DiagCode.E0205), "Square2 @ Vec3 MUST fail with E0205")
+
+    // 8. Negative 7: Missing `MatMul` impl (`Int @ Int`) -> E0205
+    let bad_int = "pub pure fn bad_int(a Int, b Int) Int { a @ b }\n"
+    let r7 = PureVerifier.check_source(bad_int, false)
+    testing.assert_true(!r7.ok && r7.has_code(DiagCode.E0205), "Int @ Int with no MatMul impl MUST fail with E0205")
+
+    // 9. Negative 8: Missing associated `type Output` when returning `Self.Output` -> E0501
+    let bad_missing_out = """
+pub trait MatMul[Rhs = Self] {
+    type Output
+    pure fn matmul(self, other Rhs) Self.Output
+}
+pub record BadM { pub v Int }
+impl MatMul for BadM {
+    pub pure fn matmul(self, other BadM) Self.Output { self }
+}
+"""
+    let r8 = PureVerifier.check_source(bad_missing_out, false)
+    testing.assert_true(!r8.ok && r8.has_code(DiagCode.E0501), "missing associated type Output MUST fail with E0501")
+
+    // 10. Negative 9 (D-63 encapsulation): external package CANNOT mutate or forge `FiniteTensor` backing data (`E0235`)!
+    let d63_hdr = """
+@external_pkg
+pub record FiniteTensor {
+    rows Int
+    cols Int
+    data List[Float]
+}
+"""
+    let bad_forge = d63_hdr ++ """
+pub pure fn forge() FiniteTensor {
+    FiniteTensor { rows = 1, cols = 1, data = [1.0 / 0.0] }
+}
+"""
+    let r9 = PureVerifier.check_source(bad_forge, false)
+    testing.assert_true(!r9.ok && r9.has_code(DiagCode.E0235), "external FiniteTensor forgery MUST fail with E0235")
+
+    let bad_mut = d63_hdr ++ """
+pub pure fn tamper(inout ft FiniteTensor) {
+    ft.data[0] = 1.0 / 0.0
+}
+"""
+    let r10 = PureVerifier.check_source(bad_mut, false)
+    testing.assert_true(!r10.ok && r10.has_code(DiagCode.E0235), "external FiniteTensor.data mutation MUST fail with E0235")
+}

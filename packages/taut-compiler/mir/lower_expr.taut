@@ -507,7 +507,7 @@ impl AstLowerer {
             return self.lower_enum_eq_cmp(e.bin_op, lv, rv)
         }
         if e.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
-            return Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
+            return self.lower_matmul_binop(eid, lv, rv)
         }
         let lt = self.val_type(lv)
         let rt = self.val_type(rv)
