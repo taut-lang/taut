@@ -745,6 +745,9 @@ pure fn mk_sample_three_surfaces(
     .set("accepted_obligations", json.JInt(1))
     .set("failed_obligations", json.JInt(0))
     .set("unproved_obligations", json.JInt(0))
+    .set("checker_backends", json.JArr([json.JStr("L0Fast")]))
+    .set("axioms", json.JArr([]))
+    .set("zero_sorry", json.JBool(true))
     let obl = json.JsonValue.object()
     .set("program_symbol", json.JStr("ident"))
     .set("obligation_id", json.JStr("ident::ensures::0"))
@@ -754,6 +757,8 @@ pure fn mk_sample_three_surfaces(
     .set("checker_layer", json.JStr(checker_layer))
     .set("accepted", json.JBool(true))
     .set("lock_verified", json.JBool(true))
+    .set("program_unit", json.JStr("ident.taut"))
+    .set("spec_text", json.JStr("result == x"))
     let sb = json.JsonValue.object()
     .set("all_bound", json.JBool(true))
     .set("spec_unchanged_since_lock", json.JBool(true))
@@ -761,7 +766,7 @@ pure fn mk_sample_three_surfaces(
     .set("lock_sha256", json.JStr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
     .set("obligations", json.JArr([obl]))
     let req = json.JsonValue.object()
-    .set("name", json.JStr("multiset_element_preservation"))
+    .set("name", json.JStr("element_multiset_preservation"))
     .set("category", json.JStr("element_preservation"))
     .set("status", json.JStr(req_status))
     .set("evidence", json.JStr("checked against constant-fill bypass"))
@@ -777,6 +782,11 @@ pure fn mk_sample_three_surfaces(
     .set("equivalent", json.JInt(0))
     .set("skipped", json.JInt(0))
     .set("mutants", json.JArr([]))
+    let mp_arr List[json.JsonValue] = if req_status == "CounterexampleFound" || req_status == "MissingFromSpec" {
+        [json.JStr("element_multiset_preservation")]
+    } else {
+        []
+    }
     let tgt = json.JsonValue.object()
     .set("program_symbol", json.JStr("ident"))
     .set("adequacy_verdict", json.JStr(overall_v))
@@ -787,6 +797,7 @@ pure fn mk_sample_three_surfaces(
     .set("negative_witnesses", json.JArr(neg_wits))
     .set("mutation_audit", ma)
     .set("unknown_gaps", json.JArr([]))
+    .set("missing_properties", json.JArr(mp_arr))
     let sc = json.JsonValue.object()
     .set("adequacy_audited", json.JBool(true))
     .set("adequacy_verdict", json.JStr(overall_v))
@@ -818,10 +829,10 @@ fn test_three_surface_receipt_schema_and_tamper_controls() {
     let neg_w = json.JsonValue.object()
     .set("kind", json.JStr("spec_bypass_counterexample"))
     .set("mutant_id", json.JStr("all_zeros_fill"))
-    .set("requirement", json.JStr("multiset_element_preservation"))
-    .set("input", json.JStr("Arr2{2,1,2}"))
-    .set("expected_output", json.JStr("Arr2{1,2,2}"))
-    .set("bypass_output", json.JStr("Arr2{0,0,2}"))
+    .set("requirement", json.JStr("element_multiset_preservation"))
+    .set("input", json.JStr("[3, 1, 2]"))
+    .set("expected_output", json.JStr("[1, 2, 3]"))
+    .set("bypass_output", json.JStr("[0, 0, 0]"))
     .set("ast_span", json.JStr("line 10"))
     .set("detail", json.JStr("constant-fill bypasses sorted+len"))
     let inc_surf = mk_sample_three_surfaces(
@@ -862,4 +873,28 @@ fn test_three_surface_receipt_schema_and_tamper_controls() {
         mk_full_receipt_base([front]).set("surfaces", mk_sample_three_surfaces(ssha, csha, "taut_lean_replay", "CounterexampleFound", 1, [neg_w], "Adequate"))
     )
     testing.assert_true(aud.audit_json(forged_adeq.stringify()).status() == AuditStatus.Tampered, "forged Adequate over CounterexampleFound rejected")
+
+    // 6. Adversarial: `zero_sorry=false` or disallowed `sorryAx` axiom under `all_green=true`,
+    //    tampered `spec_text`, and hiding a `CounterexampleFound` requirement from `missing_properties` MUST fail closed!
+    let bad_sorry_sa = (ok_surf.get("surface_a") ?? json.JsonValue.object()).set("zero_sorry", json.JBool(false))
+    let bad_sorry_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", ok_surf.set("surface_a", bad_sorry_sa))
+    )
+    testing.assert_true(aud.audit_json(bad_sorry_doc.stringify()).status() == AuditStatus.Tampered, "zero_sorry=false under all_green rejected")
+
+    let bad_ax_sa = (ok_surf.get("surface_a") ?? json.JsonValue.object()).set("axioms", json.JArr([json.JStr("sorryAx")]))
+    let bad_ax_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("surfaces", ok_surf.set("surface_a", bad_ax_sa))
+    )
+    testing.assert_true(aud.audit_json(bad_ax_doc.stringify()).status() == AuditStatus.Tampered, "disallowed sorryAx under all_green rejected")
+
+    let tampered_spec_txt = ok_doc.stringify().replace_all("\"spec_text\":\"result == x\"", "\"spec_text\":\"true\"")
+    testing.assert_true(aud.audit_json(tampered_spec_txt).status() == AuditStatus.Tampered, "tampered spec_text breaks seal")
+
+    let hid_mp_raw = inc_doc.stringify().replace_all("\"missing_properties\":[\"element_multiset_preservation\"]", "\"missing_properties\":[]")
+    let hid_mp_resealed = match json.JsonValue.parse(hid_mp_raw) {
+        Ok(v) => ReceiptSealVerifier.seal_verification_receipt(v).stringify()
+        Err(_) => ""
+    }
+    testing.assert_true(aud.audit_json(hid_mp_resealed).status() == AuditStatus.Tampered, "hiding gap from missing_properties rejected")
 }

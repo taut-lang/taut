@@ -163,7 +163,7 @@ pub fn sort_weak(inout a Arr2)
     }
     assert req_len.status == taut_kernel.RequirementStatus.ProvenBySpec
 
-    let req_ms = match tgt.find_requirement("multiset_element_preservation") {
+    let req_ms = match tgt.find_requirement("element_multiset_preservation") {
         Some(r) => r
         None => {
             assert false
@@ -173,6 +173,7 @@ pub fn sort_weak(inout a Arr2)
     assert req_ms.status == taut_kernel.RequirementStatus.CounterexampleFound
     assert req_ms.status.is_gap()
     assert !req_ms.witness.is_empty()
+    assert tgt.has_missing_property("element_multiset_preservation")
 
     // Confirm BOTH constant-fill bypasses (`all_zeros_fill` + `all_same_elem_fill`) AND surviving `elem_overwrite`
     // mutant are captured with concrete input/output/AST-span witnesses!
@@ -183,12 +184,12 @@ pub fn sort_weak(inout a Arr2)
     while ni < len(tgt.negative_witnesses) {
         let nw = tgt.negative_witnesses[ni]
         if nw.kind == "spec_bypass_counterexample" && nw.mutant_id == "all_zeros_fill"
-            && nw.requirement == "multiset_element_preservation"
+            && nw.requirement == "element_multiset_preservation"
             && nw.bypass_output.contains("a0=0, a1=0") && !nw.ast_span.is_empty() {
             saw_zeros_bypass = true
         }
         if nw.kind == "spec_bypass_counterexample" && nw.mutant_id == "all_same_elem_fill"
-            && nw.requirement == "multiset_element_preservation" && !nw.ast_span.is_empty() {
+            && nw.requirement == "element_multiset_preservation" && !nw.ast_span.is_empty() {
             saw_same_bypass = true
         }
         if nw.kind == "surviving_mutant" && nw.mutant_id.starts_with("elem_overwrite")
@@ -246,8 +247,8 @@ pub fn sort_list_weak(inout xs List[Int])
     assert r_lw.surface_a_all_green && r_lw.surface_b_all_bound
     assert r_lw.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
     match r_lw.find_target("sort_list_weak") {
-        Some(lt) => match lt.find_requirement("multiset_element_preservation") {
-            Some(lr) => { assert lr.status == taut_kernel.RequirementStatus.CounterexampleFound }
+        Some(lt) => match lt.find_requirement("element_multiset_preservation") {
+            Some(lr) => { assert lr.status == taut_kernel.RequirementStatus.CounterexampleFound && lt.has_missing_property("element_multiset_preservation") }
             None => { assert false }
         }
         None => { assert false }
@@ -328,10 +329,11 @@ pub fn sort_strong(inout a Arr2)
 
     let req_ord = match tgt.find_requirement("sorted_order") { Some(r) => r, None => { assert false; return } }
     let req_len = match tgt.find_requirement("length_preserved") { Some(r) => r, None => { assert false; return } }
-    let req_ms = match tgt.find_requirement("multiset_element_preservation") { Some(r) => r, None => { assert false; return } }
+    let req_ms = match tgt.find_requirement("element_multiset_preservation") { Some(r) => r, None => { assert false; return } }
     assert req_ord.status == taut_kernel.RequirementStatus.ProvenBySpec
     assert req_len.status == taut_kernel.RequirementStatus.ProvenBySpec
     assert req_ms.status == taut_kernel.RequirementStatus.ProvenBySpec
+    assert len(tgt.missing_properties) == 0
 
     // Confirm `all_zeros_fill`, `all_same_elem_fill`, and `elem_overwrite` were explicitly KILLED!
     var killed_zeros = false
@@ -434,7 +436,7 @@ pub pure fn eq_refl_bool(x Int) Bool
     assert r_b.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
     assert ThreeSurfaceReceiptEmitter.verify_receipt(r_b.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
 
-    // 3c: Pure Unit-return function with no postcondition / no inout -> `NonApplicable` (honest, not falsely SpecIncomplete)
+    // 3c: Pure Unit-return function with no postcondition / no inout -> `NonApplicable` (honest, 0 false alarms!)
     let unit_noop_src = """
 pub pure fn noop_unit() {
 }
@@ -448,10 +450,306 @@ pub pure fn noop_unit() {
             return
         }
     }
-    assert r_n.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.VerifierRejected
+    assert r_n.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.NonApplicable
+    match r_n.find_target("noop_unit") {
+        Some(t) => {
+            assert len(t.missing_properties) == 0 && len(t.negative_witnesses) == 0 && len(t.unknown_gaps) == 0
+        }
+        None => { assert false }
+    }
     assert ThreeSurfaceReceiptEmitter.verify_receipt(r_n.receipt_json, false).status() == taut_kernel.AuditStatus.Verified
 
     io.println("THREE_SURFACE_SCENARIO_3:\n" ++ r_u.format_human("eq_refl.taut"))
+}
+
+@test
+fn test_three_surface_scenario_5_list_sort3_peer_review_headline_and_controls() {
+    // 5a: Headline §3.17 Sorting Acceptance Case (`is_sorted(result) && result.len() == xs.len()`,
+    //     missing element/multiset preservation -> `[3, 1, 2] -> [0, 0, 0]` allowed counterexample!)
+    let sort3_weak_src = """
+pub ghost pure fn is_sorted(xs List[Int]) Bool
+    requires xs.len() == 3
+{
+    xs[0] <= xs[1] && xs[1] <= xs[2]
+}
+
+pub pure fn sort3_weak(xs List[Int]) List[Int]
+    requires xs.len() == 3
+    ensures is_sorted(result) && result.len() == xs.len()
+{
+    var a = xs[0]
+    var b = xs[1]
+    var c = xs[2]
+    if a > b {
+        let t = a
+        a = b
+        b = t
+    }
+    if b > c {
+        let t = b
+        b = c
+        c = t
+    }
+    if a > b {
+        let t = a
+        a = b
+        b = t
+    }
+    [a, b, c]
+}
+"""
+    let lf_w = match SpecLockFile.from_source("sort3_weak.taut", sort3_weak_src) {
+        Ok(f) => f
+        Err(e) => {
+            io.println("scenario 5a lock error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let res_w = match ThreeSurfaceReceiptEmitter.emit_source(
+        "sort3_weak.taut", sort3_weak_src, ThreeSurfaceOptions.default().with_lock(lf_w)
+    ) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("scenario 5a emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+
+    // Surface A: 100% GREEN (`COVERED`, 0 unproved, 0 failed, `zero_sorry=true`, `axioms=[]`, `TautLean`)
+    assert res_w.surface_a_all_green
+    assert res_w.surface_a_verdict == taut_kernel.CoverageVerdict.Covered
+    assert res_w.surface_a_failed == 0 && res_w.surface_a_unproved == 0
+    assert res_w.surface_a_zero_sorry && len(res_w.surface_a_axioms) == 0
+    assert res_w.base_verdict == taut_kernel.ReceiptVerdict.ProvedClean
+
+    // Surface B: Explicit per-obligation bindings (`program_unit`, `fn_name`, `spec_text`, `spec_sha256`, `checker_layer`)
+    assert res_w.surface_b_all_bound && res_w.surface_b_spec_unchanged_since_lock
+        && res_w.surface_b_spec_adequacy_audited
+    var saw_req_b = false
+    var saw_ens_b = false
+    var oi = 0
+    while oi < len(res_w.surface_b_obligations) {
+        let ob = res_w.surface_b_obligations[oi]
+        assert ob.program_unit == "sort3_weak.taut"
+        assert ob.program_symbol == "sort3_weak" || ob.program_symbol == "is_sorted"
+        assert ob.target_spec_sha256.len() == 64 && ob.spec_cone_sha256.len() == 64
+        assert ob.accepted && ob.lock_verified && ob.checker_layer.is_proved_checker()
+        if ob.program_symbol == "sort3_weak" && ob.obligation_kind == taut_kernel.ObligationKind.Requires
+            && ob.spec_text.contains("3") {
+            saw_req_b = true
+        }
+        if ob.program_symbol == "sort3_weak" && ob.obligation_kind == taut_kernel.ObligationKind.Ensures
+            && ob.spec_text.contains("is_sorted") {
+            saw_ens_b = true
+        }
+        oi = d_inc(oi)
+    }
+    assert saw_req_b && saw_ens_b
+
+    // Surface C: Explicitly reports `"element_multiset_preservation"` in `missing_properties` WITH
+    //            concrete `[3, 1, 2] -> [0, 0, 0]` allowed bypass counterexample!
+    assert res_w.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    let tw = match res_w.find_target("sort3_weak") {
+        Some(t) => t
+        None => {
+            assert false
+            return
+        }
+    }
+    assert tw.has_missing_property("element_multiset_preservation")
+    match tw.find_requirement("sorted_order") {
+        Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+        None => { assert false }
+    }
+    match tw.find_requirement("length_preserved") {
+        Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+        None => { assert false }
+    }
+    match tw.find_requirement("element_multiset_preservation") {
+        Some(r) => { assert r.status == taut_kernel.RequirementStatus.CounterexampleFound }
+        None => { assert false }
+    }
+    match tw.find_requirement("requires_non_vacuous") {
+        Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+        None => { assert false }
+    }
+    var saw_pos_312 = false
+    var pi = 0
+    while pi < len(tw.positive_witnesses) {
+        if tw.positive_witnesses[pi].input == "[3, 1, 2]" && tw.positive_witnesses[pi].output == "[1, 2, 3]" {
+            saw_pos_312 = true
+        }
+        pi = d_inc(pi)
+    }
+    assert saw_pos_312
+    var saw_cex_000 = false
+    var ni = 0
+    while ni < len(tw.negative_witnesses) {
+        let nw = tw.negative_witnesses[ni]
+        if nw.kind == "spec_bypass_counterexample" && nw.mutant_id == "all_zeros_fill"
+            && nw.requirement == "element_multiset_preservation"
+            && nw.input == "[3, 1, 2]" && nw.expected_output == "[1, 2, 3]" && nw.bypass_output == "[0, 0, 0]" {
+            saw_cex_000 = true
+        }
+        ni = d_inc(ni)
+    }
+    assert saw_cex_000
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_w.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    io.println("THREE_SURFACE_SORT3_WEAK_JSON:\n" ++ res_w.receipt_json)
+
+    // 5b: Contrast Test (`sort3_strong` adding `ensures multiset_eq(result, xs)` -> CLEARS `missing_properties`!)
+    let sort3_strong_src = """
+pub ghost pure fn is_sorted(xs List[Int]) Bool
+    requires xs.len() == 3
+{
+    xs[0] <= xs[1] && xs[1] <= xs[2]
+}
+
+pub ghost pure fn multiset_eq(a List[Int], b List[Int]) Bool
+    requires a.len() == 3 && b.len() == 3
+{
+    a[0] + a[1] + a[2] == b[0] + b[1] + b[2]
+        && ((a[0] == b[0] && a[1] == b[1] && a[2] == b[2])
+        || (a[0] == b[0] && a[1] == b[2] && a[2] == b[1])
+        || (a[0] == b[1] && a[1] == b[0] && a[2] == b[2])
+        || (a[0] == b[1] && a[1] == b[2] && a[2] == b[0])
+        || (a[0] == b[2] && a[1] == b[0] && a[2] == b[1])
+        || (a[0] == b[2] && a[1] == b[1] && a[2] == b[0]))
+}
+
+pub pure fn sort3_strong(xs List[Int]) List[Int]
+    requires xs.len() == 3
+    ensures is_sorted(result) && result.len() == xs.len()
+    ensures multiset_eq(result, xs)
+{
+    var a = xs[0]
+    var b = xs[1]
+    var c = xs[2]
+    if a > b {
+        let t = a
+        a = b
+        b = t
+    }
+    if b > c {
+        let t = b
+        b = c
+        c = t
+    }
+    if a > b {
+        let t = a
+        a = b
+        b = t
+    }
+    [a, b, c]
+}
+"""
+    let res_s = match ThreeSurfaceReceiptEmitter.emit_source(
+        "sort3_strong.taut", sort3_strong_src, ThreeSurfaceOptions.default()
+    ) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("scenario 5b emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert res_s.surface_a_all_green && res_s.surface_b_all_bound
+    assert res_s.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.Adequate
+    match res_s.find_target("sort3_strong") {
+        Some(ts) => {
+            assert len(ts.missing_properties) == 0
+            assert !ts.has_missing_property("element_multiset_preservation")
+            assert ts.survived_mutants == 0 && len(ts.negative_witnesses) == 0
+            match ts.find_requirement("element_multiset_preservation") {
+                Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+                None => { assert false }
+            }
+        }
+        None => { assert false }
+    }
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_s.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+
+    // 5c: `@verify.law` Reflexivity & Valid Unit-Return Control -> ZERO false alarms!
+    let law_src = """
+@verify.law
+pub pure fn eq_refl_law(x Int) Bool
+    ensures result == true
+{
+    x == x
+}
+"""
+    let res_law = match ThreeSurfaceReceiptEmitter.emit_source(
+        "eq_refl_law.taut", law_src, ThreeSurfaceOptions.default().with_pcc_lean(false)
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert res_law.surface_a_all_green && res_law.surface_b_all_bound
+    assert res_law.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+    var saw_law_kind = false
+    var loi = 0
+    while loi < len(res_law.surface_b_obligations) {
+        if res_law.surface_b_obligations[loi].obligation_kind == taut_kernel.ObligationKind.Law {
+            saw_law_kind = true
+        }
+        loi = d_inc(loi)
+    }
+    assert saw_law_kind
+    match res_law.find_target("eq_refl_law") {
+        Some(tl) => {
+            assert tl.tautology_exempt && len(tl.missing_properties) == 0 && len(tl.negative_witnesses) == 0
+        }
+        None => { assert false }
+    }
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_law.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+
+    // 5d: Vacuous `requires` Negative Control (`x > 10 && x < 5`) -> caught by `requires_non_vacuous`!
+    let vac_src = """
+pub pure fn vacuous_fn(x Int) Int
+    requires x > 10 && x < 5
+    ensures result == 42
+{
+    x
+}
+"""
+    let res_vac = match ThreeSurfaceReceiptEmitter.emit_source(
+        "vacuous.taut", vac_src, ThreeSurfaceOptions.default()
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert res_vac.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    match res_vac.find_target("vacuous_fn") {
+        Some(tvt) => {
+            assert tvt.has_missing_property("requires_non_vacuous")
+        }
+        None => { assert false }
+    }
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+
+    // 5e: `--spec-receipt <out.json>` CLI convenience flag E2E round-trip!
+    let tmp = match make_unique_temp_dir("tautc_spec_rec_cli") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let sp = loader.PathUtil.join(tmp, "sort3_weak.taut")
+    let rp = loader.PathUtil.join(tmp, "sort3_weak.spec_receipt.json")
+    assert fs.write(sp, sort3_weak_src).is_ok()
+    assert TautcDriver.run_argv(["check", "--spec-receipt", rp, "--json", sp]) == 1
+    assert fs.is_file(rp)
+    assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", rp]) == 0
+    remove_temp_dir_best_effort(tmp)
 }
 
 @test

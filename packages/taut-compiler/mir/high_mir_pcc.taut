@@ -626,6 +626,7 @@ impl HighMirPccExporter {
                 inout_record = ""
                 inout_idx = -1
                 returns_unit = f.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag()
+                returns_list = false
                 param_names = pnames
                 param_tys = ptys
                 req_props = req_props
@@ -800,9 +801,15 @@ impl HighMirPccExporter {
             pi = mir_inc(pi)
         }
         let returns_unit = f.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag()
+        let returns_list = f.ret_ty.kind.tag() == MirTypeKind.MtList.tag() && inout_idx < 0
+        if returns_list {
+            self.has_list_ret = true
+        }
         let lean_ret_ty = if inout_idx >= 0 {
             let r_s = pcc_sanitize_ident(inout_rec)
             if returns_unit { r_s } else { "(" ++ r_s ++ " × " ++ (pcc_mir_type_to_lean(f.ret_ty) ?? "Int") ++ ")" }
+        } else if returns_list {
+            "TautListInt"
         } else {
             pcc_mir_type_to_lean(f.ret_ty) ?? "Int"
         }
@@ -947,6 +954,18 @@ impl HighMirPccExporter {
                 body_b.push_line("]")
                 HighMirPccExporter.emit_tdiv_proof_hints(body_b, tdivs, false)
                 HighMirPccExporter.emit_if_split_omega(body_b, n_body_ifs)
+            } else if returns_list {
+                body_b.push("  dsimp only [")
+                body_b.push(unfold_list)
+                body_b.push_line("]")
+                let max_ls = if n_body_ifs > 6 { 6 } else if n_body_ifs < 1 { 1 } else { n_body_ifs }
+                var lsi = 0
+                while lsi < max_ls {
+                    body_b.push_line("  all_goals try split")
+                    lsi = mir_inc(lsi)
+                }
+                body_b.push_line("  all_goals dsimp only")
+                body_b.push_line("  all_goals omega")
             } else if n_body_ifs >= 2 {
                 body_b.push("  dsimp only [")
                 body_b.push(unfold_list)
@@ -982,6 +1001,7 @@ impl HighMirPccExporter {
                 inout_record = inout_rec
                 inout_idx = inout_idx
                 returns_unit = returns_unit
+                returns_list = returns_list
                 param_names = pnames
                 param_tys = ptys
                 req_props = req_props
@@ -1050,6 +1070,7 @@ impl HighMirPccExporter {
                 self.has_narrow = true
             }
 
+            let res_is_list = f.ret_ty.kind.tag() == MirTypeKind.MtList.tag() && inout_param.is_empty()
             // Translate `requires` & `ensures` clauses (fail-closed on any untranslatable clause!)
             var req_props List[Text] = []
             var ens_props List[Text] = []
@@ -1065,7 +1086,19 @@ impl HighMirPccExporter {
                     d.span.line
                 }
                 if kw == "requires" {
-                    match pcc_emit_contract_expr(self.arena, cid, true, inout_param, false, false, list_params, 0) {
+                    match pcc_emit_contract_expr_ext(
+                        self.arena,
+                        cid,
+                        true,
+                        inout_param,
+                        false,
+                        false,
+                        res_is_list,
+                        list_params,
+                        [],
+                        [],
+                        0
+                    ) {
                         Some(rp) => { req_props.push(rp) }
                         None => {
                             return Err(PccExportError {
@@ -1083,7 +1116,19 @@ impl HighMirPccExporter {
                         }
                     }
                 } else if kw == "ensures" {
-                    match pcc_emit_contract_expr(self.arena, cid, true, inout_param, true, false, list_params, 0) {
+                    match pcc_emit_contract_expr_ext(
+                        self.arena,
+                        cid,
+                        true,
+                        inout_param,
+                        true,
+                        false,
+                        res_is_list,
+                        list_params,
+                        [],
+                        [],
+                        0
+                    ) {
                         Some(ep) => {
                             if ep.contains("Int.tdiv") || ep.contains("Int.tmod") {
                                 self.has_tdiv = true

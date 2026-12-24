@@ -67,7 +67,7 @@ impl DriverCliParser {
         a.match(
             "-o" | "-l" | "-L" | "--backend" | "--c-src" | "--linker" | "--sysroot"
             | "--emit-kir" | "--emit-asm" | "--pins" | "--root" | "--scan" | "--filter"
-            | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
+            | "--receipt-out" | "--spec-receipt" | "--export-lean4" | "--proof-coverage-out" | "--solver"
             | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
             | "--lock-specs" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn"
             | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
@@ -127,6 +127,9 @@ impl DriverCliParser {
             }
             opts.backend = bk
         } else if key == "--receipt-out" {
+            opts.receipt_out_path = val
+        } else if key == "--spec-receipt" {
+            opts.three_surface_receipt = true
             opts.receipt_out_path = val
         } else if key == "--export-lean4" {
             opts.export_lean4_dir = val

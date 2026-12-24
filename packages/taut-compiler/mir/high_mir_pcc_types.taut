@@ -37,6 +37,7 @@ pub record PccFnExport {
     pub inout_record Text
     pub inout_idx    Int
     pub returns_unit Bool
+    pub returns_list Bool
     pub param_names  List[Text]
     pub param_tys    List[MirType]
     pub req_props    List[Text]
@@ -457,7 +458,8 @@ pure fn pcc_find_decl_for_mir_fn(
 }
 
 /// Translates a contract expression (`requires`, `ensures`, `invariant`, `decreases`) into Lean 4.
-/// Supports `old(x)`, `old(x.f)`, `result`, `len(xs)`, `xs[i]`, exact `Int.tdiv`/`Int.tmod`,
+/// Supports `old(x)`, `old(x.f)`, `result`, `len(xs)`, `xs.len()`, `xs[i]`, pure single-expression
+/// `Bool` helper predicates (`is_sorted`, `multiset_eq`, `count_eq`), exact `Int.tdiv`/`Int.tmod`,
 /// `==>` implication, arithmetic/comparison/boolean ops. Fails closed (`None`) on unsupported forms.
 pure fn pcc_emit_contract_expr(
     arena syntax.AstArena,
@@ -469,6 +471,87 @@ pure fn pcc_emit_contract_expr(
     list_params List[Text],
     depth Int
 ) Option[Text] {
+    pcc_emit_contract_expr_ext(arena, eid, as_prop, inout_param, in_post, in_old, false, list_params, [], [], depth)
+}
+
+pure fn pcc_lookup_subst(names List[Text], eids List[syntax.ExprId], name Text) Option[syntax.ExprId] {
+    var i = 0
+    while i < len(names) && i < len(eids) {
+        if names[i] == name {
+            return Some(eids[i])
+        }
+        i = mir_inc(i)
+    }
+    None
+}
+
+pure fn pcc_resolve_ident_name(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    subst_names List[Text],
+    subst_eids List[syntax.ExprId]
+) Text {
+    if !eid.is_some() { return "" }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) { return "" }
+    let en = arena.exprs[idx]
+    if en.kind.tag() != syntax.ExprKind.ExIdent.tag() { return "" }
+    match pcc_lookup_subst(subst_names, subst_eids, en.text) {
+        Some(seid) => {
+            let si = seid.raw() - 1
+            if seid.is_some() && si >= 0 && si < len(arena.exprs)
+                && arena.exprs[si].kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                arena.exprs[si].text
+            } else {
+                ""
+            }
+        }
+        None => en.text
+    }
+}
+
+pure fn pcc_find_pure_bool_helper(arena syntax.AstArena, fn_name Text) Option[syntax.DeclNode] {
+    if fn_name.is_empty() || fn_name == "len" || fn_name == "old" {
+        return None
+    }
+    var count = 0
+    var match_i = -1
+    var i = 0
+    while i < len(arena.decls) {
+        let d = arena.decls[i]
+        if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
+            count = mir_inc(count)
+            match_i = i
+        }
+        i = mir_inc(i)
+    }
+    if count != 1 || match_i < 0 || match_i >= len(arena.decls) {
+        return None
+    }
+    let pd = arena.decls[match_i]
+    if !pd.is_pure || pd.is_unsafe || len(pd.body) != 1 || !pd.ret_ty.is_some() {
+        return None
+    }
+    let rti = pd.ret_ty.raw() - 1
+    if rti < 0 || rti >= len(arena.types) || arena.types[rti].name != "Bool" {
+        return None
+    }
+    Some(pd)
+}
+
+pure fn pcc_emit_contract_expr_ext(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    as_prop Bool,
+    inout_param Text,
+    in_post Bool,
+    in_old Bool,
+    result_is_list Bool,
+    list_params List[Text],
+    subst_names List[Text],
+    subst_eids List[syntax.ExprId],
+    depth Int
+) Option[Text] {
     if depth > 28 || !eid.is_some() {
         return None
     }
@@ -477,6 +560,7 @@ pure fn pcc_emit_contract_expr(
         return None
     }
     let e = arena.exprs[idx]
+    let nd = mir_inc(depth)
     match e.kind {
         syntax.ExprKind.ExInt => {
             match AstLowerer.parse_int_literal_bits(e.text) {
@@ -492,6 +576,14 @@ pure fn pcc_emit_contract_expr(
             }
         }
         syntax.ExprKind.ExIdent => {
+            match pcc_lookup_subst(subst_names, subst_eids, e.text) {
+                Some(seid) => {
+                    return pcc_emit_contract_expr_ext(
+                        arena, seid, as_prop, inout_param, in_post, in_old, result_is_list, list_params, [], [], nd
+                    )
+                }
+                None => {}
+            }
             let nm = if !inout_param.is_empty() && e.text == inout_param && in_post && !in_old {
                 pcc_sanitize_ident(inout_param) ++ "_post"
             } else {
@@ -501,37 +593,37 @@ pure fn pcc_emit_contract_expr(
         }
         syntax.ExprKind.ExOld => {
             let inner = if len(e.args) > 0 { e.args[0] } else { e.lhs }
-            pcc_emit_contract_expr(arena, inner, as_prop, inout_param, in_post, true, list_params, mir_inc(depth))
+            pcc_emit_contract_expr_ext(
+                arena, inner, as_prop, inout_param, in_post, true, result_is_list, list_params, subst_names, subst_eids, nd
+            )
         }
         syntax.ExprKind.ExField => {
-            match pcc_emit_contract_expr(
-                arena,
-                e.lhs,
-                false,
-                inout_param,
-                in_post,
-                in_old,
-                list_params,
-                mir_inc(depth)
+            match pcc_emit_contract_expr_ext(
+                arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd
             ) {
                 Some(bs) => Some("(" ++ bs ++ ")." ++ pcc_sanitize_ident(e.text))
                 None => None
             }
         }
         syntax.ExprKind.ExIndex => {
-            match pcc_emit_contract_expr(
-                arena,
-                e.lhs,
-                false,
-                inout_param,
-                in_post,
-                in_old,
-                list_params,
-                mir_inc(depth)
+            let r_nm = pcc_resolve_ident_name(arena, e.lhs, subst_names, subst_eids)
+            match pcc_emit_contract_expr_ext(
+                arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd
             ) {
-                Some(bs) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                    Some(ix) => Some("(" ++ bs ++ "_at (" ++ ix ++ "))")
-                    None => None
+                Some(ix) => {
+                    if r_nm == "result" && result_is_list {
+                        if ix == "(0 : Int)" { return Some("(result).e0") }
+                        if ix == "(1 : Int)" { return Some("(result).e1") }
+                        if ix == "(2 : Int)" { return Some("(result).e2") }
+                        if ix == "(3 : Int)" { return Some("(result).e3") }
+                        return Some("((result).at_fn (" ++ ix ++ "))")
+                    }
+                    match pcc_emit_contract_expr_ext(
+                        arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd
+                    ) {
+                        Some(bs) => Some("(" ++ bs ++ "_at (" ++ ix ++ "))")
+                        None => None
+                    }
                 }
                 None => None
             }
@@ -542,19 +634,45 @@ pure fn pcc_emit_contract_expr(
                 if ci >= 0 && ci < len(arena.exprs) {
                     let cn = arena.exprs[ci]
                     if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" && len(e.args) == 1 {
-                        let a0 = e.args[0]
-                        let a0_idx = a0.raw() - 1
-                        if a0.is_some() && a0_idx >= 0 && a0_idx < len(arena.exprs) {
-                            let an = arena.exprs[a0_idx]
-                            if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                                return Some(pcc_sanitize_ident(an.text) ++ "_len")
+                        let an = pcc_resolve_ident_name(arena, e.args[0], subst_names, subst_eids)
+                        if !an.is_empty() {
+                            if an == "result" && result_is_list {
+                                return Some("(result).len")
                             }
+                            return Some(pcc_sanitize_ident(an) ++ "_len")
                         }
                     }
                     if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "old" && len(e.args) == 1 {
-                        return pcc_emit_contract_expr(
-                            arena, e.args[0], as_prop, inout_param, in_post, true, list_params, mir_inc(depth)
+                        return pcc_emit_contract_expr_ext(
+                            arena, e.args[0], as_prop, inout_param, in_post, true, result_is_list, list_params, subst_names, subst_eids, nd
                         )
+                    }
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        match pcc_find_pure_bool_helper(arena, cn.text) {
+                            Some(pd) => {
+                                if len(pd.params) == len(e.args) && len(pd.body) == 1 {
+                                    let s0_i = pd.body[0].raw() - 1
+                                    if pd.body[0].is_some() && s0_i >= 0 && s0_i < len(arena.stmts) {
+                                        let st0 = arena.stmts[s0_i]
+                                        if st0.kind.tag() == syntax.StmtKind.StExpr.tag() && st0.expr.is_some() {
+                                            var pns List[Text] = []
+                                            var peids List[syntax.ExprId] = []
+                                            var pi = 0
+                                            while pi < len(pd.params) && pi < len(e.args) {
+                                                pns.push(pd.params[pi].name)
+                                                peids.push(e.args[pi])
+                                                pi = mir_inc(pi)
+                                            }
+                                            return pcc_emit_contract_expr_ext(
+                                                arena, st0.expr, as_prop, inout_param, in_post, in_old,
+                                                result_is_list, list_params, pns, peids, nd
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
                     }
                 }
             }
@@ -562,22 +680,22 @@ pure fn pcc_emit_contract_expr(
         }
         syntax.ExprKind.ExMethodCall => {
             if e.text == "len" && len(e.args) == 0 && e.lhs.is_some() {
-                let li = e.lhs.raw() - 1
-                if li >= 0 && li < len(arena.exprs) {
-                    let ln = arena.exprs[li]
-                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                        return Some(pcc_sanitize_ident(ln.text) ++ "_len")
+                let ln = pcc_resolve_ident_name(arena, e.lhs, subst_names, subst_eids)
+                if !ln.is_empty() {
+                    if ln == "result" && result_is_list {
+                        return Some("(result).len")
                     }
+                    return Some(pcc_sanitize_ident(ln) ++ "_len")
                 }
             }
             None
         }
         syntax.ExprKind.ExUnary => match e.un_op {
-            syntax.UnOpKind.UnNeg => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.UnOpKind.UnNeg => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                 Some(s) => Some("(-(" ++ s ++ "))")
                 None => None
             }
-            syntax.UnOpKind.UnNot => match pcc_emit_contract_expr(arena, e.lhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.UnOpKind.UnNot => match pcc_emit_contract_expr_ext(arena, e.lhs, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                 Some(s) => Some(if as_prop { "(¬" ++ s ++ ")" } else { "(!" ++ s ++ ")" })
                 None => None
             }
@@ -587,17 +705,10 @@ pure fn pcc_emit_contract_expr(
             if !as_prop {
                 return None
             }
-            match pcc_emit_contract_expr(
-                arena,
-                e.lhs,
-                true,
-                inout_param,
-                in_post,
-                in_old,
-                list_params,
-                mir_inc(depth)
+            match pcc_emit_contract_expr_ext(
+                arena, e.lhs, true, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd
             ) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, true, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, true, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ " → " ++ rs ++ ")")
                     None => None
                 }
@@ -605,92 +716,92 @@ pure fn pcc_emit_contract_expr(
             }
         }
         syntax.ExprKind.ExBinary => match e.bin_op {
-            syntax.BinOpKind.BinAdd => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinAdd => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ " + " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinSub => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinSub => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ " - " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinMul => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinMul => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ " * " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinDiv => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinDiv => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(Int.tdiv " ++ ls ++ " " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinRem => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinRem => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(Int.tmod " ++ ls ++ " " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinAnd => match pcc_emit_contract_expr(arena, e.lhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinAnd => match pcc_emit_contract_expr_ext(arena, e.lhs, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∧ " } else { " && " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinOr => match pcc_emit_contract_expr(arena, e.lhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinOr => match pcc_emit_contract_expr_ext(arena, e.lhs, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∨ " } else { " || " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinEq => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinEq => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " = " } else { " == " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinNe => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinNe => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " ≠ " } else { " != " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinLt => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinLt => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " < " ++ rs ++ ")" } else { "decide (" ++ ls ++ " < " ++ rs ++ ")" })
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinLe => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinLe => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≤ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≤ " ++ rs ++ ")" })
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinGt => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinGt => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " > " ++ rs ++ ")" } else { "decide (" ++ ls ++ " > " ++ rs ++ ")" })
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinGe => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+            syntax.BinOpKind.BinGe => match pcc_emit_contract_expr_ext(arena, e.lhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                Some(ls) => match pcc_emit_contract_expr_ext(arena, e.rhs, false, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≥ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≥ " ++ rs ++ ")" })
                     None => None
                 }
@@ -712,18 +823,11 @@ pure fn pcc_emit_contract_expr(
             if st0.kind.tag() != syntax.StmtKind.StExpr.tag() {
                 return None
             }
-            match pcc_emit_contract_expr(
-                arena,
-                e.cond,
-                true,
-                inout_param,
-                in_post,
-                in_old,
-                list_params,
-                mir_inc(depth)
+            match pcc_emit_contract_expr_ext(
+                arena, e.cond, true, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd
             ) {
-                Some(cs) => match pcc_emit_contract_expr(arena, st0.expr, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
-                    Some(ts) => match pcc_emit_contract_expr(arena, e.rhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(cs) => match pcc_emit_contract_expr_ext(arena, st0.expr, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
+                    Some(ts) => match pcc_emit_contract_expr_ext(arena, e.rhs, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd) {
                         Some(es) => Some("(if " ++ cs ++ " then " ++ ts ++ " else " ++ es ++ ")")
                         None => None
                     }
@@ -738,8 +842,8 @@ pure fn pcc_emit_contract_expr(
                 if s0_idx >= 0 && s0_idx < len(arena.stmts) {
                     let st0 = arena.stmts[s0_idx]
                     if st0.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                        return pcc_emit_contract_expr(
-                            arena, st0.expr, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)
+                        return pcc_emit_contract_expr_ext(
+                            arena, st0.expr, as_prop, inout_param, in_post, in_old, result_is_list, list_params, subst_names, subst_eids, nd
                         )
                     }
                 }
@@ -769,4 +873,5 @@ pub record HighMirPccExporter {
     theorems     List[PccTheoremMeta]
     has_tdiv     Bool
     has_narrow   Bool
+    has_list_ret Bool
 }

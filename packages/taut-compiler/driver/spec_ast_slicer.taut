@@ -16,6 +16,9 @@ pub record AstFnBodySlice {
     pub body_start_line  Int
     pub has_ret          Bool
     pub is_unit_ret      Bool
+    pub ret_is_list      Bool
+    pub list_param_name  Text
+    pub is_law           Bool
     pub has_inout        Bool
     pub inout_param_name Text
     pub inout_rec_name   Text
@@ -273,26 +276,38 @@ impl SpecAstSlicer {
             return None
         }
 
-        // Extract typed signature, `inout`, and normalized contract clauses from AST!
+        // Extract typed signature, `inout`, `List`, `@verify.law`, and normalized contract clauses from AST!
         var is_unit = !d.ret_ty.is_some()
+        var ret_is_list = false
         if d.ret_ty.is_some() {
             let ridx = d.ret_ty.raw() - 1
             if ridx >= 0 && ridx < len(parsed.arena.types) {
                 let rtn = parsed.arena.types[ridx].name
                 if rtn.is_empty() || rtn == "Unit" {
                     is_unit = true
+                } else if rtn == "List" {
+                    ret_is_list = true
                 }
             }
         }
+        let is_law = receipt_attrs_has(d.attrs, "verify.law")
         var has_inout = false
         var io_pname = ""
         var io_rec = ""
         var io_is_list = false
+        var list_pname = ""
         var pnames List[Text] = []
         var pi = 0
         while pi < len(d.params) {
             let pm = d.params[pi]
             pnames.push(pm.name)
+            if pm.ty.is_some() {
+                let tidx0 = pm.ty.raw() - 1
+                if tidx0 >= 0 && tidx0 < len(parsed.arena.types)
+                    && parsed.arena.types[tidx0].name == "List" && list_pname.is_empty() {
+                    list_pname = pm.name
+                }
+            }
             if pm.is_inout && !has_inout {
                 has_inout = true
                 io_pname = pm.name
@@ -338,6 +353,9 @@ impl SpecAstSlicer {
                 body_start_line = SpecAstSlicer.count_lines_before(src, body_open)
                 has_ret = !is_unit
                 is_unit_ret = is_unit
+                ret_is_list = ret_is_list
+                list_param_name = list_pname
+                is_law = is_law
                 has_inout = has_inout
                 inout_param_name = io_pname
                 inout_rec_name = io_rec
@@ -635,7 +653,7 @@ impl SpecAstSlicer {
                     out.push(AstMutant {
                             id = mid
                             op = "stmt_delete"
-                            requirement = "multiset_element_preservation"
+                            requirement = "element_multiset_preservation"
                             description = "delete live statement `" ++ tr ++ "`"
                             line = abs_ln
                             ast_span = "line " ++ text.from_int(abs_ln) ++ ": delete `" ++ tr ++ "`"
@@ -691,7 +709,7 @@ impl SpecAstSlicer {
                                                 out.push(AstMutant {
                                                         id = mid
                                                         op = "elem_overwrite"
-                                                        requirement = "multiset_element_preservation"
+                                                        requirement = "element_multiset_preservation"
                                                         description = "overwrite element write `" ++ tr ++ "` RHS with `0`"
                                                         line = abs_ln
                                                         ast_span = "line " ++ text.from_int(abs_ln) ++ ": " ++ tr ++ " -> " ++ new_ln.trim()
@@ -725,7 +743,7 @@ impl SpecAstSlicer {
                             out.push(AstMutant {
                                     id = mid
                                     op = "elem_overwrite"
-                                    requirement = "multiset_element_preservation"
+                                    requirement = "element_multiset_preservation"
                                     description = "overwrite element `" ++ lhs_s ++ "` with `0`"
                                     line = abs_ln
                                     ast_span = "line " ++ text.from_int(abs_ln) ++ ": " ++ tr ++ " -> " ++ new_ln.trim()
@@ -747,7 +765,7 @@ impl SpecAstSlicer {
     pub pure fn generate_ast_mutants(src Text, fn_name Text) List[AstMutant] {
         var out List[AstMutant] = []
         let sl = SpecAstSlicer.slice_fn_body(src, fn_name) ?? return out
-        if sl.has_ret {
+        if sl.has_ret && !sl.ret_is_list {
             out.push(AstMutant {
                     id = "const_0"
                     op = "const_return"
@@ -770,7 +788,7 @@ impl SpecAstSlicer {
                     mutated = "1"
                     mutated_source = sl.header_text ++ "\n    1\n" ++ sl.trailer_text
             })
-        } else {
+        } else if !sl.has_ret {
             out.push(AstMutant {
                     id = "noop_body"
                     op = "noop_body"
@@ -781,6 +799,18 @@ impl SpecAstSlicer {
                     original = "<body:" ++ fn_name ++ ">"
                     mutated = "<noop>"
                     mutated_source = sl.header_text ++ "\n" ++ sl.trailer_text
+            })
+        } else if sl.ret_is_list && !sl.list_param_name.is_empty() {
+            out.push(AstMutant {
+                    id = "noop_body"
+                    op = "noop_body"
+                    requirement = "sorted_order"
+                    description = "return input list unmodified (`" ++ sl.list_param_name ++ "`)"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": body -> " ++ sl.list_param_name
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = sl.list_param_name
+                    mutated_source = sl.header_text ++ "\n    " ++ sl.list_param_name ++ "\n" ++ sl.trailer_text
             })
         }
         let ops = [
@@ -872,14 +902,97 @@ impl SpecAstSlicer {
         fname.match("length" | "len" | "size" | "count" | "cap")
     }
 
+    pure fn infer_fixed_list_len(reqs List[Text], pname Text) Int {
+        var i = 0
+        while i < len(reqs) {
+            let r = reqs[i]
+            if r.contains(pname ++ ".len() == 3") || r.contains("len(" ++ pname ++ ") == 3") { return 3 }
+            if r.contains(pname ++ ".len() == 2") || r.contains("len(" ++ pname ++ ") == 2") { return 2 }
+            if r.contains(pname ++ ".len() == 4") || r.contains("len(" ++ pname ++ ") == 4") { return 4 }
+            i = d_inc(i)
+        }
+        0
+    }
+
     /// Generates targeted spec-bypass candidate implementations (`all_zeros_fill`,
     /// `all_same_elem_fill`, `length_corrupt`) that intentionally violate an informal
-    /// requirement (e.g., `multiset_element_preservation` or `length_preserved`) while
+    /// requirement (e.g., `element_multiset_preservation` or `length_preserved`) while
     /// keeping the exact signature & contracts intact — proving whether the formal spec
     /// actually blocks degenerate bypasses!
     pub pure fn generate_spec_bypass_probes(src Text, fn_name Text) List[AstMutant] {
         var out List[AstMutant] = []
         let sl = SpecAstSlicer.slice_fn_body(src, fn_name) ?? return out
+        // Case 0: Value-returning `List[Int]` function (`fn sort(xs List[Int]) List[Int]`)
+        if !sl.has_inout && sl.ret_is_list && !sl.list_param_name.is_empty() {
+            let pn = sl.list_param_name
+            let flen = SpecAstSlicer.infer_fixed_list_len(sl.requires_texts, pn)
+            let (ztxt, zbody) = if flen == 2 {
+                ("[0, 0]", "\n    [0, 0]\n")
+            } else if flen == 3 {
+                ("[0, 0, 0]", "\n    [0, 0, 0]\n")
+            } else if flen == 4 {
+                ("[0, 0, 0, 0]", "\n    [0, 0, 0, 0]\n")
+            } else {
+                (
+                    "fill_zeros(" ++ pn ++ ".len())",
+                    "\n    var _out List[Int] = []\n    var _i = 0\n    while _i < len(" ++ pn
+                    ++ ") {\n        _out.push(0)\n        _i = _i + 1\n    }\n    _out\n"
+                )
+            }
+            out.push(AstMutant {
+                    id = "all_zeros_fill"
+                    op = "spec_bypass_constant_fill"
+                    requirement = "element_multiset_preservation"
+                    description = "constant-fill list with zeros (`" ++ ztxt ++ "`)"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ ztxt
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = ztxt
+                    mutated_source = sl.header_text ++ zbody ++ sl.trailer_text
+            })
+            let (stxt, sbody) = if flen == 2 {
+                ("[" ++ pn ++ "[0], " ++ pn ++ "[0]]", "\n    [" ++ pn ++ "[0], " ++ pn ++ "[0]]\n")
+            } else if flen == 3 {
+                (
+                    "[" ++ pn ++ "[0], " ++ pn ++ "[0], " ++ pn ++ "[0]]",
+                    "\n    [" ++ pn ++ "[0], " ++ pn ++ "[0], " ++ pn ++ "[0]]\n"
+                )
+            } else if flen == 4 {
+                (
+                    "[" ++ pn ++ "[0], " ++ pn ++ "[0], " ++ pn ++ "[0], " ++ pn ++ "[0]]",
+                    "\n    [" ++ pn ++ "[0], " ++ pn ++ "[0], " ++ pn ++ "[0], " ++ pn ++ "[0]]\n"
+                )
+            } else {
+                (
+                    "fill_first(" ++ pn ++ ")",
+                    "\n    var _out List[Int] = []\n    var _i = 0\n    while _i < len(" ++ pn
+                    ++ ") {\n        _out.push(" ++ pn ++ "[0])\n        _i = _i + 1\n    }\n    _out\n"
+                )
+            }
+            out.push(AstMutant {
+                    id = "all_same_elem_fill"
+                    op = "spec_bypass_duplicate_elem"
+                    requirement = "element_multiset_preservation"
+                    description = "constant-fill list with first element (`" ++ stxt ++ "`)"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ stxt
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = stxt
+                    mutated_source = sl.header_text ++ sbody ++ sl.trailer_text
+            })
+            out.push(AstMutant {
+                    id = "length_corrupt"
+                    op = "spec_bypass_length_corrupt"
+                    requirement = "length_preserved"
+                    description = "return empty list `[]` (corrupting length)"
+                    line = sl.body_start_line
+                    ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": []"
+                    original = "<body:" ++ fn_name ++ ">"
+                    mutated = "[]"
+                    mutated_source = sl.header_text ++ "\n    []\n" ++ sl.trailer_text
+            })
+            return out
+        }
         if !sl.has_inout || sl.inout_param_name.is_empty() {
             return out
         }
@@ -914,7 +1027,7 @@ impl SpecAstSlicer {
                 out.push(AstMutant {
                         id = "all_zeros_fill"
                         op = "spec_bypass_constant_fill"
-                        requirement = "multiset_element_preservation"
+                        requirement = "element_multiset_preservation"
                         description = "constant-fill all elements with 0 (`" ++ ztxt ++ "`)"
                         line = sl.body_start_line
                         ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ ztxt
@@ -941,7 +1054,7 @@ impl SpecAstSlicer {
                 out.push(AstMutant {
                         id = "all_same_elem_fill"
                         op = "spec_bypass_duplicate_elem"
-                        requirement = "multiset_element_preservation"
+                        requirement = "element_multiset_preservation"
                         description = "overwrite all elements with first element (`" ++ stxt ++ "`)"
                         line = sl.body_start_line
                         ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ stxt
@@ -975,7 +1088,7 @@ impl SpecAstSlicer {
             out.push(AstMutant {
                     id = "all_zeros_fill"
                     op = "spec_bypass_constant_fill"
-                    requirement = "multiset_element_preservation"
+                    requirement = "element_multiset_preservation"
                     description = "constant-fill list elements with 0 (`" ++ ztxt ++ "`)"
                     line = sl.body_start_line
                     ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ ztxt
@@ -988,7 +1101,7 @@ impl SpecAstSlicer {
             out.push(AstMutant {
                     id = "all_same_elem_fill"
                     op = "spec_bypass_duplicate_elem"
-                    requirement = "multiset_element_preservation"
+                    requirement = "element_multiset_preservation"
                     description = "overwrite list element with first element (`" ++ stxt ++ "`)"
                     line = sl.body_start_line
                     ast_span = "line " ++ text.from_int(sl.body_start_line) ++ ": " ++ stxt

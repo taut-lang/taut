@@ -60,6 +60,7 @@ impl HighMirPccExporter {
             theorems = []
             has_tdiv = false
             has_narrow = false
+            has_list_ret = false
         }
         exp.run_export()
     }
@@ -145,6 +146,16 @@ impl HighMirPccExporter {
             b.push_line("def taut_wrap_i16 (x : Int) : Int := let m := x % 65536; if m >= 32768 then m - 65536 else m")
             b.push_line("def taut_wrap_u32 (x : Int) : Int := x % 4294967296")
             b.push_line("def taut_wrap_i32 (x : Int) : Int := let m := x % 4294967296; if m >= 2147483648 then m - 4294967296 else m")
+            b.push_line("")
+        }
+        if self.has_list_ret {
+            b.push_line("structure TautListInt where")
+            b.push_line("  len : Int")
+            b.push_line("  e0 : Int")
+            b.push_line("  e1 : Int")
+            b.push_line("  e2 : Int")
+            b.push_line("  e3 : Int")
+            b.push_line("  at_fn : Int -> Int")
             b.push_line("")
         }
         self.emit_records_lean(b)
@@ -488,6 +499,36 @@ impl HighMirPccExporter {
                     let ps = "(¬" ++ env.get_prop(ins.a0) ++ ")"
                     env.set_val(ins.dst, "(!" ++ env.get_val(ins.a0) ++ ")", ps, true)
                 }
+                MirOpKind.OpListNew => {
+                    self.has_list_ret = true
+                    let lb = text.TextBuilder.new()
+                    let e0 = if len(ins.args) > 0 { env.get_val(ins.args[0]) } else { "(0 : Int)" }
+                    let e1 = if len(ins.args) > 1 { env.get_val(ins.args[1]) } else { "(0 : Int)" }
+                    let e2 = if len(ins.args) > 2 { env.get_val(ins.args[2]) } else { "(0 : Int)" }
+                    let e3 = if len(ins.args) > 3 { env.get_val(ins.args[3]) } else { "(0 : Int)" }
+                    lb.push("({ len := (")
+                    lb.push_int(len(ins.args))
+                    lb.push(" : Int), e0 := (")
+                    lb.push(e0)
+                    lb.push("), e1 := (")
+                    lb.push(e1)
+                    lb.push("), e2 := (")
+                    lb.push(e2)
+                    lb.push("), e3 := (")
+                    lb.push(e3)
+                    lb.push("), at_fn := fun _i => ")
+                    var ai = 0
+                    while ai < len(ins.args) {
+                        lb.push("if _i = (")
+                        lb.push_int(ai)
+                        lb.push(" : Int) then (")
+                        lb.push(env.get_val(ins.args[ai]))
+                        lb.push(") else ")
+                        ai = mir_inc(ai)
+                    }
+                    lb.push("(0 : Int) } : TautListInt)")
+                    env.set_val(ins.dst, lb.finish(), "", false)
+                }
                 MirOpKind.OpListLen => {
                     let bs = env.get_val(ins.a0)
                     env.set_val(ins.dst, bs ++ "_len", "", false)
@@ -602,7 +643,7 @@ impl HighMirPccExporter {
                 MirOpKind.OpConstStr | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor
                     | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpBitNot | MirOpKind.OpEnumNew
                     | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr
-                    | MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListSet | MirOpKind.OpBytesNew
+                    | MirOpKind.OpListPush | MirOpKind.OpListSet | MirOpKind.OpBytesNew
                     | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen
                     | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt
                     | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTextSlice
@@ -685,7 +726,27 @@ impl HighMirPccExporter {
                 } else if returns_unit {
                     Ok("()")
                 } else {
-                    Ok(env.get_val(tm.ret_val))
+                    let rv_e = env.get_val(tm.ret_val)
+                    if f.ret_ty.kind.tag() == MirTypeKind.MtList.tag() && !rv_e.starts_with("({ len :=") {
+                        var is_lp = false
+                        var lpi = 0
+                        while lpi < len(f.params) {
+                            if f.params[lpi].ty.kind.tag() == MirTypeKind.MtList.tag()
+                                && pcc_sanitize_ident(f.params[lpi].name) == rv_e {
+                                is_lp = true
+                                break
+                            }
+                            lpi = mir_inc(lpi)
+                        }
+                        if is_lp {
+                            return Ok(
+                                "({ len := " ++ rv_e ++ "_len, e0 := (" ++ rv_e ++ "_at (0 : Int)), e1 := ("
+                                ++ rv_e ++ "_at (1 : Int)), e2 := (" ++ rv_e ++ "_at (2 : Int)), e3 := ("
+                                ++ rv_e ++ "_at (3 : Int)), at_fn := " ++ rv_e ++ "_at } : TautListInt)"
+                            )
+                        }
+                    }
+                    Ok(rv_e)
                 }
             }
             MirTermKind.TermJump => {
