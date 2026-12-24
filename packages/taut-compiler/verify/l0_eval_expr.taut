@@ -875,19 +875,7 @@ impl L0Verifier {
                 }
                 match types.find_fn(en.text) {
                     Some(fs) => {
-                        let is_mod_qual = match arena_get_expr(arena, en.lhs) {
-                            Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                && !self.is_shadowed_callee(ln.text, env)
-                            None => false
-                        }
-                        if is_mod_qual {
-                            self.check_call_params_ag(
-                                arena, en.text, fs.decl_id, fs.param_names, fs.param_tys, 0, en.args, arg_ivs, env, types, en.span
-                            )
-                        }
-                        return self.eval_callee_ensures_ret(
-                            arena, en.text, fs, arg_ivs, env, types, Interval.top(), false
-                        )
+                        return self.eval_mod_qual_fn_call(arena, en, fs, arg_ivs, env, types)
                     }
                     None => {}
                 }

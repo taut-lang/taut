@@ -218,3 +218,115 @@ pub fn try_stripped[K StrippedKey](k K) Bool
     let r_n4c = SigEmitter.check_caller_against_sig(tampered_sig, "pub fn ok_caller() Int { 0 }\n")
     testing.assert_true(!r_n4c.ok && r_n4c.has_code(tv.DiagCode.E0411), "NC4c: tampered .taut.sig forging impl Eq witness MUST fail closed")
 }
+
+@test
+fn test_f1_cross_module_emit_sig_finite_and_unit_interval_soundness() {
+    let float_lib_src = """
+pub record FloatMetric {
+    pub weight UnitInterval[Float32]
+    pub score Finite[Float64]
+}
+
+pub pure fn make_fin64(x Float64) Finite[Float64] {
+    let secret_body_f64 = 123.5
+    discard secret_body_f64
+    if is_finite(x) { x } else { 0.0 }
+}
+
+pub pure fn make_unit32(x Float32) UnitInterval[Float32] {
+    if is_finite(x) && x >= 0.0f32 && x <= 1.0f32 { x } else { 0.0f32 }
+}
+
+pub pure fn take_fin64(v Finite[Float64]) Float64 {
+    -v
+}
+
+pub pure fn take_fin32(v Finite[Float32]) Float32 {
+    -v
+}
+
+pub pure fn take_unit64(u UnitInterval[Float64]) Float64 {
+    u
+}
+
+pub pure fn take_fin_pair(a Finite[Float64], b Float64) Float64 {
+    a + b
+}
+
+pub pure fn req_fin64(x Float64) Float64
+    requires is_finite(x)
+{
+    x
+}
+
+pub pure fn ens_fin64(x Float64) Float64
+    ensures is_finite(result)
+{
+    if is_finite(x) { x } else { 0.0 }
+}
+"""
+    // 1. Verified `.taut.sig` emission succeeds, strips bodies, preserves Finite/UnitInterval & contracts
+    let rep = match SigEmitter.emit_verified_source("float_lib.taut", float_lib_src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "emit_verified_source float_lib failed: " ++ e)
+            return
+        }
+    }
+    let sig = rep.sig_text
+    testing.assert_true(!sig.contains("secret_body_f64"), ".taut.sig MUST strip float_lib bodies")
+    testing.assert_true(sig.contains("Finite[Float64]"), ".taut.sig MUST preserve Finite[Float64]")
+    testing.assert_true(sig.contains("Finite[Float32]"), ".taut.sig MUST preserve Finite[Float32]")
+    testing.assert_true(sig.contains("UnitInterval[Float32]"), ".taut.sig MUST preserve UnitInterval[Float32]")
+    testing.assert_true(sig.contains("UnitInterval[Float64]"), ".taut.sig MUST preserve UnitInterval[Float64]")
+    testing.assert_true(sig.contains("requires is_finite(x)"), ".taut.sig MUST preserve requires is_finite(x)")
+    testing.assert_true(sig.contains("ensures is_finite(result)"), ".taut.sig MUST preserve ensures is_finite(result)")
+
+    // 2. Broken library (`!x.is_nan()` -> `Finite[Float64]`) MUST be refused by `emit_verified_source`!
+    let bad_lib_src = "pub pure fn broken_fin(x Float64) Finite[Float64] requires !x.is_nan() { x }\n"
+    testing.assert_true(
+        SigEmitter.emit_verified_source("bad_float_lib.taut", bad_lib_src).is_err(),
+        "emit_verified_source MUST reject broken !is_nan -> Finite library"
+    )
+
+    // 3. Valid separately-compiled caller verified strictly against ONLY `float_lib.taut.sig`
+    let caller_ok = """
+pub pure fn client_ok(x Float64, y Float32, u UnitInterval[Float64]) Finite[Float64] {
+    let f = make_fin64(x)
+    let w = make_unit32(y)
+    let m = FloatMetric { weight = w, score = f }
+    let e Finite[Float64] = ens_fin64(x)
+    let _1 = take_fin64(m.score)
+    let _2 = take_fin32(w)
+    let _3 = take_unit64(u * u)
+    let _4 = req_fin64(e)
+    let _5 = take_fin_pair(b = x, a = f)
+    -e
+}
+"""
+    let r_ok = SigEmitter.check_caller_against_sig(sig, caller_ok)
+    let omsg = if len(r_ok.diagnostics) > 0 { r_ok.diagnostics[0].message } else { "" }
+    testing.assert_true(r_ok.ok && r_ok.all_clauses_proved(), "valid float caller against .taut.sig MUST PASS: " ++ omsg)
+
+    // 4. Adversarial separately-compiled callers against ONLY `float_lib.taut.sig` MUST fail closed!
+    let bad_callers = [
+        ("nonnan_to_take_fin64", "pub pure fn c(x Float64) Float64 requires !x.is_nan() { take_fin64(x) }\n"),
+        ("f32_lit_ovf_to_take_fin32", "pub pure fn c() Float32 { take_fin32(1e40) }\n"),
+        ("out_of_range_to_take_unit64", "pub pure fn c() Float64 { take_unit64(1.5) }\n"),
+        ("div_to_req_fin64", "pub pure fn c(a Finite[Float64], b Finite[Float64]) Float64 { req_fin64(a / b) }\n"),
+        ("bad_record_metric_unit32", "pub pure fn c() Float32 { let m = FloatMetric { weight = 1.5f32, score = 0.0 }; m.weight }\n"),
+        ("unbounded_add_return_fin", "pub pure fn c(x Float64) Finite[Float64] { let a = make_fin64(x); a + a }\n"),
+        ("named_arg_smuggle_pair", "pub pure fn c(x Float64) Float64 { take_fin_pair(b = 0.0, a = x) }\n"),
+    ]
+    var i = 0
+    while i < len(bad_callers) {
+        let (nm, csrc) = bad_callers[i]
+        let rr = SigEmitter.check_caller_against_sig(sig, csrc)
+        testing.assert_true(!rr.ok, "FALSE GREEN across .taut.sig for: " ++ nm)
+        testing.assert_true(
+            rr.has_code(tv.DiagCode.E0411) || rr.has_code(tv.DiagCode.E0413) || rr.has_code(tv.DiagCode.E0414),
+            "expected contract error E0411/E0413/E0414 across .taut.sig for: " ++ nm
+        )
+        i = d_inc(i)
+    }
+}

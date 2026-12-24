@@ -325,3 +325,54 @@ pub fn test_f1_redteam_soundness_closure_and_verified_hir_float_sites() {
         Err(_) => testing.assert_true(false, "failed to parse VerifiedHir float_sites sample")
     }
 }
+
+@test
+pub fn test_f1_eq_refl_nan_separation_softmax_and_cross_module_soundness() {
+    // 1. Positive controls: `x == x` / `!(x != x)` establish `NonNaN`, bounded Softmax shift,
+    //    IEEE-754 `Finite + Finite` / `UnitInterval * UnitInterval` NonNaN reflexivity, and F32/F64 literals.
+    let positives = [
+        FloatCase.of("requires x == x proves !x.is_nan()", "pub pure fn f(x Float64) Bool requires x == x ensures !x.is_nan() { true }"),
+        FloatCase.of("requires x == x proves x == x", "pub pure fn f(x Float64) Bool requires x == x ensures x == x { x == x }"),
+        FloatCase.of("if x == x proves result == true for x == x", "pub pure fn f(x Float64) Bool ensures result == true { if x == x { return x == x }; true }"),
+        FloatCase.of("if x != x early exit proves !x.is_nan()", "pub pure fn f(x Float64) Bool ensures result == true { if x != x { return true }; !x.is_nan() }"),
+        FloatCase.of("Finite + Finite is NonNaN (reflexive ==)", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Bool ensures (a + b) == (a + b) { true }"),
+        FloatCase.of("UnitInterval * UnitInterval is NonNaN (reflexive ==)", "pub pure fn f(a UnitInterval[Float64], b UnitInterval[Float64]) Bool ensures (a * b) == (a * b) { true }"),
+        FloatCase.of("List[Finite[Float64]] elem is reflexive", "pub pure fn f(xs List[Finite[Float64]]) Bool requires len(xs) > 0 ensures xs[0] == xs[0] { true }"),
+        FloatCase.of("bounded Softmax shift |x|,|y|<=1e100 stays Finite", "pub pure fn f(x Float64, y Float64) Finite[Float64] requires x.abs() <= 1e100 && y.abs() <= 1e100 { let m = if x >= y { x } else { y }; y - m }"),
+        FloatCase.of("exact F32 subnormal & max + F64 max literals", "pub pure fn f32_ok() Finite[Float32] { let a Finite[Float32] = 0.0; let b Finite[Float32] = -0.0; let c Finite[Float32] = 1.0e-40f32; let d Finite[Float32] = 3.4e38f32; d }\npub pure fn f64_ok() Finite[Float64] { 1.7e308 }"),
+    ]
+    for c in positives {
+        c.assert_accepted()
+    }
+
+    // 2. Negative controls: `x == x` NEVER proves `Finite`, IEEE-754 NaN-producing reflexivity,
+    //    Softmax `[-DBL_MAX, +DBL_MAX]` intermediate overflow, mutation invalidation,
+    //    mutual-recursion method circularity, and cross-module qualified calls!
+    let negatives = [
+        FloatCase.of("requires x == x NEVER proves Finite (+Inf == +Inf)", "pub pure fn bad(x Float64) Finite[Float64] requires x == x { x }"),
+        FloatCase.of("if x == x NEVER proves Finite (+Inf == +Inf)", "pub pure fn bad(x Float64) Finite[Float64] { if x == x { return x }; 0.0 }"),
+        FloatCase.of("if x != x early exit NEVER proves Finite", "pub pure fn bad(x Float64) Finite[Float64] { if x != x { return 0.0 }; x }"),
+        FloatCase.of("Finite / Finite can be 0.0/0.0 = NaN -> (a/b)==(a/b) refuted", "pub pure fn bad(a Finite[Float64], b Finite[Float64]) Bool ensures (a / b) == (a / b) { true }"),
+        FloatCase.of("NonNaN - NonNaN can be +Inf-+Inf = NaN -> (x-x)==(x-x) refuted", "pub pure fn bad(x Float64) Bool requires !x.is_nan() ensures (x - x) == (x - x) { true }"),
+        FloatCase.of("NonNaN + NonNaN can be +Inf+-Inf = NaN -> (a+b)==(a+b) refuted", "pub pure fn bad(a Float64, b Float64) Bool requires !a.is_nan() && !b.is_nan() ensures (a + b) == (a + b) { true }"),
+        FloatCase.of("NonNaN * Finite can be +Inf*0.0 = NaN -> (x*y)==(x*y) refuted", "pub pure fn bad(x Float64, y Finite[Float64]) Bool requires !x.is_nan() ensures (x * y) == (x * y) { true }"),
+        FloatCase.of("NonNaN / NonNaN can be +Inf/+Inf = NaN -> (x/x)==(x/x) refuted", "pub pure fn bad(x Float64) Bool requires !x.is_nan() ensures (x / x) == (x / x) { true }"),
+        FloatCase.of("Finite % Finite can be x%0.0 = NaN -> (a%b)==(a%b) refuted", "pub pure fn bad(a Finite[Float64], b Finite[Float64]) Bool ensures (a % b) == (a % b) { true }"),
+        FloatCase.of("pure fn returning Float64 can be NaN -> mk_nan()==mk_nan() refuted", "pub pure fn mk_nan() Float64 { 0.0 / 0.0 }\npub pure fn bad() Bool ensures mk_nan() == mk_nan() { true }"),
+        FloatCase.of("List[Float64] elem can be NaN -> xs[0]==xs[0] refuted", "pub pure fn bad(xs List[Float64]) Bool requires len(xs) > 0 ensures xs[0] == xs[0] { true }"),
+        FloatCase.of("Softmax [-DBL_MAX,+DBL_MAX] y - max(x,y) overflows to -Inf", "pub pure fn bad_softmax_shift(x Finite[Float64], y Finite[Float64]) Finite[Float64] { let m = if x >= y { x } else { y }; y - m }"),
+        FloatCase.of("naive midpoint (a + b) / 2.0 overflows to +Inf", "pub pure fn bad_mid(a Finite[Float64], b Finite[Float64]) Finite[Float64] { (a + b) / 2.0 }"),
+        FloatCase.of("literal 4e38 overflows Finite[Float32]", "pub pure fn bad() Finite[Float32] { 4e38 }"),
+        FloatCase.of("literal 1e400 overflows Finite[Float64]", "pub pure fn bad() Finite[Float64] { 1e400 }"),
+        FloatCase.of("while loop mutation invalidates is_finite guard", "pub pure fn bad(a Float64, n Int) Finite[Float64] requires n >= 0 && n <= 10 { var x = a; if !x.is_finite() { return 0.0 }; var i = 0; while i < n { x = x + x; i = i + 1 }; x }"),
+        FloatCase.of("inout callee clobber invalidates is_finite guard", "pub fn clobber(inout z Float64) { z = 1.0 / 0.0 }\npub fn bad(a Float64) Finite[Float64] { var x = a; if !x.is_finite() { return 0.0 }; clobber(x); x }"),
+        FloatCase.of("conditional mutation invalidates is_finite guard", "pub pure fn bad(c Bool, a Float64, b Float64) Finite[Float64] { var x = a; if !x.is_finite() { return 0.0 }; if c { x = a / b }; x }"),
+        FloatCase.of("mutual recursion on methods returning Finite[Float64]", "pub record S { pub k Int }\nimpl S { pub pure fn f(self) Finite[Float64] { self.g() }\npub pure fn g(self) Finite[Float64] { self.f() } }"),
+        FloatCase.of("mutual recursion on methods with ensures is_finite(result)", "pub record S { pub k Int }\nimpl S { pub pure fn f(self) Float64 ensures is_finite(result) { self.g() }\npub pure fn g(self) Float64 ensures is_finite(result) { self.f() } }"),
+        FloatCase.of("module-qualified call enforces requires is_finite(x)", "import mod_a\npub pure fn req_fin(x Float64) Float64 requires is_finite(x) { x }\npub pure fn bad(x Float64) Float64 { mod_a.req_fin(x) }"),
+        FloatCase.of("module-qualified named-arg call enforces Finite[Float64]", "import mod_a\npub pure fn take2(a Finite[Float64], b Float64) Float64 { a }\npub pure fn bad(x Float64) Float64 { mod_a.take2(b = 0.0, a = x) }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+}

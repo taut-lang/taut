@@ -710,7 +710,11 @@ impl L0Verifier {
             let ret_ty_non_refl = allow_result
                 && self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
                 && !ret_is_nn
-            let non_refl_chk = if lhs_is_res && rhs_is_res {
+            let eq_t = if lhs_is_res && rhs_is_res { ret_eid } else if lhs_is_res { en.rhs } else { en.lhs }
+            let flt_non_refl = eq_t.is_some()
+                && self.is_float_expr(arena, eq_t, types, 0)
+                && !self.expr_is_known_non_nan(arena, eq_t, ens_eval_env, types)
+            let non_refl_chk = flt_non_refl || if lhs_is_res && rhs_is_res {
                 ret_ty_non_refl || (!ret_is_nn && self.expr_may_be_non_reflexive(arena, ret_eid, ens_eval_env, 0))
             } else if lhs_is_res {
                 ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.rhs, ens_eval_env, 0)

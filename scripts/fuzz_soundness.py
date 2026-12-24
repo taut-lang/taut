@@ -790,9 +790,15 @@ def build_family7_finite_float_ieee754(rng: random.Random) -> list[AdversarialCa
         "pub pure fn f(c Bool, a Finite[Float64], b Float) Finite[Float64] requires !b.is_nan() { if c { a } else { b } }")
     add("f7_nonnan_req_fin", "!x.is_nan() passed to requires is_finite(x)",
         "pub pure fn g(x Float) Float requires is_finite(x) { x }\npub pure fn f(x Float) Float requires !x.is_nan() { g(x) }")
+    add("f7_eq_refl_ret_fin", "requires x == x (+Inf == +Inf) returned as Finite[Float64]",
+        "pub pure fn f(x Float64) Finite[Float64] requires x == x { x }")
+    add("f7_if_eq_refl_ret_fin", "if x == x { return x } as Finite[Float64]",
+        "pub pure fn f(x Float64) Finite[Float64] { if x == x { return x }; 0.0 }")
+    add("f7_if_ne_early_exit_ret_fin", "if x != x { return 0.0 }; x as Finite[Float64]",
+        "pub pure fn f(x Float64) Finite[Float64] { if x != x { return 0.0 }; x }")
 
     # --- 7B. Target-format IEEE-754 float literal overflow ---
-    for lit in ("1e40", "3.5e38", "-3.5e38", "3.4028236e38", "1e100"):
+    for lit in ("1e40", "4e38", "3.5e38", "-3.5e38", "3.4028236e38", "1e100"):
         add(f"f7_lit_f32_{lit.replace('.', '_').replace('-', 'neg')}",
             f"Finite[Float32] = {lit} overflows binary32",
             f"pub pure fn f() Finite[Float32] {{ {lit} }}")
@@ -813,13 +819,17 @@ def build_family7_finite_float_ieee754(rng: random.Random) -> list[AdversarialCa
         add(f"f7_rand_f64_ovf_{idx}", f"1e{e64} overflows Finite[Float64]",
             f"pub pure fn f() Finite[Float64] {{ 1.5e{e64} }}")
 
-    # --- 7C. Division overflow & unbounded Finite arithmetic ---
+    # --- 7C. Division overflow, Softmax [-DBL_MAX,+DBL_MAX] overflow & unbounded Finite arithmetic ---
     add("f7_div_1e100_1e_300_hole", "|a|<=1e100 && |b|<=1e100 && b!=0 -> a/b Finite[Float64]",
         "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() <= 1e100 && b != 0.0 { a / b }")
     add("f7_div_strict_gt_zero", "|a|<=1e100 && b>0.0 -> a/b Finite[Float64] (no pos lower bound)",
         "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b > 0.0 { a / b }")
     add("f7_div_1e100_by_1e_300", "|a|<=1e100 && |b|>=1e-300 -> a/b Finite[Float64] (1e400 > FLT64_MAX)",
         "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() >= 1e-300 { a / b }")
+    add("f7_softmax_dblmax_shift_ovf", "Softmax [-DBL_MAX,+DBL_MAX] y - max(x, y) overflows to -Inf",
+        "pub pure fn f(x Finite[Float64], y Finite[Float64]) Finite[Float64] { let m = if x >= y { x } else { y }; y - m }")
+    add("f7_midpoint_dblmax_ovf", "midpoint (a + b) / 2.0 overflows to +Inf at +DBL_MAX",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { (a + b) / 2.0 }")
     for op_tag, op in (("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")):
         add(f"f7_unbounded_f64_{op_tag}", f"Finite[Float64] {op} Finite[Float64] -> Finite[Float64]",
             f"pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] {{ a {op} b }}")
@@ -830,13 +840,21 @@ def build_family7_finite_float_ieee754(rng: random.Random) -> list[AdversarialCa
     add("f7_inf_div_zero", "1.0 / 0.0 -> Finite[Float64]",
         "pub pure fn f() Finite[Float64] { 1.0 / 0.0 }")
 
-    # --- 7D. Guard failure / else-branch escape & Float64 -> Float32 narrowing ---
+    # --- 7D. Guard failure / else-branch escape, mutation invalidation & Float64 -> Float32 narrowing ---
     add("f7_else_ret_escape", "if is_finite(r) { return 0.0 } else { return r }",
         "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { return 0.0 } else { return r } }")
     add("f7_else_tail_escape", "if is_finite(r) { 0.0 } else { r }",
         "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { 0.0 } else { r } }")
     add("f7_nondom_guard", "non-dominating if is_finite(r) { let z = r }; r",
         "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { let z = r }; r }")
+    add("f7_mut_inval_reassign", "local reassign x = x / 0.0 invalidates is_finite guard",
+        "pub pure fn f(a Float64) Finite[Float64] { var x = a; if !x.is_finite() { return 0.0 }; x = x / 0.0; x }")
+    add("f7_mut_inval_cond_branch", "conditional mutation if c { x = a / b } invalidates is_finite guard",
+        "pub pure fn f(c Bool, a Float64, b Float64) Finite[Float64] { var x = a; if !x.is_finite() { return 0.0 }; if c { x = a / b }; x }")
+    add("f7_mut_inval_while_loop", "while loop mutation x = x + x invalidates is_finite guard",
+        "pub pure fn f(a Float64, n Int) Finite[Float64] requires n >= 0 && n <= 10 { var x = a; if !x.is_finite() { return 0.0 }; var i = 0; while i < n { x = x + x; i = i + 1 }; x }")
+    add("f7_mut_inval_inout_clobber", "inout callee clobber invalidates is_finite guard",
+        "pub fn clobber(inout z Float64) { z = 1.0 / 0.0 }\npub fn f(a Float64) Finite[Float64] { var x = a; if !x.is_finite() { return 0.0 }; clobber(x); x }")
     add("f7_narrow_f64_to_f32_direct", "Finite[Float64] -> Finite[Float32] direct",
         "pub pure fn f(x Finite[Float64]) Finite[Float32] { x }")
     add("f7_narrow_f64_to_f32_as", "Finite[Float64].as(Float32) -> Finite[Float32]",
@@ -846,7 +864,27 @@ def build_family7_finite_float_ieee754(rng: random.Random) -> list[AdversarialCa
     add("f7_narrow_f64_is_finite_check", "Float64 is_finite does not prove Finite[Float32]",
         "pub pure fn f(x Float64) Finite[Float32] { if is_finite(x) { return x }; 0.0f32 }")
 
-    # --- 7E. UnitInterval violations & Container/Record smuggling ---
+    # --- 7E. NaN-producing reflexivity, mutual method circularity, mod-qualified calls & UnitInterval/Container smuggling ---
+    add("f7_refl_finite_div_nan", "(a / b) == (a / b) refuted (0.0 / 0.0 = NaN)",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Bool ensures (a / b) == (a / b) { true }")
+    add("f7_refl_nonnan_sub_nan", "(x - x) == (x - x) refuted (+Inf - +Inf = NaN)",
+        "pub pure fn f(x Float64) Bool requires !x.is_nan() ensures (x - x) == (x - x) { true }")
+    add("f7_refl_nonnan_add_nan", "(a + b) == (a + b) refuted (+Inf + -Inf = NaN)",
+        "pub pure fn f(a Float64, b Float64) Bool requires !a.is_nan() && !b.is_nan() ensures (a + b) == (a + b) { true }")
+    add("f7_refl_nonnan_mul_nan", "(x * y) == (x * y) refuted (+Inf * 0.0 = NaN)",
+        "pub pure fn f(x Float64, y Finite[Float64]) Bool requires !x.is_nan() ensures (x * y) == (x * y) { true }")
+    add("f7_refl_finite_rem_nan", "(a % b) == (a % b) refuted (a % 0.0 = NaN)",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Bool ensures (a % b) == (a % b) { true }")
+    add("f7_refl_call_nan", "mk_nan() == mk_nan() refuted",
+        "pub pure fn mk_nan() Float64 { 0.0 / 0.0 }\npub pure fn f() Bool ensures mk_nan() == mk_nan() { true }")
+    add("f7_refl_list_f64_nan", "List[Float64] xs[0] == xs[0] refuted",
+        "pub pure fn f(xs List[Float64]) Bool requires len(xs) > 0 ensures xs[0] == xs[0] { true }")
+    add("f7_mutual_rec_method_fin", "mutually recursive methods S.f <-> S.g returning Finite[Float64]",
+        "pub record S { pub k Int }\nimpl S { pub pure fn f(self) Finite[Float64] { self.g() }\npub pure fn g(self) Finite[Float64] { self.f() } }")
+    add("f7_mod_qual_req_fin", "module-qualified mod_a.req_fin(x) enforces requires is_finite",
+        "import mod_a\npub pure fn req_fin(x Float64) Float64 requires is_finite(x) { x }\npub pure fn f(x Float64) Float64 { mod_a.req_fin(x) }")
+    add("f7_mod_qual_named_arg_fin", "module-qualified mod_a.take2(b=0.0, a=x) enforces Finite[Float64]",
+        "import mod_a\npub pure fn take2(a Finite[Float64], b Float64) Float64 { a }\npub pure fn f(x Float64) Float64 { mod_a.take2(b = 0.0, a = x) }")
     add("f7_unit_neg", "UnitInterval[Float64] = -0.1", "pub pure fn f() UnitInterval[Float64] { -0.1 }")
     add("f7_unit_hi", "UnitInterval[Float64] = 1.1", "pub pure fn f() UnitInterval[Float64] { 1.1 }")
     add("f7_unit_add", "UnitInterval + UnitInterval -> UnitInterval",
@@ -892,6 +930,16 @@ def build_family7_finite_float_ieee754(rng: random.Random) -> list[AdversarialCa
         expect_reject=False)
     add("f7_pos_plain_div", "plain Finite / Finite -> Float64 ergonomic",
         "pub pure fn f(a Finite[Float64], b Finite[Float64]) Float64 { a / b }", expect_reject=False)
+    add("f7_pos_eq_refl_non_nan", "requires x == x proves !x.is_nan() & x == x",
+        "pub pure fn f(x Float64) Bool requires x == x ensures !x.is_nan() && x == x { x == x }", expect_reject=False)
+    add("f7_pos_bounded_softmax_shift", "bounded Softmax shift |x|,|y|<=1e100 stays Finite",
+        "pub pure fn f(x Float64, y Float64) Finite[Float64] requires x.abs() <= 1e100 && y.abs() <= 1e100 { let m = if x >= y { x } else { y }; y - m }",
+        expect_reject=False)
+    add("f7_pos_subnormal_and_max_lits", "0.0, -0.0, 1.0e-40f32, 3.4e38f32, 1.7e308 accepted",
+        "pub pure fn f32() Finite[Float32] { let a Finite[Float32] = 0.0; let b Finite[Float32] = -0.0; let c Finite[Float32] = 1.0e-40f32; let d Finite[Float32] = 3.4e38f32; d }\npub pure fn f64() Finite[Float64] { 1.7e308 }",
+        expect_reject=False)
+    add("f7_pos_finite_add_nonnan_refl", "Finite + Finite is NonNaN (reflexive ==)",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Bool ensures (a + b) == (a + b) { true }", expect_reject=False)
 
     return cases
 

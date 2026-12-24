@@ -737,6 +737,9 @@ impl L0Verifier {
         env L0Env
     ) Option[AtomicCheckRes] {
         if op != syntax.BinOpKind.BinEq.tag() && op != syntax.BinOpKind.BinNe.tag() { return None }
+        if self.expr_may_be_non_reflexive(a, l, env, 0) || self.expr_may_be_non_reflexive(a, r, env, 0) {
+            return None
+        }
         match self.verify_span_snapshot_pred(a, l, r, op, env) { Some(res) => { return Some(res) }, None => {} }
         let eq = op == syntax.BinOpKind.BinEq.tag()
         match cmp_lookup(eval_lookup_expr(a, l, env, env, true), eval_lookup_expr(a, r, env, env, true), env, eq, "Map view") { Some(res) => { return Some(res) }, None => {} }
