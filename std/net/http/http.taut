@@ -227,6 +227,78 @@ impl HttpResponse {
         }
         None
     }
+
+    /// Appends this binary-safe HTTP/1.1 wire response directly into an existing `Bytes` buffer
+    /// (zero-copy batched pipelined response flush with zero per-response `Bytes` allocation).
+    pub pure fn encode_into(self, out_in Bytes) Bytes {
+        var out = out_in
+        if self.status == 200 && self.reason == "OK" {
+            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\n")
+        } else {
+            out = bytes_push_text(out, "HTTP/1.1 ")
+            out = bytes_push_text(out, text.from_int(self.status))
+            out = bytes_push_text(out, " ")
+            out = bytes_push_text(out, self.reason)
+            out = bytes_push_text(out, "\r\n")
+        }
+        var has_cl = false
+        var has_conn = false
+        var i = 0
+        while i < len(self.headers) {
+            let h = self.headers[i]
+            if ascii_eq_ignore_case(h.name, "content-length") {
+                has_cl = true
+            } else if ascii_eq_ignore_case(h.name, "connection") {
+                has_conn = true
+            }
+            out = bytes_push_text(out, h.name)
+            out = bytes_push_text(out, ": ")
+            out = bytes_push_text(out, h.value)
+            out = bytes_push_text(out, "\r\n")
+            i += 1
+        }
+        match self.body_bytes {
+            Some(payload) => {
+                let plen = payload.len()
+                if !has_cl {
+                    out = bytes_push_text(out, "Content-Length: ")
+                    out = bytes_push_text(out, text.from_int(plen))
+                    out = bytes_push_text(out, "\r\n")
+                }
+                if !has_conn {
+                    if self.keep_alive {
+                        out = bytes_push_text(out, "Connection: keep-alive\r\n")
+                    } else {
+                        out = bytes_push_text(out, "Connection: close\r\n")
+                    }
+                }
+                out = bytes_push_text(out, "\r\n")
+                if plen > 0 {
+                    out = bytes_append(out, payload)
+                }
+            }
+            None => {
+                let blen = len(self.body)
+                if !has_cl {
+                    out = bytes_push_text(out, "Content-Length: ")
+                    out = bytes_push_text(out, text.from_int(blen))
+                    out = bytes_push_text(out, "\r\n")
+                }
+                if !has_conn {
+                    if self.keep_alive {
+                        out = bytes_push_text(out, "Connection: keep-alive\r\n")
+                    } else {
+                        out = bytes_push_text(out, "Connection: close\r\n")
+                    }
+                }
+                out = bytes_push_text(out, "\r\n")
+                if blen > 0 {
+                    out = bytes_push_text(out, self.body)
+                }
+            }
+        }
+        out
+    }
 }
 
 pure fn find_crlf(s Text, from Int) Int {
@@ -391,47 +463,11 @@ pub pure fn encode_http_response(res HttpResponse) Text {
 
 /// Binary-safe HTTP/1.1 response wire encoder returning raw `Bytes` (preserves NUL & non-UTF8 payloads).
 pub pure fn encode_http_response_bytes(res HttpResponse) Bytes {
-    let payload = res.body_as_bytes()
-    let plen = payload.len()
-    var out = bytes_new(plen + 160)
-    out = bytes_push_text(out, "HTTP/1.1 ")
-    out = bytes_push_text(out, text.from_int(res.status))
-    out = bytes_push_text(out, " ")
-    out = bytes_push_text(out, res.reason)
-    out = bytes_push_text(out, "\r\n")
-    var has_cl = false
-    var has_conn = false
-    var i = 0
-    while i < len(res.headers) {
-        let h = res.headers[i]
-        if ascii_eq_ignore_case(h.name, "content-length") {
-            has_cl = true
-        } else if ascii_eq_ignore_case(h.name, "connection") {
-            has_conn = true
-        }
-        out = bytes_push_text(out, h.name)
-        out = bytes_push_text(out, ": ")
-        out = bytes_push_text(out, h.value)
-        out = bytes_push_text(out, "\r\n")
-        i += 1
+    let est = match res.body_bytes {
+        Some(b) => b.len() + 160
+        None => len(res.body) + 160
     }
-    if !has_cl {
-        out = bytes_push_text(out, "Content-Length: ")
-        out = bytes_push_text(out, text.from_int(plen))
-        out = bytes_push_text(out, "\r\n")
-    }
-    if !has_conn {
-        if res.keep_alive {
-            out = bytes_push_text(out, "Connection: keep-alive\r\n")
-        } else {
-            out = bytes_push_text(out, "Connection: close\r\n")
-        }
-    }
-    out = bytes_push_text(out, "\r\n")
-    if plen > 0 {
-        out = bytes_append(out, payload)
-    }
-    out
+    res.encode_into(bytes_new(est))
 }
 
 /// Binary-safe HTTP/1.1 request wire encoder returning raw `Bytes`.

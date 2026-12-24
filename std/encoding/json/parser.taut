@@ -213,6 +213,8 @@ pure fn json_skip_ws_cursor(src Text, n Int, inout pos Int) {
     }
 }
 
+const JSON_MAX_DEPTH Int = 512
+
 pure fn json_parse_string_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) Text {
     if n < 0 || pos < 0 || pos >= n || byte_at(src, pos) != b'"' {
         err_pos = pos
@@ -226,7 +228,11 @@ pure fn json_parse_string_cursor(src Text, n Int, inout pos Int, inout err_pos I
         if n >= 16 {
             let lim16 = n - 16
             while i >= 0 && i <= lim16 {
-                let m = simd_bytes_cmpeq_mask16(src, i, 34) | simd_bytes_cmpeq_mask16(src, i, 92)
+                let m = simd_bytes_cmpeq_mask16(
+                    src,
+                    i,
+                    34
+                ) | simd_bytes_cmpeq_mask16(src, i, 92) | simd_bytes_cmplt_mask16(src, i, 32)
                 if m != 0 {
                     let off = ctz(m)
                     if off >= 0 && off < 16 {
@@ -241,15 +247,45 @@ pure fn json_parse_string_cursor(src Text, n Int, inout pos Int, inout err_pos I
             break
         }
         let b = byte_at(src, i)
+        if b < 32 {
+            err_pos = i
+            err_msg = "unescaped control character in JSON string"
+            return ""
+        }
         if b == b'\\' {
             if n < 2 || i > n - 2 {
                 err_pos = i
                 err_msg = "unterminated escape in JSON string"
                 return ""
             }
-            has_esc = true
-            i += 2
-            continue
+            let esc = byte_at(src, i + 1)
+            if esc.match(34 | 92 | 47 | 98 | 102 | 110 | 114 | 116) {
+                has_esc = true
+                i += 2
+                continue
+            }
+            if esc == 117 {
+                if n < 6 || i > n - 6 {
+                    err_pos = i
+                    err_msg = "incomplete unicode escape in JSON string"
+                    return ""
+                }
+                let h0 = types.parse_hex_digit_raw(byte_at(src, i + 2))
+                let h1 = types.parse_hex_digit_raw(byte_at(src, i + 3))
+                let h2 = types.parse_hex_digit_raw(byte_at(src, i + 4))
+                let h3 = types.parse_hex_digit_raw(byte_at(src, i + 5))
+                if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+                    err_pos = i
+                    err_msg = "invalid unicode escape in JSON string"
+                    return ""
+                }
+                has_esc = true
+                i += 6
+                continue
+            }
+            err_pos = i
+            err_msg = "invalid escape sequence in JSON string"
+            return ""
         }
         if b == b'"' {
             pos = i + 1
@@ -278,6 +314,7 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
         err_msg = "invalid JSON number"
         return JNull
     }
+    let first_digit_pos = i
     var acc = 0
     var overflow = false
     var nb = -1
@@ -317,6 +354,11 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
             nb = b
             break
         }
+    }
+    if byte_at(src, first_digit_pos) == b'0' && i > first_digit_pos + 1 {
+        err_pos = first_digit_pos
+        err_msg = "leading zero in JSON number"
+        return JNull
     }
     if nb != 46 && nb != 101 && nb != 69 {
         if overflow {
@@ -358,7 +400,7 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
     if is_float {
         let raw = src[start..i]
         let f = parse_float(raw)
-        if float_is_nan(f) {
+        if float_is_nan(f) || ((f64_to_bits(f) & 9218868437227405312) == 9218868437227405312) {
             err_pos = start
             err_msg = "invalid JSON float"
             return JNull
@@ -375,11 +417,23 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
     JInt(acc)
 }
 
-pure fn json_parse_array_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
+pure fn json_parse_array_cursor(
+    src Text,
+    n Int,
+    inout pos Int,
+    inout err_pos Int,
+    inout err_msg Text,
+    depth Int
+) JsonValue {
     let start = pos
     if pos < 0 || pos >= n {
         err_pos = start
         err_msg = "unterminated JSON array"
+        return JNull
+    }
+    if depth >= JSON_MAX_DEPTH {
+        err_pos = start
+        err_msg = "JSON nesting depth exceeded"
         return JNull
     }
     pos += 1
@@ -390,7 +444,7 @@ pure fn json_parse_array_cursor(src Text, n Int, inout pos Int, inout err_pos In
         return JArr(items)
     }
     while pos < n {
-        let item = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
+        let item = json_parse_value_depth(src, n, pos, err_pos, err_msg, depth + 1)
         if err_pos >= 0 {
             return JNull
         }
@@ -414,11 +468,23 @@ pure fn json_parse_array_cursor(src Text, n Int, inout pos Int, inout err_pos In
     JNull
 }
 
-pure fn json_parse_object_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
+pure fn json_parse_object_cursor(
+    src Text,
+    n Int,
+    inout pos Int,
+    inout err_pos Int,
+    inout err_msg Text,
+    depth Int
+) JsonValue {
     let start = pos
     if pos < 0 || pos >= n {
         err_pos = start
         err_msg = "unterminated JSON object"
+        return JNull
+    }
+    if depth >= JSON_MAX_DEPTH {
+        err_pos = start
+        err_msg = "JSON nesting depth exceeded"
         return JNull
     }
     pos += 1
@@ -440,7 +506,7 @@ pure fn json_parse_object_cursor(src Text, n Int, inout pos Int, inout err_pos I
             return JNull
         }
         pos += 1
-        let val = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
+        let val = json_parse_value_depth(src, n, pos, err_pos, err_msg, depth + 1)
         if err_pos >= 0 {
             return JNull
         }
@@ -465,6 +531,17 @@ pure fn json_parse_object_cursor(src Text, n Int, inout pos Int, inout err_pos I
 }
 
 pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
+    json_parse_value_depth(src, n, pos, err_pos, err_msg, 0)
+}
+
+pure fn json_parse_value_depth(
+    src Text,
+    n Int,
+    inout pos Int,
+    inout err_pos Int,
+    inout err_msg Text,
+    depth Int
+) JsonValue {
     json_skip_ws_cursor(src, n, pos)
     if pos >= n {
         err_pos = pos
@@ -480,10 +557,10 @@ pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos In
         return JStr(s)
     }
     if b == b'{' {
-        return json_parse_object_cursor(src, n, pos, err_pos, err_msg)
+        return json_parse_object_cursor(src, n, pos, err_pos, err_msg, depth)
     }
     if b == b'[' {
-        return json_parse_array_cursor(src, n, pos, err_pos, err_msg)
+        return json_parse_array_cursor(src, n, pos, err_pos, err_msg, depth)
     }
     if b == b'-' || (b >= b'0' && b <= b'9') {
         return json_parse_number_cursor(src, n, pos, err_pos, err_msg)
