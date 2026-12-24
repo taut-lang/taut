@@ -1,0 +1,228 @@
+// std/net/http/http_client.taut — High-Performance HTTP/1.1 Client
+// Persistent Keep-Alive `HttpConn` (with RAII `ops.Drop`) and one-shot request helpers.
+
+import std.core as ops
+import std.os.net as os_net
+
+pub record HttpConn {
+    pub fd         Int
+    pub host       Text
+    pub buf        Text
+    pub rx_bytes   Option[Bytes] = None
+    pub open_state Option[AtomicInt] = None
+}
+
+pub fn http_connect(host_port Text) Result[HttpConn, Text] {
+    HttpConn.connect(host_port)
+}
+
+impl HttpConn {
+    /// Opens a persistent HTTP/1.1 TCP connection with deterministic RAII `ops.Drop`.
+    pub fn connect(host_port Text) Result[HttpConn, Text] {
+        let fd = net_tcp_connect(host_port)
+        if fd < 0 {
+            Err("failed to connect to " ++ host_port)
+        } else {
+            net_set_nodelay(fd, true)
+            Ok(HttpConn {
+                    fd,
+                    host = host_port,
+                    buf = "",
+                    rx_bytes = None,
+                    open_state = Some(atomic_new(1)),
+            })
+        }
+    }
+
+    pub fn is_open(self) Bool {
+        if self.fd < 0 {
+            return false
+        }
+        match self.open_state {
+            Some(st) => atomic_load(st, 2) != 0
+            None => true
+        }
+    }
+    /// Binary-safe HTTP/1.1 request/response exchange preserving arbitrary `Bytes` (including NUL bytes).
+    pub fn send_request_bytes(
+        inout self,
+        method Text,
+        target Text,
+        headers List[HttpHeader],
+        body Bytes,
+        keep_alive Bool
+    ) Result[HttpResponse, Text] {
+        let wire = encode_http_request_bytes(method, self.host, target, headers, body, keep_alive)
+        let wn = http_write_all_bytes(self.fd, wire)
+        let write_failed = wn < 0
+        let read_start_ms = if write_failed { time_now_ms() } else { 0 }
+        let is_head = ascii_eq_ignore_case(method, "HEAD")
+        // Single canonical leftover receive buffer: prefer `rx_bytes` (binary-safe) and only
+        // migrate legacy `buf` when `rx_bytes` is `None`, never duplicating pipelined bytes!
+        var rbuf = match self.rx_bytes {
+            Some(prev) => {
+                self.rx_bytes = None
+                self.buf = ""
+                prev
+            }
+            None => {
+                if len(self.buf) > 0 {
+                    let b = text_to_bytes(self.buf)
+                    self.buf = ""
+                    b
+                } else {
+                    bytes_new(8192)
+                }
+            }
+        }
+        // RFC 9112 §9.6: Even if writing the request failed mid-upload (`EPIPE`/`ECONNRESET`),
+        // drain any early server response (`400`/`413`/`431`) already buffered on the receive half
+        // before reporting `Err("write failed")`.
+        while true {
+            if rbuf.len() > 0 {
+                match parse_http_response_bytes_ex(rbuf, false, is_head) {
+                    Some((res, consumed)) => {
+                        if write_failed {
+                            self.rx_bytes = None
+                        } else {
+                            let tail = http_bytes_tail(rbuf, consumed)
+                            if tail.len() > 0 {
+                                self.rx_bytes = Some(tail)
+                            } else {
+                                self.rx_bytes = None
+                            }
+                        }
+                        self.buf = ""
+                        return Ok(res)
+                    }
+                    None => {}
+                }
+            }
+            if write_failed {
+                let elapsed = time_now_ms().wrapping_sub(read_start_ms)
+                if elapsed < 0 || elapsed >= 500 {
+                    break
+                }
+                let rem = 500 - elapsed
+                let wait_ms = if rem > 250 { 250 } else { rem }
+                let pr = os_net.poll_readable(self.fd, wait_ms)
+                if pr <= 0 {
+                    break
+                }
+            }
+            let chunk = net_read(self.fd, 16384)
+            if chunk.len() == 0 {
+                if rbuf.len() > 0 {
+                    match parse_http_response_bytes_ex(rbuf, true, is_head) {
+                        Some((res, _)) => {
+                            self.rx_bytes = None
+                            self.buf = ""
+                            return Ok(res)
+                        }
+                        None => {}
+                    }
+                }
+                if write_failed {
+                    return Err("write failed")
+                }
+                return Err("unexpected EOF while reading HTTP response")
+            }
+            rbuf = bytes_append(rbuf, chunk)
+        }
+        if rbuf.len() > 0 {
+            match parse_http_response_bytes_ex(rbuf, true, is_head) {
+                Some((res, _)) => {
+                    self.rx_bytes = None
+                    self.buf = ""
+                    return Ok(res)
+                }
+                None => {}
+            }
+        }
+        if write_failed {
+            return Err("write failed")
+        }
+        Err("unreachable")
+    }
+
+    pub fn send_request(
+        inout self,
+        method Text,
+        target Text,
+        headers List[HttpHeader],
+        body Text,
+        keep_alive Bool
+    ) Result[HttpResponse, Text] {
+        self.send_request_bytes(method, target, headers, text_to_bytes(body), keep_alive)
+    }
+
+    pub fn get(inout self, target Text) Result[HttpResponse, Text] {
+        self.send_request("GET", target, [], "", true)
+    }
+
+    pub fn post(inout self, target Text, content_type Text, body Text) Result[HttpResponse, Text] {
+        let hs = [HttpHeader { name = "Content-Type", value = content_type }]
+        self.send_request("POST", target, hs, body, true)
+    }
+
+    pub fn post_bytes(inout self, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] {
+        let hs = [HttpHeader { name = "Content-Type", value = content_type }]
+        self.send_request_bytes("POST", target, hs, body, true)
+    }
+
+    pub fn close(self) {
+        if self.fd < 0 {
+            return
+        }
+        match self.open_state {
+            Some(st) => {
+                if atomic_swap(st, 0, 3) != 0 {
+                    net_close(self.fd)
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+impl ops.Drop for HttpConn {
+    fn drop(inout self) {
+        if self.fd < 0 {
+            return
+        }
+        match self.open_state {
+            Some(st) => {
+                if atomic_swap(st, 0, 3) != 0 {
+                    net_close(self.fd)
+                }
+            }
+            None => {
+                net_close(self.fd)
+                self.fd = -1
+            }
+        }
+    }
+}
+
+pub fn http_get(host_port Text, target Text) Result[HttpResponse, Text] {
+    var conn = http_connect(host_port)?
+    let res = conn.send_request("GET", target, [], "", false)
+    conn.close()
+    res
+}
+
+pub fn http_post(host_port Text, target Text, content_type Text, body Text) Result[HttpResponse, Text] {
+    var conn = http_connect(host_port)?
+    let hs = [HttpHeader { name = "Content-Type", value = content_type }]
+    let res = conn.send_request("POST", target, hs, body, false)
+    conn.close()
+    res
+}
+
+pub fn http_post_bytes(host_port Text, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] {
+    var conn = http_connect(host_port)?
+    let hs = [HttpHeader { name = "Content-Type", value = content_type }]
+    let res = conn.send_request_bytes("POST", target, hs, body, false)
+    conn.close()
+    res
+}
