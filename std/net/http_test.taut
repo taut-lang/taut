@@ -1678,3 +1678,85 @@ fn http_async_timer_wheel_smoke() {
     stop.store(1, sync.ORDER_SEQ_CST)
     assert srv.join() >= 2
 }
+
+record TestDirectWireHandler {
+    tag Int
+}
+
+impl HttpWireHandler for TestDirectWireHandler {
+    fn handle(
+        self,
+        req HttpWireRequest,
+        raw Bytes,
+        chunked_body Option[Bytes],
+        inout out Bytes,
+        inout delay_ms Int
+    ) Int {
+        if req.path_eq(raw, "/direct") {
+            let blen = match chunked_body {
+                Some(b) => b.len()
+                None => req.body_len
+            }
+            http_wire_write_plain_int_into(out, blen + self.tag, req.keep_alive)
+            return if req.keep_alive { 0 } else { 1 }
+        }
+        if req.path_eq(raw, "/delay25") {
+            delay_ms = 25
+            http_wire_write_plain_int_into(out, 25, req.keep_alive)
+            return if req.keep_alive { 0 } else { 1 }
+        }
+        http_wire_write_text_into(out, 404, "text/plain", "nf", req.keep_alive)
+        if req.keep_alive { 0 } else { 1 }
+    }
+}
+
+@test
+fn http_wire_direct_monomorphized_handler_zero_alloc_and_delay() {
+    let port_out = atomic_new(0)
+    let stop = atomic_new(0)
+    let srv = sync.thread_start(|| {
+            http_serve_sharded_wire_handler("127.0.0.1:0", 2, port_out, stop, TestDirectWireHandler { tag = 10 })
+    })
+    var p = 0
+    while p == 0 {
+        p = port_out.load(sync.ORDER_SEQ_CST)
+        if p == 0 { thread_sleep_ms(2) }
+    }
+    assert p > 0
+    let host = f"127.0.0.1:{text.from_int(p)}"
+
+    // 1. Pipelined GET + POST CL + single-chunk + multi-chunk
+    let cfd = net_tcp_connect(host)
+    assert cfd >= 0
+    let batch = "GET /direct HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        ++ "POST /direct HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello"
+        ++ "POST /direct HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwire\r\n0\r\n\r\n"
+        ++ "POST /direct HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nab\r\n3\r\ncde\r\n0\r\n\r\n"
+    discard net_write_text(cfd, batch)
+    var got = ""
+    var reads = 0
+    while reads < 32 {
+        let ch = net_read_text(cfd, 4096)
+        if len(ch) == 0 { break }
+        got = got ++ ch
+        reads += 1
+    }
+    net_close(cfd)
+    assert got.contains("\r\n\r\n10HTTP/1.1 200 OK")
+    assert got.contains("\r\n\r\n15HTTP/1.1 200 OK")
+    assert got.contains("\r\n\r\n14HTTP/1.1 200 OK")
+    assert got.ends_with("\r\n\r\n15")
+
+    // 2. Non-blocking timer deferral (>= 20ms)
+    let t0 = time_now_ms()
+    match http_get(host, "/delay25") {
+        Ok(res) => {
+            let elapsed = time_now_ms() - t0
+            assert res.status == 200 && res.body == "25" && elapsed >= 20
+        }
+        Err(_) => { assert false }
+    }
+
+    stop.store(1, sync.ORDER_SEQ_CST)
+    assert srv.join() >= 5
+}

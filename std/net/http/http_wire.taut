@@ -40,6 +40,25 @@ pub record HttpWireRequest {
 }
 
 impl HttpWireRequest {
+    /// Returns a zero-initialized `HttpWireRequest` suitable for in-place worker reuse (`0` per-request allocs).
+    pub pure fn empty() HttpWireRequest {
+        HttpWireRequest {
+            method = Other
+            method_off = 0
+            method_len = 0
+            path_off = 0
+            path_len = 0
+            query_off = 0
+            query_len = 0
+            hdr_off = 0
+            hdr_len = 0
+            body_off = 0
+            body_len = 0
+            keep_alive = true
+            is_chunked = false
+        }
+    }
+
     /// Checks whether the request path equals ASCII literal `lit` with zero heap allocation.
     pub pure fn path_eq(self, raw Bytes, lit Text) Bool {
         let n = len(lit)
@@ -170,6 +189,71 @@ pub pure fn http_bytes_push_int(out_in Bytes, n Int) Bytes {
     var out = out_in
     http_bytes_push_int_into(out, n)
     out
+}
+
+/// Ultra-fast zero-allocation HTTP/1.1 `200 OK text/plain` decimal integer response writer.
+/// Fuses status + Content-Type + Content-Length + Connection header into one single `bytes_push_text`
+/// for common 1-to-4-digit integer bodies while staying 100% general for all `Int` values.
+pub pure fn http_wire_write_plain_int_into(
+    inout out Bytes,
+    val Int,
+    keep_alive Bool
+) {
+    if keep_alive {
+        if val >= 0 && val < 10 {
+            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\n")
+            out = bytes_push(out, b'0' + val)
+            return
+        }
+        if val >= 10 && val < 100 {
+            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n")
+            out = bytes_push(out, b'0' + val / 10)
+            out = bytes_push(out, b'0' + val % 10)
+            return
+        }
+        if val >= 100 && val < 1000 {
+            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\n")
+            out = bytes_push(out, b'0' + val / 100)
+            out = bytes_push(out, b'0' + (val / 10) % 10)
+            out = bytes_push(out, b'0' + val % 10)
+            return
+        }
+        if val >= 1000 && val < 10000 {
+            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n")
+            out = bytes_push(out, b'0' + val / 1000)
+            out = bytes_push(out, b'0' + (val / 100) % 10)
+            out = bytes_push(out, b'0' + (val / 10) % 10)
+            out = bytes_push(out, b'0' + val % 10)
+            return
+        }
+        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        http_bytes_push_int_into(out, http_decimal_len(val))
+        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        http_bytes_push_int_into(out, val)
+        return
+    }
+    if val >= 0 && val < 10 {
+        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: close\r\n\r\n")
+        out = bytes_push(out, b'0' + val)
+        return
+    }
+    if val >= 10 && val < 100 {
+        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+        out = bytes_push(out, b'0' + val / 10)
+        out = bytes_push(out, b'0' + val % 10)
+        return
+    }
+    if val >= 100 && val < 1000 {
+        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
+        out = bytes_push(out, b'0' + val / 100)
+        out = bytes_push(out, b'0' + (val / 10) % 10)
+        out = bytes_push(out, b'0' + val % 10)
+        return
+    }
+    out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+    http_bytes_push_int_into(out, http_decimal_len(val))
+    out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+    http_bytes_push_int_into(out, val)
 }
 
 /// Appends a complete HTTP/1.1 response with an integer decimal body directly into `out` in-place
@@ -364,22 +448,27 @@ pure fn wire_find_crlf(b Bytes, start Int, end Int) Int
     -1
 }
 
-/// Single-pass zero-allocation strict RFC 9112 HTTP/1.1 wire parser directly over `raw[start..]`.
-pub pure fn parse_http_wire_request_from(
+/// Zero-allocation single-pass strict RFC 9112 parser writing span fields directly into `inout req`
+/// over `raw[start..end_limit]`.
+/// Returns:
+/// - `>= 0`: `next_off` byte offset of the next pipelined request (complete)
+/// - `-1`: incomplete request (wait for more bytes)
+/// - `-2`: header block exceeded `max_header_bytes` (HTTP 431)
+/// - `-3`: malformed / smuggling HTTP/1.1 request (HTTP 400)
+pub pure fn parse_http_wire_into_range(
     raw Bytes,
     start Int,
-    max_header_bytes Int
-) HttpWireParseResult
-    requires start >= 0
+    end_limit Int,
+    max_header_bytes Int,
+    inout req HttpWireRequest,
+    inout chunked_body Option[Bytes]
+) Int
+    requires start >= 0 && end_limit >= 0
 {
-    let raw_len = raw.len()
+    let cap_len = raw.len()
+    let raw_len = if end_limit < cap_len { end_limit } else { cap_len }
     if start >= raw_len {
-        return WireIncomplete
-    }
-    let header_lim = if max_header_bytes > 0 && raw_len - start > max_header_bytes {
-        start + max_header_bytes
-    } else {
-        raw_len
+        return -1
     }
 
     // 1. Method token up to SP (validating tchar on the fly)
@@ -390,18 +479,18 @@ pub pure fn parse_http_wire_request_from(
             break
         }
         if mb.match(0 | b'\r' | b'\n') || !http_is_tchar(mb) {
-            return WireBadRequest("invalid character in HTTP method")
+            return -3
         }
         sp1 += 1
         if max_header_bytes > 0 && sp1 - start > max_header_bytes {
-            return WireHeaderTooLarge
+            return -2
         }
     }
     if sp1 >= raw_len {
-        return WireIncomplete
+        return -1
     }
     if sp1 == start {
-        return WireBadRequest("missing HTTP method")
+        return -3
     }
     let mlen = sp1 - start
     let method = if mlen == 3 && raw[start] == b'G' && raw[start + 1] == b'E' && raw[start + 2] == b'T' {
@@ -431,21 +520,21 @@ pub pure fn parse_http_wire_request_from(
             break
         }
         if tb <= 32 || tb == 127 {
-            return WireBadRequest("invalid character in request target")
+            return -3
         }
         if tb == b'?' && qidx < 0 {
             qidx = sp2
         }
         sp2 += 1
         if max_header_bytes > 0 && sp2 - start > max_header_bytes {
-            return WireHeaderTooLarge
+            return -2
         }
     }
     if sp2 >= raw_len {
-        return WireIncomplete
+        return -1
     }
     if sp2 == path_off {
-        return WireBadRequest("missing request target")
+        return -3
     }
     let path_len = if qidx >= 0 { qidx - path_off } else { sp2 - path_off }
     let query_off = if qidx >= 0 { qidx + 1 } else { sp2 }
@@ -454,22 +543,21 @@ pub pure fn parse_http_wire_request_from(
     // 3. HTTP version ("HTTP/1.1\r\n" or "HTTP/1.0\r\n")
     let voff = sp2 + 1
     if raw_len - voff < 10 {
-        // Still validate prefix bytes already present so malformed lines fail fast
         var chk = voff
         while chk < raw_len {
             let cb = raw[chk].as(Int)
             if cb == 0 || cb == b'\n' {
-                return WireBadRequest("malformed HTTP version")
+                return -3
             }
             chk += 1
         }
-        return WireIncomplete
+        return -1
     }
     if raw[voff] != b'H' || raw[voff + 1] != b'T' || raw[voff + 2] != b'T'
         || raw[voff + 3] != b'P' || raw[voff + 4] != b'/' || raw[voff + 5] != b'1'
         || raw[voff + 6] != b'.' || (raw[voff + 7] != b'1' && raw[voff + 7] != b'0')
         || raw[voff + 8] != b'\r' || raw[voff + 9] != b'\n' {
-        return WireBadRequest("unsupported or malformed HTTP version")
+        return -3
     }
     let is_http11 = raw[voff + 7] == b'1'
 
@@ -487,32 +575,28 @@ pub pure fn parse_http_wire_request_from(
     while true {
         if pos >= raw_len {
             if max_header_bytes > 0 && raw_len - start > max_header_bytes {
-                return WireHeaderTooLarge
+                return -2
             }
-            return WireIncomplete
+            return -1
         }
         let b0 = raw[pos].as(Int)
         if b0 == b'\r' {
             if pos + 1 >= raw_len {
-                return WireIncomplete
+                return -1
             }
             if raw[pos + 1] != b'\n' {
-                return WireBadRequest("bare CR in HTTP header block")
+                return -3
             }
             if max_header_bytes > 0 && (pos + 2) - start > max_header_bytes {
-                return WireHeaderTooLarge
+                return -2
             }
             hend = if pos >= 2 { pos - 2 } else { hdr_off }
             body_start = pos + 2
             break
         }
-        if b0 == b'\n' {
-            return WireBadRequest("bare LF in HTTP header block")
+        if b0.match(b'\n' | b' ' | b'\t') {
+            return -3
         }
-        if b0 == b' ' || b0 == b'\t' {
-            return WireBadRequest("obs-fold header continuation rejected")
-        }
-        // Scan header field name up to ':'
         var colon = pos
         while colon < raw_len {
             let nb = raw[colon].as(Int)
@@ -520,20 +604,19 @@ pub pure fn parse_http_wire_request_from(
                 break
             }
             if nb.match(0 | b'\r' | b'\n') || !http_is_tchar(nb) {
-                return WireBadRequest("invalid header name or whitespace before colon")
+                return -3
             }
             colon += 1
             if max_header_bytes > 0 && colon - start > max_header_bytes {
-                return WireHeaderTooLarge
+                return -2
             }
         }
         if colon >= raw_len {
-            return WireIncomplete
+            return -1
         }
         if colon == pos {
-            return WireBadRequest("empty header field name")
+            return -3
         }
-        // Skip leading OWS after ':'
         var vs = colon + 1
         while vs < raw_len && raw[vs].match(b' ' | b'\t')
             invariant vs >= colon + 1 && vs <= raw_len
@@ -541,10 +624,9 @@ pub pure fn parse_http_wire_request_from(
         {
             vs += 1
             if max_header_bytes > 0 && vs - start > max_header_bytes {
-                return WireHeaderTooLarge
+                return -2
             }
         }
-        // Scan header value up to CRLF, validating bytes and tracking last non-OWS in one pass
         var vi = vs
         var ve = vs
         while vi < raw_len
@@ -556,28 +638,28 @@ pub pure fn parse_http_wire_request_from(
                 break
             }
             if vb == 0 || vb == b'\n' || !http_is_field_value_byte(vb) {
-                return WireBadRequest("invalid control character in header value")
+                return -3
             }
             if vb != b' ' && vb != b'\t' {
                 ve = vi + 1
             }
             vi += 1
             if max_header_bytes > 0 && vi - start > max_header_bytes {
-                return WireHeaderTooLarge
+                return -2
             }
         }
         if vi >= raw_len || vi + 1 >= raw_len {
-            return WireIncomplete
+            return -1
         }
         if raw[vi + 1] != b'\n' {
-            return WireBadRequest("bare CR in HTTP header value")
+            return -3
         }
         let nlen = colon - pos
         let fl = ascii_lower_byte(b0)
         if fl == b'c' {
             if nlen == 14 && wire_bytes_eq_ci(raw, pos, colon, "content-length") {
                 if has_cl {
-                    return WireBadRequest("duplicate Content-Length header rejected")
+                    return -3
                 }
                 match wire_parse_strict_cl(raw, vs, ve) {
                     Some(cl) => {
@@ -585,7 +667,7 @@ pub pure fn parse_http_wire_request_from(
                         has_cl = true
                     }
                     None => {
-                        return WireBadRequest("invalid Content-Length value")
+                        return -3
                     }
                 }
             } else if nlen == 10 && wire_bytes_eq_ci(raw, pos, colon, "connection") {
@@ -598,29 +680,23 @@ pub pure fn parse_http_wire_request_from(
             }
         } else if fl == b't' {
             if nlen == 17 && wire_bytes_eq_ci(raw, pos, colon, "transfer-encoding") {
-                if has_te {
-                    return WireBadRequest("duplicate Transfer-Encoding header rejected")
-                }
-                if !wire_bytes_eq_ci(raw, vs, ve, "chunked") {
-                    return WireBadRequest("unsupported Transfer-Encoding value")
+                if has_te || !wire_bytes_eq_ci(raw, vs, ve, "chunked") {
+                    return -3
                 }
                 has_te = true
                 is_chunked = true
             }
         } else if fl == b'h' {
             if nlen == 4 && wire_bytes_eq_ci(raw, pos, colon, "host") {
-                if host_count >= 1 {
-                    return WireBadRequest("duplicate Host header")
+                if host_count >= 1 || ve <= vs {
+                    return -3
                 }
                 host_count = 1
-                if ve <= vs {
-                    return WireBadRequest("empty Host header")
-                }
                 var hi = vs
                 while hi < ve {
                     let hb = raw[hi].as(Int)
                     if hb.match(b' ' | b'\t' | b'/' | b'@') {
-                        return WireBadRequest("invalid Host header value")
+                        return -3
                     }
                     hi += 1
                 }
@@ -628,23 +704,20 @@ pub pure fn parse_http_wire_request_from(
         }
         pos = vi + 2
         if max_header_bytes > 0 && pos - start > max_header_bytes {
-            return WireHeaderTooLarge
+            return -2
         }
     }
 
     if body_start < 0 || body_start > raw_len {
-        return WireIncomplete
+        return -1
     }
-    if has_cl && has_te {
-        return WireBadRequest("ambiguous Transfer-Encoding and Content-Length headers")
-    }
-    if is_http11 && host_count == 0 {
-        return WireBadRequest("missing Host header in HTTP/1.1 request")
+    if (has_cl && has_te) || (is_http11 && host_count == 0) {
+        return -3
     }
 
     let hdr_len = if hend > hdr_off { hend - hdr_off } else { 0 }
     if is_chunked {
-        // Zero-copy fast path for single-chunk bodies (`<hex>\r\n<data>\r\n0\r\n\r\n`): 0 heap allocations!
+        // Zero-copy fast path for single-chunk bodies (`<hex>\r\n<data>\r\n0\r\n\r\n`)
         var ci = body_start
         var csz = 0
         var cdigits = 0
@@ -675,80 +748,94 @@ pub pure fn parse_http_wire_request_from(
                     && raw[cend + 2] == b'0' && raw[cend + 3] == b'\r'
                     && raw[cend + 4] == b'\n' && raw[cend + 5] == b'\r'
                     && raw[cend + 6] == b'\n' {
-                    return WireComplete(
-                        HttpWireRequest {
-                            method
-                            method_off = start
-                            method_len = mlen
-                            path_off
-                            path_len
-                            query_off
-                            query_len
-                            hdr_off
-                            hdr_len
-                            body_off = cdata_start
-                            body_len = csz
-                            keep_alive
-                            is_chunked = true
-                        },
-                        None,
-                        cend + 7
-                    )
+                    req.method = method
+                    req.method_off = start
+                    req.method_len = mlen
+                    req.path_off = path_off
+                    req.path_len = path_len
+                    req.query_off = query_off
+                    req.query_len = query_len
+                    req.hdr_off = hdr_off
+                    req.hdr_len = hdr_len
+                    req.body_off = cdata_start
+                    req.body_len = csz
+                    req.keep_alive = keep_alive
+                    req.is_chunked = true
+                    chunked_body = None
+                    return cend + 7
                 }
             }
         }
-        return match decode_chunked_bytes_strict(raw, body_start) {
+        let chunk_src = if raw_len == cap_len { raw } else { raw[0..raw_len] }
+        if body_start > chunk_src.len() {
+            return -1
+        }
+        return match decode_chunked_bytes_strict(chunk_src, body_start) {
             ChunkBytesComplete(body_raw, consumed) => {
-                WireComplete(
-                    HttpWireRequest {
-                        method
-                        method_off = start
-                        method_len = mlen
-                        path_off
-                        path_len
-                        query_off
-                        query_len
-                        hdr_off
-                        hdr_len
-                        body_off = 0
-                        body_len = body_raw.len()
-                        keep_alive
-                        is_chunked = true
-                    },
-                    Some(body_raw),
-                    consumed
-                )
+                req.method = method
+                req.method_off = start
+                req.method_len = mlen
+                req.path_off = path_off
+                req.path_len = path_len
+                req.query_off = query_off
+                req.query_len = query_len
+                req.hdr_off = hdr_off
+                req.hdr_len = hdr_len
+                req.body_off = 0
+                req.body_len = body_raw.len()
+                req.keep_alive = keep_alive
+                req.is_chunked = true
+                chunked_body = Some(body_raw)
+                consumed
             }
-            ChunkBytesIncomplete => WireIncomplete
-            ChunkBytesBad(reason) => WireBadRequest(reason)
+            ChunkBytesIncomplete => -1
+            ChunkBytesBad(_) => -3
         }
     }
     if content_len < 0 || content_len > HTTP_MAX_CONTENT_LEN {
-        return WireBadRequest("Content-Length out of range")
+        return -3
     }
     if raw_len - body_start < content_len {
-        return WireIncomplete
+        return -1
     }
     let total_need = body_start + content_len
-    WireComplete(
-        HttpWireRequest {
-            method
-            method_off = start
-            method_len = mlen
-            path_off
-            path_len
-            query_off
-            query_len
-            hdr_off
-            hdr_len
-            body_off = body_start
-            body_len = content_len
-            keep_alive
-            is_chunked = false
-        },
-        None,
-        total_need
-    )
+    req.method = method
+    req.method_off = start
+    req.method_len = mlen
+    req.path_off = path_off
+    req.path_len = path_len
+    req.query_off = query_off
+    req.query_len = query_len
+    req.hdr_off = hdr_off
+    req.hdr_len = hdr_len
+    req.body_off = body_start
+    req.body_len = content_len
+    req.keep_alive = keep_alive
+    req.is_chunked = false
+    chunked_body = None
+    total_need
+}
+
+/// Single-pass zero-allocation strict RFC 9112 HTTP/1.1 wire parser directly over `raw[start..]`.
+pub pure fn parse_http_wire_request_from(
+    raw Bytes,
+    start Int,
+    max_header_bytes Int
+) HttpWireParseResult
+    requires start >= 0
+{
+    var req = HttpWireRequest.empty()
+    var cb Option[Bytes] = None
+    let res = parse_http_wire_into_range(raw, start, raw.len(), max_header_bytes, req, cb)
+    if res >= 0 {
+        WireComplete(req, cb, res)
+    } else if res == -1 {
+        WireIncomplete
+    } else if res == -2 {
+        WireHeaderTooLarge
+    } else {
+        WireBadRequest("malformed HTTP/1.1 request")
+    }
 }
 
 fn http_wire_worker_loop(
