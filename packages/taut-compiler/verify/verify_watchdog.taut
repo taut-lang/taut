@@ -1,0 +1,894 @@
+// packages/taut-compiler/verify/verify_watchdog.taut
+// Pure-Taut Slow-Verify Watchdog & Actionable Advisor (`ARCH-1B`).
+// Zero external/OS dependencies: self-hosts cleanly inside `compiler_selfhost_main.taut`.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const WATCHDOG_DEFAULT_SLOW_FN_MS Int = 2000
+pub const WATCHDOG_DEFAULT_HEARTBEAT_MS Int = 5000
+pub const WATCHDOG_DEFAULT_SOFT_BUDGET_MS Int = 0
+pub const WATCHDOG_DEFAULT_Z3_RLIMIT Int = 0
+
+pub const MONOLITH_STMT_THRESHOLD Int = 80
+pub const HIGH_SMT_FANOUT_THRESHOLD Int = 8
+const AST_WALK_MAX_DEPTH Int = 32
+const AST_WALK_MAX_STEPS Int = 8192
+
+@derive(Eq, Ord, Hash, Display)
+pub type WatchdogMs = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type Z3Rlimit = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type StmtCount = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type LoopCount = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type SmtQueryCount = Int where self >= 0
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum WatchdogCauseKind {
+    CauseUnannotatedLoops = 0
+    CauseMonolithicFn = 1
+    CauseNonlinearOrWideBv = 2
+    CauseHighSmtFanout = 3
+    CauseSmtTimeoutOrUnknown = 4
+    CauseLegacyZ3Version = 5
+    CauseSlowExecution = 6
+}
+
+impl WatchdogCauseKind {
+    @deny(wildcard_match)
+    pub pure fn code(self) Text {
+        match self {
+            CauseUnannotatedLoops => "unannotated-loops"
+            CauseMonolithicFn => "monolithic-fn"
+            CauseNonlinearOrWideBv => "nonlinear-or-wide-bv"
+            CauseHighSmtFanout => "high-smt-fanout"
+            CauseSmtTimeoutOrUnknown => "smt-timeout-or-unknown"
+            CauseLegacyZ3Version => "legacy-z3-version"
+            CauseSlowExecution => "slow-verify"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            CauseUnannotatedLoops => "unannotated loop(s)"
+            CauseMonolithicFn => "monolithic function body"
+            CauseNonlinearOrWideBv => "nonlinear arithmetic or wide bit-vector ops"
+            CauseHighSmtFanout => "high SMT query fanout"
+            CauseSmtTimeoutOrUnknown => "SMT timeout / unknown obligation(s)"
+            CauseLegacyZ3Version => "legacy Z3 (< 4.12)"
+            CauseSlowExecution => "slow verification latency"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum WatchdogSeverity {
+    SevClean = 0
+    SevAdvisory = 1
+    SevBudgetExceeded = 2
+}
+
+impl WatchdogSeverity {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            SevClean => "CLEAN"
+            SevAdvisory => "ADVISORY"
+            SevBudgetExceeded => "BUDGET_EXCEEDED"
+        }
+    }
+}
+
+pure fn wd_clamp_nonneg(v Int) Int
+    ensures result >= 0
+{
+    if v < 0 { 0 } else { v }
+}
+
+pure fn wd_add_nonneg(a Int, b Int) Int
+    ensures result >= 0
+{
+    let x = wd_clamp_nonneg(a)
+    let y = wd_clamp_nonneg(b)
+    if x <= VERIFY_I64_MAX - y { x + y } else { VERIFY_I64_MAX }
+}
+
+// ============================================================================
+// 1. Z3 Version Banner Parser & Legacy (`< 4.12`) Advisor
+// ============================================================================
+
+pub record Z3VersionInfo {
+    pub raw_banner Text
+    pub parsed_ok  Bool
+    pub major      Int
+    pub minor      Int
+    pub patch      Int
+}
+
+impl Z3VersionInfo {
+    pub pure fn unknown() Z3VersionInfo {
+        Z3VersionInfo { raw_banner = "", parsed_ok = false, major = 0, minor = 0, patch = 0 }
+    }
+
+    pure fn parse_u32_run(s Text, start Int) (Bool, Int, Int) {
+        let n = s.len()
+        var i = start
+        var val = 0
+        var digits = 0
+        while i < n && digits < 9 {
+            let b = s.byte_at(i)
+            if b < b'0' || b > b'9' { break }
+            val = val * 10 + (b.as(Int) - 48)
+            digits = v_inc(digits)
+            i = v_inc(i)
+        }
+        (digits > 0, val, i)
+    }
+
+    pure fn scan_version_from(s Text, start Int) Option[(Int, Int, Int)] {
+        let n = s.len()
+        var i = wd_clamp_nonneg(start)
+        while i < n {
+            let b = s.byte_at(i)
+            if b >= b'0' && b <= b'9' {
+                let (ok_maj, maj, p1) = Z3VersionInfo.parse_u32_run(s, i)
+                if ok_maj && p1 < n && s.byte_at(p1) == b'.' {
+                    let (ok_min, min_v, p2) = Z3VersionInfo.parse_u32_run(s, v_inc(p1))
+                    if ok_min {
+                        var pat = 0
+                        if p2 < n && s.byte_at(p2) == b'.' {
+                            let (ok_pat, pat_v, _) = Z3VersionInfo.parse_u32_run(s, v_inc(p2))
+                            if ok_pat { pat = pat_v }
+                        }
+                        return Some((maj, min_v, pat))
+                    }
+                }
+                i = if p1 > i { p1 } else { v_inc(i) }
+            } else {
+                i = v_inc(i)
+            }
+        }
+        None
+    }
+
+    /// Parses a `z3 --version` banner (e.g. `"Z3 version 4.8.12 - 64 bit"`).
+    pub pure fn parse(banner Text) Z3VersionInfo {
+        let trimmed = banner.trim()
+        if trimmed.is_empty() { return Z3VersionInfo.unknown() }
+        let start_idx = match trimmed.to_ascii_lower().find("version") {
+            Some(pos) => wd_add_nonneg(pos, 7)
+            None => 0
+        }
+        let parsed_opt = match Z3VersionInfo.scan_version_from(trimmed, start_idx) {
+            Some(v) => Some(v)
+            None => if start_idx > 0 { Z3VersionInfo.scan_version_from(trimmed, 0) } else { None }
+        }
+        match parsed_opt {
+            Some((maj, min_v, pat)) => Z3VersionInfo {
+                raw_banner = trimmed, parsed_ok = true, major = maj, minor = min_v, patch = pat
+            }
+            None => Z3VersionInfo { raw_banner = trimmed, parsed_ok = false, major = 0, minor = 0, patch = 0 }
+        }
+    }
+
+    pub pure fn is_legacy(self) Bool {
+        self.parsed_ok && (self.major < 4 || (self.major == 4 && self.minor < 12))
+    }
+
+    pub pure fn version_text(self) Text {
+        if !self.parsed_ok { return "unknown" }
+        text.from_int(self.major) ++ "." ++ text.from_int(self.minor) ++ "." ++ text.from_int(self.patch)
+    }
+
+    pub pure fn legacy_advisory(self) Option[Text] {
+        if !self.is_legacy() { return None }
+        Some(
+            "legacy Z3 " ++ self.version_text()
+            ++ " detected (< 4.12); upgrade Z3 to >= 4.12, pass `--z3-rlimit <N>` for deterministic SMT bounds, or switch to `--solver taut-lean`"
+        )
+    }
+}
+
+// ============================================================================
+// 2. Watchdog Configuration (`VerifyWatchdogConfig`)
+// ============================================================================
+
+pub record VerifyWatchdogConfig {
+    pub soft_budget_ms WatchdogMs
+    pub slow_fn_ms     WatchdogMs
+    pub heartbeat_ms   WatchdogMs
+    pub z3_rlimit      Z3Rlimit
+    pub enabled        Bool
+}
+
+impl VerifyWatchdogConfig {
+    pub pure fn default() VerifyWatchdogConfig {
+        VerifyWatchdogConfig {
+            soft_budget_ms = WatchdogMs.from(WATCHDOG_DEFAULT_SOFT_BUDGET_MS)
+            slow_fn_ms = WatchdogMs.from(WATCHDOG_DEFAULT_SLOW_FN_MS)
+            heartbeat_ms = WatchdogMs.from(WATCHDOG_DEFAULT_HEARTBEAT_MS)
+            z3_rlimit = Z3Rlimit.from(WATCHDOG_DEFAULT_Z3_RLIMIT)
+            enabled = true
+        }
+    }
+
+    pub pure fn disabled() VerifyWatchdogConfig {
+        VerifyWatchdogConfig.default().with_enabled(false)
+    }
+
+    pub pure fn with_soft_budget_ms(self, ms Int) VerifyWatchdogConfig {
+        var c = self; c.soft_budget_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
+    }
+
+    pub pure fn with_slow_fn_ms(self, ms Int) VerifyWatchdogConfig {
+        var c = self; c.slow_fn_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
+    }
+
+    pub pure fn with_heartbeat_ms(self, ms Int) VerifyWatchdogConfig {
+        var c = self; c.heartbeat_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
+    }
+
+    pub pure fn with_z3_rlimit(self, rlimit Int) VerifyWatchdogConfig {
+        var c = self; c.z3_rlimit = Z3Rlimit.from(wd_clamp_nonneg(rlimit)); c
+    }
+
+    pub pure fn with_enabled(self, enabled Bool) VerifyWatchdogConfig {
+        var c = self; c.enabled = enabled; c
+    }
+
+    pub pure fn has_soft_budget(self) Bool {
+        self.enabled && self.soft_budget_ms.raw() > 0
+    }
+
+    pub pure fn budget_exceeded(self, elapsed_ms Int) Bool {
+        self.has_soft_budget() && elapsed_ms >= self.soft_budget_ms.raw()
+    }
+
+    pub pure fn z3_rlimit_smt_option(self) Option[Text] {
+        let rl = self.z3_rlimit.raw()
+        if rl > 0 { Some("(set-option :rlimit " ++ text.from_int(rl) ++ ")") } else { None }
+    }
+}
+
+// ============================================================================
+// 3. Exhaustive Pure AST Structural Metrics Inspector (0 `_ =>` Wildcards)
+// ============================================================================
+
+pub record WatchdogAstMetrics {
+    pub stmt_count               StmtCount
+    pub loop_count               LoopCount
+    pub unannotated_loops        LoopCount
+    pub has_nonlinear_or_wide_bv Bool
+}
+
+record AstWalkAccum {
+    stmts          Int
+    loops          Int
+    unann_loops    Int
+    bv_ops         Int
+    has_nl_wide_bv Bool
+    steps          Int
+}
+
+impl WatchdogAstMetrics {
+    pub pure fn zero() WatchdogAstMetrics {
+        WatchdogAstMetrics {
+            stmt_count = StmtCount.from(0)
+            loop_count = LoopCount.from(0)
+            unannotated_loops = LoopCount.from(0)
+            has_nonlinear_or_wide_bv = false
+        }
+    }
+
+    pure fn note_shift(arena syntax.AstArena, rhs syntax.ExprId, inout acc AstWalkAccum) {
+        acc.bv_ops = v_inc(acc.bv_ops)
+        match eval_const_int_expr(arena, rhs, 0) {
+            Some(amt) => { if amt >= 32 || acc.bv_ops >= 2 { acc.has_nl_wide_bv = true } }
+            None => { acc.has_nl_wide_bv = true }
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn inspect_bin_op(
+        arena syntax.AstArena,
+        op syntax.BinOpKind,
+        lhs syntax.ExprId,
+        rhs syntax.ExprId,
+        inout acc AstWalkAccum
+    ) {
+        match op {
+            syntax.BinOpKind.BinMul | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem => {
+                if eval_const_int_expr(arena, lhs, 0).is_none() && eval_const_int_expr(arena, rhs, 0).is_none() {
+                    acc.has_nl_wide_bv = true
+                }
+            }
+            syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr => WatchdogAstMetrics.note_shift(arena, rhs, acc)
+            syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor => {
+                acc.bv_ops = v_inc(acc.bv_ops)
+                if acc.bv_ops >= 2 { acc.has_nl_wide_bv = true }
+            }
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat
+                | syntax.BinOpKind.BinMatMul => {}
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn inspect_assign_op(
+        arena syntax.AstArena,
+        op syntax.AssignOpKind,
+        rhs syntax.ExprId,
+        inout acc AstWalkAccum
+    ) {
+        match op {
+            syntax.AssignOpKind.AssignMul | syntax.AssignOpKind.AssignDiv => {
+                if eval_const_int_expr(arena, rhs, 0).is_none() { acc.has_nl_wide_bv = true }
+            }
+            syntax.AssignOpKind.AssignShl | syntax.AssignOpKind.AssignShr => WatchdogAstMetrics.note_shift(arena, rhs, acc)
+            syntax.AssignOpKind.AssignBitAnd | syntax.AssignOpKind.AssignBitOr
+                | syntax.AssignOpKind.AssignBitXor => {
+                acc.bv_ops = v_inc(acc.bv_ops)
+                if acc.bv_ops >= 2 { acc.has_nl_wide_bv = true }
+            }
+            syntax.AssignOpKind.AssignEq | syntax.AssignOpKind.AssignAdd | syntax.AssignOpKind.AssignSub => {}
+        }
+    }
+
+    pure fn walk_expr_list(arena syntax.AstArena, eids List[syntax.ExprId], depth Int, inout acc AstWalkAccum) {
+        var i = 0
+        while i < len(eids) && acc.steps < AST_WALK_MAX_STEPS {
+            WatchdogAstMetrics.walk_expr(arena, eids[i], depth, acc)
+            i = v_inc(i)
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn walk_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int, inout acc AstWalkAccum) {
+        if !eid.is_some() || depth > AST_WALK_MAX_DEPTH || acc.steps >= AST_WALK_MAX_STEPS { return }
+        acc.steps = v_inc(acc.steps)
+        let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExBinary => {
+                WatchdogAstMetrics.inspect_bin_op(arena, en.bin_op, en.lhs, en.rhs, acc)
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+                WatchdogAstMetrics.walk_expr(arena, en.rhs, nd, acc)
+            }
+            syntax.ExprKind.ExUnary => {
+                match en.un_op {
+                    syntax.UnOpKind.UnBitNot => {
+                        acc.bv_ops = v_inc(acc.bv_ops)
+                        if acc.bv_ops >= 2 { acc.has_nl_wide_bv = true }
+                    }
+                    syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnNot | syntax.UnOpKind.UnAwait => {}
+                }
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+            }
+            syntax.ExprKind.ExPackBits => {
+                acc.has_nl_wide_bv = true
+                WatchdogAstMetrics.walk_expr_list(arena, en.args, nd, acc)
+            }
+            syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExArrayRepeat => {
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+                WatchdogAstMetrics.walk_expr(arena, en.rhs, nd, acc)
+            }
+            syntax.ExprKind.ExSlice | syntax.ExprKind.ExIf | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists => {
+                WatchdogAstMetrics.walk_expr(arena, en.cond, nd, acc)
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+                WatchdogAstMetrics.walk_expr(arena, en.rhs, nd, acc)
+            }
+            syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExBreak => {
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExMacroCall => {
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+                WatchdogAstMetrics.walk_expr_list(arena, en.args, nd, acc)
+            }
+            syntax.ExprKind.ExMatch => {
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+                var ai = 0
+                while ai < len(en.arms) && acc.steps < AST_WALK_MAX_STEPS {
+                    WatchdogAstMetrics.walk_expr(arena, en.arms[ai].guard, nd, acc)
+                    WatchdogAstMetrics.walk_expr(arena, en.arms[ai].body, nd, acc)
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExLambda => {
+                WatchdogAstMetrics.walk_stmt_list(arena, en.stmts, nd, acc)
+                WatchdogAstMetrics.walk_expr(arena, en.lhs, nd, acc)
+            }
+            syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExFStr => {
+                WatchdogAstMetrics.walk_expr_list(arena, en.args, nd, acc)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExIdent | syntax.ExprKind.ExQuote | syntax.ExprKind.ExContinue => {}
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn walk_stmt_list(arena syntax.AstArena, sids List[syntax.StmtId], depth Int, inout acc AstWalkAccum) {
+        if depth > AST_WALK_MAX_DEPTH { return }
+        let nd = v_inc(depth)
+        var i = 0
+        while i < len(sids) && acc.steps < AST_WALK_MAX_STEPS {
+            acc.steps = v_inc(acc.steps)
+            match arena_get_stmt(arena, sids[i]) {
+                Some(st) => {
+                    acc.stmts = v_inc(acc.stmts)
+                    match st.kind {
+                        syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                            acc.loops = v_inc(acc.loops)
+                            if len(st.invariants) == 0 { acc.unann_loops = v_inc(acc.unann_loops) }
+                            WatchdogAstMetrics.walk_expr(arena, st.expr, nd, acc)
+                            WatchdogAstMetrics.walk_stmt_list(arena, st.body, nd, acc)
+                        }
+                        syntax.StmtKind.StAssign => {
+                            WatchdogAstMetrics.inspect_assign_op(arena, st.assign_op, st.expr, acc)
+                            WatchdogAstMetrics.walk_expr(arena, st.lhs, nd, acc)
+                            WatchdogAstMetrics.walk_expr(arena, st.expr, nd, acc)
+                        }
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            WatchdogAstMetrics.walk_expr(arena, st.expr, nd, acc)
+                            WatchdogAstMetrics.walk_stmt_list(arena, st.else_body, nd, acc)
+                        }
+                        syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard
+                            | syntax.StmtKind.StBreak => {
+                            WatchdogAstMetrics.walk_expr(arena, st.expr, nd, acc)
+                        }
+                        syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost
+                            | syntax.StmtKind.StProof | syntax.StmtKind.StPhase => {
+                            WatchdogAstMetrics.walk_expr(arena, st.expr, nd, acc)
+                            WatchdogAstMetrics.walk_stmt_list(arena, st.body, nd, acc)
+                        }
+                        syntax.StmtKind.StContinue | syntax.StmtKind.StDecl => {}
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pub pure fn inspect_fn_decl(arena syntax.AstArena, d syntax.DeclNode) WatchdogAstMetrics {
+        var acc = AstWalkAccum { stmts = 0, loops = 0, unann_loops = 0, bv_ops = 0, has_nl_wide_bv = false, steps = 0 }
+        WatchdogAstMetrics.walk_stmt_list(arena, d.body, 0, acc)
+        WatchdogAstMetrics {
+            stmt_count = StmtCount.from(wd_clamp_nonneg(acc.stmts))
+            loop_count = LoopCount.from(wd_clamp_nonneg(acc.loops))
+            unannotated_loops = LoopCount.from(wd_clamp_nonneg(acc.unann_loops))
+            has_nonlinear_or_wide_bv = acc.has_nl_wide_bv
+        }
+    }
+}
+
+// ============================================================================
+// 4. Watchdog Entry, Diagnosis & Default-ON Stateful Watchdog Advisor
+// ============================================================================
+
+pub record WatchdogEntry {
+    pub fn_name                  Text
+    pub module_name              Text
+    pub elapsed_ms               WatchdogMs
+    pub stmt_count               StmtCount
+    pub loop_count               LoopCount
+    pub unannotated_loops        LoopCount
+    pub smt_calls                SmtQueryCount
+    pub smt_timeouts_or_unknowns SmtQueryCount
+    pub has_nonlinear_or_wide_bv Bool
+    pub cache_hit                Bool
+}
+
+impl WatchdogEntry {
+    pub pure fn new(
+        fn_name Text,
+        module_name Text,
+        elapsed_ms Int,
+        stmt_count Int,
+        loop_count Int,
+        unannotated_loops Int,
+        smt_calls Int,
+        smt_timeouts_or_unknowns Int,
+        has_nonlinear_or_wide_bv Bool,
+        cache_hit Bool
+    ) WatchdogEntry {
+        WatchdogEntry {
+            fn_name = fn_name
+            module_name = module_name
+            elapsed_ms = WatchdogMs.from(wd_clamp_nonneg(elapsed_ms))
+            stmt_count = StmtCount.from(wd_clamp_nonneg(stmt_count))
+            loop_count = LoopCount.from(wd_clamp_nonneg(loop_count))
+            unannotated_loops = LoopCount.from(wd_clamp_nonneg(unannotated_loops))
+            smt_calls = SmtQueryCount.from(wd_clamp_nonneg(smt_calls))
+            smt_timeouts_or_unknowns = SmtQueryCount.from(wd_clamp_nonneg(smt_timeouts_or_unknowns))
+            has_nonlinear_or_wide_bv = has_nonlinear_or_wide_bv
+            cache_hit = cache_hit
+        }
+    }
+
+    pub pure fn from_ast_metrics(
+        fn_name Text,
+        module_name Text,
+        elapsed_ms Int,
+        metrics WatchdogAstMetrics,
+        smt_calls Int,
+        smt_timeouts_or_unknowns Int,
+        cache_hit Bool
+    ) WatchdogEntry {
+        WatchdogEntry.new(
+            fn_name,
+            module_name,
+            elapsed_ms,
+            metrics.stmt_count.raw(),
+            metrics.loop_count.raw(),
+            metrics.unannotated_loops.raw(),
+            smt_calls,
+            smt_timeouts_or_unknowns,
+            metrics.has_nonlinear_or_wide_bv,
+            cache_hit
+        )
+    }
+}
+
+pub record WatchdogDiagnosis {
+    pub fn_name    Text
+    pub elapsed_ms WatchdogMs
+    pub is_flagged Bool
+    pub causes     List[WatchdogCauseKind]
+    pub advice     List[Text]
+}
+
+impl WatchdogDiagnosis {
+    pub pure fn has_cause(self, kind WatchdogCauseKind) Bool {
+        var i = 0
+        while i < len(self.causes) {
+            if self.causes[i].tag() == kind.tag() { return true }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
+pub record VerifyWatchdog {
+    pub config             VerifyWatchdogConfig
+    pub z3_version         Z3VersionInfo
+    pub entries            List[WatchdogEntry]
+    pub total_elapsed_ms   WatchdogMs
+    pub next_heartbeat_ms  WatchdogMs
+    pub heartbeats_emitted Int
+    pub budget_tripped     Bool
+    pub budget_trip_fn     Text
+    pub fns_completed      Int
+    pub total_fns_planned  Int
+}
+
+impl VerifyWatchdog {
+    pub pure fn new(config VerifyWatchdogConfig) VerifyWatchdog {
+        VerifyWatchdog {
+            config = config
+            z3_version = Z3VersionInfo.unknown()
+            entries = []
+            total_elapsed_ms = WatchdogMs.from(0)
+            next_heartbeat_ms = config.heartbeat_ms
+            heartbeats_emitted = 0
+            budget_tripped = false
+            budget_trip_fn = ""
+            fns_completed = 0
+            total_fns_planned = 0
+        }
+    }
+
+    pub pure fn default() VerifyWatchdog { VerifyWatchdog.new(VerifyWatchdogConfig.default()) }
+    pub pure fn with_planned_fns(inout self, total_fns Int) { self.total_fns_planned = wd_clamp_nonneg(total_fns) }
+    pub pure fn set_z3_version(inout self, z3 Z3VersionInfo) { self.z3_version = z3 }
+    pub pure fn budget_exceeded(self, elapsed_ms Int) Bool { self.config.budget_exceeded(elapsed_ms) }
+
+    pub pure fn observe_entry(inout self, entry WatchdogEntry) {
+        self.entries.push(entry)
+        self.fns_completed = v_inc(self.fns_completed)
+    }
+
+    pub pure fn observe_fn(
+        inout self,
+        fn_name Text,
+        module_name Text,
+        elapsed_ms Int,
+        metrics WatchdogAstMetrics,
+        smt_calls Int,
+        smt_timeouts_or_unknowns Int,
+        cache_hit Bool
+    ) {
+        self.observe_entry(
+            WatchdogEntry.from_ast_metrics(
+                fn_name, module_name, elapsed_ms, metrics, smt_calls, smt_timeouts_or_unknowns, cache_hit
+            )
+        )
+    }
+
+    pub pure fn check_soft_budget(inout self, total_elapsed_ms Int, current_fn Text) Bool {
+        let clamped = wd_clamp_nonneg(total_elapsed_ms)
+        if clamped > self.total_elapsed_ms.raw() { self.total_elapsed_ms = WatchdogMs.from(clamped) }
+        if self.config.budget_exceeded(clamped) {
+            if !self.budget_tripped {
+                self.budget_tripped = true
+                self.budget_trip_fn = current_fn
+            }
+            return true
+        }
+        false
+    }
+
+    pub pure fn poll_heartbeat(inout self, total_elapsed_ms Int, current_fn Text) Option[Text] {
+        let step = self.config.heartbeat_ms.raw()
+        if !self.config.enabled || step <= 0 { return None }
+        let clamped = wd_clamp_nonneg(total_elapsed_ms)
+        if clamped > self.total_elapsed_ms.raw() { self.total_elapsed_ms = WatchdogMs.from(clamped) }
+        if clamped < self.next_heartbeat_ms.raw() { return None }
+        let next_slot = v_inc(safe_i64_div(clamped, step))
+        let next_ms = v_checked_mul(next_slot, step) ?? VERIFY_I64_MAX
+        self.next_heartbeat_ms = WatchdogMs.from(wd_clamp_nonneg(next_ms))
+        self.heartbeats_emitted = v_inc(self.heartbeats_emitted)
+        let b = text.TextBuilder.new()
+        b.push("[verify-watchdog] progress: elapsed="); b.push_int(clamped)
+        b.push("ms | fns="); b.push_int(self.fns_completed)
+        if self.total_fns_planned > 0 {
+            b.push("/")
+            b.push_int(self.total_fns_planned)
+        }
+        if !current_fn.is_empty() {
+            b.push(" | active=`")
+            b.push(current_fn)
+            b.push("`")
+        }
+        if self.config.soft_budget_ms.raw() > 0 {
+            b.push(" | budget="); b.push_int(self.config.soft_budget_ms.raw()); b.push("ms")
+        }
+        Some(b.finish())
+    }
+
+    pub pure fn is_entry_flagged(self, entry WatchdogEntry) Bool {
+        if !self.config.enabled { return false }
+        let slow_thr = self.config.slow_fn_ms.raw()
+        let is_slow = !entry.cache_hit && slow_thr > 0 && entry.elapsed_ms.raw() >= slow_thr
+        is_slow || entry.smt_timeouts_or_unknowns.raw() > 0
+    }
+
+    pub pure fn analyze_entry(self, entry WatchdogEntry) WatchdogDiagnosis {
+        if !self.is_entry_flagged(entry) {
+            return WatchdogDiagnosis {
+                fn_name = entry.fn_name, elapsed_ms = entry.elapsed_ms, is_flagged = false, causes = [], advice = []
+            }
+        }
+        var causes List[WatchdogCauseKind] = []
+        var advice List[Text] = []
+        if entry.unannotated_loops.raw() > 0 {
+            causes.push(WatchdogCauseKind.CauseUnannotatedLoops)
+            advice.push(
+                "add loop `invariant` clause(s) to the " ++ text.from_int(entry.unannotated_loops.raw())
+                ++ " unannotated loop(s) in `" ++ entry.fn_name ++ "` so L0/SMT discharges without unrolling"
+            )
+        }
+        if entry.stmt_count.raw() >= MONOLITH_STMT_THRESHOLD {
+            causes.push(WatchdogCauseKind.CauseMonolithicFn)
+            advice.push(
+                "split monolithic function `" ++ entry.fn_name ++ "` (" ++ text.from_int(entry.stmt_count.raw())
+                ++ " statements) into smaller helpers with focused `requires`/`ensures` contracts"
+            )
+        }
+        if entry.has_nonlinear_or_wide_bv {
+            causes.push(WatchdogCauseKind.CauseNonlinearOrWideBv)
+            advice.push(
+                "fold/bound wide BV or nonlinear arithmetic ops in `" ++ entry.fn_name
+                ++ "` (add narrow `requires` bounds or extract pure lemmas)"
+            )
+        }
+        if entry.smt_timeouts_or_unknowns.raw() > 0 {
+            causes.push(WatchdogCauseKind.CauseSmtTimeoutOrUnknown)
+            advice.push(
+                "SMT had " ++ text.from_int(entry.smt_timeouts_or_unknowns.raw())
+                ++ " timeout/unknown obligation(s) in `" ++ entry.fn_name
+                ++ "`; pass `--z3-rlimit <N>`, `--verify-timeout <ms>`, or `--solver taut-lean`"
+            )
+        }
+        if entry.smt_calls.raw() >= HIGH_SMT_FANOUT_THRESHOLD {
+            causes.push(WatchdogCauseKind.CauseHighSmtFanout)
+            advice.push(
+                "reduce high SMT fanout (" ++ text.from_int(entry.smt_calls.raw())
+                ++ " queries) via stronger local `requires`/`ensures`, `--max-z3-per-fn <N>`, or `--z3-rlimit <N>`"
+            )
+        }
+        if self.z3_version.is_legacy()
+            && (entry.smt_calls.raw() > 0 || entry.smt_timeouts_or_unknowns.raw() > 0) {
+            causes.push(WatchdogCauseKind.CauseLegacyZ3Version)
+            advice.push(self.z3_version.legacy_advisory() ?? "upgrade Z3 to >= 4.12 or switch to `--solver taut-lean`")
+        }
+        if len(causes) == 0 {
+            causes.push(WatchdogCauseKind.CauseSlowExecution)
+            advice.push(
+                "verification of `" ++ entry.fn_name ++ "` took " ++ text.from_int(entry.elapsed_ms.raw())
+                ++ "ms (>= " ++ text.from_int(self.config.slow_fn_ms.raw())
+                ++ "ms); inspect with `--profile-slow-fns` or tune `--verify-timeout <ms>` / `--z3-rlimit <N>`"
+            )
+        }
+        WatchdogDiagnosis {
+            fn_name = entry.fn_name, elapsed_ms = entry.elapsed_ms, is_flagged = true, causes = causes, advice = advice
+        }
+    }
+
+    pub pure fn flagged_count(self) Int {
+        var n = 0
+        var i = 0
+        while i < len(self.entries) {
+            if self.is_entry_flagged(self.entries[i]) { n = v_inc(n) }
+            i = v_inc(i)
+        }
+        n
+    }
+
+    pub pure fn total_smt_activity(self) Int {
+        var tot = 0
+        var i = 0
+        while i < len(self.entries) {
+            tot = wd_add_nonneg(tot, self.entries[i].smt_calls.raw())
+            tot = wd_add_nonneg(tot, self.entries[i].smt_timeouts_or_unknowns.raw())
+            i = v_inc(i)
+        }
+        tot
+    }
+
+    pub pure fn severity(self) WatchdogSeverity {
+        if !self.config.enabled { return WatchdogSeverity.SevClean }
+        if self.budget_tripped { return WatchdogSeverity.SevBudgetExceeded }
+        if self.flagged_count() > 0 || (self.z3_version.is_legacy() && self.total_smt_activity() > 0) {
+            return WatchdogSeverity.SevAdvisory
+        }
+        WatchdogSeverity.SevClean
+    }
+
+    pub pure fn has_advisories(self) Bool {
+        self.severity().tag() != WatchdogSeverity.SevClean.tag()
+    }
+
+    pure fn entry_ranks_before(a WatchdogEntry, b WatchdogEntry) Bool {
+        if a.elapsed_ms.raw() != b.elapsed_ms.raw() { return a.elapsed_ms.raw() > b.elapsed_ms.raw() }
+        if a.smt_timeouts_or_unknowns.raw() != b.smt_timeouts_or_unknowns.raw() {
+            return a.smt_timeouts_or_unknowns.raw() > b.smt_timeouts_or_unknowns.raw()
+        }
+        if a.smt_calls.raw() != b.smt_calls.raw() { return a.smt_calls.raw() > b.smt_calls.raw() }
+        a.fn_name < b.fn_name
+    }
+
+    pub pure fn slowest_entries(self, top_n Int) List[WatchdogEntry] {
+        var sorted List[WatchdogEntry] = []
+        var i = 0
+        while i < len(self.entries) {
+            sorted.push(self.entries[i])
+            i = v_inc(i)
+        }
+        var j = 1
+        while j < len(sorted) {
+            let key = sorted[j]
+            var k = j
+            while k > 0 && k < len(sorted) && VerifyWatchdog.entry_ranks_before(key, sorted[k - 1]) {
+                sorted[k] = sorted[k - 1]
+                k = v_dec(k)
+            }
+            if k >= 0 && k < len(sorted) { sorted[k] = key }
+            j = v_inc(j)
+        }
+        let cap = if top_n <= 0 || top_n >= len(sorted) { len(sorted) } else { top_n }
+        var out List[WatchdogEntry] = []
+        i = 0
+        while i < cap && i < len(sorted) {
+            out.push(sorted[i])
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pure fn push_col(b text.TextBuilder, s Text, width Int, right_align Bool) {
+        if !right_align { b.push(s) }
+        var n = s.len()
+        while n < width {
+            b.push(" ")
+            n = v_inc(n)
+        }
+        if right_align { b.push(s) }
+    }
+
+    pub pure fn format_advisory_report(self, top_n Int) Text {
+        if !self.has_advisories() { return "" }
+        let ranked = self.slowest_entries(if top_n <= 0 { 10 } else { top_n })
+        let b = text.TextBuilder.new()
+        if self.budget_tripped {
+            b.push("[verify-watchdog] BUDGET_EXCEEDED: elapsed="); b.push_int(self.total_elapsed_ms.raw())
+            b.push("ms >= --verify-timeout="); b.push_int(self.config.soft_budget_ms.raw()); b.push("ms")
+            if !self.budget_trip_fn.is_empty() { b.push(" (stopped at `" ++ self.budget_trip_fn ++ "`)") }
+            b.push_line("")
+        } else {
+            b.push("[verify-watchdog] ADVISORY: "); b.push_int(self.flagged_count())
+            b.push(" slow/SMT-flagged function(s) (slow_fn_ms="); b.push_int(self.config.slow_fn_ms.raw()); b.push("ms")
+            if self.config.z3_rlimit.raw() > 0 {
+                b.push(", z3_rlimit=")
+                b.push_int(self.config.z3_rlimit.raw())
+            }
+            b.push_line(")")
+        }
+        match self.z3_version.legacy_advisory() {
+            Some(zmsg) => b.push_line("  z3-version: " ++ zmsg)
+            None => {}
+        }
+        if len(ranked) > 0 {
+            var w_fn = 12
+            var i = 0
+            while i < len(ranked) {
+                if ranked[i].fn_name.len() > w_fn { w_fn = ranked[i].fn_name.len() }
+                i = v_inc(i)
+            }
+            if w_fn > 42 { w_fn = 42 }
+            b.push("  "); VerifyWatchdog.push_col(b, "fn_name", w_fn, false); b.push("  ")
+            VerifyWatchdog.push_col(b, "elapsed_ms", 10, true); b.push("  ")
+            VerifyWatchdog.push_col(b, "stmts", 6, true); b.push("  ")
+            VerifyWatchdog.push_col(b, "loops(u)", 9, true); b.push("  ")
+            VerifyWatchdog.push_col(b, "smt", 5, true); b.push("  ")
+            VerifyWatchdog.push_col(b, "unk", 5, true); b.push_line("  bv_nia")
+            i = 0
+            while i < len(ranked) {
+                let e = ranked[i]
+                let disp = if e.fn_name.len() > w_fn { e.fn_name[0..w_fn] } else { e.fn_name }
+                let lp = text.from_int(e.loop_count.raw()) ++ "(" ++ text.from_int(e.unannotated_loops.raw()) ++ ")"
+                b.push("  "); VerifyWatchdog.push_col(b, disp, w_fn, false); b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.elapsed_ms.raw()), 10, true); b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.stmt_count.raw()), 6, true); b.push("  ")
+                VerifyWatchdog.push_col(b, lp, 9, true); b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.smt_calls.raw()), 5, true); b.push("  ")
+                VerifyWatchdog.push_col(b, text.from_int(e.smt_timeouts_or_unknowns.raw()), 5, true); b.push("  ")
+                b.push_line(if e.has_nonlinear_or_wide_bv { "yes" } else { "no" })
+                i = v_inc(i)
+            }
+            i = 0
+            while i < len(ranked) {
+                let diag = self.analyze_entry(ranked[i])
+                if diag.is_flagged {
+                    b.push("  * `" ++ diag.fn_name ++ "` [")
+                    var ci = 0
+                    while ci < len(diag.causes) {
+                        if ci > 0 { b.push(", ") }
+                        b.push(diag.causes[ci].code())
+                        ci = v_inc(ci)
+                    }
+                    b.push_line("]:")
+                    var ai = 0
+                    while ai < len(diag.advice) {
+                        b.push_line("      - " ++ diag.advice[ai])
+                        ai = v_inc(ai)
+                    }
+                }
+                i = v_inc(i)
+            }
+        }
+        b.push_line(
+            "  hint: tune with `--verify-timeout <ms>`, `--slow-fn-ms <ms>`, `--z3-rlimit <N>`, `--solver taut-lean`, or disable via `--no-verify-watchdog`"
+        )
+        b.finish()
+    }
+}

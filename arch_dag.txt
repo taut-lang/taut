@@ -1,0 +1,412 @@
+# Taut 1-Way Module Layering Architecture DAG Policy (`lint_style --dag-config arch_dag.txt`)
+#
+# Strict downward acyclic repository architecture (0 cycles, 0 upward leaks):
+#   Layer 0 (Frozen Stdlib & Zero-Dep TCB / Leaves):
+#     std (Tier-0/1)                     -> std only (zero packages/*; Tier-0 zero std.os/std.net)
+#     packages.taut-kernel               -> std only (zero compiler/rt/Tier-2, zero std.os.process/std.net)
+#     packages.taut-rt-core              -> Tier-0 std only (zero taut-rt, compiler, kernel, std.os, std.net)
+#     packages.taut-compiler.syntax      -> std.ffi/text/verify only (pure AST/lexer/parser/fmt leaf)
+#     packages.taut-compiler.driver.spec -> std.ffi/text/verify only (pure formal DDC/gate spec leaf)
+#   Layer 1 (Runtime PAL & Compiler Foundations):
+#     packages.taut-rt                   -> Tier-0 std / taut-rt-core only (zero compiler, kernel, Tier-2, std.os, std.net)
+#     packages.taut-compiler.comptime    -> syntax only (zero loader, verify, mir, lsp, modelcheck, playground, driver, kernel, std.os)
+#     packages.taut-compiler.loader      -> syntax only (zero comptime, verify, mir, lsp, modelcheck, playground, driver, kernel)
+#     packages.taut-compiler.mir         -> syntax only (zero comptime, loader, verify, lsp, modelcheck, playground, driver, kernel)
+#   Layer 2 (Semantic Verification, Model Checking & Language Server):
+#     packages.taut-compiler.verify      -> syntax, taut-kernel only (zero comptime, loader, mir, lsp, modelcheck, playground, driver)
+#     packages.taut-compiler.modelcheck  -> syntax, comptime only (zero loader, verify, mir, lsp, playground, driver, kernel)
+#     packages.taut-compiler.lsp         -> syntax, loader only (zero comptime, verify, mir, modelcheck, playground, driver, kernel)
+#   Layer 3 (Compiler Entrypoints & Wasm Playground):
+#     packages.taut-compiler.playground  -> syntax, verify, mir, taut-kernel only (Wasm32: zero driver/loader/lsp/comptime/std.os/std.net)
+#     packages.taut-compiler.driver      -> compiler layers + taut-kernel + taut-pkg.api (zero playground, zero Tier-2 domain frameworks)
+#   Layer 4 (Tier-2 Domain & Tool Packages):
+#     packages.taut-pkg                  -> syntax (api only); zero verify/mir/driver/domain frameworks
+#     packages.taut-gpu                  -> std only; zero nn/ai/game/ui/desktop/web/db/compiler
+#     packages.taut-nn                   -> taut-gpu only; zero ai/game/ui/desktop/web/db/compiler
+#     packages.taut-ai                   -> taut-nn, taut-gpu (internal: bpe -> gguf -> llm -> cli/server; kernels -> hal -> llm)
+#     packages.taut-db                   -> std only; zero web/ui/desktop/game/ai/nn/gpu/compiler
+#     packages.taut-web                  -> taut-db only; zero ui/desktop/game/ai/nn/gpu/compiler
+#     packages.taut-ui                   -> internal (vdom -> layout/openui/tui -> scene/gpui_app -> font_raster); zero desktop/game/ai/web/db/compiler
+#     packages.taut-desktop              -> taut-ui only; zero game/ai/web/db/compiler
+#     packages.taut-game                 -> taut-nn only; zero desktop/ai/web/db/compiler
+#     packages.taut-{wasm,polyglot,evolve,objc,bindgen,math-proofs,python} -> isolated leaf tool/interop packages
+
+forbid_cycles
+
+# Exclude non-production fixtures, demos, apps, benchmarks, site snippets, and test harnesses
+exclude apps
+exclude benchmarks
+exclude examples
+exclude site
+exclude tests
+exclude packages/taut-compiler/driver/fixtures
+exclude packages/taut-compiler/driver/selfhost_tests
+exclude packages/taut-python/examples
+exclude packages/taut-python/tests
+
+# ===========================================================================
+# Layer 0: Frozen Core Stdlib (`std/`) — zero dependencies on `packages/*`
+# ===========================================================================
+forbid std -> taut_kernel           # frozen stdlib must never depend on packages/taut-kernel
+forbid std -> taut_rt               # frozen stdlib must never depend on packages/taut-rt
+forbid std -> taut_rt_core          # frozen stdlib must never depend on packages/taut-rt-core
+forbid std -> taut_compiler         # frozen stdlib must never depend on packages/taut-compiler
+forbid std -> taut_comptime_pure    # frozen stdlib must never depend on compiler comptime
+forbid std -> taut_verify_pure      # frozen stdlib must never depend on compiler verifier
+forbid std -> taut_modelcheck_pure  # frozen stdlib must never depend on compiler modelchecker
+forbid std -> taut_playground_pure  # frozen stdlib must never depend on compiler playground
+forbid std -> taut_compiler_driver  # frozen stdlib must never depend on compiler driver
+forbid std -> taut_pkg              # frozen stdlib must never depend on packages/taut-pkg
+forbid std -> taut_gpu              # frozen stdlib must never depend on Tier-2 packages/taut-gpu
+forbid std -> taut_nn               # frozen stdlib must never depend on Tier-2 packages/taut-nn
+forbid std -> taut_ai               # frozen stdlib must never depend on Tier-2 packages/taut-ai
+forbid std -> taut_db               # frozen stdlib must never depend on Tier-2 packages/taut-db
+forbid std -> taut_web              # frozen stdlib must never depend on Tier-2 packages/taut-web
+forbid std -> taut_ui               # frozen stdlib must never depend on Tier-2 packages/taut-ui
+forbid std -> taut_desktop          # frozen stdlib must never depend on Tier-2 packages/taut-desktop
+forbid std -> taut_game             # frozen stdlib must never depend on Tier-2 packages/taut-game
+forbid std -> taut_wasm             # frozen stdlib must never depend on Tier-2 packages/taut-wasm
+forbid std -> taut_polyglot         # frozen stdlib must never depend on Tier-2 packages/taut-polyglot
+forbid std -> taut_evolve           # frozen stdlib must never depend on Tier-2 packages/taut-evolve
+forbid std -> taut_objc             # frozen stdlib must never depend on Tier-2 packages/taut-objc
+forbid std -> taut_python           # frozen stdlib must never depend on Tier-2 packages/taut-python
+forbid std -> taut_bindgen          # frozen stdlib must never depend on Tier-2 packages/taut-bindgen
+
+# Tier-0 freestanding stdlib leaves must remain zero-OS and zero-network (D-69)
+forbid std.core -> std.os           # Tier-0 std.core must remain freestanding (zero std.os)
+forbid std.core -> std.net          # Tier-0 std.core must remain freestanding (zero std.net)
+forbid std.mem -> std.os            # Tier-0 std.mem must remain freestanding (zero std.os)
+forbid std.mem -> std.net           # Tier-0 std.mem must remain freestanding (zero std.net)
+forbid std.freestanding -> std.os   # Tier-0 std.freestanding must remain zero-OS
+forbid std.freestanding -> std.net  # Tier-0 std.freestanding must remain zero-network
+forbid std.verify -> std.os         # Tier-0 std.verify must remain zero-OS
+forbid std.verify -> std.net        # Tier-0 std.verify must remain zero-network
+forbid std.ffi -> std.os            # Tier-0 std.ffi must remain zero-OS
+forbid std.ffi -> std.net           # Tier-0 std.ffi must remain zero-network
+
+# ===========================================================================
+# Layer 0: Zero-Dep Proof Kernel TCB (`packages/taut-kernel`)
+# ===========================================================================
+forbid packages.taut-kernel -> taut_compiler         # TCB proof kernel must remain zero-internal-dep
+forbid packages.taut-kernel -> taut_comptime_pure    # TCB proof kernel must not depend on comptime
+forbid packages.taut-kernel -> taut_verify_pure      # TCB proof kernel must not depend on verifier
+forbid packages.taut-kernel -> taut_modelcheck_pure  # TCB proof kernel must not depend on modelcheck
+forbid packages.taut-kernel -> taut_playground_pure  # TCB proof kernel must not depend on playground
+forbid packages.taut-kernel -> taut_compiler_driver  # TCB proof kernel must not depend on driver
+forbid packages.taut-kernel -> taut_rt               # TCB proof kernel must not depend on runtime
+forbid packages.taut-kernel -> taut_rt_core          # TCB proof kernel must not depend on runtime microkernel
+forbid packages.taut-kernel -> taut_pkg              # TCB proof kernel must not depend on taut-pkg
+forbid packages.taut-kernel -> taut_gpu              # TCB proof kernel must not depend on Tier-2 packages
+forbid packages.taut-kernel -> taut_nn               # TCB proof kernel must not depend on Tier-2 packages
+forbid packages.taut-kernel -> taut_ai               # TCB proof kernel must not depend on Tier-2 packages
+forbid packages.taut-kernel -> taut_db               # TCB proof kernel must not depend on Tier-2 packages
+forbid packages.taut-kernel -> taut_web              # TCB proof kernel must not depend on Tier-2 packages
+forbid packages.taut-kernel -> taut_ui               # TCB proof kernel must not depend on Tier-2 packages
+forbid packages.taut-kernel -> std.os.process        # TCB proof kernel must never spawn host subprocesses (H16)
+forbid packages.taut-kernel -> std.net               # TCB proof kernel must never perform network I/O (H16)
+
+# ===========================================================================
+# Layer 0-1: Pure-Taut Verified Runtime (`taut-rt-core` -> `taut-rt`)
+# ===========================================================================
+forbid packages.taut-rt-core -> taut_rt              # microkernel leaf must stay below hosted PAL taut-rt
+forbid packages.taut-rt-core -> taut_rt_core_abi     # microkernel leaf must stay below PAL core ABI
+forbid packages.taut-rt-core -> taut_rt_sync_abi     # microkernel leaf must stay below PAL sync ABI
+forbid packages.taut-rt-core -> taut_rt_alloc        # microkernel leaf must stay below PAL alloc
+forbid packages.taut-rt-core -> taut_rt_zero_c       # microkernel leaf must stay below PAL zero_c
+forbid packages.taut-rt-core -> taut_kernel          # runtime microkernel must not depend on proof kernel
+forbid packages.taut-rt-core -> taut_compiler        # runtime microkernel must not depend on compiler
+forbid packages.taut-rt-core -> taut_verify_pure     # runtime microkernel must not depend on verifier
+forbid packages.taut-rt-core -> taut_comptime_pure   # runtime microkernel must not depend on comptime
+forbid packages.taut-rt-core -> taut_compiler_driver # runtime microkernel must not depend on driver
+forbid packages.taut-rt-core -> taut_pkg             # runtime microkernel must not depend on Tier-2 packages
+forbid packages.taut-rt-core -> taut_ai              # runtime microkernel must not depend on Tier-2 packages
+forbid packages.taut-rt-core -> std.os               # verified zero-heap microkernel must stay zero-std.os
+forbid packages.taut-rt-core -> std.net              # verified zero-heap microkernel must stay zero-std.net
+
+forbid packages.taut-rt -> taut_kernel               # runtime PAL must not depend on proof kernel
+forbid packages.taut-rt -> taut_compiler             # runtime PAL must not depend on compiler
+forbid packages.taut-rt -> taut_verify_pure          # runtime PAL must not depend on verifier
+forbid packages.taut-rt -> taut_comptime_pure        # runtime PAL must not depend on comptime
+forbid packages.taut-rt -> taut_compiler_driver      # runtime PAL must not depend on driver
+forbid packages.taut-rt -> taut_pkg                  # runtime PAL must not depend on Tier-2 packages
+forbid packages.taut-rt -> taut_gpu                  # runtime PAL must not depend on Tier-2 packages
+forbid packages.taut-rt -> taut_nn                   # runtime PAL must not depend on Tier-2 packages
+forbid packages.taut-rt -> taut_ai                   # runtime PAL must not depend on Tier-2 packages
+forbid packages.taut-rt -> taut_web                  # runtime PAL must not depend on Tier-2 packages
+forbid packages.taut-rt -> taut_db                   # runtime PAL must not depend on Tier-2 packages
+forbid packages.taut-rt -> std.os                    # low-level runtime PAL must not depend on high-level std.os
+forbid packages.taut-rt -> std.net                   # low-level runtime PAL must not depend on high-level std.net
+
+# ===========================================================================
+# Layer 0-3: Pure-Taut Self-Hosting Compiler (`packages/taut-compiler/*`)
+# Both repo-rooted (`packages.taut-compiler.<m>`) and package-rooted (`<m>`)
+# prefixes are guarded so DAG boundaries hold under any invocation root.
+# ===========================================================================
+
+# --- Layer 0a: `syntax` (pure AST / Lexer / Parser / Fmt leaf) ---
+forbid packages.taut-compiler.syntax -> taut_comptime_pure        # syntax leaf must not depend on comptime
+forbid packages.taut-compiler.syntax -> taut_compiler.comptime    # syntax leaf must not depend on comptime
+forbid packages.taut-compiler.syntax -> taut_compiler.loader      # syntax leaf must not depend on loader
+forbid packages.taut-compiler.syntax -> taut_verify_pure          # syntax leaf must not depend on verify
+forbid packages.taut-compiler.syntax -> taut_compiler.verify      # syntax leaf must not depend on verify
+forbid packages.taut-compiler.syntax -> taut_compiler.mir         # syntax leaf must not depend on mir
+forbid packages.taut-compiler.syntax -> taut_compiler.lsp         # syntax leaf must not depend on lsp
+forbid packages.taut-compiler.syntax -> taut_modelcheck_pure      # syntax leaf must not depend on modelcheck
+forbid packages.taut-compiler.syntax -> taut_compiler.modelcheck  # syntax leaf must not depend on modelcheck
+forbid packages.taut-compiler.syntax -> taut_playground_pure      # syntax leaf must not depend on playground
+forbid packages.taut-compiler.syntax -> taut_compiler.playground  # syntax leaf must not depend on playground
+forbid packages.taut-compiler.syntax -> taut_compiler_driver      # syntax leaf must not depend on driver
+forbid packages.taut-compiler.syntax -> taut_compiler.driver      # syntax leaf must not depend on driver
+forbid packages.taut-compiler.syntax -> taut_kernel               # syntax leaf must not depend on proof kernel
+forbid packages.taut-compiler.syntax -> taut_pkg                  # syntax leaf must not depend on taut-pkg
+forbid packages.taut-compiler.syntax -> std.os                    # pure syntax frontend must stay zero-OS
+forbid packages.taut-compiler.syntax -> std.net                   # pure syntax frontend must stay zero-network
+
+forbid syntax -> taut_comptime_pure                               # syntax leaf must not depend on comptime
+forbid syntax -> taut_compiler.loader                             # syntax leaf must not depend on loader
+forbid syntax -> taut_verify_pure                                 # syntax leaf must not depend on verify
+forbid syntax -> taut_compiler.mir                                # syntax leaf must not depend on mir
+forbid syntax -> taut_compiler.lsp                                # syntax leaf must not depend on lsp
+forbid syntax -> taut_modelcheck_pure                             # syntax leaf must not depend on modelcheck
+forbid syntax -> taut_playground_pure                             # syntax leaf must not depend on playground
+forbid syntax -> taut_compiler_driver                             # syntax leaf must not depend on driver
+forbid syntax -> taut_kernel                                      # syntax leaf must not depend on proof kernel
+forbid syntax -> std.os                                           # pure syntax frontend must stay zero-OS
+forbid syntax -> std.net                                          # pure syntax frontend must stay zero-network
+
+# --- Layer 0b: `driver.spec` (pure formal DDC / gate spec leaf) ---
+forbid packages.taut-compiler.driver.spec -> taut_compiler        # formal driver spec leaf must stay zero-internal-dep
+forbid packages.taut-compiler.driver.spec -> taut_comptime_pure   # formal driver spec leaf must stay zero-internal-dep
+forbid packages.taut-compiler.driver.spec -> taut_verify_pure     # formal driver spec leaf must stay zero-internal-dep
+forbid packages.taut-compiler.driver.spec -> taut_modelcheck_pure # formal driver spec leaf must stay zero-internal-dep
+forbid packages.taut-compiler.driver.spec -> taut_playground_pure # formal driver spec leaf must stay zero-internal-dep
+forbid packages.taut-compiler.driver.spec -> taut_kernel          # formal driver spec leaf must stay zero-internal-dep
+forbid packages.taut-compiler.driver.spec -> std.os               # formal driver spec leaf must stay zero-OS
+forbid packages.taut-compiler.driver.spec -> std.net              # formal driver spec leaf must stay zero-network
+
+# --- Layer 1a: `comptime` (-> syntax only) ---
+forbid packages.taut-compiler.comptime -> taut_compiler.loader     # comptime must stay decoupled from loader
+forbid packages.taut-compiler.comptime -> taut_verify_pure         # comptime runs before verify (D-03)
+forbid packages.taut-compiler.comptime -> taut_compiler.verify     # comptime runs before verify (D-03)
+forbid packages.taut-compiler.comptime -> taut_compiler.mir        # comptime runs before MIR lowering
+forbid packages.taut-compiler.comptime -> taut_compiler.lsp        # comptime must not depend on lsp
+forbid packages.taut-compiler.comptime -> taut_modelcheck_pure     # comptime must stay below modelcheck
+forbid packages.taut-compiler.comptime -> taut_playground_pure     # comptime must stay below playground
+forbid packages.taut-compiler.comptime -> taut_compiler_driver     # comptime must stay below driver
+forbid packages.taut-compiler.comptime -> taut_kernel              # comptime must not depend on proof kernel
+forbid packages.taut-compiler.comptime -> std.os                   # pure comptime evaluator must stay zero-OS
+forbid packages.taut-compiler.comptime -> std.net                  # pure comptime evaluator must stay zero-network
+
+forbid comptime -> taut_compiler.loader                            # comptime must stay decoupled from loader
+forbid comptime -> taut_verify_pure                                # comptime runs before verify (D-03)
+forbid comptime -> taut_compiler.mir                               # comptime runs before MIR lowering
+forbid comptime -> taut_compiler_driver                            # comptime must stay below driver
+forbid comptime -> std.os                                          # pure comptime evaluator must stay zero-OS
+
+# --- Layer 1b: `loader` (-> syntax only) ---
+forbid packages.taut-compiler.loader -> taut_comptime_pure         # loader must stay decoupled from comptime
+forbid packages.taut-compiler.loader -> taut_verify_pure           # loader runs before verify
+forbid packages.taut-compiler.loader -> taut_compiler.verify       # loader runs before verify
+forbid packages.taut-compiler.loader -> taut_compiler.mir          # loader must stay decoupled from mir
+forbid packages.taut-compiler.loader -> taut_compiler.lsp          # loader must stay below lsp
+forbid packages.taut-compiler.loader -> taut_modelcheck_pure       # loader must stay below modelcheck
+forbid packages.taut-compiler.loader -> taut_playground_pure       # loader must stay below playground
+forbid packages.taut-compiler.loader -> taut_compiler_driver       # loader must stay below driver
+forbid packages.taut-compiler.loader -> taut_kernel                # loader must not depend on proof kernel
+forbid packages.taut-compiler.loader -> std.os.process             # loader must not spawn subprocesses
+forbid packages.taut-compiler.loader -> std.net                    # loader must not perform network I/O
+
+forbid loader -> taut_comptime_pure                                # loader must stay decoupled from comptime
+forbid loader -> taut_verify_pure                                  # loader runs before verify
+forbid loader -> taut_compiler.mir                                 # loader must stay decoupled from mir
+forbid loader -> taut_compiler.lsp                                 # loader must stay below lsp
+forbid loader -> taut_compiler_driver                              # loader must stay below driver
+
+# --- Layer 1c: `mir` (-> syntax only; HIR hints flow via value DTOs from driver) ---
+forbid packages.taut-compiler.mir -> taut_comptime_pure            # mir must consume post-expansion AST, not comptime
+forbid packages.taut-compiler.mir -> taut_compiler.loader          # mir must stay decoupled from package loader
+forbid packages.taut-compiler.mir -> taut_verify_pure              # mir must stay decoupled from verify internals (D-04)
+forbid packages.taut-compiler.mir -> taut_compiler.verify          # mir must stay decoupled from verify internals (D-04)
+forbid packages.taut-compiler.mir -> taut_compiler.lsp             # mir must not depend on lsp
+forbid packages.taut-compiler.mir -> taut_modelcheck_pure          # mir must not depend on modelcheck
+forbid packages.taut-compiler.mir -> taut_playground_pure          # mir must stay below playground
+forbid packages.taut-compiler.mir -> taut_compiler_driver          # mir must stay below driver
+forbid packages.taut-compiler.mir -> taut_kernel                   # mir must not depend on proof kernel
+forbid packages.taut-compiler.mir -> std.os.process                # mir must not spawn subprocesses
+forbid packages.taut-compiler.mir -> std.net                       # mir must not perform network I/O
+
+forbid mir -> taut_comptime_pure                                   # mir must consume post-expansion AST
+forbid mir -> taut_compiler.loader                                 # mir must stay decoupled from loader
+forbid mir -> taut_verify_pure                                     # mir must stay decoupled from verify internals
+forbid mir -> taut_compiler_driver                                 # mir must stay below driver
+
+# --- Layer 2a: `verify` (-> syntax, taut-kernel only) ---
+forbid packages.taut-compiler.verify -> taut_comptime_pure         # verifier runs strictly post-expansion (D-03)
+forbid packages.taut-compiler.verify -> taut_compiler.comptime     # verifier runs strictly post-expansion (D-03)
+forbid packages.taut-compiler.verify -> taut_compiler.loader       # verifier must stay decoupled from loader
+forbid packages.taut-compiler.verify -> taut_compiler.mir          # verifier must stay below MIR lowering
+forbid packages.taut-compiler.verify -> taut_compiler.lsp          # verifier must stay below lsp
+forbid packages.taut-compiler.verify -> taut_modelcheck_pure       # verifier must stay decoupled from modelcheck
+forbid packages.taut-compiler.verify -> taut_playground_pure       # verifier must stay below playground
+forbid packages.taut-compiler.verify -> taut_compiler_driver       # verifier must stay below driver
+forbid packages.taut-compiler.verify -> taut_compiler.driver       # verifier must stay below driver
+forbid packages.taut-compiler.verify -> taut_pkg                   # verifier must not depend on taut-pkg
+forbid packages.taut-compiler.verify -> std.os.process             # pure verifier must not spawn external processes
+forbid packages.taut-compiler.verify -> std.net                    # pure verifier must not perform network I/O
+
+forbid verify -> taut_comptime_pure                                # verifier runs strictly post-expansion (D-03)
+forbid verify -> taut_compiler.loader                              # verifier must stay decoupled from loader
+forbid verify -> taut_compiler.mir                                 # verifier must stay below MIR lowering
+forbid verify -> taut_compiler.lsp                                 # verifier must stay below lsp
+forbid verify -> taut_playground_pure                              # verifier must stay below playground
+forbid verify -> taut_compiler_driver                              # verifier must stay below driver
+forbid verify -> std.os.process                                    # pure verifier must not spawn external processes
+forbid verify -> std.net                                           # pure verifier must not perform network I/O
+
+# --- Layer 2b: `modelcheck` (-> syntax, comptime only) ---
+forbid packages.taut-compiler.modelcheck -> taut_compiler.loader   # modelcheck must stay decoupled from loader
+forbid packages.taut-compiler.modelcheck -> taut_verify_pure       # modelcheck must stay decoupled from verify
+forbid packages.taut-compiler.modelcheck -> taut_compiler.mir      # modelcheck must stay decoupled from mir
+forbid packages.taut-compiler.modelcheck -> taut_compiler.lsp      # modelcheck must stay decoupled from lsp
+forbid packages.taut-compiler.modelcheck -> taut_playground_pure   # modelcheck must stay below playground
+forbid packages.taut-compiler.modelcheck -> taut_compiler_driver   # modelcheck must stay below driver
+forbid packages.taut-compiler.modelcheck -> std.os.process         # modelcheck must not spawn subprocesses
+forbid packages.taut-compiler.modelcheck -> std.net                # modelcheck must not perform network I/O
+
+# --- Layer 2c: `lsp` (-> syntax, loader only) ---
+forbid packages.taut-compiler.lsp -> taut_comptime_pure            # lsp must stay decoupled from comptime
+forbid packages.taut-compiler.lsp -> taut_compiler.mir             # lsp must stay decoupled from mir
+forbid packages.taut-compiler.lsp -> taut_modelcheck_pure          # lsp must stay decoupled from modelcheck
+forbid packages.taut-compiler.lsp -> taut_playground_pure          # lsp must stay decoupled from playground
+forbid packages.taut-compiler.lsp -> taut_compiler_driver          # lsp must stay below driver
+forbid packages.taut-compiler.lsp -> std.os.process                # lsp must not spawn subprocesses
+forbid packages.taut-compiler.lsp -> std.net                       # lsp must not perform network I/O
+
+# --- Layer 3a: `playground` (Wasm32 browser compiler -> syntax, verify, mir, kernel only) ---
+forbid packages.taut-compiler.playground -> taut_compiler.loader   # Wasm32 playground must stay zero-filesystem loader
+forbid packages.taut-compiler.playground -> taut_compiler.lsp      # Wasm32 playground must stay decoupled from lsp
+forbid packages.taut-compiler.playground -> taut_compiler_driver   # Wasm32 playground must stay below host driver
+forbid packages.taut-compiler.playground -> taut_pkg               # Wasm32 playground must stay below host pkg manager
+forbid packages.taut-compiler.playground -> std.os                 # Wasm32 playground must stay zero-OS
+forbid packages.taut-compiler.playground -> std.net                # Wasm32 playground must stay zero-network
+
+# --- Layer 3b: `driver` (CLI orchestration -> never depends on playground or Tier-2 domain frameworks) ---
+forbid packages.taut-compiler.driver -> taut_playground_pure       # host driver must not depend on Wasm playground
+forbid packages.taut-compiler.driver -> taut_compiler.playground   # host driver must not depend on Wasm playground
+forbid packages.taut-compiler.driver -> taut_gpu                   # compiler driver must not depend on Tier-2 GPU
+forbid packages.taut-compiler.driver -> taut_nn                    # compiler driver must not depend on Tier-2 NN
+forbid packages.taut-compiler.driver -> taut_ai                    # compiler driver must not depend on Tier-2 AI
+forbid packages.taut-compiler.driver -> taut_db                    # compiler driver must not depend on Tier-2 DB
+forbid packages.taut-compiler.driver -> taut_web                   # compiler driver must not depend on Tier-2 Web
+forbid packages.taut-compiler.driver -> taut_ui                    # compiler driver must not depend on Tier-2 UI
+forbid packages.taut-compiler.driver -> taut_desktop               # compiler driver must not depend on Tier-2 Desktop
+forbid packages.taut-compiler.driver -> taut_game                  # compiler driver must not depend on Tier-2 Game
+forbid packages.taut-compiler.driver -> taut_objc                  # compiler driver must not depend on Tier-2 ObjC
+forbid packages.taut-compiler.driver -> taut_python                # compiler driver must not depend on Tier-2 Python
+
+# ===========================================================================
+# Layer 4: Tier-2 Domain & Tool Packages (`packages/taut-*`)
+# ===========================================================================
+
+# `taut-pkg` (api -> syntax only; no upward compiler or domain framework edges)
+forbid packages.taut-pkg -> taut_verify_pure       # taut-pkg must stay decoupled from compiler verifier
+forbid packages.taut-pkg -> taut_compiler.mir      # taut-pkg must stay decoupled from MIR
+forbid packages.taut-pkg -> taut_compiler_driver   # taut-pkg must stay below compiler driver
+forbid packages.taut-pkg -> taut_ai                # taut-pkg must not depend on domain frameworks
+forbid packages.taut-pkg -> taut_gpu               # taut-pkg must not depend on domain frameworks
+forbid packages.taut-pkg -> taut_web               # taut-pkg must not depend on domain frameworks
+forbid packages.taut-pkg -> taut_db                # taut-pkg must not depend on domain frameworks
+forbid packages.taut-pkg -> taut_ui                # taut-pkg must not depend on domain frameworks
+
+# GPU -> NN -> AI strict vertical stack (`taut-gpu` < `taut-nn` < `taut-ai`)
+forbid packages.taut-gpu -> taut_nn                # GPU HAL must stay zero-NN / zero-AI (AGENTS.md §3)
+forbid packages.taut-gpu -> taut_ai                # GPU HAL must stay zero-AI (AGENTS.md §3)
+forbid packages.taut-gpu -> taut_game              # GPU HAL must stay below taut-game
+forbid packages.taut-gpu -> taut_ui                # GPU HAL must stay decoupled from taut-ui
+forbid packages.taut-gpu -> taut_desktop           # GPU HAL must stay decoupled from taut-desktop
+forbid packages.taut-gpu -> taut_web               # GPU HAL must stay decoupled from taut-web
+forbid packages.taut-gpu -> taut_db                # GPU HAL must stay decoupled from taut-db
+forbid packages.taut-gpu -> taut_compiler          # GPU HAL must stay decoupled from compiler
+forbid packages.taut-gpu -> taut_compiler_driver   # GPU HAL must stay decoupled from compiler driver
+
+forbid packages.taut-nn -> taut_ai                 # taut-nn must stay below taut-ai (GGUF single source of truth)
+forbid packages.taut-nn -> taut_game               # taut-nn must stay below taut-game
+forbid packages.taut-nn -> taut_ui                 # taut-nn must stay decoupled from taut-ui
+forbid packages.taut-nn -> taut_desktop            # taut-nn must stay decoupled from taut-desktop
+forbid packages.taut-nn -> taut_web                # taut-nn must stay decoupled from taut-web
+forbid packages.taut-nn -> taut_db                 # taut-nn must stay decoupled from taut-db
+forbid packages.taut-nn -> taut_compiler           # taut-nn must stay decoupled from compiler
+forbid packages.taut-nn -> taut_compiler_driver    # taut-nn must stay decoupled from compiler driver
+
+forbid packages.taut-ai -> taut_compiler           # taut-ai must stay decoupled from compiler
+forbid packages.taut-ai -> taut_compiler_driver    # taut-ai must stay decoupled from compiler driver
+forbid packages.taut-ai -> taut_web                # taut-ai must stay decoupled from taut-web
+forbid packages.taut-ai -> taut_db                 # taut-ai must stay decoupled from taut-db
+forbid packages.taut-ai -> taut_ui                 # taut-ai must stay decoupled from taut-ui
+forbid packages.taut-ai -> taut_desktop            # taut-ai must stay decoupled from taut-desktop
+forbid packages.taut-ai -> taut_game               # taut-ai must stay decoupled from taut-game
+forbid packages.taut-ai.bpe -> taut_ai.gguf        # bpe tokenizer stays below gguf loader
+forbid packages.taut-ai.bpe -> taut_ai.llm         # bpe tokenizer stays below llm runtime
+forbid packages.taut-ai.gguf -> taut_ai.llm        # gguf loader stays below llm runtime
+forbid packages.taut-ai.gguf -> taut_ai.hal        # gguf loader stays below ai HAL
+forbid packages.taut-ai.kernels -> taut_ai.hal     # ai kernels stay below ai HAL
+forbid packages.taut-ai.kernels -> taut_ai.llm     # ai kernels stay below llm runtime
+forbid packages.taut-ai.hal -> taut_ai.llm         # ai HAL stays below llm runtime
+forbid packages.taut-ai.llm -> taut_ai.cli         # llm runtime stays below CLI
+forbid packages.taut-ai.llm -> taut_ai.server      # llm runtime stays below HTTP server
+
+# DB -> Web strict vertical stack (`taut-db` < `taut-web`)
+forbid packages.taut-db -> taut_web                # taut-db must stay below taut-web
+forbid packages.taut-db -> taut_ui                 # taut-db must stay decoupled from taut-ui
+forbid packages.taut-db -> taut_desktop            # taut-db must stay decoupled from taut-desktop
+forbid packages.taut-db -> taut_ai                 # taut-db must stay decoupled from taut-ai
+forbid packages.taut-db -> taut_nn                 # taut-db must stay decoupled from taut-nn
+forbid packages.taut-db -> taut_gpu                # taut-db must stay decoupled from taut-gpu
+forbid packages.taut-db -> taut_compiler           # taut-db must stay decoupled from compiler
+forbid packages.taut-db -> taut_compiler_driver    # taut-db must stay decoupled from compiler driver
+
+forbid packages.taut-web -> taut_ui                # taut-web must stay decoupled from taut-ui
+forbid packages.taut-web -> taut_desktop           # taut-web must stay decoupled from taut-desktop
+forbid packages.taut-web -> taut_game              # taut-web must stay decoupled from taut-game
+forbid packages.taut-web -> taut_ai                # taut-web must stay decoupled from taut-ai
+forbid packages.taut-web -> taut_nn                # taut-web must stay decoupled from taut-nn
+forbid packages.taut-web -> taut_gpu               # taut-web must stay decoupled from taut-gpu
+forbid packages.taut-web -> taut_compiler          # taut-web must stay decoupled from compiler
+forbid packages.taut-web -> taut_compiler_driver   # taut-web must stay decoupled from compiler driver
+
+# UI -> Desktop strict vertical stack (`taut-ui` < `taut-desktop`)
+forbid packages.taut-ui -> taut_desktop            # taut-ui must stay below taut-desktop
+forbid packages.taut-ui -> taut_game               # taut-ui must stay decoupled from taut-game
+forbid packages.taut-ui -> taut_ai                 # taut-ui must stay decoupled from taut-ai
+forbid packages.taut-ui -> taut_web                # taut-ui must stay decoupled from taut-web
+forbid packages.taut-ui -> taut_db                 # taut-ui must stay decoupled from taut-db
+forbid packages.taut-ui -> taut_compiler           # taut-ui must stay decoupled from compiler
+forbid packages.taut-ui -> taut_compiler_driver    # taut-ui must stay decoupled from compiler driver
+forbid packages.taut-ui.vdom -> taut_ui.layout     # vdom leaf stays below layout
+forbid packages.taut-ui.vdom -> taut_ui.scene      # vdom leaf stays below scene
+forbid packages.taut-ui.vdom -> taut_ui.font_raster # vdom leaf stays below font_raster
+forbid packages.taut-ui.layout -> taut_ui.scene    # layout stays below scene
+forbid packages.taut-ui.layout -> taut_ui.gpui_app # layout stays below gpui_app
+forbid packages.taut-ui.scene -> taut_ui.font_raster # scene stays below font_raster
+
+forbid packages.taut-desktop -> taut_game          # taut-desktop must stay decoupled from taut-game
+forbid packages.taut-desktop -> taut_ai            # taut-desktop must stay decoupled from taut-ai
+forbid packages.taut-desktop -> taut_web           # taut-desktop must stay decoupled from taut-web
+forbid packages.taut-desktop -> taut_db            # taut-desktop must stay decoupled from taut-db
+forbid packages.taut-desktop -> taut_compiler      # taut-desktop must stay decoupled from compiler
+forbid packages.taut-desktop -> taut_compiler_driver # taut-desktop must stay decoupled from compiler driver
+
+# Isolated Tier-2 tools & interop packages
+forbid packages.taut-game -> taut_desktop          # taut-game must stay decoupled from taut-desktop
+forbid packages.taut-game -> taut_ai               # taut-game must stay decoupled from taut-ai
+forbid packages.taut-game -> taut_web              # taut-game must stay decoupled from taut-web
+forbid packages.taut-game -> taut_db               # taut-game must stay decoupled from taut-db
+forbid packages.taut-game -> taut_compiler_driver  # taut-game must stay decoupled from compiler driver
+
+forbid packages.taut-wasm -> taut_compiler_driver  # standalone wasm backend must not depend on compiler driver
+forbid packages.taut-polyglot -> taut_compiler_driver # polyglot tool must not depend on compiler driver
+forbid packages.taut-evolve -> taut_compiler_driver # evolve tool must not depend on compiler driver
+forbid packages.taut-objc -> taut_compiler_driver  # objc bridge must not depend on compiler driver
+forbid packages.taut-bindgen -> taut_compiler_driver # bindgen tool must not depend on compiler driver
+forbid packages.taut-math-proofs -> taut_compiler_driver # math proofs must not depend on compiler driver
+forbid packages.taut-python -> taut_compiler_driver # python bridge must not depend on compiler driver

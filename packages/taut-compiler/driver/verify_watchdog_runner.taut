@@ -1,0 +1,114 @@
+// packages/taut-compiler/driver/verify_watchdog_runner.taut
+// Host OS/time/process integration bridge for Pure-Taut `taut_verify_pure.VerifyWatchdog` (`ARCH-1B`).
+// Keeps `packages/taut-compiler/verify/verify_watchdog.taut` 100% pure & self-hostable while providing:
+//   - Lazy `z3 --version` banner detection (ZERO subprocess spawn on fast L0-clean functions)
+//   - Flushed stderr progress heartbeats during long verification runs
+//   - Driver `CompileOptions` -> `VerifyWatchdogConfig` mapping.
+
+import std.os.io
+import std.os.process
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub record VerifyWatchdogRunner {}
+
+impl VerifyWatchdogRunner {
+    /// Translates CLI `CompileOptions` into a pure `VerifyWatchdogConfig`.
+    pub pure fn config_from_opts(opts CompileOptions) tv.VerifyWatchdogConfig {
+        tv.VerifyWatchdogConfig.default()
+        .with_soft_budget_ms(opts.verify_timeout_ms)
+        .with_slow_fn_ms(opts.slow_fn_ms)
+        .with_heartbeat_ms(opts.watchdog_heartbeat_ms)
+        .with_z3_rlimit(opts.z3_rlimit)
+        .with_enabled(opts.watchdog_enabled)
+    }
+
+    /// Counts non-ghost, non-proof, non-test function bodies in `parsed` for heartbeat progress totals.
+    pub pure fn count_verifiable_fns(parsed syntax.ParseOutput) Int {
+        var total = 0
+        var di = 0
+        while di < len(parsed.program.decls) {
+            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && len(d.body) > 0
+                        && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test") {
+                        total = d_inc(total)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && len(md.body) > 0
+                                        && !md.is_ghost && !md.is_proof && !tv.attrs_has(md.attrs, "test") {
+                                        total = d_inc(total)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        total
+    }
+
+    /// Creates a `VerifyWatchdog` preconfigured from `opts` and planned function count.
+    pub pure fn new_watchdog(opts CompileOptions, parsed syntax.ParseOutput) tv.VerifyWatchdog {
+        let cfg = VerifyWatchdogRunner.config_from_opts(opts)
+        var wd = tv.VerifyWatchdog.new(cfg)
+        if cfg.enabled {
+            wd.with_planned_fns(VerifyWatchdogRunner.count_verifiable_fns(parsed))
+        }
+        wd
+    }
+
+    /// Lazily probes `z3 --version` on the host PATH. Never fails the build if `z3` is absent.
+    pub fn probe_z3_version() tv.Z3VersionInfo {
+        let res = process.Process.spawn_capture("z3", ["--version"])
+        if !res.is_ok() {
+            return tv.Z3VersionInfo.unknown()
+        }
+        let combined = if !res.stdout.trim().is_empty() { res.stdout } else { res.stderr }
+        tv.Z3VersionInfo.parse(combined)
+    }
+
+    /// Emits a flushed stderr progress heartbeat when `total_elapsed_ms >= next_heartbeat_ms`.
+    pub fn emit_heartbeat_if_due(
+        inout wd tv.VerifyWatchdog,
+        total_elapsed_ms Int,
+        current_fn Text,
+        suppress_stderr Bool
+    ) {
+        match wd.poll_heartbeat(total_elapsed_ms, current_fn) {
+            Some(line) => {
+                if !suppress_stderr {
+                    io.eprintln(line)
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Finalizes watchdog telemetry at the end of a verification run.
+    /// Probes `z3 --version` strictly lazily (only when SMT activity occurred or `--z3-rlimit` is set).
+    pub fn finalize_report(
+        inout wd tv.VerifyWatchdog,
+        total_elapsed_ms Int,
+        opts CompileOptions
+    ) Text {
+        if !wd.config.enabled {
+            return ""
+        }
+        if total_elapsed_ms > wd.total_elapsed_ms.raw() {
+            wd.total_elapsed_ms = tv.WatchdogMs.from(total_elapsed_ms)
+        }
+        if !wd.z3_version.parsed_ok && (wd.total_smt_activity() > 0 || opts.z3_rlimit > 0) {
+            wd.set_z3_version(VerifyWatchdogRunner.probe_z3_version())
+        }
+        wd.format_advisory_report(10)
+    }
+}

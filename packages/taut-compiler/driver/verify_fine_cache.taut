@@ -28,13 +28,16 @@ pub record FnModuleBinding {
 }
 
 pub record VerifyFineCacheStats {
-    pub is_target_dependent Bool
-    pub target_key          Text
-    pub pkg_tautmeta_hit    Bool
-    pub fn_cache_hits       Int
-    pub fn_cache_misses     Int
-    pub corrupt_rejects     Int
-    pub fns_verified        Int
+    pub is_target_dependent      Bool
+    pub target_key               Text
+    pub pkg_tautmeta_hit         Bool
+    pub fn_cache_hits            Int
+    pub fn_cache_misses          Int
+    pub corrupt_rejects          Int
+    pub fns_verified             Int
+    pub watchdog_budget_exceeded Bool
+    pub watchdog_flagged_fns     Int
+    pub watchdog_advisory        Text
 }
 
 impl VerifyFineCacheStats {
@@ -47,6 +50,9 @@ impl VerifyFineCacheStats {
             fn_cache_misses = 0
             corrupt_rejects = 0
             fns_verified = 0
+            watchdog_budget_exceeded = false
+            watchdog_flagged_fns = 0
+            watchdog_advisory = ""
         }
     }
 
@@ -60,6 +66,15 @@ impl VerifyFineCacheStats {
         self.fn_cache_misses = d_add(self.fn_cache_misses, other.fn_cache_misses)
         self.corrupt_rejects = d_add(self.corrupt_rejects, other.corrupt_rejects)
         self.fns_verified = d_add(self.fns_verified, other.fns_verified)
+        self.watchdog_budget_exceeded = self.watchdog_budget_exceeded || other.watchdog_budget_exceeded
+        self.watchdog_flagged_fns = d_add(self.watchdog_flagged_fns, other.watchdog_flagged_fns)
+        if !other.watchdog_advisory.is_empty() {
+            self.watchdog_advisory = if self.watchdog_advisory.is_empty() {
+                other.watchdog_advisory
+            } else {
+                self.watchdog_advisory ++ "\n" ++ other.watchdog_advisory
+            }
+        }
     }
 }
 
@@ -765,8 +780,8 @@ impl VerifyFineCache {
         var stats = VerifyFineCacheStats.empty(tdep.is_target_dependent, target_key)
         var prof = VerifyProfileReport.empty(target_path, target_key, tdep.is_target_dependent)
 
-        // Zero-overhead fast path when BOTH disk cache and profiling are disabled!
-        if cache_dir.is_empty() && !want_profile {
+        // Zero-overhead fast path when disk cache, profiling, AND watchdog are all disabled!
+        if cache_dir.is_empty() && !want_profile && !opts.watchdog_enabled {
             let rep = tv.PureVerifier.check_parsed_with_options(
                 parsed,
                 exp_src,
@@ -777,11 +792,15 @@ impl VerifyFineCache {
             return (rep, stats, prof)
         }
 
-        let ext_dep_sha = CacheDepHasher.compute_transitive_dep_digest(
-            target_path, raw_src, opts.std_override, opts.view_iface_path
-        )
-        let embed_sha = VerifyFineCache.embed_lens_digest(embeds)
-        let exp_src_sha = crypto.crypto_sha256_hex(exp_src)
+        let ext_dep_sha = if !cache_dir.is_empty() {
+            CacheDepHasher.compute_transitive_dep_digest(
+                target_path, raw_src, opts.std_override, opts.view_iface_path
+            )
+        } else {
+            ""
+        }
+        let embed_sha = if !cache_dir.is_empty() { VerifyFineCache.embed_lens_digest(embeds) } else { "" }
+        let exp_src_sha = if !cache_dir.is_empty() { crypto.crypto_sha256_hex(exp_src) } else { "" }
         let req_ptr_bits = mir.MirType.target_ptr_bits(opts.target_override)
         // Target-agnostic packages verify under universal 64-bit allocation cap (2^48 >= 2^28-1).
         let eff_ptr_bits = if !tdep.is_target_dependent { 64 } else { req_ptr_bits }
@@ -793,9 +812,13 @@ impl VerifyFineCache {
 
         // Tier 1: Package-level `.tautmeta` cache fast-path (reuses cross-target verification with 0 re-verify!)
         let tautmeta_dir = if !cache_dir.is_empty() { loader.PathUtil.join(cache_dir, "tautmeta") } else { "" }
-        let pkg_key = VerifyFineCache.pkg_tautmeta_key(
-            target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha, exp_src_sha
-        )
+        let pkg_key = if !tautmeta_dir.is_empty() {
+            VerifyFineCache.pkg_tautmeta_key(
+                target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha, exp_src_sha
+            )
+        } else {
+            ""
+        }
         if !tautmeta_dir.is_empty() {
             let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
             if fs.is_file(tm_fp) {
@@ -835,22 +858,22 @@ impl VerifyFineCache {
             }
         }
 
-        // Tier 2: Fine-grained per-function interface dependency cache + optional profiling
+        // Tier 2: Fine-grained per-function interface dependency cache + optional profiling + default-ON watchdog
         let fns_dir = if !cache_dir.is_empty() { loader.PathUtil.join(cache_dir, "fns") } else { "" }
         let (rep_t2, all_seeds, all_mods) = VerifyFineCache.run_tier2_incremental(
-            parsed, exp_src, vopts, target_key, opts.strict_overflow, opts.max_z3_per_fn,
+            parsed, exp_src, vopts, target_key, opts,
             ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, stats, prof
         )
 
         // 32-bit soundness fallback: if a target-agnostic package failed ONLY because of 64-bit
         // allocation bounds on a 32-bit target, retry under exact 32-bit target WITHOUT writing `target=any`.
-        if !rep_t2.ok && !tdep.is_target_dependent && req_ptr_bits == 32 {
+        if !rep_t2.ok && !stats.watchdog_budget_exceeded && !tdep.is_target_dependent && req_ptr_bits == 32 {
             let exact_tk = tv.TargetDepAnalyzer.canonical_target_key(true, opts.target_override)
             let vopts32 = vopts.with_ptr_width_bits(32)
             var stats32 = VerifyFineCacheStats.empty(true, exact_tk)
             var prof32 = VerifyProfileReport.empty(target_path, exact_tk, true)
             let (rep32, _, _) = VerifyFineCache.run_tier2_incremental(
-                parsed, exp_src, vopts32, exact_tk, opts.strict_overflow, opts.max_z3_per_fn,
+                parsed, exp_src, vopts32, exact_tk, opts,
                 ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, stats32, prof32
             )
             return (rep32, stats32, prof32)
@@ -880,8 +903,7 @@ impl VerifyFineCache {
         exp_src Text,
         vopts tv.VerifyOptions,
         target_key Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
+        opts CompileOptions,
         ext_dep_sha Text,
         embed_sha Text,
         fns_dir Text,
@@ -892,34 +914,51 @@ impl VerifyFineCache {
         inout prof VerifyProfileReport
     ) (tv.VerifyReport, List[tv.CachedFnProofSeed], List[Text]) {
         var sess = tv.PureVerifier.begin_incremental(parsed, exp_src, vopts, [], [])
-        let dep_graph = tv.FnDepAnalyzer.build(parsed, exp_src, sess.hir.frames)
-        let htbl = VerifyFineCache.build_hashed_dep_table(dep_graph)
+        let dep_graph = if !fns_dir.is_empty() {
+            tv.FnDepAnalyzer.build(parsed, exp_src, sess.hir.frames)
+        } else {
+            tv.ProgramDepGraph.empty()
+        }
+        let htbl = if !fns_dir.is_empty() {
+            VerifyFineCache.build_hashed_dep_table(dep_graph)
+        } else {
+            HashedDepTable {
+                fn_names = []
+                fn_iface_shas = []
+                fn_body_shas = []
+                fn_cone_shas = []
+                type_names = []
+                type_shas = []
+                all_ifaces_sha = ""
+            }
+        }
+        var wd = VerifyWatchdogRunner.new_watchdog(opts, parsed)
+        let run_t0 = time.Instant.now()
         var saved_seeds List[tv.CachedFnProofSeed] = []
         var saved_mods List[Text] = []
         var fns_dir_ready = false
 
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < len(parsed.program.decls) && !wd.budget_tripped {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         VerifyFineCache.process_one_fn(
-                            parsed.arena, "", d, dep_graph, htbl, target_key,
-                            strict_overflow, max_z3_per_fn, ext_dep_sha, embed_sha,
-                            fns_dir, fns_dir_ready, fn_mod_map, default_module, want_profile,
-                            sess, stats, prof, saved_seeds, saved_mods
+                            parsed.arena, "", d, dep_graph, htbl, target_key, opts,
+                            ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map, default_module,
+                            want_profile, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods
                         )
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < len(d.methods) && !wd.budget_tripped {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                         VerifyFineCache.process_one_fn(
-                                            parsed.arena, d.name, md, dep_graph, htbl, target_key,
-                                            strict_overflow, max_z3_per_fn, ext_dep_sha, embed_sha,
-                                            fns_dir, fns_dir_ready, fn_mod_map, default_module, want_profile,
-                                            sess, stats, prof, saved_seeds, saved_mods
+                                            parsed.arena, d.name, md, dep_graph, htbl, target_key, opts,
+                                            ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map,
+                                            default_module, want_profile, run_t0, wd, sess, stats, prof,
+                                            saved_seeds, saved_mods
                                         )
                                     }
                                 }
@@ -933,7 +972,24 @@ impl VerifyFineCache {
             }
             di = d_inc(di)
         }
+        if wd.budget_tripped {
+            sess.l0.diagnostics.push(tv.Diag {
+                    code = tv.DiagCode.E0796
+                    message = "VerifyWatchdogTimeout: verification exceeded soft budget --verify-timeout="
+                    ++ text.from_int(wd.config.soft_budget_ms.raw()) ++ "ms (elapsed="
+                    ++ text.from_int(wd.total_elapsed_ms.raw()) ++ "ms at `" ++ wd.budget_trip_fn ++ "`)"
+                    hint = "split slow functions, add loop invariants, pass `--z3-rlimit <N>` or raise `--verify-timeout`"
+                    line = 1
+                    col = 1
+            })
+        }
         let rep = tv.PureVerifier.finish_incremental(parsed, exp_src, [], sess)
+        if wd.config.enabled {
+            let end_ms = run_t0.elapsed_ns() / 1000000
+            stats.watchdog_advisory = VerifyWatchdogRunner.finalize_report(wd, end_ms, opts)
+            stats.watchdog_budget_exceeded = wd.budget_tripped
+            stats.watchdog_flagged_fns = wd.flagged_count()
+        }
         prof.cache_hits = stats.fn_cache_hits
         prof.cache_misses = stats.fn_cache_misses
         prof.corrupt_rejects = stats.corrupt_rejects
@@ -947,8 +1003,7 @@ impl VerifyFineCache {
         dep_graph tv.ProgramDepGraph,
         htbl HashedDepTable,
         target_key Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
+        opts CompileOptions,
         ext_dep_sha Text,
         embed_sha Text,
         fns_dir Text,
@@ -956,6 +1011,8 @@ impl VerifyFineCache {
         fn_mod_map List[FnModuleBinding],
         default_module Text,
         want_profile Bool,
+        run_t0 time.Instant,
+        inout wd tv.VerifyWatchdog,
         inout sess tv.IncrVerifySession,
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport,
@@ -964,7 +1021,15 @@ impl VerifyFineCache {
     ) {
         let qn = if self_ty.is_empty() { d.name } else { self_ty ++ "." ++ d.name }
         let mod_name = VerifyFineCache.lookup_module_for_fn(fn_mod_map, qn, default_module)
-        let fidx = VerifyFineCache.find_text_idx(htbl.fn_names, qn)
+        let counted_fn = len(d.body) > 0 && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
+        if wd.config.enabled && counted_fn {
+            let pre_ms = run_t0.elapsed_ns() / 1000000
+            VerifyWatchdogRunner.emit_heartbeat_if_due(wd, pre_ms, qn, opts.ai_json)
+            if wd.check_soft_budget(pre_ms, qn) {
+                return
+            }
+        }
+        let fidx = if !fns_dir.is_empty() { VerifyFineCache.find_text_idx(htbl.fn_names, qn) } else { -1 }
         let can_cache = !fns_dir.is_empty() && fidx >= 0 && fidx < len(dep_graph.fn_metas)
             && fidx < len(htbl.fn_iface_shas) && fidx < len(htbl.fn_cone_shas)
             && fidx < len(htbl.fn_body_shas)
@@ -972,7 +1037,13 @@ impl VerifyFineCache {
         let has_ens = if fidx >= 0 && fidx < len(dep_graph.fn_metas) {
             dep_graph.fn_metas[fidx].has_ensures
         } else {
-            false
+            var ci = 0
+            var found_ens = false
+            while ci < len(d.clause_kinds) {
+                if d.clause_kinds[ci] == "ensures" { found_ens = true }
+                ci = d_inc(ci)
+            }
+            found_ens
         }
 
         var fkey = ""
@@ -983,7 +1054,7 @@ impl VerifyFineCache {
             iface_sha = htbl.fn_iface_shas[fidx]
             cone_sha = htbl.fn_cone_shas[fidx]
             fkey = VerifyFineCache.fn_cache_key(
-                target_key, strict_overflow, max_z3_per_fn, ext_dep_sha, embed_sha,
+                target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha,
                 qn, htbl.fn_body_shas[fidx], cone_sha
             )
             let fp = loader.PathUtil.join(fns_dir, fkey ++ ".json")
@@ -1000,6 +1071,9 @@ impl VerifyFineCache {
                                 None => 0
                             }
                             stats.fn_cache_hits = d_inc(stats.fn_cache_hits)
+                            if wd.config.enabled && counted_fn {
+                                wd.fns_completed = tv.v_inc(wd.fns_completed)
+                            }
                             saved_seeds.push(seed)
                             saved_mods.push(mod_name)
                             if want_profile {
@@ -1029,14 +1103,15 @@ impl VerifyFineCache {
 
         // Cache miss (or uncacheable): verify function live!
         let m_before = len(sess.l0.fn_metrics)
-        let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
+        let unsup_before = sess.l0.clauses_unsupported
+        let need_clock = want_profile || (wd.config.enabled && counted_fn)
+        let t0_opt Option[time.Instant] = if need_clock { Some(time.Instant.now()) } else { None }
         let seed_opt = sess.l0.verify_single_fn_incremental(arena, self_ty, d, sess.types_idx, has_ens)
         let us = match t0_opt {
             Some(t0) => t0.elapsed_ns() / 1000
             None => 0
         }
 
-        let counted_fn = len(d.body) > 0 && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
         if counted_fn {
             stats.fn_cache_misses = d_inc(stats.fn_cache_misses)
             stats.fns_verified = d_inc(stats.fns_verified)
@@ -1064,15 +1139,34 @@ impl VerifyFineCache {
             }
             None => {}
         }
-        if want_profile && counted_fn {
-            var fn_l0 = 0
-            var fn_z3 = 0
-            let lidx = d_dec(len(sess.l0.fn_metrics))
-            if len(sess.l0.fn_metrics) > m_before && lidx < len(sess.l0.fn_metrics) {
-                let last_m = sess.l0.fn_metrics[lidx]
-                fn_l0 = last_m.l0_proved
-                fn_z3 = last_m.l1_z3_queries
+        var fn_l0 = 0
+        var fn_z3 = 0
+        let lidx = d_dec(len(sess.l0.fn_metrics))
+        if len(sess.l0.fn_metrics) > m_before && lidx < len(sess.l0.fn_metrics) {
+            let last_m = sess.l0.fn_metrics[lidx]
+            fn_l0 = last_m.l0_proved
+            fn_z3 = last_m.l1_z3_queries
+        }
+        if wd.config.enabled && counted_fn {
+            let fn_ms = us / 1000
+            let fn_unsup = if sess.l0.clauses_unsupported > unsup_before {
+                sess.l0.clauses_unsupported - unsup_before
+            } else {
+                0
             }
+            let post_ms = run_t0.elapsed_ns() / 1000000
+            let slow_or_smt = (wd.config.slow_fn_ms.raw() > 0 && fn_ms >= wd.config.slow_fn_ms.raw())
+                || fn_z3 > 0 || fn_unsup > 0 || wd.budget_exceeded(post_ms)
+            if slow_or_smt {
+                let ast_m = tv.WatchdogAstMetrics.inspect_fn_decl(arena, d)
+                wd.observe_fn(qn, mod_name, fn_ms, ast_m, fn_z3, fn_unsup, false)
+            } else {
+                wd.fns_completed = tv.v_inc(wd.fns_completed)
+            }
+            VerifyWatchdogRunner.emit_heartbeat_if_due(wd, post_ms, qn, opts.ai_json)
+            discard wd.check_soft_budget(post_ms, qn)
+        }
+        if want_profile && counted_fn {
             prof.total_us = d_add(prof.total_us, us)
             prof.entries.push(FnProfileEntry {
                     fn_name = qn
@@ -1147,15 +1241,21 @@ impl VerifyFineCache {
         base.files_checked = bp.files_bundled
         base.modules_loaded = bp.modules_loaded
         if !base.ok {
-            return (base, None, "", stats, prof)
+            return (base, None, stats.watchdog_advisory, stats, prof)
         }
         let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
         if eff_policy == CoveragePolicy.UnprovedOptOut {
             let stamp = ReceiptCoverageStamp.unproved()
+            let uw = ProofCoverageReporter.format_unproved_warning(path)
+            let full_uw = if stats.watchdog_advisory.is_empty() {
+                uw
+            } else {
+                uw ++ "\n" ++ stats.watchdog_advisory
+            }
             return (
                 ReceiptCoverageStamp.attach_to_summary(base, stamp),
                 None,
-                ProofCoverageReporter.format_unproved_warning(path),
+                full_uw,
                 stats,
                 prof
             )
@@ -1163,13 +1263,22 @@ impl VerifyFineCache {
         let cov = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
         let stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
         if eff_policy == CoveragePolicy.FullRequired && !cov.full_coverage_ok {
-            return (ReceiptCoverageStamp.fail_summary_for_coverage(base, path, cov, stamp), Some(cov), "", stats, prof)
+            return (
+                ReceiptCoverageStamp.fail_summary_for_coverage(base, path, cov, stamp),
+                Some(cov),
+                stats.watchdog_advisory,
+                stats,
+                prof
+            )
         }
         var warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
         var wi = 0
         while wi < len(rep.warnings) {
             warn = if warn.is_empty() { rep.warnings[wi] } else { warn ++ "\n" ++ rep.warnings[wi] }
             wi = d_inc(wi)
+        }
+        if !stats.watchdog_advisory.is_empty() {
+            warn = if warn.is_empty() { stats.watchdog_advisory } else { warn ++ "\n" ++ stats.watchdog_advisory }
         }
         (ReceiptCoverageStamp.attach_to_summary(base, stamp), Some(cov), warn, stats, prof)
     }
