@@ -712,15 +712,18 @@ impl AstLowerer {
             }
         }
         match self.try_lower_bitfield_lit(rname, e, depth)? { Some(v) => { return Ok(v) }, None => {} }
-        var vals List[MirValId] = []
+        let has_base = e.rhs.is_some()
+        let base_v = if has_base { self.lower_expr(e.rhs, mir_inc(depth))? } else { MirValId.none() }
+        var raw_vals List[MirValId] = []
         var i = 0
         while i < len(e.args) {
             match self.lower_expr(e.args[i], mir_inc(depth)) {
-                Ok(v) => { vals.push(v) }
+                Ok(v) => { raw_vals.push(v) }
                 Err(err) => { return Err(err) }
             }
             i = mir_inc(i)
         }
+        let vals = self.reorder_record_lit_fields(rname, e.arg_names, raw_vals, has_base, base_v)?
         let rty = self.resolve_type_name(rname, 0)
         let dst = self.fresh_val(rty)
         var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, rty)

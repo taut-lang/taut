@@ -1331,4 +1331,74 @@ impl AstLowerer {
         let exp = self.emit_const_int(info.modulus - 2)
         self.emit_mod_pow(a, exp, info)
     }
+
+    /// Reorders evaluated record-literal field values (`raw_vals`, aligned with `arg_names`) into the
+    /// canonical declared field slot order of `MirRecordDef`, filling omitted fields from `base_v` when
+    /// `has_base` is true (`Rec { ..base, f = v }`). Fails closed on unknown or missing fields.
+    pure fn reorder_record_lit_fields(
+        inout self,
+        rname Text,
+        arg_names List[Text],
+        raw_vals List[MirValId],
+        has_base Bool,
+        base_v MirValId
+    ) Result[List[MirValId], Text] {
+        let ridx = self.module.find_record(rname)
+        if ridx < 0 || ridx >= len(self.module.records) || (len(arg_names) == 0 && !has_base) {
+            return Ok(raw_vals)
+        }
+        let rdef = self.module.records[ridx]
+        let fnames = rdef.field_names
+        let ftys = rdef.field_tys
+        var chk_i = 0
+        while chk_i < len(arg_names) {
+            let an = arg_names[chk_i]
+            if !an.is_empty() {
+                var found_decl = false
+                var di = 0
+                while di < len(fnames) {
+                    if fnames[di] == an {
+                        found_decl = true
+                        break
+                    }
+                    di = mir_inc(di)
+                }
+                if !found_decl {
+                    return Err("unknown field `" ++ an ++ "` in record literal `" ++ rname ++ "`")
+                }
+            }
+            chk_i = mir_inc(chk_i)
+        }
+        var ordered List[MirValId] = []
+        var fi = 0
+        while fi < len(fnames) {
+            let fnm = fnames[fi]
+            var hit_idx = -1
+            var ai = 0
+            while ai < len(arg_names) && ai < len(raw_vals) {
+                if arg_names[ai] == fnm {
+                    hit_idx = ai
+                }
+                ai = mir_inc(ai)
+            }
+            if hit_idx >= 0 && hit_idx < len(raw_vals) {
+                ordered.push(raw_vals[hit_idx])
+            } else if has_base {
+                let fty = if fi < len(ftys) { ftys[fi] } else { MirType.int64() }
+                let fv = self.fresh_val(fty)
+                var fg = MirInst.make(fv, MirOpKind.OpFieldGet, fty)
+                fg.a0 = base_v
+                fg.imm_int = fi
+                fg.imm_str = fnm
+                self.emit_inst(fg)
+                ordered.push(fv)
+            } else if len(arg_names) == 0 && fi < len(raw_vals) {
+                ordered.push(raw_vals[fi])
+            } else {
+                return Err("record literal `" ++ rname ++ "` missing required field `" ++ fnm ++ "`")
+            }
+            fi = mir_inc(fi)
+        }
+        Ok(ordered)
+    }
 }
