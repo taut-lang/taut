@@ -24,12 +24,12 @@ impl MigrationStep {
 /// Dropping `SqliteTx` without calling `.commit(db)` or `.rollback(db)` (including via early `?`)
 /// is a compile-time `E0821` error, and passing a mismatched `SqliteDb` (`tx1.commit(db2)`) is
 /// statically rejected at compile time via `requires self.conn_id == db.conn_id` (`E0440`).
-/// `conn_addr` remains package-private (`D-63` `E0235`) so external code cannot forge handles
+/// `conn_raw` remains package-private (`D-63` `E0235`) so external code cannot forge handles
 /// and runtime pointer identity provides defense-in-depth without owning a `Drop` copy of `SqliteDb`.
 @linear
 pub record SqliteTx {
     pub conn_id Int
-    conn_addr   Int
+    conn_raw    MutPtr[CVoid]
 }
 
 impl SqliteTx {
@@ -40,8 +40,7 @@ impl SqliteTx {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
-        let addr = unsafe { db.raw.as(Int) }
-        if self.conn_addr == 0 || self.conn_addr != addr {
+        if self.conn_raw.is_null() || self.conn_raw.as(USize) != db.raw.as(USize) {
             return Err("SqliteTx does not match target SqliteDb connection")
         }
         Ok(true)
@@ -83,8 +82,7 @@ impl SqliteTx {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
-        let addr = unsafe { db.raw.as(Int) }
-        if self.conn_addr == 0 || self.conn_addr != addr {
+        if self.conn_raw.is_null() || self.conn_raw.as(USize) != db.raw.as(USize) {
             return Err("SqliteTx.commit called with mismatched SqliteDb connection")
         }
         match db.exec("COMMIT") {
@@ -103,8 +101,7 @@ impl SqliteTx {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
-        let addr = unsafe { db.raw.as(Int) }
-        if self.conn_addr == 0 || self.conn_addr != addr {
+        if self.conn_raw.is_null() || self.conn_raw.as(USize) != db.raw.as(USize) {
             return Err("SqliteTx.rollback called with mismatched SqliteDb connection")
         }
         db.exec("ROLLBACK")
@@ -133,8 +130,7 @@ impl SqliteDb {
         ensures match result { Ok(tx) => tx.conn_id == self.conn_id, Err(_) => true }
     {
         discard self.exec("BEGIN IMMEDIATE")?
-        let addr = unsafe { self.raw.as(Int) }
-        Ok(SqliteTx { conn_id = self.conn_id, conn_addr = addr })
+        Ok(SqliteTx { conn_id = self.conn_id, conn_raw = self.raw })
     }
 
     fn apply_migration_step(

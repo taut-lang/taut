@@ -27,7 +27,7 @@ const BLK_Q_CAP Int = 4096
 @static_global var g_blk_mu Int = 0
 @static_global var g_blk_cv Int = 0
 @static_global var g_blk_not_full_cv Int = 0
-@static_global var g_blk_q_ptr Int = 0
+@static_global var g_blk_q_ptr USize = 0usize
 @static_global var g_blk_head Int = 0
 @static_global var g_blk_tail Int = 0
 @static_global var g_blk_count Int = 0
@@ -48,7 +48,7 @@ fn rt_blk_ensure_init() {
             g_blk_mu = mu
             g_blk_cv = cv
             g_blk_not_full_cv = nf_cv
-            g_blk_q_ptr = q
+            g_blk_q_ptr = q.wrapping_as(USize)
             atomic_store_raw(static_addr(g_blk_init), 2, 2)
         }
         return
@@ -63,7 +63,7 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
     let mu = OsMutexPtr.from(unsafe { g_blk_mu })
     let cv = OsCondvarPtr.from(unsafe { g_blk_cv })
     let nf_cv = OsCondvarPtr.from(unsafe { g_blk_not_full_cv })
-    let q = unsafe { g_blk_q_ptr }
+    let q = SyncAddr.from(unsafe { g_blk_q_ptr }.wrapping_as(Int))
     while true {
         unsafe { taut_os_mu_lock(mu) }
         while unsafe { g_blk_count } == 0 {
@@ -74,7 +74,7 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
             }
         }
         let head = unsafe { g_blk_head }
-        let req = s_rd(q + head * 8)
+        let req = SyncAddr.from(q.offset(head * 8).rd())
         let clamped_h = if head < 0 { 0 } else if head > 4095 { 4095 } else { head }
         unsafe {
             g_blk_head = sync_blk_q_next(clamped_h)
@@ -82,19 +82,19 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
             taut_os_cv_signal(nf_cv)
             taut_os_mu_unlock(mu)
         }
-        let fn_ptr = s_rd(req + BR_OFF_FN)
-        let arg = s_rd(req + BR_OFF_ARG)
+        let fn_ptr = req.offset(BR_OFF_FN).rd()
+        let arg = req.offset(BR_OFF_ARG).rd()
         let res = if fn_ptr != 0 {
             unsafe { c_call_ptr(fn_ptr.as(Ptr[CVoid]), arg) }
         } else {
             0
         }
-        let rmu = OsMutexPtr.from(s_rd(req + BR_OFF_MU))
+        let rmu = OsMutexPtr.from(req.offset(BR_OFF_MU).rd())
         unsafe { taut_os_mu_lock(rmu) }
-        s_wr(req + BR_OFF_RES, res)
-        s_wr(req + BR_OFF_DONE, 1)
-        let to_wake = s_rd(req + BR_OFF_WAKER)
-        s_wr(req + BR_OFF_WAKER, 0)
+        req.offset(BR_OFF_RES).wr(res)
+        req.offset(BR_OFF_DONE).wr(1)
+        let to_wake = req.offset(BR_OFF_WAKER).rd()
+        req.offset(BR_OFF_WAKER).wr(0)
         unsafe { taut_os_mu_unlock(rmu) }
         if to_wake != 0 {
             rt_sched_wake_async_task_abi(to_wake)
@@ -105,23 +105,23 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_sched_submit_blocking")
-pub fn rt_sched_submit_blocking(fn_ptr Int, arg Int) Int {
+pub fn rt_sched_submit_blocking(fn_ptr OsFnPtr, arg Int) Int {
     rt_blk_ensure_init()
-    let req = unsafe { calloc(1usize, BR_SIZE.as(USize)).as(Int) }
-    s_wr(req + BR_OFF_FN, fn_ptr)
-    s_wr(req + BR_OFF_ARG, arg)
-    s_wr(req + BR_OFF_MU, unsafe { taut_os_mu_alloc() }.raw())
+    let req = SyncAddr.from(unsafe { calloc(1usize, BR_SIZE.as(USize)).as(Int) })
+    req.offset(BR_OFF_FN).wr(fn_ptr.raw().wrapping_as(Int))
+    req.offset(BR_OFF_ARG).wr(arg)
+    req.offset(BR_OFF_MU).wr(unsafe { taut_os_mu_alloc() }.raw())
 
     let mu = OsMutexPtr.from(unsafe { g_blk_mu })
     let cv = OsCondvarPtr.from(unsafe { g_blk_cv })
     let nf_cv = OsCondvarPtr.from(unsafe { g_blk_not_full_cv })
-    let q = unsafe { g_blk_q_ptr }
+    let q = SyncAddr.from(unsafe { g_blk_q_ptr }.wrapping_as(Int))
     unsafe { taut_os_mu_lock(mu) }
     while unsafe { g_blk_count } >= BLK_Q_CAP {
         unsafe { taut_os_cv_wait(nf_cv, mu) }
     }
     let tail = unsafe { g_blk_tail }
-    s_wr(q + tail * 8, req)
+    q.offset(tail * 8).wr(req.raw())
     let clamped_t = if tail < 0 { 0 } else if tail > 4095 { 4095 } else { tail }
     unsafe {
         g_blk_tail = sync_blk_q_next(clamped_t)
@@ -137,92 +137,91 @@ pub fn rt_sched_submit_blocking(fn_ptr Int, arg Int) Int {
         taut_os_cv_signal(cv)
         taut_os_mu_unlock(mu)
     }
-    req
+    req.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_blocking_is_done")
-pub fn rt_sched_blocking_is_done(req_ptr Int) Int {
-    if req_ptr == 0 { return 1 }
-    let rmu = OsMutexPtr.from(s_rd(req_ptr + BR_OFF_MU))
+pub fn rt_sched_blocking_is_done(req_ptr SyncAddr) Int {
+    if req_ptr.is_null() { return 1 }
+    let rmu = OsMutexPtr.from(req_ptr.offset(BR_OFF_MU).rd())
     unsafe { taut_os_mu_lock(rmu) }
-    let d = s_rd(req_ptr + BR_OFF_DONE)
+    let d = req_ptr.offset(BR_OFF_DONE).rd()
     unsafe { taut_os_mu_unlock(rmu) }
     d
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_blocking_take")
-pub fn rt_sched_blocking_take(req_ptr Int) Int {
-    if req_ptr == 0 { return 0 }
-    let rmu = OsMutexPtr.from(s_rd(req_ptr + BR_OFF_MU))
+pub fn rt_sched_blocking_take(req_ptr SyncAddr) Int {
+    if req_ptr.is_null() { return 0 }
+    let rmu = OsMutexPtr.from(req_ptr.offset(BR_OFF_MU).rd())
     unsafe { taut_os_mu_lock(rmu) }
-    let res = s_rd(req_ptr + BR_OFF_RES)
+    let res = req_ptr.offset(BR_OFF_RES).rd()
     unsafe {
         taut_os_mu_unlock(rmu)
         taut_os_mu_free(rmu)
-        free(req_ptr.as(MutPtr[CVoid]))
+        free(req_ptr.as_mut_cvoid())
     }
     res
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_blocking_park_abi")
-pub fn rt_sched_blocking_park_abi(req_ptr Int, task_ptr Int) {
-    if req_ptr == 0 {
-        rt_sched_wake_async_task_abi(task_ptr)
+pub fn rt_sched_blocking_park_abi(req_ptr SyncAddr, task_ptr TaskPtr) {
+    if req_ptr.is_null() {
+        rt_sched_wake_async_task_abi(task_ptr.raw())
         return
     }
-    let rmu = OsMutexPtr.from(s_rd(req_ptr + BR_OFF_MU))
+    let rmu = OsMutexPtr.from(req_ptr.offset(BR_OFF_MU).rd())
     var already_done = false
     unsafe { taut_os_mu_lock(rmu) }
-    if s_rd(req_ptr + BR_OFF_DONE) != 0 {
+    if req_ptr.offset(BR_OFF_DONE).rd() != 0 {
         already_done = true
     } else {
-        s_wr(req_ptr + BR_OFF_WAKER, task_ptr)
+        req_ptr.offset(BR_OFF_WAKER).wr(task_ptr.raw())
     }
     unsafe { taut_os_mu_unlock(rmu) }
     if already_done {
-        rt_sched_wake_async_task_abi(task_ptr)
+        rt_sched_wake_async_task_abi(task_ptr.raw())
     }
 }
 
 @mem.no_heap
 pub fn rt_blocking_closure_trampoline(cl Int) Int {
-    if cl == 0 { return 0 }
-    let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
+    let cl_obj = SyncObjPtr.from(cl)
+    if cl_obj.is_null() { return 0 }
+    let fn_addr = cl_obj.read_slot(0)
     let res = if fn_addr != 0 {
         unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl) }
     } else {
         0
     }
-    unsafe { taut_rc_dec(SyncObjPtr.from(cl)) }
+    unsafe { taut_rc_dec(cl_obj) }
     res
 }
 
 @mem.no_heap
 @ffi.export("taut_blocking_spawn_closure")
-pub fn rt_blocking_spawn_closure(closure_ptr Int) Int {
-    if closure_ptr == 0 { return 0 }
-    let cl_obj = SyncObjPtr.from(closure_ptr)
+pub fn rt_blocking_spawn_closure(cl_obj SyncObjPtr) Int {
+    if cl_obj.is_null() { return 0 }
     unsafe {
         taut_rc_mark_shared(cl_obj)
         discard taut_rc_inc(cl_obj)
     }
-    let tramp = unsafe { c_fn_ptr(rt_blocking_closure_trampoline).as(Int) }
-    rt_sched_submit_blocking(tramp, closure_ptr)
+    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_blocking_closure_trampoline).as(USize) })
+    rt_sched_submit_blocking(tramp, cl_obj.raw())
 }
 
 @mem.no_heap
 pub fn rt_dns_async_trampoline(host_text Int) Int {
     let list_obj = unsafe { taut_net_dns_lookup(SyncObjPtr.from(host_text)) }
-    let list = list_obj.raw()
-    if list != 0 {
+    if !list_obj.is_null() {
         unsafe { taut_rc_mark_shared(list_obj) }
-        let n = s_rd(list + 16)
+        let n = list_obj.field_addr(16).rd()
         var i = 0
         while i < n {
-            let elem = s_rd(list + SYNC_OFF_FIELDS + i * 8)
+            let elem = list_obj.read_slot(i)
             if elem != 0 {
                 unsafe { taut_rc_mark_shared(SyncObjPtr.from(elem)) }
             }
@@ -232,7 +231,7 @@ pub fn rt_dns_async_trampoline(host_text Int) Int {
     if host_text != 0 {
         unsafe { taut_rc_dec(SyncObjPtr.from(host_text)) }
     }
-    list
+    list_obj.raw()
 }
 
 @mem.no_heap
@@ -245,12 +244,12 @@ pub fn rt_net_dns_async_start(host_text Int) Int {
             discard taut_rc_inc(host_obj)
         }
     }
-    let tramp = unsafe { c_fn_ptr(rt_dns_async_trampoline).as(Int) }
+    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_dns_async_trampoline).as(USize) })
     rt_sched_submit_blocking(tramp, host_text)
 }
 
 @mem.no_heap
 @ffi.export("taut_net_dns_async_take")
-pub fn rt_net_dns_async_take(req_ptr Int) Int {
+pub fn rt_net_dns_async_take(req_ptr SyncAddr) Int {
     rt_sched_blocking_take(req_ptr)
 }

@@ -101,8 +101,8 @@ const MT_CACHE_TOTAL_BYTES Int = 1856
 @static_global var g_zc_mt_lock Int = 0
 @static_global var g_zc_mt_tls_state Int = 0
 @static_global var g_zc_mt_tls_key Int = 0
-@static_global var g_zc_drops_mu_ptr Int = 0
-@static_global var g_zc_weak_mu_ptr Int = 0
+@static_global var g_zc_drops_mu_ptr USize = 0usize
+@static_global var g_zc_weak_mu_ptr USize = 0usize
 
 // =========================================================================
 // 2. Formally Verified Layout, Alignment & Size-Class Math (`@verify.checkfree`)
@@ -1024,25 +1024,25 @@ pub fn zc_rc_mark_shared(ptr ObjPtr) {
 
 @ffi.export("taut_zc_drops_lock_abi")
 pub fn zc_drops_lock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_drops_mu_ptr) })
+    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_drops_mu_ptr).as(MutPtr[Int]) })
     pal_mutex_lock(mu)
 }
 
 @ffi.export("taut_zc_drops_unlock_abi")
 pub fn zc_drops_unlock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_drops_mu_ptr) })
+    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_drops_mu_ptr).as(MutPtr[Int]) })
     pal_mutex_unlock(mu)
 }
 
 @ffi.export("taut_zc_weak_lock_abi")
 pub fn zc_weak_lock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_weak_mu_ptr) })
+    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_weak_mu_ptr).as(MutPtr[Int]) })
     pal_mutex_lock(mu)
 }
 
 @ffi.export("taut_zc_weak_unlock_abi")
 pub fn zc_weak_unlock_abi() {
-    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_weak_mu_ptr) })
+    let mu = ensure_os_mutex(unsafe { static_addr(g_zc_weak_mu_ptr).as(MutPtr[Int]) })
     pal_mutex_unlock(mu)
 }
 

@@ -106,7 +106,7 @@ fn rt_fmt_int_back(out MutPtr[UInt8], n Int) Int {
 @mem.no_heap
 fn rt_int_to_text_into(out MutPtr[UInt8], n Int) Int {
     let start = rt_fmt_int_back(out, n)
-    rt_text_new((out.as(Int)) + start, 24 - start)
+    rt_text_new(RawAddr.from((out.as(Int)) + start), 24 - start)
 }
 
 @ffi.export("taut_int_to_text")
@@ -126,7 +126,7 @@ fn rt_int_fmt_radix_into(
 ) Int {
     let base_i = rt_radix_norm(radix)
     let base UInt64 = base_i.as(UInt64)
-    if base == 0u64 { return rt_text_new(0, 0) }
+    if base == 0u64 { return rt_text_new(NULL_ADDR, 0) }
     let mw = rt_min_width_norm(min_width)
     var neg = false
     var uv UInt64 = 0u64
@@ -165,7 +165,7 @@ fn rt_int_fmt_radix_into(
         pos += 1
         i -= 1
     }
-    rt_text_new(out.as(Int), pos)
+    rt_text_new(RawAddr.from(out.as(Int)), pos)
 }
 
 @ffi.export("taut_int_fmt_radix")
@@ -198,19 +198,19 @@ fn rt_float_fmt_fixed_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
                 ptr_write(ptr_add(scratch, 0), 110u8) // 'n'
                 ptr_write(ptr_add(scratch, 1), 97u8)  // 'a'
                 ptr_write(ptr_add(scratch, 2), 110u8) // 'n'
-                return rt_text_new(scratch.as(Int), 3)
+                return rt_text_new(RawAddr.from(scratch.as(Int)), 3)
             }
             if (bits & F64_SIGN_BIT) != 0 {
                 ptr_write(ptr_add(scratch, 0), 45u8)  // '-'
                 ptr_write(ptr_add(scratch, 1), 105u8) // 'i'
                 ptr_write(ptr_add(scratch, 2), 110u8) // 'n'
                 ptr_write(ptr_add(scratch, 3), 102u8) // 'f'
-                return rt_text_new(scratch.as(Int), 4)
+                return rt_text_new(RawAddr.from(scratch.as(Int)), 4)
             }
             ptr_write(ptr_add(scratch, 0), 105u8) // 'i'
             ptr_write(ptr_add(scratch, 1), 110u8) // 'n'
             ptr_write(ptr_add(scratch, 2), 102u8) // 'f'
-            return rt_text_new(scratch.as(Int), 3)
+            return rt_text_new(RawAddr.from(scratch.as(Int)), 3)
         }
     }
     let p = if prec < 0 { 0 } else if prec > 12 { 12 } else { prec }
@@ -278,7 +278,7 @@ fn rt_float_fmt_fixed_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
         }
         pos += p
     }
-    rt_text_new(scratch.as(Int), pos)
+    rt_text_new(RawAddr.from(scratch.as(Int)), pos)
 }
 
 @ffi.export("taut_float_fmt_fixed")
@@ -559,7 +559,7 @@ fn rt_fmt_double_prec_buf(scratch MutPtr[UInt8], bits Int, prec Int) Int
 @mem.no_heap
 fn rt_format_double_prec_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
     let n = rt_fmt_double_prec_buf(scratch, bits, prec)
-    rt_text_new(scratch.as(Int), n)
+    rt_text_new(RawAddr.from(scratch.as(Int)), n)
 }
 
 @ffi.export("taut_float_to_text")

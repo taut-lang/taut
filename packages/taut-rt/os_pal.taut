@@ -986,11 +986,11 @@ pub fn rt_sys_exec_stderr() Int {
 
 @mem.no_heap
 @ffi.export("taut_sys_exec_set_stderr_abi")
-pub fn rt_sys_exec_set_stderr_abi(buf_ptr Int, len Int) {
+pub fn rt_sys_exec_set_stderr_abi(buf_ptr PalAddr, len Int) {
     let prev = unsafe { tls_exec_stderr_buf }
     if prev != 0 { unsafe { free(prev.as(MutPtr[CVoid])) } }
     unsafe {
-        tls_exec_stderr_buf = buf_ptr
+        tls_exec_stderr_buf = buf_ptr.raw()
         tls_exec_stderr_len = len
     }
 }

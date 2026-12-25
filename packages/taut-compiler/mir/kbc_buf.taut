@@ -937,16 +937,16 @@ impl KbcFnBuf {
     }
 
     /// Inline load of `len` (`off 16`) from a 40-byte List or Bytes header.
-    pure fn emit_buf_len_inline(inout self, ptr Int) Int {
+    pure fn emit_buf_len_inline(inout self, ptr_vid Int) Int {
         let off16 = self.const_int(K_TY_I64, 16)
-        let p_len = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off16, MK_A0_A1_VID)
+        let p_len = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_vid, off16, MK_A0_A1_VID)
         self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_len, 0, MK_A0_VID)
     }
 
     /// Inline load of `lst[idx]` (`i64`) from a 40-byte List header.
-    pure fn emit_list_get_inline(inout self, ptr Int, idx64 Int) Int {
+    pure fn emit_list_get_inline(inout self, ptr_vid Int, idx64 Int) Int {
         let off32 = self.const_int(K_TY_I64, 32)
-        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off32, MK_A0_A1_VID)
+        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_vid, off32, MK_A0_A1_VID)
         let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
         let eight = self.const_int(K_TY_I64, 8)
         let boff = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, idx64, eight, MK_A0_A1_VID)
@@ -955,9 +955,9 @@ impl KbcFnBuf {
     }
 
     /// Inline load of `bytes[idx]` zero-extended to `i64` from a 40-byte Bytes header.
-    pure fn emit_bytes_get_inline(inout self, ptr Int, idx64 Int) Int {
+    pure fn emit_bytes_get_inline(inout self, ptr_vid Int, idx64 Int) Int {
         let off32 = self.const_int(K_TY_I64, 32)
-        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off32, MK_A0_A1_VID)
+        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_vid, off32, MK_A0_A1_VID)
         let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
         let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, idx64, MK_A0_A1_VID)
         let b8 = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
@@ -965,8 +965,8 @@ impl KbcFnBuf {
     }
 
     /// Inline load of `text.byte_at(idx)` zero-extended to `i64`.
-    pure fn emit_text_byte_at_inline(inout self, ptr Int, idx64 Int) Int {
-        let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, idx64, MK_A0_A1_VID)
+    pure fn emit_text_byte_at_inline(inout self, ptr_vid Int, idx64 Int) Int {
+        let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_vid, idx64, MK_A0_A1_VID)
         let b8 = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
         self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
     }

@@ -30,7 +30,7 @@ const TAG_NONE Int = 2
 const TAG_SOME Int = 3
 const TAG_WEAK Int = 25
 
-@static_global var g_weak_table_ptr Int = 0
+@static_global var g_weak_table_ptr USize = 0usize
 @static_global var g_weak_active Int = 0
 
 @inline
@@ -42,12 +42,12 @@ fn rt_weak_bucket(target ObjPtr) Int {
 
 @mem.no_heap
 fn rt_weak_ensure_table_locked() RawAddr {
-    let cur = RawAddr.from(unsafe { g_weak_table_ptr })
+    let cur = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(Int))
     if !cur.is_null() {
         return cur
     }
     let tbl = RawAddr.from(unsafe { calloc(WEAK_BUCKETS.as(USize), 8usize).as(Int) })
-    unsafe { g_weak_table_ptr = tbl.raw() }
+    unsafe { g_weak_table_ptr = tbl.raw().wrapping_as(USize) }
     tbl
 }
 
@@ -60,7 +60,7 @@ pub fn rt_weak_invalidate_target(target_raw Int) {
         return
     }
     unsafe { taut_weak_lock_abi() }
-    let tbl = RawAddr.from(unsafe { g_weak_table_ptr })
+    let tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(Int))
     if !tbl.is_null() {
         let b = rt_weak_bucket(target)
         var prev_slot = tbl.offset(b * 8)
@@ -99,7 +99,7 @@ pub fn rt_weak_release_cb(cb_raw Int) {
     if wc <= 0 {
         let alive = cb.alive()
         let tgt = cb.target()
-        let tbl = RawAddr.from(unsafe { g_weak_table_ptr })
+        let tbl = RawAddr.from(unsafe { g_weak_table_ptr }.wrapping_as(Int))
         if alive != 0 && !tgt.is_null() && !tbl.is_null() {
             let b = rt_weak_bucket(tgt)
             var prev_slot = tbl.offset(b * 8)
