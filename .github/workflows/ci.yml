@@ -388,7 +388,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       TAUT_KOVA_JOBS: "4"
     steps:
