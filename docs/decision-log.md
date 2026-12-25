@@ -676,3 +676,23 @@ We evaluated four language families alongside two literal-ergonomics options for
 - **Zero-Cost Erasure & `@verify.checkfree` Soundness**: In Pure-Taut MIR (`packages/taut-compiler/mir/lower_algebraic.taut`), `Wrapping[T]`, `Saturating[T]`, and `ModInt[P]` erase directly to unboxed `i8`/`i16`/`i32`/`i64` machine scalars (`0` heap allocs, `0` RC, `0` `.ovf.` traps). `Saturating[T]` handles all 8 widths including signed `-MIN -> MAX` and `MIN * -1 -> MAX` without UB; `ModInt[P]` uses overflow-free `mul + srem` for $P \le 3037000499$ and overflow-free Russian-peasant multiplication for larger 64-bit moduli, plus Fermat prime-field inverse $a^{P-2} \bmod P$ gated statically by `comptime is_prime(P)` and L0 non-zero denominator proof.
 - **Transitional Deprecation of `wrapping { ... }`**: Lexical `wrapping { ... }` continues parsing cleanly for `v0.8.0` Stage-0 bootstrap compatibility while emitting non-fatal `W0460` (suppressible via `@allow(legacy_wrapping_block)`), targeting hard `E0460` retirement in `v0.9.0`.
 - **Mechanized Proof Backing**: [`proofs/lean4/AlgebraicNumsMetatheory.lean`](../proofs/lean4/AlgebraicNumsMetatheory.lean) machine-proves `Wrapping` mod $2^w$ ring axioms, `Saturating` clamp bounds/idempotence/monotonicity/`-MIN = MAX`, and `ModInt` ring axioms + general prime-field inverse soundness (`0 sorry`, standard Lean 4 axioms only).
+
+---
+
+## 2026-12-25 · `D-88` File-Level `@file(...)`, `impl`-Block Propagation & `taut.toml` Directory Policy Gate
+
+### Context & Empirical Pain Point
+In zero-heap systems codebases (`keel/` with 47 source files repeating `@mem.no_heap` **726 times** and `@verify.checkfree` **197 times**; `packages/taut-rt-core/` repeating them **50 / 44 times**), per-function manual opt-in created both severe boilerplate and a soundness-leak hazard: adding a new helper, callback, or `@ffi.export` entry point to a zero-heap kernel file while forgetting `@mem.no_heap` or `@mem.no_cow` silently permitted heap allocation or implicit CoW cloning.
+
+### Syntax & Scope Trade-Offs
+1. **Why `@file(...)` instead of `@!...`, `@file:...`, or `@module(...)`**:
+   - **`@!mem.no_heap` rejected**: In Taut, `!` denotes logical negation (`!flag`) and panicking/trapping casts (`x.as!(T)`). Prefixing `@!` before `mem.no_heap` visually reads like "NOT `no_heap`"—the exact opposite of the intended restriction.
+   - **`@file:mem.no_heap` (Kotlin-style) rejected**: Introduces `:` into Taut's attribute grammar (which uses parentheses uniformly: `@derive(...)`, `@deny(...)`, `@mem.max_stack(...)`) and cannot group multiple attributes concisely on one line.
+   - **`@module(...)` rejected**: Taut packages follow Go-style multi-file directories; `@module(...)` in one file could mislead readers into thinking sibling files in the same directory inherit it.
+   - **`@file(...)` selected**: Zero new lexer tokens or hard keywords (`D-01`), visually self-explanatory, allows compact grouping (`@file(mem.no_heap, mem.no_cow, verify.checkfree)`) as well as multi-line / repeated headers, and mirrors `taut.toml` policy names verbatim.
+2. **Why Option A (`taut.toml` Enforcement Gate) over Silent Package-Wide Injection**:
+   - Silent attribute injection from `taut.toml` creates hidden action-at-a-distance: reading a single `.taut` file (for humans, auditors, or AI agents) no longer reveals whether a function is `@mem.no_heap`.
+   - Combining explicit file-top `@file(...)` with `taut.toml` directory-level `[[policy]]` enforcement gates achieves both guarantees simultaneously: every single `.taut` file stays 100% locally self-documenting, while no newly added file in `keel/core/**` or `keel/hal/**` can accidentally omit the required memory/verification restrictions.
+3. **Strict Monotonicity & Safety Firewall**:
+   - File/impl propagation is restricted strictly to monotonic tightening policies (`mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, `deny(...)`); weakening/trust attributes (`unsafe`, `verify.trusted`, `verify.assume`) are permanently barred at file/block scope.
+   - Expanding `@file(...)` and `impl`-block attributes in a single AST-to-HIR normalization pass keeps effect checking, Perceus CoW checking, stack-budget auditing, proof receipts, LSP hover, and `D-70` `taut api check` strictly consistent.
