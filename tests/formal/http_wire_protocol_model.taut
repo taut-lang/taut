@@ -1,0 +1,821 @@
+// Production `std/net/http` `HttpWireHandler` Pipelining, Error-Response Drain & Staged-Close Protocol Proof (`@verify.model_check`)
+//
+// Directly drives REAL production `std.net.http` wire parser & encoders inside state-machine transitions
+// (ZERO model-vs-production drift; directly models the `rattle-http1` bug class: early `400`/`431` error
+// responses under pipelined / trailing unread bytes + `batch_close` / `StagedCloseHandle` half-close):
+//   - `std.net.http.parse_http_wire_request_from` (`WireComplete` / `WireBadRequest` / `WireHeaderTooLarge` / `WireIncomplete`)
+//   - `std.net.http.http_wire_write_text`
+//   - `std.net.http.parse_http_response_bytes_ex`
+//
+// Proves:
+//   1. Safe pipelined `200 + 400` (`http_wire_pipeline_400_safe`):
+//      - Safety: `inv_no_lost_wire_replies`, `inv_no_post_close_or_post_error_dispatch`,
+//                `inv_fifo_wire_response_order`, `inv_staged_close_no_rst`
+//      - Reachability witness: `witness_pipelined_200_then_400_delivered`
+//      - Liveness: `eventually = [ev_wire_cleanly_completed]` under `weak_fair`
+//   2. Safe oversized-header `431` (`http_wire_header_431_safe`):
+//      - Safety + liveness with `max_header_bytes = 64` triggering real `WireHeaderTooLarge` -> `431` + `StagedClose`
+//   3. Paired Fault Negative Control #1 (`http_wire_fault_immediate_close_rst`):
+//      - Proves immediate `close(fd)` without `SHUT_WR` drain under unread pipelined tail emits TCP `RST`
+//        and discards unread `200`/`400` replies (`expect_violation = "inv_no_lost_wire_replies"`).
+//   4. Paired Fault Negative Control #2 (`http_wire_fault_continue_pipeline_after_error`):
+//      - Proves continuing to dispatch pipelined frames after `WireBadRequest` / `batch_close`
+//        violates `inv_no_post_close_or_post_error_dispatch`.
+
+import std.core as ops
+import std.ffi
+import std.net.http as http
+import std.verify
+
+@ffi.repr(UInt8)
+pub enum WireScenario {
+    Pipeline200Then400 = 0
+    OversizedHeader431 = 1
+}
+
+@ffi.repr(UInt8)
+pub enum WireCloseMode {
+    StagedClose = 0
+    ImmediateClose = 1
+}
+
+@ffi.repr(UInt8)
+pub enum WirePipelineMode {
+    HaltOnErrorOrClose = 0
+    ContinuePastError = 1
+}
+
+@ffi.repr(UInt8)
+pub enum WireServerPhase {
+    SrvIdle = 0
+    SrvBatchDraining = 1
+    SrvReplyReady = 2
+    SrvStagedDrain = 3
+    SrvClosed = 4
+}
+
+@ffi.repr(UInt8)
+pub enum WireClientPhase {
+    CliSending = 0
+    CliReading = 1
+    CliDoneOk = 2
+    CliDoneErr = 3
+}
+
+pub enum HttpWireEvent {
+    ClientSendFrame
+    ServerReadFrame
+    ServerParseStep
+    ServerWriteBatch
+    ServerBeginStagedClose
+    ServerDrainTrailing
+    ServerFinishStagedClose
+    ClientReadResponses
+    DeliverRst
+    // Fault-injection actions (excluded from safe baselines):
+    FaultImmediateCloseNoDrain
+    FaultDispatchPastBatchClose
+}
+
+pub enum HttpWireReject {
+    Disabled
+}
+
+pub record HttpWireState {
+    scenario                      WireScenario
+    close_mode                    WireCloseMode
+    pipe_mode                     WirePipelineMode
+    c2s_sent                      Int
+    c2s_read                      Int
+    c2s_fin                       Bool
+    s2c_sent                      Int
+    s2c_read                      Int
+    s2c_fin                       Bool
+    rst_sent                      Bool
+    rst_delivered                 Bool
+    server_phase                  WireServerPhase
+    client_phase                  WireClientPhase
+    parsed_frames                 Int
+    batch_close                   Bool
+    dispatched_after_close_or_err Bool
+    server_wrote_batch            Bool
+    server_expected_replies       Int
+    client_decoded_replies        Int
+    first_status                  Int
+    second_status                 Int
+    where self.c2s_sent >= 0 && self.c2s_sent <= 3
+    where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
+    where self.s2c_sent >= 0 && self.s2c_sent <= 1
+    where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
+    where self.parsed_frames >= 0 && self.parsed_frames <= 3
+    where self.server_expected_replies >= 0 && self.server_expected_replies <= 2
+    where self.client_decoded_replies >= 0 && self.client_decoded_replies <= 2
+}
+
+// --- Real Production `std.net.http` Wire Drivers ---
+
+pub pure fn wire_pipeline_prefix(scenario WireScenario, frames Int) Bytes
+    requires frames >= 0 && frames <= 3
+{
+    match scenario {
+        Pipeline200Then400 => if frames == 0 {
+            Bytes.new(0)
+        } else if frames == 1 {
+            // Frame 1: valid HTTP/1.1 keep-alive GET
+            Bytes.from_text("GET /ping HTTP/1.1\r\nHost: local\r\n\r\n")
+        } else if frames == 2 {
+            // Frame 1 + Frame 2: pipelined RFC 9112 §6.3 CL+TE smuggling request -> WireBadRequest (400)
+            Bytes.from_text(
+                "GET /ping HTTP/1.1\r\nHost: local\r\n\r\n"
+                ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
+            )
+        } else {
+            // Frame 1 + Frame 2 + Frame 3: trailing pipelined request that MUST NOT be dispatched after 400!
+            Bytes.from_text(
+                "GET /ping HTTP/1.1\r\nHost: local\r\n\r\n"
+                ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
+                ++ "GET /after-error HTTP/1.1\r\nHost: local\r\n\r\n"
+            )
+        }
+        OversizedHeader431 => if frames == 0 {
+            Bytes.new(0)
+        } else if frames == 1 {
+            // Oversized header exceeding max_header_bytes=64 -> WireHeaderTooLarge (431)
+            Bytes.from_text(
+                "POST /big HTTP/1.1\r\nHost: local\r\nX-Pad: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n\r\n"
+            )
+        } else {
+            Bytes.from_text(
+                "POST /big HTTP/1.1\r\nHost: local\r\nX-Pad: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n\r\n"
+                ++ "trailing-upload-body-bytes"
+            )
+        }
+    }
+}
+
+pub pure fn wire_max_header_bytes(scenario WireScenario) Int
+    ensures result >= 64 && result <= 8192
+{
+    match scenario {
+        Pipeline200Then400 => 8192
+        OversizedHeader431 => 64
+    }
+}
+
+pub pure fn wire_target_frames(scenario WireScenario) Int
+    ensures result >= 2 && result <= 3
+{
+    match scenario {
+        Pipeline200Then400 => 3
+        OversizedHeader431 => 2
+    }
+}
+
+pub pure fn wire_bytes_tail(raw Bytes, start Int) Bytes
+    requires start >= 0
+{
+    var out = Bytes.new(0)
+    var i = start
+    while i < raw.len() {
+        out.push(raw[i])
+        i = i + 1
+    }
+    out
+}
+
+pub pure fn encode_production_wire_batch(scenario WireScenario) Bytes {
+    let raw = wire_pipeline_prefix(scenario, wire_target_frames(scenario))
+    let max_hdr = wire_max_header_bytes(scenario)
+    var out = Bytes.new(0)
+    match http.parse_http_wire_request_from(raw, 0, max_hdr) {
+        http.WireComplete(req, _, next_off) => {
+            out = http.http_wire_write_text(out, 200, "text/plain", "pong", req.keep_alive)
+            if req.keep_alive && next_off >= 0 && next_off < raw.len() {
+                match http.parse_http_wire_request_from(raw, next_off, max_hdr) {
+                    http.WireBadRequest(_) => {
+                        out = http.http_wire_write_text(out, 400, "text/plain", "bad request", false)
+                    }
+                    http.WireHeaderTooLarge => {
+                        out = http.http_wire_write_text(out, 431, "text/plain", "header too large", false)
+                    }
+                    http.WireComplete(req2, _, _) => {
+                        out = http.http_wire_write_text(out, 200, "text/plain", "ok2", req2.keep_alive)
+                    }
+                    http.WireIncomplete => {}
+                }
+            }
+            out
+        }
+        http.WireHeaderTooLarge => http.http_wire_write_text(out, 431, "text/plain", "header too large", false)
+        http.WireBadRequest(_) => http.http_wire_write_text(out, 400, "text/plain", "bad request", false)
+        http.WireIncomplete => out
+    }
+}
+
+// --- Pure Phase Helpers ---
+
+pub pure fn is_wire_client_terminal(p WireClientPhase) Bool {
+    match p {
+        CliDoneOk => true
+        CliDoneErr => true
+        CliSending => false
+        CliReading => false
+    }
+}
+
+pub pure fn is_wire_server_closed(p WireServerPhase) Bool {
+    match p {
+        SrvClosed => true
+        SrvIdle => false
+        SrvBatchDraining => false
+        SrvReplyReady => false
+        SrvStagedDrain => false
+    }
+}
+
+// --- Initial States & Event Generators ---
+
+pub pure fn make_wire_state(
+    scenario WireScenario,
+    close_mode WireCloseMode,
+    pipe_mode WirePipelineMode
+) HttpWireState {
+    HttpWireState {
+        scenario,
+        close_mode,
+        pipe_mode,
+        c2s_sent = 0,
+        c2s_read = 0,
+        c2s_fin = false,
+        s2c_sent = 0,
+        s2c_read = 0,
+        s2c_fin = false,
+        rst_sent = false,
+        rst_delivered = false,
+        server_phase = SrvIdle,
+        client_phase = CliSending,
+        parsed_frames = 0,
+        batch_close = false,
+        dispatched_after_close_or_err = false,
+        server_wrote_batch = false,
+        server_expected_replies = 0,
+        client_decoded_replies = 0,
+        first_status = 0,
+        second_status = 0,
+    }
+}
+
+pub pure fn init_wire_400_safe() HttpWireState {
+    make_wire_state(Pipeline200Then400, StagedClose, HaltOnErrorOrClose)
+}
+
+pub pure fn init_wire_431_safe() HttpWireState {
+    make_wire_state(OversizedHeader431, StagedClose, HaltOnErrorOrClose)
+}
+
+pub pure fn init_wire_fault_immediate_close() HttpWireState {
+    make_wire_state(Pipeline200Then400, ImmediateClose, HaltOnErrorOrClose)
+}
+
+pub pure fn init_wire_fault_continue_pipeline() HttpWireState {
+    make_wire_state(Pipeline200Then400, StagedClose, ContinuePastError)
+}
+
+pub pure fn safe_wire_events(s HttpWireState) List[HttpWireEvent] {
+    [
+        ClientSendFrame,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerWriteBatch,
+        ServerBeginStagedClose,
+        ServerDrainTrailing,
+        ServerFinishStagedClose,
+        ClientReadResponses,
+        DeliverRst,
+    ]
+}
+
+pub pure fn fault_immediate_close_wire_events(s HttpWireState) List[HttpWireEvent] {
+    [
+        ClientSendFrame,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerWriteBatch,
+        ServerBeginStagedClose,
+        ServerDrainTrailing,
+        ServerFinishStagedClose,
+        ClientReadResponses,
+        DeliverRst,
+        FaultImmediateCloseNoDrain,
+    ]
+}
+
+pub pure fn fault_continue_pipeline_wire_events(s HttpWireState) List[HttpWireEvent] {
+    [
+        ClientSendFrame,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerWriteBatch,
+        ServerBeginStagedClose,
+        ServerDrainTrailing,
+        ServerFinishStagedClose,
+        ClientReadResponses,
+        DeliverRst,
+        FaultDispatchPastBatchClose,
+    ]
+}
+
+// --- Safety Invariants, Witnesses & Liveness ---
+
+/// RFC 9112 §9.6 / `HttpWireHandler` safety: once server wrote its complete response batch
+/// (`200 + 400` or `431`), client MUST NOT terminate without decoding every response in that batch.
+pub pure fn inv_no_lost_wire_replies(s HttpWireState) Bool {
+    !(s.server_wrote_batch && is_wire_client_terminal(s.client_phase)
+        && s.client_decoded_replies < s.server_expected_replies)
+}
+
+/// Pipelining safety: once `WireBadRequest` / `WireHeaderTooLarge` / `Connection: close` sets
+/// `batch_close = true`, the wire handler MUST NEVER dispatch any trailing pipelined frame!
+pub pure fn inv_no_post_close_or_post_error_dispatch(s HttpWireState) Bool {
+    !s.dispatched_after_close_or_err
+}
+
+/// FIFO & exact status fidelity: real production `parse_http_response_bytes_ex` decodes
+/// `[200, 400]` for `Pipeline200Then400` and `[431]` for `OversizedHeader431`.
+pub pure fn inv_fifo_wire_response_order(s HttpWireState) Bool {
+    match s.scenario {
+        Pipeline200Then400 => (s.client_decoded_replies < 1 || s.first_status == 200)
+            && (s.client_decoded_replies < 2 || s.second_status == 400)
+        OversizedHeader431 => s.client_decoded_replies < 1 || s.first_status == 431
+    }
+}
+
+/// Under `StagedClose` (`SHUT_WR` + bounded drain), server NEVER emits TCP `RST`.
+pub pure fn inv_staged_close_no_rst(s HttpWireState) Bool {
+    match s.close_mode {
+        StagedClose => !s.rst_sent
+        ImmediateClose => true
+    }
+}
+
+/// Liveness: under fair scheduling, all expected wire replies are decoded in FIFO order
+/// and both endpoints close cleanly without post-error dispatch or RST.
+pub pure fn ev_wire_cleanly_completed(s HttpWireState) Bool {
+    s.server_wrote_batch
+        && s.client_decoded_replies == s.server_expected_replies
+        && s.server_expected_replies > 0
+        && !s.dispatched_after_close_or_err
+        && is_wire_client_terminal(s.client_phase)
+        && is_wire_server_closed(s.server_phase)
+}
+
+/// Non-vacuous reachability witness: full 3-frame pipelined `GET + CL/TE-400 + trailing-GET`
+/// delivers both `200` and `400` via staged half-close drain with 0 RST and 0 post-error dispatch.
+pub pure fn witness_pipelined_200_then_400_delivered(s HttpWireState) Bool {
+    ev_wire_cleanly_completed(s)
+        && s.first_status == 200
+        && s.second_status == 400
+        && s.c2s_sent == 3
+        && s.c2s_read == 3
+        && s.s2c_fin
+        && !s.rst_sent
+}
+
+pub pure fn witness_header_431_delivered(s HttpWireState) Bool {
+    ev_wire_cleanly_completed(s)
+        && s.first_status == 431
+        && s.c2s_sent == 2
+        && s.c2s_read == 2
+        && s.s2c_fin
+        && !s.rst_sent
+}
+
+@verify.model_check(
+    name = "http_wire_pipeline_400_safe",
+    init = init_wire_400_safe,
+    events = safe_wire_events,
+    invariants = [
+        inv_no_lost_wire_replies,
+        inv_no_post_close_or_post_error_dispatch,
+        inv_fifo_wire_response_order,
+        inv_staged_close_no_rst,
+    ],
+    witnesses = [witness_pipelined_200_then_400_delivered],
+    eventually = [ev_wire_cleanly_completed],
+    weak_fair = [
+        ClientSendFrame,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerWriteBatch,
+        ServerBeginStagedClose,
+        ServerDrainTrailing,
+        ServerFinishStagedClose,
+        ClientReadResponses,
+    ],
+    max_states = 4096
+)
+@verify.model_check(
+    name = "http_wire_header_431_safe",
+    init = init_wire_431_safe,
+    events = safe_wire_events,
+    invariants = [
+        inv_no_lost_wire_replies,
+        inv_no_post_close_or_post_error_dispatch,
+        inv_fifo_wire_response_order,
+        inv_staged_close_no_rst,
+    ],
+    witnesses = [witness_header_431_delivered],
+    eventually = [ev_wire_cleanly_completed],
+    weak_fair = [
+        ClientSendFrame,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerWriteBatch,
+        ServerBeginStagedClose,
+        ServerDrainTrailing,
+        ServerFinishStagedClose,
+        ClientReadResponses,
+    ],
+    max_states = 4096
+)
+@verify.model_check(
+    name = "http_wire_fault_immediate_close_rst",
+    baseline = http_wire_pipeline_400_safe,
+    fault_action = FaultImmediateCloseNoDrain,
+    init = init_wire_fault_immediate_close,
+    events = fault_immediate_close_wire_events,
+    invariants = [
+        inv_no_lost_wire_replies,
+        inv_no_post_close_or_post_error_dispatch,
+        inv_fifo_wire_response_order,
+    ],
+    expect_violation = "inv_no_lost_wire_replies",
+    max_states = 4096
+)
+@verify.model_check(
+    name = "http_wire_fault_continue_pipeline_after_error",
+    baseline = http_wire_pipeline_400_safe,
+    fault_action = FaultDispatchPastBatchClose,
+    init = init_wire_fault_continue_pipeline,
+    events = fault_continue_pipeline_wire_events,
+    invariants = [
+        inv_no_lost_wire_replies,
+        inv_no_post_close_or_post_error_dispatch,
+        inv_fifo_wire_response_order,
+    ],
+    expect_violation = "inv_no_post_close_or_post_error_dispatch",
+    max_states = 4096
+)
+impl ops.StateMachine for HttpWireState {
+    type Event = HttpWireEvent
+    type Rejection = HttpWireReject
+
+    @deny(wildcard_match)
+    pub pure fn step(self, ev HttpWireEvent) Result[HttpWireState, HttpWireReject]
+        ensures match result {
+        Ok(ns) => ns.c2s_sent >= 0 && ns.c2s_sent <= 3 && ns.c2s_read <= ns.c2s_sent
+        Err(_) => true
+    }
+    {
+        let target_frames = wire_target_frames(self.scenario)
+        match ev {
+            ClientSendFrame => {
+                if self.rst_delivered || self.c2s_sent >= target_frames {
+                    return Err(Disabled)
+                }
+                match self.client_phase {
+                    CliSending => {}
+                    CliReading | CliDoneOk | CliDoneErr => { return Err(Disabled) }
+                }
+                if is_wire_server_closed(self.server_phase) {
+                    return Ok(HttpWireState {
+                            ..self,
+                            rst_sent = true,
+                            client_phase = CliReading,
+                    })
+                }
+                let next_sent = self.c2s_sent + 1
+                let next_phase = if next_sent == target_frames { CliReading } else { CliSending }
+                Ok(HttpWireState {
+                        ..self,
+                        c2s_sent = next_sent,
+                        client_phase = next_phase,
+                })
+            }
+            ServerReadFrame => {
+                match self.server_phase {
+                    SrvIdle | SrvBatchDraining => {}
+                    SrvReplyReady | SrvStagedDrain | SrvClosed => { return Err(Disabled) }
+                }
+                if self.c2s_read >= self.c2s_sent || self.batch_close {
+                    return Err(Disabled)
+                }
+                Ok(HttpWireState {
+                        ..self,
+                        c2s_read = self.c2s_read + 1,
+                        server_phase = SrvBatchDraining,
+                })
+            }
+            ServerParseStep => {
+                match self.server_phase {
+                    SrvBatchDraining => {}
+                    SrvIdle | SrvReplyReady | SrvStagedDrain | SrvClosed => { return Err(Disabled) }
+                }
+                if self.batch_close || self.parsed_frames >= self.c2s_read {
+                    return Err(Disabled)
+                }
+                // Drive REAL production `std.net.http.parse_http_wire_request_from`!
+                let raw = wire_pipeline_prefix(self.scenario, self.c2s_read)
+                let max_hdr = wire_max_header_bytes(self.scenario)
+                if self.parsed_frames == 0 {
+                    match http.parse_http_wire_request_from(raw, 0, max_hdr) {
+                        http.WireComplete(req, _, _) => {
+                            let close_now = !req.keep_alive
+                            Ok(HttpWireState {
+                                    ..self,
+                                    parsed_frames = 1,
+                                    batch_close = close_now,
+                                    server_expected_replies = 1,
+                                    server_phase = if close_now { SrvReplyReady } else { SrvBatchDraining },
+                            })
+                        }
+                        http.WireHeaderTooLarge | http.WireBadRequest(_) => Ok(HttpWireState {
+                                ..self,
+                                parsed_frames = 1,
+                                batch_close = true,
+                                server_expected_replies = 1,
+                                server_phase = SrvReplyReady,
+                        })
+                        http.WireIncomplete => Err(Disabled)
+                    }
+                } else if self.parsed_frames == 1 {
+                    match http.parse_http_wire_request_from(raw, 0, max_hdr) {
+                        http.WireComplete(_, _, next_off) => {
+                            if next_off < 0 || next_off > raw.len() {
+                                return Err(Disabled)
+                            }
+                            match http.parse_http_wire_request_from(raw, next_off, max_hdr) {
+                                http.WireBadRequest(_) | http.WireHeaderTooLarge => Ok(HttpWireState {
+                                        ..self,
+                                        parsed_frames = 2,
+                                        batch_close = true,
+                                        server_expected_replies = 2,
+                                        server_phase = SrvReplyReady,
+                                })
+                                http.WireComplete(_, _, _) => Ok(HttpWireState {
+                                        ..self,
+                                        parsed_frames = 2,
+                                        batch_close = true,
+                                        server_expected_replies = 2,
+                                        server_phase = SrvReplyReady,
+                                })
+                                http.WireIncomplete => Err(Disabled)
+                            }
+                        }
+                        http.WireHeaderTooLarge | http.WireBadRequest(_) | http.WireIncomplete => Err(Disabled)
+                    }
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ServerWriteBatch => {
+                match self.server_phase {
+                    SrvReplyReady => {}
+                    SrvIdle | SrvBatchDraining | SrvStagedDrain | SrvClosed => { return Err(Disabled) }
+                }
+                if self.s2c_sent != 0 {
+                    return Err(Disabled)
+                }
+                let wire = encode_production_wire_batch(self.scenario)
+                if wire.len() == 0 {
+                    return Err(Disabled)
+                }
+                Ok(HttpWireState {
+                        ..self,
+                        s2c_sent = 1,
+                        server_wrote_batch = true,
+                })
+            }
+            ServerBeginStagedClose => {
+                match self.close_mode {
+                    StagedClose => {}
+                    ImmediateClose => { return Err(Disabled) }
+                }
+                match self.server_phase {
+                    SrvReplyReady => {}
+                    SrvIdle | SrvBatchDraining | SrvStagedDrain | SrvClosed => { return Err(Disabled) }
+                }
+                if !self.server_wrote_batch {
+                    return Err(Disabled)
+                }
+                // `StagedCloseHandle.begin(fd)`: `shutdown_write` sends TCP FIN without RST!
+                Ok(HttpWireState {
+                        ..self,
+                        s2c_fin = true,
+                        server_phase = SrvStagedDrain,
+                })
+            }
+            ServerDrainTrailing => {
+                match self.server_phase {
+                    SrvStagedDrain => {}
+                    SrvIdle | SrvBatchDraining | SrvReplyReady | SrvClosed => { return Err(Disabled) }
+                }
+                if self.c2s_read >= self.c2s_sent {
+                    return Err(Disabled)
+                }
+                Ok(HttpWireState {
+                        ..self,
+                        c2s_read = self.c2s_read + 1,
+                })
+            }
+            ServerFinishStagedClose => {
+                match self.server_phase {
+                    SrvStagedDrain => {}
+                    SrvIdle | SrvBatchDraining | SrvReplyReady | SrvClosed => { return Err(Disabled) }
+                }
+                if self.c2s_read != self.c2s_sent || !self.c2s_fin {
+                    return Err(Disabled)
+                }
+                Ok(HttpWireState {
+                        ..self,
+                        server_phase = SrvClosed,
+                })
+            }
+            ClientReadResponses => {
+                if self.rst_delivered {
+                    return Err(Disabled)
+                }
+                match self.client_phase {
+                    CliReading => {}
+                    CliSending | CliDoneOk | CliDoneErr => { return Err(Disabled) }
+                }
+                if self.s2c_read < self.s2c_sent {
+                    let wire = encode_production_wire_batch(self.scenario)
+                    let at_eof = self.s2c_fin || is_wire_server_closed(self.server_phase)
+                    match http.parse_http_response_bytes_ex(wire, at_eof, false) {
+                        Some((r1, c1)) => {
+                            if c1 > 0 && c1 < wire.len() {
+                                let rem = wire_bytes_tail(wire, c1)
+                                match http.parse_http_response_bytes_ex(rem, at_eof, false) {
+                                    Some((r2, c2)) => if c2 > 0 {
+                                        Ok(HttpWireState {
+                                                ..self,
+                                                s2c_read = 1,
+                                                c2s_fin = true,
+                                                client_phase = CliDoneOk,
+                                                client_decoded_replies = 2,
+                                                first_status = r1.status,
+                                                second_status = r2.status,
+                                        })
+                                    } else {
+                                        Ok(HttpWireState {
+                                                ..self,
+                                                s2c_read = 1,
+                                                c2s_fin = true,
+                                                client_phase = CliDoneOk,
+                                                client_decoded_replies = 1,
+                                                first_status = r1.status,
+                                        })
+                                    }
+                                    None => Ok(HttpWireState {
+                                            ..self,
+                                            s2c_read = 1,
+                                            c2s_fin = true,
+                                            client_phase = CliDoneOk,
+                                            client_decoded_replies = 1,
+                                            first_status = r1.status,
+                                    })
+                                }
+                            } else if c1 > 0 {
+                                Ok(HttpWireState {
+                                        ..self,
+                                        s2c_read = 1,
+                                        c2s_fin = true,
+                                        client_phase = CliDoneOk,
+                                        client_decoded_replies = 1,
+                                        first_status = r1.status,
+                                })
+                            } else {
+                                Ok(HttpWireState {
+                                        ..self,
+                                        s2c_read = 1,
+                                        c2s_fin = true,
+                                        client_phase = CliDoneErr,
+                                })
+                            }
+                        }
+                        None => Ok(HttpWireState {
+                                ..self,
+                                s2c_read = 1,
+                                c2s_fin = true,
+                                client_phase = CliDoneErr,
+                        })
+                    }
+                } else if self.s2c_fin || is_wire_server_closed(self.server_phase) {
+                    Ok(HttpWireState {
+                            ..self,
+                            c2s_fin = true,
+                            client_phase = CliDoneErr,
+                    })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            DeliverRst => {
+                if !self.rst_sent || self.rst_delivered || is_wire_client_terminal(self.client_phase) {
+                    return Err(Disabled)
+                }
+                // Kernel TCP loopback: RST discards unread response batch in peer recv buffer!
+                Ok(HttpWireState {
+                        ..self,
+                        s2c_sent = self.s2c_read,
+                        rst_delivered = true,
+                        c2s_fin = true,
+                        client_phase = CliDoneErr,
+                })
+            }
+            FaultImmediateCloseNoDrain => {
+                match self.close_mode {
+                    ImmediateClose => {}
+                    StagedClose => { return Err(Disabled) }
+                }
+                match self.server_phase {
+                    SrvReplyReady => {}
+                    SrvIdle | SrvBatchDraining | SrvStagedDrain | SrvClosed => { return Err(Disabled) }
+                }
+                if !self.server_wrote_batch {
+                    return Err(Disabled)
+                }
+                let triggers_rst = self.c2s_read < self.c2s_sent || !self.c2s_fin
+                Ok(HttpWireState {
+                        ..self,
+                        rst_sent = self.rst_sent || triggers_rst,
+                        server_phase = SrvClosed,
+                })
+            }
+            FaultDispatchPastBatchClose => {
+                match self.pipe_mode {
+                    ContinuePastError => {}
+                    HaltOnErrorOrClose => { return Err(Disabled) }
+                }
+                if !self.batch_close || self.dispatched_after_close_or_err || self.c2s_sent < 3 {
+                    return Err(Disabled)
+                }
+                // Buggy handler forgets `draining = false` after `WireBadRequest` and dispatches Frame 3!
+                Ok(HttpWireState {
+                        ..self,
+                        parsed_frames = 3,
+                        dispatched_after_close_or_err = true,
+                })
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let trace_400 = [
+        ClientSendFrame,
+        ClientSendFrame,
+        ClientSendFrame,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerWriteBatch,
+        ServerBeginStagedClose,
+        ClientReadResponses,
+        ServerDrainTrailing,
+        ServerFinishStagedClose,
+    ]
+    match ops.replay(init_wire_400_safe(), trace_400) {
+        Ok(st) => {
+            assert witness_pipelined_200_then_400_delivered(st)
+            assert inv_no_lost_wire_replies(st)
+            assert inv_no_post_close_or_post_error_dispatch(st)
+            assert inv_fifo_wire_response_order(st)
+            assert inv_staged_close_no_rst(st)
+        }
+        Err(_) => { assert false }
+    }
+    let trace_431 = [
+        ClientSendFrame,
+        ClientSendFrame,
+        ServerReadFrame,
+        ServerParseStep,
+        ServerWriteBatch,
+        ServerBeginStagedClose,
+        ClientReadResponses,
+        ServerDrainTrailing,
+        ServerFinishStagedClose,
+    ]
+    match ops.replay(init_wire_431_safe(), trace_431) {
+        Ok(st) => {
+            assert witness_header_431_delivered(st)
+            assert inv_no_lost_wire_replies(st)
+            assert inv_fifo_wire_response_order(st)
+            assert inv_staged_close_no_rst(st)
+        }
+        Err(_) => { assert false }
+    }
+    0
+}

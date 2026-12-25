@@ -30,7 +30,7 @@ impl FloatAgOblig {
         }
     }
 
-    pub pure fn finite(fmt FloatFmt) FloatAgOblig {
+    pure fn finite(fmt FloatFmt) FloatAgOblig {
         let f = if fmt.is_some() { fmt } else { FloatFmt.FmtF64 }
         FloatAgOblig {
             active = true, fmt = f, need_finite = true, need_bounds = false,
@@ -39,7 +39,7 @@ impl FloatAgOblig {
         }
     }
 
-    pub pure fn unit(fmt FloatFmt) FloatAgOblig {
+    pure fn unit(fmt FloatFmt) FloatAgOblig {
         let f = if fmt.is_some() { fmt } else { FloatFmt.FmtF64 }
         FloatAgOblig {
             active = true, fmt = f, need_finite = true, need_bounds = true,
@@ -82,7 +82,7 @@ impl FloatValFact {
         }
     }
 
-    pub pure fn from_oblig(oblig FloatAgOblig) FloatValFact {
+    pure fn from_oblig(oblig FloatAgOblig) FloatValFact {
         if !oblig.active || oblig.literal_only {
             return FloatValFact.unknown(oblig.fmt)
         }
@@ -101,7 +101,7 @@ impl FloatValFact {
         }
     }
 
-    pub pure fn join(self, other FloatValFact) FloatValFact {
+    pure fn join(self, other FloatValFact) FloatValFact {
         let f32 = float_fact_join_finite(self.is_finite_f32, other.is_finite_f32)
         let f64 = float_fact_join_finite(self.is_finite_f64, other.is_finite_f64)
         let nn = float_fact_join_non_nan(self.is_finite_f64, self.is_non_nan, other.is_finite_f64, other.is_non_nan)
@@ -165,7 +165,7 @@ pure fn is_abs_call_on_var(arena syntax.AstArena, eid syntax.ExprId, env L0Env) 
 }
 
 /// Extracts `need_finite` and `FloatInterval` from a `Float where ...` clause (`self` target).
-pub pure fn extract_self_float_where_oblig(
+pure fn extract_self_float_where_oblig(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out FloatAgOblig,
@@ -266,7 +266,7 @@ pub pure fn extract_self_float_where_oblig(
     }
 }
 
-pub pure fn float_ag_oblig_for_ast_type(
+pure fn float_ag_oblig_for_ast_type(
     arena syntax.AstArena,
     tid syntax.TypeId,
     types TypeTable,
@@ -293,7 +293,7 @@ pub pure fn float_ag_oblig_for_ast_type(
     float_ag_oblig_for_name_elem(arena, head, "", types, depth)
 }
 
-pub pure fn float_ag_oblig_for_name_elem(
+pure fn float_ag_oblig_for_name_elem(
     arena syntax.AstArena,
     raw_head Text,
     elem Text,
@@ -368,7 +368,7 @@ pub pure fn float_ag_oblig_for_name_elem(
 /// Refines `env` from IEEE-754 float predicates (`is_finite`, `!is_nan`, float comparisons, `abs` bounds).
 /// Strictly enforces: `is_finite(x)` => `Finite` + `NonNaN`; `!x.is_nan()` => `NonNaN` ONLY (NEVER `Finite`!);
 /// `else` branch of `if is_finite(x)` NEVER gains `Finite`; negative polarity ordered comparisons require `NonNaN`.
-pub pure fn refine_env_float_cond(
+pure fn refine_env_float_cond(
     arena syntax.AstArena,
     eid syntax.ExprId,
     polarity Bool,
@@ -650,7 +650,7 @@ pub pure fn refine_env_float_cond(
 
 impl L0Verifier {
     /// Evaluates exact IEEE-754 finiteness, NonNaN, format, and conservative `FloatInterval` of `eid`.
-    pub pure fn eval_float_expr(
+    pure fn eval_float_expr_inner(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1125,7 +1125,7 @@ impl L0Verifier {
     }
 
     /// Sound IEEE-754 binary operator abstract transfer on `FloatValFact`.
-    pub pure fn eval_float_binop_facts(
+    pure fn eval_float_binop_facts(
         op syntax.BinOpKind,
         fa FloatValFact,
         fb FloatValFact,
@@ -1253,7 +1253,7 @@ pure fn scrub_expr_effects_for_float_env(arena syntax.AstArena, eid syntax.ExprI
     true
 }
 
-pub pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, types TypeTable, name Text) syntax.TypeId {
+pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, types TypeTable, name Text) syntax.TypeId {
     if types.alias_indexed {
         return types.find_type_alias_target(name)
     }
@@ -1267,7 +1267,7 @@ pub pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, types TypeTable, na
 }
 
 /// Zero-allocation, zero-`strlen` contract clause keyword classifier given precomputed `slen = src.len()`.
-pub pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
     let st = expr_leftmost_start(arena, cid, 0)
     if slen > 0 && st > 0 && st <= slen {
         var p = st
@@ -1275,7 +1275,7 @@ pub pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, ci
             let prev = v_dec(p)
             let ch = src.byte_at(prev)
             if ch.match(b' ' | b'\t' | b'\n' | b'\r' | b'(') {
-                p = prev
+                p = v_dec(p)
             } else {
                 break
             }
@@ -1284,7 +1284,7 @@ pub pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, ci
         while p > 0 {
             let prev = v_dec(p)
             if is_ascii_ident_byte(src.byte_at(prev)) {
-                p = prev
+                p = v_dec(p)
             } else {
                 break
             }
@@ -1325,7 +1325,7 @@ pub pure fn classify_fn_clause_len(src Text, slen Int, arena syntax.AstArena, ci
 }
 
 impl L0Verifier {
-    pub pure fn fn_can_reach_target(self, arena syntax.AstArena, start_fn Text, target_fn Text) Bool {
+    pure fn fn_can_reach_target(self, arena syntax.AstArena, start_fn Text, target_fn Text) Bool {
         var frontier List[Text] = [start_fn]
         var visited List[Text] = []
         var step = 0
@@ -1377,7 +1377,7 @@ impl L0Verifier {
     }
 }
 
-pub pure fn call_is_known_non_inout(
+pure fn call_is_known_non_inout(
     name Text,
     non_inout List[Text],
     has_inout List[Text],
@@ -1399,7 +1399,7 @@ pub pure fn call_is_known_non_inout(
     method_is_known_pure_observer(name, fidx)
 }
 
-pub pure fn method_is_known_pure_observer(name Text, fidx L0FrameIndex) Bool {
+pure fn method_is_known_pure_observer(name Text, fidx L0FrameIndex) Bool {
     if !name.match(
         "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err"
         | "raw" | "tag" | "as" | "wrapping_as"

@@ -155,7 +155,7 @@ impl ApiCompatRunner {
         if fs.is_dir("std") {
             return Ok("std")
         }
-        let found = loader.StdDiscovery.find_std_root(".", "")
+        let found = loader.StdDiscovery.find_std_root(".", "") ?? ""
         if !found.is_empty() && fs.is_dir(found) {
             return Ok(found)
         }

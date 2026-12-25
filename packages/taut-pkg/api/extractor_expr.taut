@@ -6,7 +6,7 @@ import std.collections
 import std.text
 import taut_compiler.syntax
 
-pub pure fn ext_canonicalize_type_name(name Text, aliases collections.Map[Text, Text]) Text {
+pure fn ext_canonicalize_type_name(name Text, aliases collections.Map[Text, Text]) Text {
     let dot = sp_find_byte(name, b'.', 0)
     if dot > 0 && dot < name.len() {
         let prefix = api_slice(name, 0, dot)
@@ -19,7 +19,7 @@ pub pure fn ext_canonicalize_type_name(name Text, aliases collections.Map[Text, 
     name
 }
 
-pub pure fn ext_collect_import_aliases(
+pure fn ext_collect_import_aliases(
     arena syntax.AstArena,
     decls List[syntax.DeclId]
 ) collections.Map[Text, Text] {
@@ -59,7 +59,7 @@ pub pure fn ext_collect_import_aliases(
     aliases
 }
 
-pub pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int
+pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int
     ensures result >= 0
 {
     let n = tokens.len()
@@ -84,7 +84,7 @@ pub pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int
     if lo < 0 { 0 } else { lo }
 }
 
-pub pure fn ext_escape_str_lit(s Text) Text {
+pure fn ext_escape_str_lit(s Text) Text {
     let b = text.TextBuilder.new()
     b.push("\"")
     let n = s.len()
@@ -123,7 +123,7 @@ pure fn ext_strip_int_suffix(s Text) Text {
     s
 }
 
-pub pure fn ext_format_int_lit(raw Text) Text {
+pure fn ext_format_int_lit(raw Text) Text {
     let stripped = ext_strip_int_suffix(raw.trim())
     let b = text.TextBuilder.new()
     let n = stripped.len()
@@ -196,7 +196,7 @@ pub pure fn ext_format_int_lit(raw Text) Text {
     clean
 }
 
-pub pure fn ext_format_float_lit(raw Text) Text {
+pure fn ext_format_float_lit(raw Text) Text {
     var s = raw.trim()
     match s.strip_suffix("f64") {
         Some(r) => { s = r }
@@ -264,7 +264,7 @@ pub pure fn ext_binop_sym(op syntax.BinOpKind) Text {
     }
 }
 
-pub pure fn ext_format_type(
+pure fn ext_format_type(
     arena syntax.AstArena,
     tokens List[syntax.Token],
     tid syntax.TypeId,
@@ -494,7 +494,7 @@ pure fn ext_format_quantifier(
     kw ++ " " ++ var_name ++ ": " ++ body_s
 }
 
-pub pure fn ext_format_expr(
+pure fn ext_format_expr(
     arena syntax.AstArena,
     tokens List[syntax.Token],
     eid syntax.ExprId,

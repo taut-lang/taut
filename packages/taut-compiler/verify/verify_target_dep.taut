@@ -19,19 +19,23 @@ impl TargetDepReport {
         TargetDepReport { is_target_dependent = false, reasons = [] }
     }
 
-    pub pure fn dependent(reason Text) TargetDepReport {
+    pub pure fn dependent(reason Text) TargetDepReport
+        ensures result.is_target_dependent && len(result.reasons) == 1
+    {
         TargetDepReport { is_target_dependent = true, reasons = [reason] }
     }
 
-    pub pure fn add_reason(inout self, reason Text) {
-        self.is_target_dependent = true
+    pure fn add_reason(inout self, reason Text)
+        ensures self.is_target_dependent
+    {
         if !reason.is_empty() && !list_has_text(self.reasons, reason) {
             self.reasons.push(reason)
         }
+        self.is_target_dependent = true
     }
 
     /// Transitive join: if ANY dependency is target-dependent, the consumer is target-dependent.
-    pub pure fn merge(self, other TargetDepReport) TargetDepReport {
+    pure fn merge(self, other TargetDepReport) TargetDepReport {
         var out = TargetDepReport {
             is_target_dependent = self.is_target_dependent || other.is_target_dependent
             reasons = []
@@ -88,56 +92,7 @@ impl TargetDepAnalyzer {
     /// Normalizes known target triple aliases into canonical platform identifiers while preserving
     /// any unrecognized target verbatim (fail-closed: never collapses two distinct targets).
     pub pure fn normalize_target_triple(raw Text) Text {
-        let norm = TargetDepAnalyzer.ascii_lower(raw.trim())
-        if norm.is_empty() {
-            return "host-default"
-        }
-        if norm.match("aarch64-macos" | "arm64-macos" | "macos-arm64" | "macos-aarch64" | "aarch64-apple-darwin") {
-            return "aarch64-macos"
-        }
-        if norm.match("x86_64-macos" | "macos-x86_64" | "x86_64-apple-darwin") {
-            return "x86_64-macos"
-        }
-        if norm.match(
-            "aarch64-linux" | "arm64-linux" | "linux-arm64" | "linux-aarch64"
-            | "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl"
-        ) {
-            return "aarch64-linux"
-        }
-        if norm.match("x86_64-linux" | "linux-x86_64" | "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl") {
-            return "x86_64-linux"
-        }
-        if norm.match("x86_64-windows" | "windows-x86_64" | "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu") {
-            return "x86_64-windows"
-        }
-        if norm.match(
-            "aarch64-windows" | "arm64-windows" | "windows-arm64" | "windows-aarch64"
-            | "aarch64-pc-windows-msvc"
-        ) {
-            return "aarch64-windows"
-        }
-        if norm.match("x86-linux" | "linux-x86" | "i686-linux" | "i686-unknown-linux-gnu") {
-            return "x86-linux"
-        }
-        if norm.match(
-            "x86-windows" | "windows-x86" | "i686-windows" | "windows-i686"
-            | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
-        ) {
-            return "x86-windows"
-        }
-        if norm.match("wasm32" | "wasm32-unknown-unknown" | "wasm32-freestanding") {
-            return "wasm32"
-        }
-        if norm.match("wasm32-wasi" | "wasm32-wasip1" | "wasm32-wasip2") {
-            return "wasm32-wasi"
-        }
-        if norm.match("riscv32" | "riscv32-none" | "riscv32imac" | "riscv32-unknown-none-elf") {
-            return "riscv32-none"
-        }
-        if norm.match("riscv64" | "riscv64-none" | "riscv64-unknown-none-elf" | "riscv64gc-unknown-none-elf") {
-            return "riscv64-none"
-        }
-        norm
+        target_dep_normalize_triple_impl(raw)
     }
 
     /// Computes canonical verification cache target key:
@@ -147,7 +102,7 @@ impl TargetDepAnalyzer {
         if !is_target_dependent {
             "target=any"
         } else {
-            "target=" ++ TargetDepAnalyzer.normalize_target_triple(target_triple)
+            "target=" ++ target_dep_normalize_triple_impl(target_triple)
         }
     }
 
@@ -220,7 +175,9 @@ impl TargetDepAnalyzer {
     /// Analyzes a raw (pre-expansion!) `syntax.ParseOutput` for ANY target-dependent construct.
     /// Running BEFORE comptime/`@target` expansion ensures inactive `@target(...)` branches are always seen.
     /// Exhaustively classifies all `DeclKind`, `TypeKind`, `ExprKind`, `StmtKind`, and `PatKind` variants.
-    pub pure fn analyze_parsed(parsed syntax.ParseOutput) TargetDepReport {
+    pub pure fn analyze_parsed(parsed syntax.ParseOutput) TargetDepReport
+        ensures len(parsed.errors) > 0 => result.is_target_dependent
+    {
         var rep = TargetDepReport.agnostic()
         if len(parsed.errors) > 0 {
             rep.add_reason("parse_error_fail_closed")
@@ -409,10 +366,52 @@ impl TargetDepAnalyzer {
     }
 
     /// Fail-closed entry point from raw source text: syntax errors default to target-dependent.
-    pub pure fn analyze_source(src Text) TargetDepReport {
+    pub pure fn analyze_source(src Text) TargetDepReport
+        ensures !result.is_target_dependent || len(result.reasons) > 0
+    {
         match syntax.Parser.parse_source(src) {
-            Ok(parsed) => TargetDepAnalyzer.analyze_parsed(parsed)
+            Ok(parsed) => {
+                let r = TargetDepAnalyzer.analyze_parsed(parsed)
+                if r.is_target_dependent && len(r.reasons) == 0 {
+                    TargetDepReport.dependent("target_dependent")
+                } else { r }
+            }
             Err(_) => TargetDepReport.dependent("parse_error_fail_closed")
         }
     }
+}
+
+pure fn target_dep_normalize_triple_impl(raw Text) Text {
+    let norm = TargetDepAnalyzer.ascii_lower(raw.trim())
+    if norm.is_empty() { return "host-default" }
+    if norm.match("aarch64-macos" | "arm64-macos" | "macos-arm64" | "macos-aarch64" | "aarch64-apple-darwin") {
+        return "aarch64-macos"
+    }
+    if norm.match("x86_64-macos" | "macos-x86_64" | "x86_64-apple-darwin") { return "x86_64-macos" }
+    if norm.match(
+        "aarch64-linux" | "arm64-linux" | "linux-arm64" | "linux-aarch64"
+        | "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl"
+    ) { return "aarch64-linux" }
+    if norm.match("x86_64-linux" | "linux-x86_64" | "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl") {
+        return "x86_64-linux"
+    }
+    if norm.match("x86_64-windows" | "windows-x86_64" | "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu") {
+        return "x86_64-windows"
+    }
+    if norm.match(
+        "aarch64-windows" | "arm64-windows" | "windows-arm64" | "windows-aarch64"
+        | "aarch64-pc-windows-msvc"
+    ) { return "aarch64-windows" }
+    if norm.match("x86-linux" | "linux-x86" | "i686-linux" | "i686-unknown-linux-gnu") { return "x86-linux" }
+    if norm.match(
+        "x86-windows" | "windows-x86" | "i686-windows" | "windows-i686"
+        | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
+    ) { return "x86-windows" }
+    if norm.match("wasm32" | "wasm32-unknown-unknown" | "wasm32-freestanding") { return "wasm32" }
+    if norm.match("wasm32-wasi" | "wasm32-wasip1" | "wasm32-wasip2") { return "wasm32-wasi" }
+    if norm.match("riscv32" | "riscv32-none" | "riscv32imac" | "riscv32-unknown-none-elf") { return "riscv32-none" }
+    if norm.match("riscv64" | "riscv64-none" | "riscv64-unknown-none-elf" | "riscv64gc-unknown-none-elf") {
+        return "riscv64-none"
+    }
+    norm
 }

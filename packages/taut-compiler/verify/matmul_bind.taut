@@ -89,7 +89,7 @@ pure fn matmul_gparam_kind_to_pkind(k syntax.GenericParamKind) syntax.ParamKind 
 
 impl Resolver {
     /// Checks declaration-site generic defaults on `trait` declarations (e.g. `trait MatMul[Rhs = Self]`).
-    pub pure fn check_trait_decl_generics(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+    pure fn check_trait_decl_generics(inout self, arena syntax.AstArena, d syntax.DeclNode) {
         if len(d.generic_params) > 0 {
             self.check_generic_decl_defaults(arena, d)
         }
@@ -97,7 +97,7 @@ impl Resolver {
 
     /// Registers a `MatMul` trait `impl` (supporting heterogeneous `MatMul[Rhs]`, default `Rhs = Self`,
     /// and associated `type Output = ...`) or an inherent `impl` defining `matmul(self, rhs)`.
-    pub pure fn register_matmul_impl(inout self, arena syntax.AstArena, d syntax.DeclNode, did syntax.DeclId) {
+    pure fn register_matmul_impl(inout self, arena syntax.AstArena, d syntax.DeclNode, did syntax.DeclId) {
         let is_mm_trait = matmul_is_trait_name(d.target_name)
         var method_did = syntax.DeclId.none()
         var method_rhs_ty = syntax.TypeId.none()
@@ -355,9 +355,10 @@ impl Resolver {
         impl_gparams List[syntax.GenericParamNode],
         pat_tid syntax.TypeId,
         actual_tid SemTypeId,
-        inout subst GenericSubst
+        inout subst GenericSubst,
+        depth Int
     ) MatMulUnifyResult {
-        if !pat_tid.is_some() {
+        if depth > 16 || !pat_tid.is_some() {
             return MatMulUnifyResult.fail("missing pattern type")
         }
         let at = self.types.get(actual_tid)
@@ -370,7 +371,7 @@ impl Resolver {
         }
         let ptn = arena.types[pidx]
         if ptn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
-            let (ek, et) = self.canonicalize_type_under_subst(arena, pat_tid, subst, 0)
+            let (ek, et) = self.canonicalize_type_under_subst(arena, pat_tid, subst, v_inc(depth))
             if self.types_compatible(et, actual_tid) {
                 return MatMulUnifyResult.ok()
             }
@@ -406,7 +407,7 @@ impl Resolver {
             // Try unfolding a transparent refined generic alias (`Matrix[2, 3, Float32]` -> `Tensor2D[Float32]`)
             match self.unfold_refined_generic_alias_once(arena, actual_tid) {
                 Some(unfolded_tid) => {
-                    return self.unify_matmul_pattern_ty(arena, impl_gparams, pat_tid, unfolded_tid, subst)
+                    return self.unify_matmul_pattern_ty(arena, impl_gparams, pat_tid, unfolded_tid, subst, v_inc(depth))
                 }
                 None => {}
             }
@@ -476,7 +477,7 @@ impl Resolver {
             }
         }
         // Concrete non-generic type match (`Square2 @ Square2`, `Mat2x3 @ Vec3`)
-        let (exp_k, exp_tid) = self.canonicalize_type_under_subst(arena, pat_tid, subst, 0)
+        let (exp_k, exp_tid) = self.canonicalize_type_under_subst(arena, pat_tid, subst, v_inc(depth))
         if self.types_compatible(exp_tid, actual_tid) {
             return MatMulUnifyResult.ok()
         }
@@ -486,7 +487,7 @@ impl Resolver {
     /// Resolves `lhs @ rhs` (`BinOpKind.BinMatMul`) across registered heterogeneous `MatMul[Rhs = Self]`
     /// trait impls (with associated `type Output`) and inherent `matmul` methods, failing closed with
     /// `E0205` on inner-dimension mismatch, dtype mismatch, or missing `MatMul` implementation.
-    pub pure fn check_matmul_binary(
+    pure fn check_matmul_binary(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -511,15 +512,16 @@ impl Resolver {
         while pass < 2 {
             let want_trait = pass == 0
             var ci = 0
-            while ci < len(self.matmul_impls) {
+            let n_mm = len(self.matmul_impls)
+            while ci < n_mm && ci < len(self.matmul_impls) {
                 let cand = self.matmul_impls[ci]
                 if cand.is_trait_impl == want_trait
                     && (cand.owner_name == lhs_head
                     || (!unfolded_lhs_head.is_empty() && cand.owner_name == unfolded_lhs_head)) {
                     var subst = GenericSubst.empty()
-                    let l_res = self.unify_matmul_pattern_ty(arena, cand.generic_params, cand.self_ty, lt, subst)
+                    let l_res = self.unify_matmul_pattern_ty(arena, cand.generic_params, cand.self_ty, lt, subst, 0)
                     if l_res.matched {
-                        let r_res = self.unify_matmul_pattern_ty(arena, cand.generic_params, cand.rhs_ty, rt, subst)
+                        let r_res = self.unify_matmul_pattern_ty(arena, cand.generic_params, cand.rhs_ty, rt, subst, 0)
                         if r_res.matched {
                             self.hir.record_resolved_call(
                                 eid,

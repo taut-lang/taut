@@ -63,7 +63,7 @@ impl ComptimeContext {
         ComptimeContext.with_target(ComptimeTarget.host_default())
     }
 
-    pub pure fn with_target(target ComptimeTarget) ComptimeContext {
+    pure fn with_target(target ComptimeTarget) ComptimeContext {
         ComptimeContext {
             arena = syntax.AstArena.new()
             fn_decls = []
@@ -89,7 +89,7 @@ impl ComptimeContext {
         }
     }
 
-    pub pure fn fresh_hygiene_id(inout self) HygieneId {
+    pure fn fresh_hygiene_id(inout self) HygieneId {
         let cur = if self.hygiene_counter < 0 {
             0
         } else if self.hygiene_counter >= MAX_COMPTIME_INT {
@@ -102,7 +102,7 @@ impl ComptimeContext {
         HygieneId.from(nxt)
     }
 
-    pub pure fn record_origin(
+    pure fn record_origin(
         inout self,
         nid syntax.NodeId,
         kind Text,
@@ -117,7 +117,7 @@ impl ComptimeContext {
         self.origins.push(ExpansionOrigin.make(nid, kind, label, pkg, file, sp))
     }
 
-    pub pure fn find_origin(self, nid syntax.NodeId) Option[ExpansionOrigin] {
+    pure fn find_origin(self, nid syntax.NodeId) Option[ExpansionOrigin] {
         if !nid.is_valid() {
             return None
         }
@@ -155,7 +155,7 @@ impl ComptimeContext {
         }
     }
 
-    pub pure fn get_stmt(self, sid syntax.StmtId) Option[syntax.StmtNode] {
+    pure fn get_stmt(self, sid syntax.StmtId) Option[syntax.StmtNode] {
         if !sid.is_some() {
             return None
         }
@@ -179,7 +179,7 @@ impl ComptimeContext {
         }
     }
 
-    pub pure fn get_pat(self, pid syntax.PatId) Option[syntax.PatNode] {
+    pure fn get_pat(self, pid syntax.PatId) Option[syntax.PatNode] {
         if !pid.is_some() {
             return None
         }
@@ -192,7 +192,7 @@ impl ComptimeContext {
     }
 
     /// Package-scoped check: is `name` declared as a `comptime record` inside `pkg_name`?
-    pub pure fn is_comptime_record_exact(self, pkg_name Text, name Text) Bool {
+    pure fn is_comptime_record_exact(self, pkg_name Text, name Text) Bool {
         var i = 0
         while i < len(self.comptime_records) {
             if self.comptime_records[i].pkg_name == pkg_name && self.comptime_records[i].name == name {
@@ -206,7 +206,7 @@ impl ComptimeContext {
     /// Returns true if `name` (bare or qualified `pkg.Name`) resolves to a `comptime record`
     /// visible from `caller_pkg` with `imports` (never conflating an unrelated package's
     /// ordinary `record` sharing the same short name, P0-6 Cases 28-29!).
-    pub pure fn is_comptime_record_in_scope(
+    pure fn is_comptime_record_in_scope(
         self,
         caller_pkg Text,
         imports List[ImportBinding],
@@ -268,7 +268,7 @@ impl ComptimeContext {
 
     /// Returns true strictly if `name` is a known built-in primitive or declared record/enum/alias
     /// (excludes package/module aliases so `missing.type.size` and `x.as?(NotAType)` fail closed!).
-    pub pure fn is_known_type_strict(self, name Text) Bool {
+    pure fn is_known_type_strict(self, name Text) Bool {
         let (head, _) = split_generic_type_parts(name)
         if head.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
@@ -302,7 +302,7 @@ impl ComptimeContext {
         false
     }
 
-    pub pure fn resolve_imported_pkg_in_file(self, scope_pkg Text, scope_file Text, qpkg Text) Option[Text] {
+    pure fn resolve_imported_pkg_in_file(self, scope_pkg Text, scope_file Text, qpkg Text) Option[Text] {
         if qpkg == scope_pkg {
             return Some(scope_pkg)
         }
@@ -321,7 +321,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn imports_for_file(self, pkg_name Text, file_path Text) List[ImportBinding] {
+    pure fn imports_for_file(self, pkg_name Text, file_path Text) List[ImportBinding] {
         var i = 0
         while i < len(self.file_scopes) {
             let fs = self.file_scopes[i]
@@ -336,7 +336,7 @@ impl ComptimeContext {
     /// Package- and file-scoped alias entry lookup (`R4 aliasCast`/`refine`/`recordLayout`):
     /// resolves `pkg.Alias` via `(scope_pkg, scope_file)`'s imports, or unqualified `Alias`
     /// in `scope_pkg` first then explicit glob/selective imports of `(scope_pkg, scope_file)`.
-    pub pure fn lookup_alias_entry_in_file(
+    pure fn lookup_alias_entry_in_file(
         self,
         scope_pkg Text,
         scope_file Text,
@@ -391,7 +391,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn lookup_alias_decl(self, name Text) Option[syntax.DeclNode] {
+    pure fn lookup_alias_decl(self, name Text) Option[syntax.DeclNode] {
         match self.lookup_alias_entry_in_file(self.active_pkg, self.active_file, name) {
             Some(entry) => self.get_decl(entry.decl_id)
             None => None
@@ -400,7 +400,7 @@ impl ComptimeContext {
 
     /// Returns true if `name` is a known built-in type, declared type, or imported package/alias.
     /// Used by `ComptimeEvaluator` to reject unbound/runtime identifiers fail-closed (P0-3)!
-    pub pure fn is_known_type_or_pkg(self, name Text) Bool {
+    pure fn is_known_type_or_pkg(self, name Text) Bool {
         if self.is_known_type_strict(name) {
             return true
         }
@@ -423,7 +423,9 @@ impl ComptimeContext {
         file_path Text,
         imports List[ImportBinding],
         entries List[AttrScopeEntry]
-    ) {
+    )
+        ensures len(self.file_scopes) >= old(len(self.file_scopes))
+    {
         var i = 0
         while i < len(self.file_scopes) {
             if self.file_scopes[i].pkg_name == pkg_name && self.file_scopes[i].file_path == file_path {
@@ -445,7 +447,9 @@ impl ComptimeContext {
         })
     }
 
-    pub pure fn activate_file_scope(inout self, pkg_name Text, file_path Text) {
+    pub pure fn activate_file_scope(inout self, pkg_name Text, file_path Text)
+        ensures len(self.file_scopes) == old(len(self.file_scopes))
+    {
         self.active_pkg = pkg_name
         self.active_file = file_path
         var i = 0
@@ -462,7 +466,7 @@ impl ComptimeContext {
         self.active_attr_scope = []
     }
 
-    pub pure fn resolve_attr_in_file(self, pkg_name Text, file_path Text, raw_path Text) Text {
+    pure fn resolve_attr_in_file(self, pkg_name Text, file_path Text, raw_path Text) Text {
         // Resolve aliased qualified attrs like `@z.tool(...)` via that file's imports (`R3 attralias`)!
         match raw_path.rfind(".") {
             Some(dot) => {
@@ -516,7 +520,9 @@ impl ComptimeContext {
         raw_path
     }
 
-    pub pure fn index_decl(inout self, pkg_name Text, file_path Text, did syntax.DeclId, is_stage2 Bool) {
+    pub pure fn index_decl(inout self, pkg_name Text, file_path Text, did syntax.DeclId, is_stage2 Bool)
+        ensures len(self.fn_decls) >= old(len(self.fn_decls))
+    {
         let d = match self.get_decl(did) {
             Some(x) => x
             None => { return }
@@ -630,11 +636,11 @@ impl ComptimeContext {
     }
 
     /// Formats a `TypeId` in `self.arena` to its canonical display string.
-    pub pure fn type_to_str(self, tid syntax.TypeId) Text {
+    pure fn type_to_str(self, tid syntax.TypeId) Text {
         arena_type_to_str(self.arena, tid)
     }
 
-    pub pure fn expr_to_str(self, eid syntax.ExprId) Text {
+    pure fn expr_to_str(self, eid syntax.ExprId) Text {
         if !eid.is_some() {
             return ""
         }
@@ -650,22 +656,22 @@ impl ComptimeContext {
             return e.text
         }
         let b = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_expr(self.arena, eid, b, 0)
+        b.push(syntax.SyntaxFmt.expr_to_text(self.arena, eid))
         b.finish()
     }
 
-    pub pure fn resolve_base_ty_name(self, ty_name Text) Text {
+    pure fn resolve_base_ty_name(self, ty_name Text) Text {
         self.resolve_base_ty_name_in_file(self.active_pkg, self.active_file, ty_name)
     }
 
-    pub pure fn resolve_base_ty_name_in_file(self, start_pkg Text, start_file Text, ty_name Text) Text {
+    pure fn resolve_base_ty_name_in_file(self, start_pkg Text, start_file Text, ty_name Text) Text {
         match self.resolve_alias_chain_in_file_checked(start_pkg, start_file, ty_name, false, syntax.Span.zero()) {
             Ok(ch) => ch.base_name
             Err(_) => ty_name
         }
     }
 
-    pub pure fn build_attr_info_in_file(self, a syntax.AttrNode, owner_pkg Text, owner_file Text) AttrInfo {
+    pure fn build_attr_info_in_file(self, a syntax.AttrNode, owner_pkg Text, owner_file Text) AttrInfo {
         var all_args List[Text] = []
         var pos_args List[Text] = []
         var named_keys List[Text] = []
@@ -697,11 +703,11 @@ impl ComptimeContext {
         }
     }
 
-    pub pure fn build_attr_info(self, a syntax.AttrNode) AttrInfo {
+    pure fn build_attr_info(self, a syntax.AttrNode) AttrInfo {
         self.build_attr_info_in_file(a, self.active_pkg, self.active_file)
     }
 
-    pub pure fn build_attr_infos_in_file(
+    pure fn build_attr_infos_in_file(
         self,
         attrs List[syntax.AttrNode],
         owner_pkg Text,
@@ -716,11 +722,11 @@ impl ComptimeContext {
         out
     }
 
-    pub pure fn build_attr_infos(self, attrs List[syntax.AttrNode]) List[AttrInfo] {
+    pure fn build_attr_infos(self, attrs List[syntax.AttrNode]) List[AttrInfo] {
         self.build_attr_infos_in_file(attrs, self.active_pkg, self.active_file)
     }
 
-    pub pure fn resolve_attr_target(self, target Text) Text {
+    pure fn resolve_attr_target(self, target Text) Text {
         match target.rfind(".") {
             Some(dot) => {
                 let q = target[0..dot]
@@ -740,7 +746,12 @@ impl ComptimeContext {
         target
     }
 
-    pub pure fn fns_with_attr(self, target Text) List[FnInfo] {
+    pub pure fn fns_with_attr(self, target Text) List[FnInfo]
+        ensures (len(self.fn_decls) == 0 && len(self.method_decls) == 0) => len(result) == 0
+    {
+        if len(self.fn_decls) == 0 && len(self.method_decls) == 0 {
+            return []
+        }
         let resolved = self.resolve_attr_target(target)
         let strict_canon = resolved.contains(".")
         var out List[FnInfo] = []
@@ -763,7 +774,7 @@ impl ComptimeContext {
         out
     }
 
-    pub pure fn all_fns(self) List[FnInfo] {
+    pure fn all_fns(self) List[FnInfo] {
         var out List[FnInfo] = []
         var i = 0
         while i < len(self.fn_decls) {
@@ -778,7 +789,7 @@ impl ComptimeContext {
         out
     }
 
-    pub pure fn resolve_imported_pkg(self, qpkg Text) Option[Text] {
+    pure fn resolve_imported_pkg(self, qpkg Text) Option[Text] {
         if qpkg == self.active_pkg {
             return Some(self.active_pkg)
         }
@@ -793,7 +804,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn lookup_fn(self, name Text) Option[IndexedDecl] {
+    pure fn lookup_fn(self, name Text) Option[IndexedDecl] {
         // 1. Qualified call (`alias.fn_name`): MUST be imported in active file's imports (`R3 nopkg`)!
         match name.rfind(".") {
             Some(dot) => {
@@ -889,7 +900,12 @@ impl ComptimeContext {
     }
 
     /// Visibility-checked function lookup for comptime evaluation (P0-5 & R2).
-    pub pure fn lookup_fn_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError] {
+    pub pure fn lookup_fn_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => len(self.fn_decls) > 0 }
+    {
+        if len(self.fn_decls) == 0 {
+            return Ok(None)
+        }
         match self.lookup_fn(name) {
             None => Ok(None)
             Some(f) => {
@@ -900,7 +916,7 @@ impl ComptimeContext {
     }
 
     /// Visibility-checked & exact-package const lookup for comptime evaluation (P0-5 & R2).
-    pub pure fn lookup_const_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError] {
+    pure fn lookup_const_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError] {
         match name.rfind(".") {
             Some(dot) => {
                 let qpkg = name[0..dot]
@@ -969,7 +985,12 @@ impl ComptimeContext {
         method_name Text,
         expects_self Bool,
         sp syntax.Span
-    ) Result[Option[IndexedDecl], ComptimeError] {
+    ) Result[Option[IndexedDecl], ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => len(self.method_decls) > 0 }
+    {
+        if len(self.method_decls) == 0 {
+            return Ok(None)
+        }
         let leaf = match type_name.rfind(".") {
             Some(dot) => type_name[ct_step_inc(dot)..type_name.len()]
             None => type_name
@@ -1050,7 +1071,7 @@ impl ComptimeContext {
         Ok(None)
     }
 
-    pub pure fn lookup_enum_in_scope(self, owner_pkg Text, name Text) Option[IndexedDecl] {
+    pure fn lookup_enum_in_scope(self, owner_pkg Text, name Text) Option[IndexedDecl] {
         let leaf = match name.rfind(".") {
             Some(dot) => name[ct_step_inc(dot)..name.len()]
             None => name
@@ -1083,7 +1104,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn lookup_record_in_scope(self, owner_pkg Text, name Text) Option[IndexedDecl] {
+    pure fn lookup_record_in_scope(self, owner_pkg Text, name Text) Option[IndexedDecl] {
         let leaf = match name.rfind(".") {
             Some(dot) => name[ct_step_inc(dot)..name.len()]
             None => name
@@ -1116,7 +1137,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn resolve_import_alias(self, alias_name Text) Text {
+    pure fn resolve_import_alias(self, alias_name Text) Text {
         var i = 0
         while i < len(self.active_imports) {
             let imp = self.active_imports[i]
@@ -1128,7 +1149,7 @@ impl ComptimeContext {
         alias_name
     }
 
-    pub pure fn lookup_enum(self, name Text) Option[IndexedDecl] {
+    pure fn lookup_enum(self, name Text) Option[IndexedDecl] {
         let leaf = match name.rfind(".") {
             Some(dot) => name[ct_step_inc(dot)..name.len()]
             None => name
@@ -1144,7 +1165,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn lookup_enum_by_variant(self, vname Text) Option[IndexedDecl] {
+    pure fn lookup_enum_by_variant(self, vname Text) Option[IndexedDecl] {
         // Active package first (`R3 enum`), then explicitly imported packages!
         var i = len(self.enum_decls)
         while i > 0 {
@@ -1194,7 +1215,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn lookup_record(self, name Text) Option[IndexedDecl] {
+    pure fn lookup_record(self, name Text) Option[IndexedDecl] {
         let leaf = match name.rfind(".") {
             Some(dot) => name[ct_step_inc(dot)..name.len()]
             None => name
@@ -1210,7 +1231,7 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn lookup_derive_impl(self, trait_name Text) Option[IndexedDecl] {
+    pure fn lookup_derive_impl(self, trait_name Text) Option[IndexedDecl] {
         var i = len(self.derive_impls)
         while i > 0 {
             i = ct_step_dec(i)
@@ -1247,7 +1268,7 @@ impl ComptimeContext {
     }
 
     /// Resolves local `my_macro!` or cross-package qualified `pkg.my_macro!`, enforcing visibility (`E0105`).
-    pub pure fn lookup_macro(
+    pure fn lookup_macro(
         self,
         caller_pkg Text,
         imports List[ImportBinding],

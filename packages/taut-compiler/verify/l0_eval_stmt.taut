@@ -6,7 +6,7 @@ import std.text
 import taut_compiler.syntax
 
 impl L0Verifier {
-    pure fn eval_stmt_list(
+    pure fn eval_stmt_list_inner(
         inout self,
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
@@ -213,10 +213,21 @@ impl L0Verifier {
                                                 }
                                             }
                                             env.set(ln.text, rhs_iv)
+                                            record_assign_bool_facts(
+                                                arena,
+                                                ln.text,
+                                                st.expr,
+                                                pre_assign_env,
+                                                env,
+                                                false
+                                            )
                                             self.apply_last_call_rels_to_target(st.expr, ln.text, env)
                                             self.seed_binding_lengths(arena, ln.text, st.expr, env)
                                             self.seed_record_lit_fields(
                                                 arena, ln.text, st.expr, pre_assign_env, env, types, 0
+                                            )
+                                            self.seed_callee_ensures_to_var(
+                                                arena, ln.text, st.expr, pre_assign_env, env, types
                                             )
                                             self.check_ident_assign_ag(
                                                 arena,
@@ -462,6 +473,17 @@ impl L0Verifier {
                                                 env.clear_var_len_bounds(fkey)
                                                 env.invalidate_dotted_under(fkey)
                                                 env.set(fkey, post_fiv)
+                                                if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                    self.seed_binding_lengths(arena, fkey, st.expr, env)
+                                                    record_assign_bool_facts(
+                                                        arena,
+                                                        fkey,
+                                                        st.expr,
+                                                        pre_field_env,
+                                                        env,
+                                                        true
+                                                    )
+                                                }
                                                 match next_sym_lin {
                                                     Some(nl) => { env.set_sym_lin(fkey, nl) }
                                                     None => {}
@@ -1125,7 +1147,7 @@ impl L0Verifier {
 
     /// True iff any pending `defer` statement may mutate a variable referenced by `ret_eid`
     /// (preventing post-defer re-evaluation of `ret_eid` from reading post-defer mutated state).
-    pub pure fn ret_expr_invalidated_by_defers(
+    pure fn ret_expr_invalidated_by_defers(
         self,
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
@@ -1148,7 +1170,7 @@ impl L0Verifier {
     /// Sound value-copy transfer for `dst = rhs`: when `dst` and `rhs` share the exact same record type `R`
     /// and `rhs` is a place `src` whose nested `where` obligations are preserved in `pre_env`, transfers
     /// `where_preserved` and refines post-state invariants onto the corresponding nested paths under `dst`.
-    pub pure fn propagate_assign_where_preserved(
+    pure fn propagate_assign_where_preserved(
         self,
         arena syntax.AstArena,
         types TypeTable,
@@ -1192,4 +1214,137 @@ impl L0Verifier {
             wi = v_inc(wi)
         }
     }
+}
+
+/// Counts worst-case pushes to `arr` across branching `if`/`match` statements while strictly forbidding
+/// `break`, `continue`, inner mutations of `ctr`/`arr`, or any other write to `arr`.
+pure fn analyze_bounded_push_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    ctr Text,
+    arr Text,
+    active_vars List[Text],
+    unit_inc_fns List[Text],
+    frames L0FrameIndex,
+    non_inout List[Text],
+    has_inout List[Text],
+    allow_ctr_inc Bool,
+    depth Int
+) (Bool, Int, Int) {
+    if depth > 16 { return (false, 0, 0) }
+    var max_p = 0
+    var inc_cnt = 0
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(arena, stmts[i]) { Some(v) => v, None => { return (false, 0, 0) } }
+        match st.kind {
+            syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => {
+                return (false, 0, 0)
+            }
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                if st.name == ctr || st.name == arr { return (false, 0, 0) }
+                if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout)
+                    || stmts_has_loop_hazard(arena, st.else_body, ctr, arr, frames, non_inout, has_inout) {
+                    return (false, 0, 0)
+                }
+            }
+            syntax.StmtKind.StAssign => {
+                let lhs_root = scope_expr_root_ident(arena, st.lhs, 0)
+                if lhs_root == arr { return (false, 0, 0) }
+                if lhs_root == ctr {
+                    if !allow_ctr_inc || !expr_is_ident_named(arena, st.lhs, ctr) { return (false, 0, 0) }
+                    if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                        match eval_const_int_expr(arena, st.expr, 0) {
+                            Some(c) => if c == 1 { inc_cnt = v_inc(inc_cnt) } else { return (false, 0, 0) }
+                            None => { return (false, 0, 0) }
+                        }
+                    } else if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                        && match_guarded_unit_inc_expr(arena, st.expr, ctr, active_vars, unit_inc_fns, true) {
+                        inc_cnt = v_inc(inc_cnt)
+                    } else { return (false, 0, 0) }
+                } else if expr_has_loop_hazard(arena, st.lhs, ctr, arr, frames, non_inout, has_inout)
+                    || expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) {
+                    return (false, 0, 0)
+                }
+            }
+            syntax.StmtKind.StExpr => {
+                let (eok, ep) = analyze_bounded_push_expr(
+                    arena, st.expr, ctr, arr, active_vars, unit_inc_fns, frames, non_inout, has_inout, v_inc(depth)
+                )
+                if !eok { return (false, 0, 0) }
+                max_p = if max_p < 100 && ep < 100 { wrapping { max_p + ep } } else { 100 }
+            }
+            syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) { return (false, 0, 0) }
+                let ie = summarize_stmts_effects_indexed(arena, st.body, frames, non_inout, has_inout)
+                if ie.has_unknown_node || ie.has_labeled_brk || ie.has_labeled_cnt
+                    || ie.may_mutate(ctr) || ie.may_mutate(arr) { return (false, 0, 0) }
+            }
+            syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) { return (false, 0, 0) }
+            }
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StDecl => {}
+        }
+        i = v_inc(i)
+    }
+    (true, max_p, inc_cnt)
+}
+
+pure fn analyze_bounded_push_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    ctr Text,
+    arr Text,
+    active_vars List[Text],
+    unit_inc_fns List[Text],
+    frames L0FrameIndex,
+    non_inout List[Text],
+    has_inout List[Text],
+    depth Int
+) (Bool, Int) {
+    if !eid.is_some() { return (true, 0) }
+    if depth > 16 { return (false, 0) }
+    let e = match arena_get_expr(arena, eid) { Some(v) => v, None => { return (false, 0) } }
+    if e.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+        && e.text == "push" && len(e.args) == 1 && expr_is_ident_named(arena, e.lhs, arr) {
+        if expr_has_loop_hazard(arena, e.args[0], ctr, arr, frames, non_inout, has_inout) { return (false, 0) }
+        return (true, 1)
+    }
+    if e.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+        let (ok, mp, ic) = analyze_bounded_push_stmts(
+            arena, e.stmts, ctr, arr, active_vars, unit_inc_fns, frames, non_inout, has_inout, false, v_inc(depth)
+        )
+        return (ok && ic == 0, mp)
+    }
+    if e.kind.tag() == syntax.ExprKind.ExIf.tag() {
+        if expr_has_loop_hazard(arena, e.cond, ctr, arr, frames, non_inout, has_inout) { return (false, 0) }
+        let (tok, tp, tic) = analyze_bounded_push_stmts(
+            arena, e.stmts, ctr, arr, active_vars, unit_inc_fns, frames, non_inout, has_inout, false, v_inc(depth)
+        )
+        if !tok || tic != 0 { return (false, 0) }
+        let (eok, ep) = analyze_bounded_push_expr(
+            arena, e.rhs, ctr, arr, active_vars, unit_inc_fns, frames, non_inout, has_inout, v_inc(depth)
+        )
+        if !eok { return (false, 0) }
+        return (true, if tp > ep { tp } else { ep })
+    }
+    if e.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+        if expr_has_loop_hazard(arena, e.lhs, ctr, arr, frames, non_inout, has_inout) { return (false, 0) }
+        var best = 0
+        var ai = 0
+        while ai < len(e.arms) {
+            if expr_has_loop_hazard(arena, e.arms[ai].guard, ctr, arr, frames, non_inout, has_inout) {
+                return (false, 0)
+            }
+            let (aok, ap) = analyze_bounded_push_expr(
+                arena, e.arms[ai].body, ctr, arr, active_vars, unit_inc_fns, frames, non_inout, has_inout, v_inc(depth)
+            )
+            if !aok { return (false, 0) }
+            if ap > best { best = ap }
+            ai = v_inc(ai)
+        }
+        return (true, best)
+    }
+    if expr_has_loop_hazard(arena, eid, ctr, arr, frames, non_inout, has_inout) { return (false, 0) }
+    (true, 0)
 }

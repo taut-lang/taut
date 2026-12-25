@@ -231,7 +231,9 @@ pub pure fn mpmc_evs(s ChanState) List[ChanEv] {
     [SendItem, RecvItem, CloseChan]
 }
 
-pub pure fn inv_chan_bounds_and_conservation(s ChanState) Bool {
+pub pure fn inv_chan_bounds_and_conservation(s ChanState) Bool
+    ensures result == (0 <= s.len && s.len <= s.cap && (s.sent - s.recvd == s.len))
+{
     0 <= s.len && s.len <= s.cap && (s.sent - s.recvd == s.len)
 }
 
@@ -248,7 +250,7 @@ impl StateMachine for ChanState {
 
     pub pure fn step(self, ev ChanEv) Result[ChanState, ChanRej] {
         match ev {
-            SendItem => if self.sent < 4
+            SendItem => if self.sent < 4 && self.len < self.cap
                 && taut_rt_core_chan_can_send(if self.closed { 1 } else { 0 }, self.cap, self.len) == 1 {
                 Ok(ChanState { ..self, len = self.len + 1, sent = self.sent + 1 })
             } else {

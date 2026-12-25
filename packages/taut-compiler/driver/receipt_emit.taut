@@ -114,7 +114,7 @@ impl ReceiptEmitter {
     }
 
     /// Zero-reparse receipt emitter reusing the pipeline's already-parsed `syntax.ParseOutput`.
-    pub pure fn emit_parsed_receipt(
+    pure fn emit_parsed_receipt(
         target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
         mir_verified Bool, strict_coverage Bool, skip_verify Bool
     ) DriverReceiptResult {
@@ -131,7 +131,7 @@ impl ReceiptEmitter {
     }
 
     /// Zero-reparse receipt emitter stamping `ReceiptCoverageStamp` (`FullCertified` / `PartialCoverage` / `Unproved`).
-    pub pure fn emit_parsed_receipt_stamped(
+    pure fn emit_parsed_receipt_stamped(
         target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
         mir_verified Bool, strict_coverage Bool, skip_verify Bool, cov_stamp ReceiptCoverageStamp
     ) DriverReceiptResult {
@@ -1068,7 +1068,9 @@ pure fn receipt_transitive_deps(syms List[ReceiptSymInfo], root_name Text) List[
     var deps List[Text] = []
     var queue List[Text] = [root_name]
     var head = 0
-    while head < len(queue) && len(deps) < 128 {
+    while head < len(queue) && len(deps) < 128
+        invariant head >= 0 && len(deps) >= 0
+    {
         let cur = queue[head]
         head = d_inc(head)
         let sidx = receipt_find_sym_idx(syms, cur)

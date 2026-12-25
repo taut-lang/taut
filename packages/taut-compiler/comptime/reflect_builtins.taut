@@ -9,7 +9,7 @@ import taut_compiler.syntax
 
 /// Splits a generic type expression (`Option[List[Positive[Int]]]`) into `(head, args)`
 /// respecting balanced `[...]` and `(...)` nesting.
-pub pure fn split_generic_type_parts(raw Text) (Text, List[Text]) {
+pure fn split_generic_type_parts(raw Text) (Text, List[Text]) {
     let s = raw.trim()
     let n = s.len()
     var lbr = -1
@@ -61,7 +61,7 @@ pub pure fn split_generic_type_parts(raw Text) (Text, List[Text]) {
 }
 
 /// ASCII lowercase helper for `Text.to_lower()` comptime parity.
-pub pure fn ct_ascii_to_lower(s Text) Text {
+pure fn ct_ascii_to_lower(s Text) Text {
     let tb = text.TextBuilder.new()
     var i = 0
     while i < s.len() {
@@ -77,7 +77,7 @@ pub pure fn ct_ascii_to_lower(s Text) Text {
 }
 
 /// ASCII uppercase helper for `Text.to_upper()` comptime parity.
-pub pure fn ct_ascii_to_upper(s Text) Text {
+pure fn ct_ascii_to_upper(s Text) Text {
     let tb = text.TextBuilder.new()
     var i = 0
     while i < s.len() {
@@ -95,7 +95,7 @@ pub pure fn ct_ascii_to_upper(s Text) Text {
 impl ComptimeEvaluator {
     /// Extracts a `syntax.ExprId` from either a `CvQuoteExpr` or `Option.Some(CvQuoteExpr)`,
     /// failing closed with `E0900` on `None` or any non-AST value.
-    pub pure fn unwrap_ast_expr_arg(
+    pure fn unwrap_ast_expr_arg(
         self,
         vid CtValId,
         fn_name Text,
@@ -139,7 +139,7 @@ impl ComptimeEvaluator {
         ))
     }
 
-    pub pure fn eval_rebind_single(
+    pure fn eval_rebind_single(
         inout self,
         ast_vid CtValId,
         from_vid CtValId,
@@ -159,7 +159,7 @@ impl ComptimeEvaluator {
         Ok(self.heap.alloc_quote_expr(rebound))
     }
 
-    pub pure fn eval_rebind_many(
+    pure fn eval_rebind_many(
         inout self,
         ast_vid CtValId,
         froms_vid CtValId,
@@ -193,7 +193,7 @@ impl ComptimeEvaluator {
         Ok(self.heap.alloc_quote_expr(rebound))
     }
 
-    pub pure fn format_ast_expr_to_text(self, eid syntax.ExprId) Text {
+    pure fn format_ast_expr_to_text(self, eid syntax.ExprId) Text {
         let b = text.TextBuilder.new()
         ExpandFmt.fmt_expr(self.ctx.arena, eid, b, 0, 0)
         b.finish()
@@ -202,7 +202,7 @@ impl ComptimeEvaluator {
     /// Evaluates Stage-1 reflection & AST manipulation builtins (`type_alias_info`, `type_generic_parts`,
     /// `all_records`, `all_enums`, `all_impls`, `compile_error_at`, `extract_const_bounds`,
     /// `rebind_ident`/`subst_ident_ast`, `rebind_idents`/`subst_ident_map_ast`, `expr_to_source`).
-    pub pure fn eval_stage1_reflection_builtin(
+    pure fn eval_stage1_reflection_builtin(
         inout self,
         fname Text,
         vals List[CtValId],
@@ -262,10 +262,11 @@ impl ComptimeEvaluator {
         }
         if fname == "all_records" && argc == 0 {
             self.used_whole_program_reflection = true
+            let recs = self.ctx.record_decls
             var out List[CtValId] = []
             var i = 0
-            while i < len(self.ctx.record_decls) {
-                let rec_e = self.ctx.record_decls[i]
+            while i < len(recs) {
+                let rec_e = recs[i]
                 match self.ctx.build_record_type_info_entry(rec_e, sp)? {
                     Some(ti) => { out.push(self.heap.box_type_info(ti)) }
                     None => {}
@@ -276,10 +277,11 @@ impl ComptimeEvaluator {
         }
         if fname == "all_enums" && argc == 0 {
             self.used_whole_program_reflection = true
+            let enums = self.ctx.enum_decls
             var out List[CtValId] = []
             var i = 0
-            while i < len(self.ctx.enum_decls) {
-                let enum_e = self.ctx.enum_decls[i]
+            while i < len(enums) {
+                let enum_e = enums[i]
                 match self.ctx.build_enum_type_info_entry(enum_e, sp)? {
                     Some(ti) => { out.push(self.heap.box_type_info(ti)) }
                     None => {}
@@ -290,10 +292,11 @@ impl ComptimeEvaluator {
         }
         if fname == "all_impls" && argc == 0 {
             self.used_whole_program_reflection = true
+            let impls = self.ctx.impl_decls
             var out List[CtValId] = []
             var i = 0
-            while i < len(self.ctx.impl_decls) {
-                let ie = self.ctx.impl_decls[i]
+            while i < len(impls) {
+                let ie = impls[i]
                 match self.ctx.get_decl(ie.decl_id) {
                     Some(d) => {
                         var meths List[CtValId] = []

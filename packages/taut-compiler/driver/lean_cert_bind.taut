@@ -94,13 +94,17 @@ pure fn find_matching_close(toks List[LeanLexTok], open_idx Int) Option[Int] {
 pure fn extract_audited_lean_defs(toks List[LeanLexTok]) List[AuditedLeanDef] {
     var out List[AuditedLeanDef] = []
     var i = 0
-    while i < len(toks) {
+    while i < len(toks)
+        invariant i >= 0
+    {
         let ni = d_inc(i)
         if toks[i].is_ident && toks[i].text == "def" && ni < len(toks) && toks[ni].is_ident {
             let dname = toks[ni].text
             var pnames List[Text] = []
             var j = d_add(i, 2)
-            while j < len(toks) && !toks[j].is_ident && toks[j].text == "(" {
+            while j < len(toks) && !toks[j].is_ident && toks[j].text == "("
+                invariant j >= 0
+            {
                 match find_matching_close(toks, j) {
                     Some(cidx) => {
                         let nj = d_inc(j)
@@ -185,7 +189,9 @@ pure fn extract_audited_lean_thm(
             && ni < len(toks) && toks[ni].is_ident && toks[ni].text == thm_name {
             var req_hyps List[Text] = []
             var j = d_add(i, 2)
-            while j < len(toks) && !toks[j].is_ident && toks[j].text == "(" {
+            while j < len(toks) && !toks[j].is_ident && toks[j].text == "("
+                invariant j >= 0
+            {
                 let cidx = match find_matching_close(toks, j) {
                     Some(c) => c
                     None => { return Err("unclosed binder paren in theorem `" ++ thm_name ++ "`") }
@@ -372,7 +378,8 @@ pure fn record_update_field_equals_rhs(
     }
     var wi = 1
     var d = 0
-    while wi < len(btoks) - 1 {
+    let wi_lim = len(btoks) - 1
+    while wi < wi_lim {
         if is_open_delim(btoks[wi]) { d = d_inc(d) }
         else if is_close_delim(btoks[wi]) { if d > 0 { d = d_dec(d) } }
         else if d == 0 && btoks[wi].is_ident && btoks[wi].text == "with" {
@@ -544,10 +551,14 @@ pure fn bound_lin_canonical_row(a BoundLinExpr, b BoundLinExpr, strict Bool) Opt
         i = d_inc(i)
     }
     var k = 1
-    while k < len(clean) {
+    while k < len(clean)
+        invariant k >= 1
+    {
         let cur = clean[k]
         var j = k
-        while j > 0 {
+        while j > 0
+            invariant j >= 0 && j <= k
+        {
             let prev = d_dec(j)
             if clean[prev].name > cur.name {
                 clean[j] = clean[prev]
@@ -623,7 +634,9 @@ pure fn bound_find_op_d0(s Text, op Text) Option[Int] {
     if m == 0 || m > n { return None }
     var d = 0
     var i = 0
-    while i <= n - m {
+    while i <= n - m
+        invariant i >= 0 && i <= n - m + 1
+    {
         let ch = s.byte_at(i)
         if ch == b'(' { d = d_inc(d) }
         else if ch == b')' { if d > 0 { d = d_dec(d) } }
@@ -926,10 +939,14 @@ pure fn parse_json_farkas_rows(step json.JsonValue) Option[List[BoundLinRow]] {
             j = d_inc(j)
         }
         var k = 1
-        while k < len(clean) {
+        while k < len(clean)
+            invariant k >= 1
+        {
             let cur = clean[k]
             var m = k
-            while m > 0 {
+            while m > 0
+                invariant m >= 0 && m <= k
+            {
                 let prev = d_dec(m)
                 if clean[prev].name > cur.name {
                     clean[m] = clean[prev]

@@ -26,7 +26,7 @@ pure fn cov_count_newlines(s Text) Int {
 /// Replaces every top-level `DkImport` AST byte span in `src` with `"// stripped"` + the EXACT
 /// number of newlines contained in the original span (safe for multiline `import mod.{\n...\n}`!),
 /// hoisting only `std.*` imports into `imp_lines` so resolved local/dep imports never fail `E0103`.
-pub pure fn cov_strip_imports_preserve_lines(
+pure fn cov_strip_imports_preserve_lines(
     src Text,
     parsed syntax.ParseOutput,
     inout imp_lines List[Text]
@@ -228,8 +228,8 @@ pub fn cov_collect_pkg_dep_imports(
     man_opt Option[loader.PackageManifest],
     repo_root Text
 ) (List[Text], List[List[Text]], List[taut_verify_pure.EmbedLenEntry]) {
-    let max_dep_files = 28
-    let max_dep_bytes = 262144
+    let max_dep_files = 96
+    let max_dep_bytes = 2097152
     var skip_paths List[Text] = []
     var fi = 0
     while fi < len(pfiles) {
@@ -245,6 +245,38 @@ pub fn cov_collect_pkg_dep_imports(
     var dep_bytes = 0
     var per_file_quals List[List[Text]] = []
     var embed_blobs List[mir.MirEmbedBlob] = []
+
+    // Pass 0: Prioritize same-package / local sub-modules (`!is_ext`, e.g. `driver.spec`)
+    // before large external dependencies so local constants/types are never truncated!
+    fi = 0
+    while fi < len(pfiles) && fi < len(parsed_list) {
+        let imps0 = loader.ImportNormalizer.extract_imports(parsed_list[fi].arena, parsed_list[fi].program)
+        var ii0 = 0
+        while ii0 < len(imps0) {
+            let (rfiles0, is_ext0) = cov_resolve_import_files_ext(pdir, man_opt, repo_root, imps0[ii0].module_key)
+            if !is_ext0 && len(rfiles0) > 0 {
+                var rfi0 = 0
+                while rfi0 < len(rfiles0) {
+                    let df0 = loader.PathUtil.normalize(rfiles0[rfi0])
+                    if !cov_has_text(skip_paths, df0) && !cov_has_text(dep_paths, df0)
+                        && len(dep_paths) < max_dep_files && dep_bytes < max_dep_bytes {
+                        let (no_imp0, dimps0) = cov_load_one_dep_stripped(df0, embed_blobs)
+                        if !no_imp0.is_empty() && d_add(dep_bytes, no_imp0.len()) <= max_dep_bytes {
+                            dep_paths.push(df0)
+                            dep_srcs.push(no_imp0)
+                            dep_imps.push(dimps0)
+                            dep_is_ext.push(false)
+                            dep_quals.push([])
+                            dep_bytes = d_add(dep_bytes, no_imp0.len())
+                        }
+                    }
+                    rfi0 = d_inc(rfi0)
+                }
+            }
+            ii0 = d_inc(ii0)
+        }
+        fi = d_inc(fi)
+    }
 
     fi = 0
     while fi < len(pfiles) && fi < len(parsed_list) {
@@ -382,7 +414,7 @@ pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[Bool, Text
 }
 
 /// Extracts imported symbol names from selective `import mod.{A, B, C}` (handles multiline + trailing commas).
-pub pure fn ws_extract_selective_names(raw_path Text) List[Text] {
+pure fn ws_extract_selective_names(raw_path Text) List[Text] {
     var out List[Text] = []
     let lb = match raw_path.find("{") {
         Some(p) => p
@@ -526,7 +558,7 @@ pub fn cov_build_single_file_comb(
 }
 
 /// Discovers all 0-parameter `@test` function names in a parsed program in source order.
-pub pure fn discover_test_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
+pure fn discover_test_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
     var out List[Text] = []
     var i = 0
     while i < len(prog.decls) {
@@ -575,4 +607,82 @@ pure fn strip_top_level_main_fn(src Text) Text {
         return src[0..main_start] ++ "\n" ++ src[main_end..src.len()]
     }
     src
+}
+
+/// Fail-closed workspace lookup for relative `@verify.lean("proofs/lean4/...")` pins carried by
+/// bundled cross-package dependencies (`packages/*` and `packages/*/*` under `root`):
+/// accepts iff EXACTLY ONE workspace package owns `pin`, rejecting missing or ambiguous pins.
+fn cov_resolve_workspace_lean_pin(root Text, pin Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => root.len() > 0 && pin.len() > 0
+    Err(_) => true
+}
+{
+    if root.len() == 0 || pin.len() == 0 {
+        return Err("missing external Lean file `" ++ pin ++ "`")
+    }
+    let pkgs_dir = loader.PathUtil.join(root, "packages")
+    if !fs.is_dir(pkgs_dir) {
+        return Err("missing external Lean file `" ++ pin ++ "`")
+    }
+    var found List[Text] = []
+    let lvl1 = loader.PathUtil.sort_texts(fs.read_dir(pkgs_dir))
+    var i = 0
+    while i < len(lvl1) {
+        let d1 = loader.PathUtil.join(pkgs_dir, lvl1[i])
+        if fs.is_dir(d1) {
+            let c1 = loader.PathUtil.join(d1, pin)
+            if fs.is_file(c1) && !cov_has_text(found, c1) {
+                found.push(c1)
+            }
+            let lvl2 = loader.PathUtil.sort_texts(fs.read_dir(d1))
+            var j = 0
+            while j < len(lvl2) {
+                let d2 = loader.PathUtil.join(d1, lvl2[j])
+                if fs.is_dir(d2) {
+                    let c2 = loader.PathUtil.join(d2, pin)
+                    if fs.is_file(c2) && !cov_has_text(found, c2) {
+                        found.push(c2)
+                    }
+                }
+                j = d_inc(j)
+            }
+        }
+        i = d_inc(i)
+    }
+    if len(found) == 1 {
+        Ok(found[0])
+    } else if len(found) > 1 {
+        Err("ambiguous external Lean file `" ++ pin ++ "` matched multiple workspace packages")
+    } else {
+        Err("missing external Lean file `" ++ pin ++ "`")
+    }
+}
+
+pure fn cov_render_markdown_impl(rep ProofCoverageReport) Text {
+    let b = text.TextBuilder.new()
+    let d = if rep.total_fns > 0 { rep.total_fns } else { 1 }
+    b.push_line("### Proof Coverage Report — `" ++ rep.target ++ "`")
+    b.push_line(
+        "- Total functions: **" ++ text.from_int(rep.total_fns)
+        ++ "** | `AutoProvedByKernel`: **" ++ text.from_int(rep.auto_proved) ++ "** ("
+        ++ text.from_int((rep.auto_proved * 100) / d) ++ "%, exact="
+        ++ text.from_int(rep.exact_auto_contracts) ++ ", incl. "
+        ++ text.from_int(rep.transparent_pure_defs) ++ " `transparent_pure_def`) | `ExternalLeanProved`: **"
+        ++ text.from_int(rep.external_lean) ++ "** (" ++ text.from_int((rep.external_lean * 100) / d)
+        ++ "%, exact=" ++ text.from_int(rep.external_lean_exact) ++ ", weakened="
+        ++ text.from_int(rep.external_lean_weakened) ++ ") | `NeedsProofOrSpec`: **"
+        ++ text.from_int(rep.needs_proof) ++ "** (" ++ text.from_int((rep.needs_proof * 100) / d) ++ "%)"
+    )
+    b.push_line("- `--require-full-coverage`: " ++ rep.gate_detail ++ "\n")
+    b.push_line("| Root | Bucket | Strength | Function | Line | Endpoint / Gap | Solvers / Detail |\n|---|---|---|---|---|---|---|")
+    var i = 0
+    while i < len(rep.entries) {
+        let e = rep.entries[i]
+        let ep = if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() { e.gap_reason.slug() } else { e.endpoint }
+        let pre = if e.bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag() { e.solvers ++ " — " } else { "" }
+        b.push_line("| " ++ e.root_id ++ " | " ++ e.bucket.label() ++ " | " ++ e.proof_strength.label() ++ " | `" ++ e.fn_name ++ "` | " ++ text.from_int(e.line) ++ " | " ++ ep ++ " | " ++ pre ++ e.detail ++ " |")
+        i = d_inc(i)
+    }
+    b.finish()
 }

@@ -43,30 +43,42 @@ impl ThreeSurfaceOptions {
     }
 
     pub pure fn with_lock(self, lf SpecLockFile) ThreeSurfaceOptions {
-        var o = self
-        o.lock_file = Some(lf)
-        o
+        ThreeSurfaceOptions {
+            run_pcc_lean = self.run_pcc_lean
+            run_adequacy_audit = self.run_adequacy_audit
+            strict_coverage = self.strict_coverage
+            mir_verified = self.mir_verified
+            lock_file = Some(lf)
+            requirements = self.requirements
+            extra_unknown_gaps = self.extra_unknown_gaps
+        }
     }
 
-    pub pure fn with_adequacy(self, enabled Bool) ThreeSurfaceOptions {
+    pub pure fn with_adequacy(self, enabled Bool) ThreeSurfaceOptions
+        ensures result.run_adequacy_audit == enabled
+    {
         var o = self
         o.run_adequacy_audit = enabled
         o
     }
 
-    pub pure fn with_pcc_lean(self, enabled Bool) ThreeSurfaceOptions {
+    pub pure fn with_pcc_lean(self, enabled Bool) ThreeSurfaceOptions
+        ensures result.run_pcc_lean == enabled
+    {
         var o = self
         o.run_pcc_lean = enabled
         o
     }
 
-    pub pure fn with_requirements(self, reqs List[ExpectedRequirement]) ThreeSurfaceOptions {
+    pub pure fn with_requirements(self, reqs List[ExpectedRequirement]) ThreeSurfaceOptions
+        ensures len(result.requirements) == len(reqs)
+    {
         var o = self
         o.requirements = reqs
         o
     }
 
-    pub pure fn with_extra_unknown_gaps(self, gaps List[Text]) ThreeSurfaceOptions {
+    pure fn with_extra_unknown_gaps(self, gaps List[Text]) ThreeSurfaceOptions {
         var o = self
         o.extra_unknown_gaps = gaps
         o
@@ -249,7 +261,7 @@ impl ThreeSurfaceReceiptEmitter {
 
     pure fn fmt_ast_expr(arena syntax.AstArena, eid syntax.ExprId) Text {
         let tb = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_expr(arena, eid, tb, 0)
+        tb.push(syntax.SyntaxFmt.expr_to_text(arena, eid))
         tb.finish().trim()
     }
 

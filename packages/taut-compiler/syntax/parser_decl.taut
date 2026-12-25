@@ -5,11 +5,18 @@
 import std.text
 
 impl Parser {
-    pub pure fn parse_program(inout self) Result[ProgramNode, SyntaxError] {
+    pub pure fn parse_program(inout self) Result[ProgramNode, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+        ensures match result { Ok(prog) => prog.id.raw() >= 1, Err(_) => true }
+    {
         let start_sp = self.peek().span
         var decls List[DeclId] = []
-        while !self.peek_non_nl().is_kind(TokKind.Eof) {
-            while self.eat(TokKind.Semi) {}
+        while !self.peek_non_nl().is_kind(TokKind.Eof)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
+            while self.eat(TokKind.Semi)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {}
             if self.peek_non_nl().is_kind(TokKind.Eof) {
                 break
             }
@@ -28,7 +35,9 @@ impl Parser {
                     }
                 }
             }
-            while self.eat(TokKind.Semi) {}
+            while self.eat(TokKind.Semi)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {}
         }
         let end_sp = self.eof_token().span
         let pid = self.arena.alloc_node_id()
@@ -40,13 +49,18 @@ impl Parser {
     }
 
     /// Detects unqualified (`foo!(...)`) or qualified (`pkg.foo!(...)`, `a.b.foo!(...)`) macro calls.
-    pub pure fn at_macro_call_start(self) Bool {
+    pub pure fn at_macro_call_start(self) Bool
+        ensures len(self.tokens) == 0 => !result
+    {
+        if len(self.tokens) == 0 {
+            return false
+        }
         var off = 0
         if !self.peek_offset(off).is_kind(TokKind.Ident) {
             return false
         }
         off = step_inc(off)
-        while self.peek_offset(off).is_kind(TokKind.Dot) {
+        while off < len(self.tokens) && self.peek_offset(off).is_kind(TokKind.Dot) {
             let seg = self.peek_offset(step_inc(off))
             if !(seg.is_kind(TokKind.Ident) || seg.kind.tag() <= 34) {
                 return false
@@ -56,8 +70,8 @@ impl Parser {
         self.peek_offset(off).is_kind(TokKind.Bang) && self.peek_offset(step_inc(off)).is_kind(TokKind.LParen)
     }
 
-    pub pure fn extract_macro_path(self, eid ExprId) Text {
-        if !eid.is_some() {
+    pure fn extract_macro_path_depth(self, eid ExprId, depth Int) Text {
+        if depth > 64 || !eid.is_some() {
             return ""
         }
         let idx = eid.raw() - 1
@@ -66,13 +80,13 @@ impl Parser {
         }
         let e = self.arena.exprs[idx]
         if e.kind.tag() == ExprKind.ExMacroCall.tag() {
-            return self.extract_macro_path(e.lhs)
+            return self.extract_macro_path_depth(e.lhs, step_inc(depth))
         }
         if e.kind.tag() == ExprKind.ExIdent.tag() {
             return e.text
         }
         if e.kind.tag() == ExprKind.ExField.tag() {
-            let left = self.extract_macro_path(e.lhs)
+            let left = self.extract_macro_path_depth(e.lhs, step_inc(depth))
             if left.is_empty() {
                 return e.text
             }
@@ -81,7 +95,13 @@ impl Parser {
         ""
     }
 
-    pure fn attach_decl_doc(inout self, did DeclId, doc Text) DeclId {
+    pub pure fn extract_macro_path(self, eid ExprId) Text {
+        self.extract_macro_path_depth(eid, 0)
+    }
+
+    pure fn attach_decl_doc(inout self, did DeclId, doc Text) DeclId
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if !doc.is_empty() && did.is_some() {
             let idx = did.raw() - 1
             if idx >= 0 && idx < len(self.arena.decls) {
@@ -134,17 +154,25 @@ impl Parser {
 
     /// Parses a `{ ... }` block that may contain either top-level items (e.g. inside
     /// `comptime if`/`comptime for`/`comptime match` at item level) or statements.
-    pub pure fn parse_item_or_stmt_block(inout self) Result[List[StmtId], SyntaxError] {
+    pub pure fn parse_item_or_stmt_block(inout self) Result[List[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let open = self.expect(TokKind.LBrace, "`{`")?
         match self.enter_recursion(open.span) {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
         var stmts List[StmtId] = []
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let doc = self.take_leading_doc()
-            while self.eat(TokKind.Semi) {
-                while self.eat(TokKind.Newline) {}
+            while self.eat(TokKind.Semi)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
+                while self.eat(TokKind.Newline)
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {}
             }
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
@@ -173,7 +201,9 @@ impl Parser {
                     }
                 }
             }
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {}
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {}
         }
         let close_res = self.expect(TokKind.RBrace, "`}`")
         self.exit_recursion()
@@ -183,7 +213,9 @@ impl Parser {
         }
     }
 
-    pure fn parse_comptime_item_if(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_item_if(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
@@ -229,7 +261,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_comptime_item_match(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_item_match(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
@@ -243,7 +277,9 @@ impl Parser {
         }
         self.skip_newlines()
         var arms List[MatchArmNode] = []
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
                 continue
             }
@@ -288,7 +324,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pub pure fn parse_comptime_item_after_kw(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+    pub pure fn parse_comptime_item_after_kw(inout self, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.skip_newlines()
         if self.at(TokKind.LBrace) {
             let body = self.parse_item_or_stmt_block()?
@@ -353,7 +391,9 @@ impl Parser {
         self.parse_comptime_after_kw(start_sp)
     }
 
-    pub pure fn parse_visibility(inout self) Result[VisKind, SyntaxError] {
+    pub pure fn parse_visibility(inout self) Result[VisKind, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if !self.eat(TokKind.KwPub) {
             return Ok(VisKind.VisPrivate)
         }
@@ -374,7 +414,9 @@ impl Parser {
         Ok(VisKind.VisPub)
     }
 
-    pub pure fn parse_item(inout self) Result[DeclId, SyntaxError] {
+    pub pure fn parse_item(inout self) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var item_doc = self.take_leading_doc()
         let start_sp = self.peek().span
         let attrs = self.parse_attrs_with_doc(item_doc)?
@@ -540,7 +582,9 @@ impl Parser {
         false
     }
 
-    pure fn parse_import(inout self, vis VisKind, attrs List[AttrNode], start_sp Span) Result[DeclId, SyntaxError] {
+    pure fn parse_import(inout self, vis VisKind, attrs List[AttrNode], start_sp Span) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         let b = text.TextBuilder.new()
         var end_sp = start_sp
@@ -558,7 +602,9 @@ impl Parser {
             }
             b.push(first.text)
             end_sp = first.span
-            while self.eat(TokKind.Dot) {
+            while self.eat(TokKind.Dot)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 if self.at(TokKind.Star) {
                     let st = self.bump()
                     b.push(".*")
@@ -569,7 +615,9 @@ impl Parser {
                     b.push(".{")
                     self.skip_newlines()
                     var first_item = true
-                    while !self.at(TokKind.RBrace) && !self.at_eof() {
+                    while !self.at(TokKind.RBrace) && !self.at_eof()
+                        invariant len(self.tokens) == old(len(self.tokens))
+                    {
                         if !first_item {
                             b.push(", ")
                         }
@@ -647,9 +695,13 @@ impl Parser {
     pure fn parse_fn_clauses_with_kinds(
         inout self,
         inout kinds List[Text]
-    ) Result[List[ExprId], SyntaxError] {
+    ) Result[List[ExprId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var clauses List[ExprId] = []
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let nxt = self.peek_non_nl()
             if nxt.is_kind(TokKind.Ident)
                 && (nxt.text == "requires" || nxt.text == "ensures" || nxt.text == "decreases") {
@@ -695,14 +747,18 @@ impl Parser {
         attrs List[AttrNode],
         allow_bodyless Bool,
         start_sp Span
-    ) Result[DeclId, SyntaxError] {
+    ) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var is_pure = false
         var is_async = false
         var is_unsafe = false
         var is_ghost = false
         var is_proof = false
         var is_comptime = false
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.KwPure) {
                 is_pure = true
             } else if self.eat(TokKind.KwAsync) {
@@ -790,7 +846,9 @@ impl Parser {
         attrs List[AttrNode],
         is_comptime Bool,
         start_sp Span
-    ) Result[DeclId, SyntaxError] {
+    ) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         let name_tok = self.expect_name_or_unquote(false)?
         var ty = TypeId.none()
@@ -802,7 +860,9 @@ impl Parser {
         }
         var has_embed = false
         var ai = 0
-        while ai < len(attrs) {
+        while ai < len(attrs)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if attrs[ai].path == "embed" || attrs[ai].path == "embed_dir" || attrs[ai].path == "embed_file" {
                 has_embed = true
             }
@@ -830,7 +890,9 @@ impl Parser {
         vis VisKind,
         attrs List[AttrNode],
         start_sp Span
-    ) Result[DeclId, SyntaxError] {
+    ) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         let name_tok = match self.expect_ident() {
             Ok(t) => t
@@ -864,7 +926,9 @@ impl Parser {
         vis VisKind,
         attrs List[AttrNode],
         start_sp Span
-    ) Result[DeclId, SyntaxError] {
+    ) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         var abi = "C"
         if self.at(TokKind.StrLit) {
@@ -872,7 +936,9 @@ impl Parser {
         }
         if self.eat(TokKind.LBrace) {
             var methods List[DeclId] = []
-            while !self.at_eof() {
+            while !self.at_eof()
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 var mdoc = self.take_leading_doc()
                 if self.eat(TokKind.Semi) {
                     continue
@@ -887,7 +953,9 @@ impl Parser {
                 let mvis = self.parse_visibility()?
                 let md = self.parse_fn_decl(mvis, mattrs, true, m_start)?
                 methods.push(self.attach_decl_doc(md, mdoc))
-                while self.eat(TokKind.Semi) {}
+                while self.eat(TokKind.Semi)
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {}
             }
             let close = match self.expect(TokKind.RBrace, "`}`") {
                 Ok(t) => t
@@ -908,7 +976,9 @@ impl Parser {
         Ok(self.arena.alloc_decl(node))
     }
 
-    pure fn parse_macro_decl(inout self, vis VisKind, attrs List[AttrNode], start_sp Span) Result[DeclId, SyntaxError] {
+    pure fn parse_macro_decl(inout self, vis VisKind, attrs List[AttrNode], start_sp Span) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         let name_tok = match self.expect_ident() {
             Ok(t) => t
@@ -921,7 +991,9 @@ impl Parser {
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
         var params List[ParamNode] = []
-        while !self.at(TokKind.RParen) && !self.at_eof() {
+        while !self.at(TokKind.RParen) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let p_tok = match self.expect_ident() {
                 Ok(t) => t
                 Err(e) => {
@@ -978,7 +1050,9 @@ impl Parser {
         Ok(self.arena.alloc_decl(node))
     }
 
-    pure fn parse_attr_decl(inout self, vis VisKind, attrs List[AttrNode], start_sp Span) Result[DeclId, SyntaxError] {
+    pure fn parse_attr_decl(inout self, vis VisKind, attrs List[AttrNode], start_sp Span) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         let name_tok = match self.expect_ident() {
             Ok(t) => t

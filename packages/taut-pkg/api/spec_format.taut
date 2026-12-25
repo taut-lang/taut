@@ -4,7 +4,7 @@
 import std.text
 
 /// Bounds-clamped safe slice (`0 <= start <= end <= len(s)`), eliminating slice preconditions.
-pub pure fn api_slice(s Text, start Int, end Int) Text {
+pure fn api_slice(s Text, start Int, end Int) Text {
     let n = s.len()
     let a = if start < 0 { 0 } else if start > n { n } else { start }
     let b = if end < a { a } else if end > n { n } else { end }
@@ -345,7 +345,7 @@ impl ApiSpec {
 }
 
 /// Deterministic merge sort on `List[Text]` (O(N log N), 0 overflow, 0 recursion).
-pub pure fn api_sort_texts(xs List[Text]) List[Text] {
+pure fn api_sort_texts(xs List[Text]) List[Text] {
     let n = xs.len()
     if n <= 1 {
         return xs

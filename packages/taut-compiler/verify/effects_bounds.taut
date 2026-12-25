@@ -295,6 +295,9 @@ impl EffectAnalyzer {
 
 pure fn effect_is_builtin_container_ty(ty Text) Bool {
     ty.match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Slice"
+        | "collections.Map" | "collections.Set" | "std.collections.Map" | "std.collections.Set"
+        | "text.TextBuilder" | "std.text.TextBuilder" | "bytes.Bytes" | "std.bytes.Bytes"
+        | "mem.Span" | "mem.MutSpan" | "std.mem.Span" | "std.mem.MutSpan"
         | "Ptr" | "MutPtr" | "CStr" | "Span" | "MutSpan"
         | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
         | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
@@ -377,4 +380,221 @@ pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
             "crypto_sha256_hex" | "crypto_sha256_bytes" | "crypto_bytes_to_hex" | "ct_eq"
             | "sha256_hex" | "sha256_bytes"
     ))
+}
+
+pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) Bool {
+    mod_nm == "math" && fn_nm.match(
+        "abs" | "min" | "max" | "clamp" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
+        | "floor" | "ceil" | "round" | "trunc" | "pow" | "exp" | "log" | "log2" | "log10" | "is_nan" | "is_finite"
+    )
+}
+
+pure fn effect_is_extra_alloc_static_call(mname Text) Bool {
+    mname.match("from_float" | "from_bool" | "from_byte" | "from_char" | "from_utf8" | "from_utf8_lossy"
+        | "from_text" | "from_list" | "join" | "repeat")
+}
+
+pure fn effect_is_pure_known_builtin_method(mname Text) Bool {
+    mname.match("find" | "rfind" | "index_of" | "last_index_of" | "parse_int" | "parse_float"
+        | "has" | "contains_key" | "remove" | "swap_remove" | "truncate" | "reverse" | "sort"
+        | "first" | "last" | "as_bytes" | "as_span" | "subspan" | "is_ascii" | "ok" | "err"
+        | "get_byte" | "set_byte" | "read_u16_le" | "read_u32_le" | "read_u64_le" | "read_i32_le" | "read_i64_le"
+        | "read_u32_be" | "read_f32_le" | "read_f64_le" | "checked_add" | "checked_sub" | "checked_mul"
+        | "checked_div" | "checked_rem" | "saturating_mul")
+}
+
+pure fn effect_is_alloc_known_builtin_method(mname Text) Bool {
+    mname.match("set" | "put" | "extend" | "append_range" | "reserve" | "resize" | "keys" | "values" | "entries"
+        | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
+        | "to_lowercase" | "to_uppercase" | "replace" | "repeat" | "join" | "chars" | "bytes"
+        | "push_u8" | "push_u16_le" | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_i32_le" | "push_i64_le"
+        | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range" | "write_u32_le" | "write_u64_le"
+        | "write_byte" | "write_bytes" | "drain" | "split_off" | "copy_from")
+}
+
+pure fn effect_is_pure_syntax_static_ctor(mod_nm Text, ty_nm Text, mname Text) Bool {
+    mod_nm.match("syntax" | "sx") && ty_nm.match("ExprId" | "StmtId" | "TypeId" | "DeclId" | "PatId" | "Span")
+        && mname.match("none" | "zero" | "dummy" | "from" | "new")
+}
+
+pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) Bool {
+    ty_nm.match("Float" | "Float32" | "Float64" | "Int" | "UInt64")
+        && mname.match("parse" | "parse_lossy" | "from_bits" | "to_bits" | "from_int")
+}
+
+pure fn effect_is_pure_syntax_parser_call(mod_nm Text, ty_nm Text, mname Text) Bool {
+    mod_nm.match("syntax" | "sx") && ty_nm == "Parser"
+        && mname.match("parse_source" | "parse_source_with_recovery" | "parse_expr_source"
+        | "parse_quote_items_source" | "parse_quote_expr_source" | "parse_quote_arms_source"
+        | "parse_quote_args_source" | "parse_quote_fields_source" | "parse_quote_variants_source")
+}
+
+impl EffectAnalyzer {
+    pure fn apply_callback_alias(self, cb LocalFnAlias) ExprEffectRes {
+        var res = ExprEffectRes.empty()
+        match cb.kind {
+            AliasKind.AliasFn => {
+                let arg_fn_idx = self.find_idx(cb.target_fn)
+                if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
+                    discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
+                } else {
+                    discard res.mask.union_with(EffectMask.all())
+                }
+            }
+            AliasKind.AliasParam => {
+                res.add_param(cb.param_idx)
+            }
+            AliasKind.AliasLambda => {
+                discard res.mask.union_with(cb.lambda_effects)
+                var ui = 0
+                while ui < len(cb.lambda_used_params) {
+                    res.add_param(cb.lambda_used_params[ui])
+                    ui = v_inc(ui)
+                }
+            }
+            AliasKind.AliasChoice => {
+                discard res.mask.union_with(cb.lambda_effects)
+                var ui = 0
+                while ui < len(cb.lambda_used_params) {
+                    res.add_param(cb.lambda_used_params[ui])
+                    ui = v_inc(ui)
+                }
+                var fi = 0
+                while fi < len(cb.target_fns) {
+                    let arg_fn_idx = self.find_idx(cb.target_fns[fi])
+                    if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
+                        discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
+                    } else {
+                        discard res.mask.union_with(EffectMask.all())
+                    }
+                    fi = v_inc(fi)
+                }
+            }
+            AliasKind.AliasUnknown => {
+                discard res.mask.union_with(EffectMask.all())
+            }
+        }
+        res
+    }
+
+    pure fn apply_call_effects(
+        self,
+        arena syntax.AstArena,
+        callee_idx Int,
+        call_args List[syntax.ExprId],
+        call_arg_names List[Text],
+        has_self Bool,
+        caller_fn_idx Int,
+        has_l0 Bool,
+        in_wrapping Bool,
+        inout env EffectEnv,
+        outer_decls List[Text],
+        depth Int
+    ) ExprEffectRes {
+        var res = ExprEffectRes.empty()
+        if callee_idx < 0 || callee_idx >= len(self.summaries) {
+            self.propagate_arg_closure_mutations(arena, call_args, caller_fn_idx, has_l0, in_wrapping, env, res, depth)
+            discard res.mask.union_with(EffectMask.all())
+            return res
+        }
+        let callee = self.summaries[callee_idx]
+        discard res.mask.union_with(callee.direct_effects)
+        var ani = 0
+        while ani < len(call_arg_names) {
+            let an = call_arg_names[ani]
+            if !an.is_empty() && !list_has_text(callee.all_param_names, an) {
+                self.propagate_arg_closure_mutations(
+                    arena,
+                    call_args,
+                    caller_fn_idx,
+                    has_l0,
+                    in_wrapping,
+                    env,
+                    res,
+                    depth
+                )
+                discard res.mask.union_with(EffectMask.all())
+                return res
+            }
+            ani = v_inc(ani)
+        }
+        // Only invalidate captured closure mutations for callback parameters that `callee` actually
+        // invokes (`invoked_param_idxs`) or escapes (`escaped_param_idxs`) — zero false positives!
+        var ci = 0
+        while ci < len(callee.invoked_param_idxs) {
+            let pidx = callee.invoked_param_idxs[ci]
+            match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, pidx, has_self) {
+                Some(arg_eid) => {
+                    let cb = self.classify_callable_expr(
+                        arena,
+                        arg_eid,
+                        caller_fn_idx,
+                        has_l0,
+                        in_wrapping,
+                        env,
+                        v_inc(depth)
+                    )
+                    res.merge_with(self.apply_callback_alias(cb))
+                    if len(cb.lambda_mutated) > 0 {
+                        effect_invalidate_captured_vars(cb.lambda_mutated, env)
+                    }
+                }
+                None => { discard res.mask.union_with(EffectMask.all()) }
+            }
+            ci = v_inc(ci)
+        }
+        var ei = 0
+        while ei < len(callee.escaped_param_idxs) {
+            let epidx = callee.escaped_param_idxs[ei]
+            if !effect_int_list_has(callee.invoked_param_idxs, epidx) {
+                match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, epidx, has_self) {
+                    Some(arg_eid) => {
+                        let cb = self.classify_callable_expr(
+                            arena,
+                            arg_eid,
+                            caller_fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            v_inc(depth)
+                        )
+                        self.mark_alias_escaped(cb, res)
+                        if len(cb.lambda_mutated) > 0 {
+                            effect_invalidate_captured_vars(cb.lambda_mutated, env)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ei = v_inc(ei)
+        }
+        var ii = 0
+        while ii < len(callee.inout_param_idxs) {
+            let ipidx = callee.inout_param_idxs[ii]
+            match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, ipidx, has_self) {
+                Some(aeid) => {
+                    match arena_get_expr(arena, aeid) {
+                        Some(an) => {
+                            if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                let cur_bid = match EffectAnalyzer.lookup_alias(env.aliases, an.text) {
+                                    Some(c) => c.binding_id
+                                    None => 0
+                                }
+                                env.record_outer_mutation(an.text, outer_decls)
+                                env.record_mutated_binding(cur_bid)
+                                var unk = LocalFnAlias.unknown(an.text)
+                                unk.is_mut = true
+                                unk.binding_id = cur_bid
+                                EffectAnalyzer.set_alias(env.aliases, unk)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            ii = v_inc(ii)
+        }
+        res
+    }
 }

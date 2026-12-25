@@ -1432,7 +1432,7 @@ pub fn make_mat[M Int, N Int, *, DType = Float32](a Int, *, scale Int = 2) Matri
             assert callee_n.generic_args[2].label_text() == "DType"
             assert callee_n.generic_args[2].kind.tag() == syntax.GenericArgKind.GaType.tag()
             let eb = text.TextBuilder.new()
-            syntax.SyntaxFmt.fmt_expr(p.arena, st0.expr, eb, 0)
+            eb.push(syntax.SyntaxFmt.expr_to_text(p.arena, st0.expr))
             let call_fmt = eb.finish()
             assert call_fmt.contains("make_mat[3, 4, DType = Float16]")
             assert !call_fmt.contains("__named_type:")
@@ -1812,7 +1812,7 @@ pub const K Saturating[Int] = 99sint
         Ok(pid) => {
             let fn_decl = pid.arena.decls[pid.program.decls[0].raw() - 1]
             let sb = text.TextBuilder.new()
-            syntax.SyntaxFmt.fmt_stmts_inline(pid.arena, fn_decl.body, sb, 0)
+            sb.push(syntax.SyntaxFmt.stmts_to_text(pid.arena, fn_decl.body))
             let body_txt = sb.finish()
             assert body_txt.contains("let s = 10")
             assert body_txt.contains("let m = 20")
@@ -1848,12 +1848,12 @@ pub pure fn neg_recv(d Int) UInt64 {
         Ok(p1) => {
             let d0 = p1.arena.decls[p1.program.decls[0].raw() - 1]
             let b0 = text.TextBuilder.new()
-            syntax.SyntaxFmt.fmt_stmts_inline(p1.arena, d0.body, b0, 0)
+            b0.push(syntax.SyntaxFmt.stmts_to_text(p1.arena, d0.body))
             let s0 = b0.finish()
             assert s0.contains("(a ?? return false) == (b ?? return false)")
             let d1 = p1.arena.decls[p1.program.decls[1].raw() - 1]
             let b1 = text.TextBuilder.new()
-            syntax.SyntaxFmt.fmt_stmts_inline(p1.arena, d1.body, b1, 0)
+            b1.push(syntax.SyntaxFmt.stmts_to_text(p1.arena, d1.body))
             let s1 = b1.finish()
             assert s1.contains("(-1).wrapping_sub(d).wrapping_as(UInt64)")
             let re_src = "pub pure fn cmp_opt(a Option[Int], b Option[Int]) Bool { " ++ s0 ++ " }\n"
@@ -1862,14 +1862,10 @@ pub pure fn neg_recv(d Int) UInt64 {
                 Err(_) => { assert false }
                 Ok(p2) => {
                     let b0_re = text.TextBuilder.new()
-                    syntax.SyntaxFmt.fmt_stmts_inline(
-                        p2.arena, p2.arena.decls[p2.program.decls[0].raw() - 1].body, b0_re, 0
-                    )
+                    b0_re.push(syntax.SyntaxFmt.stmts_to_text(p2.arena, p2.arena.decls[p2.program.decls[0].raw() - 1].body))
                     assert b0_re.finish() == s0
                     let b1_re = text.TextBuilder.new()
-                    syntax.SyntaxFmt.fmt_stmts_inline(
-                        p2.arena, p2.arena.decls[p2.program.decls[1].raw() - 1].body, b1_re, 0
-                    )
+                    b1_re.push(syntax.SyntaxFmt.stmts_to_text(p2.arena, p2.arena.decls[p2.program.decls[1].raw() - 1].body))
                     assert b1_re.finish() == s1
                 }
             }

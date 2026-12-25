@@ -14,7 +14,7 @@ pub record VerifyWatchdogRunner {}
 
 impl VerifyWatchdogRunner {
     /// Translates CLI `CompileOptions` into a pure `VerifyWatchdogConfig`.
-    pub pure fn config_from_opts(opts CompileOptions) tv.VerifyWatchdogConfig {
+    pure fn config_from_opts(opts CompileOptions) tv.VerifyWatchdogConfig {
         tv.VerifyWatchdogConfig.default()
         .with_soft_budget_ms(opts.verify_timeout_ms)
         .with_slow_fn_ms(opts.slow_fn_ms)
@@ -24,7 +24,7 @@ impl VerifyWatchdogRunner {
     }
 
     /// Counts non-ghost, non-proof, non-test function bodies in `parsed` for heartbeat progress totals.
-    pub pure fn count_verifiable_fns(parsed syntax.ParseOutput) Int {
+    pure fn count_verifiable_fns(parsed syntax.ParseOutput) Int {
         var total = 0
         var di = 0
         while di < len(parsed.program.decls) {
@@ -57,7 +57,7 @@ impl VerifyWatchdogRunner {
     }
 
     /// Creates a `VerifyWatchdog` preconfigured from `opts` and planned function count.
-    pub pure fn new_watchdog(opts CompileOptions, parsed syntax.ParseOutput) tv.VerifyWatchdog {
+    pure fn new_watchdog(opts CompileOptions, parsed syntax.ParseOutput) tv.VerifyWatchdog {
         let cfg = VerifyWatchdogRunner.config_from_opts(opts)
         var wd = tv.VerifyWatchdog.new(cfg)
         if cfg.enabled {

@@ -355,6 +355,9 @@ impl L0Verifier {
         types TypeTable,
         splits Int
     ) AtomicCheckRes {
+        if splits >= 8 {
+            return AtomicCheckRes.unsupported("inlined law exceeded path-split depth limit (fail-closed)")
+        }
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable law branch", false)
         }
@@ -372,12 +375,9 @@ impl L0Verifier {
                 if ant_env.is_unreachable() {
                     return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous law implication branch", false)
                 }
-                return self.verify_law_prop_with_if_splits(arena, en.rhs, ant_env, pnames, types, splits)
+                return self.verify_law_prop_with_if_splits(arena, en.rhs, ant_env, pnames, types, v_inc(splits))
             }
             None => {}
-        }
-        if splits >= 8 {
-            return AtomicCheckRes.unsupported("inlined law exceeded path-split depth limit (fail-closed)")
         }
         match find_innermost_if_expr(arena, prop_eid, 0) {
             Some(if_eid) => {
@@ -510,7 +510,7 @@ impl L0Verifier {
         res
     }
 
-    pub pure fn verify_impl_law_eq_trans(
+    pure fn verify_impl_law_eq_trans(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -619,7 +619,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn verify_impl_law_cmp_eq_strict(
+    pure fn verify_impl_law_cmp_eq_strict(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -700,7 +700,7 @@ impl L0Verifier {
         false
     }
 
-    pub pure fn verify_impl_law_ord_trans(
+    pure fn verify_impl_law_ord_trans(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -787,7 +787,7 @@ impl L0Verifier {
         false
     }
 
-    pub pure fn verify_impl_law_hash_eq(
+    pure fn verify_impl_law_hash_eq(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -931,7 +931,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn verify_impl_law_custom_general(
+    pure fn verify_impl_law_custom_general(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,

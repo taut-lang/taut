@@ -1,0 +1,685 @@
+// packages/taut-compiler/verify/l0_scc_field.taut
+// Sound `inout self` Field-Counter Cut-Set SCC Termination (`thm_scc_field_counter_cutset_terminates`).
+// Proves well-founded termination of mutually-recursive `impl OwnerTy` SCCs where:
+//   1. Every SCC member is pure, non-unsafe, non-opaque, with owner `OwnerTy`.
+//   2. Cut-set wrappers `C ⊆ SCC` guard entry with `if self.<f> >= K { return <base> }`
+//      (0 SCC calls in `then`), save `let saved = self.<f>`, increment `self.<f> = saved + 1`,
+//      execute a single non-returning inner call on `self`, and restore `self.<f> = saved`.
+//   3. Zero functions outside `C` anywhere in the program assign to `.<f>` (global non-mutation).
+//   4. Non-cut members `SCC \ C` form a DAG (`scc_subgraph_is_dag`), never construct `OwnerTy`,
+//      never assign `self`, and only invoke intra-SCC callees on receiver `self`.
+// Zero closed-enum `_ =>` wildcards (`H22`), <= 1,450 LOC (`H15`).
+
+import std.collections
+import std.text
+import taut_compiler.syntax
+
+record FieldCutWrapperMeta {
+    is_cut     Bool
+    field_name Text
+    bound      Int
+}
+
+/// Checks if `eid` is literally `self.<field>` and returns `Some(field)`.
+pure fn extract_self_field_name(a syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExField.tag() || en.text.is_empty() {
+        return None
+    }
+    if expr_is_ident_named(a, en.lhs, "self") {
+        return Some(en.text)
+    }
+    None
+}
+
+/// Extracts `(field_name, upper_bound)` from `self.<f> >= K` (bound `K`) or `self.<f> > K` (bound `K + 1`),
+/// supporting top-level disjunctions `A || B`.
+pure fn extract_self_field_ge_const(
+    a syntax.AstArena,
+    cond syntax.ExprId,
+    ct L0ConstTable,
+    d Int
+) Option[(Text, Int)] {
+    if d > 8 || !cond.is_some() { return None }
+    let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
+    let op = en.bin_op.tag()
+    if op == syntax.BinOpKind.BinOr.tag() {
+        return match extract_self_field_ge_const(a, en.lhs, ct, v_inc(d)) {
+            Some(r) => Some(r)
+            None => extract_self_field_ge_const(a, en.rhs, ct, v_inc(d))
+        }
+    }
+    if op == syntax.BinOpKind.BinGe.tag() || op == syntax.BinOpKind.BinGt.tag() {
+        match extract_self_field_name(a, en.lhs) {
+            Some(fnm) => match eval_rec_guard_bound(a, en.rhs, ct, []) {
+                Some(k) => {
+                    if op == syntax.BinOpKind.BinGe.tag() && k >= 0 && k < VERIFY_I64_MAX {
+                        return Some((fnm, k))
+                    }
+                    if op == syntax.BinOpKind.BinGt.tag() && k >= -1 && k < VERIFY_I64_MAX - 1 {
+                        return Some((fnm, v_inc(k)))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    if op == syntax.BinOpKind.BinLe.tag() || op == syntax.BinOpKind.BinLt.tag() {
+        match extract_self_field_name(a, en.rhs) {
+            Some(fnm) => match eval_rec_guard_bound(a, en.lhs, ct, []) {
+                Some(k) => {
+                    if op == syntax.BinOpKind.BinLe.tag() && k >= 0 && k < VERIFY_I64_MAX {
+                        return Some((fnm, k))
+                    }
+                    if op == syntax.BinOpKind.BinLt.tag() && k >= -1 && k < VERIFY_I64_MAX - 1 {
+                        return Some((fnm, v_inc(k)))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Fast O(1) peek checking if `d` starts with a `self.<f> >= K` / `>` early-return guard.
+pure fn decl_peek_has_field_rec_guard(
+    a syntax.AstArena,
+    d syntax.DeclNode,
+    owner_ty Text,
+    ct L0ConstTable
+) Bool {
+    if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
+        || owner_ty.is_empty() || len(d.params) == 0 || d.params[0].name != "self"
+        || !d.params[0].is_inout || len(d.body) < 5 || len(d.body) > 6 {
+        return false
+    }
+    let st0 = match arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
+    if st0.kind.tag() != syntax.StmtKind.StExpr.tag() { return false }
+    let ife = match arena_get_expr(a, st0.expr) { Some(v) => v, None => { return false } }
+    if ife.kind.tag() != syntax.ExprKind.ExIf.tag() || ife.rhs.is_some() { return false }
+    extract_self_field_ge_const(a, ife.cond, ct, 0).is_some()
+}
+
+/// Checks if an assignment LHS expression touches `.<field>` anywhere or is `self` (fail-closed).
+pure fn assign_lhs_touches_field_or_self(
+    a syntax.AstArena,
+    eid syntax.ExprId,
+    field Text,
+    check_self Bool,
+    d Int
+) Bool {
+    if !eid.is_some() { return false }
+    if d > 24 { return true }
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
+    if check_self && en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "self" {
+        return true
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() && en.text == field {
+        return true
+    }
+    let nd = v_inc(d)
+    assign_lhs_touches_field_or_self(a, en.lhs, field, false, nd)
+        || assign_lhs_touches_field_or_self(a, en.rhs, field, false, nd)
+}
+
+/// Checks if any statement in `stmts` mutates ANY `.<field>` anywhere in the AST (fail-closed on depth > 32).
+pure fn stmts_may_mutate_any_field(a syntax.AstArena, stmts List[syntax.StmtId], field Text, d Int) Bool {
+    if d > 128 { return true }
+    let nd = v_inc(d)
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return true } }
+        if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
+            if assign_lhs_touches_field_or_self(a, st.lhs, field, false, 0) {
+                return true
+            }
+        }
+        if expr_may_mutate_any_field(a, st.expr, field, nd)
+            || stmts_may_mutate_any_field(a, st.body, field, nd)
+            || stmts_may_mutate_any_field(a, st.else_body, field, nd) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn expr_may_mutate_any_field(a syntax.AstArena, eid syntax.ExprId, field Text, d Int) Bool {
+    if !eid.is_some() { return false }
+    if d > 128 { return true }
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
+    let nd = v_inc(d)
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+        var cur_id = eid
+        var steps = 0
+        while cur_id.is_some() && steps < 256 {
+            steps = v_inc(steps)
+            let cur = match arena_get_expr(a, cur_id) { Some(v) => v, None => { return true } }
+            if cur.kind.tag() != syntax.ExprKind.ExIf.tag() {
+                return expr_may_mutate_any_field(a, cur_id, field, nd)
+            }
+            if expr_may_mutate_any_field(a, cur.cond, field, nd)
+                || stmts_may_mutate_any_field(a, cur.stmts, field, nd) {
+                return true
+            }
+            cur_id = cur.rhs
+        }
+        return cur_id.is_some()
+    }
+    if expr_may_mutate_any_field(a, en.lhs, field, nd)
+        || expr_may_mutate_any_field(a, en.rhs, field, nd)
+        || expr_may_mutate_any_field(a, en.cond, field, nd)
+        || stmts_may_mutate_any_field(a, en.stmts, field, nd) {
+        return true
+    }
+    var ai = 0
+    while ai < len(en.args) {
+        if expr_may_mutate_any_field(a, en.args[ai], field, nd) { return true }
+        ai = v_inc(ai)
+    }
+    var mi = 0
+    while mi < len(en.arms) {
+        if expr_may_mutate_any_field(a, en.arms[mi].guard, field, nd)
+            || expr_may_mutate_any_field(a, en.arms[mi].body, field, nd) {
+            return true
+        }
+        mi = v_inc(mi)
+    }
+    false
+}
+
+/// Global check: returns `true` iff ANY non-ghost function in `prog` outside `cut_decl_ids`
+/// assigns to `.<field>` anywhere in its body (guarantees zero external counter tampering).
+pure fn prog_has_external_field_mutation(
+    a syntax.AstArena,
+    prog syntax.ProgramNode,
+    field Text,
+    cut_decl_ids List[Int]
+) Bool {
+    var di = 0
+    while di < len(prog.decls) {
+        let did = prog.decls[di]
+        match arena_get_decl(a, did) {
+            Some(d) => match d.kind {
+                syntax.DeclKind.DkFn => if !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "test")
+                    && !list_has_int(cut_decl_ids, did.raw()) {
+                    if stmts_may_mutate_any_field(a, d.body, field, 0) { return true }
+                }
+                syntax.DeclKind.DkImpl => {
+                    var mi = 0
+                    while mi < len(d.methods) {
+                        let mdid = d.methods[mi]
+                        if !list_has_int(cut_decl_ids, mdid.raw()) {
+                            match arena_get_decl(a, mdid) {
+                                Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                    && !md.is_ghost && !md.is_proof && !attrs_has(md.attrs, "test") {
+                                    if stmts_may_mutate_any_field(a, md.body, field, 0) { return true }
+                                }
+                                None => {}
+                            }
+                        }
+                        mi = v_inc(mi)
+                    }
+                }
+                syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                    | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                    | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                    | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                    | syntax.DeclKind.DkMacroCall => {}
+            }
+            None => {}
+        }
+        di = v_inc(di)
+    }
+    false
+}
+
+/// Returns `true` iff `eid` contains any early exit (`ExTry`, `StReturn`, `StBreak`, `StContinue`, `ExLambda`),
+/// ensuring a wrapper's trailing `self.<f> = saved` restore statement is guaranteed to execute.
+pure fn expr_has_early_exit(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
+    if !eid.is_some() { return false }
+    if d > 24 { return true }
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
+    if en.kind.tag() == syntax.ExprKind.ExTry.tag() || en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+        return true
+    }
+    let nd = v_inc(d)
+    if expr_has_early_exit(a, en.lhs, nd) || expr_has_early_exit(a, en.rhs, nd)
+        || expr_has_early_exit(a, en.cond, nd) || stmts_have_early_exit(a, en.stmts, nd) {
+        return true
+    }
+    var ai = 0
+    while ai < len(en.args) {
+        if expr_has_early_exit(a, en.args[ai], nd) { return true }
+        ai = v_inc(ai)
+    }
+    var mi = 0
+    while mi < len(en.arms) {
+        if expr_has_early_exit(a, en.arms[mi].guard, nd) || expr_has_early_exit(a, en.arms[mi].body, nd) {
+            return true
+        }
+        mi = v_inc(mi)
+    }
+    false
+}
+
+pure fn stmts_have_early_exit(a syntax.AstArena, stmts List[syntax.StmtId], d Int) Bool {
+    if d > 24 { return true }
+    let nd = v_inc(d)
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return true } }
+        if st.kind.match(syntax.StmtKind.StReturn | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue) {
+            return true
+        }
+        if expr_has_early_exit(a, st.expr, nd)
+            || stmts_have_early_exit(a, st.body, nd)
+            || stmts_have_early_exit(a, st.else_body, nd) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Checks whether `stmts`/`expr` invokes any SCC member (used to keep cut-wrapper base case & epilogue SCC-free).
+pure fn expr_calls_any_scc(
+    a syntax.AstArena,
+    eid syntax.ExprId,
+    owner_ty Text,
+    name_map collections.Map[Text, Int],
+    scc List[Int],
+    d Int
+) Bool {
+    if !eid.is_some() { return false }
+    if d > 24 { return true }
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return true } }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(a, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                match name_map.get(cn.text) {
+                    Some(ti) => if list_index_of_int(scc, ti) >= 0 { return true }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        match name_map.get(owner_ty ++ "." ++ en.text) {
+            Some(ti) => if list_index_of_int(scc, ti) >= 0 { return true }
+            None => {}
+        }
+    }
+    let nd = v_inc(d)
+    if expr_calls_any_scc(a, en.lhs, owner_ty, name_map, scc, nd)
+        || expr_calls_any_scc(a, en.rhs, owner_ty, name_map, scc, nd)
+        || expr_calls_any_scc(a, en.cond, owner_ty, name_map, scc, nd)
+        || stmts_call_any_scc(a, en.stmts, owner_ty, name_map, scc, nd) {
+        return true
+    }
+    var ai = 0
+    while ai < len(en.args) {
+        if expr_calls_any_scc(a, en.args[ai], owner_ty, name_map, scc, nd) { return true }
+        ai = v_inc(ai)
+    }
+    var mi = 0
+    while mi < len(en.arms) {
+        if expr_calls_any_scc(a, en.arms[mi].guard, owner_ty, name_map, scc, nd)
+            || expr_calls_any_scc(a, en.arms[mi].body, owner_ty, name_map, scc, nd) {
+            return true
+        }
+        mi = v_inc(mi)
+    }
+    false
+}
+
+pure fn stmts_call_any_scc(
+    a syntax.AstArena,
+    stmts List[syntax.StmtId],
+    owner_ty Text,
+    name_map collections.Map[Text, Int],
+    scc List[Int],
+    d Int
+) Bool {
+    if d > 24 { return true }
+    let nd = v_inc(d)
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return true } }
+        if expr_calls_any_scc(a, st.expr, owner_ty, name_map, scc, nd)
+            || stmts_call_any_scc(a, st.body, owner_ty, name_map, scc, nd)
+            || stmts_call_any_scc(a, st.else_body, owner_ty, name_map, scc, nd) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Verifies a non-cut SCC member (or cut wrapper's inner call expression) satisfies ALL 3 soundness invariants:
+///   1. Zero assignments to `.<field>` or `self`.
+///   2. Zero `OwnerTy { ... }` record literals or `OwnerTy.<fn>(...)` static calls (no fresh counter = 0!).
+///   3. Every call targeting ANY `scc` member has explicit receiver `ExIdent("self")`.
+pure fn expr_scc_field_safe(
+    a syntax.AstArena,
+    eid syntax.ExprId,
+    owner_ty Text,
+    field Text,
+    name_map collections.Map[Text, Int],
+    scc List[Int],
+    d Int
+) Bool {
+    if !eid.is_some() { return true }
+    if d > 128 { return false }
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+        let nd0 = v_inc(d)
+        var cur_id = eid
+        var steps = 0
+        while cur_id.is_some() && steps < 256 {
+            steps = v_inc(steps)
+            let cur = match arena_get_expr(a, cur_id) { Some(v) => v, None => { return false } }
+            if cur.kind.tag() != syntax.ExprKind.ExIf.tag() {
+                return expr_scc_field_safe(a, cur_id, owner_ty, field, name_map, scc, nd0)
+            }
+            if !expr_scc_field_safe(a, cur.cond, owner_ty, field, name_map, scc, nd0)
+                || !stmts_scc_field_safe(a, cur.stmts, owner_ty, field, name_map, scc, nd0) {
+                return false
+            }
+            cur_id = cur.rhs
+        }
+        return !cur_id.is_some()
+    }
+    if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() && en.text == owner_ty {
+        return false
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(a, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                match name_map.get(cn.text) {
+                    Some(ti) => if list_index_of_int(scc, ti) >= 0 { return false }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        let recv_nm = match arena_get_expr(a, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
+            None => ""
+        }
+        if recv_nm == owner_ty {
+            match name_map.get(owner_ty ++ "." ++ en.text) {
+                Some(ti) => {
+                    if list_index_of_int(scc, ti) >= 0 { return false }
+                    if en.text.starts_with("new") || en.text.starts_with("with_")
+                        || en.text.starts_with("from_") || en.text.starts_with("empty") {
+                        return false
+                    }
+                }
+                None => { return false }
+            }
+        }
+        match name_map.get(owner_ty ++ "." ++ en.text) {
+            Some(ti) => if list_index_of_int(scc, ti) >= 0 {
+                if recv_nm != "self" {
+                    return false
+                }
+            }
+            None => {}
+        }
+    }
+    let nd = v_inc(d)
+    if !expr_scc_field_safe(a, en.lhs, owner_ty, field, name_map, scc, nd)
+        || !expr_scc_field_safe(a, en.rhs, owner_ty, field, name_map, scc, nd)
+        || !expr_scc_field_safe(a, en.cond, owner_ty, field, name_map, scc, nd)
+        || !stmts_scc_field_safe(a, en.stmts, owner_ty, field, name_map, scc, nd) {
+        return false
+    }
+    var ai = 0
+    while ai < len(en.args) {
+        if !expr_scc_field_safe(a, en.args[ai], owner_ty, field, name_map, scc, nd) { return false }
+        ai = v_inc(ai)
+    }
+    var mi = 0
+    while mi < len(en.arms) {
+        if !expr_scc_field_safe(a, en.arms[mi].guard, owner_ty, field, name_map, scc, nd)
+            || !expr_scc_field_safe(a, en.arms[mi].body, owner_ty, field, name_map, scc, nd) {
+            return false
+        }
+        mi = v_inc(mi)
+    }
+    true
+}
+
+pure fn stmts_scc_field_safe(
+    a syntax.AstArena,
+    stmts List[syntax.StmtId],
+    owner_ty Text,
+    field Text,
+    name_map collections.Map[Text, Int],
+    scc List[Int],
+    d Int
+) Bool {
+    if d > 128 { return false }
+    let nd = v_inc(d)
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
+        if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
+            if assign_lhs_touches_field_or_self(a, st.lhs, field, true, 0) {
+                return false
+            }
+        }
+        if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
+            && st.name == "self" {
+            return false
+        }
+        if !expr_scc_field_safe(a, st.expr, owner_ty, field, name_map, scc, nd)
+            || !stmts_scc_field_safe(a, st.body, owner_ty, field, name_map, scc, nd)
+            || !stmts_scc_field_safe(a, st.else_body, owner_ty, field, name_map, scc, nd) {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+/// Recognizes the exact 5- or 6-statement RAII field-depth cut-set wrapper pattern:
+///   0: `if self.<f> >= K { return <base_without_scc_calls> }`
+///   1: `let <saved> = self.<f>`
+///   2: `self.<f> = v_inc(<saved>)` (or `<saved> + 1`)
+///   3: `let <res> = <inner_call_on_self>` (or `<inner_call_on_self>` for void), no early exits
+///   4: `self.<f> = <saved>`
+///   5 (optional): `<res>` (or `return <res>`), 0 SCC calls
+pure fn detect_field_depth_cut_wrapper(
+    a syntax.AstArena,
+    d syntax.DeclNode,
+    owner_ty Text,
+    name_map collections.Map[Text, Int],
+    scc List[Int],
+    uinc List[Text],
+    ct L0ConstTable
+) FieldCutWrapperMeta {
+    let no_cut = FieldCutWrapperMeta { is_cut = false, field_name = "", bound = 0 }
+    if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
+        || owner_ty.is_empty() || len(d.params) == 0 || d.params[0].name != "self"
+        || !d.params[0].is_inout || len(d.body) < 5 || len(d.body) > 6 {
+        return no_cut
+    }
+    // Stmt 0: `if self.<f> >= K { return <base> }`
+    let st0 = match arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return no_cut } }
+    if st0.kind.tag() != syntax.StmtKind.StExpr.tag() { return no_cut }
+    let ife = match arena_get_expr(a, st0.expr) { Some(v) => v, None => { return no_cut } }
+    if ife.kind.tag() != syntax.ExprKind.ExIf.tag() || ife.rhs.is_some()
+        || !stmt_list_diverges_all_paths(a, ife.stmts, 0) {
+        return no_cut
+    }
+    let (field, bound) = match extract_self_field_ge_const(a, ife.cond, ct, 0) {
+        Some(pair) => pair
+        None => { return no_cut }
+    }
+    if stmts_call_any_scc(a, ife.stmts, owner_ty, name_map, scc, 0)
+        || stmts_may_mutate_any_field(a, ife.stmts, field, 0) {
+        return no_cut
+    }
+    // Stmt 1: `let saved = self.<f>`
+    let st1 = match arena_get_stmt(a, d.body[1]) { Some(v) => v, None => { return no_cut } }
+    if st1.kind.tag() != syntax.StmtKind.StLet.tag() || st1.name.is_empty() { return no_cut }
+    let saved_nm = st1.name
+    match extract_self_field_name(a, st1.expr) {
+        Some(f1) => if f1 != field { return no_cut }
+        None => { return no_cut }
+    }
+    // Stmt 2: `self.<f> = v_inc(saved)` or `saved + 1`
+    let st2 = match arena_get_stmt(a, d.body[2]) { Some(v) => v, None => { return no_cut } }
+    if st2.kind.tag() != syntax.StmtKind.StAssign.tag()
+        || st2.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+        return no_cut
+    }
+    match extract_self_field_name(a, st2.lhs) {
+        Some(f2) => if f2 != field { return no_cut }
+        None => { return no_cut }
+    }
+    if !match_verified_unit_inc_call(a, st2.expr, saved_nm, [], uinc) {
+        return no_cut
+    }
+    // Stmt 3: `let res = <inner>` or `<inner>` (must have no early exits, no field mutation, self-only SCC calls)
+    let st3 = match arena_get_stmt(a, d.body[3]) { Some(v) => v, None => { return no_cut } }
+    let has_res = st3.kind.tag() == syntax.StmtKind.StLet.tag()
+    if !has_res && st3.kind.tag() != syntax.StmtKind.StExpr.tag() { return no_cut }
+    if expr_has_early_exit(a, st3.expr, 0)
+        || expr_may_mutate_any_field(a, st3.expr, field, 0)
+        || !expr_scc_field_safe(a, st3.expr, owner_ty, field, name_map, scc, 0) {
+        return no_cut
+    }
+    // Stmt 4: `self.<f> = saved`
+    let st4 = match arena_get_stmt(a, d.body[4]) { Some(v) => v, None => { return no_cut } }
+    if st4.kind.tag() != syntax.StmtKind.StAssign.tag()
+        || st4.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+        return no_cut
+    }
+    match extract_self_field_name(a, st4.lhs) {
+        Some(f4) => if f4 != field { return no_cut }
+        None => { return no_cut }
+    }
+    if !expr_is_ident_named(a, st4.expr, saved_nm) { return no_cut }
+    // Optional Stmt 5: pure return of `res` (0 SCC calls, 0 field mutations)
+    if len(d.body) == 6 {
+        if !has_res || st3.name.is_empty() { return no_cut }
+        let st5 = match arena_get_stmt(a, d.body[5]) { Some(v) => v, None => { return no_cut } }
+        if st5.kind.tag() != syntax.StmtKind.StExpr.tag() && st5.kind.tag() != syntax.StmtKind.StReturn.tag() {
+            return no_cut
+        }
+        if !expr_is_ident_named(a, st5.expr, st3.name) { return no_cut }
+    }
+    FieldCutWrapperMeta { is_cut = true, field_name = field, bound = bound }
+}
+
+impl L0Verifier {
+    /// Soundly certifies termination of an `impl OwnerTy` mutually-recursive SCC via an `inout self`
+    /// field-counter cut-set (`thm_scc_field_counter_cutset_terminates`).
+    pure fn try_certify_scc_field_counter(
+        inout self,
+        a syntax.AstArena,
+        prog syntax.ProgramNode,
+        nodes List[RecNodeMeta],
+        name_map collections.Map[Text, Int],
+        adj List[List[Int]],
+        scc List[Int]
+    ) Bool {
+        if len(scc) == 0 { return false }
+        let n_scc = len(scc)
+        let first_m = scc[0]
+        if first_m < 0 || first_m >= len(nodes) { return false }
+        let owner_ty = nodes[first_m].owner_ty
+        if owner_ty.is_empty() { return false }
+
+        var is_cut_flags List[Bool] = []
+        var cut_decl_ids List[Int] = []
+        var field_name = ""
+        var k_max = 0
+        var si = 0
+        while si < n_scc {
+            let m = scc[si]
+            if m < 0 || m >= len(nodes) || nodes[m].owner_ty != owner_ty {
+                return false
+            }
+            let md = match arena_get_decl(a, nodes[m].decl_id) { Some(v) => v, None => { return false } }
+            if !md.is_pure || md.is_unsafe || attrs_has(md.attrs, "verify.opaque") || len(md.body) == 0 {
+                return false
+            }
+            let cm = detect_field_depth_cut_wrapper(a, md, owner_ty, name_map, scc, self.unit_inc_fns, self.const_table)
+            if cm.is_cut {
+                if field_name.is_empty() {
+                    field_name = cm.field_name
+                } else if field_name != cm.field_name {
+                    return false
+                }
+                if cm.bound > k_max { k_max = cm.bound }
+                cut_decl_ids.push(nodes[m].decl_id.raw())
+                is_cut_flags.push(true)
+            } else {
+                is_cut_flags.push(false)
+            }
+            si = v_inc(si)
+        }
+        if len(cut_decl_ids) == 0 || field_name.is_empty() { return false }
+
+        // Global non-mutation check: zero functions outside `cut_decl_ids` may assign to `.<field_name>`!
+        if prog_has_external_field_mutation(a, prog, field_name, cut_decl_ids) {
+            return false
+        }
+
+        // Verify every non-cut SCC member is field-safe, single-receiver (`self`), and `G \ C` is a DAG!
+        var non_cut_edges List[List[Int]] = []
+        si = 0
+        while si < n_scc && si < len(is_cut_flags) {
+            var outs List[Int] = []
+            if !is_cut_flags[si] {
+                let m = scc[si]
+                if m < 0 || m >= len(nodes) || m >= len(adj) { return false }
+                let md = match arena_get_decl(a, nodes[m].decl_id) { Some(v) => v, None => { return false } }
+                if !stmts_scc_field_safe(a, md.body, owner_ty, field_name, name_map, scc, 0) {
+                    return false
+                }
+                var ei = 0
+                while ei < len(adj[m]) {
+                    let dst_s = list_index_of_int(scc, adj[m][ei])
+                    if dst_s >= 0 && dst_s < len(is_cut_flags) && !is_cut_flags[dst_s] {
+                        outs.push(dst_s)
+                    }
+                    ei = v_inc(ei)
+                }
+            }
+            non_cut_edges.push(outs)
+            si = v_inc(si)
+        }
+        if !scc_subgraph_is_dag(n_scc, non_cut_edges) {
+            return false
+        }
+
+        si = 0
+        while si < n_scc {
+            let m = scc[si]
+            if m >= 0 && m < len(nodes) {
+                match arena_get_decl(a, nodes[m].decl_id) {
+                    Some(md) => {
+                        self.add_proof(
+                            ProofTier.TierKernelFarkas,
+                            "auto-bounded recursion `" ++ nodes[m].qn ++ "` (`decreases " ++ text.from_int(k_max) ++ " - self." ++ field_name ++ "`)",
+                            md.span
+                        )
+                    }
+                    None => {}
+                }
+            }
+            si = v_inc(si)
+        }
+        true
+    }
+}

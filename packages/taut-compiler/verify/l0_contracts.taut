@@ -335,7 +335,7 @@ pure fn is_definitely_reflexive_param_type(
 }
 
 impl L0Verifier {
-    pub pure fn record_clause_outcome(
+    pure fn record_clause_outcome(
         inout self,
         fn_name Text,
         kind ClauseKind,
@@ -363,18 +363,23 @@ impl L0Verifier {
     }
 
     /// Strict fail-closed clause gate: returns true iff ZERO clauses were refuted or unsupported.
-    pub pure fn all_clauses_proved(self) Bool {
+    pub pure fn all_clauses_proved(self) Bool
+        ensures (self.clauses_refuted > 0 || self.clauses_unsupported > 0) => !result
+    {
         if self.clauses_refuted > 0 || self.clauses_unsupported > 0 {
-            return false
-        }
-        var i = 0
-        while i < len(self.clause_outcomes) {
-            if self.clause_outcomes[i].status.tag() != ClauseStatus.Proved.tag() {
-                return false
+            false
+        } else {
+            var ok = true
+            var i = 0
+            while i < len(self.clause_outcomes) {
+                if self.clause_outcomes[i].status.tag() != ClauseStatus.Proved.tag() {
+                    ok = false
+                    break
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            ok
         }
-        true
     }
 
     pure fn is_active_param(self, name Text) Bool {
@@ -477,6 +482,22 @@ impl L0Verifier {
                             )
                         }
                         return AtomicCheckRes.refuted("boolean return contradicts contract")
+                    }
+                    if re.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        match env.get_bool_fact(re.text) {
+                            Some(rv) => {
+                                let eff = if polarity { rv } else { !rv }
+                                if eff {
+                                    return AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "boolean local return satisfies contract",
+                                        false
+                                    )
+                                }
+                                return AtomicCheckRes.refuted("boolean local return contradicts contract")
+                            }
+                            None => {}
+                        }
                     }
                 }
                 None => {}
@@ -744,6 +765,7 @@ impl L0Verifier {
             Some(cv_res) => { return cv_res }
             None => {}
         }
+        match self.verify_record_proj_callee_or_len_rel(arena, en, op_tag, ens_eval_env, env, ret_eid, allow_result, types) { Some(rp_res) => { return rp_res }, None => {} }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
         //    (and unfolded pure predicate parameter `p0 op const` when `!allow_result`)
@@ -1173,7 +1195,7 @@ impl L0Verifier {
     }
 
     /// Recursively verifies logical combinations (`!`, `&&`, `||`) — NEVER silently drops any conjunct!
-    pure fn verify_pred_expr(
+    pure fn verify_pred_expr_inner(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1366,7 +1388,7 @@ impl L0Verifier {
         atom
     }
 
-    pub pure fn check_field_assign_ag(
+    pure fn check_field_assign_ag(
         inout self,
         arena syntax.AstArena,
         lhs_obj syntax.ExprId,
@@ -1394,37 +1416,4 @@ impl L0Verifier {
         let chk_env = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { pre_env } else { env }
         discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, chk_env, types, lbl, sp)
     }
-}
-
-pure fn eval_iv_cmp_pred(op_tag UInt8, liv Interval, riv Interval) Option[AtomicCheckRes] {
-    if op_tag == syntax.BinOpKind.BinLe.tag() {
-        if liv.hi <= riv.lo {
-            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval <= proved", false))
-        }
-        if liv.lo > riv.hi { return Some(AtomicCheckRes.refuted("intervals contradict <= bound")) }
-    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
-        if liv.hi < riv.lo { return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval < proved", false)) }
-        if liv.lo >= riv.hi { return Some(AtomicCheckRes.refuted("intervals contradict < bound")) }
-    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
-        if liv.lo >= riv.hi {
-            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval >= proved", false))
-        }
-        if liv.hi < riv.lo { return Some(AtomicCheckRes.refuted("intervals contradict >= bound")) }
-    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
-        if liv.lo > riv.hi { return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval > proved", false)) }
-        if liv.hi <= riv.lo { return Some(AtomicCheckRes.refuted("intervals contradict > bound")) }
-    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
-        if liv.is_point() && riv.is_point() && liv.lo == riv.lo {
-            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "point intervals equal", false))
-        }
-        if liv.hi < riv.lo || liv.lo > riv.hi { return Some(AtomicCheckRes.refuted("intervals are disjoint for ==")) }
-    } else if op_tag == syntax.BinOpKind.BinNe.tag() {
-        if liv.hi < riv.lo || liv.lo > riv.hi {
-            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "disjoint intervals prove !=", false))
-        }
-        if liv.is_point() && riv.is_point() && liv.lo == riv.lo {
-            return Some(AtomicCheckRes.refuted("identical point intervals contradict !="))
-        }
-    }
-    None
 }

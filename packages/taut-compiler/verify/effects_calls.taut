@@ -139,10 +139,23 @@ impl EffectAnalyzer {
                     let st_ret = match arena_get_expr(arena, en.lhs) {
                         Some(ln) => if ln.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
                             if ln.text == "BigInt" && en.text.match("zero" | "one" | "from") { "BigInt" }
-                            else if ln.text == "TextBuilder" && en.text == "new" { "TextBuilder" }
+                            else if ln.text == "TextBuilder" && en.text.match("new" | "with_capacity") { "TextBuilder" }
+                            else if ln.text == "JsonValue" && en.text.match("object" | "array" | "null") { "JsonValue" }
+                            else if ln.text.match("Map" | "Set") && en.text.match("new" | "with_capacity") { ln.text }
+                            else if ln.text.match("List" | "Bytes")
+                                && en.text.match("new" | "filled" | "with_capacity" | "zeroed" | "from_bytes" |
+                                "from_text") {
+                                ln.text
+                            }
                             else if ln.text.match("Wrapping" | "Saturating" | "ModInt")
                                 && en.text.match("new" | "from_bits") {
                                 ln.text
+                            }
+                            else if !ln.text.is_empty() && effect_is_upper_ascii(ln.text.byte_at(0)) {
+                                let sc_idx = self.find_idx(ln.text ++ "." ++ en.text)
+                                if sc_idx >= 0 && sc_idx < len(self.summaries) {
+                                    self.summaries[sc_idx].ret_type_name
+                                } else { "" }
                             }
                             else { "" }
                         } else { "" }
@@ -420,6 +433,9 @@ impl EffectAnalyzer {
                     if effect_is_pure_crypto_mod_call(recv.text, mname) {
                         res.mask.heap_alloc = true; return res
                     }
+                    if effect_is_pure_math_mod_call(recv.text, mname) {
+                        return res
+                    }
                     if recv.text.match("io" | "fs" | "net" | "os" | "process") {
                         self.propagate_arg_closure_mutations(
                             arena,
@@ -433,8 +449,21 @@ impl EffectAnalyzer {
                         )
                         res.mask.io = true; res.mask.heap_alloc = true; return res
                     }
-                    if recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "text")
-                        && effect_is_allocating_static_call(mname) {
+                    if effect_is_pure_scalar_static_call(recv.text, mname) {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            en.args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
+                        return res
+                    }
+                    if recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "Text" | "text")
+                        && (effect_is_allocating_static_call(mname) || effect_is_extra_alloc_static_call(mname)) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -466,6 +495,22 @@ impl EffectAnalyzer {
                             outer_decls,
                             depth
                         )
+                    }
+                    if !list_has_text(env.scope_vars, recv.text)
+                        && env.lookup_var_ty(recv.text).is_empty()
+                        && self.find_idx(recv.text) < 0
+                        && effect_is_pure_syntax_parser_call("syntax", recv.text, mname) {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            en.args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
+                        res.mask.heap_alloc = true; return res
                     }
                     let recv_is_unshadowed = !list_has_text(env.scope_vars, recv.text)
                         && !list_has_text(outer_decls, recv.text)
@@ -506,28 +551,66 @@ impl EffectAnalyzer {
                             )
                         }
                     }
-                } else if recv.kind.tag() == syntax.ExprKind.ExField.tag()
-                    && (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
-                    || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text))) {
-                    let qual_unshadowed = match arena_get_expr(arena, recv.lhs) {
-                        Some(qn) => qn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                } else if recv.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    let qmod = match arena_get_expr(arena, recv.lhs) {
+                        Some(qn) => if qn.kind.tag() == syntax.ExprKind.ExIdent.tag()
                             && !list_has_text(env.scope_vars, qn.text)
                             && !list_has_text(outer_decls, qn.text)
-                            && env.lookup_var_ty(qn.text).is_empty()
-                        None => false
+                            && env.lookup_var_ty(qn.text).is_empty() {
+                            qn.text
+                        } else { "" }
+                        None => ""
                     }
-                    if qual_unshadowed {
-                        self.propagate_arg_closure_mutations(
-                            arena,
-                            en.args,
-                            fn_idx,
-                            has_l0,
-                            in_wrapping,
-                            env,
-                            res,
-                            depth
-                        )
-                        return res
+                    if !qmod.is_empty() {
+                        if effect_is_pure_scalar_static_call(recv.text, mname) {
+                            self.propagate_arg_closure_mutations(
+                                arena,
+                                en.args,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                env,
+                                res,
+                                depth
+                            )
+                            return res
+                        }
+                        if (recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "Text" | "text")
+                            && (effect_is_allocating_static_call(mname) || effect_is_extra_alloc_static_call(mname)))
+                            || effect_is_pure_syntax_parser_call(qmod, recv.text, mname) {
+                            self.propagate_arg_closure_mutations(
+                                arena,
+                                en.args,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                env,
+                                res,
+                                depth
+                            )
+                            res.mask.heap_alloc = true; return res
+                        }
+                        if !mname.is_empty() && effect_is_upper_ascii(mname.byte_at(0)) {
+                            self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
+                            res.mask.heap_alloc = true; return res
+                        }
+                        let qcidx = self.find_idx(recv.text ++ "." ++ mname)
+                        if qcidx >= 0 && qcidx < len(self.summaries) {
+                            return self.apply_call_effects(
+                                arena, qcidx, en.args, en.arg_names, false,
+                                fn_idx, has_l0, in_wrapping, env, outer_decls, depth
+                            )
+                        }
+                        if effect_is_pure_syntax_static_ctor(qmod, recv.text, mname)
+                            || (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
+                            || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
+                            || (recv.text.match("Wrapping" | "Saturating" | "ModInt")
+                            && mname.match("new" | "from_bits" | "try_from")) {
+                            self.propagate_arg_closure_mutations(
+                                arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth
+                            )
+                            return res
+                        }
                     }
                 }
             }
@@ -601,8 +684,11 @@ impl EffectAnalyzer {
         }
 
         let recv_head = effect_type_str_head(recv_ty)
-        // Builtin container/primitive types resolve directly and NEVER get shadowed by unrelated user impls (`X.push`, `X.unwrap`, `X.map`)
-        if effect_is_builtin_container_ty(recv_head) {
+        // Builtin container/primitive types resolve directly and NEVER get shadowed by unrelated user impls (`X.push`, `X.unwrap`, `X.map`);
+        // unparameterized user `record Span` (e.g. `syntax.Span.merge`) resolves to its real `impl Span` summary when present.
+        let is_user_span_impl = recv_head.match("Span" | "MutSpan") && !recv_ty.contains("[")
+            && self.find_idx(recv_head ++ "." ++ mname) >= 0
+        if effect_is_builtin_container_ty(recv_head) && !is_user_span_impl {
             if effect_is_combinator_method(mname) || !effect_is_pure_builtin_method(mname) {
                 self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             }
@@ -841,8 +927,17 @@ impl EffectAnalyzer {
             }
             return res
         }
-        if effect_is_pure_builtin_method(mname) {
+        if effect_is_pure_builtin_method(mname)
+            || (!recv_ty.is_empty() && effect_is_pure_known_builtin_method(mname))
+            || mname.match("find" | "rfind" | "has" | "contains_key" | "parse_int" | "parse_float" | "as_span" |
+            "subspan") {
             return res
+        }
+        if (!recv_ty.is_empty() && effect_is_alloc_known_builtin_method(mname))
+            || mname.match("trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
+            | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
+            | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range") {
+            res.mask.heap_alloc = true; return res
         }
         if effect_is_bigint_method(mname) {
             res.mask.heap_alloc = true; res.mask.may_trap = true; return res
@@ -921,12 +1016,9 @@ impl EffectAnalyzer {
                                 res,
                                 depth
                             )
-                            res.mask.io = true
-                            res.mask.heap_alloc = true
-                            return res
+                            res.mask.io = true; res.mask.heap_alloc = true; return res
                         }
-                        if base.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "text")
-                            && effect_is_allocating_static_call(cal.text) {
+                        if effect_is_pure_scalar_static_call(base.text, cal.text) {
                             self.propagate_arg_closure_mutations(
                                 arena,
                                 en.args,
@@ -937,36 +1029,59 @@ impl EffectAnalyzer {
                                 res,
                                 depth
                             )
-                            res.mask.heap_alloc = true
                             return res
+                        }
+                        if base.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "Text" | "text")
+                            && (effect_is_allocating_static_call(cal.text) || effect_is_extra_alloc_static_call(cal.text)) {
+                            self.propagate_arg_closure_mutations(
+                                arena,
+                                en.args,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                env,
+                                res,
+                                depth
+                            )
+                            res.mask.heap_alloc = true; return res
                         }
                         if effect_is_pure_crypto_mod_call(base.text, cal.text) {
                             res.mask.heap_alloc = true
                             return res
                         }
+                        if effect_is_pure_math_mod_call(base.text, cal.text) { return res }
                         if !cal.text.is_empty() && effect_is_upper_ascii(cal.text.byte_at(0)) {
                             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                            res.mask.heap_alloc = true
+                            res.mask.heap_alloc = true; return res
+                        }
+                        let cidx0 = self.find_idx(base.text ++ "." ++ cal.text)
+                        let cidx = if cidx0 >= 0 {
+                            cidx0
+                        } else if !list_has_text(env.scope_vars, base.text)
+                            && !list_has_text(outer_decls, base.text)
+                            && env.lookup_var_ty(base.text).is_empty() {
+                            self.find_idx(cal.text)
+                        } else { -1 }
+                        if cidx >= 0 && cidx < len(self.summaries) {
+                            res.merge_with(self.apply_call_effects(
+                                    arena, cidx, en.args, en.arg_names, false, fn_idx, has_l0, in_wrapping, env, outer_decls, depth
+                            ))
                             return res
                         }
-                        let cidx = self.find_idx(base.text ++ "." ++ cal.text)
-                        if cidx >= 0 && cidx < len(self.summaries) {
-                            res.merge_with(
-                                self.apply_call_effects(
-                                    arena,
-                                    cidx,
-                                    en.args,
-                                    en.arg_names,
-                                    false,
-                                    fn_idx,
-                                    has_l0,
-                                    in_wrapping,
-                                    env,
-                                    outer_decls,
-                                    depth
-                                )
+                        if !list_has_text(env.scope_vars, base.text)
+                            && env.lookup_var_ty(base.text).is_empty()
+                            && effect_is_pure_syntax_parser_call("syntax", base.text, cal.text) {
+                            self.propagate_arg_closure_mutations(
+                                arena,
+                                en.args,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                env,
+                                res,
+                                depth
                             )
-                            return res
+                            res.mask.heap_alloc = true; return res
                         }
                         self.propagate_arg_closure_mutations(
                             arena,
@@ -980,6 +1095,43 @@ impl EffectAnalyzer {
                         )
                         discard res.mask.union_with(EffectMask.all())
                         return res
+                    } else if base.kind.tag() == syntax.ExprKind.ExField.tag() {
+                        let qmod = match arena_get_expr(arena, base.lhs) {
+                            Some(qn) => if qn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                && !list_has_text(env.scope_vars, qn.text)
+                                && !list_has_text(outer_decls, qn.text)
+                                && env.lookup_var_ty(qn.text).is_empty() { qn.text } else { "" }
+                            None => ""
+                        }
+                        if !qmod.is_empty() {
+                            res.merge_with(self.analyze_call_args(arena, en.args, fn_idx, has_l0, in_wrapping, env, outer_decls, depth))
+                            if effect_is_pure_syntax_parser_call(qmod, base.text, cal.text) {
+                                self.propagate_arg_closure_mutations(
+                                    arena,
+                                    en.args,
+                                    fn_idx,
+                                    has_l0,
+                                    in_wrapping,
+                                    env,
+                                    res,
+                                    depth
+                                )
+                                res.mask.heap_alloc = true; return res
+                            }
+                            if effect_is_pure_syntax_static_ctor(qmod, base.text, cal.text) {
+                                self.propagate_arg_closure_mutations(
+                                    arena,
+                                    en.args,
+                                    fn_idx,
+                                    has_l0,
+                                    in_wrapping,
+                                    env,
+                                    res,
+                                    depth
+                                )
+                                return res
+                            }
+                        }
                     }
                 }
                 None => {}
@@ -1075,7 +1227,7 @@ impl EffectAnalyzer {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             return res
         }
-        if cname.match("panic" | "unreachable" | "assert") {
+        if cname.match("panic" | "unreachable" | "assert" | "byte_at") {
             res.mask.may_trap = true
             return res
         }
@@ -1083,7 +1235,10 @@ impl EffectAnalyzer {
             res.mask.io = true
             return res
         }
-        if cname.match("alloc" | "atomic_new" | "List" | "Bytes") {
+        if cname.match(
+            "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
+            | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
+        ) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             res.mask.heap_alloc = true
             return res
@@ -1212,173 +1367,5 @@ impl EffectAnalyzer {
                 res
             }
         }
-    }
-
-    pure fn apply_callback_alias(self, cb LocalFnAlias) ExprEffectRes {
-        var res = ExprEffectRes.empty()
-        match cb.kind {
-            AliasKind.AliasFn => {
-                let arg_fn_idx = self.find_idx(cb.target_fn)
-                if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
-                    discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
-                } else {
-                    discard res.mask.union_with(EffectMask.all())
-                }
-            }
-            AliasKind.AliasParam => {
-                res.add_param(cb.param_idx)
-            }
-            AliasKind.AliasLambda => {
-                discard res.mask.union_with(cb.lambda_effects)
-                var ui = 0
-                while ui < len(cb.lambda_used_params) {
-                    res.add_param(cb.lambda_used_params[ui])
-                    ui = v_inc(ui)
-                }
-            }
-            AliasKind.AliasChoice => {
-                discard res.mask.union_with(cb.lambda_effects)
-                var ui = 0
-                while ui < len(cb.lambda_used_params) {
-                    res.add_param(cb.lambda_used_params[ui])
-                    ui = v_inc(ui)
-                }
-                var fi = 0
-                while fi < len(cb.target_fns) {
-                    let arg_fn_idx = self.find_idx(cb.target_fns[fi])
-                    if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
-                        discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
-                    } else {
-                        discard res.mask.union_with(EffectMask.all())
-                    }
-                    fi = v_inc(fi)
-                }
-            }
-            AliasKind.AliasUnknown => {
-                discard res.mask.union_with(EffectMask.all())
-            }
-        }
-        res
-    }
-
-    pure fn apply_call_effects(
-        self,
-        arena syntax.AstArena,
-        callee_idx Int,
-        call_args List[syntax.ExprId],
-        call_arg_names List[Text],
-        has_self Bool,
-        caller_fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
-        inout env EffectEnv,
-        outer_decls List[Text],
-        depth Int
-    ) ExprEffectRes {
-        var res = ExprEffectRes.empty()
-        if callee_idx < 0 || callee_idx >= len(self.summaries) {
-            self.propagate_arg_closure_mutations(arena, call_args, caller_fn_idx, has_l0, in_wrapping, env, res, depth)
-            discard res.mask.union_with(EffectMask.all())
-            return res
-        }
-        let callee = self.summaries[callee_idx]
-        discard res.mask.union_with(callee.direct_effects)
-        var ani = 0
-        while ani < len(call_arg_names) {
-            let an = call_arg_names[ani]
-            if !an.is_empty() && !list_has_text(callee.all_param_names, an) {
-                self.propagate_arg_closure_mutations(
-                    arena,
-                    call_args,
-                    caller_fn_idx,
-                    has_l0,
-                    in_wrapping,
-                    env,
-                    res,
-                    depth
-                )
-                discard res.mask.union_with(EffectMask.all())
-                return res
-            }
-            ani = v_inc(ani)
-        }
-        // Only invalidate captured closure mutations for callback parameters that `callee` actually
-        // invokes (`invoked_param_idxs`) or escapes (`escaped_param_idxs`) — zero false positives!
-        var ci = 0
-        while ci < len(callee.invoked_param_idxs) {
-            let pidx = callee.invoked_param_idxs[ci]
-            match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, pidx, has_self) {
-                Some(arg_eid) => {
-                    let cb = self.classify_callable_expr(
-                        arena,
-                        arg_eid,
-                        caller_fn_idx,
-                        has_l0,
-                        in_wrapping,
-                        env,
-                        v_inc(depth)
-                    )
-                    res.merge_with(self.apply_callback_alias(cb))
-                    if len(cb.lambda_mutated) > 0 {
-                        effect_invalidate_captured_vars(cb.lambda_mutated, env)
-                    }
-                }
-                None => { discard res.mask.union_with(EffectMask.all()) }
-            }
-            ci = v_inc(ci)
-        }
-        var ei = 0
-        while ei < len(callee.escaped_param_idxs) {
-            let epidx = callee.escaped_param_idxs[ei]
-            if !effect_int_list_has(callee.invoked_param_idxs, epidx) {
-                match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, epidx, has_self) {
-                    Some(arg_eid) => {
-                        let cb = self.classify_callable_expr(
-                            arena,
-                            arg_eid,
-                            caller_fn_idx,
-                            has_l0,
-                            in_wrapping,
-                            env,
-                            v_inc(depth)
-                        )
-                        self.mark_alias_escaped(cb, res)
-                        if len(cb.lambda_mutated) > 0 {
-                            effect_invalidate_captured_vars(cb.lambda_mutated, env)
-                        }
-                    }
-                    None => {}
-                }
-            }
-            ei = v_inc(ei)
-        }
-        var ii = 0
-        while ii < len(callee.inout_param_idxs) {
-            let ipidx = callee.inout_param_idxs[ii]
-            match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, ipidx, has_self) {
-                Some(aeid) => {
-                    match arena_get_expr(arena, aeid) {
-                        Some(an) => {
-                            if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                                let cur_bid = match EffectAnalyzer.lookup_alias(env.aliases, an.text) {
-                                    Some(c) => c.binding_id
-                                    None => 0
-                                }
-                                env.record_outer_mutation(an.text, outer_decls)
-                                env.record_mutated_binding(cur_bid)
-                                var unk = LocalFnAlias.unknown(an.text)
-                                unk.is_mut = true
-                                unk.binding_id = cur_bid
-                                EffectAnalyzer.set_alias(env.aliases, unk)
-                            }
-                        }
-                        None => {}
-                    }
-                }
-                None => {}
-            }
-            ii = v_inc(ii)
-        }
-        res
     }
 }

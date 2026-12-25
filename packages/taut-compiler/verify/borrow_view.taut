@@ -60,7 +60,7 @@ pub record ViewFlowCtx {
 }
 
 impl ViewFlowCtx {
-    pub pure fn find_var_idx(self, name Text) Int {
+    pure fn find_var_idx(self, name Text) Int {
         var i = len(self.vars)
         while i > 0 {
             let idx = v_dec(i)
@@ -72,7 +72,7 @@ impl ViewFlowCtx {
         -1
     }
 
-    pub pure fn lookup_var(self, name Text) Option[ViewVarEntry] {
+    pure fn lookup_var(self, name Text) Option[ViewVarEntry] {
         let idx = self.find_var_idx(name)
         if idx >= 0 && idx < len(self.vars) {
             Some(self.vars[idx])
@@ -81,7 +81,7 @@ impl ViewFlowCtx {
         }
     }
 
-    pub pure fn set_var(inout self, name Text, ty_name Text, is_view Bool, origin OriginState) {
+    pure fn set_var(inout self, name Text, ty_name Text, is_view Bool, origin OriginState) {
         if name.is_empty() {
             return
         }
@@ -93,21 +93,21 @@ impl ViewFlowCtx {
         self.vars.push(ViewVarEntry { name = name, ty_name = ty_name, is_view = is_view, origin = origin })
     }
 
-    pub pure fn is_view_var(self, name Text) Bool {
+    pure fn is_view_var(self, name Text) Bool {
         match self.lookup_var(name) {
             Some(v) => v.is_view
             None => false
         }
     }
 
-    pub pure fn var_origin(self, name Text) OriginState {
+    pure fn var_origin(self, name Text) OriginState {
         match self.lookup_var(name) {
             Some(v) => v.origin
             None => OriginState.unknown("unbound variable `" ++ name ++ "`")
         }
     }
 
-    pub pure fn clone_ctx(self) ViewFlowCtx {
+    pure fn clone_ctx(self) ViewFlowCtx {
         var vs List[ViewVarEntry] = []
         var i = 0
         while i < len(self.vars) {
@@ -133,7 +133,7 @@ impl ViewFlowCtx {
         }
     }
 
-    pub pure fn join_from(inout self, other ViewFlowCtx) {
+    pure fn join_from(inout self, other ViewFlowCtx) {
         var i = 0
         while i < len(self.vars) {
             let v = self.vars[i]
@@ -171,7 +171,7 @@ pub record BorrowViewChecker {
 }
 
 /// Strips module qualifier prefix (`pkg.Type` -> `Type`).
-pub pure fn bv_strip_mod_prefix(name Text) Text {
+pure fn bv_strip_mod_prefix(name Text) Text {
     let n = name.len()
     var last_dot = -1
     var i = 0
@@ -190,7 +190,7 @@ pub pure fn bv_strip_mod_prefix(name Text) Text {
 }
 
 /// Extracts base type head (`Span[UInt8]` -> `"Span"`, `mem.Span[UInt8]` -> `"Span"`).
-pub pure fn bv_type_head(raw Text) Text {
+pure fn bv_type_head(raw Text) Text {
     let base = match raw.find("[") {
         Some(p) => if p > 0 { raw.slice(0, p) } else { raw }
         None => raw
@@ -236,13 +236,13 @@ impl BorrowViewChecker {
         }
     }
 
-    pub pure fn with_verified_ifaces(ifaces List[ViewInterfaceManifest]) BorrowViewChecker {
+    pure fn with_verified_ifaces(ifaces List[ViewInterfaceManifest]) BorrowViewChecker {
         var c = BorrowViewChecker.new()
         c.verified_ifaces = ifaces
         c
     }
 
-    pub pure fn with_verified_ifaces_and_sig_fns(
+    pure fn with_verified_ifaces_and_sig_fns(
         ifaces List[ViewInterfaceManifest],
         sig_fns List[Text],
         enforce_sig Bool
@@ -254,11 +254,17 @@ impl BorrowViewChecker {
         c
     }
 
-    pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
+    pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
         self.diagnostics.push(Diag.new(code, msg, hint, sp))
     }
 
-    pub pure fn find_record_meta(self, name Text) Option[ViewRecMeta] {
+    pub pure fn find_record_meta(self, name Text) Option[ViewRecMeta]
+        ensures match result {
+        Some(_) => len(self.records) > 0
+        None => true
+    }
+    {
+        if len(self.records) == 0 { return None }
         let idx = self.find_record_idx(name)
         if idx >= 0 && idx < len(self.records) {
             return Some(self.records[idx])
@@ -266,7 +272,7 @@ impl BorrowViewChecker {
         None
     }
 
-    pub pure fn is_builtin_span_name(self, name Text, has_type_args Bool) Bool {
+    pure fn is_builtin_span_name(self, name Text, has_type_args Bool) Bool {
         let bare = bv_type_head(name)
         if bare == "MutSpan" {
             return true
@@ -282,7 +288,7 @@ impl BorrowViewChecker {
 
     /// True iff `name` resolves to a `@mem.view` record (explicit `@mem.view`, builtin `Span[T]`/`MutSpan[T]`,
     /// or external `ViewRecordIface` with `is_view == true`).
-    pub pure fn is_view_record_name(self, name Text) Bool {
+    pure fn is_view_record_name(self, name Text) Bool {
         let has_args = name.contains("[")
         let bare = bv_type_head(name)
         if self.is_builtin_span_name(bare, has_args) {
@@ -295,7 +301,7 @@ impl BorrowViewChecker {
     }
 
     /// True iff AST type `tid` IS or CONTAINS a `@mem.view` (directly or inside `Option`/`Result`/tuple).
-    pub pure fn ast_type_contains_view(self, arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
+    pure fn ast_type_contains_view(self, arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
         if depth > 8 || !tid.is_some() {
             return false
         }
@@ -353,7 +359,7 @@ impl BorrowViewChecker {
 
     /// Checks whether a type annotation illegally places a `@mem.view` inside a forbidden heap/sync container
     /// (`List[View]`, `Map[K, View]`, `Channel[View]`, etc.) and emits `E0882` if so.
-    pub pure fn check_type_no_forbidden_view_container(
+    pure fn check_type_no_forbidden_view_container(
         inout self,
         arena syntax.AstArena,
         tid syntax.TypeId,
@@ -405,41 +411,11 @@ impl BorrowViewChecker {
 
     /// Formats a clean top-level name for `TypeId` (preserving `[...]` for `Span[UInt8]`).
     pub pure fn ast_type_name(arena syntax.AstArena, tid syntax.TypeId) Text {
-        if !tid.is_some() {
-            return ""
-        }
-        let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) {
-            return ""
-        }
-        let tn = arena.types[idx]
-        match tn.kind {
-            syntax.TypeKind.TyNamed => {
-                if len(tn.args) > 0 {
-                    let b = text.TextBuilder.new()
-                    b.push(bv_strip_mod_prefix(tn.name))
-                    b.push("[")
-                    var i = 0
-                    while i < len(tn.args) {
-                        if i > 0 { b.push(", ") }
-                        b.push(BorrowViewChecker.ast_type_name(arena, tn.args[i]))
-                        i = v_inc(i)
-                    }
-                    b.push("]")
-                    b.finish()
-                } else {
-                    bv_strip_mod_prefix(tn.name)
-                }
-            }
-            syntax.TypeKind.TyTuple => "Tuple"
-            syntax.TypeKind.TyArray => "Array"
-            syntax.TypeKind.TyFn => "Fn"
-            syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => ""
-        }
+        bv_ast_type_name_rec(arena, tid, 0)
     }
 
     /// Extracts inner payload type name for `Option[V]` / `Result[V, E]` when unwrapping via `?` or `match`.
-    pub pure fn unwrap_wrapper_view_ty_name(ty_name Text) Text {
+    pure fn unwrap_wrapper_view_ty_name(ty_name Text) Text {
         let head = bv_type_head(ty_name)
         if head != "Option" && head != "Result" {
             return ty_name
@@ -721,7 +697,8 @@ impl BorrowViewChecker {
     /// Any unverified/tampered interface fails closed with `E0886`.
     pure fn ingest_verified_interfaces(inout self, prog_sp syntax.Span) {
         var i = 0
-        while i < len(self.verified_ifaces) {
+        let n_vi = len(self.verified_ifaces)
+        while i < n_vi && i < len(self.verified_ifaces) {
             let mf = self.verified_ifaces[i]
             if !mf.hash_verified || mf.format != view_iface_format() {
                 self.has_any_iface_err = true
@@ -843,7 +820,8 @@ impl BorrowViewChecker {
         }
         self.rec_meta_idx = StrIndex.with_capacity(len(self.records))
         var rii = 0
-        while rii < len(self.records) {
+        let n_rec = len(self.records)
+        while rii < n_rec && rii < len(self.records) {
             self.rec_meta_idx.insert_if_absent(self.records[rii].name, rii)
             rii = v_inc(rii)
         }
@@ -1150,13 +1128,20 @@ impl BorrowViewChecker {
         })
     }
 
-    pure fn rebuild_fn_index(inout self) {
+    pure fn rebuild_fn_index(inout self)
+        ensures self.fn_meta_idx.indexed_len == len(self.fns)
+    {
         self.fn_meta_idx = StrPairIndex.with_capacity(len(self.fns) + 256)
         var i = 0
-        while i < len(self.fns) {
-            self.fn_meta_idx.insert_if_absent(self.fns[i].owner_type, self.fns[i].name, i)
+        let n_fn = len(self.fns)
+        while i < n_fn {
+            if i < len(self.fns) {
+                let idx = i
+                self.fn_meta_idx.insert_if_absent(self.fns[i].owner_type, self.fns[i].name, idx)
+            }
             i = v_inc(i)
         }
+        self.fn_meta_idx.set_indexed_len(len(self.fns))
     }
 
     pure fn upsert_fn_meta(inout self, fm ViewFnMeta) {
@@ -1182,7 +1167,13 @@ impl BorrowViewChecker {
         self.fns.push(fm)
     }
 
-    pub pure fn find_fn_meta(self, owner_type Text, fn_name Text) Option[ViewFnMeta] {
+    pub pure fn find_fn_meta(self, owner_type Text, fn_name Text) Option[ViewFnMeta]
+        ensures match result {
+        Some(_) => len(self.fns) > 0
+        None => true
+    }
+    {
+        if len(self.fns) == 0 { return None }
         let bare_owner = bv_type_head(owner_type)
         if self.fn_meta_idx.indexed_len == len(self.fns) {
             let hit = self.fn_meta_idx.get(bare_owner, fn_name)
@@ -1220,7 +1211,7 @@ impl BorrowViewChecker {
 
     /// Looks up the verified `CallBindingEntry` recorded by `Resolver` in `VerifiedHir.call_bindings`
     /// (keyed by `ExprId`, fail-closed on `ExprId(0)` / `DUMMY`).
-    pub pure fn find_hir_call_binding(self, eid syntax.ExprId) Option[CallBindingEntry] {
+    pure fn find_hir_call_binding(self, eid syntax.ExprId) Option[CallBindingEntry] {
         if !eid.is_some() {
             return None
         }
@@ -1238,7 +1229,7 @@ impl BorrowViewChecker {
     /// Reorders call arguments into exact formal parameter slot order, consuming `VerifiedHir.call_bindings`
     /// FIRST (Rule 2: identical `slot_map` shared across Resolver, L0, `@mem.borrows(param)`, and MIR!)
     /// and falling back to shared `syntax.CallParamBinder` only when no HIR entry exists.
-    pub pure fn reorder_borrow_call_args_with_hir(
+    pure fn reorder_borrow_call_args_with_hir(
         self,
         eid syntax.ExprId,
         fm ViewFnMeta,
@@ -1339,7 +1330,9 @@ impl BorrowViewChecker {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         hir VerifiedHir
-    ) {
+    )
+        ensures self.fn_meta_idx.indexed_len == len(self.fns)
+    {
         self.call_bindings = hir.call_bindings
         self.seed_builtin_view_sigs()
         self.ingest_verified_interfaces(prog.span)
@@ -1401,5 +1394,32 @@ impl BorrowViewChecker {
             }
             i = v_inc(i)
         }
+        self.rebuild_fn_index()
+    }
+}
+
+pure fn bv_ast_type_name_rec(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+    if depth > 16 || !tid.is_some() { return "" }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) { return "" }
+    let tn = arena.types[idx]
+    match tn.kind {
+        syntax.TypeKind.TyNamed => {
+            if len(tn.args) > 0 {
+                let b = text.TextBuilder.new()
+                b.push(bv_strip_mod_prefix(tn.name)); b.push("[")
+                var i = 0
+                while i < len(tn.args) {
+                    if i > 0 { b.push(", ") }
+                    b.push(bv_ast_type_name_rec(arena, tn.args[i], v_inc(depth)))
+                    i = v_inc(i)
+                }
+                b.push("]"); b.finish()
+            } else { bv_strip_mod_prefix(tn.name) }
+        }
+        syntax.TypeKind.TyTuple => "Tuple"
+        syntax.TypeKind.TyArray => "Array"
+        syntax.TypeKind.TyFn => "Fn"
+        syntax.TypeKind.TyDyn | syntax.TypeKind.TyInferred => ""
     }
 }

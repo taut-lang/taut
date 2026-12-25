@@ -289,7 +289,7 @@ impl ApiGuarantees {
         }
     }
 
-    pub pure fn to_mask(self) Int {
+    pure fn to_mask(self) Int {
         var m = 0
         if self.is_pure { m = m + 1 }
         if self.no_heap { m = m + 2 }
@@ -469,7 +469,7 @@ pub pure fn api_join_texts(xs List[Text], sep Text) Text {
     b.finish()
 }
 
-pub pure fn api_base_type_name(ty_str Text) Text {
+pure fn api_base_type_name(ty_str Text) Text {
     let n = ty_str.len()
     var i = 0
     while i < n {
@@ -498,7 +498,7 @@ pub pure fn api_overload_sig(params List[ApiParam]) Text {
     b.finish()
 }
 
-pub pure fn api_format_params(params List[ApiParam]) Text {
+pure fn api_format_params(params List[ApiParam]) Text {
     let n = params.len()
     let b = text.TextBuilder.new()
     var i = 0
@@ -616,7 +616,7 @@ impl ApiBaseline {
         }
     }
 
-    pub pure fn record_version(inout self, pkg Text, sym Text, ver ApiVersion) {
+    pure fn record_version(inout self, pkg Text, sym Text, ver ApiVersion) {
         let k = pkg ++ "::" ++ sym
         match self.version_index.get(k) {
             Some(cur) => {
@@ -630,7 +630,7 @@ impl ApiBaseline {
         }
     }
 
-    pub pure fn introduced_in(self, pkg Text, sym Text) Option[ApiVersion] {
+    pure fn introduced_in(self, pkg Text, sym Text) Option[ApiVersion] {
         self.version_index.get(pkg ++ "::" ++ sym)
     }
 }

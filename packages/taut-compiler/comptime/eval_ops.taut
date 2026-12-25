@@ -45,7 +45,7 @@ pure fn u64_le(a Int, b Int) Bool {
 }
 
 /// Formats an unsigned 64-bit bit pattern as a valid Taut `u64` decimal literal.
-pub pure fn format_u64_lit(v Int) Text {
+pure fn format_u64_lit(v Int) Text {
     var u = v.wrapping_as(UInt64)
     if u == 0u64 {
         return "0u64"
@@ -164,11 +164,15 @@ impl ComptimeEvaluator {
     /// Resolves a mutable place (`x`, `x.f`, `xs[idx]`, arbitrarily nested) by evaluating
     /// every index expression **EXACTLY ONCE** and capturing the root variable's immutable
     /// `CtEnv` slot index (immune to shadowing & double side effects, P0-1).
-    pub pure fn resolve_place(
+    pure fn resolve_place(
         inout self,
         place_eid syntax.ExprId,
-        inout env CtEnv
+        inout env CtEnv,
+        depth Int
     ) Result[ResolvedPlace, ComptimeError] {
+        if depth > MAX_EVAL_DEPTH {
+            return Err(ComptimeError.budget_exceeded("comptime place depth exceeded limit", syntax.Span.zero()))
+        }
         let pe = match self.ctx.get_expr(place_eid) {
             Some(x) => x
             None => { return Ok(ResolvedPlace.invalid(self.heap.alloc_unit())) }
@@ -192,7 +196,7 @@ impl ComptimeEvaluator {
                         })
                     }
                     None => {
-                        let f = self.eval_expr(place_eid, env)
+                        let f = self.eval_expr(place_eid, env, ct_step_inc(depth))
                         if !f.is_normal() {
                             return Err(f.err)
                         }
@@ -207,7 +211,7 @@ impl ComptimeEvaluator {
                     Some(le) => {
                         if le.kind.tag() == syntax.ExprKind.ExIdent.tag()
                             && (self.is_shadowed_by_runtime(env, le.text) || env.lookup_slot(le.text).is_none()) {
-                            let f = self.eval_expr(place_eid, env)
+                            let f = self.eval_expr(place_eid, env, ct_step_inc(depth))
                             if !f.is_normal() {
                                 return Err(f.err)
                             }
@@ -217,15 +221,15 @@ impl ComptimeEvaluator {
                     None => {}
                 }
                 if pe.text == "type" {
-                    let f = self.eval_expr(place_eid, env)
+                    let f = self.eval_expr(place_eid, env, ct_step_inc(depth))
                     if !f.is_normal() {
                         return Err(f.err)
                     }
                     return Ok(ResolvedPlace.invalid(f.val))
                 }
-                var base = self.resolve_place(pe.lhs, env)?
+                var base = self.resolve_place(pe.lhs, env, ct_step_inc(depth))?
                 if self.heap.get(base.val).kind.tag() == CtValKind.CvType.tag() {
-                    let f = self.eval_expr(place_eid, env)
+                    let f = self.eval_expr(place_eid, env, ct_step_inc(depth))
                     if !f.is_normal() {
                         return Err(f.err)
                     }
@@ -244,8 +248,8 @@ impl ComptimeEvaluator {
                 }
             }
             ExIndex => {
-                var base = self.resolve_place(pe.lhs, env)?
-                let idx_f = self.eval_expr(pe.rhs, env)
+                var base = self.resolve_place(pe.lhs, env, ct_step_inc(depth))?
+                let idx_f = self.eval_expr(pe.rhs, env, ct_step_inc(depth))
                 if !idx_f.is_normal() {
                     return Err(idx_f.err)
                 }
@@ -330,7 +334,7 @@ impl ComptimeEvaluator {
                 | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda
                 | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall
                 | ExExists | ExBreak | ExContinue => {
-                let f = self.eval_expr(place_eid, env)
+                let f = self.eval_expr(place_eid, env, ct_step_inc(depth))
                 if !f.is_normal() {
                     return Err(f.err)
                 }
@@ -346,7 +350,7 @@ impl ComptimeEvaluator {
         step_idx Int,
         new_val CtValId
     ) CtValId {
-        if step_idx < 0 || step_idx >= len(steps) {
+        if step_idx < 0 || step_idx >= len(steps) || step_idx > MAX_EVAL_DEPTH {
             return new_val
         }
         let st = steps[step_idx]
@@ -374,7 +378,7 @@ impl ComptimeEvaluator {
     }
 
     /// Writes `new_val` back to an already-resolved place WITHOUT re-evaluating any expressions (P0-1)!
-    pub pure fn writeback_resolved(
+    pure fn writeback_resolved(
         inout self,
         rp ResolvedPlace,
         new_val CtValId,
@@ -391,7 +395,7 @@ impl ComptimeEvaluator {
         env.set_slot(rp.slot, updated)
     }
 
-    pub pure fn eval_binary_vals(
+    pure fn eval_binary_vals(
         inout self,
         op syntax.BinOpKind,
         lv CtValId,
@@ -734,8 +738,8 @@ impl ComptimeEvaluator {
 
     /// Evaluates `.as(T)`, `.as!(T)`, `.as?(T)`, and `.wrapping_as(T)` with exact range & wrapping
     /// semantics matching the Taut runtime (`P0-3`: Cases 55, 56, 57).
-    pub pure fn eval_cast_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
-        let sf = self.eval_expr(e.lhs, env)
+    pure fn eval_cast_expr(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
+        let sf = self.eval_expr(e.lhs, env, ct_step_inc(depth))
         if !sf.is_normal() {
             return sf
         }
@@ -755,7 +759,7 @@ impl ComptimeEvaluator {
         if tname.match("Float" | "Float32" | "Float64") {
             let raw_f = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val } else { sn.int_val.as(Float) }
             let out_v = if tname == "Float32" { self.heap.alloc_f32(raw_f) } else { self.heap.alloc_float(raw_f) }
-            return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
+            return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span, depth)
         }
         // Determine target integer signedness, bit width, and exact inclusive bounds BEFORE converting float!
         var target_known = true
@@ -819,7 +823,7 @@ impl ComptimeEvaluator {
             if !self.ctx.is_known_type_strict(tname) {
                 return CtFlow.fail(ComptimeError.eval_err("unknown cast target type `" ++ orig_tname ++ "` in comptime", e.span))
             }
-            return self.finish_cast_with_refinements(sf.val, refine_clauses, orig_tname, is_checked_opt, e.span)
+            return self.finish_cast_with_refinements(sf.val, refine_clauses, orig_tname, is_checked_opt, e.span, depth)
         }
         // Reject non-finite (`NaN`, `+inf`, `-inf`) and out-of-range float -> integer casts fail-closed (R5-2)!
         if sn.kind.tag() == CtValKind.CvFloat.tag() {
@@ -850,14 +854,14 @@ impl ComptimeEvaluator {
                 fv.as!(Int)
             }
             let out_fv = self.heap.alloc_int_typed(fiv, bits, target_uns, target_ptr)
-            return self.finish_cast_with_refinements(out_fv, refine_clauses, orig_tname, is_checked_opt, e.span)
+            return self.finish_cast_with_refinements(out_fv, refine_clauses, orig_tname, is_checked_opt, e.span, depth)
         }
         let iv = sn.int_val
         let src_is_uns = sn.is_unsigned
         if is_wrap {
             let wrapped = if target_uns { wrap_unsigned_bits(iv, bits) } else { wrap_signed_bits(iv, bits) }
             let out_v = self.heap.alloc_int_typed(wrapped, bits, target_uns, target_ptr)
-            return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
+            return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span, depth)
         }
         // Exact range check
         let in_range = if target_uns && bits == 64 {
@@ -876,7 +880,7 @@ impl ComptimeEvaluator {
             return CtFlow.fail(ComptimeError.eval_err("comptime cast value out of range for `" ++ orig_tname ++ "`", e.span))
         }
         let out_v = self.heap.alloc_int_typed(iv, bits, target_uns, target_ptr)
-        self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
+        self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span, depth)
     }
 
     pure fn finish_cast_with_refinements(
@@ -885,7 +889,8 @@ impl ComptimeEvaluator {
         clauses List[RefClauseWithScope],
         orig_tname Text,
         is_checked_opt Bool,
-        sp syntax.Span
+        sp syntax.Span,
+        depth Int
     ) CtFlow {
         var ci = 0
         while ci < len(clauses) {
@@ -903,7 +908,7 @@ impl ComptimeEvaluator {
             self.in_wrapping = false
             var renv = CtEnv.new()
             renv.define("self", out_v)
-            let rf = self.eval_expr(cl.expr_id, renv)
+            let rf = self.eval_expr(cl.expr_id, renv, ct_step_inc(depth))
             self.ctx.active_pkg = prev_pkg
             self.ctx.active_file = prev_file
             self.ctx.active_imports = prev_imps
@@ -934,11 +939,13 @@ impl ComptimeEvaluator {
         }
     }
 
-    pub pure fn eval_fstring(inout self, raw Text, inout env CtEnv, sp syntax.Span) CtFlow {
+    pure fn eval_fstring(inout self, raw Text, inout env CtEnv, sp syntax.Span, depth Int) CtFlow {
         let tb = text.TextBuilder.new()
         let n = raw.len()
         var i = 0
-        while i < n {
+        var step_guard = 0
+        while i < n && step_guard <= n {
+            step_guard = ct_step_inc(step_guard)
             let ch = raw.byte_at(i)
             if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
                 tb.push_byte(b'{')
@@ -970,10 +977,10 @@ impl ComptimeEvaluator {
             }
             if ch == b'{' {
                 let start = ct_step_inc(i)
-                var depth = 1
+                var brace_depth = 1
                 var j = start
                 var in_s = false
-                while j < n && depth > 0 {
+                while j < n && brace_depth > 0 {
                     let b = raw.byte_at(j)
                     if in_s {
                         if b == b'\\' {
@@ -987,10 +994,10 @@ impl ComptimeEvaluator {
                         if b == b'"' {
                             in_s = true
                         } else if b == b'{' {
-                            depth = ct_step_inc(depth)
+                            brace_depth = ct_step_inc(brace_depth)
                         } else if b == b'}' {
-                            depth = ct_step_dec(depth)
-                            if depth == 0 {
+                            brace_depth = ct_step_dec(brace_depth)
+                            if brace_depth == 0 {
                                 break
                             }
                         }
@@ -1015,7 +1022,7 @@ impl ComptimeEvaluator {
                         if len(imported) == 1 {
                             match self.ctx.get_decl(imported[0]) {
                                 Some(cd) => {
-                                    let ef = self.eval_expr(cd.expr, env)
+                                    let ef = self.eval_expr(cd.expr, env, ct_step_inc(depth))
                                     if !ef.is_normal() {
                                         discard tb.finish()
                                         return ef
@@ -1036,5 +1043,70 @@ impl ComptimeEvaluator {
             i = ct_step_inc(i)
         }
         CtFlow.ok(self.heap.alloc_text(tb.finish()))
+    }
+
+    pure fn eval_if_expr(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
+        if e.pat.is_some() {
+            let cf = self.eval_expr(e.cond, env, ct_step_inc(depth))
+            if !cf.is_normal() {
+                return cf
+            }
+            env.push_scope()
+            if self.match_pattern(e.pat, cf.val, env, ct_step_inc(depth)) {
+                let tf = self.eval_stmts(e.stmts, env, ct_step_inc(depth))
+                env.pop_scope()
+                return tf
+            }
+            env.pop_scope()
+            if e.rhs.is_some() {
+                return self.eval_expr(e.rhs, env, ct_step_inc(depth))
+            }
+            return CtFlow.ok(self.heap.alloc_unit())
+        }
+        let cf = self.eval_expr(e.cond, env, ct_step_inc(depth))
+        if !cf.is_normal() {
+            return cf
+        }
+        if self.heap.get(cf.val).bool_val {
+            env.push_scope()
+            let tf = self.eval_stmts(e.stmts, env, ct_step_inc(depth))
+            env.pop_scope()
+            return tf
+        }
+        if e.rhs.is_some() {
+            return self.eval_expr(e.rhs, env, ct_step_inc(depth))
+        }
+        CtFlow.ok(self.heap.alloc_unit())
+    }
+
+    pure fn eval_match_expr(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
+        let sf = self.eval_expr(e.lhs, env, ct_step_inc(depth))
+        if !sf.is_normal() {
+            return sf
+        }
+        var i = 0
+        while i < len(e.arms) {
+            let arm = e.arms[i]
+            env.push_scope()
+            if self.match_pattern(arm.pat, sf.val, env, ct_step_inc(depth)) {
+                var guard_ok = true
+                if arm.guard.is_some() {
+                    let gf = self.eval_expr(arm.guard, env, ct_step_inc(depth))
+                    if !gf.is_normal() {
+                        env.pop_scope()
+                        return gf
+                    }
+                    guard_ok = self.heap.get(gf.val).bool_val
+                }
+                if guard_ok {
+                    let bf = self.eval_expr(arm.body, env, ct_step_inc(depth))
+                    env.pop_scope()
+                    return bf
+                }
+            }
+            env.pop_scope()
+            i = ct_step_inc(i)
+        }
+        CtFlow.fail(ComptimeError.eval_err("non-exhaustive `match` in comptime evaluation", e.span))
     }
 }

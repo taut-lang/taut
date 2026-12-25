@@ -60,12 +60,22 @@ impl SyntaxFmt {
     }
 
     pub pure fn type_to_text(arena AstArena, tid TypeId) Text {
-        let b = text.TextBuilder.new()
-        SyntaxFmt.fmt_type(arena, tid, b, 0)
-        b.finish()
+        let b = text.TextBuilder.new(); SyntaxFmt.fmt_type(arena, tid, b, 0); b.finish()
     }
 
-    pub pure fn fmt_generic_arg(arena AstArena, ga GenericArgNode, b text.TextBuilder, depth Int) {
+    pub pure fn expr_to_text(arena AstArena, eid ExprId) Text {
+        let b = text.TextBuilder.new(); SyntaxFmt.fmt_expr(arena, eid, b, 0); b.finish()
+    }
+
+    pub pure fn stmts_to_text(arena AstArena, stmts List[StmtId]) Text {
+        let b = text.TextBuilder.new(); SyntaxFmt.fmt_stmts_inline(arena, stmts, b, 0); b.finish()
+    }
+
+    pub pure fn generic_params_to_text(arena AstArena, d DeclNode) Text {
+        let b = text.TextBuilder.new(); SyntaxFmt.fmt_generic_params(arena, d, b, 0); b.finish()
+    }
+
+    pure fn fmt_generic_arg(arena AstArena, ga GenericArgNode, b text.TextBuilder, depth Int) {
         match ga.label {
             Some(lbl) => {
                 b.push(lbl)
@@ -94,7 +104,7 @@ impl SyntaxFmt {
         }
     }
 
-    pub pure fn fmt_generic_arg_list(
+    pure fn fmt_generic_arg_list(
         arena AstArena,
         gargs List[GenericArgNode],
         fallback_types List[TypeId],
@@ -122,7 +132,7 @@ impl SyntaxFmt {
         }
     }
 
-    pub pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth Int) {
+    pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth Int) {
         if !tid.is_some() || depth > 32 {
             return
         }
@@ -215,7 +225,7 @@ impl SyntaxFmt {
         }
     }
 
-    pub pure fn fmt_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int) {
+    pure fn fmt_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int) {
         if !eid.is_some() || depth > 48 {
             return
         }
@@ -800,7 +810,7 @@ impl SyntaxFmt {
         b.push(" }")
     }
 
-    pub pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
+    pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
         if depth > 48 {
             return
         }
@@ -970,7 +980,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_attrs(arena AstArena, attrs List[AttrNode], b text.TextBuilder, indent Int) {
+    pure fn fmt_attrs(arena AstArena, attrs List[AttrNode], b text.TextBuilder, indent Int, depth Int) {
         var i = 0
         while i < len(attrs) {
             let a = attrs[i]
@@ -989,7 +999,7 @@ impl SyntaxFmt {
                         b.push(kn)
                         b.push(" = ")
                     }
-                    SyntaxFmt.fmt_expr(arena, a.args[ai], b, 0)
+                    SyntaxFmt.fmt_expr(arena, a.args[ai], b, step_inc(depth))
                     ai = step_inc(ai)
                 }
                 b.push(")")
@@ -999,7 +1009,7 @@ impl SyntaxFmt {
         }
     }
 
-    pub pure fn fmt_generic_params(arena AstArena, d DeclNode, b text.TextBuilder) {
+    pure fn fmt_generic_params(arena AstArena, d DeclNode, b text.TextBuilder, depth Int) {
         if len(d.generic_params) > 0 {
             b.push("[")
             var emitted_star = false
@@ -1031,9 +1041,9 @@ impl SyntaxFmt {
                 if gp.has_def {
                     b.push(" = ")
                     if gp.def_expr.is_some() {
-                        SyntaxFmt.fmt_expr(arena, gp.def_expr, b, 0)
+                        SyntaxFmt.fmt_expr(arena, gp.def_expr, b, step_inc(depth))
                     } else if gp.def_type.is_some() {
-                        SyntaxFmt.fmt_type(arena, gp.def_type, b, 0)
+                        SyntaxFmt.fmt_type(arena, gp.def_type, b, step_inc(depth))
                     }
                 }
                 i = step_inc(i)
@@ -1061,7 +1071,7 @@ impl SyntaxFmt {
         }
         let d = arena.decls[idx]
         SyntaxFmt.fmt_doc_lines(d.doc, b, indent)
-        SyntaxFmt.fmt_attrs(arena, d.attrs, b, indent)
+        SyntaxFmt.fmt_attrs(arena, d.attrs, b, indent, depth)
         SyntaxFmt.push_indent(b, indent)
         let vp = SyntaxFmt.vis_prefix(d.vis)
         if !vp.is_empty() {
@@ -1098,7 +1108,7 @@ impl SyntaxFmt {
                 }
                 b.push("fn ")
                 b.push(d.name)
-                SyntaxFmt.fmt_generic_params(arena, d, b)
+                SyntaxFmt.fmt_generic_params(arena, d, b, depth)
                 var any_pdoc = false
                 var pdi = 0
                 while pdi < len(d.params) {
@@ -1136,15 +1146,15 @@ impl SyntaxFmt {
                     b.push(pm.name)
                     if pm.ty.is_some() {
                         b.push(" ")
-                        SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
+                        SyntaxFmt.fmt_type(arena, pm.ty, b, step_inc(depth))
                     }
                     if pm.where_expr.is_some() {
                         b.push(" where ")
-                        SyntaxFmt.fmt_expr(arena, pm.where_expr, b, 0)
+                        SyntaxFmt.fmt_expr(arena, pm.where_expr, b, step_inc(depth))
                     }
                     if pm.has_def && pm.def_expr.is_some() {
                         b.push(" = ")
-                        SyntaxFmt.fmt_expr(arena, pm.def_expr, b, 0)
+                        SyntaxFmt.fmt_expr(arena, pm.def_expr, b, step_inc(depth))
                     }
                     if any_pdoc { b.push(",\n") }
                     pi = step_inc(pi)
@@ -1153,7 +1163,7 @@ impl SyntaxFmt {
                 b.push(")")
                 if d.ret_ty.is_some() {
                     b.push(" ")
-                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, step_inc(depth))
                 }
                 b.push(" { /* ")
                 b.push_int(len(d.body))
@@ -1168,7 +1178,7 @@ impl SyntaxFmt {
                 }
                 b.push("record ")
                 b.push(d.name)
-                SyntaxFmt.fmt_generic_params(arena, d, b)
+                SyntaxFmt.fmt_generic_params(arena, d, b, depth)
                 var has_fdoc = false
                 var fi = 0
                 while fi < len(d.fields) {
@@ -1189,7 +1199,7 @@ impl SyntaxFmt {
                         b.push(f.name)
                         if f.ty.is_some() {
                             b.push(" ")
-                            SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                            SyntaxFmt.fmt_type(arena, f.ty, b, step_inc(depth))
                         }
                         b.push("\n")
                         k = step_inc(k)
@@ -1205,7 +1215,7 @@ impl SyntaxFmt {
             DkEnum => {
                 b.push("enum ")
                 b.push(d.name)
-                SyntaxFmt.fmt_generic_params(arena, d, b)
+                SyntaxFmt.fmt_generic_params(arena, d, b, depth)
                 var has_vdoc = false
                 var vi = 0
                 while vi < len(d.variants) {
@@ -1251,14 +1261,14 @@ impl SyntaxFmt {
                     var k = 0
                     while k < len(d.fields) {
                         let f = d.fields[k]
-                        SyntaxFmt.fmt_attrs(arena, f.attrs, b, step_inc(indent))
+                        SyntaxFmt.fmt_attrs(arena, f.attrs, b, step_inc(indent), depth)
                         SyntaxFmt.fmt_doc_lines(f.doc, b, step_inc(indent))
                         SyntaxFmt.push_indent(b, step_inc(indent))
                         b.push(SyntaxFmt.vis_prefix(f.vis))
                         b.push(f.name)
                         if f.ty.is_some() {
                             b.push(" ")
-                            SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                            SyntaxFmt.fmt_type(arena, f.ty, b, step_inc(depth))
                         }
                         b.push("\n")
                         k = step_inc(k)
@@ -1274,7 +1284,7 @@ impl SyntaxFmt {
             DkTrait => {
                 b.push("trait ")
                 b.push(d.name)
-                SyntaxFmt.fmt_generic_params(arena, d, b)
+                SyntaxFmt.fmt_generic_params(arena, d, b, depth)
                 if len(d.supertraits) > 0 {
                     b.push(": ")
                     var si = 0
@@ -1320,7 +1330,7 @@ impl SyntaxFmt {
                     b.push("alias ")
                 }
                 b.push(d.name)
-                SyntaxFmt.fmt_generic_params(arena, d, b)
+                SyntaxFmt.fmt_generic_params(arena, d, b, depth)
                 if len(d.supertraits) > 0 {
                     b.push(": ")
                     var bi = 0
@@ -1332,11 +1342,11 @@ impl SyntaxFmt {
                 }
                 if d.ret_ty.is_some() {
                     b.push(" = ")
-                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, step_inc(depth))
                 }
                 if len(d.clauses) > 0 {
                     b.push(" where ")
-                    SyntaxFmt.fmt_expr(arena, d.clauses[0], b, 0)
+                    SyntaxFmt.fmt_expr(arena, d.clauses[0], b, step_inc(depth))
                 }
                 b.push("\n")
             }
@@ -1348,11 +1358,11 @@ impl SyntaxFmt {
                 b.push(d.name)
                 if d.ret_ty.is_some() {
                     b.push(" ")
-                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, step_inc(depth))
                 }
                 if d.expr.is_some() {
                     b.push(" = ")
-                    SyntaxFmt.fmt_expr(arena, d.expr, b, 0)
+                    SyntaxFmt.fmt_expr(arena, d.expr, b, step_inc(depth))
                 }
                 b.push("\n")
             }
@@ -1361,11 +1371,11 @@ impl SyntaxFmt {
                 b.push(d.name)
                 if d.ret_ty.is_some() {
                     b.push(" ")
-                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, step_inc(depth))
                 }
                 if d.expr.is_some() {
                     b.push(" = ")
-                    SyntaxFmt.fmt_expr(arena, d.expr, b, 0)
+                    SyntaxFmt.fmt_expr(arena, d.expr, b, step_inc(depth))
                 }
                 b.push("\n")
             }
@@ -1388,59 +1398,37 @@ impl SyntaxFmt {
         b.finish()
     }
 
+    pure fn fmt_hir_decl_item(arena AstArena, did DeclId, b text.TextBuilder) {
+        if !did.is_some() { return }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= len(arena.decls) { return }
+        let d = arena.decls[idx]
+        b.push("{\"id\":"); b.push_int(d.id.raw())
+        b.push(",\"kind\":"); SyntaxFmt.push_json_str(b, d.kind.name())
+        b.push(",\"vis\":"); SyntaxFmt.push_json_str(b, d.vis.name())
+        b.push(",\"name\":"); SyntaxFmt.push_json_str(b, d.name)
+        b.push(",\"doc\":"); SyntaxFmt.push_json_str(b, d.doc)
+        b.push(",\"line\":"); b.push_int(d.span.line)
+        b.push(",\"col\":"); b.push_int(d.span.col)
+        b.push(",\"params\":"); b.push_int(len(d.params))
+        b.push(",\"fields\":"); b.push_int(len(d.fields))
+        b.push(",\"variants\":"); b.push_int(len(d.variants))
+        b.push(",\"methods\":"); b.push_int(len(d.methods))
+        b.push("}")
+    }
+
     /// Emits a deterministic JSON summary of the parsed AST/HIR suitable for downstream stages.
     pub pure fn to_hir_json(arena AstArena, prog ProgramNode) Text {
         let b = text.TextBuilder.new()
         b.push("{\"schema\":\"taut-compiler.syntax.hir.v1\",\"program_id\":")
-        b.push_int(prog.id.raw())
-        b.push(",\"nodes\":")
-        b.push_int(arena.node_count())
-        b.push(",\"decls\":")
-        b.push_int(arena.decl_count())
-        b.push(",\"stmts\":")
-        b.push_int(arena.stmt_count())
-        b.push(",\"exprs\":")
-        b.push_int(arena.expr_count())
-        b.push(",\"types\":")
-        b.push_int(arena.type_count())
-        b.push(",\"pats\":")
-        b.push_int(arena.pat_count())
-        b.push(",\"items\":[")
+        b.push_int(prog.id.raw()); b.push(",\"nodes\":"); b.push_int(arena.node_count())
+        b.push(",\"decls\":"); b.push_int(arena.decl_count()); b.push(",\"stmts\":"); b.push_int(arena.stmt_count())
+        b.push(",\"exprs\":"); b.push_int(arena.expr_count()); b.push(",\"types\":"); b.push_int(arena.type_count())
+        b.push(",\"pats\":"); b.push_int(arena.pat_count()); b.push(",\"items\":[")
         var i = 0
         while i < len(prog.decls) {
-            if i > 0 {
-                b.push(",")
-            }
-            let did = prog.decls[i]
-            if did.is_some() {
-                let idx = did.raw() - 1
-                if idx >= 0 && idx < len(arena.decls) {
-                    let d = arena.decls[idx]
-                    b.push("{\"id\":")
-                    b.push_int(d.id.raw())
-                    b.push(",\"kind\":")
-                    SyntaxFmt.push_json_str(b, d.kind.name())
-                    b.push(",\"vis\":")
-                    SyntaxFmt.push_json_str(b, d.vis.name())
-                    b.push(",\"name\":")
-                    SyntaxFmt.push_json_str(b, d.name)
-                    b.push(",\"doc\":")
-                    SyntaxFmt.push_json_str(b, d.doc)
-                    b.push(",\"line\":")
-                    b.push_int(d.span.line)
-                    b.push(",\"col\":")
-                    b.push_int(d.span.col)
-                    b.push(",\"params\":")
-                    b.push_int(len(d.params))
-                    b.push(",\"fields\":")
-                    b.push_int(len(d.fields))
-                    b.push(",\"variants\":")
-                    b.push_int(len(d.variants))
-                    b.push(",\"methods\":")
-                    b.push_int(len(d.methods))
-                    b.push("}")
-                }
-            }
+            if i > 0 { b.push(",") }
+            SyntaxFmt.fmt_hir_decl_item(arena, prog.decls[i], b)
             i = step_inc(i)
         }
         b.push("]}")

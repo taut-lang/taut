@@ -6,7 +6,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Returns the integer scalar type name (e.g. `"UInt32"`) for an `@ffi.repr(<Int>)` bitfield record.
-pub pure fn bitfield_record_repr_name(arena syntax.AstArena, rec_name Text) Text {
+pure fn bitfield_record_repr_name(arena syntax.AstArena, rec_name Text) Text {
     if rec_name.is_empty() { return "" }
     var di = 0
     while di < len(arena.decls) {
@@ -46,7 +46,7 @@ pub pure fn bitfield_record_repr_name(arena syntax.AstArena, rec_name Text) Text
     ""
 }
 
-pub pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) Bool {
+pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) Bool {
     match arena_get_expr(arena, eid) {
         Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             var i = 0
@@ -96,11 +96,11 @@ pure fn int_lit_suffix_type_head(raw Text) Text {
 
 impl Resolver {
     pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) SemTypeId {
-        let outer_expected_ty = self.expected_call_ty
-        self.expected_call_ty = SemTypeId.from(0)
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }
+        let outer_expected_ty = self.expected_call_ty
+        self.expected_call_ty = SemTypeId.from(0)
         let en = match arena_get_expr(arena, eid) {
             Some(n) => n
             None => { return self.types.ty_unknown() }
@@ -1422,7 +1422,7 @@ impl Resolver {
     }
 }
 
-pub pure fn unquote_str_lit(raw Text) Text {
+pure fn unquote_str_lit(raw Text) Text {
     let n = raw.len()
     if n >= 2 && raw.byte_at(0) == b'"' && raw.byte_at(v_dec(n)) == b'"' {
         return raw.slice(1, v_dec(n))
@@ -1430,13 +1430,21 @@ pub pure fn unquote_str_lit(raw Text) Text {
     raw
 }
 
-pub pure fn list_has_text(xs List[Text], target Text) Bool {
-    var i = 0
-    while i < len(xs) {
-        if xs[i] == target {
-            return true
+pub pure fn list_has_text(xs List[Text], target Text) Bool
+    ensures len(xs) == 0 => !result
+{
+    if len(xs) == 0 {
+        false
+    } else {
+        var found = false
+        var i = 0
+        while i < len(xs) {
+            if xs[i] == target {
+                found = true
+                break
+            }
+            i = v_inc(i)
         }
-        i = v_inc(i)
+        found
     }
-    false
 }

@@ -98,7 +98,7 @@ pub record L0EnvExt {
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
 /// Returns `(vars, has_unknown)` where `has_unknown == true` forces conservative invalidation.
-pub pure fn collect_expr_var_deps(
+pure fn collect_expr_var_deps(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out List[Text],
@@ -208,7 +208,7 @@ impl L0EnvExt {
         }
     }
 
-    pub pure fn has_any_facts(self) Bool {
+    pure fn has_any_facts(self) Bool {
         len(self.assumed_disjs) > 0 || len(self.bool_facts) > 0 || len(self.div_facts) > 0
             || len(self.mod_zero_facts) > 0 || len(self.div_ub_facts) > 0
             || len(self.sym_len_lin) > 0 || len(self.range_eq_facts) > 0
@@ -218,16 +218,16 @@ impl L0EnvExt {
             || self.floats.has_any() || self.rems.has_any()
     }
 
-    pub pure fn clone_ext(self) L0EnvExt {
+    pure fn clone_ext(self) L0EnvExt {
         self
     }
 
-    pub pure fn clear_floats_nested(inout self, target Text) {
+    pure fn clear_floats_nested(inout self, target Text) {
         self.floats.clear_for_key(target, false, true)
     }
 
     /// Atomically scrubs EVERY extended fact mentioning `target` (or nested under `target`).
-    pub pure fn clear_for_key(
+    pure fn clear_for_key(
         inout self,
         target Text,
         reset_own_binding Bool,
@@ -392,7 +392,7 @@ impl L0EnvExt {
             var k_nfts List[Text] = []
             var i = 0
             while i < len(self.nominal_from_types) {
-                if self.nominal_from_types[i] != target {
+                if !env_key_is_or_under(self.nominal_from_types[i], target) {
                     k_nfts.push(self.nominal_from_types[i])
                 }
                 i = v_inc(i)
@@ -402,7 +402,7 @@ impl L0EnvExt {
     }
 
     /// Sound conservative intersection across two joined control-flow branches.
-    pub pure fn join(self, other L0EnvExt, mutated List[Text]) L0EnvExt {
+    pure fn join(self, other L0EnvExt, mutated List[Text]) L0EnvExt {
         let joined_nfts = join_text_list_fast(self.nominal_from_types, other.nominal_from_types)
         let joined_sh_nfts = merge_text_list_fast(self.shadowed_nominal_from, other.shadowed_nominal_from)
         let pb_seeded = self.pure_bool_seeded || other.pure_bool_seeded
@@ -680,7 +680,7 @@ impl L0EnvExt {
 }
 
 impl L0Env {
-    pub pure fn add_assumed_disj_pol(inout self, arena syntax.AstArena, eid syntax.ExprId, pol Bool) {
+    pure fn add_assumed_disj_pol(inout self, arena syntax.AstArena, eid syntax.ExprId, pol Bool) {
         if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 { return }
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) { return }
@@ -695,11 +695,11 @@ impl L0Env {
         self.ext.assumed_disjs.push(cand)
     }
 
-    pub pure fn add_assumed_disj(inout self, arena syntax.AstArena, eid syntax.ExprId) {
+    pure fn add_assumed_disj(inout self, arena syntax.AstArena, eid syntax.ExprId) {
         self.add_assumed_disj_pol(arena, eid, true)
     }
 
-    pub pure fn add_assumed_disj_subst_pol(
+    pure fn add_assumed_disj_subst_pol(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -740,7 +740,7 @@ impl L0Env {
         }
     }
 
-    pub pure fn add_assumed_disj_subst(
+    pure fn add_assumed_disj_subst(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -750,11 +750,13 @@ impl L0Env {
         self.add_assumed_disj_subst_pol(arena, eid, true, subst_names, subst_exprs)
     }
 
-    pub pure fn add_lin_le_fact(inout self, lin LinExpr) {
+    pure fn add_lin_le_fact(inout self, lin LinExpr) {
         if len(lin.terms) == 0 {
             if lin.const_val > 0 { self.unreachable = true }
             return
         }
+        lin.narrow_single_term_fact(self)
+        if self.unreachable { return }
         var i = 0
         while i < len(self.ext.lin_le_facts) {
             match self.ext.lin_le_facts[i].lin.add(lin) {
@@ -780,7 +782,7 @@ impl L0Env {
     }
 
     /// Returns `true` iff some stored `fact <= 0` (or scaled `rel_le`) implies `diff <= 0`.
-    pub pure fn proves_lin_le_via_facts(self, diff LinExpr) Bool {
+    pure fn proves_lin_le_via_facts(self, diff LinExpr) Bool {
         var i = 0
         while i < len(self.ext.lin_le_facts) {
             match diff.sub(self.ext.lin_le_facts[i].lin) {
@@ -796,14 +798,14 @@ impl L0Env {
         diff.proves_scaled_rel_le_in_env(self)
     }
 
-    pub pure fn proves_lin_eq_zero_via_facts(self, diff LinExpr) Bool {
+    pure fn proves_lin_eq_zero_via_facts(self, diff LinExpr) Bool {
         if !self.proves_lin_le_via_facts(diff) { return false }
         match diff.neg() { Some(nd) => self.proves_lin_le_via_facts(nd), None => false }
     }
 
     /// Records a point-in-time difference bound `lhs - rhs <= max_diff` even for variables mutated earlier
     /// (atomically cleared by `clear_for_key` on any subsequent mutation of `lhs` or `rhs`).
-    pub pure fn add_local_rel_le(inout self, lhs Text, rhs Text, max_diff Int) {
+    pure fn add_local_rel_le(inout self, lhs Text, rhs Text, max_diff Int) {
         if lhs.is_empty() || rhs.is_empty() {
             return
         }
@@ -826,7 +828,7 @@ impl L0Env {
     }
 
     /// Tightest upper bound on `lhs - rhs` combining `rel_le` and `ext.local_rel_le` (up to 1-hop).
-    pub pure fn best_local_or_rel_le(self, lhs Text, rhs Text) Option[Int] {
+    pure fn best_local_or_rel_le(self, lhs Text, rhs Text) Option[Int] {
         var best = self.best_diff_le(lhs, rhs)
         var i = 0
         while i < len(self.ext.local_rel_le) {
@@ -870,7 +872,7 @@ impl L0Env {
         best
     }
 
-    pub pure fn set_local_sym_lin(inout self, name Text, lin LinExpr) {
+    pure fn set_local_sym_lin(inout self, name Text, lin LinExpr) {
         if name.is_empty() { return }
         var i = 0
         while i < len(self.ext.local_sym_lin) {
@@ -883,7 +885,7 @@ impl L0Env {
         self.ext.local_sym_lin.push(SymLinBinding { name = name, lin = lin })
     }
 
-    pub pure fn get_local_sym_lin(self, name Text) Option[LinExpr] {
+    pure fn get_local_sym_lin(self, name Text) Option[LinExpr] {
         var i = 0
         while i < len(self.ext.local_sym_lin) {
             if self.ext.local_sym_lin[i].name == name {
@@ -894,7 +896,7 @@ impl L0Env {
         None
     }
 
-    pub pure fn set_bool_fact(inout self, name Text, val Bool) {
+    pure fn set_bool_fact(inout self, name Text, val Bool) {
         if name.is_empty() {
             return
         }
@@ -911,7 +913,7 @@ impl L0Env {
         self.ext.bool_facts.push(BoolVarFact { name = name, val = val })
     }
 
-    pub pure fn get_bool_fact(self, name Text) Option[Bool] {
+    pure fn get_bool_fact(self, name Text) Option[Bool] {
         var i = 0
         while i < len(self.ext.bool_facts) {
             if self.ext.bool_facts[i].name == name {
@@ -922,7 +924,7 @@ impl L0Env {
         None
     }
 
-    pub pure fn set_div_fact(inout self, var_name Text, numer_lin LinExpr, divisor Int) {
+    pure fn set_div_fact(inout self, var_name Text, numer_lin LinExpr, divisor Int) {
         if var_name.is_empty() || divisor <= 0 {
             return
         }
@@ -937,7 +939,7 @@ impl L0Env {
         self.ext.div_facts.push(DivFact { var_name = var_name, numer_lin = numer_lin, divisor = divisor })
     }
 
-    pub pure fn get_div_fact(self, var_name Text) Option[DivFact] {
+    pure fn get_div_fact(self, var_name Text) Option[DivFact] {
         var i = 0
         while i < len(self.ext.div_facts) {
             if self.ext.div_facts[i].var_name == var_name {
@@ -948,7 +950,7 @@ impl L0Env {
         None
     }
 
-    pub pure fn add_mod_zero(inout self, var_name Text, modulus Int) {
+    pure fn add_mod_zero(inout self, var_name Text, modulus Int) {
         if var_name.is_empty() || modulus <= 0 {
             return
         }
@@ -962,7 +964,7 @@ impl L0Env {
         self.ext.mod_zero_facts.push(ModZeroFact { var_name = var_name, modulus = modulus })
     }
 
-    pub pure fn has_mod_zero(self, var_name Text, modulus Int) Bool {
+    pure fn has_mod_zero(self, var_name Text, modulus Int) Bool {
         var i = 0
         while i < len(self.ext.mod_zero_facts) {
             if self.ext.mod_zero_facts[i].var_name == var_name && self.ext.mod_zero_facts[i].modulus == modulus {
@@ -973,14 +975,14 @@ impl L0Env {
         false
     }
 
-    pub pure fn add_div_ub(inout self, lhs_var Text, divisor Int, numer_lin LinExpr) {
+    pure fn add_div_ub(inout self, lhs_var Text, divisor Int, numer_lin LinExpr) {
         if lhs_var.is_empty() || divisor <= 0 {
             return
         }
         self.ext.div_ub_facts.push(DivUbFact { lhs_var = lhs_var, divisor = divisor, numer_lin = numer_lin })
     }
 
-    pub pure fn set_sym_len_lin(inout self, arr_name Text, lin LinExpr) {
+    pure fn set_sym_len_lin(inout self, arr_name Text, lin LinExpr) {
         if arr_name.is_empty() {
             return
         }
@@ -995,7 +997,7 @@ impl L0Env {
         self.ext.sym_len_lin.push(SymLinBinding { name = arr_name, lin = lin })
     }
 
-    pub pure fn get_sym_len_lin(self, arr_name Text) Option[LinExpr] {
+    pure fn get_sym_len_lin(self, arr_name Text) Option[LinExpr] {
         var i = 0
         while i < len(self.ext.sym_len_lin) {
             if self.ext.sym_len_lin[i].name == arr_name {
@@ -1006,21 +1008,21 @@ impl L0Env {
         None
     }
 
-    pub pure fn add_range_eq(inout self, arr_a Text, arr_b Text, lo_lin LinExpr, hi_lin LinExpr) {
+    pure fn add_range_eq(inout self, arr_a Text, arr_b Text, lo_lin LinExpr, hi_lin LinExpr) {
         if arr_a.is_empty() || arr_b.is_empty() {
             return
         }
         self.ext.range_eq_facts.push(RangeEqFact { arr_a = arr_a, arr_b = arr_b, lo_lin = lo_lin, hi_lin = hi_lin })
     }
 
-    pub pure fn add_elem_eq(inout self, arr_a Text, arr_b Text, idx_var Text) {
+    pure fn add_elem_eq(inout self, arr_a Text, arr_b Text, idx_var Text) {
         if arr_a.is_empty() || arr_b.is_empty() || idx_var.is_empty() {
             return
         }
         self.ext.elem_eq_facts.push(ElemRelFact { arr_a = arr_a, arr_b = arr_b, idx_var = idx_var })
     }
 
-    pub pure fn has_elem_eq(self, arr_a Text, arr_b Text, idx_var Text) Bool {
+    pure fn has_elem_eq(self, arr_a Text, arr_b Text, idx_var Text) Bool {
         var i = 0
         while i < len(self.ext.elem_eq_facts) {
             let ef = self.ext.elem_eq_facts[i]
@@ -1033,7 +1035,7 @@ impl L0Env {
         false
     }
 
-    pub pure fn add_elem_ne_witness(inout self, arr_a Text, arr_b Text, idx_var Text) {
+    pure fn add_elem_ne_witness(inout self, arr_a Text, arr_b Text, idx_var Text) {
         if arr_a.is_empty() || arr_b.is_empty() || idx_var.is_empty() {
             return
         }
@@ -1042,7 +1044,7 @@ impl L0Env {
 
     /// Sound witness check for negated `forall k in lo_lin..hi_lin { arr_a[k] == arr_b[k] }`:
     /// requires `lo_lin <= idx_var < hi_lin` AND `0 <= idx_var < len(arr_a)` (never refutes empty range!).
-    pub pure fn has_valid_elem_ne_witness_in_range(
+    pure fn has_valid_elem_ne_witness_in_range(
         self,
         arr_a Text,
         arr_b Text,
@@ -1083,7 +1085,7 @@ impl L0Env {
         false
     }
 
-    pub pure fn record_var_type_tags(
+    pure fn record_var_type_tags(
         inout self,
         name Text,
         is_int_scalar Bool,
@@ -1107,7 +1109,7 @@ impl L0Env {
         }
     }
 
-    pub pure fn clear_var_type_tags(inout self, name Text) {
+    pure fn clear_var_type_tags(inout self, name Text) {
         if list_has_text(self.ext.int_scalar_vars, name) {
             var k List[Text] = []
             var i = 0
@@ -1146,13 +1148,13 @@ impl L0Env {
         }
     }
 
-    pub pure fn add_nominal_from_type(inout self, tname Text) {
+    pure fn add_nominal_from_type(inout self, tname Text) {
         if !tname.is_empty() && !list_has_text(self.ext.nominal_from_types, tname) {
             self.ext.nominal_from_types.push(tname)
         }
     }
 
-    pub pure fn allows_nominal_from_identity(self, arena syntax.AstArena, lhs syntax.ExprId) Bool {
+    pure fn allows_nominal_from_identity(self, arena syntax.AstArena, lhs syntax.ExprId) Bool {
         match arena_get_expr(arena, lhs) {
             Some(tn) => {
                 if tn.kind.tag() != syntax.ExprKind.ExIdent.tag() || self.has_binding_name(tn.text) {
@@ -1170,7 +1172,7 @@ impl L0Env {
 
 impl LinExpr {
     /// Returns `true` if any term in `self` references a variable whose root identifier is in `keys`.
-    pub pure fn mentions_any_root(self, keys List[Text]) Bool {
+    pure fn mentions_any_root(self, keys List[Text]) Bool {
         var i = 0
         while i < len(self.terms) {
             if list_has_text(keys, key_root_ident(self.terms[i].name)) {
@@ -1184,7 +1186,7 @@ impl LinExpr {
 
 /// Fail-closed check: returns `true` ONLY when `eid` is proven to have exact 64-bit signed
 /// `Int`/`Int64` type under `env` (rejects narrow `UInt8`/`Int32`/etc., floats, and generics).
-pub pure fn expr_is_proven_i64_in_env(
+pure fn expr_is_proven_i64_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -1207,7 +1209,7 @@ pub pure fn expr_is_proven_i64_in_env(
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
-                || container_len_to_lin(arena, eid, env, 0, true).is_some()
+                || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" && len(en.args) == 0)
                     || (en.text == "byte_at" && len(en.args) == 1)
@@ -1274,7 +1276,7 @@ pub pure fn expr_is_proven_i64_in_env(
 
 /// Fail-closed check: returns `true` ONLY when `eid` is proven to be a discrete integer scalar
 /// (never `Float`/`Float32` NaN, generic `T`, or unknown type).
-pub pure fn expr_is_proven_int_in_env(
+pure fn expr_is_proven_int_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -1294,7 +1296,7 @@ pub pure fn expr_is_proven_int_in_env(
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
-                || container_len_to_lin(arena, eid, env, 0, true).is_some()
+                || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" && len(en.args) == 0)
                     || (en.text == "byte_at" && len(en.args) == 1)

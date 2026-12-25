@@ -63,7 +63,7 @@ impl KbcFnBuf {
     }
 
     /// Native 32-bit value coercion keeping all `<= 32`-bit conversions strictly within 32-bit KBC types.
-    pub pure fn coerce_val_mir_32(inout self, vid Int, from_ty Int, from_mty MirType, to_ty Int) Int {
+    pure fn coerce_val_mir_32(inout self, vid Int, from_ty Int, from_mty MirType, to_ty Int) Int {
         if from_ty == to_ty || to_ty == K_TY_VOID {
             return vid
         }
@@ -86,7 +86,7 @@ impl KbcFnBuf {
     }
 
     /// Coerces CFG edge arguments for a 32-bit target without widening narrow integers through `K_TY_I64`.
-    pub pure fn coerce_block_args_32(
+    pure fn coerce_block_args_32(
         inout self,
         mf MirFunc,
         target_bb Int,
@@ -114,13 +114,13 @@ impl KbcFnBuf {
     }
 
     /// Returns address of immortal 32-bit `.rodata` unit-enum singleton `t` (`16`-byte stride, `K_TY_I32` offset).
-    pub pure fn emit_unit_enum_addr_32(inout self, blob_idx Int, tag Int) Int {
+    pure fn emit_unit_enum_addr_32(inout self, blob_idx Int, tag Int) Int {
         let tbl_p = self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, blob_idx, 0, 0, MK_RAW)
         self.ptr_off_32(tbl_p, wrapping { tag * 16 })
     }
 
     /// Writes the compact 16-byte 32-bit KBC object header `{ rc, meta, mask_lo, w3 }` at `ptr_v` (`4 x i32`, align 4).
-    pub pure fn emit_rc_hdr16_val(inout self, ptr_v Int, rc_init Int, meta Int, mlo Int, w3 Int) {
+    pure fn emit_rc_hdr16_val(inout self, ptr_v Int, rc_init Int, meta Int, mlo Int, w3 Int) {
         let rv = self.const_int(K_TY_I32, rc_init)
         let mv = self.const_int(K_TY_I32, meta)
         let lv = self.const_int(K_TY_I32, mlo)
@@ -132,7 +132,7 @@ impl KbcFnBuf {
     }
 
     /// Zero-libc word-by-word 32-bit stack copy of a flat POD composite (`16 + slots * stride` bytes).
-    pub pure fn emit_copy_pod_words_32(
+    pure fn emit_copy_pod_words_32(
         inout self,
         m MirModule,
         pod_ty MirType,
@@ -193,7 +193,7 @@ impl KbcFnBuf {
     }
 
     /// Lowers freestanding inline MMIO, raw-pointer, and static-blob intrinsics directly to KBC ops (0 extern syms!).
-    pub pure fn emit_freestanding_intrinsic(
+    pure fn emit_freestanding_intrinsic(
         inout self,
         m MirModule,
         cname Text,
@@ -374,7 +374,7 @@ impl KbcFnBuf {
     }
 
     /// Native 32-bit `TermSwitch` emission avoiding unnecessary `K_TY_I64` widening on 32-bit scrutinees.
-    pub pure fn emit_switch_term_32(
+    pure fn emit_switch_term_32(
         inout self,
         mf MirFunc,
         tm MirTerm,
@@ -437,7 +437,7 @@ impl KbcFnBuf {
     }
 
     /// Native 32-bit freestanding instruction lowering (zero `K_TY_I64` on 32-bit MCU types, 0 closed-enum `_ =>`).
-    pub pure fn emit_inst_32(
+    pure fn emit_inst_32(
         inout self,
         m MirModule,
         mf MirFunc,

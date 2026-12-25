@@ -9,8 +9,10 @@
 import std.text
 import taut_compiler.syntax
 
+pub const MAX_MIR_LOWER_DEPTH Int = 512
+
 impl AstLowerer {
-    pub pure fn lower_block_stmts_val(inout self, stmts List[syntax.StmtId]) Result[MirValId, Text] {
+    pure fn lower_block_stmts_val(inout self, stmts List[syntax.StmtId], depth Int) Result[MirValId, Text] {
         let saved_scope = len(self.scope_env)
         var last_val = MirValId.none()
         var i = 0
@@ -19,7 +21,7 @@ impl AstLowerer {
                 break
             }
             let is_last = mir_inc(i) == len(stmts)
-            match self.lower_stmt(stmts[i], is_last) {
+            match self.lower_stmt(stmts[i], is_last, depth) {
                 Ok(v) => { last_val = v }
                 Err(e) => {
                     self.restore_scope(saved_scope)
@@ -32,7 +34,10 @@ impl AstLowerer {
         Ok(last_val)
     }
 
-    pure fn lower_stmt(inout self, sid syntax.StmtId, want_val Bool) Result[MirValId, Text] {
+    pure fn lower_stmt(inout self, sid syntax.StmtId, want_val Bool, depth Int) Result[MirValId, Text] {
+        if depth > MAX_MIR_LOWER_DEPTH {
+            return Err("MIR statement lowering recursion depth exceeded")
+        }
         if !sid.is_some() {
             return Ok(MirValId.none())
         }
@@ -43,20 +48,20 @@ impl AstLowerer {
         let s = self.arena.stmts[idx]
         match s.kind {
             syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
-                match self.lower_let_var_stmt(s) {
+                match self.lower_let_var_stmt(s, depth) {
                     Ok(_) => Ok(MirValId.none())
                     Err(e) => Err(e)
                 }
             }
             syntax.StmtKind.StAssign => {
-                match self.lower_assign_stmt(s) {
+                match self.lower_assign_stmt(s, depth) {
                     Ok(_) => Ok(MirValId.none())
                     Err(e) => Err(e)
                 }
             }
             syntax.StmtKind.StReturn => {
                 if s.expr.is_some() {
-                    let raw_v = self.lower_expr(s.expr)?
+                    let raw_v = self.lower_expr(s.expr, mir_inc(depth))?
                     let fn_ret_ty = self.cur_fn.ret_ty
                     let v = self.coerce_mir_int(raw_v, fn_ret_ty)
                     self.record_inst_origin(v, s.id, s.span)
@@ -68,13 +73,13 @@ impl AstLowerer {
                 Ok(MirValId.none())
             }
             syntax.StmtKind.StWhile => {
-                match self.lower_while_stmt(s) {
+                match self.lower_while_stmt(s, depth) {
                     Ok(_) => Ok(MirValId.none())
                     Err(e) => Err(e)
                 }
             }
             syntax.StmtKind.StFor => {
-                match self.lower_for_stmt(s) {
+                match self.lower_for_stmt(s, depth) {
                     Ok(_) => Ok(MirValId.none())
                     Err(e) => Err(e)
                 }
@@ -96,7 +101,7 @@ impl AstLowerer {
                 Ok(MirValId.none())
             }
             syntax.StmtKind.StDiscard => {
-                discard self.lower_expr(s.expr)
+                discard self.lower_expr(s.expr, mir_inc(depth))
                 Ok(MirValId.none())
             }
             syntax.StmtKind.StAssert => {
@@ -104,10 +109,7 @@ impl AstLowerer {
                 if s.name == "assert_block" || len(s.body) > 0 || !s.expr.is_some() {
                     return Ok(MirValId.none())
                 }
-                let cv = match self.lower_expr(s.expr) {
-                    Ok(v) => v
-                    Err(e) => { return Err(e) }
-                }
+                let cv = self.lower_expr(s.expr, mir_inc(depth))?
                 let ok_bb = self.fresh_block("assert_ok")
                 let fail_bb = self.fresh_block("assert_fail")
                 self.emit_term(MirTerm.branch(cv, ok_bb, [], fail_bb, []))
@@ -122,22 +124,16 @@ impl AstLowerer {
                 Ok(MirValId.none())
             }
             syntax.StmtKind.StExpr => {
-                let v = match self.lower_expr(s.expr) {
-                    Ok(r) => r
-                    Err(e) => { return Err(e) }
-                }
+                let v = self.lower_expr(s.expr, mir_inc(depth))?
                 if want_val { Ok(v) } else { Ok(MirValId.none()) }
             }
             syntax.StmtKind.StDefer | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => Ok(MirValId.none())
         }
     }
 
-    pure fn lower_let_var_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+    pure fn lower_let_var_stmt(inout self, s syntax.StmtNode, depth Int) Result[Bool, Text] {
         let is_mut = s.kind.tag() == syntax.StmtKind.StVar.tag()
-        let rhs = match self.lower_expr(s.expr) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
+        let rhs = self.lower_expr(s.expr, mir_inc(depth))?
         // Pattern `let (a, b) = expr`, `let Rec { a, b } = expr`, or `let Some(x) = expr else { ... }`
         if s.pat.is_some() {
             let pidx = s.pat.raw() - 1
@@ -145,14 +141,11 @@ impl AstLowerer {
                 let pn = self.arena.pats[pidx]
                 if len(s.else_body) == 0 && (pn.kind.tag() == syntax.PatKind.PatTuple.tag()
                     || pn.kind.tag() == syntax.PatKind.PatRecord.tag()) {
-                    let is_irref = self.pat_is_irrefutable(s.pat, 32)?
+                    let is_irref = self.pat_is_irrefutable(s.pat, 0)?
                     if !is_irref {
                         return Err("refutable pattern in `let` binding requires a diverging `else { ... }` block")
                     }
-                    match self.lower_pat_bind(s.pat, self.val_type(rhs), rhs, is_mut, 32) {
-                        Ok(_) => { return Ok(true) }
-                        Err(e) => { return Err(e) }
-                    }
+                    return self.lower_pat_bind(s.pat, self.val_type(rhs), rhs, is_mut, 0)
                 }
                 // Refutable `let pat = expr else { ... }`
                 if len(s.else_body) > 0 {
@@ -165,12 +158,12 @@ impl AstLowerer {
                         tg.a0 = rhs
                         self.emit_inst(tg)
                     }
-                    let cond_v = self.lower_pat_test(s.pat, sty, rhs, tag_val, is_enum, 32)?
+                    let cond_v = self.lower_pat_test(s.pat, sty, rhs, tag_val, is_enum, 0)?
                     let ok_bb = self.fresh_block("let_else_ok")
                     let else_bb = self.fresh_block("let_else_fail")
                     self.emit_term(MirTerm.branch(cond_v, ok_bb, [], else_bb, []))
                     self.cur_bb = else_bb
-                    match self.lower_block_stmts_val(s.else_body) {
+                    match self.lower_block_stmts_val(s.else_body, mir_inc(depth)) {
                         Ok(_) => {}
                         Err(e) => { return Err(e) }
                     }
@@ -178,15 +171,12 @@ impl AstLowerer {
                         return Err("`let ... else` block must diverge")
                     }
                     self.cur_bb = ok_bb
-                    match self.lower_pat_bind(s.pat, sty, rhs, is_mut, 32) {
-                        Ok(_) => { return Ok(true) }
-                        Err(e) => { return Err(e) }
-                    }
+                    return self.lower_pat_bind(s.pat, sty, rhs, is_mut, 0)
                 }
             }
         }
         discard self.validate_type_id_supported(s.ty)?
-        let ty = if s.ty.is_some() { self.resolve_type_id(s.ty) } else { self.val_type(rhs) }
+        let ty = if s.ty.is_some() { self.resolve_type_id(s.ty, 0) } else { self.val_type(rhs) }
         if s.ty.is_some() && ty.kind.tag() == MirTypeKind.MtList.tag() && !ty.elem_name.is_empty() {
             let bidx = self.cur_bb.raw()
             if bidx >= 0 && bidx < len(self.cur_fn.blocks) {
@@ -218,8 +208,8 @@ impl AstLowerer {
     /// Lowers `?` early-return propagation on `Option[T]` (`None=0 -> return None`)
     /// or `Result[T, E]` (`Err!=0 -> return Err(e)`), failing closed on type/return mismatch
     /// and emitting exact return-typed `None`/`Err` values for Perceus RC `live=0` hygiene.
-    pub pure fn lower_try_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
-        let inner = self.lower_expr(e.lhs)?
+    pure fn lower_try_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+        let inner = self.lower_expr(e.lhs, mir_inc(depth))?
         let sty = self.val_type(inner)
         if sty.kind.tag() != MirTypeKind.MtEnum.tag() || (sty.name != "Option" && sty.name != "Result") {
             return Err("`?` operator requires `Option` or `Result`, got `" ++ sty.name ++ "`")
@@ -261,9 +251,9 @@ impl AstLowerer {
             self.emit_term(MirTerm.ret(inner))
         } else {
             let err_ty = if !sty.err_name.is_empty() {
-                self.resolve_type_name(sty.err_name)
+                self.resolve_type_name(sty.err_name, 0)
             } else if !fn_ret.err_name.is_empty() {
-                self.resolve_type_name(fn_ret.err_name)
+                self.resolve_type_name(fn_ret.err_name, 0)
             } else {
                 MirType.int64()
             }
@@ -283,7 +273,7 @@ impl AstLowerer {
 
         self.cur_bb = ok_bb
         let pay_ty = if !sty.elem_name.is_empty() {
-            self.resolve_type_name(sty.elem_name)
+            self.resolve_type_name(sty.elem_name, 0)
         } else {
             let hty = self.hint_expr_type(eid)
             if self.has_hir && hty.kind.tag() != MirTypeKind.MtUnit.tag() { hty } else { MirType.int64() }
@@ -298,12 +288,16 @@ impl AstLowerer {
 
     /// Lowers `==` / `!=` on `@ffi.repr(...)` unit enums (and `Option` tag+payload),
     /// failing closed on different enum types, enum vs non-enum, or ordered/arithmetic ops.
-    pub pure fn lower_enum_eq_cmp(
+    pure fn lower_enum_eq_cmp(
         inout self,
         op syntax.BinOpKind,
         lv MirValId,
-        rv MirValId
+        rv MirValId,
+        depth Int
     ) Result[MirValId, Text] {
+        if depth > 32 {
+            return Err("enum equality lowering recursion depth exceeded")
+        }
         let lt_m = self.val_type(lv)
         let rt_m = self.val_type(rv)
         if op.tag() != syntax.BinOpKind.BinEq.tag() && op.tag() != syntax.BinOpKind.BinNe.tag() {
@@ -352,7 +346,7 @@ impl AstLowerer {
             self.emit_term(MirTerm.branch(is_some, pay_bb, [], done_bb, [tv]))
             self.cur_bb = pay_bb
             let pay_nm = if !lt_m.elem_name.is_empty() { lt_m.elem_name } else { rt_m.elem_name }
-            let pay_ty = if !pay_nm.is_empty() { self.resolve_type_name(pay_nm) } else { MirType.int64() }
+            let pay_ty = if !pay_nm.is_empty() { self.resolve_type_name(pay_nm, 0) } else { MirType.int64() }
             let lp = self.fresh_val(pay_ty)
             var lpl = MirInst.make(lp, MirOpKind.OpEnumPayload, pay_ty)
             lpl.a0 = lv
@@ -371,7 +365,7 @@ impl AstLowerer {
                 self.emit_inst(tins)
                 teq
             } else if pay_ty.kind.tag() == MirTypeKind.MtEnum.tag() {
-                self.lower_enum_eq_cmp(syntax.BinOpKind.BinEq, lp, rp)?
+                self.lower_enum_eq_cmp(syntax.BinOpKind.BinEq, lp, rp, mir_inc(depth))?
             } else {
                 let peq = self.fresh_val(MirType.bool_ty())
                 var pins = MirInst.make_int_cmp(
@@ -418,7 +412,10 @@ impl AstLowerer {
 
     /// Infers the MIR type of a mutable lvalue place (`x`, `x.f`, `x.0`, `xs[i]`) without emitting code.
     /// Returns `MirType.unit()` when `eid` is not a statically-typed place.
-    pub pure fn infer_place_type(self, eid syntax.ExprId) MirType {
+    pure fn infer_place_type(self, eid syntax.ExprId, depth Int) MirType {
+        if depth > 32 {
+            return MirType.unit()
+        }
         if !eid.is_some() {
             return MirType.unit()
         }
@@ -435,7 +432,7 @@ impl AstLowerer {
             return MirType.unit()
         }
         if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let bty = self.infer_place_type(en.lhs)
+            let bty = self.infer_place_type(en.lhs, mir_inc(depth))
             if bty.kind.tag() == MirTypeKind.MtRecord.tag() {
                 let foff = self.record_field_index(bty.name, en.text)
                 if foff >= 0 {
@@ -445,7 +442,7 @@ impl AstLowerer {
             return MirType.unit()
         }
         if en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
-            let bty = self.infer_place_type(en.lhs)
+            let bty = self.infer_place_type(en.lhs, mir_inc(depth))
             if bty.kind.tag() == MirTypeKind.MtTuple.tag() {
                 let tidx = AstLowerer.parse_int_literal(en.text)
                 return self.tuple_elem_type(bty, if tidx < 0 { 0 } else { tidx })
@@ -453,13 +450,13 @@ impl AstLowerer {
             return MirType.unit()
         }
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            let bty = self.infer_place_type(en.lhs)
+            let bty = self.infer_place_type(en.lhs, mir_inc(depth))
             if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
                 return MirType.uint8()
             }
             if bty.kind.tag() == MirTypeKind.MtList.tag() {
                 return if !bty.elem_name.is_empty() {
-                    self.resolve_type_name(bty.elem_name)
+                    self.resolve_type_name(bty.elem_name, 0)
                 } else {
                     MirType.int64()
                 }
@@ -471,7 +468,10 @@ impl AstLowerer {
 
     /// Recursively enforces MVS Copy-on-Write uniqueness along an lvalue place chain
     /// (`x`, `x.f`, `x.f.g`, `xs[i]`, `xs[i].f`), emitting `OpCowEnsureUnique` at every link!
-    pub pure fn ensure_place_unique(inout self, eid syntax.ExprId) Result[MirValId, Text] {
+    pure fn ensure_place_unique(inout self, eid syntax.ExprId, depth Int) Result[MirValId, Text] {
+        if depth > MAX_MIR_LOWER_DEPTH {
+            return Err("MIR CoW place lowering recursion depth exceeded")
+        }
         if !eid.is_some() {
             return Err("invalid CoW mutation place")
         }
@@ -496,7 +496,7 @@ impl AstLowerer {
             }
         }
         if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let u_base = self.ensure_place_unique(en.lhs)?
+            let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
             let bty = self.val_type(u_base)
             let foff = self.record_field_index(bty.name, en.text)
             if foff < 0 {
@@ -515,7 +515,7 @@ impl AstLowerer {
             return Ok(uniq)
         }
         if en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
-            let u_base = self.ensure_place_unique(en.lhs)?
+            let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
             let bty = self.val_type(u_base)
             let tidx = AstLowerer.parse_int_literal(en.text)
             let foff = if tidx < 0 { 0 } else { tidx }
@@ -532,11 +532,11 @@ impl AstLowerer {
             return Ok(uniq)
         }
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            let u_base = self.ensure_place_unique(en.lhs)?
+            let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
             let bty = self.val_type(u_base)
-            let iv = self.lower_expr(en.rhs)?
+            let iv = self.lower_expr(en.rhs, mir_inc(depth))?
             let ety = if !bty.elem_name.is_empty() {
-                self.resolve_type_name(bty.elem_name)
+                self.resolve_type_name(bty.elem_name, 0)
             } else {
                 MirType.int64()
             }
@@ -551,7 +551,7 @@ impl AstLowerer {
             self.emit_inst(cw)
             return Ok(uniq)
         }
-        let v = self.lower_expr(eid)?
+        let v = self.lower_expr(eid, mir_inc(depth))?
         let vty = self.val_type(v)
         let tmp_lid = self.cur_fn.add_local_ext("__cow_rval_" ++ text.from_int(v.raw()), vty, true, false)
         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, vty)
@@ -571,7 +571,7 @@ impl AstLowerer {
 
     /// Lowers an `inout` argument place to its mutable 8-byte slot pointer (`MtPtr`),
     /// enforcing MVS uniqueness on all parent containers along the path (`a.inner`, `xs[i]`).
-    pub pure fn lower_inout_place_addr(inout self, eid syntax.ExprId) Result[MirValId, Text] {
+    pure fn lower_inout_place_addr(inout self, eid syntax.ExprId, depth Int) Result[MirValId, Text] {
         if !eid.is_some() {
             return Err("invalid `inout` argument place")
         }
@@ -591,7 +591,7 @@ impl AstLowerer {
             }
         }
         if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let u_base = self.ensure_place_unique(en.lhs)?
+            let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
             let bty = self.val_type(u_base)
             let foff = self.record_field_index(bty.name, en.text)
             if foff < 0 {
@@ -605,7 +605,7 @@ impl AstLowerer {
             return Ok(faddr)
         }
         if en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
-            let u_base = self.ensure_place_unique(en.lhs)?
+            let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
             let tidx = AstLowerer.parse_int_literal(en.text)
             let foff = if tidx < 0 { 0 } else { tidx }
             let faddr = self.fresh_val(MirType.ptr_ty())
@@ -616,8 +616,8 @@ impl AstLowerer {
             return Ok(faddr)
         }
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            let u_base = self.ensure_place_unique(en.lhs)?
-            let iv = self.lower_expr(en.rhs)?
+            let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
+            let iv = self.lower_expr(en.rhs, mir_inc(depth))?
             let eaddr = self.fresh_val(MirType.ptr_ty())
             var ea = MirInst.make(eaddr, MirOpKind.OpListElemAddr, MirType.ptr_ty())
             ea.a0 = u_base
@@ -625,7 +625,7 @@ impl AstLowerer {
             self.emit_inst(ea)
             return Ok(eaddr)
         }
-        let v = self.lower_expr(eid)?
+        let v = self.lower_expr(eid, mir_inc(depth))?
         let vty = self.val_type(v)
         let tmp_lid = self.cur_fn.add_local_ext("__io_rval_" ++ text.from_int(v.raw()), vty, true, false)
         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, vty)
@@ -640,20 +640,21 @@ impl AstLowerer {
     }
 
     /// Lowers `xs[idx] = val` (including compound `xs[idx] += val`) with mandatory MVS CoW uniqueness guard.
-    pub pure fn lower_index_assign(
+    pure fn lower_index_assign(
         inout self,
         lhs_node syntax.ExprNode,
         aop syntax.AssignOpKind,
-        rhs MirValId
+        rhs MirValId,
+        depth Int
     ) Result[Bool, Text] {
-        let idx = self.lower_expr(lhs_node.rhs)?
-        let base = self.ensure_place_unique(lhs_node.lhs)?
+        let idx = self.lower_expr(lhs_node.rhs, mir_inc(depth))?
+        let base = self.ensure_place_unique(lhs_node.lhs, mir_inc(depth))?
         let bty = self.val_type(base)
         let is_bytes = bty.kind.tag() == MirTypeKind.MtBytes.tag()
         let ety = if is_bytes {
             MirType.uint8()
         } else if !bty.elem_name.is_empty() {
-            self.resolve_type_name(bty.elem_name)
+            self.resolve_type_name(bty.elem_name, 0)
         } else {
             MirType.int64()
         }
@@ -683,11 +684,8 @@ impl AstLowerer {
         Ok(true)
     }
 
-    pure fn lower_assign_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
-        let rhs = match self.lower_expr(s.expr) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
+    pure fn lower_assign_stmt(inout self, s syntax.StmtNode, depth Int) Result[Bool, Text] {
+        let rhs = self.lower_expr(s.expr, mir_inc(depth))?
         if !s.lhs.is_some() {
             return Err("invalid assignment target")
         }
@@ -698,11 +696,11 @@ impl AstLowerer {
         let lhs_node = self.arena.exprs[lidx]
         // Container index store: `xs[i] = rhs` or `bs[i] = rhs`
         if lhs_node.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            return self.lower_index_assign(lhs_node, s.assign_op, rhs)
+            return self.lower_index_assign(lhs_node, s.assign_op, rhs, depth)
         }
         // Field store: `rec.field = rhs` (MVS CoW-guarded along the entire place chain!)
         if lhs_node.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let base_val = self.ensure_place_unique(lhs_node.lhs)?
+            let base_val = self.ensure_place_unique(lhs_node.lhs, mir_inc(depth))?
             let rty = self.val_type(base_val)
             let foff = self.record_field_index(rty.name, lhs_node.text)
             if foff < 0 {
@@ -752,7 +750,7 @@ impl AstLowerer {
         Ok(true)
     }
 
-    pub pure fn emit_compound_binop(inout self, aop syntax.AssignOpKind, lhs MirValId, rhs MirValId) MirValId {
+    pure fn emit_compound_binop(inout self, aop syntax.AssignOpKind, lhs MirValId, rhs MirValId) MirValId {
         let alg_v = self.try_lower_alg_compound(aop, lhs, rhs)
         if alg_v.is_some() { return alg_v }
         let lty = self.val_type(lhs)
@@ -780,22 +778,19 @@ impl AstLowerer {
         dst
     }
 
-    pure fn lower_while_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+    pure fn lower_while_stmt(inout self, s syntax.StmtNode, depth Int) Result[Bool, Text] {
         let cond_bb = self.fresh_block("while_cond")
         let body_bb = self.fresh_block("while_body")
         let exit_bb = self.fresh_block("while_exit")
         self.emit_term(MirTerm.jump(cond_bb, []))
         self.cur_bb = cond_bb
-        let cond_val = match self.lower_expr(s.expr) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
+        let cond_val = self.lower_expr(s.expr, mir_inc(depth))?
         self.record_loop_spec(cond_bb, body_bb, exit_bb, s)
         self.record_branch_pair(cond_bb, cond_val, body_bb, exit_bb, s.expr, s.span, s.id, true)
         self.emit_term(MirTerm.branch(cond_val, body_bb, [], exit_bb, []))
         self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = cond_bb })
         self.cur_bb = body_bb
-        match self.lower_block_stmts_val(s.body) {
+        match self.lower_block_stmts_val(s.body, mir_inc(depth)) {
             Ok(_) => {}
             Err(e) => {
                 discard self.loops.pop()
@@ -810,7 +805,7 @@ impl AstLowerer {
         Ok(true)
     }
 
-    pure fn lower_for_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+    pure fn lower_for_stmt(inout self, s syntax.StmtNode, depth Int) Result[Bool, Text] {
         if !s.expr.is_some() {
             return Err("`for` loop missing iterable expression")
         }
@@ -820,16 +815,10 @@ impl AstLowerer {
         }
         let rn = self.arena.exprs[ridx]
         if rn.kind.tag() != syntax.ExprKind.ExRange.tag() {
-            return self.lower_for_container_stmt(s)
+            return self.lower_for_container_stmt(s, depth)
         }
-        let lo_val = match self.lower_expr(rn.lhs) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
-        let hi_val = match self.lower_expr(rn.rhs) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
+        let lo_val = self.lower_expr(rn.lhs, mir_inc(depth))?
+        let hi_val = self.lower_expr(rn.rhs, mir_inc(depth))?
         let saved_scope = len(self.scope_env)
         let lid = self.bind_local(s.name, MirType.int64(), true)
         var init_st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
@@ -860,7 +849,7 @@ impl AstLowerer {
 
         self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = step_bb })
         self.cur_bb = body_bb
-        match self.lower_block_stmts_val(s.body) {
+        match self.lower_block_stmts_val(s.body, mir_inc(depth)) {
             Ok(_) => {}
             Err(e) => {
                 discard self.loops.pop()
@@ -896,17 +885,14 @@ impl AstLowerer {
     }
 
     /// Lowers `for x in xs` and counted `for i, x in xs` (`D-59`) over `List[T]` or `Bytes`.
-    pure fn lower_for_container_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
-        let coll = match self.lower_expr(s.expr) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
+    pure fn lower_for_container_stmt(inout self, s syntax.StmtNode, depth Int) Result[Bool, Text] {
+        let coll = self.lower_expr(s.expr, mir_inc(depth))?
         let cty = self.val_type(coll)
         let is_bytes = cty.kind.tag() == MirTypeKind.MtBytes.tag()
         let ety = if is_bytes {
             MirType.int64()
         } else if !cty.elem_name.is_empty() {
-            self.resolve_type_name(cty.elem_name)
+            self.resolve_type_name(cty.elem_name, 0)
         } else {
             MirType.int64()
         }
@@ -965,7 +951,7 @@ impl AstLowerer {
         est.a0 = ev
         self.emit_inst(est)
 
-        match self.lower_block_stmts_val(s.body) {
+        match self.lower_block_stmts_val(s.body, mir_inc(depth)) {
             Ok(_) => {}
             Err(e) => {
                 discard self.loops.pop()
@@ -1003,7 +989,7 @@ impl AstLowerer {
 
     /// Strict fail-closed query for a `VerifiedHir` proved-safe bit on `eid`.
     /// ALWAYS returns `false` when `!self.has_hir` or `eid` is `ExprId(0)` (`DUMMY`).
-    pub pure fn expr_has_proved(self, eid syntax.ExprId, bit Int) Bool {
+    pure fn expr_has_proved(self, eid syntax.ExprId, bit Int) Bool {
         if !self.has_hir || !eid.is_some() {
             return false
         }
@@ -1017,7 +1003,7 @@ impl AstLowerer {
 
     /// Upgrades a checked arithmetic `MirInst` to `AmProvedNsw`/`AmProvedNuw` strictly when
     /// `VerifiedHir` proved it overflow-free for its exact width and signedness.
-    pub pure fn apply_proved_arith_mode(self, eid syntax.ExprId, inout ins MirInst) {
+    pure fn apply_proved_arith_mode(self, eid syntax.ExprId, inout ins MirInst) {
         if self.in_wrapping || !ins.ty.kind.is_int() {
             return
         }
@@ -1031,7 +1017,7 @@ impl AstLowerer {
 
     /// Upgrades a checked `OpDiv`/`OpRem` `MirInst` to `AmProvedNsw`/`AmProvedNuw` strictly when
     /// `VerifiedHir` proved both non-zero divisor and (for signed) no `MIN / -1` overflow.
-    pub pure fn apply_proved_div_mode(self, eid syntax.ExprId, inout ins MirInst) {
+    pure fn apply_proved_div_mode(self, eid syntax.ExprId, inout ins MirInst) {
         if !ins.ty.kind.is_int() {
             return
         }
@@ -1046,7 +1032,7 @@ impl AstLowerer {
     }
 
     /// Upgrades a checked `.as!` `OpIntCastChecked` `MirInst` strictly when `VerifiedHir` proved it safe.
-    pub pure fn apply_proved_cast_mode(self, eid syntax.ExprId, inout ins MirInst) {
+    pure fn apply_proved_cast_mode(self, eid syntax.ExprId, inout ins MirInst) {
         if !ins.ty.kind.is_int() || !self.expr_has_proved(eid, MirProvedFlag.MpfCast.bit()) {
             return
         }
@@ -1058,7 +1044,7 @@ impl AstLowerer {
     }
 
     /// Returns `(kind_tag, target, owner_type)` from `VerifiedHir.resolved_calls` (`MirCallHintKind.MchNone` if absent).
-    pub pure fn hint_resolved_call(self, eid syntax.ExprId) (Int, Text, Text) {
+    pure fn hint_resolved_call(self, eid syntax.ExprId) (Int, Text, Text) {
         if !self.has_hir || !eid.is_some() {
             return (MirCallHintKind.MchNone.code(), "", "")
         }
@@ -1068,5 +1054,82 @@ impl AstLowerer {
         } else {
             (MirCallHintKind.MchNone.code(), "", "")
         }
+    }
+
+    /// Resolves inherent `Type__method` first, then unique trait-impl `Type__Trait__method`
+    /// (also stripping any module qualifier on `ty_name`). Fails closed with `Err(...)` on
+    /// ambiguous multiple trait impls (`hits > 1`); returns `Ok("")` only when no impl exists.
+    pure fn find_method_func(self, ty_name Text, method_name Text, depth Int) Result[Text, Text] {
+        if depth > 32 {
+            return Ok("")
+        }
+        if ty_name.is_empty() || method_name.is_empty() {
+            return Ok("")
+        }
+        let direct = ty_name ++ "__" ++ method_name
+        if self.module.find_func(direct) >= 0 {
+            return Ok(direct)
+        }
+        let pfx = ty_name ++ "__"
+        let sfx = "__" ++ method_name
+        var found = ""
+        var hits = 0
+        var fi = 0
+        while fi < len(self.module.funcs) {
+            let fn_nm = self.module.funcs[fi].name
+            if fn_nm.starts_with(pfx) && fn_nm.ends_with(sfx) && fn_nm.len() > pfx.len() + sfx.len() {
+                found = fn_nm
+                hits = mir_inc(hits)
+            }
+            fi = mir_inc(fi)
+        }
+        if hits == 1 {
+            return Ok(found)
+        }
+        if hits > 1 {
+            return Err("ambiguous trait method `" ++ ty_name ++ "." ++ method_name ++ "` in `" ++ self.cur_fn.name ++ "`")
+        }
+        var dot = -1
+        var di = 0
+        while di < ty_name.len() {
+            if ty_name.byte_at(di) == b'.' {
+                dot = di
+            }
+            di = mir_inc(di)
+        }
+        if dot >= 0 && mir_inc(dot) < ty_name.len() {
+            return self.find_method_func(ty_name[mir_inc(dot)..ty_name.len()], method_name, mir_inc(depth))
+        }
+        Ok("")
+    }
+
+    pure fn restore_scope(inout self, mark Int)
+        requires mark >= 0
+    {
+        while len(self.scope_env) > mark {
+            discard self.scope_env.pop()
+        }
+    }
+
+    pure fn find_local(self, name Text) Int {
+        var i = len(self.scope_env) - 1
+        while i >= 0 {
+            if self.scope_env[i].name == name {
+                return self.scope_env[i].lid.raw()
+            }
+            i = i - 1
+        }
+        -1
+    }
+
+    pure fn find_const(self, name Text) Int {
+        var i = 0
+        while i < len(self.consts) {
+            if self.consts[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
     }
 }

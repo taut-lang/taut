@@ -89,22 +89,36 @@ impl KbcEmitOptions {
     }
 
     /// Native integer KBC wire type for machine words (`K_TY_I32` on 32-bit, `K_TY_I64` on 64-bit).
-    pub pure fn word_kty(self) Int {
+    pub pure fn word_kty(self) Int
+        ensures result == K_TY_I32 || result == K_TY_I64
+    {
         if self.is_32bit() { K_TY_I32 } else { K_TY_I64 }
     }
 
     /// Freestanding POD composite header size in bytes (`16` on 32-bit, `32` on 64-bit).
-    pub pure fn pod_header_bytes(self) Int {
-        self.ptr_bytes() * 4
+    pub pure fn pod_header_bytes(self) Int
+        ensures result == 16 || result == 32
+    {
+        if self.is_32bit() { 16 } else { 32 }
     }
 
     /// Returns `true` iff the target supports IEEE-754 `f64` operations natively.
-    pub pure fn supports_f64(self) Bool {
+    pub pure fn supports_f64(self) Bool
+        ensures self.target_triple.len() > 0 || result
+    {
+        if self.target_triple.len() == 0 {
+            return true
+        }
         kbc_target_supports_f64(self.target_triple)
     }
 
     /// Returns `true` iff the target supports hardware `f32` operations natively.
-    pub pure fn supports_f32(self) Bool {
+    pub pure fn supports_f32(self) Bool
+        ensures self.target_triple.len() > 0 || result
+    {
+        if self.target_triple.len() == 0 {
+            return true
+        }
         kbc_target_supports_f32(self.target_triple)
     }
 }
@@ -159,23 +173,51 @@ impl KbcRtSyms {
 impl KbcEmitter {
     /// Compiles a validated `MirModule` into Kova `.kbc` v1 binary bytes honoring `opts`.
     /// When `opts.is_freestanding()` is `false`, delegates directly to the default hosted emitter.
-    pub pure fn emit_module_with_options(self, m MirModule, opts KbcEmitOptions) Result[Bytes, Text] {
+    pub pure fn emit_module_with_options(self, m MirModule, opts KbcEmitOptions) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
         if !opts.is_freestanding() {
             let em = KbcEmitter { target_c_main = opts.target_c_main }
-            return em.emit_module_for_target(m, opts.target_triple)
+            let bs = em.emit_module_for_target(m, opts.target_triple)?
+            return Ok(bs)
         }
-        emit_freestanding_module(m, opts)
+        let bs = emit_freestanding_module(m, opts)?
+        Ok(bs)
     }
 
     /// Canonical default-hosted MIR -> `.kbc` v1 binary emission entry point (`freestanding = false`).
-    pub pure fn emit_mir_to_kbc(m MirModule) Result[Bytes, Text] {
-        KbcEmitter.new().emit_module(m)
+    pub pure fn emit_mir_to_kbc(m MirModule) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
+        let bs = KbcEmitter.new().emit_module(m)?
+        Ok(bs)
     }
 
     /// Configurable MIR -> `.kbc` v1 binary emission entry point supporting freestanding `--no-runtime`.
-    pub pure fn emit_mir_to_kbc_with_options(m MirModule, opts KbcEmitOptions) Result[Bytes, Text] {
+    pub pure fn emit_mir_to_kbc_with_options(m MirModule, opts KbcEmitOptions) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
         let em = KbcEmitter { target_c_main = opts.target_c_main }
-        em.emit_module_with_options(m, opts)
+        let bs = em.emit_module_with_options(m, opts)?
+        Ok(bs)
     }
 }
 

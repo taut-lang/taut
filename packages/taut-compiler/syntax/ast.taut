@@ -12,6 +12,7 @@ pub const MAX_SYNTAX_INT Int = 9223372036854775807
 /// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
 pub pure fn step_inc(i Int) Int
     ensures result >= 0
+    ensures i >= 0 => result >= i
 {
     if i < 0 {
         0
@@ -557,8 +558,15 @@ impl Span {
         }
     }
 
-    pub pure fn zero() Span {
-        Span.new(0, 0, 1, 1)
+    pub pure fn zero() Span
+        ensures result.line == 1 && result.col == 1
+    {
+        Span {
+            start = SpanStart.from(0)
+            end = SpanEnd.from(0)
+            line = 1
+            col = 1
+        }
     }
 
     pub pure fn is_ordered(self) Bool {
@@ -581,7 +589,9 @@ pub record Token {
 }
 
 impl Token {
-    pub pure fn new(kind TokKind, lexeme Text, span Span) Token {
+    pub pure fn new(kind TokKind, lexeme Text, span Span) Token
+        ensures result.kind.tag() == kind.tag()
+    {
         Token {
             kind = kind
             text = lexeme

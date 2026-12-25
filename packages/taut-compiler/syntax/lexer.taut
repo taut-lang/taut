@@ -150,7 +150,13 @@ pure fn unescape_triple_body(s Text) Text {
 /// strips closing-delimiter indentation (when closing `"""` is on its own whitespace-only line),
 /// strips the trailing newline before the closing delimiter line, fails closed (`E0002`) when a
 /// non-blank content line has less indentation than the closing `"""`, and decodes escapes unless `is_raw`.
-pub pure fn dedent_triple_string(raw Text, has_leading_nl Bool, is_raw Bool, sp Span) Result[Text, SyntaxError] {
+pub pure fn dedent_triple_string(raw Text, has_leading_nl Bool, is_raw Bool, sp Span) Result[Text, SyntaxError]
+    ensures match result { Ok(_) => true, Err(_) => !(is_raw && raw.len() == 0) }
+{
+    let rlen = raw.len()
+    if is_raw && rlen == 0 {
+        return Ok(raw)
+    }
     let norm = normalize_crlf(raw)
     let n = norm.len()
     var last_nl = -1
@@ -266,7 +272,9 @@ pub record Lexer {
 }
 
 impl Lexer {
-    pub pure fn new(src Text) Lexer {
+    pub pure fn new(src Text) Lexer
+        ensures result.pos == 0 && result.src_len >= 0
+    {
         Lexer {
             src = src
             src_len = src.len()
@@ -276,9 +284,16 @@ impl Lexer {
         }
     }
 
-    pub pure fn tokenize(src Text) Result[List[Token], SyntaxError] {
+    pub pure fn tokenize(src Text) Result[List[Token], SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        let slen = src.len()
+        if slen == 0 {
+            return Ok([Token.new(TokKind.Eof, "", Span.new(0, 0, 1, 1))])
+        }
         var lex = Lexer.new(src)
-        lex.lex_all()
+        let toks = lex.lex_all()?
+        Ok(toks)
     }
 
     pure fn at_eof(self) Bool {
@@ -357,7 +372,9 @@ impl Lexer {
         discard self.bump_byte()
         discard self.bump_byte()
         var depth = 1
-        while !self.at_eof() && depth > 0 {
+        while !self.at_eof() && depth > 0
+            invariant depth >= 0
+        {
             if self.peek_byte() == b'/' && self.peek_at(1) == b'*' {
                 discard self.bump_byte()
                 discard self.bump_byte()
@@ -392,7 +409,10 @@ impl Lexer {
         let body_start = self.pos
         var closed = false
         var body_end = self.pos
-        while !self.at_eof() {
+        let slen0 = self.src_len
+        while !self.at_eof()
+            invariant self.src_len == slen0
+        {
             let ch = self.peek_byte()
             if !is_raw && ch == b'\\' {
                 discard self.bump_byte()
@@ -436,7 +456,10 @@ impl Lexer {
         discard self.bump_byte()
         let b = text.TextBuilder.new()
         var closed = false
-        while !self.at_eof() {
+        let slen0 = self.src_len
+        while !self.at_eof()
+            invariant self.src_len == slen0
+        {
             let ch = self.peek_byte()
             if ch == b'"' {
                 discard self.bump_byte()
@@ -584,7 +607,11 @@ impl Lexer {
         var closed = false
         var brace_depth = 0
         var in_expr_str = false
-        while !self.at_eof() {
+        let slen0 = self.src_len
+        while !self.at_eof()
+            invariant self.src_len == slen0
+            invariant brace_depth >= 0
+        {
             let ch = self.peek_byte()
             if brace_depth == 0 {
                 if is_triple && ch == b'"' && self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
@@ -674,11 +701,15 @@ impl Lexer {
     }
 
     pure fn lex_number(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+        let slen0 = self.src_len
         if self.peek_byte() == b'0' && (self.peek_at(1) == b'x' || self.peek_at(1) == b'X') {
             discard self.bump_byte()
             discard self.bump_byte()
             var digits = 0
-            while !self.at_eof() && (is_hex_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+            while !self.at_eof() && (is_hex_digit(self.peek_byte()) || self.peek_byte() == b'_')
+                invariant self.src_len == slen0
+                invariant digits >= 0
+            {
                 if is_hex_digit(self.peek_byte()) {
                     digits = step_inc(digits)
                 }
@@ -693,7 +724,10 @@ impl Lexer {
             discard self.bump_byte()
             discard self.bump_byte()
             var digits = 0
-            while !self.at_eof() && (is_bin_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+            while !self.at_eof() && (is_bin_digit(self.peek_byte()) || self.peek_byte() == b'_')
+                invariant self.src_len == slen0
+                invariant digits >= 0
+            {
                 if is_bin_digit(self.peek_byte()) {
                     digits = step_inc(digits)
                 }
@@ -708,7 +742,10 @@ impl Lexer {
             discard self.bump_byte()
             discard self.bump_byte()
             var digits = 0
-            while !self.at_eof() && (is_oct_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+            while !self.at_eof() && (is_oct_digit(self.peek_byte()) || self.peek_byte() == b'_')
+                invariant self.src_len == slen0
+                invariant digits >= 0
+            {
                 if is_oct_digit(self.peek_byte()) {
                     digits = step_inc(digits)
                 }
@@ -719,14 +756,18 @@ impl Lexer {
             }
             return Ok(Token.new(TokKind.IntLit, self.slice_src(start, self.pos), self.make_span(start, sline, scol)))
         }
-        while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+        while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_')
+            invariant self.src_len == slen0
+        {
             discard self.bump_byte()
         }
         var is_float = false
         if self.peek_byte() == b'.' && is_ascii_digit(self.peek_at(1)) {
             is_float = true
             discard self.bump_byte()
-            while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+            while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_')
+                invariant self.src_len == slen0
+            {
                 discard self.bump_byte()
             }
         }
@@ -740,7 +781,9 @@ impl Lexer {
                 if self.peek_byte() == b'+' || self.peek_byte() == b'-' {
                     discard self.bump_byte()
                 }
-                while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_') {
+                while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_')
+                    invariant self.src_len == slen0
+                {
                     discard self.bump_byte()
                 }
             }
@@ -934,7 +977,10 @@ impl Lexer {
 
     pure fn lex_all(inout self) Result[List[Token], SyntaxError] {
         var tokens List[Token] = []
-        while !self.at_eof() {
+        let slen0 = self.src_len
+        while !self.at_eof()
+            invariant self.src_len == slen0
+        {
             let start = self.pos
             let sline = self.line
             let scol = self.col
@@ -959,7 +1005,9 @@ impl Lexer {
                     }
                     let body_start = self.pos
                     var body_end = self.pos
-                    while !self.at_eof() && self.peek_byte() != 10 {
+                    while !self.at_eof() && self.peek_byte() != 10
+                        invariant self.src_len == slen0
+                    {
                         let bch = self.bump_byte()
                         if bch != 13 {
                             body_end = self.pos
@@ -969,7 +1017,9 @@ impl Lexer {
                     tokens.push(Token.new(TokKind.DocComment, doc_line, self.make_span(start, sline, scol)))
                     continue
                 }
-                while !self.at_eof() && self.peek_byte() != 10 {
+                while !self.at_eof() && self.peek_byte() != 10
+                    invariant self.src_len == slen0
+                {
                     discard self.bump_byte()
                 }
                 continue
@@ -1046,7 +1096,9 @@ impl Lexer {
                     return Err(SyntaxError.new("E0004", "expected identifier after `'` label prefix", self.make_span(start, sline, scol)))
                 }
                 let name_start = self.pos
-                while !self.at_eof() && is_ident_cont(self.peek_byte()) {
+                while !self.at_eof() && is_ident_cont(self.peek_byte())
+                    invariant self.src_len == slen0
+                {
                     discard self.bump_byte()
                 }
                 tokens.push(Token.new(TokKind.Label, self.slice_src(name_start, self.pos), self.make_span(start, sline, scol)))
@@ -1060,7 +1112,9 @@ impl Lexer {
                 continue
             }
             if is_ident_start(ch) {
-                while !self.at_eof() && is_ident_cont(self.peek_byte()) {
+                while !self.at_eof() && is_ident_cont(self.peek_byte())
+                    invariant self.src_len == slen0
+                {
                     discard self.bump_byte()
                 }
                 let word = self.slice_src(start, self.pos)

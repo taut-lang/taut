@@ -291,7 +291,7 @@ impl McSpecExtractor {
         )
     }
 
-    pub pure fn is_model_check_attr(path Text) Bool {
+    pure fn is_model_check_attr(path Text) Bool {
         path.match("verify.model_check" | "std.verify.model_check" | "model_check")
             || path.ends_with(".model_check")
     }
@@ -356,7 +356,7 @@ impl McSpecExtractor {
             return base ++ "." ++ e.text
         }
         let b = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_expr(self.arena, eid, b, 0)
+        b.push(syntax.SyntaxFmt.expr_to_text(self.arena, eid))
         b.finish()
     }
 
@@ -714,7 +714,7 @@ impl McSpecExtractor {
 
     /// Extracts and validates every `@verify.model_check(...)` specification from `prog`.
     @deny(wildcard_match)
-    pub pure fn extract_specs(self, prog syntax.ProgramNode) Result[List[McSpec], Text] {
+    pure fn extract_specs(self, prog syntax.ProgramNode) Result[List[McSpec], Text] {
         var specs List[McSpec] = []
         var di = 0
         while di < len(prog.decls) {

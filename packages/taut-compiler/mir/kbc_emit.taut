@@ -14,7 +14,12 @@ impl KbcEmitter {
     }
 
     /// Validates a `.kbc` v1 binary header fail-closed.
-    pub pure fn validate_header(buf Bytes) Result[KbcHeaderInfo, Text] {
+    pub pure fn validate_header(buf Bytes) Result[KbcHeaderInfo, Text]
+        ensures match result {
+        Ok(h) => h.version == KBC_VERSION_VAL && h.fn_count >= 0 && h.fn_count <= 1048576
+        Err(_) => true
+    }
+    {
         let n = len(buf)
         if n < 20 { return Err("truncated .kbc buffer (< 20 bytes)") }
         let magic = (buf[0].as(Int)) | ((buf[1].as(Int)) << 8) | ((buf[2].as(Int)) << 16) | ((buf[3].as(Int)) << 24)
@@ -30,12 +35,29 @@ impl KbcEmitter {
     }
 
     /// Directly compiles a validated `MirModule` into Kova `.kbc` v1 binary bytes.
-    pub pure fn emit_module(self, m MirModule) Result[Bytes, Text] {
-        self.emit_module_for_target(m, "")
+    pub pure fn emit_module(self, m MirModule) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
+        let bs = self.emit_module_for_target(m, "")?
+        Ok(bs)
     }
 
     /// Compiles a validated `MirModule` into Kova `.kbc` v1 bytes tailored to `target_triple`.
-    pub pure fn emit_module_for_target(self, m MirModule, target_triple Text) Result[Bytes, Text] {
+    pub pure fn emit_module_for_target(self, m MirModule, target_triple Text) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
         match m.validate_ssa() {
             Ok(_) => {}
             Err(e) => { return Err(e) }
@@ -91,9 +113,13 @@ impl KbcEmitter {
         discard kbc_append_hosted_blobs_and_trailers(kbc, m, total_nf, has_os, has_wave7)?
 
         match KbcEmitter.validate_header(kbc) {
-            Ok(_) => Ok(kbc)
-            Err(e) => Err(e)
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
         }
+        if len(kbc) >= 32 {
+            return Ok(kbc)
+        }
+        Err("KBC emit fail-closed: truncated KBC header")
     }
 
     pure fn emit_func(

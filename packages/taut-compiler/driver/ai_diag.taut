@@ -36,7 +36,9 @@ impl AiDiagItem {
         obligation Text,
         cex_pairs List[(Text, Text)],
         hint Text
-    ) AiDiagItem {
+    ) AiDiagItem
+        ensures result.line >= 1 && result.col >= 1
+    {
         AiDiagItem {
             file = loader.PathUtil.file_name(AiDiagEmitter.strip_ansi(file))
             line = if line < 1 { 1 } else { line }
@@ -51,6 +53,10 @@ impl AiDiagItem {
     }
 
     pub pure fn to_json_value(self) json.JsonValue {
+        self.to_json_value_impl()
+    }
+
+    pure fn to_json_value_impl(self) json.JsonValue {
         var obj = json.JsonValue.object()
         .set("file", json.JStr(self.file))
         .set("line", json.JInt(self.line))
@@ -80,15 +86,19 @@ pub record AiDiagEmitter {}
 
 impl AiDiagEmitter {
     /// Strips any ANSI CSI escape sequences (`\x1b[...m`) fail-closed.
-    pub pure fn strip_ansi(s Text) Text {
+    pure fn strip_ansi(s Text) Text {
         let n = s.len()
         let b = text.TextBuilder.new()
         var i = 0
-        while i < n {
+        while i < n
+            invariant i >= 0
+        {
             let ch = s.byte_at(i)
             if ch == 27 && d_inc(i) < n && s.byte_at(d_inc(i)) == b'[' {
                 i = d_inc(d_inc(i))
-                while i < n {
+                while i < n
+                    invariant i >= 0
+                {
                     let ec = s.byte_at(i)
                     i = d_inc(i)
                     if (ec >= b'A' && ec <= b'Z') || (ec >= b'a' && ec <= b'z') {
@@ -104,7 +114,7 @@ impl AiDiagEmitter {
     }
 
     /// Collapses newlines/redundant whitespace and truncates cleanly to `max_len` bytes.
-    pub pure fn compact_text(s Text, max_len Int) Text {
+    pure fn compact_text(s Text, max_len Int) Text {
         let n = s.len()
         let b = text.TextBuilder.new()
         var prev_sp = true
@@ -143,11 +153,11 @@ impl AiDiagEmitter {
         .stringify()
     }
 
-    pub pure fn render_pass() Text {
+    pure fn render_pass() Text {
         AiDiagEmitter.render(true, [])
     }
 
-    pub pure fn render_single_error(
+    pure fn render_single_error(
         file Text,
         line Int,
         col Int,
@@ -197,7 +207,7 @@ impl AiDiagEmitter {
     }
 
     /// Resolves the enclosing function/method name for a 1-based source `line`.
-    pub pure fn find_enclosing_fn_at_line(arena syntax.AstArena, prog syntax.ProgramNode, line Int) Text {
+    pure fn find_enclosing_fn_at_line(arena syntax.AstArena, prog syntax.ProgramNode, line Int) Text {
         var best_name = ""
         var best_line = 0
         var di = 0
@@ -234,7 +244,7 @@ impl AiDiagEmitter {
     }
 
     /// Converts a `VerifyReport` into compact `taut-ai-diag-v1` JSON.
-    pub pure fn from_verify_report(
+    pure fn from_verify_report(
         file Text,
         parsed syntax.ParseOutput,
         rep tv.VerifyReport
@@ -272,7 +282,7 @@ impl AiDiagEmitter {
     }
 
     /// Converts a `CheckSummary` (e.g. parse/comptime/coverage error) into `taut-ai-diag-v1`.
-    pub pure fn from_check_summary(file Text, summary CheckSummary) Text {
+    pure fn from_check_summary(file Text, summary CheckSummary) Text {
         if summary.ok {
             return AiDiagEmitter.render_pass()
         }
@@ -318,7 +328,7 @@ impl AiDiagEmitter {
     }
 
     /// Converts a `--verify-pcc` rejection into `taut-ai-diag-v1` with projected `cex` bindings.
-    pub pure fn from_pcc_verdict(
+    pure fn from_pcc_verdict(
         file Text,
         bundle mir.HighMirPccBundle,
         v PccVerifyVerdict,
@@ -349,7 +359,7 @@ impl AiDiagEmitter {
     }
 
     /// Converts `--spec-mutate` weak-spec survivors into `taut-ai-diag-v1` with concrete witnesses.
-    pub pure fn from_mutation_reports(file Text, reports List[MutationAuditReport]) Text {
+    pure fn from_mutation_reports(file Text, reports List[MutationAuditReport]) Text {
         var items List[AiDiagItem] = []
         var i = 0
         while i < len(reports) {

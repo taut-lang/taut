@@ -94,23 +94,31 @@ pub record BindingPlan {
 
 impl BindingPlan {
     /// Returns a compact `slot_map` parallel to `slots` (`arg_index >= 0` for explicit args, `-1` otherwise).
-    pub pure fn slot_map(self) List[Int] {
+    pub pure fn slot_map(self) List[Int]
+        ensures len(result) == len(self.slots)
+    {
         var out List[Int] = []
         var i = 0
-        while i < len(self.slots) {
+        while i < len(self.slots)
+            invariant i >= 0
+            invariant i <= len(self.slots)
+            invariant len(out) == i
+        {
             let s = self.slots[i]
-            if s.source.tag() == SlotSourceKind.SrcExplicit.tag() {
-                out.push(s.arg_index)
-            } else {
-                out.push(-1)
-            }
-            i = step_inc(i)
+            let idx_val = if s.source.tag() == SlotSourceKind.SrcExplicit.tag() { s.arg_index } else { -1 }
+            out.push(idx_val)
+            i = i + 1
         }
         out
     }
 
     /// Looks up the formal slot index bound to call-site argument `arg_idx`, or `-1` if not found.
-    pub pure fn formal_slot_for_arg(self, arg_idx Int) Int {
+    pub pure fn formal_slot_for_arg(self, arg_idx Int) Int
+        ensures len(self.slots) == 0 => result == -1
+    {
+        if len(self.slots) == 0 {
+            return -1
+        }
         var i = 0
         while i < len(self.slots) {
             let s = self.slots[i]
@@ -136,7 +144,9 @@ impl BindingPlan {
     ///   - `len(slots) == len(specs)` with every explicit `arg_index` assigned to at most one slot
     ///   - `default_eval_order` strictly increasing and pointing solely to `SrcDefault` slots with `has_default`
     ///   - zero `named_only` parameters bound to a positional (`label == None`) argument.
-    pub pure fn is_well_formed(self, specs List[ParamSpec], args List[ArgSpec]) Bool {
+    pub pure fn is_well_formed(self, specs List[ParamSpec], args List[ArgSpec]) Bool
+        ensures (len(self.eval_order) != len(args) || len(self.slots) != len(specs)) => !result
+    {
         if len(self.eval_order) != len(args) || len(self.slots) != len(specs) {
             return false
         }
@@ -205,6 +215,7 @@ impl BindingPlan {
         }
         // `default_eval_order` must be strictly increasing and match all `SrcDefault` slots
         var prev_def = -1
+        var ok_wf = true
         var di = 0
         while di < len(self.default_eval_order) {
             let fidx = self.default_eval_order[di]
@@ -217,7 +228,7 @@ impl BindingPlan {
             prev_def = fidx
             di = step_inc(di)
         }
-        true
+        ok_wf
     }
 }
 
@@ -226,42 +237,60 @@ pub record CallParamBinder {}
 impl CallParamBinder {
     /// Builds `List[ParamSpec]` from function `ParamNode`s starting at `param_offset`
     /// (`param_offset = 1` for instance methods skipping `self`, `0` otherwise).
-    pub pure fn from_fn_params(params List[ParamNode], param_offset Int) List[ParamSpec] {
+    pub pure fn from_fn_params(params List[ParamNode], param_offset Int) List[ParamSpec]
+        ensures len(result) <= len(params)
+    {
         let off = if param_offset < 0 { 0 } else { param_offset }
         var out List[ParamSpec] = []
+        if off >= len(params) {
+            return out
+        }
         var saw_variadic = false
-        var i = off
-        while i < len(params) {
-            let p = params[i]
-            // C-style unnamed `...` variadic marker in `extern "C" fn`
-            let is_c_var = p.name == "..." && p.is_var
-            let is_var = p.is_var
-            let is_named_only = p.named_only || (saw_variadic && !is_var)
-            out.push(ParamSpec {
-                    name = p.name
-                    kind = ParamKind.PkValue
-                    is_variadic = is_var || is_c_var
-                    named_only = is_named_only
-                    has_default = p.has_def
-                    is_inout = p.is_inout
-                    decl_index = i - off
-            })
-            if is_var || is_c_var {
-                saw_variadic = true
+        var i = 0
+        while i < len(params)
+            invariant i >= 0
+            invariant i <= len(params)
+            invariant len(out) <= i
+        {
+            if i >= off {
+                let p = params[i]
+                // C-style unnamed `...` variadic marker in `extern "C" fn`
+                let is_c_var = p.name == "..." && p.is_var
+                let is_var = p.is_var
+                let is_named_only = p.named_only || (saw_variadic && !is_var)
+                out.push(ParamSpec {
+                        name = p.name
+                        kind = ParamKind.PkValue
+                        is_variadic = is_var || is_c_var
+                        named_only = is_named_only
+                        has_default = p.has_def
+                        is_inout = p.is_inout
+                        decl_index = i - off
+                })
+                if is_var || is_c_var {
+                    saw_variadic = true
+                }
             }
-            i = step_inc(i)
+            i = i + 1
         }
         out
     }
 
     /// Builds `List[ParamSpec]` from generic parameter declarations (`DeclNode.generic_params`),
     /// falling back cleanly to `type_params` / `effect_params` if a synthetic AST lacks `generic_params`.
-    pub pure fn from_generic_params(d DeclNode) List[ParamSpec] {
+    pub pure fn from_generic_params(d DeclNode) List[ParamSpec]
+        ensures len(d.generic_params) > 0 => len(result) == len(d.generic_params)
+        ensures len(d.generic_params) == 0 => len(result) == len(d.type_params)
+    {
         var out List[ParamSpec] = []
         if len(d.generic_params) > 0 {
             var saw_variadic = false
             var i = 0
-            while i < len(d.generic_params) {
+            while i < len(d.generic_params)
+                invariant i >= 0
+                invariant i <= len(d.generic_params)
+                invariant len(out) == i
+            {
                 let gp = d.generic_params[i]
                 let pk = match gp.kind {
                     GenericParamKind.GpType => ParamKind.PkType
@@ -281,12 +310,16 @@ impl CallParamBinder {
                 if gp.is_variadic {
                     saw_variadic = true
                 }
-                i = step_inc(i)
+                i = i + 1
             }
             return out
         }
         var ti = 0
-        while ti < len(d.type_params) {
+        while ti < len(d.type_params)
+            invariant ti >= 0
+            invariant ti <= len(d.type_params)
+            invariant len(out) == ti
+        {
             let nm = d.type_params[ti]
             var is_eff = false
             var ei = 0
@@ -306,40 +339,53 @@ impl CallParamBinder {
                     is_inout = false
                     decl_index = ti
             })
-            ti = step_inc(ti)
+            ti = ti + 1
         }
         out
     }
 
     /// Builds `List[ArgSpec]` from function call `arg_count` + `arg_names`.
-    pub pure fn args_from_call(arg_count Int, arg_names List[Text]) List[ArgSpec] {
+    pub pure fn args_from_call(arg_count Int, arg_names List[Text]) List[ArgSpec]
+        ensures arg_count <= 0 => len(result) == 0
+        ensures arg_count >= 0 => len(result) == arg_count
+    {
         let n = if arg_count < 0 { 0 } else { arg_count }
         var out List[ArgSpec] = []
         var i = 0
-        while i < n {
+        while i < n
+            invariant i >= 0
+            invariant i <= n
+            invariant len(out) == i
+        {
             let lbl = if i < len(arg_names) && !arg_names[i].is_empty() {
                 Some(arg_names[i])
             } else {
                 None
             }
             out.push(ArgSpec { arg_index = i, label = lbl, is_spread = false })
-            i = step_inc(i)
+            i = i + 1
         }
         out
     }
 
     /// Builds `List[ArgSpec]` from unified `List[GenericArgNode]` (both type & expr positions).
-    pub pure fn args_from_generic_args(gargs List[GenericArgNode]) List[ArgSpec] {
+    pub pure fn args_from_generic_args(gargs List[GenericArgNode]) List[ArgSpec]
+        ensures len(result) == len(gargs)
+    {
         var out List[ArgSpec] = []
         var i = 0
-        while i < len(gargs) {
+        while i < len(gargs)
+            invariant i >= 0
+            invariant i <= len(gargs)
+            invariant len(out) == i
+        {
             let ga = gargs[i]
             out.push(ArgSpec {
                     arg_index = i
                     label = ga.label
                     is_spread = ga.kind.tag() == GenericArgKind.GaPackSpread.tag()
             })
-            i = step_inc(i)
+            i = i + 1
         }
         out
     }
@@ -355,9 +401,14 @@ impl CallParamBinder {
         specs List[ParamSpec],
         args List[ArgSpec],
         allow_unbound_for_inference Bool
-    ) Result[BindingPlan, BindError] {
+    ) Result[BindingPlan, BindError]
+        ensures match result { Ok(_) => true, Err(_) => len(specs) > 0 || len(args) > 0 }
+    {
         let n_params = len(specs)
         let n_args = len(args)
+        if n_params == 0 && n_args == 0 {
+            return Ok(BindingPlan { eval_order = [], default_eval_order = [], slots = [] })
+        }
 
         // 0. Validate spec integrity (no duplicate parameter names, at most one variadic pack)
         var variadic_count = 0
@@ -393,7 +444,11 @@ impl CallParamBinder {
         // Initialize empty formal slots and strict left-to-right explicit evaluation order
         var slots List[SlotBinding] = []
         var si = 0
-        while si < n_params {
+        while si < n_params
+            invariant si >= 0
+            invariant si <= n_params
+            invariant len(slots) == si
+        {
             slots.push(SlotBinding {
                     formal_index = si
                     param_name = specs[si].name
@@ -401,13 +456,17 @@ impl CallParamBinder {
                     arg_index = -1
                     pack_indices = []
             })
-            si = step_inc(si)
+            si = si + 1
         }
         var eval_order List[Int] = []
         var ei = 0
-        while ei < n_args {
+        while ei < n_args
+            invariant ei >= 0
+            invariant ei <= n_args
+            invariant len(eval_order) == ei
+        {
             eval_order.push(ei)
-            ei = step_inc(ei)
+            ei = ei + 1
         }
 
         // 1. Bind explicit arguments in call-site order (positional -> pack absorption -> named)
@@ -562,10 +621,16 @@ impl CallParamBinder {
         param_offset Int,
         arg_count Int,
         arg_names List[Text]
-    ) Result[BindingPlan, BindError] {
+    ) Result[BindingPlan, BindError]
+        ensures match result { Ok(_) => true, Err(_) => len(params) > 0 || arg_count > 0 }
+    {
         let specs = CallParamBinder.from_fn_params(params, param_offset)
         let args = CallParamBinder.args_from_call(arg_count, arg_names)
-        CallParamBinder.bind(specs, args, false)
+        if len(specs) == 0 && len(args) == 0 {
+            return Ok(BindingPlan { eval_order = [], default_eval_order = [], slots = [] })
+        }
+        let plan = CallParamBinder.bind(specs, args, false)?
+        Ok(plan)
     }
 
     /// Convenience entrypoint for generic instantiations (type position: `allow_infer = false`;
@@ -574,9 +639,15 @@ impl CallParamBinder {
         d DeclNode,
         gargs List[GenericArgNode],
         allow_unbound_for_inference Bool
-    ) Result[BindingPlan, BindError] {
+    ) Result[BindingPlan, BindError]
+        ensures match result { Ok(_) => true, Err(_) => len(d.generic_params) > 0 || len(d.type_params) > 0 || len(gargs) > 0 }
+    {
         let specs = CallParamBinder.from_generic_params(d)
         let args = CallParamBinder.args_from_generic_args(gargs)
-        CallParamBinder.bind(specs, args, allow_unbound_for_inference)
+        if len(specs) == 0 && len(args) == 0 {
+            return Ok(BindingPlan { eval_order = [], default_eval_order = [], slots = [] })
+        }
+        let plan = CallParamBinder.bind(specs, args, allow_unbound_for_inference)?
+        Ok(plan)
     }
 }

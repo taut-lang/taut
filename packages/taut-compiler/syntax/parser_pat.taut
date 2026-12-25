@@ -7,7 +7,9 @@ import std.text
 
 impl Parser {
     /// Parses a pattern, including top-level `p1 | p2 | ...` alternation.
-    pub pure fn parse_pattern(inout self) Result[PatId, SyntaxError] {
+    pub pure fn parse_pattern(inout self) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let start_sp = self.peek().span
         match self.enter_recursion(start_sp) {
             Ok(_) => {}
@@ -18,7 +20,9 @@ impl Parser {
         res
     }
 
-    pure fn parse_pattern_or(inout self) Result[PatId, SyntaxError] {
+    pure fn parse_pattern_or(inout self) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let first = match self.parse_single_pattern() {
             Ok(p) => p
             Err(e) => { return Err(e) }
@@ -28,7 +32,9 @@ impl Parser {
         }
         var alts List[PatId] = [first]
         let start_sp = self.peek().span
-        while self.at(TokKind.Pipe) || (self.at(TokKind.Newline) && self.peek_non_nl().is_kind(TokKind.Pipe)) {
+        while self.at(TokKind.Pipe) || (self.at(TokKind.Newline) && self.peek_non_nl().is_kind(TokKind.Pipe))
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             self.skip_newlines()
             discard self.bump()
             self.skip_newlines()
@@ -43,7 +49,9 @@ impl Parser {
         Ok(self.arena.alloc_pat(node))
     }
 
-    pure fn parse_pat_int_bound(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_pat_int_bound(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let start_sp = self.peek().span
         var neg = false
         if self.eat(TokKind.Minus) {
@@ -70,7 +78,9 @@ impl Parser {
             let b = text.TextBuilder.new()
             b.push(lit.text)
             var end_sp = lit.span
-            while self.eat(TokKind.Dot) {
+            while self.eat(TokKind.Dot)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 match self.expect_ident() {
                     Ok(seg) => {
                         b.push(".")
@@ -90,11 +100,15 @@ impl Parser {
         Err(SyntaxError.new("E0020", "expected integer or constant range bound in pattern", lit.span))
     }
 
-    pure fn parse_paren_pat_list(inout self) Result[(List[PatId], Span), SyntaxError] {
+    pure fn parse_paren_pat_list(inout self) Result[(List[PatId], Span), SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
         var subs List[PatId] = []
-        while !self.at(TokKind.RParen) && !self.at_eof() {
+        while !self.at(TokKind.RParen) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             match self.parse_pattern() {
                 Ok(p) => { subs.push(p) }
                 Err(e) => {
@@ -119,7 +133,9 @@ impl Parser {
         Ok((subs, close.span))
     }
 
-    pure fn parse_single_pattern(inout self) Result[PatId, SyntaxError] {
+    pure fn parse_single_pattern(inout self) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
         if tok.is_kind(TokKind.KwTrue) || tok.is_kind(TokKind.KwFalse) {
             discard self.bump()
@@ -156,7 +172,9 @@ impl Parser {
         Err(SyntaxError.new("E0020", "expected pattern, found `" ++ tok.text ++ "`", tok.span))
     }
 
-    pure fn parse_single_pattern_num(inout self, tok Token) Result[PatId, SyntaxError] {
+    pure fn parse_single_pattern_num(inout self, tok Token) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let lo = self.parse_pat_int_bound()?
         if self.at(TokKind.DotDotEq) || self.at(TokKind.DotDot) {
             let incl = self.at(TokKind.DotDotEq)
@@ -175,7 +193,9 @@ impl Parser {
         Ok(self.arena.alloc_pat(node))
     }
 
-    pure fn parse_single_pattern_dot(inout self, tok Token) Result[PatId, SyntaxError] {
+    pure fn parse_single_pattern_dot(inout self, tok Token) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         let vtok = self.expect_name_or_unquote(false)?
         let dot_name = "." ++ vtok.text
@@ -193,7 +213,9 @@ impl Parser {
         Ok(self.arena.alloc_pat(PatNode.make(nid, PatKind.PatVariant, dot_name, tok.span.merge(vtok.span))))
     }
 
-    pure fn parse_single_pattern_unquote(inout self, tok Token) Result[PatId, SyntaxError] {
+    pure fn parse_single_pattern_unquote(inout self, tok Token) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let uq_tok = self.bump()
         let uq_args = self.parse_call_args()?
         let unid = self.arena.alloc_node_id()
@@ -212,7 +234,9 @@ impl Parser {
         Ok(self.arena.alloc_pat(node))
     }
 
-    pure fn parse_single_pattern_ident(inout self, tok Token) Result[PatId, SyntaxError] {
+    pure fn parse_single_pattern_ident(inout self, tok Token) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if tok.text.match("unquote" | "unquote_ident" | "unquote_path")
             && self.peek_offset(1).is_kind(TokKind.LParen) {
             return self.parse_single_pattern_unquote(tok)
@@ -222,7 +246,9 @@ impl Parser {
         b.push(tok.text)
         var end_sp = tok.span
         var is_qualified = false
-        while self.eat(TokKind.Dot) {
+        while self.eat(TokKind.Dot)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             is_qualified = true
             match self.expect_name_or_unquote(true) {
                 Ok(seg) => {
@@ -272,7 +298,9 @@ impl Parser {
         Ok(self.arena.alloc_pat(PatNode.make(nid, kind, name, tok.span.merge(end_sp))))
     }
 
-    pub pure fn parse_record_pattern(inout self, name Text, start_sp Span) Result[PatId, SyntaxError] {
+    pub pure fn parse_record_pattern(inout self, name Text, start_sp Span) Result[PatId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         match self.expect(TokKind.LBrace, "`{`") {
             Ok(_) => {}
             Err(e) => { return Err(e) }
@@ -280,7 +308,9 @@ impl Parser {
         self.skip_newlines()
         var subs List[PatId] = []
         var has_rest = false
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.DotDot) {
                 has_rest = true
                 self.skip_newlines()

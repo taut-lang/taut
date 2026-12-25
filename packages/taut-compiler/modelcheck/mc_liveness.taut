@@ -174,7 +174,7 @@ impl McLivenessChecker {
 
     /// Strictly iterative O(|V_sub| + |E_sub|) Tarjan SCC decomposition over `active_nodes`.
     /// Uses an explicit frame stack (`dfs_nodes`, `dfs_edge_pos`) — zero recursion!
-    pub pure fn tarjan_sccs(
+    pure fn tarjan_sccs(
         self,
         active_nodes List[Int],
         in_subset List[Bool]
@@ -1002,7 +1002,7 @@ impl McLivenessChecker {
     }
 
     /// Checks `eventually = [pred]` (`◇pred`): negation is a fair path from `Init` staying in `!pred`.
-    pub pure fn check_eventually(
+    pure fn check_eventually(
         self,
         vals McValArena,
         pred_name Text,
@@ -1027,7 +1027,7 @@ impl McLivenessChecker {
 
     /// Checks `leads_to = [(p, q)]` (`□(p → ◇q)`): negation is reaching `p && !q` followed by
     /// an infinite fair path staying forever in `!q`.
-    pub pure fn check_leads_to(
+    pure fn check_leads_to(
         self,
         vals McValArena,
         lt McLeadsTo,

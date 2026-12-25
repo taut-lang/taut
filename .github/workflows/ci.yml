@@ -1313,12 +1313,18 @@ jobs:
           key: taut-cache-v4-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
           restore-keys: |
             taut-cache-v4-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
+      - name: Install Z3 & LLD (macOS; Xcode CLT provides clang & swift, LLD provides wasm-ld)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew list --formula z3 >/dev/null 2>&1 || brew install z3
+          missing=()
+          for pkg in z3 lld; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            brew install "${missing[@]}"
+          fi
       - name: Verify ecosystem packages, industrial Metal/Pure-Taut AI apps, Polyglot, LSP & Site
         shell: bash
         run: |

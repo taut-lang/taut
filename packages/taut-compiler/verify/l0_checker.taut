@@ -41,6 +41,7 @@ pub record L0Verifier {
     pub fn_safety_summaries  List[FnSafetySummary]
     pub verified_ensures_fns List[Text]
     pub failed_ensures_fns   List[Text]
+    failed_fn_spans          List[FailedFnSpanRec]
     pub active_may_trap     Bool
     pub diagnostics         List[Diag]
     pub proofs              List[ProofEntry]
@@ -98,6 +99,7 @@ pub record L0Verifier {
     pub max_z3_per_fn       Int
     pub fn_metrics          List[FnVerifyMetric]
     pub embed_lens          List[EmbedLenEntry]
+    pub eval_rec_depth      Int
 }
 
 impl L0Verifier {
@@ -139,6 +141,7 @@ impl L0Verifier {
             fn_safety_summaries = []
             verified_ensures_fns = []
             failed_ensures_fns = []
+            failed_fn_spans = []
             active_may_trap = false
             diagnostics = []
             proofs = []
@@ -196,19 +199,20 @@ impl L0Verifier {
             max_z3_per_fn = 0
             fn_metrics = []
             embed_lens = []
+            eval_rec_depth = 0
         }
     }
 
-    pub pure fn with_frames(inout self, frames List[FnFrameSummary]) {
+    pure fn with_frames(inout self, frames List[FnFrameSummary]) {
         self.frame_summaries = frames
     }
 
-    pub pure fn with_private_summaries(inout self, sums List[PrivateFnSummary]) {
+    pure fn with_private_summaries(inout self, sums List[PrivateFnSummary]) {
         self.private_summaries = sums
     }
 
     /// Attaches dense `VerifiedHir.expr_types` for O(1) exact integer width/signedness lookup (`IR-1D`).
-    pub pure fn with_hir_expr_types(inout self, entries List[ExprTypeEntry], expr_count Int) {
+    pure fn with_hir_expr_types(inout self, entries List[ExprTypeEntry], expr_count Int) {
         let cap = v_inc(expr_count)
         var dense = List.filled(cap, SemTypeId.from(0))
         var i = 0
@@ -224,7 +228,7 @@ impl L0Verifier {
 
     /// Applies path-scoped `env.defers` in TRUE LIFO stack order onto `env` before checking
     /// `ensures` or exiting a function (bounded at 64 total steps, failing closed with `E0411`).
-    pub pure fn apply_env_defers(
+    pure fn apply_env_defers(
         inout self,
         arena syntax.AstArena,
         inout env L0Env,
@@ -234,7 +238,7 @@ impl L0Verifier {
         self.apply_env_defers_depth(arena, env, types, check_diags, 0)
     }
 
-    pure fn apply_env_defers_depth(
+    pure fn apply_env_defers_depth_inner(
         inout self,
         arena syntax.AstArena,
         inout env L0Env,
@@ -247,8 +251,9 @@ impl L0Verifier {
         }
         let prev_sup = self.suppress_diags
         self.suppress_diags = !check_diags
-        var steps = start_steps
+        var steps = if start_steps < 0 { 0 } else { start_steps }
         while len(env.defers) > 0 && steps < 64 {
+            steps = v_inc(steps)
             let n_def = len(env.defers)
             let de = env.defers[n_def - 1]
             let last_idx = n_def - 1
@@ -457,14 +462,14 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
+    pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
         if self.suppress_diags {
             return
         }
         self.diagnostics.push(Diag.new(code, msg, hint, sp))
     }
 
-    pub pure fn add_proof(inout self, tier ProofTier, detail Text, sp syntax.Span) {
+    pure fn add_proof(inout self, tier ProofTier, detail Text, sp syntax.Span) {
         if self.suppress_diags {
             return
         }
@@ -478,11 +483,11 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn classify_clause(self, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+    pure fn classify_clause(self, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
         classify_fn_clause_len(self.source, self.source_len, arena, cid)
     }
 
-    pub pure fn find_frame_summary(self, fn_name Text) Option[FnFrameSummary] {
+    pure fn find_frame_summary(self, fn_name Text) Option[FnFrameSummary] {
         let hit = self.frame_index.fn_idx.get(fn_name)
         if hit >= 0 && hit < len(self.frame_summaries) {
             return Some(self.frame_summaries[hit])
@@ -493,7 +498,7 @@ impl L0Verifier {
         FrameAnalyzer.find_summary(self.frame_summaries, fn_name)
     }
 
-    pub pure fn find_private_summary(self, fn_name Text) Option[PrivateFnSummary] {
+    pure fn find_private_summary(self, fn_name Text) Option[PrivateFnSummary] {
         let hit = self.priv_sum_idx.get(fn_name)
         if hit >= 0 && hit < len(self.private_summaries) {
             return Some(self.private_summaries[hit])
@@ -504,7 +509,7 @@ impl L0Verifier {
         FnSummaryAnalyzer.find_summary(self.private_summaries, fn_name)
     }
 
-    pub pure fn is_unoverridden_nominal_raw_fast(self, tn Text, types TypeTable) Bool {
+    pure fn is_unoverridden_nominal_raw_fast(self, tn Text, types TypeTable) Bool {
         if self.nominal_raw_idx.cap > 0 {
             return self.nominal_raw_idx.get(tn) >= 0
         }
@@ -512,7 +517,7 @@ impl L0Verifier {
     }
 
     /// Verifies all top-level functions and impl methods in `program`.
-    pub pure fn verify_program(
+    pure fn verify_program(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -564,6 +569,8 @@ impl L0Verifier {
             }
             i = v_inc(i)
         }
+        self.retry_failed_forward_ensures(arena, prog, types_idx)
+        self.analyze_scc_bounded_recursion(arena, prog)
         self.verify_trait_impl_obligations(arena, prog, types_idx)
     }
 
@@ -574,6 +581,10 @@ impl L0Verifier {
         }
         let fn_proof_start = len(self.proofs)
         let fn_diag_start = len(self.diagnostics)
+        let fn_cl_start = len(self.clause_outcomes)
+        let fn_trap_idx = len(self.fn_may_trap)
+        let fn_safe_idx = len(self.fn_safety_summaries)
+        let fn_met_idx = len(self.fn_metrics)
         let fn_ref_start = self.clauses_refuted
         let fn_unsup_start = self.clauses_unsupported
         var env = L0Env.new()
@@ -599,7 +610,8 @@ impl L0Verifier {
         self.active_tparam_bounds = []
         self.trait_state.assumed_preds = []
         var egi = 0
-        while egi < len(self.enclosing_tparam_names) && egi < len(self.enclosing_tparam_bounds) {
+        let n_eg = len(self.enclosing_tparam_names)
+        while egi < n_eg && egi < len(self.enclosing_tparam_names) && egi < len(self.enclosing_tparam_bounds) {
             self.active_tparam_names.push(self.enclosing_tparam_names[egi])
             self.active_tparam_bounds.push(self.enclosing_tparam_bounds[egi])
             egi = v_inc(egi)
@@ -997,9 +1009,20 @@ impl L0Verifier {
             if len(ens_clauses) > 0 && len(self.diagnostics) == fn_diag_start
                 && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start {
                 self.mark_verified_ensures(qualified_fn)
-            } else if len(self.diagnostics) > fn_diag_start
-                || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start {
+            } else if (len(self.diagnostics) > fn_diag_start
+                || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
+                && !self.has_failed_ensures(qualified_fn) {
                 self.mark_failed_ensures(qualified_fn)
+                self.failed_fn_spans.push(FailedFnSpanRec {
+                        qn = qualified_fn
+                        d0 = fn_diag_start
+                        d1 = len(self.diagnostics)
+                        c0 = fn_cl_start
+                        c1 = len(self.clause_outcomes)
+                        m_idx = fn_met_idx
+                        s_idx = fn_safe_idx
+                        t_idx = fn_trap_idx
+                })
             }
         }
 
@@ -1328,7 +1351,7 @@ impl L0Verifier {
         Interval.top()
     }
 
-    pub pure fn check_proved_as_cast(
+    pure fn check_proved_as_cast(
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
@@ -1357,7 +1380,7 @@ impl L0Verifier {
     }
 
     /// Monotonically records/taints `VerifiedHir.float_sites` (bit 1=`FsNonNaN`, 2=`FsFiniteF64`, 4=`FsFiniteF32`).
-    pub pure fn record_or_taint_float_site(
+    pure fn record_or_taint_float_site(
         inout self, arena syntax.AstArena, eid syntax.ExprId, env L0Env, types TypeTable
     ) {
         if !eid.is_some() || self.suppress_diags || self.in_ghost || env.is_unreachable() { return }
@@ -1374,7 +1397,7 @@ impl L0Verifier {
     }
 
     /// Emits deduplicated untainted `VerifiedHir.float_sites` (never promotes `NonNaN` -> `Finite`).
-    pub pure fn clean_float_sites(self) List[FloatSafetySiteEntry] {
+    pure fn clean_float_sites(self) List[FloatSafetySiteEntry] {
         var out List[FloatSafetySiteEntry] = []
         var r = 1
         while r < len(self.float_proved_bits) && r < len(self.float_tainted_bits) {

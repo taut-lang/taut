@@ -136,7 +136,7 @@ impl SafetyEnv {
         }
     }
 
-    pub pure fn clone_env(self) SafetyEnv {
+    pure fn clone_env(self) SafetyEnv {
         var ls List[LinearSlot] = []
         var i = 0
         while i < len(self.linears) {
@@ -170,7 +170,7 @@ impl SafetyEnv {
         }
     }
 
-    pub pure fn find_linear_idx(self, name Text) Int {
+    pure fn find_linear_idx(self, name Text) Int {
         var i = len(self.linears)
         while i > 0 {
             let idx = v_dec(i)
@@ -182,7 +182,7 @@ impl SafetyEnv {
         -1
     }
 
-    pub pure fn bind_linear(
+    pure fn bind_linear(
         inout self,
         name Text,
         ty_name Text,
@@ -202,7 +202,7 @@ impl SafetyEnv {
         })
     }
 
-    pub pure fn set_gate(inout self, gate_name Text, pol GatePolarity) {
+    pure fn set_gate(inout self, gate_name Text, pol GatePolarity) {
         var i = 0
         while i < len(self.gates) {
             if self.gates[i].gate_name == gate_name {
@@ -214,7 +214,7 @@ impl SafetyEnv {
         self.gates.push(GateFact { gate_name = gate_name, pol = pol })
     }
 
-    pub pure fn get_gate(self, gate_name Text) GatePolarity {
+    pure fn get_gate(self, gate_name Text) GatePolarity {
         var i = 0
         while i < len(self.gates) {
             if self.gates[i].gate_name == gate_name {
@@ -225,7 +225,7 @@ impl SafetyEnv {
         GatePolarity.GateNone
     }
 
-    pub pure fn has_any_positive_gate(self) Bool {
+    pure fn has_any_positive_gate(self) Bool {
         var i = 0
         while i < len(self.gates) {
             if gate_allows_sink(self.gates[i].pol.tag().as(Int)) {
@@ -236,7 +236,7 @@ impl SafetyEnv {
         false
     }
 
-    pub pure fn set_gate_var(inout self, var_name Text, gate_name Text) {
+    pure fn set_gate_var(inout self, var_name Text, gate_name Text) {
         var i = 0
         while i < len(self.gate_vars) {
             if self.gate_vars[i].var_name == var_name {
@@ -248,7 +248,7 @@ impl SafetyEnv {
         self.gate_vars.push(GateVarWitness { var_name = var_name, gate_name = gate_name, valid = true })
     }
 
-    pub pure fn invalidate_gate_var(inout self, var_name Text) {
+    pure fn invalidate_gate_var(inout self, var_name Text) {
         var i = 0
         while i < len(self.gate_vars) {
             if self.gate_vars[i].var_name == var_name {
@@ -262,7 +262,7 @@ impl SafetyEnv {
         }
     }
 
-    pub pure fn lookup_gate_var(self, var_name Text) Text {
+    pure fn lookup_gate_var(self, var_name Text) Text {
         var i = len(self.gate_vars)
         while i > 0 {
             let idx = v_dec(i)
@@ -277,15 +277,15 @@ impl SafetyEnv {
         ""
     }
 
-    pub pure fn set_ghost_var(inout self, name Text, is_ghost Bool) {
+    pure fn set_ghost_var(inout self, name Text, is_ghost Bool) {
         self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost, is_lin_ghost = false })
     }
 
-    pub pure fn set_ghost_var_ex(inout self, name Text, is_ghost Bool, is_lin_ghost Bool) {
+    pure fn set_ghost_var_ex(inout self, name Text, is_ghost Bool, is_lin_ghost Bool) {
         self.ghosts.push(GhostVarEntry { name = name, is_ghost = is_ghost, is_lin_ghost = is_lin_ghost })
     }
 
-    pub pure fn is_lin_ghost_var(self, name Text) Bool {
+    pure fn is_lin_ghost_var(self, name Text) Bool {
         var i = len(self.ghosts)
         while i > 0 {
             let idx = v_dec(i)
@@ -297,7 +297,7 @@ impl SafetyEnv {
         false
     }
 
-    pub pure fn is_ghost_var(self, name Text) Bool {
+    pure fn is_ghost_var(self, name Text) Bool {
         var i = len(self.ghosts)
         while i > 0 {
             let idx = v_dec(i)
@@ -309,7 +309,7 @@ impl SafetyEnv {
         false
     }
 
-    pub pure fn is_runtime_var(self, name Text) Bool {
+    pure fn is_runtime_var(self, name Text) Bool {
         var i = len(self.ghosts)
         while i > 0 {
             let idx = v_dec(i)
@@ -350,7 +350,7 @@ impl SafetyChecker {
     }
 
     /// True iff `id` resolves to a zero-byte `@linear ghost record` typestate capability token (`D-62`/`DEF-242`).
-    pub pure fn is_linear_ghost_record(self, id SemTypeId, types TypeTable) Bool {
+    pure fn is_linear_ghost_record(self, id SemTypeId, types TypeTable) Bool {
         let t = types.get(id)
         if t.kind.tag() == TyKind.TyRecord.tag() {
             match types.find_record(t.name) {
@@ -361,7 +361,7 @@ impl SafetyChecker {
         false
     }
 
-    pub pure fn is_linear_ghost_record_name(self, name Text, types TypeTable) Bool {
+    pure fn is_linear_ghost_record_name(self, name Text, types TypeTable) Bool {
         if name.is_empty() {
             return false
         }
@@ -373,7 +373,7 @@ impl SafetyChecker {
 
     /// True ONLY when `eid` denotes a WHOLE `@linear ghost record` token (never a field read like
     /// `tok.pending` or `tok.seq`, never a non-linear `ghost record`, never a `ghost fn` call).
-    pub pure fn expr_is_linear_ghost_token(
+    pure fn expr_is_linear_ghost_token(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -389,7 +389,7 @@ impl SafetyChecker {
             syntax.ExprKind.ExIdent => env.is_lin_ghost_var(en.text)
             syntax.ExprKind.ExRecordLit => self.is_linear_ghost_record_name(en.text, types)
             syntax.ExprKind.ExCall => {
-                let cname = self.expr_root_ident(arena, en.lhs)
+                let cname = self.expr_root_ident(arena, en.lhs, 0)
                 match types.find_fn(cname) {
                     Some(fs) => !fs.is_ghost && self.is_linear_ghost_record(fs.ret_ty, types)
                     None => self.is_linear_ghost_record(hir.expr_ty(eid), types)
@@ -442,7 +442,7 @@ impl SafetyChecker {
         }
     }
 
-    pub pure fn is_mc_invariant(self, name Text) Bool {
+    pure fn is_mc_invariant(self, name Text) Bool {
         var i = 0
         while i < len(self.mc_invariants) {
             if self.mc_invariants[i] == name {
@@ -502,12 +502,12 @@ impl SafetyChecker {
         }
     }
 
-    pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
+    pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
         self.diagnostics.push(Diag.new(code, msg, hint, sp))
     }
 
     /// Main entry point: collects gate/sink/minter summaries then checks every function & method.
-    pub pure fn check_program(
+    pure fn check_program(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -658,7 +658,7 @@ impl SafetyChecker {
         if !has_relevant {
             return
         }
-        let rty_id = self.lookup_ast_ty(arena, d.ret_ty, types)
+        let rty_id = self.lookup_ast_ty(arena, d.ret_ty, types, 0)
         let rty = types.get(rty_id)
         var ai = 0
         while ai < len(d.attrs) {
@@ -815,7 +815,7 @@ impl SafetyChecker {
             return false
         }
         // Check if function returns a linear record
-        let rty_id = self.lookup_ast_ty(arena, d.ret_ty, types)
+        let rty_id = self.lookup_ast_ty(arena, d.ret_ty, types, 0)
         if !types.is_linear_type(rty_id) {
             return false
         }
@@ -830,7 +830,7 @@ impl SafetyChecker {
         // If function takes any prerequisite `@linear` parameter, it's a typestate transition, not a minter
         var pi = 0
         while pi < len(d.params) {
-            let pty = self.lookup_ast_ty(arena, d.params[pi].ty, types)
+            let pty = self.lookup_ast_ty(arena, d.params[pi].ty, types, 0)
             if types.is_linear_type(pty) {
                 return false
             }
@@ -990,4 +990,92 @@ impl SafetyChecker {
         }
     }
 
+}
+
+/// Soundly certifies termination of flat list push-growth loops (`while len(arr) < bound` / `<= bound`
+/// with unconditional `arr.push(...)`, `decreases bound + 1 - len(arr)`) and pop-shrink loops
+/// (`while len(arr) > bound` with `bound >= 0` or `>= bound` with `bound >= 1` and unconditional
+/// `arr.pop()`, `decreases len(arr)`). Fail-closed on any conditional/non-monotone mutation or `continue`.
+pure fn match_list_push_pop_loop(
+    a syntax.AstArena,
+    cond syntax.ExprId,
+    body List[syntax.StmtId],
+    entry_env L0Env,
+    fs L0FrameIndex,
+    nio List[Text],
+    hio List[Text],
+    d Int
+) Option[CountedLoopInfo] {
+    if d > 8 || !cond.is_some() || len(body) == 0 { return None }
+    let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
+    let op = en.bin_op.tag()
+    if op == syntax.BinOpKind.BinAnd.tag() {
+        return match match_list_push_pop_loop(a, en.lhs, body, entry_env, fs, nio, hio, v_inc(d)) {
+            Some(v) => Some(v)
+            None => match_list_push_pop_loop(a, en.rhs, body, entry_env, fs, nio, hio, v_inc(d))
+        }
+    }
+    let is_lt = op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
+    let is_gt = op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
+    if !is_lt && !is_gt { return None }
+    let inc = op == syntax.BinOpKind.BinLe.tag() || op == syntax.BinOpKind.BinGe.tag()
+    let lhs_arr = extract_len_target_name(a, en.lhs)
+    let rhs_arr = extract_len_target_name(a, en.rhs)
+    let (arr, bound_eid, is_push) = match lhs_arr {
+        Some(an) => (an, en.rhs, is_lt)
+        None => match rhs_arr {
+            Some(an) => (an, en.lhs, is_gt)
+            None => { return None }
+        }
+    }
+    let (bk, min_bound_ok) = match eval_const_int_expr(a, bound_eid, 0) {
+        Some(c) => ("", if inc { c >= 1 } else { c >= 0 })
+        None => match extract_ident_or_raw_in_env(a, bound_eid, entry_env) {
+            Some(k) => {
+                if env_key_overlaps(arr, k) { return None }
+                let biv = entry_env.get(k)
+                let ok = !biv.empty && (if inc { biv.lo >= 1 } else { biv.lo >= 0 })
+                (k, ok)
+            }
+            None => { return None }
+        }
+    }
+    if !is_push && !min_bound_ok { return None }
+    let be = summarize_stmts_effects_indexed(a, body, fs, nio, hio)
+    if be.has_unknown_node || be.has_unlabeled_cnt || be.has_labeled_cnt { return None }
+    if !bk.is_empty() && be.may_mutate(key_root_ident(bk)) { return None }
+    let want_m = if is_push { "push" } else { "pop" }
+    let want_argc = if is_push { 1 } else { 0 }
+    let arr_rt = key_root_ident(arr)
+    let bk_rt = if bk.is_empty() { "" } else { key_root_ident(bk) }
+    var steps = 0
+    var i = 0
+    while i < len(body) {
+        let st = match arena_get_stmt(a, body[i]) { Some(v) => v, None => { return None } }
+        if !st.kind.match(syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard) { return None }
+        let ce = match arena_get_expr(a, st.expr) { Some(v) => v, None => { return None } }
+        if ce.kind.tag() != syntax.ExprKind.ExMethodCall.tag()
+            || ce.text != want_m || len(ce.args) != want_argc {
+            return None
+        }
+        let rk = match expr_arr_key(a, ce.lhs) { Some(k) => k, None => { return None } }
+        if want_argc == 1 {
+            if expr_mut_or_cnt(a, ce.args[0], arr_rt, true, fs, nio, hio)
+                || (!bk_rt.is_empty() && expr_mut_or_cnt(a, ce.args[0], bk_rt, true, fs, nio, hio)) {
+                return None
+            }
+        }
+        if rk == arr {
+            steps = v_inc(steps)
+        } else if env_key_overlaps(rk, arr) || (!bk.is_empty() && env_key_overlaps(rk, bk)) {
+            return None
+        }
+        i = v_inc(i)
+    }
+    if steps < 1 { return None }
+    Some(CountedLoopInfo {
+            ctr = "", arr, lim = bk, inclusive = inc,
+            lim_hi = VERIFY_I64_MAX, is_const_lim = bk.is_empty(), is_twoptr_dec = !is_push
+    })
 }

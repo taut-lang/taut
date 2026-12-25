@@ -6,7 +6,7 @@ import std.text
 import taut_compiler.syntax
 
 impl L0Env {
-    pub pure fn check_rel_diff_pair_ne(self, dp DiffPair) Option[AtomicCheckRes] {
+    pure fn check_rel_diff_pair_ne(self, dp DiffPair) Option[AtomicCheckRes] {
         let lt_ok = match v_checked_sub(-1, dp.offset) {
             Some(r) => match self.best_local_or_rel_le(dp.lhs, dp.rhs) {
                 Some(a) => a <= r
@@ -33,7 +33,7 @@ impl L0Env {
 // ============================================================================
 
 impl L0Env {
-    pub pure fn record_elem_order_witness(inout self, arr_a Text, arr_b Text, idx_var Text, op_tag UInt8) {
+    pure fn record_elem_order_witness(inout self, arr_a Text, arr_b Text, idx_var Text, op_tag UInt8) {
         self.add_elem_ne_witness(arr_a, arr_b, idx_var)
         if op_tag == syntax.BinOpKind.BinLt.tag() {
             self.add_rel_le(l_alias_key(arr_a, idx_var), l_alias_key(arr_b, idx_var), -1)
@@ -56,7 +56,7 @@ pure fn is_bool_pair_ident(env L0Env, nm Text) Bool {
 }
 
 /// Refines container view conditions AND immutable boolean equality/disequality (`a_neg == b_neg`, `a_neg != b_neg`).
-pub pure fn refine_container_and_bool_eq_cond(
+pure fn refine_container_and_bool_eq_cond(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
@@ -274,7 +274,7 @@ pure fn env_has_lex_diff_witness(env L0Env, arr_a Text, arr_b Text, want_lt Bool
 }
 
 /// Verifies MSB-first lexicographic `ExExists` predicates and boolean equality/disequality facts.
-pub pure fn verify_lex_exists_and_bool_eq_pred(
+pure fn verify_lex_exists_and_bool_eq_pred(
     arena syntax.AstArena,
     eid syntax.ExprId,
     polarity Bool,
@@ -383,43 +383,60 @@ pub pure fn verify_lex_exists_and_bool_eq_pred(
     }
     if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
         && en.bin_op.match(syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe) {
-        let ln = match arena_get_expr(arena, en.lhs) { Some(n) => n, None => { return None } }
-        let rn = match arena_get_expr(arena, en.rhs) { Some(n) => n, None => { return None } }
-        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.kind.tag() == syntax.ExprKind.ExIdent.tag()
-            && !env.is_mutated(ln.text) && !env.is_mutated(rn.text) {
-            let want_eq = if polarity {
-                en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
-            } else {
-                en.bin_op.tag() == syntax.BinOpKind.BinNe.tag()
-            }
-            let pk = bool_pair_fact_key(ln.text, rn.text)
-            match env.get_bool_fact(pk) {
-                Some(eq_val) => {
-                    return Some(if eq_val == want_eq {
-                            AtomicCheckRes.proved(ProofTier.TierL0Interval, "boolean equality path fact holds", false)
-                        } else {
-                            AtomicCheckRes.refuted("boolean equality path fact contradicts contract")
-                    })
+        let lk_opt = match arena_get_expr(arena, en.lhs) {
+            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { Some(ln.text) }
+            else if ln.kind.tag() == syntax.ExprKind.ExField.tag() { expr_arr_key(arena, en.lhs) }
+            else { None }
+            None => None
+        }
+        let rk_opt = match arena_get_expr(arena, en.rhs) {
+            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { Some(rn.text) }
+            else if rn.kind.tag() == syntax.ExprKind.ExField.tag() { expr_arr_key(arena, en.rhs) }
+            else { None }
+            None => None
+        }
+        match (lk_opt, rk_opt) {
+            (Some(lk), Some(rk)) => if !lk.is_empty() && !rk.is_empty()
+                && !env.is_mutated(lk) && !env.is_mutated(rk) {
+                let want_eq = if polarity {
+                    en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+                } else {
+                    en.bin_op.tag() == syntax.BinOpKind.BinNe.tag()
                 }
-                None => {}
-            }
-            match resolve_bool_ident_via_pairs(env, ln.text) {
-                Some(lv) => match resolve_bool_ident_via_pairs(env, rn.text) {
-                    Some(rv) => {
-                        return Some(if (lv == rv) == want_eq {
+                let pk = bool_pair_fact_key(lk, rk)
+                match env.get_bool_fact(pk) {
+                    Some(eq_val) => {
+                        return Some(if eq_val == want_eq {
                                 AtomicCheckRes.proved(
                                     ProofTier.TierL0Interval,
-                                    "known boolean values prove eq/ne",
+                                    "boolean equality path fact holds",
                                     false
                                 )
                             } else {
-                                AtomicCheckRes.refuted("known boolean values refute eq/ne")
+                                AtomicCheckRes.refuted("boolean equality path fact contradicts contract")
                         })
                     }
                     None => {}
                 }
-                None => {}
+                match resolve_bool_ident_via_pairs(env, lk) {
+                    Some(lv) => match resolve_bool_ident_via_pairs(env, rk) {
+                        Some(rv) => {
+                            return Some(if (lv == rv) == want_eq {
+                                    AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "known boolean values prove eq/ne",
+                                        false
+                                    )
+                                } else {
+                                    AtomicCheckRes.refuted("known boolean values refute eq/ne")
+                            })
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
             }
+            _ => {}
         }
     }
     None
@@ -455,7 +472,7 @@ pure fn expr_is_ident_pair_eq(arena syntax.AstArena, eid syntax.ExprId, a Text, 
 }
 
 /// Checks `(result == 0) == ((len(al) == 0 && len(bl) == 0) || (an == bn && len(al) == len(bl) && forall k in 0..len(al) { al[k] == bl[k] }))`.
-pub pure fn expr_is_zero_iff_signed_seq_eq(
+pure fn expr_is_zero_iff_signed_seq_eq(
     arena syntax.AstArena,
     cid syntax.ExprId,
     an Text,
@@ -551,7 +568,7 @@ pure fn expr_is_lex_mag_order(arena syntax.AstArena, eid syntax.ExprId, al Text,
 }
 
 /// Checks canonical signed-lexicographic strict-order `ensures (result < 0) == ...` on 4-arg pure comparator.
-pub pure fn expr_is_lt_iff_signed_seq_lex(
+pure fn expr_is_lt_iff_signed_seq_lex(
     arena syntax.AstArena,
     cid syntax.ExprId,
     an Text,
@@ -625,7 +642,7 @@ pub pure fn expr_is_lt_iff_signed_seq_lex(
 
 /// Checks whether `cmp_md` returns a call `f(p0.neg, p0.limbs, p1.neg, p1.limbs)` to a verified
 /// pure signed-lexicographic total-order comparator `f`.
-pub pure fn cmp_body_is_verified_signed_lex_call(
+pure fn cmp_body_is_verified_signed_lex_call(
     arena syntax.AstArena,
     cmp_md syntax.DeclNode,
     types TypeTable,

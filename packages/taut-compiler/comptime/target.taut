@@ -33,7 +33,9 @@ impl ComptimeTarget {
         }
     }
 
-    pure fn make64(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget {
+    pure fn make64(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget
+        ensures result.ptr_bytes == 8 && result.pointer_width == 64
+    {
         ComptimeTarget {
             triple = triple
             arch = arch
@@ -45,7 +47,9 @@ impl ComptimeTarget {
         }
     }
 
-    pure fn make32(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget {
+    pure fn make32(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget
+        ensures result.ptr_bytes == 4 && result.pointer_width == 32
+    {
         ComptimeTarget {
             triple = triple
             arch = arch
@@ -58,7 +62,9 @@ impl ComptimeTarget {
     }
 
     /// Parses and validates an explicit target triple or short profile name fail-closed (`E0900`).
-    pub pure fn parse(raw Text) Result[ComptimeTarget, ComptimeError] {
+    pub pure fn parse(raw Text) Result[ComptimeTarget, ComptimeError]
+        ensures match result { Ok(t) => t.ptr_bytes == 4 || t.ptr_bytes == 8, Err(_) => true }
+    {
         let norm = ct_ascii_to_lower(raw.trim())
         if norm.is_empty() {
             return Err(ComptimeError.eval_err("empty comptime target triple is not allowed", syntax.Span.zero()))
@@ -144,16 +150,16 @@ impl ComptimeTarget {
         self.ptr_bytes == 4
     }
 
-    pub pure fn is_ptr64(self) Bool {
+    pure fn is_ptr64(self) Bool {
         self.ptr_bytes == 8
     }
 
-    pub pure fn is_unix(self) Bool {
+    pure fn is_unix(self) Bool {
         self.os == "macos" || self.os == "linux"
     }
 
     /// Boxes this target profile as a compile-time `TargetProfile` record (`target_info()`).
-    pub pure fn box_into_heap(self, inout heap CtHeap) CtValId {
+    pure fn box_into_heap(self, inout heap CtHeap) CtValId {
         let v_triple = heap.alloc_text(self.triple)
         let v_arch = heap.alloc_text(self.arch)
         let v_os = heap.alloc_text(self.os)
@@ -343,11 +349,16 @@ impl ComptimeTarget {
     }
 
     /// Returns `true` iff every `@target(...)` / `@cfg(...)` attribute on an item matches `self`.
-    pub pure fn matches_attrs(
+    pure fn matches_attrs(
         self,
         arena syntax.AstArena,
         attrs List[syntax.AttrNode]
-    ) Result[Bool, ComptimeError] {
+    ) Result[Bool, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => len(attrs) > 0 }
+    {
+        if len(attrs) == 0 {
+            return Ok(true)
+        }
         var ai = 0
         while ai < len(attrs) {
             let a = attrs[ai]
@@ -372,7 +383,9 @@ impl ComptimeTarget {
 
 /// Computes target-width scalar/pointer `(size_bytes, align_bytes)` for `ty_name`
 /// (`ptr_bytes == 4` on 32-bit MCU/Wasm32 targets, `ptr_bytes == 8` on 64-bit targets).
-pub pure fn target_scalar_size_align(ty_name Text, ptr_bytes Int) (Int, Int) {
+pure fn target_scalar_size_align(ty_name Text, ptr_bytes Int) (Int, Int)
+    ensures result.0 >= 0 && result.1 >= 1
+{
     let pw = if ptr_bytes == 4 { 4 } else { 8 }
     let (head, _) = split_generic_type_parts(ty_name)
     match head {
@@ -385,13 +398,15 @@ pub pure fn target_scalar_size_align(ty_name Text, ptr_bytes Int) (Int, Int) {
     }
 }
 
-/// Filters `@target(...)` / `@cfg(...)`-gated declarations, methods, record/union fields,
-/// and enum variants against `target` prior to Stage-1 indexing (`D-03`, `D-35`).
-pub pure fn filter_module_target_decls(
+pure fn filter_module_target_decls_depth(
     inout arena syntax.AstArena,
     decls List[syntax.DeclId],
-    target ComptimeTarget
+    target ComptimeTarget,
+    depth Int
 ) Result[List[syntax.DeclId], ComptimeError] {
+    if depth > 32 {
+        return Err(ComptimeError.budget_exceeded("target decl filter depth exceeded", syntax.Span.zero()))
+    }
     var kept List[syntax.DeclId] = []
     var di = 0
     while di < len(decls) {
@@ -402,7 +417,7 @@ pub pure fn filter_module_target_decls(
             if target.matches_attrs(arena, d.attrs)? {
                 var nd = d
                 if len(d.methods) > 0 {
-                    nd.methods = filter_module_target_decls(arena, d.methods, target)?
+                    nd.methods = filter_module_target_decls_depth(arena, d.methods, target, ct_step_inc(depth))?
                 }
                 if len(d.fields) > 0 {
                     var nf List[syntax.FieldNode] = []
@@ -437,9 +452,30 @@ pub pure fn filter_module_target_decls(
     Ok(kept)
 }
 
+/// Filters `@target(...)` / `@cfg(...)`-gated declarations, methods, record/union fields,
+/// and enum variants against `target` prior to Stage-1 indexing (`D-03`, `D-35`).
+pure fn filter_module_target_decls(
+    inout arena syntax.AstArena,
+    decls List[syntax.DeclId],
+    target ComptimeTarget
+) Result[List[syntax.DeclId], ComptimeError]
+    ensures match result { Ok(_) => true, Err(_) => len(decls) > 0 }
+{
+    if len(decls) == 0 {
+        Ok([])
+    } else {
+        match filter_module_target_decls_depth(arena, decls, target, 0) {
+            Ok(v) => Ok(v)
+            Err(e) => Err(e)
+        }
+    }
+}
+
 /// Fail-closed `@embed("<rel_path>")` relative path safety validator:
 /// rejects empty, absolute (`/`, `\`, `C:`), backslash, control bytes, empty `//`, and `..` traversal!
-pub pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, ComptimeError] {
+pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, ComptimeError]
+    ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+{
     let n = raw.len()
     if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") {
         return Err(
@@ -510,10 +546,15 @@ pub pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, Compt
 }
 
 /// Validates every `@embed(...)` / `@embed_file(...)` attribute in a module fail-closed during comptime expansion.
-pub pure fn validate_module_embed_attrs(
+pure fn validate_module_embed_attrs(
     arena syntax.AstArena,
     decls List[syntax.DeclId]
-) Result[Bool, ComptimeError] {
+) Result[Bool, ComptimeError]
+    ensures match result { Ok(_) => true, Err(_) => len(decls) > 0 }
+{
+    if len(decls) == 0 {
+        return Ok(true)
+    }
     var di = 0
     while di < len(decls) {
         let did = decls[di]
@@ -566,11 +607,9 @@ pub pure fn validate_module_embed_attrs(
     Ok(true)
 }
 
-/// Formats a reflection receiver expression (`T`, `pkg.T`, `Ptr[UInt8]`, `MutPtr[UInt64]`, `a.Box[Int]`)
-/// into its canonical type name string for `.type.*` evaluation & folding.
-pub pure fn expr_type_reflection_name(arena syntax.AstArena, eid syntax.ExprId) Text {
+pure fn expr_type_reflection_name_depth(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
     let idx = eid.raw() - 1
-    if !eid.is_some() || idx < 0 || idx >= len(arena.exprs) {
+    if depth > 64 || !eid.is_some() || idx < 0 || idx >= len(arena.exprs) {
         return ""
     }
     let e = arena.exprs[idx]
@@ -578,13 +617,13 @@ pub pure fn expr_type_reflection_name(arena syntax.AstArena, eid syntax.ExprId) 
         if len(e.generic_args) > 0 || len(e.type_args) > 0 || !e.raw_body.is_empty() {
             let b = text.TextBuilder.new()
             b.push(e.text)
-            ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, 0)
+            ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, ct_step_inc(depth))
             return b.finish()
         }
         return e.text
     }
     if e.kind.tag() == syntax.ExprKind.ExField.tag() {
-        let base = expr_type_reflection_name(arena, e.lhs)
+        let base = expr_type_reflection_name_depth(arena, e.lhs, ct_step_inc(depth))
         if base.is_empty() {
             return ""
         }
@@ -593,19 +632,33 @@ pub pure fn expr_type_reflection_name(arena syntax.AstArena, eid syntax.ExprId) 
         b.push(".")
         b.push(e.text)
         if len(e.generic_args) > 0 || len(e.type_args) > 0 || !e.raw_body.is_empty() {
-            ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, 0)
+            ExpandFmt.fmt_type_args(arena, e.generic_args, e.type_args, e.raw_body, b, ct_step_inc(depth))
         }
         return b.finish()
     }
     ""
 }
 
+/// Formats a reflection receiver expression (`T`, `pkg.T`, `Ptr[UInt8]`, `MutPtr[UInt64]`, `a.Box[Int]`)
+/// into its canonical type name string for `.type.*` evaluation & folding.
+pure fn expr_type_reflection_name(arena syntax.AstArena, eid syntax.ExprId) Text {
+    expr_type_reflection_name_depth(arena, eid, 0)
+}
+
 impl ComptimeExpander {
     /// Expands a single `.taut` source string for an explicit target triple (e.g. `"riscv32imac"`,
     /// `"thumbv7em"`, `"wasm32"`, `"riscv64-none"`, `"aarch64-macos"`), failing closed on unknown targets.
-    pub pure fn expand_source_for_target(src Text, triple Text) Result[ExpansionResult, ComptimeError] {
+    pub pure fn expand_source_for_target(src Text, triple Text) Result[ExpansionResult, ComptimeError]
+        ensures match result { Ok(_) => triple.len() > 0, Err(_) => true }
+    {
+        if triple.len() == 0 {
+            return Err(ComptimeError.eval_err("empty comptime target triple is not allowed", syntax.Span.zero()))
+        }
         let target = ComptimeTarget.parse(triple)?
-        ComptimeExpander.expand_modules_for_target([ModuleSource.new("main", "main.taut", src)], target)
+        match ComptimeExpander.expand_modules_for_target([ModuleSource.new("main", "main.taut", src)], target) {
+            Ok(r) => Ok(r)
+            Err(e) => Err(e)
+        }
     }
 }
 
@@ -614,14 +667,19 @@ pub pure fn expand_program_to_source_for_target(
     src Text,
     triple Text,
     opts ExpandFormatOptions
-) Result[Text, ComptimeError] {
+) Result[Text, ComptimeError]
+    ensures match result { Ok(_) => triple.len() > 0, Err(_) => true }
+{
+    if triple.len() == 0 {
+        return Err(ComptimeError.eval_err("empty comptime target triple is not allowed", syntax.Span.zero()))
+    }
     let res = ComptimeExpander.expand_source_for_target(src, triple)?
     Ok(ExpandFmt.format_module(res, 0, opts))
 }
 
 /// Expands an already-parsed single `.taut` program directly (reusing `parsed.arena` with zero
 /// duplicate parse or full-arena clone) and formats valid re-parseable source.
-pub pure fn expand_parsed_to_source_for_target(
+pure fn expand_parsed_to_source_for_target(
     parsed syntax.ParseOutput,
     triple Text,
     opts ExpandFormatOptions
@@ -672,7 +730,20 @@ pub pure fn expand_or_keep_parsed_for_target(
     src Text,
     triple Text,
     opts ExpandFormatOptions
-) Result[(Bool, Text, syntax.ParseOutput), Text] {
+) Result[(Bool, Text, syntax.ParseOutput), Text]
+    ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+{
+    if src.len() == 0 {
+        return Ok((
+                false,
+                "",
+                syntax.ParseOutput {
+                    arena = syntax.AstArena.new()
+                    program = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+                    errors = []
+                }
+        ))
+    }
     let parsed = match syntax.Parser.parse_source(src) {
         Ok(p) => p
         Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
@@ -700,7 +771,12 @@ pub pure fn expand_modules_to_sources_for_target(
     sources List[ModuleSource],
     target ComptimeTarget,
     opts ExpandFormatOptions
-) Result[List[ExpandedModuleSource], ComptimeError] {
+) Result[List[ExpandedModuleSource], ComptimeError]
+    ensures match result { Ok(_) => true, Err(_) => len(sources) > 0 }
+{
+    if len(sources) == 0 {
+        return Ok([])
+    }
     let res = ComptimeExpander.expand_modules_for_target(sources, target)?
     var out List[ExpandedModuleSource] = []
     var i = 0

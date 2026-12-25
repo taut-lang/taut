@@ -20,7 +20,7 @@ import taut_verify_pure as tv
 
 pub const VERIFY_FINE_CACHE_SCHEMA Text = "taut-fn-verify-cache-v2"
 pub const PKG_TAUTMETA_CACHE_SCHEMA Text = "taut-pkg-tautmeta-v2"
-pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.0"
+pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.1"
 
 pub record FnModuleBinding {
     pub fn_name     Text
@@ -56,7 +56,7 @@ impl VerifyFineCacheStats {
         }
     }
 
-    pub pure fn merge_into(inout self, other VerifyFineCacheStats) {
+    pure fn merge_into(inout self, other VerifyFineCacheStats) {
         if other.is_target_dependent {
             self.is_target_dependent = true
             self.target_key = other.target_key
@@ -133,7 +133,7 @@ impl VerifyFineCache {
     }
 
     /// Collects per-function owning module names from a loaded multi-package `ProjectLoader` graph.
-    pub pure fn collect_fn_modules_from_project(proj loader.LoadedProject) List[FnModuleBinding] {
+    pure fn collect_fn_modules_from_project(proj loader.LoadedProject) List[FnModuleBinding] {
         var out List[FnModuleBinding] = []
         var oi = 0
         while oi < len(proj.topo_order) {
@@ -496,7 +496,7 @@ impl VerifyFineCache {
     }
 
     /// Strictly fail-closed deserializer for per-function cache entry.
-    pub pure fn parse_fn_entry_verified(
+    pure fn parse_fn_entry_verified(
         raw Text,
         expected_key Text,
         expected_target_key Text,

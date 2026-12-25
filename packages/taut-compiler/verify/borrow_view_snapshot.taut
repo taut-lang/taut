@@ -73,7 +73,7 @@ impl SpanSnapshotState {
         len(self.snaps) > 0 || len(self.byte_reads) > 0
     }
 
-    pub pure fn get_snap(self, view_key Text) Option[SpanSnapshotEntry] {
+    pure fn get_snap(self, view_key Text) Option[SpanSnapshotEntry] {
         var i = len(self.snaps)
         while i > 0 {
             let idx = v_dec(i)
@@ -85,7 +85,7 @@ impl SpanSnapshotState {
         None
     }
 
-    pub pure fn set_snap(inout self, entry SpanSnapshotEntry) {
+    pure fn set_snap(inout self, entry SpanSnapshotEntry) {
         var i = 0
         while i < len(self.snaps) {
             if self.snaps[i].view_key == entry.view_key {
@@ -97,7 +97,7 @@ impl SpanSnapshotState {
         self.snaps.push(entry)
     }
 
-    pub pure fn get_byte_read(self, var_name Text) Option[ByteReadAlias] {
+    pure fn get_byte_read(self, var_name Text) Option[ByteReadAlias] {
         var i = len(self.byte_reads)
         while i > 0 {
             let idx = v_dec(i)
@@ -109,7 +109,7 @@ impl SpanSnapshotState {
         None
     }
 
-    pub pure fn set_byte_read(inout self, alias ByteReadAlias) {
+    pure fn set_byte_read(inout self, alias ByteReadAlias) {
         var i = 0
         while i < len(self.byte_reads) {
             if self.byte_reads[i].var_name == alias.var_name {
@@ -122,7 +122,7 @@ impl SpanSnapshotState {
     }
 
     /// Atomically scrubs any span snapshot or byte-read alias invalidated by mutating `target`.
-    pub pure fn clear_for_key(inout self, target Text, own Bool, nested Bool) {
+    pure fn clear_for_key(inout self, target Text, own Bool, nested Bool) {
         if !self.has_any() {
             return
         }
@@ -160,7 +160,7 @@ impl SpanSnapshotState {
     }
 
     /// Sound join across two CFG branches: keeps only snapshots/byte-reads agreeing on both branches.
-    pub pure fn join(self, other SpanSnapshotState, mutated List[Text]) SpanSnapshotState {
+    pure fn join(self, other SpanSnapshotState, mutated List[Text]) SpanSnapshotState {
         if !self.has_any() || !other.has_any() {
             return SpanSnapshotState.new()
         }
@@ -202,7 +202,7 @@ impl SpanSnapshotState {
         SpanSnapshotState { snaps = out_s, byte_reads = out_b }
     }
 
-    pub pure fn commit_from_block(inout self, child SpanSnapshotState, locals List[Text], outer_muts List[Text]) {
+    pure fn commit_from_block(inout self, child SpanSnapshotState, locals List[Text], outer_muts List[Text]) {
         var i = 0
         while i < len(child.snaps) {
             let s = child.snaps[i]
@@ -280,7 +280,7 @@ pure fn eval_snap_len_interval(snap SpanSnapshotEntry, env L0Env) Interval {
 /// span-producing expression (inline such as `Span[UInt8].from_bytes(buf).slice(2, 6)` or
 /// a local `Span` binding such as `let full = Span[UInt8].from_bytes(buf); full.slice(s, e)`)
 /// is used as a method receiver.
-pub pure fn seed_inline_self_span_in_call_env(
+pure fn seed_inline_self_span_in_call_env(
     arena syntax.AstArena,
     self_eid syntax.ExprId,
     pnames List[Text],
@@ -358,6 +358,11 @@ pure fn snap_len_exact_owner_key(lin LinExpr) Option[Text] {
 
 /// Checks if `eid` refers to static receiver `Span` or `Span[...]` (optionally module-qualified `mem.Span`).
 pure fn expr_is_span_type_recv(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    expr_is_span_type_recv_d(arena, eid, 0)
+}
+
+pure fn expr_is_span_type_recv_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 16 || !eid.is_some() { return false }
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -367,7 +372,7 @@ pure fn expr_is_span_type_recv(arena syntax.AstArena, eid syntax.ExprId) Bool {
                 return en.text == "Span" || en.text == "MutSpan"
             }
             if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-                return expr_is_span_type_recv(arena, en.lhs)
+                return expr_is_span_type_recv_d(arena, en.lhs, v_inc(depth))
             }
             false
         }
@@ -376,7 +381,7 @@ pure fn expr_is_span_type_recv(arena syntax.AstArena, eid syntax.ExprId) Bool {
 }
 
 /// Resolves a verifier-only `SpanSnapshotEntry` for an expression `eid` in `env` (`depth <= 8`).
-pub pure fn resolve_span_snapshot_expr(
+pure fn resolve_span_snapshot_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -579,7 +584,7 @@ pub pure fn resolve_span_snapshot_expr(
 
 /// Resolves a canonical byte-read `(owner_key, byte_offset_lin)` from `s.get_byte(i)`,
 /// `buf.get(j)`, `bytes_get(buf, j)`, `buf[j]`, or a `ByteReadAlias` local variable.
-pub pure fn resolve_byte_read_snapshot(
+pure fn resolve_byte_read_snapshot(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env
@@ -646,7 +651,7 @@ pub pure fn resolve_byte_read_snapshot(
 
 impl L0Verifier {
     /// Seeds verifier-only `Span[UInt8]` interval snapshot and byte-read alias on `let`/`var` bindings.
-    pub pure fn seed_span_snapshot_binding(self, arena syntax.AstArena, name Text, eid syntax.ExprId, inout env L0Env) {
+    pure fn seed_span_snapshot_binding(self, arena syntax.AstArena, name Text, eid syntax.ExprId, inout env L0Env) {
         if name.is_empty() || !eid.is_some() {
             return
         }
@@ -749,7 +754,7 @@ impl L0Verifier {
     }
 
     /// Propagates verifier-only `Span[UInt8]` snapshot onto `"result"` before `ensures` checking.
-    pub pure fn snapshot_ret_span_snapshot(self, arena syntax.AstArena, ret syntax.ExprId, src L0Env, inout dst L0Env) {
+    pure fn snapshot_ret_span_snapshot(self, arena syntax.AstArena, ret syntax.ExprId, src L0Env, inout dst L0Env) {
         if !ret.is_some() {
             return
         }
@@ -784,7 +789,7 @@ impl L0Verifier {
 
     /// Soundly verifies `view.get_byte(i) == snapshot(owner)[offset + i]` (and rejects/fails closed
     /// on `view.get_byte(i) == owner[i]` when `offset > 0`!).
-    pub pure fn verify_span_snapshot_pred(
+    pure fn verify_span_snapshot_pred(
         self,
         arena syntax.AstArena,
         lhs syntax.ExprId,
@@ -1001,7 +1006,7 @@ impl L0Verifier {
     ///   (a) a local body frame proving `self.data` is untouched, OR
     ///   (b) a SHA-256-verified `.taut.sig` callee whose `ensures` explicitly preserves `self.data.len`
     ///       (and `self.data.ptr` for full byte-offset snapshot preservation).
-    pub pure fn save_span_cursor_snap_before_mut(
+    pure fn save_span_cursor_snap_before_mut(
         self,
         arena syntax.AstArena,
         owner_tn Text,
@@ -1041,7 +1046,7 @@ impl L0Verifier {
 
     /// Restores the preserved `SpanCursor.data` byte-interval snapshot / length and verified `reset()`
     /// postcondition (`self.pos == 0`) after `apply_method_self_frame_with_ensured_lens` invalidates cursor state.
-    pub pure fn restore_span_cursor_snap_after_mut(
+    pure fn restore_span_cursor_snap_after_mut(
         self,
         owner_tn Text,
         method_name Text,

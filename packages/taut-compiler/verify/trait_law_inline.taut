@@ -10,29 +10,29 @@ import taut_compiler.syntax
 // 1. Safe Flat-Arena Allocation Helpers (Zero Law-of-Exclusivity Violations)
 // ============================================================================
 
-pub pure fn alloc_expr_stmt(inout arena syntax.AstArena, expr_id syntax.ExprId, sp syntax.Span) syntax.StmtId {
+pure fn alloc_expr_stmt(inout arena syntax.AstArena, expr_id syntax.ExprId, sp syntax.Span) syntax.StmtId {
     let nid = arena.alloc_node_id()
     var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StExpr, "", sp)
     sn.expr = expr_id
     arena.alloc_stmt(sn)
 }
 
-pub pure fn alloc_ident_expr(inout arena syntax.AstArena, name Text, sp syntax.Span) syntax.ExprId {
+pure fn alloc_ident_expr(inout arena syntax.AstArena, name Text, sp syntax.Span) syntax.ExprId {
     let nid = arena.alloc_node_id()
     arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExIdent, name, sp))
 }
 
-pub pure fn alloc_int_expr(inout arena syntax.AstArena, lit Text, sp syntax.Span) syntax.ExprId {
+pure fn alloc_int_expr(inout arena syntax.AstArena, lit Text, sp syntax.Span) syntax.ExprId {
     let nid = arena.alloc_node_id()
     arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, lit, sp))
 }
 
-pub pure fn alloc_bool_expr(inout arena syntax.AstArena, val Bool, sp syntax.Span) syntax.ExprId {
+pure fn alloc_bool_expr(inout arena syntax.AstArena, val Bool, sp syntax.Span) syntax.ExprId {
     let nid = arena.alloc_node_id()
     arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExBool, if val { "true" } else { "false" }, sp))
 }
 
-pub pure fn alloc_bin_expr(
+pure fn alloc_bin_expr(
     inout arena syntax.AstArena,
     op syntax.BinOpKind,
     sym Text,
@@ -48,7 +48,7 @@ pub pure fn alloc_bin_expr(
     arena.alloc_expr(n)
 }
 
-pub pure fn alloc_method_call_expr(
+pure fn alloc_method_call_expr(
     inout arena syntax.AstArena,
     recv syntax.ExprId,
     mname Text,
@@ -110,7 +110,7 @@ pure fn clone_stmt_list_subst_exprs(
 }
 
 /// Clones `eid` into `arena`, substituting free identifiers in `from_names` with freshly cloned `to_exprs`.
-pub pure fn clone_expr_subst_exprs(
+pure fn clone_expr_subst_exprs(
     inout arena syntax.AstArena,
     eid syntax.ExprId,
     from_names List[Text],
@@ -239,7 +239,7 @@ pub pure fn clone_expr_subst_exprs(
     arena.alloc_expr(cp)
 }
 
-pub pure fn clone_stmt_subst_exprs(
+pure fn clone_stmt_subst_exprs(
     inout arena syntax.AstArena,
     sid syntax.StmtId,
     from_names List[Text],
@@ -307,7 +307,7 @@ pub pure fn clone_stmt_subst_exprs(
 
 /// Normalizes a pure statement list (`let`, early `if cond { return e }`, trailing expr/return)
 /// into a single pure AST expression for sound beta-reduction during `@verify.law` checking.
-pub pure fn normalize_pure_body_to_expr(
+pure fn normalize_pure_body_to_expr(
     inout arena syntax.AstArena,
     stmts List[syntax.StmtId],
     start_idx Int,
@@ -507,7 +507,7 @@ pure fn project_record_field_in_law(
 
 /// Bottom-up inlines concrete `impl Trait for target_ty` methods, reduces record projections,
 /// and expands record structural equality inside a `@verify.law` expression (0 `_ =>` wildcards!).
-pub pure fn inline_impl_methods_for_law(
+pure fn inline_impl_methods_for_law(
     inout arena syntax.AstArena,
     prog syntax.ProgramNode,
     reg TraitLawRegistry,
@@ -806,7 +806,7 @@ pub pure fn inline_impl_methods_for_law(
 }
 
 /// Finds an innermost `ExIf(cond, then, else)` (whose `cond` contains no nested `ExIf`) for path-splitting.
-pub pure fn find_innermost_if_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[syntax.ExprId] {
+pure fn find_innermost_if_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[syntax.ExprId] {
     if depth > 20 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
     let d1 = v_inc(depth)
@@ -858,7 +858,7 @@ pub pure fn find_innermost_if_expr(arena syntax.AstArena, eid syntax.ExprId, dep
 }
 
 /// Replaces every `ExIf` whose `cond` structurally equals `target_cond` with its `then` (`take_then=true`) or `else` branch.
-pub pure fn collapse_if_cond_in_expr(
+pure fn collapse_if_cond_in_expr(
     inout arena syntax.AstArena,
     eid syntax.ExprId,
     target_cond syntax.ExprId,

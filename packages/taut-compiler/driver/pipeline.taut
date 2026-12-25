@@ -88,7 +88,7 @@ impl CompilerPipeline {
 
     /// Maps full target triples (e.g. `riscv32imac`, `thumbv7em-none-eabihf`, `xtensa-esp32`)
     /// onto Kova's canonical backend target names (`riscv32`, `thumbv7em`, `xtensa`, `wasm32`, etc.).
-    pub pure fn normalize_kova_target(raw Text) Text {
+    pure fn normalize_kova_target(raw Text) Text {
         let trimmed = raw.trim()
         match ct.ComptimeTarget.parse(trimmed) {
             Ok(t) => {
@@ -141,7 +141,9 @@ impl CompilerPipeline {
     }
 
     /// Converts a `VerifyReport` into a `CheckSummary`.
-    pub pure fn summary_from_report(rep taut_verify_pure.VerifyReport) CheckSummary {
+    pure fn summary_from_report(rep taut_verify_pure.VerifyReport) CheckSummary
+        ensures !result.ok || len(result.messages) == 0
+    {
         var msgs List[Text] = []
         var i = 0
         while i < len(rep.diagnostics) {
@@ -155,24 +157,42 @@ impl CompilerPipeline {
         let cr = if rep.clauses_refuted < 0 { 0 } else { rep.clauses_refuted }
         let cu = if rep.clauses_unsupported < 0 { 0 } else { rep.clauses_unsupported }
         let strict_ok = rep.ok && rep.all_clauses_proved() && len(msgs) == 0
-        CheckSummary {
-            ok = strict_ok
-            files_checked = 1
-            modules_loaded = 1
-            l0_proofs = ProofTotal.from(l0p)
-            farkas_certified = ProofTotal.from(fp)
-            bv_certified = ProofTotal.from(bvp)
-            clauses_proved = ProofTotal.from(cp)
-            clauses_refuted = DiagTotal.from(cr)
-            clauses_unsupported = DiagTotal.from(cu)
-            diag_count = DiagTotal.from(len(msgs))
-            messages = msgs
-            json_body = taut_verify_pure.PureVerifier.format_json(rep)
+        let jbody = taut_verify_pure.PureVerifier.format_json(rep)
+        if len(msgs) == 0 {
+            CheckSummary {
+                ok = strict_ok
+                files_checked = 1
+                modules_loaded = 1
+                l0_proofs = ProofTotal.from(l0p)
+                farkas_certified = ProofTotal.from(fp)
+                bv_certified = ProofTotal.from(bvp)
+                clauses_proved = ProofTotal.from(cp)
+                clauses_refuted = DiagTotal.from(cr)
+                clauses_unsupported = DiagTotal.from(cu)
+                diag_count = DiagTotal.from(0)
+                messages = msgs
+                json_body = jbody
+            }
+        } else {
+            CheckSummary {
+                ok = false
+                files_checked = 1
+                modules_loaded = 1
+                l0_proofs = ProofTotal.from(l0p)
+                farkas_certified = ProofTotal.from(fp)
+                bv_certified = ProofTotal.from(bvp)
+                clauses_proved = ProofTotal.from(cp)
+                clauses_refuted = DiagTotal.from(cr)
+                clauses_unsupported = DiagTotal.from(cu)
+                diag_count = DiagTotal.from(len(msgs))
+                messages = msgs
+                json_body = jbody
+            }
         }
     }
 
     /// Builds `taut_verify_pure.VerifyOptions` from driver `CompileOptions` (propagating `--max-z3-per-fn` & target width).
-    pub pure fn verify_options(opts CompileOptions) taut_verify_pure.VerifyOptions {
+    pure fn verify_options(opts CompileOptions) taut_verify_pure.VerifyOptions {
         let base = if opts.strict_overflow {
             taut_verify_pure.VerifyOptions.strict()
         } else {
@@ -182,7 +202,7 @@ impl CompilerPipeline {
         base.with_max_z3_per_fn(opts.max_z3_per_fn).with_ptr_width_bits(ptr_bits)
     }
 
-    pub pure fn verify_options_with_embeds(
+    pure fn verify_options_with_embeds(
         opts CompileOptions,
         embeds List[mir.MirEmbedBlob]
     ) taut_verify_pure.VerifyOptions {
@@ -191,12 +211,12 @@ impl CompilerPipeline {
 
     /// Runs Pure-Taut `comptime` / macro / `@derive_impl` / `.type` expansion and returns BOTH
     /// the expanded source and its `syntax.ParseOutput` (parsing ONCE on the zero-comptime fast path!).
-    pub pure fn expand_source_to_parsed(mod_name Text, src Text) Result[(Text, syntax.ParseOutput), Text] {
+    pure fn expand_source_to_parsed(mod_name Text, src Text) Result[(Text, syntax.ParseOutput), Text] {
         CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, "")
     }
 
     /// Target-aware comptime/macro/`@target` expansion (`D-03`, `D-35`, 32-bit MCU/Wasm32 `USize`/`Ptr` layouts).
-    pub pure fn expand_source_to_parsed_for_target(
+    pure fn expand_source_to_parsed_for_target(
         mod_name Text,
         src Text,
         target_triple Text
@@ -300,30 +320,10 @@ impl CompilerPipeline {
         }
     }
 
-    /// Extracts the canonical `Exxxx` diagnostic code from `error[Exxxx]` (falling back to `fallback`).
-    pub pure fn extract_diag_code(msg Text, fallback Text) Text {
-        match msg.find("error[") {
-            Some(pos) => {
-                let start = pos + 6
-                if start < msg.len() {
-                    let rest = msg[start..msg.len()]
-                    match rest.find("]") {
-                        Some(end_off) => {
-                            if end_off > 0 && end_off <= 16 {
-                                return rest[0..end_off]
-                            }
-                        }
-                        None => {}
-                    }
-                }
-                fallback
-            }
-            None => fallback
-        }
-    }
-
     /// Formats a `CheckSummary` for a fail-closed comptime / parse / loader error (`E0900`–`E0909`, `E0100`–`E0102`).
-    pure fn check_summary_from_comptime_err(msg Text) CheckSummary {
+    pure fn check_summary_from_comptime_err(msg Text) CheckSummary
+        ensures !result.ok && len(result.messages) == 1
+    {
         let code_str = CompilerPipeline.extract_diag_code(msg, "E0900")
         let diag_obj = json.JsonValue.object()
         .set("code", json.JStr(code_str))
@@ -350,7 +350,9 @@ impl CompilerPipeline {
 
     /// Expands comptime/macros (`D-03`) and checks a single source string through
     /// `taut_verify_pure` (single parse on zero-comptime fast path).
-    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary {
+    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary
+        ensures !result.ok || len(result.messages) == 0
+    {
         let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed("input.taut", src) {
             Ok(v) => v
             Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e) }
@@ -667,7 +669,7 @@ impl CompilerPipeline {
 
     /// Translates full `VerifiedHir` (all expr types, resolved calls/methods, and verified proved-safe
     /// sites) into a single-source-of-truth `MirLowerConfig` (`IR-1D`, fail-closed on `ExprId(0)`).
-    pub pure fn build_mir_lower_config(hir taut_verify_pure.VerifiedHir, ptr_bits Int) mir.MirLowerConfig {
+    pure fn build_mir_lower_config(hir taut_verify_pure.VerifiedHir, ptr_bits Int) mir.MirLowerConfig {
         var hints List[mir.MirExprTypeHint] = []
         var i = 0
         while i < len(hir.expr_types) {
@@ -747,7 +749,7 @@ impl CompilerPipeline {
         CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, [], [])
     }
 
-    pub pure fn lower_parsed_with_hir_and_embeds(
+    pure fn lower_parsed_with_hir_and_embeds(
         mod_name Text,
         parsed syntax.ParseOutput,
         hir taut_verify_pure.VerifiedHir,
@@ -757,7 +759,7 @@ impl CompilerPipeline {
         CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])
     }
 
-    pub pure fn lower_parsed_with_hir_full(
+    pure fn lower_parsed_with_hir_full(
         mod_name Text,
         parsed syntax.ParseOutput,
         hir taut_verify_pure.VerifiedHir,

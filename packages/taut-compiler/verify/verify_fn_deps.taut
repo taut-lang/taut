@@ -46,11 +46,19 @@ pub record ProgramDepGraph {
 }
 
 impl ProgramDepGraph {
-    pub pure fn empty() ProgramDepGraph {
+    pub pure fn empty() ProgramDepGraph
+        ensures len(result.fn_metas) == 0 && len(result.type_metas) == 0
+    {
         ProgramDepGraph { fn_metas = [], type_metas = [] }
     }
 
-    pub pure fn find_fn(self, fn_name Text) Option[FnDepMeta] {
+    pub pure fn find_fn(self, fn_name Text) Option[FnDepMeta]
+        ensures match result {
+        Some(_) => len(self.fn_metas) > 0
+        None => true
+    }
+    {
+        if len(self.fn_metas) == 0 { return None }
         var i = 0
         while i < len(self.fn_metas) {
             if self.fn_metas[i].fn_name == fn_name {
@@ -61,7 +69,7 @@ impl ProgramDepGraph {
         None
     }
 
-    pub pure fn find_type(self, name Text) Option[TypeDefMeta] {
+    pure fn find_type(self, name Text) Option[TypeDefMeta] {
         var i = 0
         while i < len(self.type_metas) {
             if self.type_metas[i].name == name {
@@ -912,7 +920,10 @@ impl FnDepAnalyzer {
         parsed syntax.ParseOutput,
         src Text,
         frames List[FnFrameSummary]
-    ) ProgramDepGraph {
+    ) ProgramDepGraph
+        ensures len(parsed.program.decls) == 0 => len(result.fn_metas) == 0
+    {
+        if len(parsed.program.decls) == 0 { return ProgramDepGraph.empty() }
         let arena = parsed.arena
         let prog = parsed.program
 

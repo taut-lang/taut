@@ -103,7 +103,10 @@ impl ExpandFmt {
         None
     }
 
-    pure fn fmt_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int) {
+    pure fn fmt_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int, depth Int) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
         var i = 0
         while i < len(attrs) {
             let a = attrs[i]
@@ -122,7 +125,7 @@ impl ExpandFmt {
                         b.push(kn)
                         b.push(" = ")
                     }
-                    ExpandFmt.fmt_expr(arena, a.args[ai], b, indent, 0)
+                    ExpandFmt.fmt_expr(arena, a.args[ai], b, indent, ct_step_inc(depth))
                     ai = ct_step_inc(ai)
                 }
                 b.push(")")

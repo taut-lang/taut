@@ -54,7 +54,7 @@ impl ComptimeContext {
     /// alias's defining `(pkg_name, file_path)` on every hop (`R4 aliasCast`/`refine`/`recordLayout`),
     /// supporting generic aliases (`Positive[Int]` -> `Int where self > 0`) and failing closed with
     /// `E0900` on cycles (`cycleSize`) or `> 64` hops (`65size`)!
-    pub pure fn resolve_alias_chain_in_file_checked(
+    pure fn resolve_alias_chain_in_file_checked(
         self,
         start_pkg Text,
         start_file Text,
@@ -150,7 +150,7 @@ impl ComptimeContext {
 
     /// Builds strongly typed `AliasInfo` (including typed `refinement_ast` and constant bounds)
     /// for `type_alias_info(ty)` in the active file scope.
-    pub pure fn build_alias_info_checked(
+    pure fn build_alias_info_checked(
         inout self,
         raw_ty Text,
         sp syntax.Span
@@ -194,7 +194,7 @@ impl ComptimeContext {
         })
     }
 
-    pub pure fn resolve_alias_chain_checked(
+    pure fn resolve_alias_chain_checked(
         self,
         raw_name Text,
         unwrap_distinct Bool,
@@ -203,7 +203,7 @@ impl ComptimeContext {
         self.resolve_alias_chain_in_file_checked(self.active_pkg, self.active_file, raw_name, unwrap_distinct, sp)
     }
 
-    pub pure fn build_fn_info(self, entry IndexedDecl) FnInfo {
+    pure fn build_fn_info(self, entry IndexedDecl) FnInfo {
         let d = match self.get_decl(entry.decl_id) {
             Some(x) => x
             None => {
@@ -404,7 +404,7 @@ impl ComptimeContext {
         }
         match enum_opt {
             Some(ee) => {
-                match self.build_enum_type_info_entry(ee, sp)? {
+                match self.build_enum_type_info_entry_depth(ee, sp, ct_step_inc(depth))? {
                     Some(ti) => { return Ok((ti.size, ti.align)) }
                     None => {}
                 }
@@ -414,7 +414,7 @@ impl ComptimeContext {
         Ok(target_scalar_size_align(raw_ty, self.target.ptr_bytes))
     }
 
-    pub pure fn build_field_infos_in_file(
+    pure fn build_field_infos_in_file(
         inout self,
         fields List[syntax.FieldNode],
         owner_pkg Text,
@@ -432,6 +432,9 @@ impl ComptimeContext {
         sp syntax.Span,
         depth Int
     ) Result[List[FieldInfo], ComptimeError] {
+        if depth > 32 {
+            return Err(ComptimeError.eval_err("cyclic or too-deep field layout", sp))
+        }
         var out List[FieldInfo] = []
         var offset = 0
         var i = 0
@@ -445,7 +448,7 @@ impl ComptimeContext {
                 chain.owner_file,
                 bty,
                 f.span,
-                depth
+                ct_step_inc(depth)
             )?
             if al > 1 && offset % al != 0 {
                 let pad = al - (offset % al)
@@ -498,7 +501,7 @@ impl ComptimeContext {
         Ok(out)
     }
 
-    pub pure fn build_record_type_info_entry(
+    pure fn build_record_type_info_entry(
         inout self,
         re IndexedDecl,
         sp syntax.Span
@@ -517,7 +520,13 @@ impl ComptimeContext {
         }
         match self.get_decl(re.decl_id) {
             Some(d) => {
-                let finfos = self.build_field_infos_in_file_depth(d.fields, re.pkg_name, re.file_path, sp, depth)?
+                let finfos = self.build_field_infos_in_file_depth(
+                    d.fields,
+                    re.pkg_name,
+                    re.file_path,
+                    sp,
+                    ct_step_inc(depth)
+                )?
                 var sz = 0
                 var max_al = 1
                 var fi = 0
@@ -563,11 +572,23 @@ impl ComptimeContext {
         }
     }
 
-    pub pure fn build_enum_type_info_entry(
+    pure fn build_enum_type_info_entry(
         inout self,
         ee IndexedDecl,
         sp syntax.Span
     ) Result[Option[TypeInfo], ComptimeError] {
+        self.build_enum_type_info_entry_depth(ee, sp, 0)
+    }
+
+    pure fn build_enum_type_info_entry_depth(
+        inout self,
+        ee IndexedDecl,
+        sp syntax.Span,
+        depth Int
+    ) Result[Option[TypeInfo], ComptimeError] {
+        if depth > 32 {
+            return Err(ComptimeError.eval_err("cyclic enum layout for `" ++ ee.name ++ "`", sp))
+        }
         match self.get_decl(ee.decl_id) {
             Some(d) => {
                 var vinfos List[VariantInfo] = []
@@ -592,7 +613,13 @@ impl ComptimeContext {
                         ptypes.push(self.type_to_str(v.payload[pi]))
                         pi = ct_step_inc(pi)
                     }
-                    let vfields = self.build_field_infos_in_file(v.fields, ee.pkg_name, ee.file_path, sp)?
+                    let vfields = self.build_field_infos_in_file_depth(
+                        v.fields,
+                        ee.pkg_name,
+                        ee.file_path,
+                        sp,
+                        ct_step_inc(depth)
+                    )?
                     vinfos.push(VariantInfo {
                             name = v.name
                             index = vi
@@ -792,7 +819,7 @@ impl ComptimeContext {
         })
     }
 
-    pub pure fn build_type_info_checked(inout self, raw_name Text, sp syntax.Span) Result[TypeInfo, ComptimeError] {
+    pure fn build_type_info_checked(inout self, raw_name Text, sp syntax.Span) Result[TypeInfo, ComptimeError] {
         // Unwrap transparent type aliases in their defining file scope & fail closed on cycles / >64 hops (`R4`/`R5-5`)!
         let chain = self.resolve_alias_chain_checked(raw_name, false, sp)?
         // Handle nominal `type Name = Base` declarations (`is_distinct == true`), preserving nominal `.name`
@@ -844,13 +871,14 @@ impl ComptimeContext {
         self.build_resolved_chain_type_info(chain, raw_name, sp)
     }
 
-    pub pure fn records_with_attr(inout self, target Text) List[TypeInfo] {
+    pure fn records_with_attr(inout self, target Text) List[TypeInfo] {
         let resolved = self.resolve_attr_target(target)
         let strict_canon = resolved.contains(".")
+        let recs = self.record_decls
         var out List[TypeInfo] = []
         var i = 0
-        while i < len(self.record_decls) {
-            let rec_e = self.record_decls[i]
+        while i < len(recs) {
+            let rec_e = recs[i]
             match self.build_record_type_info_entry(rec_e, syntax.Span.zero()) {
                 Ok(Some(ti)) => {
                     if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
@@ -864,13 +892,14 @@ impl ComptimeContext {
         out
     }
 
-    pub pure fn enums_with_attr(inout self, target Text) List[TypeInfo] {
+    pure fn enums_with_attr(inout self, target Text) List[TypeInfo] {
         let resolved = self.resolve_attr_target(target)
         let strict_canon = resolved.contains(".")
+        let enums = self.enum_decls
         var out List[TypeInfo] = []
         var i = 0
-        while i < len(self.enum_decls) {
-            let enum_e = self.enum_decls[i]
+        while i < len(enums) {
+            let enum_e = enums[i]
             match self.build_enum_type_info_entry(enum_e, syntax.Span.zero()) {
                 Ok(Some(ti)) => {
                     if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {

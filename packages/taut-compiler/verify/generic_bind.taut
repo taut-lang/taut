@@ -37,7 +37,7 @@ impl GenericSubst {
         GenericSubst { entries = [] }
     }
 
-    pub pure fn find(self, name Text) Option[GenericSubstEntry] {
+    pure fn find(self, name Text) Option[GenericSubstEntry] {
         var i = 0
         while i < len(self.entries) {
             if self.entries[i].name == name {
@@ -48,7 +48,7 @@ impl GenericSubst {
         None
     }
 
-    pub pure fn set(inout self, name Text, kind syntax.ParamKind, canon_key Text, ty_id SemTypeId) {
+    pure fn set(inout self, name Text, kind syntax.ParamKind, canon_key Text, ty_id SemTypeId) {
         var i = 0
         while i < len(self.entries) {
             if self.entries[i].name == name {
@@ -72,7 +72,7 @@ impl GenericSubst {
 }
 
 /// Strips `[...]` generic suffix from a canonical instantiated type name (`"Matrix[3, 4, Float32]"` -> `"Matrix"`).
-pub pure fn strip_generic_inst_args(name Text) Text {
+pure fn strip_generic_inst_args(name Text) Text {
     match name.find("[") {
         Some(pos) => if pos > 0 { name.slice(0, pos) } else { name }
         None => name
@@ -80,7 +80,7 @@ pub pure fn strip_generic_inst_args(name Text) Text {
 }
 
 /// Splits top-level comma-separated arguments inside `Name[arg0, arg1, ...]`, returning `[]` if non-generic.
-pub pure fn split_canonical_generic_args(canon_name Text) List[Text] {
+pure fn split_canonical_generic_args(canon_name Text) List[Text] {
     var out List[Text] = []
     let open = match canon_name.find("[") {
         Some(p) => p
@@ -123,7 +123,7 @@ pub pure fn split_canonical_generic_args(canon_name Text) List[Text] {
 
 /// Collects all free identifier names referenced inside `eid` (exhaustive over all 42 `ExprKind`
 /// variants, 0 `_ =>` wildcards) for declaration-site default non-circularity checking.
-pub pure fn collect_default_expr_idents(
+pure fn collect_default_expr_idents(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out List[Text],
@@ -220,7 +220,7 @@ pure fn collect_default_stmts_idents(
 
 /// Checks whether a default expression at formal parameter index `pi` illegally references
 /// itself (`pj == pi`) or a later parameter (`pj > pi`). Returns `Some(bad_name)` if circular.
-pub pure fn find_circular_param_default_ref(
+pure fn find_circular_param_default_ref(
     arena syntax.AstArena,
     params List[syntax.ParamNode],
     pi Int,
@@ -273,7 +273,7 @@ pure fn collect_type_id_names(arena syntax.AstArena, tid syntax.TypeId, inout ou
 
 impl TypeTable {
     /// Registers a generic type declaration (`record`, `enum`, `type`/`alias`) for canonical instantiation.
-    pub pure fn register_generic_decl(
+    pure fn register_generic_decl(
         inout self,
         name Text,
         kind TyKind,
@@ -301,7 +301,7 @@ impl TypeTable {
         })
     }
 
-    pub pure fn find_generic_decl(self, name Text) Option[GenericDeclEntry] {
+    pure fn find_generic_decl(self, name Text) Option[GenericDeclEntry] {
         var i = 0
         while i < len(self.generic_decls) {
             if self.generic_decls[i].name == name {
@@ -314,7 +314,7 @@ impl TypeTable {
 
     /// Interns a canonical generic type instantiation (`"Matrix[3, 4, Float32]"`).
     /// Equal canonical names ALWAYS return the exact same `SemTypeId`; distinct names return distinct IDs!
-    pub pure fn intern_generic_inst(
+    pure fn intern_generic_inst(
         inout self,
         base_kind TyKind,
         canonical_name Text,
@@ -345,7 +345,7 @@ impl TypeTable {
 
 impl Resolver {
     /// Checks declaration-site generic parameter defaults for self-circular or forward references (`E0201`).
-    pub pure fn check_generic_decl_defaults(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+    pure fn check_generic_decl_defaults(inout self, arena syntax.AstArena, d syntax.DeclNode) {
         var gi = 0
         while gi < len(d.generic_params) {
             let gp = d.generic_params[gi]
@@ -434,8 +434,10 @@ impl Resolver {
         gp syntax.GenericParamNode,
         ga syntax.GenericArgNode,
         subst GenericSubst,
-        sp syntax.Span
+        sp syntax.Span,
+        depth Int
     ) Result[(Text, SemTypeId), Bool] {
+        if depth > 16 { return Ok(("_", self.types.ty_unknown())) }
         match gp.kind {
             syntax.GenericParamKind.GpConst => {
                 match ga.kind {
@@ -515,11 +517,11 @@ impl Resolver {
                         Err(false)
                     }
                     syntax.GenericArgKind.GaType => {
-                        let (ck, tid) = self.canonicalize_type_under_subst(arena, ga.ty, subst, 0)
+                        let (ck, tid) = self.canonicalize_type_under_subst(arena, ga.ty, subst, v_inc(depth))
                         Ok((ck, tid))
                     }
                     syntax.GenericArgKind.GaPackSpread => {
-                        let (ck, tid) = self.canonicalize_type_under_subst(arena, ga.ty, subst, 0)
+                        let (ck, tid) = self.canonicalize_type_under_subst(arena, ga.ty, subst, v_inc(depth))
                         Ok(("..." ++ ck, tid))
                     }
                     syntax.GenericArgKind.GaComptimeSplice => Ok(("_", self.types.ty_unknown()))
@@ -530,7 +532,7 @@ impl Resolver {
 
     /// Canonicalizes an AST `TypeId` under `subst` into `(canonical_key, SemTypeId)`, applying
     /// declared defaults for generic records/enums/aliases (Rule 4) and unfolding transparent aliases!
-    pub pure fn canonicalize_type_under_subst(
+    pure fn canonicalize_type_under_subst(
         inout self,
         arena syntax.AstArena,
         tid syntax.TypeId,
@@ -677,7 +679,7 @@ impl Resolver {
     /// Instantiates a generic type declaration (`Matrix[3, 4]`, `Matrix[3, 4, DType = Float16]`,
     /// `Tensor[3, 4, DType = Float16]`) using the shared `syntax.CallParamBinder` engine, applying
     /// defaults in declaration order and interning the exact canonical `SemTypeId` (Rule 4).
-    pub pure fn instantiate_generic_type_decl(
+    pure fn instantiate_generic_type_decl(
         inout self,
         arena syntax.AstArena,
         gde GenericDeclEntry,
@@ -717,7 +719,7 @@ impl Resolver {
                 syntax.SlotSourceKind.SrcExplicit => {
                     let ai = sl.arg_index
                     if ai >= 0 && ai < len(gargs) {
-                        match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp) {
+                        match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp, v_inc(depth)) {
                             Ok((ck, ctid)) => {
                                 slot_keys.push(ck)
                                 local_subst.set(gp.name, pkind, ck, ctid)
@@ -738,7 +740,7 @@ impl Resolver {
                         let ai = sl.pack_indices[pi]
                         if pi > 0 { pb.push(", ") }
                         if ai >= 0 && ai < len(gargs) {
-                            match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp) {
+                            match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp, v_inc(depth)) {
                                 Ok((ck, _)) => { pb.push(ck) }
                                 Err(_) => {
                                     discard pb.finish()
@@ -802,7 +804,7 @@ impl Resolver {
 
     /// Instantiates explicit generic arguments on a static type qualifier (`Matrix[3, 4].new()` or
     /// `mod.Matrix[3, 4, DType = Float16].new()`), returning `ty_unknown()` if none were supplied.
-    pub pure fn instantiate_type_qual_generic_args(
+    pure fn instantiate_type_qual_generic_args(
         inout self,
         arena syntax.AstArena,
         tname Text,
@@ -828,7 +830,7 @@ impl Resolver {
     }
 
     /// Resolves an AST `TypeId` using full canonical generic instantiation (Rule 4).
-    pub pure fn resolve_ast_type_in_resolver(inout self, arena syntax.AstArena, tid syntax.TypeId) SemTypeId {
+    pure fn resolve_ast_type_in_resolver(inout self, arena syntax.AstArena, tid syntax.TypeId) SemTypeId {
         if !tid.is_some() {
             return self.types.ty_unknown()
         }
@@ -861,7 +863,7 @@ impl Resolver {
 
     /// Resolves a record literal `Matrix[3, 4] { ... }` or `mod.Matrix[3, 4] { ... }` (including
     /// `, *,` keyword-only validation and canonical generic `SemTypeId` interning!).
-    pub pure fn check_generic_record_lit_type(
+    pure fn check_generic_record_lit_type(
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode
@@ -1075,7 +1077,7 @@ impl Resolver {
     ///   2. Infer remaining unbound params from value arguments + expected return type (fail closed on conflict!)
     ///   3. Apply declared defaults ONLY to generic params still undetermined (NEVER mask a conflict!)
     /// Returns substituted return `SemTypeId` (or `base_ret_ty` if non-generic).
-    pub pure fn resolve_generic_call_site(
+    pure fn resolve_generic_call_site(
         inout self,
         arena syntax.AstArena,
         fd syntax.DeclNode,
@@ -1117,7 +1119,7 @@ impl Resolver {
                 syntax.SlotSourceKind.SrcExplicit => {
                     let ai = sl.arg_index
                     if ai >= 0 && ai < len(call_gargs) {
-                        match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp) {
+                        match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp, 0) {
                             Ok((ck, ctid)) => { subst.set(gp.name, pk, ck, ctid) }
                             Err(_) => { return self.types.ty_error() }
                         }
@@ -1131,7 +1133,7 @@ impl Resolver {
                         let ai = sl.pack_indices[pi]
                         if pi > 0 { pb.push(", ") }
                         if ai >= 0 && ai < len(call_gargs) {
-                            match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp) {
+                            match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp, 0) {
                                 Ok((ck, _)) => { pb.push(ck) }
                                 Err(_) => {
                                     discard pb.finish()
@@ -1265,7 +1267,7 @@ impl Resolver {
     /// and instance methods: binds arguments via `bind_callee_call_args`, records `CallBindingEntry`
     /// in `VerifiedHir`, runs Rule 2 generic call resolution when callee is generic, and validates
     /// argument types against formal parameter slots.
-    pub pure fn check_bound_call_target(
+    pure fn check_bound_call_target(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1347,7 +1349,7 @@ impl Resolver {
 
     /// Substitutes owner generic parameters (e.g. `T -> UInt8` for `Span[UInt8].empty()` or
     /// `s.subspan(...)`) into a method's return type AST so concrete instantiated types propagate!
-    pub pure fn subst_method_ret_for_owner_inst(
+    pure fn subst_method_ret_for_owner_inst(
         inout self,
         arena syntax.AstArena,
         owner_name Text,

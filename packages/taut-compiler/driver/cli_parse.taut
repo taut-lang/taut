@@ -22,7 +22,7 @@ pub record ParsedDriverCli {
 }
 
 impl ParsedDriverCli {
-    pub pure fn all_targets(self) List[Text] {
+    pure fn all_targets(self) List[Text] {
         var out List[Text] = []
         if !self.target.is_empty() {
             out.push(self.target)

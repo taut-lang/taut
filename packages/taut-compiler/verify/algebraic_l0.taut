@@ -9,7 +9,7 @@ import taut_compiler.syntax
 
 impl L0Verifier {
     /// Looks up decoded `AlgTypeInfo` for an expression from `VerifiedHir.expr_types` in O(1).
-    pub pure fn l0_alg_info_for_expr(self, eid syntax.ExprId, types TypeTable) AlgTypeInfo {
+    pure fn l0_alg_info_for_expr(self, eid syntax.ExprId, types TypeTable) AlgTypeInfo {
         let raw_id = eid.raw()
         if raw_id <= 0 || raw_id >= len(self.hir_expr_tys) {
             return AlgTypeInfo.none()
@@ -26,7 +26,7 @@ impl L0Verifier {
     }
 
     /// L0 evaluation of unary ops on algebraic types: zero overflow obligations (`@verify.checkfree`).
-    pub pure fn l0_eval_alg_unary(
+    pure fn l0_eval_alg_unary(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -59,7 +59,7 @@ impl L0Verifier {
 
     /// L0 evaluation of binary ops on algebraic types: zero overflow traps, exact bounds,
     /// and strict non-zero denominator check (`E0413`) on prime `ModInt[P]` division `/`.
-    pub pure fn l0_eval_alg_binary(
+    pure fn l0_eval_alg_binary(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -114,7 +114,7 @@ impl L0Verifier {
 
     /// L0 evaluation of algebraic static/instance method calls (`new`, `from_bits`, `try_from`,
     /// `raw`, `rotate_left`, `rotate_right`, `pow`, `inv`).
-    pub pure fn l0_eval_alg_method(
+    pure fn l0_eval_alg_method(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -194,7 +194,7 @@ impl L0Verifier {
 
     /// L0 evaluation of compound assignment (`+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=`)
     /// on an algebraic local variable (`true` if handled with zero overflow traps).
-    pub pure fn l0_eval_alg_compound_assign(
+    pure fn l0_eval_alg_compound_assign(
         inout self,
         arena syntax.AstArena,
         st syntax.StmtNode,
@@ -243,7 +243,10 @@ pure fn decl_allows_legacy_wrapping(arena syntax.AstArena, attrs List[syntax.Att
 
 /// Collects non-fatal `W0460` deprecation warnings for lexical `wrapping { ... }` blocks (`D-86`).
 /// Exhaustive over all AST `DeclKind` / `StmtKind` / `ExprKind` variants (zero `_ =>`).
-pub pure fn collect_legacy_wrapping_warnings(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
+pub pure fn collect_legacy_wrapping_warnings(arena syntax.AstArena, prog syntax.ProgramNode) List[Text]
+    ensures len(prog.decls) == 0 => len(result) == 0
+{
+    if len(prog.decls) == 0 { return [] }
     var out List[Text] = []
     var di = 0
     while di < len(prog.decls) {

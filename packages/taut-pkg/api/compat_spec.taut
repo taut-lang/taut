@@ -410,7 +410,7 @@ pure fn cc_check_atomic_entailment(assumptions List[Text], goal Text) Entailment
     EntailmentVerdict.EvUnknown
 }
 
-pub pure fn api_check_entailment(
+pure fn api_check_entailment(
     raw_assumptions List[Text],
     goal Text,
     inout checks_counter Int

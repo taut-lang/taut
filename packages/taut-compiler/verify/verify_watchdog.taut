@@ -139,7 +139,9 @@ impl Z3VersionInfo {
     pure fn scan_version_from(s Text, start Int) Option[(Int, Int, Int)] {
         let n = s.len()
         var i = wd_clamp_nonneg(start)
-        while i < n {
+        var steps = 0
+        while i < n && steps < n {
+            steps = v_inc(steps)
             let b = s.byte_at(i)
             if b >= b'0' && b <= b'9' {
                 let (ok_maj, maj, p1) = Z3VersionInfo.parse_u32_run(s, i)
@@ -163,14 +165,18 @@ impl Z3VersionInfo {
     }
 
     /// Parses a `z3 --version` banner (e.g. `"Z3 version 4.8.12 - 64 bit"`).
-    pub pure fn parse(banner Text) Z3VersionInfo {
+    pub pure fn parse(banner Text) Z3VersionInfo
+        ensures !result.parsed_ok => (result.major == 0 && result.minor == 0 && result.patch == 0)
+    {
         let trimmed = banner.trim()
-        if trimmed.is_empty() { return Z3VersionInfo.unknown() }
+        if trimmed.is_empty() {
+            return Z3VersionInfo { raw_banner = "", parsed_ok = false, major = 0, minor = 0, patch = 0 }
+        }
         let start_idx = match trimmed.to_ascii_lower().find("version") {
             Some(pos) => wd_add_nonneg(pos, 7)
             None => 0
         }
-        let parsed_opt = match Z3VersionInfo.scan_version_from(trimmed, start_idx) {
+        let parsed_opt Option[(Int, Int, Int)] = match Z3VersionInfo.scan_version_from(trimmed, start_idx) {
             Some(v) => Some(v)
             None => if start_idx > 0 { Z3VersionInfo.scan_version_from(trimmed, 0) } else { None }
         }
@@ -191,8 +197,13 @@ impl Z3VersionInfo {
         text.from_int(self.major) ++ "." ++ text.from_int(self.minor) ++ "." ++ text.from_int(self.patch)
     }
 
-    pub pure fn legacy_advisory(self) Option[Text] {
-        if !self.is_legacy() { return None }
+    pub pure fn legacy_advisory(self) Option[Text]
+        ensures match result {
+        Some(_) => self.parsed_ok
+        None => true
+    }
+    {
+        if !self.parsed_ok || !self.is_legacy() { return None }
         Some(
             "legacy Z3 " ++ self.version_text()
             ++ " detected (< 4.12); upgrade Z3 to >= 4.12, pass `--z3-rlimit <N>` for deterministic SMT bounds, or switch to `--solver taut-lean`"
@@ -223,27 +234,41 @@ impl VerifyWatchdogConfig {
         }
     }
 
-    pub pure fn disabled() VerifyWatchdogConfig {
-        VerifyWatchdogConfig.default().with_enabled(false)
+    pub pure fn disabled() VerifyWatchdogConfig
+        ensures !result.enabled
+    {
+        var c = VerifyWatchdogConfig.default()
+        c.enabled = false
+        c
     }
 
-    pub pure fn with_soft_budget_ms(self, ms Int) VerifyWatchdogConfig {
+    pub pure fn with_soft_budget_ms(self, ms Int) VerifyWatchdogConfig
+        ensures result.soft_budget_ms.raw() >= 0
+    {
         var c = self; c.soft_budget_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
     }
 
-    pub pure fn with_slow_fn_ms(self, ms Int) VerifyWatchdogConfig {
+    pub pure fn with_slow_fn_ms(self, ms Int) VerifyWatchdogConfig
+        ensures result.slow_fn_ms.raw() >= 0
+    {
         var c = self; c.slow_fn_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
     }
 
-    pub pure fn with_heartbeat_ms(self, ms Int) VerifyWatchdogConfig {
+    pub pure fn with_heartbeat_ms(self, ms Int) VerifyWatchdogConfig
+        ensures result.heartbeat_ms.raw() >= 0
+    {
         var c = self; c.heartbeat_ms = WatchdogMs.from(wd_clamp_nonneg(ms)); c
     }
 
-    pub pure fn with_z3_rlimit(self, rlimit Int) VerifyWatchdogConfig {
+    pub pure fn with_z3_rlimit(self, rlimit Int) VerifyWatchdogConfig
+        ensures result.z3_rlimit.raw() >= 0
+    {
         var c = self; c.z3_rlimit = Z3Rlimit.from(wd_clamp_nonneg(rlimit)); c
     }
 
-    pub pure fn with_enabled(self, enabled Bool) VerifyWatchdogConfig {
+    pub pure fn with_enabled(self, enabled Bool) VerifyWatchdogConfig
+        ensures result.enabled == enabled
+    {
         var c = self; c.enabled = enabled; c
     }
 
@@ -251,11 +276,22 @@ impl VerifyWatchdogConfig {
         self.enabled && self.soft_budget_ms.raw() > 0
     }
 
-    pub pure fn budget_exceeded(self, elapsed_ms Int) Bool {
-        self.has_soft_budget() && elapsed_ms >= self.soft_budget_ms.raw()
+    pub pure fn budget_exceeded(self, elapsed_ms Int) Bool
+        ensures !self.enabled => !result
+    {
+        if !self.enabled {
+            false
+        } else {
+            self.soft_budget_ms.raw() > 0 && elapsed_ms >= self.soft_budget_ms.raw()
+        }
     }
 
-    pub pure fn z3_rlimit_smt_option(self) Option[Text] {
+    pub pure fn z3_rlimit_smt_option(self) Option[Text]
+        ensures match result {
+        Some(_) => self.z3_rlimit.raw() > 0
+        None => true
+    }
+    {
         let rl = self.z3_rlimit.raw()
         if rl > 0 { Some("(set-option :rlimit " ++ text.from_int(rl) ++ ")") } else { None }
     }
@@ -469,7 +505,9 @@ impl WatchdogAstMetrics {
         }
     }
 
-    pub pure fn inspect_fn_decl(arena syntax.AstArena, d syntax.DeclNode) WatchdogAstMetrics {
+    pub pure fn inspect_fn_decl(arena syntax.AstArena, d syntax.DeclNode) WatchdogAstMetrics
+        ensures result.stmt_count.raw() >= 0 && result.loop_count.raw() >= 0 && result.unannotated_loops.raw() >= 0
+    {
         var acc = AstWalkAccum { stmts = 0, loops = 0, unann_loops = 0, bv_ops = 0, has_nl_wide_bv = false, steps = 0 }
         WatchdogAstMetrics.walk_stmt_list(arena, d.body, 0, acc)
         WatchdogAstMetrics {
@@ -558,7 +596,7 @@ pub record WatchdogDiagnosis {
 }
 
 impl WatchdogDiagnosis {
-    pub pure fn has_cause(self, kind WatchdogCauseKind) Bool {
+    pure fn has_cause(self, kind WatchdogCauseKind) Bool {
         var i = 0
         while i < len(self.causes) {
             if self.causes[i].tag() == kind.tag() { return true }
@@ -598,11 +636,23 @@ impl VerifyWatchdog {
     }
 
     pub pure fn default() VerifyWatchdog { VerifyWatchdog.new(VerifyWatchdogConfig.default()) }
-    pub pure fn with_planned_fns(inout self, total_fns Int) { self.total_fns_planned = wd_clamp_nonneg(total_fns) }
-    pub pure fn set_z3_version(inout self, z3 Z3VersionInfo) { self.z3_version = z3 }
+    pub pure fn with_planned_fns(inout self, total_fns Int)
+        ensures self.total_fns_planned >= 0
+    {
+        self.total_fns_planned = wd_clamp_nonneg(total_fns)
+    }
+
+    pub pure fn set_z3_version(inout self, z3 Z3VersionInfo)
+        ensures self.fns_completed == old(self.fns_completed) && len(self.entries) == old(len(self.entries))
+    {
+        self.z3_version = z3
+    }
+
     pub pure fn budget_exceeded(self, elapsed_ms Int) Bool { self.config.budget_exceeded(elapsed_ms) }
 
-    pub pure fn observe_entry(inout self, entry WatchdogEntry) {
+    pub pure fn observe_entry(inout self, entry WatchdogEntry)
+        ensures len(self.entries) == old(len(self.entries)) + 1
+    {
         self.entries.push(entry)
         self.fns_completed = v_inc(self.fns_completed)
     }
@@ -616,7 +666,9 @@ impl VerifyWatchdog {
         smt_calls Int,
         smt_timeouts_or_unknowns Int,
         cache_hit Bool
-    ) {
+    )
+        ensures len(self.entries) == old(len(self.entries)) + 1
+    {
         self.observe_entry(
             WatchdogEntry.from_ast_metrics(
                 fn_name, module_name, elapsed_ms, metrics, smt_calls, smt_timeouts_or_unknowns, cache_hit
@@ -624,20 +676,28 @@ impl VerifyWatchdog {
         )
     }
 
-    pub pure fn check_soft_budget(inout self, total_elapsed_ms Int, current_fn Text) Bool {
+    pub pure fn check_soft_budget(inout self, total_elapsed_ms Int, current_fn Text) Bool
+        ensures self.fns_completed == old(self.fns_completed) && len(self.entries) == old(len(self.entries))
+    {
         let clamped = wd_clamp_nonneg(total_elapsed_ms)
+        var tripped = false
         if clamped > self.total_elapsed_ms.raw() { self.total_elapsed_ms = WatchdogMs.from(clamped) }
-        if self.config.budget_exceeded(clamped) {
+        if self.config.enabled && self.config.budget_exceeded(clamped) {
             if !self.budget_tripped {
                 self.budget_tripped = true
                 self.budget_trip_fn = current_fn
             }
-            return true
+            tripped = true
         }
-        false
+        tripped
     }
 
-    pub pure fn poll_heartbeat(inout self, total_elapsed_ms Int, current_fn Text) Option[Text] {
+    pub pure fn poll_heartbeat(inout self, total_elapsed_ms Int, current_fn Text) Option[Text]
+        ensures match result {
+        Some(_) => self.config.enabled
+        None => true
+    }
+    {
         let step = self.config.heartbeat_ms.raw()
         if !self.config.enabled || step <= 0 { return None }
         let clamped = wd_clamp_nonneg(total_elapsed_ms)
@@ -665,15 +725,17 @@ impl VerifyWatchdog {
         Some(b.finish())
     }
 
-    pub pure fn is_entry_flagged(self, entry WatchdogEntry) Bool {
+    pure fn is_entry_flagged(self, entry WatchdogEntry) Bool {
         if !self.config.enabled { return false }
         let slow_thr = self.config.slow_fn_ms.raw()
         let is_slow = !entry.cache_hit && slow_thr > 0 && entry.elapsed_ms.raw() >= slow_thr
         is_slow || entry.smt_timeouts_or_unknowns.raw() > 0
     }
 
-    pub pure fn analyze_entry(self, entry WatchdogEntry) WatchdogDiagnosis {
-        if !self.is_entry_flagged(entry) {
+    pub pure fn analyze_entry(self, entry WatchdogEntry) WatchdogDiagnosis
+        ensures !self.config.enabled => !result.is_flagged
+    {
+        if !self.config.enabled || !self.is_entry_flagged(entry) {
             return WatchdogDiagnosis {
                 fn_name = entry.fn_name, elapsed_ms = entry.elapsed_ms, is_flagged = false, causes = [], advice = []
             }
@@ -734,20 +796,28 @@ impl VerifyWatchdog {
         }
     }
 
-    pub pure fn flagged_count(self) Int {
+    pub pure fn flagged_count(self) Int
+        ensures result >= 0
+    {
         var n = 0
         var i = 0
-        while i < len(self.entries) {
+        while i < len(self.entries)
+            invariant i >= 0 && i <= len(self.entries) && n >= 0
+        {
             if self.is_entry_flagged(self.entries[i]) { n = v_inc(n) }
             i = v_inc(i)
         }
         n
     }
 
-    pub pure fn total_smt_activity(self) Int {
+    pub pure fn total_smt_activity(self) Int
+        ensures result >= 0
+    {
         var tot = 0
         var i = 0
-        while i < len(self.entries) {
+        while i < len(self.entries)
+            invariant i >= 0 && i <= len(self.entries) && tot >= 0
+        {
             tot = wd_add_nonneg(tot, self.entries[i].smt_calls.raw())
             tot = wd_add_nonneg(tot, self.entries[i].smt_timeouts_or_unknowns.raw())
             i = v_inc(i)
@@ -755,7 +825,9 @@ impl VerifyWatchdog {
         tot
     }
 
-    pub pure fn severity(self) WatchdogSeverity {
+    pub pure fn severity(self) WatchdogSeverity
+        ensures !self.config.enabled => result.tag() == WatchdogSeverity.SevClean.tag()
+    {
         if !self.config.enabled { return WatchdogSeverity.SevClean }
         if self.budget_tripped { return WatchdogSeverity.SevBudgetExceeded }
         if self.flagged_count() > 0 || (self.z3_version.is_legacy() && self.total_smt_activity() > 0) {
@@ -764,7 +836,10 @@ impl VerifyWatchdog {
         WatchdogSeverity.SevClean
     }
 
-    pub pure fn has_advisories(self) Bool {
+    pub pure fn has_advisories(self) Bool
+        ensures !self.config.enabled => !result
+    {
+        if !self.config.enabled { return false }
         self.severity().tag() != WatchdogSeverity.SevClean.tag()
     }
 
@@ -777,7 +852,10 @@ impl VerifyWatchdog {
         a.fn_name < b.fn_name
     }
 
-    pub pure fn slowest_entries(self, top_n Int) List[WatchdogEntry] {
+    pub pure fn slowest_entries(self, top_n Int) List[WatchdogEntry]
+        ensures len(self.entries) == 0 => len(result) == 0
+    {
+        if len(self.entries) == 0 { return [] }
         var sorted List[WatchdogEntry] = []
         var i = 0
         while i < len(self.entries) {
@@ -815,8 +893,13 @@ impl VerifyWatchdog {
         if right_align { b.push(s) }
     }
 
-    pub pure fn format_advisory_report(self, top_n Int) Text {
-        if !self.has_advisories() { return "" }
+    pub pure fn format_advisory_report(self, top_n Int) Text
+        ensures !self.config.enabled && self.budget_trip_fn.len() == 0 => result.len() == 0
+    {
+        if !self.config.enabled || !self.has_advisories() {
+            if self.budget_trip_fn.len() == 0 { return self.budget_trip_fn }
+            return ""
+        }
         let ranked = self.slowest_entries(if top_n <= 0 { 10 } else { top_n })
         let b = text.TextBuilder.new()
         if self.budget_tripped {

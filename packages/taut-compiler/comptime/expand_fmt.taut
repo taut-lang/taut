@@ -848,8 +848,12 @@ impl ExpandFmt {
     pure fn fmt_generic_params(
         arena syntax.AstArena,
         d syntax.DeclNode,
-        b text.TextBuilder
+        b text.TextBuilder,
+        depth Int
     ) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
         var use_structured = len(d.generic_params) > 0
         var ci = 0
         while use_structured && ci < len(d.generic_params) {
@@ -888,9 +892,9 @@ impl ExpandFmt {
             if gp.has_def {
                 b.push(" = ")
                 if gp.def_expr.is_some() {
-                    ExpandFmt.fmt_expr(arena, gp.def_expr, b, 0, 0)
+                    ExpandFmt.fmt_expr(arena, gp.def_expr, b, 0, ct_step_inc(depth))
                 } else if gp.def_type.is_some() {
-                    ExpandFmt.fmt_type(arena, gp.def_type, b, 0)
+                    ExpandFmt.fmt_type(arena, gp.def_type, b, ct_step_inc(depth))
                 }
             }
             gi = ct_step_inc(gi)
@@ -898,7 +902,7 @@ impl ExpandFmt {
         b.push("]")
     }
 
-    pub pure fn fmt_decl(
+    pure fn fmt_decl(
         arena syntax.AstArena,
         did syntax.DeclId,
         origins List[ExpansionOrigin],
@@ -947,7 +951,7 @@ impl ExpandFmt {
             b.push("]\n")
         }
         ExpandFmt.push_doc(d.doc, b, indent)
-        ExpandFmt.fmt_attrs(arena, d.attrs, b, indent)
+        ExpandFmt.fmt_attrs(arena, d.attrs, b, indent, ct_step_inc(depth))
         ExpandFmt.push_indent(b, indent)
         b.push(ExpandFmt.vis_str(d.vis))
         match d.kind {
@@ -969,7 +973,7 @@ impl ExpandFmt {
                 if d.is_pure { b.push("pure ") }
                 b.push("fn ")
                 b.push(d.name)
-                ExpandFmt.fmt_generic_params(arena, d, b)
+                ExpandFmt.fmt_generic_params(arena, d, b, ct_step_inc(depth))
                 b.push("(")
                 var has_param_doc = false
                 var pd_i = 0
@@ -1002,15 +1006,15 @@ impl ExpandFmt {
                         b.push(pm.name)
                         if pm.ty.is_some() {
                             b.push(" ")
-                            ExpandFmt.fmt_type(arena, pm.ty, b, 0)
+                            ExpandFmt.fmt_type(arena, pm.ty, b, ct_step_inc(depth))
                         }
                         if pm.where_expr.is_some() {
                             b.push(" where ")
-                            ExpandFmt.fmt_expr(arena, pm.where_expr, b, ct_step_inc(indent), 0)
+                            ExpandFmt.fmt_expr(arena, pm.where_expr, b, ct_step_inc(indent), ct_step_inc(depth))
                         }
                         if pm.has_def && pm.def_expr.is_some() {
                             b.push(" = ")
-                            ExpandFmt.fmt_expr(arena, pm.def_expr, b, ct_step_inc(indent), 0)
+                            ExpandFmt.fmt_expr(arena, pm.def_expr, b, ct_step_inc(indent), ct_step_inc(depth))
                         }
                         b.push(",\n")
                         pi = ct_step_inc(pi)
@@ -1035,15 +1039,15 @@ impl ExpandFmt {
                         b.push(pm.name)
                         if pm.ty.is_some() {
                             b.push(" ")
-                            ExpandFmt.fmt_type(arena, pm.ty, b, 0)
+                            ExpandFmt.fmt_type(arena, pm.ty, b, ct_step_inc(depth))
                         }
                         if pm.where_expr.is_some() {
                             b.push(" where ")
-                            ExpandFmt.fmt_expr(arena, pm.where_expr, b, indent, 0)
+                            ExpandFmt.fmt_expr(arena, pm.where_expr, b, indent, ct_step_inc(depth))
                         }
                         if pm.has_def && pm.def_expr.is_some() {
                             b.push(" = ")
-                            ExpandFmt.fmt_expr(arena, pm.def_expr, b, indent, 0)
+                            ExpandFmt.fmt_expr(arena, pm.def_expr, b, indent, ct_step_inc(depth))
                         }
                         pi = ct_step_inc(pi)
                     }
@@ -1051,7 +1055,7 @@ impl ExpandFmt {
                 b.push(")")
                 if d.ret_ty.is_some() {
                     b.push(" ")
-                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, ct_step_inc(depth))
                 }
                 if len(d.effects) > 0 {
                     b.push(" / ")
@@ -1069,7 +1073,7 @@ impl ExpandFmt {
                     ExpandFmt.push_indent(b, ct_step_inc(indent))
                     b.push(ck)
                     b.push(" ")
-                    ExpandFmt.fmt_expr(arena, d.clauses[ci], b, ct_step_inc(indent), 0)
+                    ExpandFmt.fmt_expr(arena, d.clauses[ci], b, ct_step_inc(indent), ct_step_inc(depth))
                     ci = ct_step_inc(ci)
                 }
                 b.push(" {\n")
@@ -1082,30 +1086,30 @@ impl ExpandFmt {
                 if d.is_ghost { b.push("ghost ") }
                 b.push("record ")
                 b.push(d.name)
-                ExpandFmt.fmt_generic_params(arena, d, b)
+                ExpandFmt.fmt_generic_params(arena, d, b, ct_step_inc(depth))
                 b.push(" {\n")
                 var fi = 0
                 while fi < len(d.fields) {
                     let f = d.fields[fi]
                     ExpandFmt.push_doc(f.doc, b, ct_step_inc(indent))
-                    ExpandFmt.fmt_attrs(arena, f.attrs, b, ct_step_inc(indent))
+                    ExpandFmt.fmt_attrs(arena, f.attrs, b, ct_step_inc(indent), ct_step_inc(depth))
                     ExpandFmt.push_indent(b, ct_step_inc(indent))
                     b.push(ExpandFmt.vis_str(f.vis))
                     if f.is_ghost { b.push("ghost ") }
                     b.push(f.name)
                     b.push(" ")
-                    ExpandFmt.fmt_type(arena, f.ty, b, 0)
+                    ExpandFmt.fmt_type(arena, f.ty, b, ct_step_inc(depth))
                     if f.bit_w > 0 {
                         b.push(" : ")
                         b.push_int(f.bit_w)
                     }
                     if f.has_pred && f.pred.is_some() {
                         b.push(" where ")
-                        ExpandFmt.fmt_expr(arena, f.pred, b, ct_step_inc(indent), 0)
+                        ExpandFmt.fmt_expr(arena, f.pred, b, ct_step_inc(indent), ct_step_inc(depth))
                     }
                     if f.def_expr.is_some() {
                         b.push(" = ")
-                        ExpandFmt.fmt_expr(arena, f.def_expr, b, ct_step_inc(indent), 0)
+                        ExpandFmt.fmt_expr(arena, f.def_expr, b, ct_step_inc(indent), ct_step_inc(depth))
                     }
                     b.push("\n")
                     fi = ct_step_inc(fi)
@@ -1114,7 +1118,7 @@ impl ExpandFmt {
                 while wi < len(d.clauses) {
                     ExpandFmt.push_indent(b, ct_step_inc(indent))
                     b.push("where ")
-                    ExpandFmt.fmt_expr(arena, d.clauses[wi], b, ct_step_inc(indent), 0)
+                    ExpandFmt.fmt_expr(arena, d.clauses[wi], b, ct_step_inc(indent), ct_step_inc(depth))
                     b.push("\n")
                     wi = ct_step_inc(wi)
                 }
@@ -1124,13 +1128,13 @@ impl ExpandFmt {
             DkEnum => {
                 b.push("enum ")
                 b.push(d.name)
-                ExpandFmt.fmt_generic_params(arena, d, b)
+                ExpandFmt.fmt_generic_params(arena, d, b, ct_step_inc(depth))
                 b.push(" {\n")
                 var vi = 0
                 while vi < len(d.variants) {
                     let v = d.variants[vi]
                     ExpandFmt.push_doc(v.doc, b, ct_step_inc(indent))
-                    ExpandFmt.fmt_attrs(arena, v.attrs, b, ct_step_inc(indent))
+                    ExpandFmt.fmt_attrs(arena, v.attrs, b, ct_step_inc(indent), ct_step_inc(depth))
                     ExpandFmt.push_indent(b, ct_step_inc(indent))
                     b.push(v.name)
                     if len(v.payload) > 0 {
@@ -1138,7 +1142,7 @@ impl ExpandFmt {
                         var pi = 0
                         while pi < len(v.payload) {
                             if pi > 0 { b.push(", ") }
-                            ExpandFmt.fmt_type(arena, v.payload[pi], b, 0)
+                            ExpandFmt.fmt_type(arena, v.payload[pi], b, ct_step_inc(depth))
                             pi = ct_step_inc(pi)
                         }
                         b.push(")")
@@ -1151,14 +1155,14 @@ impl ExpandFmt {
                             b.push(ExpandFmt.vis_str(vf.vis))
                             b.push(vf.name)
                             b.push(" ")
-                            ExpandFmt.fmt_type(arena, vf.ty, b, 0)
+                            ExpandFmt.fmt_type(arena, vf.ty, b, ct_step_inc(depth))
                             if vf.has_pred && vf.pred.is_some() {
                                 b.push(" where ")
-                                ExpandFmt.fmt_expr(arena, vf.pred, b, ct_step_inc(indent), 0)
+                                ExpandFmt.fmt_expr(arena, vf.pred, b, ct_step_inc(indent), ct_step_inc(depth))
                             }
                             if vf.def_expr.is_some() {
                                 b.push(" = ")
-                                ExpandFmt.fmt_expr(arena, vf.def_expr, b, ct_step_inc(indent), 0)
+                                ExpandFmt.fmt_expr(arena, vf.def_expr, b, ct_step_inc(indent), ct_step_inc(depth))
                             }
                             fi = ct_step_inc(fi)
                         }
@@ -1166,7 +1170,7 @@ impl ExpandFmt {
                     }
                     if v.discr.is_some() {
                         b.push(" = ")
-                        ExpandFmt.fmt_expr(arena, v.discr, b, ct_step_inc(indent), 0)
+                        ExpandFmt.fmt_expr(arena, v.discr, b, ct_step_inc(indent), ct_step_inc(depth))
                     }
                     b.push("\n")
                     vi = ct_step_inc(vi)
@@ -1182,12 +1186,12 @@ impl ExpandFmt {
                 while fi < len(d.fields) {
                     let f = d.fields[fi]
                     ExpandFmt.push_doc(f.doc, b, ct_step_inc(indent))
-                    ExpandFmt.fmt_attrs(arena, f.attrs, b, ct_step_inc(indent))
+                    ExpandFmt.fmt_attrs(arena, f.attrs, b, ct_step_inc(indent), ct_step_inc(depth))
                     ExpandFmt.push_indent(b, ct_step_inc(indent))
                     b.push(ExpandFmt.vis_str(f.vis))
                     b.push(f.name)
                     b.push(" ")
-                    ExpandFmt.fmt_type(arena, f.ty, b, 0)
+                    ExpandFmt.fmt_type(arena, f.ty, b, ct_step_inc(depth))
                     b.push("\n")
                     fi = ct_step_inc(fi)
                 }
@@ -1197,7 +1201,7 @@ impl ExpandFmt {
             DkTrait => {
                 b.push("trait ")
                 b.push(d.name)
-                ExpandFmt.fmt_generic_params(arena, d, b)
+                ExpandFmt.fmt_generic_params(arena, d, b, ct_step_inc(depth))
                 if len(d.supertraits) > 0 {
                     b.push(": ")
                     var si = 0
@@ -1218,17 +1222,17 @@ impl ExpandFmt {
             }
             DkImpl => {
                 b.push("impl")
-                ExpandFmt.fmt_generic_params(arena, d, b)
+                ExpandFmt.fmt_generic_params(arena, d, b, ct_step_inc(depth))
                 b.push(" ")
                 if d.trait_ty.is_some() {
-                    ExpandFmt.fmt_type(arena, d.trait_ty, b, 0)
+                    ExpandFmt.fmt_type(arena, d.trait_ty, b, ct_step_inc(depth))
                     b.push(" for ")
                 } else if !d.target_name.is_empty() {
                     b.push(d.target_name)
                     b.push(" for ")
                 }
                 if d.ret_ty.is_some() {
-                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, ct_step_inc(depth))
                 } else {
                     b.push(d.name)
                 }
@@ -1256,7 +1260,7 @@ impl ExpandFmt {
             DkTypeAlias => {
                 b.push(if d.is_distinct { "type " } else { "alias " })
                 b.push(d.name)
-                ExpandFmt.fmt_generic_params(arena, d, b)
+                ExpandFmt.fmt_generic_params(arena, d, b, ct_step_inc(depth))
                 if len(d.supertraits) > 0 {
                     b.push(": ")
                     var bi = 0
@@ -1268,11 +1272,11 @@ impl ExpandFmt {
                 }
                 if d.ret_ty.is_some() {
                     b.push(" = ")
-                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, ct_step_inc(depth))
                 }
                 if len(d.clauses) > 0 {
                     b.push(" where ")
-                    ExpandFmt.fmt_expr(arena, d.clauses[0], b, indent, 0)
+                    ExpandFmt.fmt_expr(arena, d.clauses[0], b, indent, ct_step_inc(depth))
                 }
                 b.push("\n")
             }
@@ -1282,11 +1286,11 @@ impl ExpandFmt {
                 b.push(d.name)
                 if d.ret_ty.is_some() {
                     b.push(" ")
-                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, ct_step_inc(depth))
                 }
                 if d.expr.is_some() {
                     b.push(" = ")
-                    ExpandFmt.fmt_expr(arena, d.expr, b, indent, 0)
+                    ExpandFmt.fmt_expr(arena, d.expr, b, indent, ct_step_inc(depth))
                 }
                 b.push("\n")
             }
@@ -1295,10 +1299,10 @@ impl ExpandFmt {
                 b.push(d.name)
                 if d.ret_ty.is_some() {
                     b.push(" ")
-                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, ct_step_inc(depth))
                 }
                 b.push(" = ")
-                ExpandFmt.fmt_expr(arena, d.expr, b, indent, 0)
+                ExpandFmt.fmt_expr(arena, d.expr, b, indent, ct_step_inc(depth))
                 b.push("\n")
             }
             DkAttr => {
@@ -1311,7 +1315,7 @@ impl ExpandFmt {
                     b.push(d.params[pi].name)
                     if d.params[pi].ty.is_some() {
                         b.push(" ")
-                        ExpandFmt.fmt_type(arena, d.params[pi].ty, b, 0)
+                        ExpandFmt.fmt_type(arena, d.params[pi].ty, b, ct_step_inc(depth))
                     }
                     pi = ct_step_inc(pi)
                 }
@@ -1339,12 +1343,22 @@ impl ExpandFmt {
         }
     }
 
-    pub pure fn format_module(res ExpansionResult, mod_idx Int, opts ExpandFormatOptions) Text {
+    pub pure fn decl_to_text(
+        arena syntax.AstArena,
+        did syntax.DeclId,
+        origins List[ExpansionOrigin],
+        opts ExpandFormatOptions
+    ) Text {
+        let b = text.TextBuilder.new()
+        ExpandFmt.fmt_decl(arena, did, origins, opts, b, 0, 0)
+        b.finish()
+    }
+
+    pure fn fmt_module(res ExpansionResult, mod_idx Int, opts ExpandFormatOptions, b text.TextBuilder) {
         if mod_idx < 0 || mod_idx >= len(res.modules) {
-            return ""
+            return
         }
         let m = res.modules[mod_idx]
-        let b = text.TextBuilder.new()
         var i = 0
         while i < len(m.decls) {
             if i > 0 {
@@ -1370,20 +1384,39 @@ impl ExpandFmt {
                 ei = ct_step_inc(ei)
             }
         }
+    }
+
+    pub pure fn format_module(res ExpansionResult, mod_idx Int, opts ExpandFormatOptions) Text {
+        let b = text.TextBuilder.new()
+        ExpandFmt.fmt_module(res, mod_idx, opts, b)
         b.finish()
     }
 }
 
 /// Pure-Taut `expand` API entrypoint (P1 #5): expands a `.taut` program and pretty-prints
 /// valid, re-parseable `.taut` source annotated with `// @expanded-from ...` origin comments.
-pub pure fn expand_program_to_source(src Text) Result[Text, ComptimeError] {
-    expand_program_to_source_with_opts(src, ExpandFormatOptions.default())
+pub pure fn expand_program_to_source(src Text) Result[Text, ComptimeError]
+    ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+{
+    if src.len() == 0 {
+        Ok("")
+    } else {
+        match expand_program_to_source_with_opts(src, ExpandFormatOptions.default()) {
+            Ok(s) => Ok(s)
+            Err(e) => Err(e)
+        }
+    }
 }
 
 pub pure fn expand_program_to_source_with_opts(
     src Text,
     opts ExpandFormatOptions
-) Result[Text, ComptimeError] {
+) Result[Text, ComptimeError]
+    ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+{
+    if src.len() == 0 {
+        return Ok("")
+    }
     let res = ComptimeExpander.expand_source(src)?
     Ok(ExpandFmt.format_module(res, 0, opts))
 }
@@ -1391,7 +1424,12 @@ pub pure fn expand_program_to_source_with_opts(
 pub pure fn expand_modules_to_sources(
     sources List[ModuleSource],
     opts ExpandFormatOptions
-) Result[List[ExpandedModuleSource], ComptimeError] {
+) Result[List[ExpandedModuleSource], ComptimeError]
+    ensures match result { Ok(_) => true, Err(_) => len(sources) > 0 }
+{
+    if len(sources) == 0 {
+        return Ok([])
+    }
     let res = ComptimeExpander.expand_modules(sources)?
     var out List[ExpandedModuleSource] = []
     var i = 0

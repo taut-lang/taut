@@ -50,7 +50,7 @@ impl VerifyProfileReport {
     }
 
     /// Formats microsecond duration `us` cleanly as milliseconds with 3 fractional digits (e.g. `1234` -> `"1.234"`).
-    pub pure fn format_us_as_ms(us Int) Text {
+    pure fn format_us_as_ms(us Int) Text {
         let clamped = if us < 0 { 0 } else { us }
         let whole = clamped / 1000
         let frac = clamped % 1000
@@ -67,7 +67,7 @@ impl VerifyProfileReport {
     }
 
     /// Deterministic descending sort by `total_us` (tie-breaking lexicographically by `fn_name`).
-    pub pure fn sorted_entries_desc(self) List[FnProfileEntry] {
+    pure fn sorted_entries_desc(self) List[FnProfileEntry] {
         var out List[FnProfileEntry] = []
         var i = 0
         while i < len(self.entries) {
@@ -117,6 +117,10 @@ impl VerifyProfileReport {
     /// Renders a clean descending top-`N` table showing:
     /// `fn_name`, `module`, `total_ms`, `l0_count`, `l1_queries`, `max_z3_ms`, and `cache_hit`.
     pub pure fn render_table(self, top_n Int) Text {
+        self.render_table_impl(top_n)
+    }
+
+    pure fn render_table_impl(self, top_n Int) Text {
         let sorted = self.sorted_entries_desc()
         let limit = if top_n <= 0 { 20 } else if top_n < len(sorted) { top_n } else { len(sorted) }
         let shown = if limit < len(sorted) { limit } else { len(sorted) }
@@ -194,6 +198,10 @@ impl VerifyProfileReport {
 
     /// Emits deterministic structured JSON for `--profile-json <path>`.
     pub pure fn to_json(self, top_n Int) Text {
+        self.to_json_impl(top_n)
+    }
+
+    pure fn to_json_impl(self, top_n Int) Text {
         let sorted = self.sorted_entries_desc()
         let limit = if top_n <= 0 { len(sorted) } else if top_n < len(sorted) { top_n } else { len(sorted) }
         var fn_arr List[json.JsonValue] = []
@@ -237,7 +245,7 @@ impl VerifyProfileReport {
         }
     }
 
-    pub pure fn merge_into(inout self, other VerifyProfileReport) {
+    pure fn merge_into(inout self, other VerifyProfileReport) {
         self.total_us = d_add(self.total_us, other.total_us)
         self.cache_hits = d_add(self.cache_hits, other.cache_hits)
         self.cache_misses = d_add(self.cache_misses, other.cache_misses)
@@ -279,7 +287,46 @@ impl PhaseProfiler {
     }
 }
 
+impl SigEmitReport {
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("format", json.JStr(SIG_EMIT_FORMAT))
+        .set("target", json.JStr(self.target))
+        .set("files_processed", json.JInt(self.files_processed))
+        .set("source_bytes", json.JInt(self.source_bytes))
+        .set("sig_bytes", json.JInt(self.sig_bytes))
+        .set("approx_src_tokens", json.JInt(self.approx_src_tokens))
+        .set("approx_sig_tokens", json.JInt(self.approx_sig_tokens))
+        .set("byte_compression_x100", json.JInt(self.byte_ratio_x100))
+        .set("token_compression_x100", json.JInt(self.token_ratio_x100))
+        .set("sig", json.JStr(self.sig_text))
+        .stringify()
+    }
+}
+
 impl CompilerPipeline {
+    /// Extracts the canonical `Exxxx` diagnostic code from `error[Exxxx]` (falling back to `fallback`).
+    pure fn extract_diag_code(msg Text, fallback Text) Text {
+        match msg.find("error[") {
+            Some(pos) => {
+                let start = pos + 6
+                if start < msg.len() {
+                    let rest = msg[start..msg.len()]
+                    match rest.find("]") {
+                        Some(end_off) => {
+                            if end_off > 0 && end_off <= 16 {
+                                return rest[0..end_off]
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                fallback
+            }
+            None => fallback
+        }
+    }
+
     /// Impure phase-timed mirror of `compile_source_to_kbc_full_with_embeds` used ONLY when `TAUTC_PROFILE_PHASES=1`.
     fn compile_source_to_kbc_profiled(
         mod_name Text,

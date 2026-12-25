@@ -7,7 +7,7 @@ import std.text
 import taut_compiler.syntax
 
 impl L0Verifier {
-    pure fn eval_expr(
+    pure fn eval_expr_inner(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -188,6 +188,18 @@ impl L0Verifier {
                     false
                 }
                 var res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
+                if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && !self.in_wrapping && !res_iv.empty
+                    && b.is_point() && b.lo > 0 && len(env.ext.lin_le_facts) > 0 {
+                    match expr_to_lin(arena, en.lhs, env, None, false, 0) {
+                        Some(llin) => match LinExpr.constant(b.lo).sub(llin) {
+                            Some(req) => if env.proves_lin_le_via_facts(req) {
+                                res_iv = res_iv.refine_ge(1)
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
                 if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() && !self.in_wrapping && !res_iv.empty {
                     if !a.empty && a.lo >= 0 && sub_is_same_var_pos_rem(arena, en.lhs, en.rhs, env) {
                         res_iv = res_iv.refine_ge(0)
@@ -330,7 +342,7 @@ impl L0Verifier {
                 if !arr_name.is_empty() && !idx_iv.empty && idx_iv.lo >= 0 {
                     match extract_ident_or_raw_in_env(arena, en.rhs, env) {
                         Some(ivar) => {
-                            if env.has_lt_len(ivar, arr_name) {
+                            if env.proves_lt_len(ivar, arr_name) {
                                 sym_lt_ok = true
                                 sym_idx_var = ivar
                             }
@@ -354,7 +366,7 @@ impl L0Verifier {
                                                     None => {
                                                         match extract_ident_or_raw_in_env(arena, rn.lhs, env) {
                                                             Some(vname) => {
-                                                                if env.has_le_len(vname, arr_name) {
+                                                                if env.proves_le_len(vname, arr_name) {
                                                                     sym_lt_ok = true
                                                                 }
                                                             }
@@ -372,7 +384,8 @@ impl L0Verifier {
                         }
                     }
                     if !sym_lt_ok && (self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env)
-                        || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)) {
+                        || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)
+                        || (!self.in_wrapping && env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env))) {
                         sym_lt_ok = true
                     }
                 }
@@ -540,6 +553,7 @@ impl L0Verifier {
                     arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                     ai = v_inc(ai)
                 }
+                self.invalidate_escaped_text_builder_args(arena, en.args, env)
                 match self.l0_eval_alg_method(arena, eid, en, recv_iv, arg_ivs, env, types) { Some(aiv) => { return aiv } None => {} }
                 if has_pos_after_named(en.arg_names) {
                     self.add_diag(
@@ -653,7 +667,11 @@ impl L0Verifier {
                         None => 0
                     }
                     let pre_views = env.ext.views
-                    self.apply_mutating_method_len(arena, eid, env)
+                    if owner_tn == "TextBuilder" || owner_tn.ends_with(".TextBuilder") {
+                        apply_text_builder_method_len(arena, eid, env)
+                    } else {
+                        self.apply_mutating_method_len(arena, eid, env)
+                    }
                     self.apply_container_view_method(arena, eid, owner_tn, pre_len_lo, pre_views, env)
                 }
                 if en.text == "from" && len(en.args) == 1 && len(arg_ivs) == 1 {
@@ -758,7 +776,12 @@ impl L0Verifier {
                             }
                         }
                         None => {
-                            if types.find_record(owner_tn).is_some()
+                            if owner_tn.match(
+                                "Text" | "Int" | "Bool" | "Float" | "Float32" | "Float64" | "UInt8" | "UInt16"
+                                | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64" | "USize" | "ISize"
+                            ) {
+                                applied_method_frame = true
+                            } else if types.find_record(owner_tn).is_some()
                                 && !frame_is_readonly_method(en.text)
                                 && !frame_is_mutating_container_method(en.text) {
                                 match expr_arr_key(arena, en.lhs) {
@@ -883,6 +906,7 @@ impl L0Verifier {
                     arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                     ai = v_inc(ai)
                 }
+                self.invalidate_escaped_text_builder_args(arena, en.args, env)
                 match arena_get_expr(arena, en.lhs) {
                     Some(cn) => {
                         if cn.kind.tag() != syntax.ExprKind.ExIdent.tag() {
@@ -1124,111 +1148,6 @@ impl L0Verifier {
         }
     }
 
-    pure fn callee_defers_checks(self, qname Text) Bool {
-        match self.find_private_summary(qname) {
-            Some(ps) => ps.defers_preconds_to_callers()
-            None => false
-        }
-    }
-
-    pure fn is_shadowed_callee(self, name Text, env L0Env) Bool {
-        list_has_text(self.active_all_params, name) || env.has_binding(name)
-    }
-
-    pub pure fn check_and_seed_let_ag(
-        inout self,
-        arena syntax.AstArena,
-        st syntax.StmtNode,
-        iv Interval,
-        pre_bind_env L0Env,
-        inout env L0Env,
-        types TypeTable
-    ) {
-        // Copy dotted fields on `let b = a` / `var b = a` for MVS value independence and block broken-record laundering.
-        if st.expr.is_some() {
-            self.check_escaped_record_wheres(arena, st.expr, pre_bind_env, types, st.span)
-            match arena_get_expr(arena, st.expr) {
-                Some(ie) => if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text != st.name {
-                    let spfx = ie.text ++ "."
-                    var bi = 0
-                    while bi < len(pre_bind_env.bindings) {
-                        if pre_bind_env.bindings[bi].name.starts_with(spfx) {
-                            env.set(
-                                st.name ++ "." ++ text_tail_from(pre_bind_env.bindings[bi].name, spfx.len()),
-                                pre_bind_env.bindings[bi].iv
-                            )
-                        }
-                        bi = v_inc(bi)
-                    }
-                }
-                None => {}
-            }
-            self.active_bool_implies = []
-            self.seed_let_bool_match_and_callee_facts(arena, st.name, st.expr, pre_bind_env, env, types)
-        }
-        let raw_h = if st.ty.is_some() { self.ast_type_head_name(arena, st.ty) } else { "" }
-        let ann_el = if st.ty.is_some() { self.ast_type_first_arg_name(arena, st.ty) } else { "" }
-        if raw_h.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
-            self.set_active_var_ty(st.name, raw_h)
-            if !ann_el.is_empty() {
-                self.set_active_var_elem(st.name, ann_el)
-            }
-        }
-        self.bind_let_float_facts(arena, st.name, st.ty, st.expr, pre_bind_env, env, types, st.span)
-        if !st.ty.is_some() { return }
-        if raw_h == "List" && st.expr.is_some() {
-            self.check_list_init_ag(arena, st.ty, st.expr, pre_bind_env, types, st.span)
-        }
-        let oblig = ag_oblig_for_ast_type(arena, st.ty, types, self.ptr_width_bits, 0)
-        if oblig.has_any() {
-            let lbl = "binding `" ++ st.name ++ "` type `" ++ oblig.display_name ++ "`"
-            if self.check_ag_value_against_oblig(arena, st.name, st.expr, iv, oblig, pre_bind_env, types, lbl, st.span)
-                && oblig.need_nonzero {
-                env.add_ne_const(st.name, 0)
-            }
-        }
-    }
-
-    pub pure fn check_return_ag_boundary(
-        inout self,
-        arena syntax.AstArena,
-        fn_name Text,
-        ret_ty_name Text,
-        ret_bounds Interval,
-        actual_iv Interval,
-        ret_eid syntax.ExprId,
-        ret_env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) {
-        if !ret_bounds.is_top() {
-            self.check_return_refinement(arena, fn_name, ret_ty_name, ret_bounds, actual_iv, ret_eid, ret_env, sp)
-        }
-        let oblig = ag_oblig_for_ast_type(arena, self.active_ret_ast_ty, types, self.ptr_width_bits, 0)
-        if oblig.has_any() {
-            let already_same = !ret_bounds.is_top() && !oblig.need_nonzero && !oblig.where_expr.is_some()
-                && oblig.has_bounds && !oblig.bounds.empty
-                && oblig.bounds.lo == ret_bounds.lo && oblig.bounds.hi == ret_bounds.hi
-            if !already_same {
-                let lbl = "return value of `" ++ fn_name ++ "` (`" ++ oblig.display_name ++ "`)"
-                discard self.check_ag_value_against_oblig(
-                    arena,
-                    "result",
-                    ret_eid,
-                    actual_iv,
-                    oblig,
-                    ret_env,
-                    types,
-                    lbl,
-                    sp
-                )
-            }
-        }
-        if ret_eid.is_some() {
-            self.check_escaped_record_wheres(arena, ret_eid, ret_env, types, sp)
-        }
-    }
-
     pure fn eval_and_check_record_lit(
         inout self,
         arena syntax.AstArena,
@@ -1323,6 +1242,7 @@ impl L0Verifier {
             lit_env.add_rel_le("$arg:" ++ rl.lhs, "$arg:" ++ rl.rhs, rl.max_diff)
             lri = v_inc(lri)
         }
+        self.seed_record_update_base_fields(arena, rec, en, env, lit_env, types, depth)
         fi = 0
         while fi < len(en.args) && fi < len(en.arg_names) && fi < len(field_ivs) {
             let fnm = en.arg_names[fi]

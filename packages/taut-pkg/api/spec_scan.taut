@@ -50,7 +50,7 @@ pure fn sp_split_once_str(s Text, needle Text) (Text, Text, Bool) {
     (s, "", false)
 }
 
-pub pure fn sp_strip_trailing_tag(line Text) (Text, Bool, Text) {
+pure fn sp_strip_trailing_tag(line Text) (Text, Bool, Text) {
     let n = line.len()
     var in_str = false
     var esc = false
@@ -84,7 +84,7 @@ pub pure fn sp_strip_trailing_tag(line Text) (Text, Bool, Text) {
     (line.trim(), false, "")
 }
 
-pub pure fn sp_split_top_level(s Text, delim Int) List[Text] {
+pure fn sp_split_top_level(s Text, delim Int) List[Text] {
     var out List[Text] = []
     let n = s.len()
     var seg_start = 0
@@ -142,7 +142,7 @@ pub pure fn sp_split_top_level(s Text, delim Int) List[Text] {
     out
 }
 
-pub pure fn sp_find_matching_delim(s Text, open_idx Int, open_ch Int, close_ch Int) Int {
+pure fn sp_find_matching_delim(s Text, open_idx Int, open_ch Int, close_ch Int) Int {
     let n = s.len()
     if open_idx < 0 || open_idx >= n || s.byte_at(open_idx) != open_ch {
         return -1
@@ -182,7 +182,7 @@ pub pure fn sp_find_matching_delim(s Text, open_idx Int, open_ch Int, close_ch I
     -1
 }
 
-pub pure fn sp_find_top_level_kw(s Text, kw Text, start Int) Int {
+pure fn sp_find_top_level_kw(s Text, kw Text, start Int) Int {
     let n = s.len()
     let m = kw.len()
     if m == 0 || start < 0 || start > n || m > n {

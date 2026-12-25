@@ -43,7 +43,7 @@ impl HttpWireRequest {
     /// Returns a zero-initialized `HttpWireRequest` suitable for in-place worker reuse (`0` per-request allocs).
     pub pure fn empty() HttpWireRequest {
         HttpWireRequest {
-            method = Other
+            method = HttpWireMethod.Other
             method_off = 0
             method_len = 0
             path_off = 0
@@ -510,20 +510,20 @@ pub pure fn parse_http_wire_into_range(
     }
     let mlen = sp1 - start
     let method = if mlen == 3 && raw[start] == b'G' && raw[start + 1] == b'E' && raw[start + 2] == b'T' {
-        Get
+        HttpWireMethod.Get
     } else if mlen == 4 && raw[start] == b'P' && raw[start + 1] == b'O' && raw[start + 2] == b'S'
         && raw[start + 3] == b'T' {
-        Post
+        HttpWireMethod.Post
     } else if mlen == 3 && raw[start] == b'P' && raw[start + 1] == b'U' && raw[start + 2] == b'T' {
-        Put
+        HttpWireMethod.Put
     } else if mlen == 4 && raw[start] == b'H' && raw[start + 1] == b'E' && raw[start + 2] == b'A'
         && raw[start + 3] == b'D' {
-        Head
+        HttpWireMethod.Head
     } else if mlen == 6 && raw[start] == b'D' && raw[start + 1] == b'E' && raw[start + 2] == b'L'
         && raw[start + 3] == b'E' && raw[start + 4] == b'T' && raw[start + 5] == b'E' {
-        Delete
+        HttpWireMethod.Delete
     } else {
-        Other
+        HttpWireMethod.Other
     }
 
     // 2. Request target up to SP, capturing first '?' in the same pass
@@ -901,13 +901,13 @@ pub pure fn parse_http_wire_request_from(
     var cb Option[Bytes] = None
     let res = parse_http_wire_into_range(raw, start, raw.len(), max_header_bytes, req, cb)
     if res >= 0 {
-        WireComplete(req, cb, res)
+        HttpWireParseResult.WireComplete(req, cb, res)
     } else if res == -1 {
-        WireIncomplete
+        HttpWireParseResult.WireIncomplete
     } else if res == -2 {
-        WireHeaderTooLarge
+        HttpWireParseResult.WireHeaderTooLarge
     } else {
-        WireBadRequest("malformed HTTP/1.1 request")
+        HttpWireParseResult.WireBadRequest("malformed HTTP/1.1 request")
     }
 }
 

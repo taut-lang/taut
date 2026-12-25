@@ -25,8 +25,12 @@ pub record LibArtifactLinker {}
 
 impl LibArtifactLinker {
     /// Returns platform-native output extension for `kind` and Kova `target`.
-    @deny(wildcard_match)
     pub pure fn default_ext(kind BuildLibKind, target Text) Text {
+        LibArtifactLinker.default_ext_impl(kind, target)
+    }
+
+    @deny(wildcard_match)
+    pure fn default_ext_impl(kind BuildLibKind, target Text) Text {
         match kind {
             BuildLibKind.LibShared => if target.ends_with("-macos") {
                 ".dylib"
@@ -44,7 +48,7 @@ impl LibArtifactLinker {
 
     /// Applies `@ffi.export("custom_name")` symbol renames onto `m.funcs` before KBC emission.
     /// Safe because `KbcEmitter` resolves internal `OpCall` instructions by function index (`imm_int`).
-    pub pure fn apply_ffi_export_renames(
+    pure fn apply_ffi_export_renames(
         inout m mir.MirModule,
         renames List[FfiExportRename]
     ) {
@@ -183,7 +187,7 @@ impl LibArtifactLinker {
     /// Under `--no-runtime`, prunes trailing `__mir_*` / libc runtime helpers from `.kbc` v1 bytes
     /// whenever ZERO user functions (`0..user_nf`) invoke any helper index `>= user_nf`.
     /// Produces a standalone freestanding `.kbc` with zero runtime/libc undefined symbols!
-    pub pure fn strip_unused_runtime_helpers_kbc(kbc Bytes, user_nf Int) Result[Bytes, Text] {
+    pure fn strip_unused_runtime_helpers_kbc(kbc Bytes, user_nf Int) Result[Bytes, Text] {
         let hdr = mir.KbcEmitter.validate_header(kbc)?
         if user_nf <= 0 || user_nf >= hdr.fn_count {
             return Ok(kbc)

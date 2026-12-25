@@ -64,6 +64,16 @@ impl PccKernelGate {
         verbose Bool,
         raw_out Text
     ) Text {
+        PccKernelGate.format_rejection_from_bundle_impl(bundle, failed_thm, model_pairs, verbose, raw_out)
+    }
+
+    pure fn format_rejection_from_bundle_impl(
+        bundle mir.HighMirPccBundle,
+        failed_thm Text,
+        model_pairs List[(Text, Text)],
+        verbose Bool,
+        raw_out Text
+    ) Text {
         match bundle.find_theorem(failed_thm) {
             Some(tm) => {
                 let fidx = bundle.mir_module.find_func(tm.fn_name)

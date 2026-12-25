@@ -42,7 +42,7 @@ impl ModelCheckCliRunner {
     ) List[ct.ModuleSource] {
         let norm_entry = loader.PathUtil.normalize(entry_path)
         let entry_dir = loader.PathUtil.parent_dir(norm_entry)
-        let std_root = loader.StdDiscovery.find_std_root(entry_dir, std_override)
+        let std_root = loader.StdDiscovery.find_std_root(entry_dir, std_override) ?? ""
         var queue List[Text] = []
         var visited List[Text] = []
         var out List[ct.ModuleSource] = []

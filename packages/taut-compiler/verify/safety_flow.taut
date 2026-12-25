@@ -41,7 +41,7 @@ impl SafetyChecker {
         }
 
         let prev_ret_lg = self.active_ret_is_lin_ghost
-        let fn_ret_ty = self.lookup_ast_ty(arena, d.ret_ty, types)
+        let fn_ret_ty = self.lookup_ast_ty(arena, d.ret_ty, types, 0)
         self.active_ret_is_lin_ghost = self.is_linear_ghost_record(fn_ret_ty, types)
 
         // Seed parameters (linear parameters start LinLive unless inout, @mem.consume, @mem.borrow, or own `impl T` method)
@@ -51,7 +51,7 @@ impl SafetyChecker {
             let pty_id = if p.name == "self" && !impl_owner.is_empty() {
                 types.lookup_named_type(impl_owner)
             } else {
-                self.lookup_ast_ty(arena, p.ty, types)
+                self.lookup_ast_ty(arena, p.ty, types, 0)
             }
             let pty = types.get(pty_id)
             if types.is_linear_type(pty_id) {
@@ -165,7 +165,7 @@ impl SafetyChecker {
                 arena, sn.expr, hir, env, is_gate_fn, is_test_fn,
                 has_prereq_linear, in_ghost, loop_depth, true, v_inc(depth)
             )
-            let ann_ty = self.lookup_ast_ty(arena, sn.ty, types)
+            let ann_ty = self.lookup_ast_ty(arena, sn.ty, types, 0)
             let init_is_lin_ghost = self.expr_is_linear_ghost_token(arena, sn.expr, hir, env)
             let ann_is_lin_ghost = self.is_linear_ghost_record(ann_ty, types)
             let var_is_ghost = in_ghost || types.is_ghost_type(ann_ty)
@@ -181,7 +181,7 @@ impl SafetyChecker {
             if !sn.name.is_empty() {
                 env.set_ghost_var_ex(sn.name, var_is_ghost || init_is_ghost, ann_is_lin_ghost || init_is_lin_ghost)
                 // Track gate witness if init is a direct `@verify.gate` call
-                let gate_src = self.expr_direct_gate_name(arena, sn.expr)
+                let gate_src = self.expr_direct_gate_name(arena, sn.expr, 0)
                 if !gate_src.is_empty() && !in_ghost {
                     env.set_gate_var(sn.name, gate_src)
                 }
@@ -210,7 +210,7 @@ impl SafetyChecker {
                 arena, sn.expr, hir, env, is_gate_fn, is_test_fn,
                 has_prereq_linear, in_ghost, loop_depth, false, v_inc(depth)
             )
-            let target_name = self.expr_root_ident(arena, sn.lhs)
+            let target_name = self.expr_root_ident(arena, sn.lhs, 0)
             if !target_name.is_empty() {
                 // Reassigning a gate witness variable invalidates its gate proof!
                 env.invalidate_gate_var(target_name)
@@ -487,7 +487,7 @@ impl SafetyChecker {
                         v_inc(depth)
                     )
                     // `gate_fn(...)?` establishes positive gate polarity on the continuation!
-                    let gname = self.expr_direct_gate_name(arena, en.lhs)
+                    let gname = self.expr_direct_gate_name(arena, en.lhs, 0)
                     if !gname.is_empty() && !in_ghost {
                         match self.find_gate_meta(gname) {
                             Some(gm) => {
@@ -617,7 +617,7 @@ impl SafetyChecker {
         depth Int
     ) Bool {
         let types = hir.types
-        let callee_name = self.expr_root_ident(arena, en.lhs)
+        let callee_name = self.expr_root_ident(arena, en.lhs, 0)
         // 1. Check `@verify.requires_gate` / `@verify.sink` dominance (`E0763`)
         if !is_test_fn && !in_ghost && !callee_name.is_empty() {
             match self.find_sink_meta(callee_name) {
@@ -954,7 +954,8 @@ impl NoCowChecker {
             }
             syntax.ExprKind.ExLambda => {
                 var i = 0
-                while i < len(env.vars) {
+                let n_v = len(env.vars)
+                while i < n_v && i < len(env.vars) {
                     let vnm = env.vars[i].name
                     if env.vars[i].is_cow && expr_mentions_ident(arena, eid, vnm, 0) {
                         env.mark_aliased(vnm)

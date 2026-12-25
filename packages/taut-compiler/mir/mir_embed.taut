@@ -44,7 +44,7 @@ pub record MirBitfieldDef {
 
 /// Fail-closed validation of `@embed("<rel_path>")` relative paths:
 /// rejects empty paths, leading `/`, `\`, Windows drive prefixes, control/NUL bytes, `//`, `.`, and `..`.
-pub pure fn mir_validate_embed_rel_path(raw Text) Result[Text, Text] {
+pure fn mir_validate_embed_rel_path(raw Text) Result[Text, Text] {
     let n = raw.len()
     if n == 0 {
         return Err("error[E0908]: `@embed` path must be non-empty")
@@ -83,7 +83,15 @@ pub pure fn mir_validate_embed_rel_path(raw Text) Result[Text, Text] {
 pub pure fn mir_extract_embed_attr_path(
     arena syntax.AstArena,
     attrs List[syntax.AttrNode]
-) Result[Option[Text], Text] {
+) Result[Option[Text], Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => len(attrs) > 0
+}
+{
+    if len(attrs) == 0 {
+        return Ok(None)
+    }
     var i = 0
     while i < len(attrs) {
         let a = attrs[i]
@@ -109,6 +117,12 @@ pub pure fn mir_extract_embed_attr_path(
 
 /// Extracts custom ELF section name from `@codegen.link_section("...")` / `@link_section("...")`.
 pub pure fn mir_extract_link_section_attr(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
+    let b = text.TextBuilder.new()
+    mir_fmt_link_section_attr(arena, attrs, b)
+    b.finish()
+}
+
+pure fn mir_fmt_link_section_attr(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder) {
     var i = 0
     while i < len(attrs) {
         let a = attrs[i]
@@ -118,17 +132,17 @@ pub pure fn mir_extract_link_section_attr(arena syntax.AstArena, attrs List[synt
             if eidx >= 0 && eidx < len(arena.exprs) {
                 let en = arena.exprs[eidx]
                 if en.kind.tag() == syntax.ExprKind.ExStr.tag() && !en.text.is_empty() {
-                    return en.text
+                    b.push(en.text)
+                    return
                 }
             }
         }
         i = mir_inc(i)
     }
-    ""
 }
 
 /// Extracts integer scalar representation from `@ffi.repr(UInt8|UInt16|UInt32|UInt64|Int8|Int16|Int32|Int64)`.
-pub pure fn mir_extract_ffi_repr_int_name(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
+pure fn mir_extract_ffi_repr_int_name(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
     var i = 0
     while i < len(attrs) {
         let a = attrs[i]
@@ -164,7 +178,7 @@ pure fn mir_bitfield_mask(bit_w Int) Int {
 
 impl AstLowerer {
     /// Resolves `Ptr[T]`, `MutPtr[T]`, `Span[T]`, and `MutSpan[T]` from a type name string.
-    pub pure fn try_resolve_ptr_or_span_name(self, tname Text) Option[MirType] {
+    pure fn try_resolve_ptr_or_span_name(self, tname Text) Option[MirType] {
         if tname == "Ptr" || tname == "MutPtr" {
             return Some(MirType.ptr_ty())
         }
@@ -208,9 +222,9 @@ impl AstLowerer {
     }
 
     /// Resolves generic `Ptr[T]` / `MutPtr[T]` / `Span[T]` / `MutSpan[T]` AST type nodes.
-    pub pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode) Option[MirType] {
+    pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode, depth Int) Option[MirType] {
         if (tn.name == "Ptr" || tn.name == "MutPtr") && len(tn.args) > 0 {
-            let inner = self.resolve_type_id(tn.args[0])
+            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
             return Some(MirType {
                     kind = MirTypeKind.MtPtr
                     name = tn.name
@@ -220,7 +234,7 @@ impl AstLowerer {
             })
         }
         if (tn.name == "Span" || tn.name == "MutSpan") && len(tn.args) > 0 {
-            let inner = self.resolve_type_id(tn.args[0])
+            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
             return Some(MirType {
                     kind = MirTypeKind.MtRecord
                     name = "Span"
@@ -233,7 +247,7 @@ impl AstLowerer {
     }
 
     /// Ensures built-in 2-field POD `Span` record (`{ __ptr: Ptr, __len: USize }`) exists in MIR.
-    pub pure fn ensure_span_record_registered(inout self) {
+    pure fn ensure_span_record_registered(inout self) {
         if self.module.find_record("Span") < 0 {
             self.module.records.push(MirRecordDef {
                     name = "Span"
@@ -262,7 +276,7 @@ impl AstLowerer {
     }
 
     /// Registers an `@embed("<rel_path>") const NAME Span[UInt8]` into static `.rodata` (fail-closed!).
-    pub pure fn register_embed_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
+    pure fn register_embed_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
         let Some(rel_p) = mir_extract_embed_attr_path(self.arena, d.attrs)? else {
             return Ok(false)
         }
@@ -299,7 +313,7 @@ impl AstLowerer {
     }
 
     /// Materializes a zero-heap POD `Span[UInt8]` view pointing directly at an `@embed` `.rodata` blob.
-    pub pure fn emit_embed_span_value(inout self, cb ConstBinding) MirValId {
+    pure fn emit_embed_span_value(inout self, cb ConstBinding) MirValId {
         self.ensure_span_record_registered()
         let ptr_v = self.fresh_val(MirType.ptr_ty())
         var p_ins = MirInst.make(ptr_v, MirOpKind.OpConstStr, MirType.ptr_ty())
@@ -325,7 +339,7 @@ impl AstLowerer {
     }
 
     /// Resolves `ROMFS_BLOB` or `mod.ROMFS_BLOB` when referring to an `@embed` constant.
-    pub pure fn find_embed_const_for_expr(self, eid syntax.ExprId) Option[ConstBinding] {
+    pure fn find_embed_const_for_expr(self, eid syntax.ExprId) Option[ConstBinding] {
         if !eid.is_some() {
             return None
         }
@@ -360,7 +374,7 @@ impl AstLowerer {
     }
 
     /// Zero-overhead constant-length fold for `ROMFS_BLOB.len()` / `len(ROMFS_BLOB)`.
-    pub pure fn try_lower_embed_len_expr(inout self, eid syntax.ExprId) Option[MirValId] {
+    pure fn try_lower_embed_len_expr(inout self, eid syntax.ExprId) Option[MirValId] {
         match self.find_embed_const_for_expr(eid) {
             Some(cb) => Some(self.emit_const_int(cb.val))
             None => None
@@ -401,11 +415,16 @@ impl AstLowerer {
     }
 
     /// Direct `.rodata` XIP byte load for `ROMFS_BLOB[idx]` (0 B SRAM, L0Fast bounds-check elimination!).
-    pub pure fn try_lower_embed_index(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[Option[MirValId], Text] {
+    pure fn try_lower_embed_index(
+        inout self,
+        eid syntax.ExprId,
+        e syntax.ExprNode,
+        depth Int
+    ) Result[Option[MirValId], Text] {
         let Some(cb) = self.find_embed_const_for_expr(e.lhs) else {
             return Ok(None)
         }
-        let idx = self.lower_expr(e.rhs)?
+        let idx = self.lower_expr(e.rhs, mir_inc(depth))?
         if !self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit()) {
             let bnd_ty = MirType.usize_ty(self.ptr_bits)
             let bnd_v = self.emit_const_int_typed(cb.val, bnd_ty)
@@ -420,7 +439,7 @@ impl AstLowerer {
     }
 
     /// Lowers `span[idx]` on a `Span[UInt8]` / `MutSpan[UInt8]` POD value.
-    pub pure fn try_lower_span_index(
+    pure fn try_lower_span_index(
         inout self,
         eid syntax.ExprId,
         base MirValId,
@@ -450,7 +469,7 @@ impl AstLowerer {
     }
 
     /// Lowers `.len()`, `.as_ptr()`, and `.is_empty()` on `Span[UInt8]` / `MutSpan[UInt8]`.
-    pub pure fn try_lower_span_method(
+    pure fn try_lower_span_method(
         inout self,
         recv MirValId,
         method_name Text,
@@ -520,7 +539,7 @@ impl AstLowerer {
 
     /// Lowers `Ptr[T]` / `MutPtr[T]` `.read()`, `.read_volatile()`, `.write(v)`, `.write_volatile(v)`
     /// to inline zero-extern freestanding intrinsics (`__mir_{mmio,ptr}_{read,write}{8,32}`).
-    pub pure fn try_lower_ptr_method(
+    pure fn try_lower_ptr_method(
         inout self,
         recv MirValId,
         method_name Text,
@@ -572,7 +591,7 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    pub pure fn find_bitfield_def(self, name Text) Int {
+    pure fn find_bitfield_def(self, name Text) Int {
         var i = 0
         while i < len(self.bitfields) {
             if self.bitfields[i].name == name {
@@ -585,7 +604,7 @@ impl AstLowerer {
 
     /// Registers an `@ffi.repr(<Int>)` bitfield record (`Armv7mMpuRasr`, `Rv32PmpCfg`, etc.)
     /// as a zero-overhead scalar erased directly to its integer representation!
-    pub pure fn try_register_bitfield_record(inout self, d syntax.DeclNode) Bool {
+    pure fn try_register_bitfield_record(inout self, d syntax.DeclNode) Bool {
         let repr_nm = mir_extract_ffi_repr_int_name(self.arena, d.attrs)
         if repr_nm.is_empty() {
             return false
@@ -602,7 +621,7 @@ impl AstLowerer {
         if !has_bit {
             return false
         }
-        let repr_ty = self.resolve_type_name(repr_nm)
+        let repr_ty = self.resolve_type_name(repr_nm, 0)
         var fnames List[Text] = []
         var shifts List[Int] = []
         var masks List[Int] = []
@@ -638,10 +657,11 @@ impl AstLowerer {
     }
 
     /// Packs a bitfield record literal (`Armv7mMpuRasr { enable = 1u32, ... }`) into its integer scalar.
-    pub pure fn try_lower_bitfield_lit(
+    pure fn try_lower_bitfield_lit(
         inout self,
         rname Text,
-        e syntax.ExprNode
+        e syntax.ExprNode,
+        depth Int
     ) Result[Option[MirValId], Text] {
         let bidx = self.find_bitfield_def(rname)
         if bidx < 0 || bidx >= len(self.bitfields) {
@@ -652,7 +672,7 @@ impl AstLowerer {
         var acc = self.emit_const_int_typed(0, rty)
         var ai = 0
         while ai < len(e.args) {
-            let fv_raw = self.lower_expr(e.args[ai])?
+            let fv_raw = self.lower_expr(e.args[ai], mir_inc(depth))?
             var fi = ai
             if ai < len(e.arg_names) && !e.arg_names[ai].is_empty() {
                 let target_nm = e.arg_names[ai]
@@ -711,7 +731,7 @@ impl AstLowerer {
     }
 
     /// Extracts a single bitfield member `(val >> shift) & mask` from an `@ffi.repr(<Int>)` bitfield record.
-    pub pure fn try_lower_bitfield_field_get(
+    pure fn try_lower_bitfield_field_get(
         inout self,
         base_v MirValId,
         field_name Text
@@ -758,7 +778,11 @@ impl MirModule {
     /// Prunes unreachable functions, unused string literals, and unused data blobs from freestanding
     /// builds starting at explicit exported roots (`@ffi.export` / `main`), ensuring zero dead-code
     /// or RamFS/hosted helper leakage into 32-bit MCU Flash!
-    pub pure fn prune_unreachable_from_roots(inout self, root_names List[Text]) {
+    pub pure fn prune_unreachable_from_roots(inout self, root_names List[Text])
+        ensures len(self.records) == old(len(self.records))
+        ensures len(self.enums) == old(len(self.enums))
+        ensures len(self.distincts) == old(len(self.distincts))
+    {
         let nf = len(self.funcs)
         if nf == 0 || len(root_names) == 0 {
             return
@@ -778,7 +802,7 @@ impl MirModule {
             return
         }
         var qh = 0
-        while qh < len(queue) {
+        while qh < len(queue) && qh < nf {
             let cur = queue[qh]
             qh = mir_inc(qh)
             if cur >= 0 && cur < len(self.funcs) {
@@ -803,19 +827,23 @@ impl MirModule {
         var fn_remap = List.filled(nf, -1)
         var new_funcs List[MirFunc] = []
         var fi = 0
-        while fi < len(self.funcs) && fi < len(live) && fi < len(fn_remap) {
+        while fi < nf && fi < len(self.funcs) && fi < len(live) && fi < len(fn_remap)
+            invariant fi >= 0 && fi <= nf && len(new_funcs) <= fi
+        {
             if live[fi] {
                 fn_remap[fi] = len(new_funcs)
                 var f = self.funcs[fi]
                 f.id = MirFuncId.from(len(new_funcs))
                 new_funcs.push(f)
             }
-            fi = mir_inc(fi)
+            fi = fi + 1
         }
         var used_str = List.filled(len(self.strings), false)
         var used_blob = List.filled(len(self.data_blobs), false)
         fi = 0
-        while fi < len(new_funcs) {
+        while fi < len(new_funcs)
+            invariant fi >= 0 && len(new_funcs) <= nf
+        {
             var f = new_funcs[fi]
             var bi = 0
             while bi < len(f.blocks) {
@@ -866,7 +894,9 @@ impl MirModule {
             si = mir_inc(si)
         }
         fi = 0
-        while fi < len(new_funcs) {
+        while fi < len(new_funcs)
+            invariant fi >= 0 && len(new_funcs) <= nf
+        {
             var f = new_funcs[fi]
             var bi = 0
             while bi < len(f.blocks) {
@@ -895,10 +925,43 @@ impl MirModule {
             }
             di = mir_inc(di)
         }
-        self.funcs = new_funcs
+        let nfn2 = len(new_funcs)
+        var fidx2 = MirStrIndex.with_capacity(nfn2)
+        var fi2 = 0
+        while fi2 < nfn2 {
+            if fi2 < len(new_funcs) {
+                fidx2.insert_if_absent(new_funcs[fi2].name, fi2)
+            }
+            fi2 = mir_inc(fi2)
+        }
+        let nstr2 = len(new_strings)
+        var sidx2 = MirStrIndex.with_capacity(nstr2)
+        var si2 = 0
+        while si2 < nstr2 {
+            if si2 < len(new_strings) {
+                sidx2.insert_if_absent(new_strings[si2], si2)
+            }
+            si2 = mir_inc(si2)
+        }
+        if nfn2 > nf {
+            return
+        }
+        var ki = 0
+        while ki < nfn2 && ki < len(self.funcs)
+            invariant ki >= 0 && len(self.funcs) == nf
+        {
+            self.funcs[ki] = new_funcs[ki]
+            ki = ki + 1
+        }
+        while len(self.funcs) > nfn2
+            invariant len(self.funcs) <= nf
+        {
+            discard self.funcs.pop()
+        }
         self.strings = new_strings
         self.data_blobs = new_blobs
-        self.rebuild_indexes()
+        self.func_idx = fidx2
+        self.str_idx = sidx2
     }
 }
 
@@ -928,7 +991,7 @@ impl AstLowerer {
     }
 
     /// Sound local theorem: for `a, b in [0, 2^32 - 1]`, both `a + b` and `a * b` strictly fit in `UInt64`.
-    pub pure fn maybe_prove_widened_u64_nuw(self, inout ins MirInst) {
+    pure fn maybe_prove_widened_u64_nuw(self, inout ins MirInst) {
         if ins.ty.kind.tag() != MirTypeKind.MtUInt64.tag()
             || ins.int_meta.mode.tag() != MirArithMode.AmChecked.tag()
             || !ins.op.match(MirOpKind.OpAddOvf | MirOpKind.OpMulOvf) {
@@ -940,7 +1003,7 @@ impl AstLowerer {
     }
 }
 
-pub pure fn mir_text_list_has(xs List[Text], item Text) Bool {
+pure fn mir_text_list_has(xs List[Text], item Text) Bool {
     var i = 0
     while i < len(xs) {
         if xs[i] == item {
@@ -1062,11 +1125,11 @@ pure fn mir_ast_collect_fn_sig_refs(arena syntax.AstArena, d syntax.DeclNode, in
 }
 
 impl AstLowerer {
-    pub pure fn is_unsupported_scalar_name(tname Text) Bool {
+    pure fn is_unsupported_scalar_name(tname Text) Bool {
         tname.match("Int128" | "UInt128" | "Float16" | "BFloat16")
     }
 
-    pub pure fn validate_type_id_supported(self, tid syntax.TypeId) Result[Bool, Text] {
+    pure fn validate_type_id_supported(self, tid syntax.TypeId) Result[Bool, Text] {
         if !tid.is_some() {
             return Ok(true)
         }
@@ -1082,7 +1145,7 @@ impl AstLowerer {
     }
 
     /// Prunes unreachable functions/blobs when `prune_roots` is active, then validates SSA invariants.
-    pub pure fn finalize_module_ssa(inout self, prune_roots List[Text]) Result[MirModule, Text] {
+    pure fn finalize_module_ssa(inout self, prune_roots List[Text]) Result[MirModule, Text] {
         self.module.rebuild_indexes()
         if len(prune_roots) > 0 {
             self.module.prune_unreachable_from_roots(prune_roots)
@@ -1095,7 +1158,7 @@ impl AstLowerer {
 
     /// Over-approximates AST-level reachable function, type, and method names from `roots` so
     /// freestanding `--no-runtime` builds skip lowering dead host/unused package bodies cleanly.
-    pub pure fn compute_reachable_decl_names(self, decls List[syntax.DeclId], roots List[Text]) List[Text] {
+    pure fn compute_reachable_decl_names(self, decls List[syntax.DeclId], roots List[Text]) List[Text] {
         var queue List[Text] = []
         var ri = 0
         while ri < len(roots) {
@@ -1105,8 +1168,13 @@ impl AstLowerer {
             ri = mir_inc(ri)
         }
         var scanned_decl = List.filled(len(self.arena.decls), false)
+        let q_lim = if len(self.arena.decls) < 1000000 && len(roots) < 1000000 {
+            len(roots) + len(self.arena.decls) * 16 + 1024
+        } else {
+            16777216
+        }
         var qh = 0
-        while qh < len(queue) {
+        while qh < len(queue) && qh < q_lim {
             let nm = queue[qh]
             qh = mir_inc(qh)
             var i = 0

@@ -6,7 +6,9 @@
 import std.text
 
 impl Parser {
-    pub pure fn parse_block_stmts(inout self) Result[List[StmtId], SyntaxError] {
+    pub pure fn parse_block_stmts(inout self) Result[List[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let open = match self.expect(TokKind.LBrace, "`{`") {
             Ok(t) => t
             Err(e) => { return Err(e) }
@@ -17,9 +19,13 @@ impl Parser {
         }
         var stmts List[StmtId] = []
         self.skip_newlines()
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
-                || (self.in_record_lit_comptime && self.eat(TokKind.Comma)) {}
+                || (self.in_record_lit_comptime && self.eat(TokKind.Comma))
+                invariant len(self.tokens) == old(len(self.tokens))
+            {}
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
             }
@@ -40,7 +46,9 @@ impl Parser {
                 }
             }
             while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
-                || (self.in_record_lit_comptime && self.eat(TokKind.Comma)) {}
+                || (self.in_record_lit_comptime && self.eat(TokKind.Comma))
+                invariant len(self.tokens) == old(len(self.tokens))
+            {}
         }
         let close_res = self.expect(TokKind.RBrace, "`}`")
         self.exit_recursion()
@@ -105,13 +113,19 @@ impl Parser {
     /// Strictly parses a structured Taut proof block `{ stmt* }` requiring `;` or newline
     /// separators between statements so whitespace-separated legacy tactic lines (e.g. `intro n`)
     /// fail cleanly and fall back to the Stage-0 tactic script parser.
-    pure fn parse_structured_proof_block_stmts(inout self) Result[(List[StmtId], Span), SyntaxError] {
+    pure fn parse_structured_proof_block_stmts(inout self) Result[(List[StmtId], Span), SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let open = self.expect(TokKind.LBrace, "`{`")?
         self.enter_recursion(open.span)?
         var stmts List[StmtId] = []
         self.skip_newlines()
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {}
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {}
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
             }
@@ -123,7 +137,9 @@ impl Parser {
                 }
             }
             var ate_sep = false
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 ate_sep = true
             }
             if !self.at(TokKind.RBrace) && !self.at_eof() && !ate_sep {
@@ -142,7 +158,9 @@ impl Parser {
     /// Parses a Layer-3 `proof { ... }` or `assert P by { ... }` block (`D-85`):
     /// prefers structured Taut AST statements (`node.body`) and falls back to balanced legacy
     /// raw-tactic tokens (`node.name`) only for Stage-0-compatible `std/proof/` scripts.
-    pub pure fn parse_proof_tactic_block(inout self, start_sp Span) Result[StmtId, SyntaxError] {
+    pub pure fn parse_proof_tactic_block(inout self, start_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if !self.at(TokKind.LBrace) {
             return Err(SyntaxError.new("E0010", "expected `{`, found `" ++ self.peek().text ++ "`", self.peek().span))
         }
@@ -176,7 +194,9 @@ impl Parser {
         let b = text.TextBuilder.new()
         var depth = 1
         var end_sp = start_sp
-        while !self.at_eof() && depth > 0 {
+        while !self.at_eof() && depth > 0
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let tok = self.bump()
             end_sp = tok.span
             if tok.is_kind(TokKind.LBrace) {
@@ -204,7 +224,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pub pure fn parse_stmt(inout self) Result[StmtId, SyntaxError] {
+    pub pure fn parse_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
         let start_sp = tok.span
 
@@ -259,7 +281,9 @@ impl Parser {
         self.parse_stmt_expr_or_assign(start_sp)
     }
 
-    pure fn parse_stmt_contextual(inout self, tok Token) Result[Option[StmtId], SyntaxError] {
+    pure fn parse_stmt_contextual(inout self, tok Token) Result[Option[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let start_sp = tok.span
         if tok.text == "ghost" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
             discard self.bump()
@@ -339,7 +363,9 @@ impl Parser {
         Ok(None)
     }
 
-    pure fn parse_labeled_loop_stmt(inout self, start_sp Span) Result[StmtId, SyntaxError] {
+    pure fn parse_labeled_loop_stmt(inout self, start_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let lbl = self.bump()
         discard self.bump()
         self.skip_newlines()
@@ -355,7 +381,9 @@ impl Parser {
         Err(SyntaxError.new("E0016", "expected `while` or `for` after loop label `'" ++ lbl.text ++ ":`", self.peek().span))
     }
 
-    pure fn finish_stmt_from_primary(inout self, prim ExprId, start_sp Span) Result[StmtId, SyntaxError] {
+    pure fn finish_stmt_from_primary(inout self, prim ExprId, start_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let k = self.peek_kind()
         let is_plain_end = k.tag() == TokKind.Semi.tag() || k.tag() == TokKind.RBrace.tag()
             || k.tag() == TokKind.Eof.tag() || k.tag() == TokKind.DocComment.tag()
@@ -379,12 +407,16 @@ impl Parser {
         self.finish_stmt_from_expr(lhs, start_sp)
     }
 
-    pure fn parse_stmt_expr_or_assign(inout self, start_sp Span) Result[StmtId, SyntaxError] {
+    pure fn parse_stmt_expr_or_assign(inout self, start_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let lhs = self.parse_expr()?
         self.finish_stmt_from_expr(lhs, start_sp)
     }
 
-    pure fn finish_stmt_from_expr(inout self, lhs ExprId, start_sp Span) Result[StmtId, SyntaxError] {
+    pure fn finish_stmt_from_expr(inout self, lhs ExprId, start_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if Parser.is_assign_op(self.peek_kind()) {
             let op_tok = self.bump()
             if op_tok.is_kind(TokKind.Eq) && lhs.is_some() {
@@ -411,7 +443,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_let_else_tail(inout self) Result[List[StmtId], SyntaxError] {
+    pure fn parse_let_else_tail(inout self) Result[List[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if !self.peek_non_nl().is_kind(TokKind.KwElse) {
             return Ok([])
         }
@@ -425,7 +459,9 @@ impl Parser {
         Ok(eb)
     }
 
-    pure fn parse_let_complex_pat(inout self, kind StmtKind, kw_sp Span) Result[StmtId, SyntaxError] {
+    pure fn parse_let_complex_pat(inout self, kind StmtKind, kw_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let pat = self.parse_pattern()?
         var ty = TypeId.none()
         if !self.at(TokKind.Eq) && self.can_start_type() {
@@ -444,7 +480,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_let_or_var_stmt(inout self) Result[StmtId, SyntaxError] {
+    pure fn parse_let_or_var_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let kind = if kw.is_kind(TokKind.KwVar) { StmtKind.StVar } else { StmtKind.StLet }
         let nxt = self.peek()
@@ -493,10 +531,14 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_loop_clauses(inout self) Result[(List[ExprId], ExprId), SyntaxError] {
+    pure fn parse_loop_clauses(inout self) Result[(List[ExprId], ExprId), SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var invs List[ExprId] = []
         var dec = ExprId.none()
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let nxt = self.peek_non_nl()
             if nxt.is_kind(TokKind.Ident) && (nxt.text == "invariant" || nxt.text == "decreases") {
                 let is_inv = nxt.text == "invariant"
@@ -526,7 +568,9 @@ impl Parser {
         Ok((invs, dec))
     }
 
-    pure fn parse_while_stmt(inout self, label Text, start_sp Span) Result[StmtId, SyntaxError] {
+    pure fn parse_while_stmt(inout self, label Text, start_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
@@ -564,7 +608,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_for_stmt(inout self, label Text, start_sp Span) Result[StmtId, SyntaxError] {
+    pure fn parse_for_stmt(inout self, label Text, start_sp Span) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         var binding_name = ""
         var pat = PatId.none()
@@ -629,7 +675,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_return_stmt(inout self) Result[StmtId, SyntaxError] {
+    pure fn parse_return_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var val = ExprId.none()
         if self.can_start_expr_after_kw() {
@@ -644,7 +692,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_break_stmt(inout self) Result[StmtId, SyntaxError] {
+    pure fn parse_break_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var lbl = ""
         if self.at(TokKind.Label) {
@@ -664,7 +714,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_continue_stmt(inout self) Result[StmtId, SyntaxError] {
+    pure fn parse_continue_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var lbl = ""
         if self.at(TokKind.Label) {
@@ -676,7 +728,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_assert_stmt(inout self) Result[StmtId, SyntaxError] {
+    pure fn parse_assert_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         // D-85 v0.8.0 cleanup: remove transitional assert_block special case after verify/l0_eval_stmt.taut migration
         if self.at(TokKind.LBrace) {
@@ -712,7 +766,9 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_defer_stmt(inout self) Result[StmtId, SyntaxError] {
+    pure fn parse_defer_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         if self.at(TokKind.LBrace) {
             let body = match self.parse_block_stmts() {

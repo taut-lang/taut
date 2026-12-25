@@ -19,7 +19,7 @@ impl L0Verifier {
 
     /// Copies length entry `src_prefix` and all nested `src_prefix[...]` / `src_prefix.*` entries
     /// (plus `eq_len` relations on `src_prefix`) from `src` into `dst` under `dst_prefix`.
-    pub pure fn copy_prefixed_lengths(src L0Env, src_prefix Text, dst_prefix Text, inout dst L0Env) {
+    pure fn copy_prefixed_lengths(src L0Env, src_prefix Text, dst_prefix Text, inout dst L0Env) {
         dst.set_len(dst_prefix, src.get_len(src_prefix))
         let br_pref = src_prefix ++ "["
         let dot_pref = src_prefix ++ "."
@@ -40,11 +40,32 @@ impl L0Verifier {
             }
             ei = v_inc(ei)
         }
+        let lsrc_exact = "#len:" ++ src_prefix
+        let lsrc_dot = "#len:" ++ src_prefix ++ "."
+        let lsrc_len = lsrc_exact.len()
+        var ri = 0
+        while ri < len(src.ext.local_rel_le) {
+            let r = src.ext.local_rel_le[ri]
+            let nl = if r.lhs == lsrc_exact {
+                "#len:" ++ dst_prefix
+            } else if r.lhs.starts_with(lsrc_dot) && r.lhs.len() > lsrc_len {
+                "#len:" ++ dst_prefix ++ r.lhs[lsrc_len..r.lhs.len()]
+            } else { r.lhs }
+            let nr = if r.rhs == lsrc_exact {
+                "#len:" ++ dst_prefix
+            } else if r.rhs.starts_with(lsrc_dot) && r.rhs.len() > lsrc_len {
+                "#len:" ++ dst_prefix ++ r.rhs[lsrc_len..r.rhs.len()]
+            } else { r.rhs }
+            if (nl != r.lhs || nr != r.rhs) && nl != nr {
+                dst.add_local_rel_le(nl, nr, r.max_diff)
+            }
+            ri = v_inc(ri)
+        }
     }
 
     /// Snapshots return container length (and nested element/field lengths like `ys[0]` -> `$result[0]`)
     /// from the pre-defer `src_env` into `dst_env` under the reserved non-identifier root `"$result"`.
-    pub pure fn snapshot_ret_lengths(
+    pure fn snapshot_ret_lengths(
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
         src_env L0Env,
@@ -58,6 +79,11 @@ impl L0Verifier {
         match expr_arr_key_in_env(arena, ret_eid, src_env) {
             Some(eff_key) => {
                 L0Verifier.copy_prefixed_lengths(src_env, eff_key, "$result", dst_env)
+                if eff_key != "result" && !eff_key.starts_with("result.")
+                    && !src_env.is_shadowed_inout(key_root_ident(eff_key)) {
+                    dst_env.add_local_rel_le("#len:$result", "#len:" ++ eff_key, 0)
+                    dst_env.add_local_rel_le("#len:" ++ eff_key, "#len:$result", 0)
+                }
                 return
             }
             None => {}
@@ -92,21 +118,21 @@ impl L0Verifier {
                             match expr_arr_key_in_env(arena, rn.args[rfi], src_env) {
                                 Some(src_fk) => {
                                     L0Verifier.copy_prefixed_lengths(src_env, src_fk, fk, dst_env)
-                                }
-                                None => match arena_get_expr(arena, rn.args[rfi]) {
-                                    Some(fa) => if fa.kind.tag() == syntax.ExprKind.ExList.tag() {
-                                        dst_env.set_len(fk, Interval.point(len(fa.args)))
-                                    } else if fa.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
-                                        dst_env.set_len(fk, Interval.point(fa.text.len()))
+                                    if src_fk != "result" && !src_fk.starts_with("result.")
+                                        && !src_env.is_shadowed_inout(key_root_ident(src_fk)) {
+                                        dst_env.add_local_rel_le("#len:" ++ fk, "#len:" ++ src_fk, 0)
+                                        dst_env.add_local_rel_le("#len:" ++ src_fk, "#len:" ++ fk, 0)
                                     }
-                                    None => {}
+                                }
+                                None => {
+                                    dst_env.set_len(fk, eval_expr_len_iv(arena, rn.args[rfi], src_env, 0))
                                 }
                             }
                         }
                         rfi = v_inc(rfi)
                     }
                 } else {
-                    dst_env.set_len("$result", Interval.alloc_len())
+                    dst_env.set_len("$result", eval_expr_len_iv(arena, ret_eid, src_env, 0))
                 }
             }
             None => { dst_env.set_len("$result", Interval.alloc_len()) }
@@ -115,7 +141,7 @@ impl L0Verifier {
 
     /// Snapshots whether the return expression `ret_eid` is known finite in pre-defer `src_env`
     /// onto `dst_env` using reserved non-identifier markers `"$has_ret_finite"` / `"$result"`.
-    pub pure fn snapshot_ret_finite(
+    pure fn snapshot_ret_finite(
         inout self,
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
@@ -148,7 +174,7 @@ impl L0Verifier {
     }
 
     /// Path-sensitively verifies an `ensures` clause over `ret_eid` (splitting `if`/`else` & unwrapping blocks).
-    pure fn verify_ensures_on_expr(
+    pure fn verify_ensures_on_expr_inner(
         inout self,
         arena syntax.AstArena,
         ecid syntax.ExprId,
@@ -165,6 +191,18 @@ impl L0Verifier {
             match arena_get_expr(arena, ret_eid) {
                 Some(re) => {
                     if re.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                        let i_eff = summarize_expr_effects_indexed(arena, ret_eid, self.frame_index, [], [])
+                        if len(i_eff.writes) == 0 && !i_eff.has_call_effect && !i_eff.has_return
+                            && !i_eff.has_unknown_node {
+                            match self.verify_cmp_with_if_expr(
+                                arena, ecid, true, env, ret_eid, ret_iv, true, types, 0
+                            ) {
+                                Some(dr) => if dr.status.tag() == ClauseStatus.Proved.tag() {
+                                    return dr
+                                }
+                                None => {}
+                            }
+                        }
                         var cond_env = env.clone_env()
                         discard self.eval_expr_silent_mut(arena, re.cond, cond_env, types)
                         var then_env = cond_env.clone_env()
@@ -433,14 +471,15 @@ impl L0Verifier {
             acc = combine_conj_status(acc, arm_res)
             ai = v_inc(ai)
         }
-        if !rem_env.is_unreachable() {
+        if !rem_env.is_unreachable()
+            && !match_arms_exhaust_opt_or_res(arena, re, types, self.infer_l0_ty_id(arena, re.lhs, types, 0)) {
             return AtomicCheckRes.unsupported("match arms not proved exhaustive for ensures")
         }
         acc
     }
 
     /// Bounded path-splitting verifier for statement lists containing statement-position `if` mutations.
-    pure fn verify_ensures_on_stmt_list(
+    pure fn verify_ensures_on_stmt_list_inner(
         inout self,
         arena syntax.AstArena,
         ecid syntax.ExprId,
@@ -589,7 +628,7 @@ impl L0Verifier {
 
     /// Recursively splits chained `let x = if c1 { e1 } else if c2 { e2 } else { e3 }` bindings
     /// so every branch binds `bname` cleanly before continuing `rest`.
-    pure fn verify_ensures_split_let_if(
+    pure fn verify_ensures_split_let_if_inner(
         inout self,
         arena syntax.AstArena,
         ecid syntax.ExprId,
@@ -704,6 +743,8 @@ impl L0Verifier {
             }
         }
         self.seed_binding_lengths(arena, bname, bexpr, benv)
+        self.seed_record_lit_fields(arena, bname, bexpr, pre_benv, benv, types, 0)
+        self.seed_callee_ensures_to_var(arena, bname, bexpr, pre_benv, benv, types)
         if !self.is_active_param(bname) {
             match expr_to_lin(arena, bexpr, benv, None, false, 0) {
                 Some(bl) => { benv.set_sym_lin(bname, bl) }
@@ -734,7 +775,7 @@ impl L0Verifier {
         (false, out)
     }
 
-    pure fn verify_ensures_on_if_stmt(
+    pure fn verify_ensures_on_if_stmt_inner(
         inout self,
         arena syntax.AstArena,
         ecid syntax.ExprId,
@@ -856,7 +897,7 @@ impl L0Verifier {
     }
 
     /// Verifies one `ensures` clause fail-closed and ALWAYS records its explicit `ClauseOutcome`.
-    pub pure fn check_ensures_clause(
+    pure fn check_ensures_clause(
         inout self,
         arena syntax.AstArena,
         ecid syntax.ExprId,
@@ -932,7 +973,7 @@ impl L0Verifier {
     }
 
     /// Verifies a return-type `where` refinement fail-closed and ALWAYS records its `ClauseOutcome`.
-    pub pure fn check_return_refinement(
+    pure fn check_return_refinement(
         inout self,
         arena syntax.AstArena,
         fn_name Text,
@@ -1025,7 +1066,7 @@ impl L0Verifier {
 
     /// Checks every active `inout` record `where` invariant on exit (`allow_stmt_split = true`
     /// enables path-sensitive branch verification for methods like `try_reserve` with `if`/`else`).
-    pub pure fn check_active_inout_record_wheres(
+    pure fn check_active_inout_record_wheres(
         inout self,
         arena syntax.AstArena,
         exit_env L0Env,
@@ -1037,7 +1078,8 @@ impl L0Verifier {
             return
         }
         var i = 0
-        while i < len(self.active_where_recs)
+        let n_wr = len(self.active_where_recs)
+        while i < n_wr && i < len(self.active_where_recs)
             && i < len(self.active_where_prefixes)
             && i < len(self.active_where_exprs) {
             let pfx = self.active_where_prefixes[i]
@@ -1104,7 +1146,7 @@ impl L0Verifier {
         self.verify_record_where_conjunct(arena, pfx, wexpr, w_env, entry_w_env, types, 0)
     }
 
-    pure fn verify_record_where_conjunct(
+    pure fn verify_record_where_conjunct_inner(
         inout self,
         arena syntax.AstArena,
         prefix Text,
@@ -1208,7 +1250,7 @@ impl L0Verifier {
         self.verify_pred_expr(arena, eid, true, w_env, syntax.ExprId.none(), Interval.top(), false, types, 0)
     }
 
-    pure fn verify_record_where_with_defers(
+    pure fn verify_record_where_with_defers_inner(
         inout self,
         arena syntax.AstArena,
         rec_nm Text,
@@ -1225,7 +1267,7 @@ impl L0Verifier {
         self.verify_record_where_in_env(arena, rec_nm, pfx, wexpr, post_env, types)
     }
 
-    pure fn verify_record_where_on_stmt_list(
+    pure fn verify_record_where_on_stmt_list_inner(
         inout self,
         arena syntax.AstArena,
         rec_nm Text,
@@ -1307,7 +1349,7 @@ impl L0Verifier {
         self.verify_record_where_on_stmt_list(a, rn, pfx, w, ss, e, ts, d)
     }
 
-    pure fn verify_record_where_on_if_stmt(
+    pure fn verify_record_where_on_if_stmt_inner(
         inout self,
         arena syntax.AstArena,
         rec_nm Text,
@@ -1398,48 +1440,4 @@ pure fn lin_terms_all_entry_fields_of(lin LinExpr, prefix Text) Bool {
         i = v_inc(i)
     }
     true
-}
-
-/// Conservatively checks whether a `match` guard expression may mutate live bindings
-/// (e.g. `7 if reset(x)`): exhaustive over `ExprKind` (zero `_ =>`).
-pub pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if !eid.is_some() {
-        return false
-    }
-    if depth > 16 {
-        return true
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => {
-            if len(en.stmts) > 0 || len(en.arms) > 0 {
-                return true
-            }
-            match en.kind {
-                ExCall | ExMethodCall | ExBlock | ExIf | ExMatch | ExUnsafe | ExMacroCall | ExAwait | ExTry => true
-                ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExIdent | ExBreak | ExContinue => false
-                ExFStr | ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExField | ExTupleIdx
-                    | ExIndex | ExSlice | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
-                    | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists => {
-                    if en.lhs.is_some() && guard_expr_may_mutate(arena, en.lhs, v_inc(depth)) {
-                        return true
-                    }
-                    if en.rhs.is_some() && guard_expr_may_mutate(arena, en.rhs, v_inc(depth)) {
-                        return true
-                    }
-                    if en.cond.is_some() && guard_expr_may_mutate(arena, en.cond, v_inc(depth)) {
-                        return true
-                    }
-                    var i = 0
-                    while i < len(en.args) {
-                        if guard_expr_may_mutate(arena, en.args[i], v_inc(depth)) {
-                            return true
-                        }
-                        i = v_inc(i)
-                    }
-                    false
-                }
-            }
-        }
-        None => true
-    }
 }

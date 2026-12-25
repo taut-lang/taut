@@ -68,7 +68,7 @@ impl EffectMask {
     }
 
     /// Joins `other` into `self`. Returns `true` iff any effect bit flipped false -> true.
-    pub pure fn union_with(inout self, other EffectMask) Bool {
+    pure fn union_with(inout self, other EffectMask) Bool {
         var changed = false
         if other.heap_alloc && !self.heap_alloc {
             self.heap_alloc = true
@@ -86,24 +86,14 @@ impl EffectMask {
     }
 
     pub pure fn format(self) Text {
-        let b = text.TextBuilder.new()
-        var first = true
-        if self.heap_alloc {
-            b.push("HeapAlloc")
-            first = false
-        }
-        if self.may_trap {
-            if !first { b.push("+") }
-            b.push("MayTrap")
-            first = false
-        }
+        if !self.heap_alloc && !self.may_trap && !self.io { return "Pure" }
+        let s1 = if self.heap_alloc { "HeapAlloc" } else { "" }
+        let s2 = if self.may_trap {
+            if s1.is_empty() { "MayTrap" } else { s1 ++ "+MayTrap" }
+        } else { s1 }
         if self.io {
-            if !first { b.push("+") }
-            b.push("Io")
-            first = false
-        }
-        if first { b.push("Pure") }
-        b.finish()
+            if s2.is_empty() { "Io" } else { s2 ++ "+Io" }
+        } else { s2 }
     }
 }
 
@@ -198,7 +188,7 @@ impl LocalFnAlias {
         }
     }
 
-    pub pure fn equals(self, other LocalFnAlias) Bool {
+    pure fn equals(self, other LocalFnAlias) Bool {
         self.var_name == other.var_name
             && self.kind.tag() == other.kind.tag()
             && self.target_fn == other.target_fn
@@ -214,7 +204,7 @@ impl LocalFnAlias {
 
     /// Sound join semilattice across conditional/match branches: fails closed to `AliasUnknown`
     /// if either arm is unknown, otherwise unions all candidate functions, params, and inline effects.
-    pub pure fn join(a LocalFnAlias, b LocalFnAlias) LocalFnAlias {
+    pure fn join(a LocalFnAlias, b LocalFnAlias) LocalFnAlias {
         if a.kind.tag() == AliasKind.AliasUnknown.tag() || b.kind.tag() == AliasKind.AliasUnknown.tag() {
             return LocalFnAlias.unknown(a.var_name)
         }
@@ -307,7 +297,7 @@ impl FnEffectSummary {
         len(self.effect_params) > 0 || len(self.invoked_param_idxs) > 0
     }
 
-    pub pure fn param_idx_by_name(self, name Text) Int {
+    pure fn param_idx_by_name(self, name Text) Int {
         var i = 0
         while i < len(self.fn_param_names) && i < len(self.fn_param_idxs) {
             if self.fn_param_names[i] == name {
@@ -318,7 +308,7 @@ impl FnEffectSummary {
         -1
     }
 
-    pub pure fn add_invoked_param(inout self, pidx Int) Bool {
+    pure fn add_invoked_param(inout self, pidx Int) Bool {
         if pidx < 0 {
             return false
         }
@@ -333,7 +323,7 @@ impl FnEffectSummary {
         true
     }
 
-    pub pure fn add_escaped_param(inout self, pidx Int) Bool {
+    pure fn add_escaped_param(inout self, pidx Int) Bool {
         if pidx < 0 {
             return false
         }
@@ -360,7 +350,7 @@ impl ExprEffectRes {
         ExprEffectRes { mask = EffectMask.empty(), used_params = [], escaped_params = [] }
     }
 
-    pub pure fn add_param(inout self, pidx Int) {
+    pure fn add_param(inout self, pidx Int) {
         if pidx < 0 {
             return
         }
@@ -370,13 +360,13 @@ impl ExprEffectRes {
         self.add_escaped_param(pidx)
     }
 
-    pub pure fn add_escaped_param(inout self, pidx Int) {
+    pure fn add_escaped_param(inout self, pidx Int) {
         if pidx >= 0 && !effect_int_list_has(self.escaped_params, pidx) {
             self.escaped_params.push(pidx)
         }
     }
 
-    pub pure fn merge_with(inout self, other ExprEffectRes) {
+    pure fn merge_with(inout self, other ExprEffectRes) {
         discard self.mask.union_with(other.mask)
         var i = 0
         while i < len(other.used_params) {
@@ -697,7 +687,9 @@ pure fn effect_add_for_names(raw Text, inout dst List[Text]) {
 pure fn effect_skip_ws_comments(src Text, pos Int) Int {
     let n = src.len()
     var i = pos
-    while i < n {
+    var steps = 0
+    while i < n && steps < n {
+        steps = v_inc(steps)
         let ch = src.byte_at(i)
         if ch.match(b' ' | b'\t' | b'\n' | b'\r') {
             i = v_inc(i)
@@ -769,7 +761,9 @@ pure fn effect_extract_lambda_header(src Text, start_off Int) LambdaHeaderInfo {
     var pdepth = 0
     var bdepth = 0
     var close_pipe = -1
-    while j < n {
+    var steps = 0
+    while j < n && steps < n {
+        steps = v_inc(steps)
         j = effect_skip_ws_comments(src, j)
         if j >= n {
             break
@@ -1141,7 +1135,8 @@ pure fn effect_defer_mark_binding(inout defers List[DeferredEntry], bid Int) {
         return
     }
     var i = 0
-    while i < len(defers) {
+    let n_def = len(defers)
+    while i < n_def && i < len(defers) {
         if !effect_int_list_has(defers[i].mutated_bindings, bid) {
             defers[i].mutated_bindings.push(bid)
         }
@@ -1154,7 +1149,8 @@ pure fn effect_defer_mark_captured(inout defers List[DeferredEntry], name Text) 
         return
     }
     var i = 0
-    while i < len(defers) {
+    let n_def = len(defers)
+    while i < n_def && i < len(defers) {
         if !list_has_text(defers[i].mutated_captured, name) {
             defers[i].mutated_captured.push(name)
         }
@@ -1375,7 +1371,7 @@ pure fn effect_is_bigint_method(m Text) Bool {
 }
 
 pure fn effect_is_allocating_static_call(mname Text) Bool {
-    mname.match("new" | "filled" | "with_capacity" | "from_int" | "from_bytes" | "zeroed")
+    mname.match("new" | "filled" | "with_capacity" | "from_int" | "from_float" | "from_bytes" | "zeroed")
 }
 
 pure fn effect_is_combinator_method(mname Text) Bool {

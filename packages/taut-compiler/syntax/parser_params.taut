@@ -7,7 +7,9 @@ import std.text
 impl Parser {
     /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, effect E, D = Float32]`,
     /// preserving `type_params`, `type_param_bounds`, `type_param_splices`, `effect_params`, and `generic_params`.
-    pub pure fn parse_type_params_with_effects(inout self) Result[ParsedTypeParams, SyntaxError] {
+    pub pure fn parse_type_params_with_effects(inout self) Result[ParsedTypeParams, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var out List[Text] = []
         var bounds_out List[Text] = []
         var splices_out List[ExprId] = []
@@ -55,7 +57,9 @@ impl Parser {
     }
 
     /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, effect E, D = Float32]`.
-    pub pure fn parse_type_params(inout self) Result[List[Text], SyntaxError] {
+    pub pure fn parse_type_params(inout self) Result[List[Text], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         match self.parse_type_params_with_effects() {
             Ok(p) => Ok(p.type_params)
             Err(e) => Err(e)
@@ -63,7 +67,9 @@ impl Parser {
     }
 
     /// Parses function parameter list `( [inout] self, name Type [= def], *, kw Type [= def], ...rest Type )`.
-    pub pure fn parse_params(inout self) Result[List[ParamNode], SyntaxError] {
+    pub pure fn parse_params(inout self) Result[List[ParamNode], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var params List[ParamNode] = []
         var saw_star = false
         var saw_variadic = false
@@ -74,7 +80,9 @@ impl Parser {
             Err(e) => { return Err(e) }
         }
         self.paren_depth = step_inc(self.paren_depth)
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let pdoc = self.take_leading_doc()
             if self.at(TokKind.RParen) || self.at_eof() {
                 break
@@ -94,7 +102,9 @@ impl Parser {
                 saw_star = true
                 star_sp = st_tok.span
                 count_after_star = 0
-                while self.eat(TokKind.Newline) {}
+                while self.eat(TokKind.Newline)
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {}
                 if !self.eat(TokKind.Comma) && !self.at(TokKind.RParen) {
                     self.paren_depth = step_dec(self.paren_depth)
                     return Err(SyntaxError.new("E0019", "expected `,` after `*` keyword-only separator in parameter list", self.peek().span))
@@ -127,7 +137,9 @@ impl Parser {
                             comptime_expr = ce
                             span = start_sp
                     })
-                    while self.eat(TokKind.Newline) {}
+                    while self.eat(TokKind.Newline)
+                        invariant len(self.tokens) == old(len(self.tokens))
+                    {}
                     discard self.eat(TokKind.Comma)
                     continue
                 }
@@ -150,7 +162,9 @@ impl Parser {
                         span = d.span
                 })
                 saw_variadic = true
-                while self.eat(TokKind.Newline) {}
+                while self.eat(TokKind.Newline)
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {}
                 discard self.eat(TokKind.Comma)
                 continue
             }
@@ -251,7 +265,9 @@ impl Parser {
             if saw_star {
                 count_after_star = step_inc(count_after_star)
             }
-            while self.eat(TokKind.Newline) {}
+            while self.eat(TokKind.Newline)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {}
             if !self.eat(TokKind.Comma) {
                 break
             }
@@ -272,16 +288,24 @@ impl Parser {
         Ok(params)
     }
 
-    pure fn parse_param_block_as_stmt(inout self, start_sp Span) Result[List[StmtId], SyntaxError] {
+    pure fn parse_param_block_as_stmt(inout self, start_sp Span) Result[List[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         match self.expect(TokKind.LBrace, "`{`") {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
         var ps List[ParamNode] = []
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let pdoc = self.take_leading_doc()
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Comma) {
-                while self.eat(TokKind.Newline) {}
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Comma)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
+                while self.eat(TokKind.Newline)
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {}
             }
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
@@ -330,7 +354,9 @@ impl Parser {
         Ok([self.arena.alloc_stmt(sn)])
     }
 
-    pure fn parse_comptime_params_splice(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_params_splice(inout self, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.skip_newlines()
         if self.at(TokKind.KwFor) {
             discard self.bump()
@@ -388,7 +414,9 @@ impl Parser {
         self.parse_comptime_after_kw(start_sp)
     }
 
-    pure fn parse_comptime_params_if(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_params_if(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
@@ -431,7 +459,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_comptime_params_match(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_params_match(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
@@ -442,7 +472,9 @@ impl Parser {
         discard self.expect(TokKind.LBrace, "`{`")?
         self.skip_newlines()
         var arms List[MatchArmNode] = []
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
                 continue
             }
@@ -481,16 +513,22 @@ impl Parser {
     }
 
     /// Parses effect row `/ E1 + io[Fs, Net]`.
-    pub pure fn parse_effects(inout self) Result[List[Text], SyntaxError] {
+    pub pure fn parse_effects(inout self) Result[List[Text], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var effs List[Text] = []
         if !self.eat(TokKind.Slash) {
             return Ok(effs)
         }
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let eff_tok = self.expect_ident()?
             let b = text.TextBuilder.new()
             b.push(eff_tok.text)
-            while self.eat(TokKind.Dot) {
+            while self.eat(TokKind.Dot)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 match self.expect_ident() {
                     Ok(seg) => {
                         b.push(".")
@@ -505,7 +543,9 @@ impl Parser {
             if self.eat(TokKind.LBracket) {
                 b.push("[")
                 var first = true
-                while !self.at(TokKind.RBracket) && !self.at_eof() {
+                while !self.at(TokKind.RBracket) && !self.at_eof()
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {
                     if !first {
                         b.push(", ")
                     }

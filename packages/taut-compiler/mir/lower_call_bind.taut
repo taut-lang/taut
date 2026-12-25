@@ -38,9 +38,24 @@ impl MirLowerConfig {
         }
     }
 
-    pub pure fn for_target(ptr_bits Int) MirLowerConfig {
+    pub pure fn for_target(ptr_bits Int) MirLowerConfig
+        ensures (result.ptr_bits == 32 || result.ptr_bits == 64) && !result.has_hir
+    {
+        if ptr_bits == 32 {
+            return MirLowerConfig {
+                ptr_bits = 32
+                has_hir = false
+                expr_hints = []
+                proved_sites = []
+                resolved_calls = []
+                call_bindings = []
+                embed_blobs = []
+                prune_roots = []
+                extern_fn_names = []
+            }
+        }
         MirLowerConfig {
-            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
+            ptr_bits = 64
             has_hir = false
             expr_hints = []
             proved_sites = []
@@ -54,7 +69,7 @@ impl MirLowerConfig {
 }
 
 /// Returns true iff any entry in `arg_names` carries a non-empty named argument label.
-pub pure fn mir_call_has_named_args(arg_names List[Text]) Bool {
+pure fn mir_call_has_named_args(arg_names List[Text]) Bool {
     var i = 0
     while i < len(arg_names) {
         if !arg_names[i].is_empty() {
@@ -66,7 +81,7 @@ pub pure fn mir_call_has_named_args(arg_names List[Text]) Bool {
 }
 
 /// Strips `[...]` generic suffix from a type name (`"Matrix[3, 4, Float32]"` -> `"Matrix"`).
-pub pure fn mir_strip_generic_args(name Text) Text {
+pure fn mir_strip_generic_args(name Text) Text {
     match name.find("[") {
         Some(pos) => if pos > 0 { name.slice(0, pos) } else { name }
         None => name
@@ -75,7 +90,7 @@ pub pure fn mir_strip_generic_args(name Text) Text {
 
 impl AstLowerer {
     /// Records the AST `DeclId` associated with `MirFuncId(fidx)` for call-site default/binding lookup.
-    pub pure fn record_fn_decl_id(inout self, fidx Int, did syntax.DeclId) {
+    pure fn record_fn_decl_id(inout self, fidx Int, did syntax.DeclId) {
         if fidx < 0 {
             return
         }
@@ -120,13 +135,82 @@ impl AstLowerer {
         }
     }
 
+    pure fn merge_type_keys_rec(ka Text, kb Text, depth Int, max_depth Int) Text {
+        if ka.is_empty() {
+            return kb
+        }
+        if kb.is_empty() || ka == kb {
+            return ka
+        }
+        if depth >= max_depth || max_depth <= 0 {
+            return ""
+        }
+        if ka.starts_with("Option[") && ka.ends_with("]") && kb.starts_with("Option[") && kb.ends_with("]")
+            && ka.len() > 8 && kb.len() > 8 {
+            let m = AstLowerer.merge_type_keys_rec(ka[7..ka.len() - 1], kb[7..kb.len() - 1], mir_inc(depth), max_depth)
+            if m.is_empty() {
+                return ""
+            }
+            return "Option[" ++ m ++ "]"
+        }
+        if ka.starts_with("List[") && ka.ends_with("]") && kb.starts_with("List[") && kb.ends_with("]")
+            && ka.len() > 6 && kb.len() > 6 {
+            let m = AstLowerer.merge_type_keys_rec(ka[5..ka.len() - 1], kb[5..kb.len() - 1], mir_inc(depth), max_depth)
+            if m.is_empty() {
+                return ""
+            }
+            return "List[" ++ m ++ "]"
+        }
+        if ka.starts_with("Result[") && ka.ends_with("]") && kb.starts_with("Result[") && kb.ends_with("]")
+            && ka.len() > 8 && kb.len() > 8 {
+            let pa = AstLowerer.split_top_level_key(ka[7..ka.len() - 1], b',')
+            let pb = AstLowerer.split_top_level_key(kb[7..kb.len() - 1], b',')
+            let ok_a = if len(pa) > 0 { pa[0] } else { "" }
+            let er_a = if len(pa) > 1 { pa[1] } else { "" }
+            let ok_b = if len(pb) > 0 { pb[0] } else { "" }
+            let er_b = if len(pb) > 1 { pb[1] } else { "" }
+            let mok = AstLowerer.merge_type_keys_rec(ok_a, ok_b, mir_inc(depth), max_depth)
+            let mer = AstLowerer.merge_type_keys_rec(er_a, er_b, mir_inc(depth), max_depth)
+            if (!ok_a.is_empty() && !ok_b.is_empty() && mok.is_empty())
+                || (!er_a.is_empty() && !er_b.is_empty() && mer.is_empty()) {
+                return ""
+            }
+            return "Result[" ++ mok ++ "," ++ mer ++ "]"
+        }
+        if ka.starts_with("Tuple[") && ka.ends_with("]") && kb.starts_with("Tuple[") && kb.ends_with("]")
+            && ka.len() > 7 && kb.len() > 7 {
+            let pa = AstLowerer.split_top_level_key(ka[6..ka.len() - 1], b';')
+            let pb = AstLowerer.split_top_level_key(kb[6..kb.len() - 1], b';')
+            if len(pa) == len(pb) {
+                let tb = text.TextBuilder.new()
+                tb.push("Tuple[")
+                var ti = 0
+                while ti < len(pa) {
+                    if ti > 0 {
+                        tb.push(";")
+                    }
+                    let mt = AstLowerer.merge_type_keys_rec(pa[ti], pb[ti], mir_inc(depth), max_depth)
+                    if !pa[ti].is_empty() && !pb[ti].is_empty() && mt.is_empty() {
+                        return ""
+                    }
+                    tb.push(mt)
+                    ti = mir_inc(ti)
+                }
+                tb.push("]")
+                return tb.finish()
+            }
+        }
+        if ka != "Int" { ka } else { kb }
+    }
+
     /// Lowers positional-only fast-path call arguments (zero overhead when no named args,
     /// defaults, keyword-only params, or variadic packs are present).
     pure fn lower_positional_call_args_fast(
         inout self,
         fidx Int,
         arg_exprs List[syntax.ExprId],
-        param_offset Int
+        param_offset Int,
+        depth Int
     ) Result[List[MirValId], Text] {
         var is_io = List.filled(len(arg_exprs), false)
         if fidx >= 0 && fidx < len(self.module.funcs) {
@@ -144,14 +228,14 @@ impl AstLowerer {
         var i = 0
         while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
             if !is_io[i] {
-                out[i] = self.lower_expr(arg_exprs[i])?
+                out[i] = self.lower_expr(arg_exprs[i], mir_inc(depth))?
             }
             i = mir_inc(i)
         }
         i = 0
         while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
             if is_io[i] {
-                out[i] = self.lower_inout_place_addr(arg_exprs[i])?
+                out[i] = self.lower_inout_place_addr(arg_exprs[i], mir_inc(depth))?
             }
             i = mir_inc(i)
         }
@@ -167,14 +251,15 @@ impl AstLowerer {
     ///      callee-scoped environment containing ONLY preceding formal parameters (zero caller-local
     ///      capture!), restoring caller scope cleanly on both `Ok` and `Err`.
     ///   5. Returns arguments mapped into exact formal parameter slot order!
-    pub pure fn lower_bound_call_args_for_func(
+    pure fn lower_bound_call_args_for_func(
         inout self,
         eid syntax.ExprId,
         fname Text,
         arg_exprs List[syntax.ExprId],
         arg_names List[Text],
         param_offset Int,
-        self_val_opt Option[MirValId]
+        self_val_opt Option[MirValId],
+        depth Int
     ) Result[List[MirValId], Text] {
         let fidx = self.module.find_func(fname)
         let off = if param_offset < 0 { 0 } else { param_offset }
@@ -209,7 +294,7 @@ impl AstLowerer {
             }
         }
         if !need_plan {
-            return self.lower_positional_call_args_fast(fidx, arg_exprs, off)
+            return self.lower_positional_call_args_fast(fidx, arg_exprs, off, depth)
         }
 
         // Step 1: Obtain canonical binding plan (`eval_order`, `slot_map`, `default_eval_order`, `pack_*`)
@@ -256,7 +341,7 @@ impl AstLowerer {
                     None => {
                         // Synthetic/extern function without AST decl: bind by MIR param names if named
                         if fidx < 0 || fidx >= len(self.module.funcs) {
-                            return self.lower_positional_call_args_fast(fidx, arg_exprs, off)
+                            return self.lower_positional_call_args_fast(fidx, arg_exprs, off, depth)
                         }
                         let mparams = self.module.funcs[fidx].params
                         var specs List[syntax.ParamSpec] = []
@@ -313,7 +398,7 @@ impl AstLowerer {
         while ei < len(eval_order) {
             let ai = eval_order[ei]
             if ai >= 0 && ai < len(arg_exprs) && ai < len(arg_is_io) && ai < len(evaled) && !arg_is_io[ai] {
-                evaled[ai] = self.lower_expr(arg_exprs[ai])?
+                evaled[ai] = self.lower_expr(arg_exprs[ai], mir_inc(depth))?
             }
             ei = mir_inc(ei)
         }
@@ -321,7 +406,7 @@ impl AstLowerer {
         while ei < len(eval_order) {
             let ai = eval_order[ei]
             if ai >= 0 && ai < len(arg_exprs) && ai < len(arg_is_io) && ai < len(evaled) && arg_is_io[ai] {
-                evaled[ai] = self.lower_inout_place_addr(arg_exprs[ai])?
+                evaled[ai] = self.lower_inout_place_addr(arg_exprs[ai], mir_inc(depth))?
             }
             ei = mir_inc(ei)
         }
@@ -411,7 +496,7 @@ impl AstLowerer {
                             return Err("missing default expression for omitted parameter `" ++ pm_name ++ "` of `" ++ fname ++ "`")
                         }
                         self.scope_env = def_scope
-                        let def_res = self.lower_expr(cd.params[pi].def_expr)
+                        let def_res = self.lower_expr(cd.params[pi].def_expr, mir_inc(depth))
                         self.scope_env = saved_scope
                         match def_res {
                             Ok(dv) => {
@@ -641,11 +726,11 @@ impl AstLowerer {
         self.eval_const_int_val_d(self.arena.exprs[eidx], mir_inc(depth), in_wrap)
     }
 
-    pure fn eval_const_int_cast(self, sv MirConstEvalVal, en syntax.ExprNode) Option[MirConstEvalVal] {
+    pure fn eval_const_int_cast(self, sv MirConstEvalVal, en syntax.ExprNode, depth Int) Option[MirConstEvalVal] {
         if en.text == ".as?" || en.flag {
             return None
         }
-        let dst_ty = self.resolve_type_id(en.ty)
+        let dst_ty = self.resolve_type_id(en.ty, mir_inc(depth))
         if dst_ty.kind.tag() == MirTypeKind.MtBool.tag() {
             return Some(MirConstEvalVal.make_bool(sv.val != 0))
         }
@@ -876,7 +961,7 @@ impl AstLowerer {
                 let Some(sv) = self.eval_const_int_val_d(self.arena.exprs[lidx], mir_inc(depth), in_wrap) else {
                     return None
                 }
-                self.eval_const_int_cast(sv, en)
+                self.eval_const_int_cast(sv, en, mir_inc(depth))
             }
             syntax.ExprKind.ExWrapping => self.eval_const_single_stmt_expr(en.stmts, depth, true)
             syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe => self.eval_const_single_stmt_expr(en.stmts, depth, in_wrap)
@@ -951,7 +1036,7 @@ impl AstLowerer {
     }
 
     /// Evaluates a compile-time constant integer (or boolean) expression fail-closed (`None` on unsupported/invalid).
-    pub pure fn eval_const_int_expr(self, en syntax.ExprNode) Option[Int] {
+    pure fn eval_const_int_expr(self, en syntax.ExprNode) Option[Int] {
         match self.eval_const_int_val_d(en, 0, self.in_wrapping) {
             Some(v) => Some(v.val)
             None => None
@@ -959,7 +1044,7 @@ impl AstLowerer {
     }
 
     /// Compatibility wrapper returning `0` on `None`; fail-closed callers MUST use `eval_const_int_expr`.
-    pub pure fn try_const_int_expr(self, en syntax.ExprNode) Int {
+    pure fn try_const_int_expr(self, en syntax.ExprNode) Int {
         self.eval_const_int_expr(en) ?? 0
     }
 
@@ -1009,7 +1094,7 @@ impl AstLowerer {
     }
 
     /// Registers a top-level scalar, boolean, float, string, or `@embed(...)` static `.rodata` `const` fail-closed.
-    pub pure fn register_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
+    pure fn register_const_decl(inout self, d syntax.DeclNode) Result[Bool, Text] {
         if self.register_embed_const_decl(d)? {
             return Ok(true)
         }
@@ -1025,7 +1110,7 @@ impl AstLowerer {
                 is_array_ty = self.arena.types[rtidx].kind.tag() == syntax.TypeKind.TyArray.tag()
             }
         }
-        let explicit_ty = if has_ret_ty { self.resolve_type_id(d.ret_ty) } else { MirType.unit() }
+        let explicit_ty = if has_ret_ty { self.resolve_type_id(d.ret_ty, 0) } else { MirType.unit() }
         // Non-scalar aggregate/container `const`s (e.g. `List`/`[T; N]`/record/tuple/enum) are not representable
         // as scalar `ConstBinding`; skip without pushing a bogus `0` so any reference fails closed at use site.
         if is_array_ty
@@ -1114,7 +1199,7 @@ impl AstLowerer {
 
     /// Lowers `@` (`BinMatMul`) to the resolved `matmul(self, other)` method call when an
     /// `impl MatMul` or inherent `matmul` exists, failing closed otherwise (`Int @ Int`).
-    pub pure fn lower_matmul_binop(
+    pure fn lower_matmul_binop(
         inout self,
         eid syntax.ExprId,
         lv MirValId,
@@ -1126,7 +1211,7 @@ impl AstLowerer {
             if self.module.find_func(trait_mname) >= 0 {
                 return self.emit_direct_call(trait_mname, [lv, rv])
             }
-            let mname = self.find_method_func(rc_owner, rc_target)?
+            let mname = self.find_method_func(rc_owner, rc_target, 0)?
             if !mname.is_empty() {
                 return self.emit_direct_call(mname, [lv, rv])
             }
@@ -1141,7 +1226,7 @@ impl AstLowerer {
             if self.module.find_func(trait_mname) >= 0 {
                 return self.emit_direct_call(trait_mname, [lv, rv])
             }
-            let mname = self.find_method_func(base_nm, "matmul")?
+            let mname = self.find_method_func(base_nm, "matmul", 0)?
             if !mname.is_empty() {
                 return self.emit_direct_call(mname, [lv, rv])
             }

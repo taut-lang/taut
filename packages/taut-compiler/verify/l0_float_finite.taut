@@ -8,7 +8,7 @@ import taut_compiler.syntax
 
 impl L0Verifier {
     /// Checks a precomputed `FloatValFact` against `FloatAgOblig` fail-closed.
-    pub pure fn check_float_fact_against_oblig(
+    pure fn check_float_fact_against_oblig(
         inout self,
         fv FloatValFact,
         oblig FloatAgOblig,
@@ -76,7 +76,7 @@ impl L0Verifier {
     }
 
     /// Checks a float expression against a `FloatAgOblig` fail-closed (`E0414` on refutation/overflow, `E0411` on unproved).
-    pub pure fn check_float_ag_value(
+    pure fn check_float_ag_value(
         inout self,
         arena syntax.AstArena,
         val_eid syntax.ExprId,
@@ -105,7 +105,7 @@ impl L0Verifier {
     }
 
     /// Checks explicit-suffix or binary64-overflowing float literal anywhere in an expression (`1e40f32`, `1e309`).
-    pub pure fn check_float_lit_explicit_overflow(inout self, en syntax.ExprNode, env L0Env) {
+    pure fn check_float_lit_explicit_overflow(inout self, en syntax.ExprNode, env L0Env) {
         if self.suppress_diags || env.is_unreachable() { return }
         match DecFloat.parse_lit(en.text) {
             Some(d) => {
@@ -130,7 +130,7 @@ impl L0Verifier {
     }
 
     /// Seeds function parameter IEEE-754 finiteness, format, and interval bounds into `env`.
-    pub pure fn seed_param_float_facts(
+    pure fn seed_param_float_facts(
         inout self,
         arena syntax.AstArena,
         pname Text,
@@ -165,7 +165,7 @@ impl L0Verifier {
     }
 
     /// Seeds element `FloatAgOblig` metadata for `List[Finite[T]]` / `List[UnitInterval[T]]` variables.
-    pub pure fn seed_list_elem_float_oblig(
+    pure fn seed_list_elem_float_oblig(
         self,
         arena syntax.AstArena,
         vname Text,
@@ -190,7 +190,7 @@ impl L0Verifier {
     }
 
     /// Resolves element `FloatAgOblig` for a `List[...]` receiver expression (`xs`, `r.xs`).
-    pub pure fn list_elem_float_oblig(
+    pure fn list_elem_float_oblig(
         self,
         arena syntax.AstArena,
         list_eid syntax.ExprId,
@@ -256,7 +256,7 @@ impl L0Verifier {
     }
 
     /// Binds float facts and enforces Boundary 1 (`let`/`var`) float obligations.
-    pub pure fn bind_let_float_facts(
+    pure fn bind_let_float_facts(
         inout self,
         arena syntax.AstArena,
         vname Text,
@@ -384,7 +384,7 @@ impl L0Verifier {
     }
 
     /// Enforces Boundary 2 (`x = rhs`, `x += rhs`, `inout` reassign) float obligations & updates `env`.
-    pub pure fn update_ident_assign_float_facts(
+    pure fn update_ident_assign_float_facts(
         inout self,
         arena syntax.AstArena,
         vname Text,
@@ -464,7 +464,7 @@ impl L0Verifier {
     }
 
     /// Boundary 3 (`return` / tail) float obligation check.
-    pub pure fn check_return_float_ag(
+    pure fn check_return_float_ag(
         inout self,
         arena syntax.AstArena,
         fn_name Text,
@@ -481,7 +481,7 @@ impl L0Verifier {
     }
 
     /// Boundary 4 (call argument) float obligation check.
-    pub pure fn check_call_param_float_ag(
+    pure fn check_call_param_float_ag(
         inout self,
         arena syntax.AstArena,
         callee_name Text,
@@ -506,7 +506,7 @@ impl L0Verifier {
     }
 
     /// Boundary 4b (nominal `Type.from(...)`) float obligation check.
-    pub pure fn check_nominal_from_float_ag(
+    pure fn check_nominal_from_float_ag(
         inout self,
         arena syntax.AstArena,
         from_tname Text,
@@ -524,7 +524,7 @@ impl L0Verifier {
     }
 
     /// Boundary 5 (record literal & field mutation) float obligation check.
-    pub pure fn check_record_field_float_ag(
+    pure fn check_record_field_float_ag(
         inout self,
         arena syntax.AstArena,
         rec_name Text,
@@ -543,7 +543,7 @@ impl L0Verifier {
     }
 
     /// Boundary 5b: update tracked dotted field float facts on `r.f = rhs` / `r.f op= rhs` using `pre_env`.
-    pub pure fn update_field_assign_float_facts(
+    pure fn update_field_assign_float_facts(
         inout self,
         arena syntax.AstArena,
         lhs_obj syntax.ExprId,
@@ -576,7 +576,7 @@ impl L0Verifier {
     }
 
     /// Boundary 6a (`.as(T)` checked cast) float narrowing & refinement check (`E0413`).
-    pub pure fn check_proved_as_float_cast(
+    pure fn check_proved_as_float_cast(
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
@@ -608,7 +608,7 @@ impl L0Verifier {
     }
 
     /// Boundary 6b-compound (`xs[i] += v`, `xs[i] /= v`, etc.) container element obligation check (fail-closed!).
-    pub pure fn check_list_elem_compound_ag(
+    pure fn check_list_elem_compound_ag(
         inout self,
         arena syntax.AstArena,
         list_eid syntax.ExprId,
@@ -659,7 +659,7 @@ impl L0Verifier {
     }
 
     /// Copies float facts for a record literal field into `lit_env` for `record ... where` verification.
-    pub pure fn seed_record_lit_where_float_field(
+    pure fn seed_record_lit_where_float_field(
         inout self,
         arena syntax.AstArena,
         fnm Text,
@@ -691,7 +691,7 @@ impl L0Verifier {
     }
 
     /// Boundary 6b (`xs.push(v)`, `xs[i] = v`) container element float obligation check.
-    pub pure fn check_list_elem_float_ag(
+    pure fn check_list_elem_float_ag(
         inout self,
         arena syntax.AstArena,
         list_eid syntax.ExprId,
@@ -709,7 +709,7 @@ impl L0Verifier {
     }
 
     /// Boundary 6c (`[e0, e1]`, `[e; n]`, `List.filled(n, v)`) list initializer float check.
-    pub pure fn check_list_init_float_ag(
+    pure fn check_list_init_float_ag(
         inout self,
         arena syntax.AstArena,
         list_tid syntax.TypeId,
@@ -742,7 +742,7 @@ impl L0Verifier {
     }
 
     /// Snapshots return expression IEEE-754 finiteness, NonNaN, format, and bounds onto `dst_env`.
-    pub pure fn snapshot_ret_float_facts(
+    pure fn snapshot_ret_float_facts(
         inout self,
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
@@ -767,7 +767,7 @@ impl L0Verifier {
     }
 
     /// Copies expression float facts from `src_env` onto a newly bound local variable in `dst_env`.
-    pub pure fn copy_expr_float_facts_to_var(
+    pure fn copy_expr_float_facts_to_var(
         inout self,
         arena syntax.AstArena,
         vname Text,
@@ -788,7 +788,7 @@ impl L0Verifier {
     }
 
     /// Seeds call-argument float facts into `call_env` for callee `requires` verification.
-    pub pure fn seed_call_arg_float_fact(
+    pure fn seed_call_arg_float_fact(
         inout self,
         arena syntax.AstArena,
         pname Text,
@@ -809,7 +809,7 @@ impl L0Verifier {
     }
 
     /// Checks `expr` for NonNaN (strictly wider than `is_finite`; sufficient for reflexivity `x == x`).
-    pub pure fn expr_is_known_non_nan(
+    pure fn expr_is_known_non_nan(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -853,7 +853,7 @@ impl L0Verifier {
 
     /// Verifies `is_finite(e)`, `e.is_finite()`, `!e.is_nan()`, `!is_nan(e)`, and float interval bounds
     /// in `ensures` / `requires` / `assert` clauses (fail-closed!).
-    pub pure fn verify_float_contract_pred(
+    pure fn verify_float_contract_pred(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1053,7 +1053,7 @@ impl L0ConstTable {
     }
 
     /// Evaluates all module-level `const` initializers once per program (up to 4 dependency passes).
-    pub pure fn build(arena syntax.AstArena, const_inits List[ConstInitEntry]) L0ConstTable {
+    pure fn build(arena syntax.AstArena, const_inits List[ConstInitEntry]) L0ConstTable {
         var tbl = L0ConstTable {
             int_idx = StrIndex.with_capacity(len(const_inits))
             int_vals = []
@@ -1108,7 +1108,7 @@ impl L0ConstTable {
         tbl
     }
 
-    pub pure fn get_int(self, name Text) Option[Int] {
+    pure fn get_int(self, name Text) Option[Int] {
         let idx = self.int_idx.get(name)
         if idx >= 0 && idx < len(self.int_vals) {
             return Some(self.int_vals[idx])
@@ -1116,11 +1116,11 @@ impl L0ConstTable {
         None
     }
 
-    pub pure fn has_int(self, name Text) Bool {
+    pure fn has_int(self, name Text) Bool {
         self.int_idx.get(name) >= 0
     }
 
-    pub pure fn get_list_len(self, name Text) Option[Int] {
+    pure fn get_list_len(self, name Text) Option[Int] {
         let idx = self.list_len_idx.get(name)
         if idx >= 0 && idx < len(self.list_lens) {
             return Some(self.list_lens[idx])
@@ -1129,7 +1129,7 @@ impl L0ConstTable {
     }
 
     /// Precomputes O(1) pure non-unsafe `DkFn` and non-inout/has-inout sets once per program.
-    pub pure fn populate_fn_meta(
+    pure fn populate_fn_meta(
         inout self,
         arena syntax.AstArena,
         non_inout List[Text],
@@ -1210,7 +1210,7 @@ impl L0FrameIndex {
         }
     }
 
-    pub pure fn build(frames List[FnFrameSummary]) L0FrameIndex {
+    pure fn build(frames List[FnFrameSummary]) L0FrameIndex {
         var out = L0FrameIndex {
             indexed = true
             frames = frames
@@ -1275,7 +1275,7 @@ impl L0FrameIndex {
         out
     }
 
-    pub pure fn matching_method_or_free(self, mname Text) List[Int] {
+    pure fn matching_method_or_free(self, mname Text) List[Int] {
         var out List[Int] = []
         if self.indexed {
             let mb = self.method_idx.get(mname)
@@ -1335,7 +1335,7 @@ impl L0ReprEnumIndex {
         }
     }
 
-    pub pure fn build(arena syntax.AstArena) L0ReprEnumIndex {
+    pure fn build(arena syntax.AstArena) L0ReprEnumIndex {
         var out = L0ReprEnumIndex {
             indexed = true
             qual_idx = StrPairIndex.with_capacity(256)
@@ -1382,7 +1382,7 @@ impl L0ReprEnumIndex {
         out
     }
 
-    pub pure fn lookup(self, ename Text, vname Text) Option[(Text, Int)] {
+    pure fn lookup(self, ename Text, vname Text) Option[(Text, Int)] {
         if vname.is_empty() {
             return None
         }
@@ -1397,7 +1397,7 @@ impl L0ReprEnumIndex {
         None
     }
 
-    pub pure fn get_discrs(self, ename Text) Option[List[Int]] {
+    pure fn get_discrs(self, ename Text) Option[List[Int]] {
         let idx = self.enum_idx.get(ename)
         if idx >= 0 && idx < len(self.enum_discrs) {
             return Some(self.enum_discrs[idx])
@@ -1405,7 +1405,7 @@ impl L0ReprEnumIndex {
         None
     }
 
-    pub pure fn get_discrs_or_scan(self, arena syntax.AstArena, ename Text) List[Int] {
+    pure fn get_discrs_or_scan(self, arena syntax.AstArena, ename Text) List[Int] {
         if self.indexed {
             return self.get_discrs(ename) ?? []
         }
@@ -1421,7 +1421,7 @@ impl L0ReprEnumIndex {
     }
 }
 
-pub pure fn decl_uses_float_types(arena syntax.AstArena, d syntax.DeclNode, types TypeTable) Bool {
+pure fn decl_uses_float_types(arena syntax.AstArena, d syntax.DeclNode, types TypeTable) Bool {
     if float_ag_oblig_for_ast_type(arena, d.ret_ty, types, 0).active { return true }
     var pi = 0
     while pi < len(d.params) {

@@ -8,12 +8,16 @@ import taut_compiler.syntax
 pub record FnSummaryAnalyzer {}
 
 impl FnSummaryAnalyzer {
-    pub pure fn find_summary(sums List[PrivateFnSummary], name Text) Option[PrivateFnSummary] {
+    pub pure fn find_summary(sums List[PrivateFnSummary], name Text) Option[PrivateFnSummary]
+        ensures match result {
+        Some(_) => len(sums) > 0
+        None => true
+    }
+    {
+        if len(sums) == 0 { return None }
         var i = 0
         while i < len(sums) {
-            if sums[i].qualified_name == name {
-                return Some(sums[i])
-            }
+            if sums[i].qualified_name == name { return Some(sums[i]) }
             i = v_inc(i)
         }
         None
@@ -25,7 +29,10 @@ impl FnSummaryAnalyzer {
         types TypeTable,
         frames List[FnFrameSummary],
         source Text
-    ) List[PrivateFnSummary] {
+    ) List[PrivateFnSummary]
+        ensures len(prog.decls) == 0 => len(result) == 0
+    {
+        if len(prog.decls) == 0 { return [] }
         var cands List[FnCandEntry] = []
         var i = 0
         while i < len(prog.decls) {
@@ -46,9 +53,14 @@ impl FnSummaryAnalyzer {
                                 match arena_get_decl(arena, d.methods[mi]) {
                                     Some(md) => {
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let mqn = if !d.target_name.is_empty() && !d.name.is_empty() {
+                                                d.target_name ++ "::" ++ d.name ++ "." ++ md.name
+                                            } else {
+                                                d.name ++ "." ++ md.name
+                                            }
                                             cands.push(FnCandEntry {
                                                     fn_name = md.name
-                                                    qualified_name = d.name ++ "." ++ md.name
+                                                    qualified_name = mqn
                                                     owner_ty = d.name
                                                     decl = md
                                             })
@@ -120,9 +132,9 @@ impl FnSummaryAnalyzer {
         while ri < n && ri < len(is_rec_flags) {
             let stamp = v_inc(ri)
             var queue List[Int] = [ri]
-            var qh = 0
+            var qh = 0; let max_q = v_inc(len(out_adj))
             var found_cyc = false
-            while qh < len(queue) && !found_cyc {
+            while qh < len(queue) && qh < max_q && !found_cyc {
                 let cur = queue[qh]
                 qh = v_inc(qh)
                 if cur >= 0 && cur < len(out_adj) {
@@ -157,8 +169,8 @@ impl FnSummaryAnalyzer {
             if rem_deps[rqi] == 0 { ready_q.push(rqi) }
             rqi = v_inc(rqi)
         }
-        var rqh = 0
-        while rqh < len(ready_q) {
+        var rqh = 0; let max_rq = v_inc(n)
+        while rqh < len(ready_q) && rqh < max_rq {
             let idx = ready_q[rqh]
             rqh = v_inc(rqh)
             if idx >= 0 && idx < n && idx < len(done) && !done[idx] {
@@ -1383,30 +1395,13 @@ pure fn try_compose_helper_call(
         if pr.kind.tag() == PrecondKind.PreExplicit.tag() {
             return false
         }
-        let sl = match pr.lhs.subst(from_keys, to_lins, true) {
-            Some(v) => v
-            None => { return false }
-        }
-        let sr = match pr.rhs.subst(from_keys, to_lins, true) {
-            Some(v) => v
-            None => { return false }
-        }
+        let sl = pr.lhs.subst(from_keys, to_lins, true) ?? return false
+        let sr = pr.rhs.subst(from_keys, to_lins, true) ?? return false
         let pr_pi = pr.param_idx
-        let mapped_pi = if pr_pi >= 0 && pr_pi < len(caller_pidx) {
-            caller_pidx[pr_pi]
-        } else {
-            -1
-        }
+        let mapped_pi = if pr_pi >= 0 && pr_pi < len(caller_pidx) { caller_pidx[pr_pi] } else { -1 }
         preconds.push(HelperPrecond {
-                kind = pr.kind
-                param_idx = mapped_pi
-                op = pr.op
-                lhs = sl
-                rhs = sr
-                req_lo = pr.req_lo
-                req_hi = pr.req_hi
-                expr_id = pr.expr_id
-                label = pr.label
+                kind = pr.kind, param_idx = mapped_pi, op = pr.op, lhs = sl, rhs = sr
+                req_lo = pr.req_lo, req_hi = pr.req_hi, expr_id = pr.expr_id, label = pr.label
         })
         pri = v_inc(pri)
     }
@@ -1416,23 +1411,11 @@ pure fn try_compose_helper_call(
     while ti < len(csum.transitions) {
         let t = csum.transitions[ti]
         let t_pi = t.param_idx
-        if t_pi < 0 || t_pi >= len(caller_pidx) {
-            return false
-        }
+        if t_pi < 0 || t_pi >= len(caller_pidx) { return false }
         let cp = caller_pidx[t_pi]
-        if cp < 0 || cp >= len(pnames) {
-            return false
-        }
-        let sub_rhs = match t.rhs.subst(from_keys, to_lins, true) {
-            Some(v) => v
-            None => { return false }
-        }
-        next_ts.push(FieldTransition {
-                param_idx = cp
-                param_name = pnames[cp]
-                field_path = t.field_path
-                rhs = sub_rhs
-        })
+        if cp < 0 || cp >= len(pnames) { return false }
+        let sub_rhs = t.rhs.subst(from_keys, to_lins, true) ?? return false
+        next_ts.push(FieldTransition { param_idx = cp, param_name = pnames[cp], field_path = t.field_path, rhs = sub_rhs })
         ti = v_inc(ti)
     }
     var nti = 0

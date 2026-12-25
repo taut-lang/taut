@@ -64,18 +64,22 @@ impl EffectAnalyzer {
         }
     }
 
-    pub pure fn find_summary(summaries List[FnEffectSummary], fn_name Text) Option[FnEffectSummary] {
+    pub pure fn find_summary(summaries List[FnEffectSummary], fn_name Text) Option[FnEffectSummary]
+        ensures match result {
+        Some(_) => len(summaries) > 0
+        None => true
+    }
+    {
+        if len(summaries) == 0 { return None }
         var i = 0
         while i < len(summaries) {
-            if summaries[i].fn_name == fn_name {
-                return Some(summaries[i])
-            }
+            if summaries[i].fn_name == fn_name { return Some(summaries[i]) }
             i = v_inc(i)
         }
         None
     }
 
-    pub pure fn find_idx(self, fn_name Text) Int {
+    pure fn find_idx(self, fn_name Text) Int {
         let hit = self.summary_idx.get(fn_name)
         if hit >= 0 && hit < len(self.summaries) { return hit }
         if self.summary_idx.indexed_len == len(self.summaries) { return -1 }
@@ -88,7 +92,10 @@ impl EffectAnalyzer {
     }
 
     /// Returns `true` iff `fn_name` is proved trap-free (`is_nounwind == true`).
-    pub pure fn fn_is_nounwind(summaries List[FnEffectSummary], fn_name Text) Bool {
+    pub pure fn fn_is_nounwind(summaries List[FnEffectSummary], fn_name Text) Bool
+        ensures len(summaries) == 0 => !result
+    {
+        if len(summaries) == 0 { return false }
         match EffectAnalyzer.find_summary(summaries, fn_name) {
             Some(s) => s.is_nounwind
             None => false
@@ -177,7 +184,7 @@ impl EffectAnalyzer {
     }
 
     /// Runs full interprocedural & higher-order effect analysis with optional L0 trap facts.
-    pub pure fn analyze_program(
+    pure fn analyze_program(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -453,11 +460,11 @@ impl EffectAnalyzer {
         self.build_lookup_indexes()
         // Pass 1d: Link split `impl X { fn get(...) }; impl Run for X {}` inherent methods ONLY when
         // `impl Run for X` omitted that method (declaration-order independent per `D-76`!)
-        var tpi2 = 0
-        while tpi2 < len(self.trait_impl_pairs) {
+        var tpi2 = 0; let n_tpi2 = len(self.trait_impl_pairs)
+        while tpi2 < n_tpi2 && tpi2 < len(self.trait_impl_pairs) {
             let pair = self.trait_impl_pairs[tpi2]
-            var tmi2 = 0
-            while tmi2 < len(self.trait_methods) {
+            var tmi2 = 0; let n_tmi2 = len(self.trait_methods)
+            while tmi2 < n_tmi2 && tmi2 < len(self.trait_methods) {
                 let tm = self.trait_methods[tmi2]
                 if tm.trait_name == pair.trait_name && !list_has_text(pair.explicit_methods, tm.method_name) {
                     let qn = pair.type_name ++ "." ++ tm.method_name
@@ -893,11 +900,10 @@ impl EffectAnalyzer {
         inout env EffectEnv,
         depth Int
     ) ExprEffectRes {
-        var res = ExprEffectRes.empty()
         if depth > EFFECT_MAX_DEPTH {
-            discard res.mask.union_with(EffectMask.all())
-            return res
+            var ov = ExprEffectRes.empty(); discard ov.mask.union_with(EffectMask.all()); return ov
         }
+        var res = ExprEffectRes.empty()
         var local_decls List[Text] = []
         var deferred List[DeferredEntry] = []
         let nd = v_inc(depth)
@@ -1051,7 +1057,8 @@ impl EffectAnalyzer {
                     }
                     if !loop_conv {
                         var ai = 0
-                        while ai < len(env.aliases) {
+                        let n_al = len(env.aliases)
+                        while ai < n_al && ai < len(env.aliases) {
                             let bid = env.aliases[ai].binding_id
                             env.record_mutated_binding(bid)
                             var unk = LocalFnAlias.unknown(env.aliases[ai].var_name)
@@ -1311,14 +1318,13 @@ impl EffectAnalyzer {
         outer_decls List[Text],
         depth Int
     ) ExprEffectRes {
-        var res = ExprEffectRes.empty()
         if !eid.is_some() {
-            return res
+            return ExprEffectRes.empty()
         }
         if depth > EFFECT_MAX_DEPTH {
-            discard res.mask.union_with(EffectMask.all())
-            return res
+            var ov = ExprEffectRes.empty(); discard ov.mask.union_with(EffectMask.all()); return ov
         }
+        var res = ExprEffectRes.empty()
         let en = match arena_get_expr(arena, eid) {
             Some(n) => n
             None => { return res }
@@ -1420,22 +1426,17 @@ impl EffectAnalyzer {
             effect_merge_branch_env(env, arm_env, outer_decls)
             ami = v_inc(ami)
         }
-        if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag()
-            || en.kind.tag() == syntax.ExprKind.ExList.tag()
-            || en.kind.tag() == syntax.ExprKind.ExTuple.tag()
-            || en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() {
+        if en.kind.match(syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple |
+            syntax.ExprKind.ExArrayRepeat) {
             if en.lhs.is_some() {
-                let la = self.classify_callable_expr(arena, en.lhs, fn_idx, has_l0, in_wrapping, env, nd)
-                self.mark_alias_escaped(la, res)
+                self.mark_alias_escaped(self.classify_callable_expr(arena, en.lhs, fn_idx, has_l0, in_wrapping, env, nd), res)
             }
             if en.rhs.is_some() {
-                let ra = self.classify_callable_expr(arena, en.rhs, fn_idx, has_l0, in_wrapping, env, nd)
-                self.mark_alias_escaped(ra, res)
+                self.mark_alias_escaped(self.classify_callable_expr(arena, en.rhs, fn_idx, has_l0, in_wrapping, env, nd), res)
             }
             var eai = 0
             while eai < len(en.args) {
-                let aa = self.classify_callable_expr(arena, en.args[eai], fn_idx, has_l0, in_wrapping, env, nd)
-                self.mark_alias_escaped(aa, res)
+                self.mark_alias_escaped(self.classify_callable_expr(arena, en.args[eai], fn_idx, has_l0, in_wrapping, env, nd), res)
                 eai = v_inc(eai)
             }
         }

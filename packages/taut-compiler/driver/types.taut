@@ -96,14 +96,11 @@ pub enum PccSolver {
 
 impl PccSolver {
     pub pure fn parse(s Text) PccSolver {
-        if s.match("taut-lean" | "taut_lean") {
-            PccSolver.PccTautLean
-        } else if s.match("lean4" | "lean") {
-            PccSolver.PccLean4
-        } else if s.match("both" | "dual") {
-            PccSolver.PccBoth
-        } else {
-            PccSolver.PccUnknown
+        match s {
+            "taut-lean" | "taut_lean" => PccSolver.PccTautLean
+            "lean4" | "lean" => PccSolver.PccLean4
+            "both" | "dual" => PccSolver.PccBoth
+            _ => PccSolver.PccUnknown
         }
     }
 
@@ -177,16 +174,12 @@ pub enum BuildLibKind {
 
 impl BuildLibKind {
     pub pure fn parse(s Text) BuildLibKind {
-        if s.match("shared" | "dylib" | "so" | "dll" | "cdylib") {
-            BuildLibKind.LibShared
-        } else if s.match("static" | "a" | "lib" | "staticlib") {
-            BuildLibKind.LibStatic
-        } else if s.match("obj" | "object" | "o") {
-            BuildLibKind.LibObj
-        } else if s.match("exe" | "bin") {
-            BuildLibKind.LibExe
-        } else {
-            BuildLibKind.LibUnknown
+        match s {
+            "shared" | "dylib" | "so" | "dll" | "cdylib" => BuildLibKind.LibShared
+            "static" | "a" | "lib" | "staticlib" => BuildLibKind.LibStatic
+            "obj" | "object" | "o" => BuildLibKind.LibObj
+            "exe" | "bin" => BuildLibKind.LibExe
+            _ => BuildLibKind.LibUnknown
         }
     }
 
@@ -224,12 +217,10 @@ pub enum BuildBackend {
 
 impl BuildBackend {
     pub pure fn parse(s Text) BuildBackend {
-        if s.match("kova" | "auto") {
-            BuildBackend.BackendKova
-        } else if s.match("llvm" | "aot" | "jit" | "mir") {
-            BuildBackend.BackendUnsupported
-        } else {
-            BuildBackend.BackendUnknown
+        match s {
+            "kova" | "auto" => BuildBackend.BackendKova
+            "llvm" | "aot" | "jit" | "mir" => BuildBackend.BackendUnsupported
+            _ => BuildBackend.BackendUnknown
         }
     }
 

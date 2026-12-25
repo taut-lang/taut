@@ -83,8 +83,11 @@ pub pure fn tok_to_binop(k TokKind) BinOpKind {
     }
 }
 
-pub pure fn is_upper_ident(name Text) Bool {
-    if name.len() == 0 {
+pub pure fn is_upper_ident(name Text) Bool
+    ensures name.len() == 0 => !result
+{
+    let n = name.len()
+    if n == 0 {
         return false
     }
     let ch = name.byte_at(0)
@@ -153,7 +156,19 @@ impl Parser {
         }
     }
 
-    pub pure fn parse_source(src Text) Result[ParseOutput, SyntaxError] {
+    pub pure fn parse_source(src Text) Result[ParseOutput, SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        let slen = src.len()
+        if slen == 0 {
+            var arena = AstArena.new()
+            let pid = arena.alloc_node_id()
+            return Ok(ParseOutput {
+                    arena = arena
+                    program = ProgramNode { id = pid, decls = [], span = Span.zero() }
+                    errors = []
+            })
+        }
         match Lexer.tokenize(src) {
             Err(e) => Err(e)
             Ok(toks) => {
@@ -170,7 +185,19 @@ impl Parser {
         }
     }
 
-    pub pure fn parse_quote_items_source(src Text) Result[ParseOutput, SyntaxError] {
+    pub pure fn parse_quote_items_source(src Text) Result[ParseOutput, SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        let slen = src.len()
+        if slen == 0 {
+            var arena = AstArena.new()
+            let pid = arena.alloc_node_id()
+            return Ok(ParseOutput {
+                    arena = arena
+                    program = ProgramNode { id = pid, decls = [], span = Span.zero() }
+                    errors = []
+            })
+        }
         match Lexer.tokenize(src) {
             Err(e) => Err(e)
             Ok(toks) => {
@@ -188,7 +215,19 @@ impl Parser {
         }
     }
 
-    pub pure fn parse_source_with_recovery(src Text) ParseOutput {
+    pub pure fn parse_source_with_recovery(src Text) ParseOutput
+        ensures src.len() == 0 => len(result.errors) == 0
+    {
+        let slen = src.len()
+        if slen == 0 {
+            var arena = AstArena.new()
+            let pid = arena.alloc_node_id()
+            return ParseOutput {
+                arena = arena
+                program = ProgramNode { id = pid, decls = [], span = Span.zero() }
+                errors = []
+            }
+        }
         match Lexer.tokenize(src) {
             Err(e) => {
                 var arena = AstArena.new()
@@ -229,8 +268,13 @@ impl Parser {
         }
     }
 
-    pub pure fn slice_source(self, start Int, end Int) Text {
+    pub pure fn slice_source(self, start Int, end Int) Text
+        ensures self.src.len() == 0 => result.len() == 0
+    {
         let n = self.src.len()
+        if n == 0 {
+            return self.src
+        }
         if start >= 0 && start <= end && end <= n {
             self.src[start..end]
         } else {
@@ -238,14 +282,15 @@ impl Parser {
         }
     }
 
-    pub pure fn eof_token(self) Token {
-        if len(self.tokens) > 0 {
-            let last_idx = len(self.tokens) - 1
-            let last = self.tokens[last_idx]
-            Token.new(TokKind.Eof, "", last.span)
+    pub pure fn eof_token(self) Token
+        ensures result.kind.tag() == TokKind.Eof.tag()
+    {
+        let sp = if len(self.tokens) > 0 {
+            self.tokens[len(self.tokens) - 1].span
         } else {
-            Token.new(TokKind.Eof, "", Span.zero())
+            Span.zero()
         }
+        Token { kind = TokKind.Eof, text = "", span = sp }
     }
 
     pub pure fn tok_at(self, idx Int) Token {
@@ -260,68 +305,119 @@ impl Parser {
         self.tok_at(self.pos.raw())
     }
 
-    pub pure fn peek_kind(self) TokKind {
-        self.peek().kind
+    pub pure fn peek_kind(self) TokKind
+        ensures len(self.tokens) == 0 => result.tag() == TokKind.Eof.tag()
+    {
+        if len(self.tokens) == 0 {
+            TokKind.Eof
+        } else {
+            let p = self.pos.raw()
+            if p >= 0 && p < len(self.tokens) {
+                self.tokens[p].kind
+            } else {
+                TokKind.Eof
+            }
+        }
     }
 
-    pub pure fn at_eof(self) Bool {
-        self.peek().is_kind(TokKind.Eof)
+    pub pure fn at_eof(self) Bool
+        ensures len(self.tokens) == 0 => result
+    {
+        if len(self.tokens) == 0 {
+            true
+        } else if self.pos.raw() >= len(self.tokens) {
+            true
+        } else {
+            self.peek().kind.tag() == TokKind.Eof.tag()
+        }
     }
 
-    pub pure fn at(self, k TokKind) Bool {
-        self.peek().is_kind(k)
+    pub pure fn at(self, k TokKind) Bool
+        ensures len(self.tokens) == 0 => result == (k.tag() == TokKind.Eof.tag())
+    {
+        if len(self.tokens) == 0 {
+            k.tag() == TokKind.Eof.tag()
+        } else if self.pos.raw() >= len(self.tokens) {
+            k.tag() == TokKind.Eof.tag()
+        } else {
+            self.peek().kind.tag() == k.tag()
+        }
     }
 
-    pub pure fn at_ident(self, name Text) Bool {
-        let t = self.peek()
-        t.is_kind(TokKind.Ident) && t.text == name
+    pub pure fn at_ident(self, name Text) Bool
+        ensures len(self.tokens) == 0 => !result
+    {
+        if len(self.tokens) == 0 {
+            false
+        } else if self.pos.raw() >= len(self.tokens) {
+            false
+        } else {
+            let t = self.peek()
+            t.kind.tag() == TokKind.Ident.tag() && t.text == name
+        }
     }
 
-    pub pure fn peek_non_nl_idx(self, start_idx Int) Int {
+    pub pure fn peek_non_nl_idx(self, start_idx Int) Int
+        ensures result >= 0
+    {
         var i = if start_idx < 0 { 0 } else { start_idx }
         while i < len(self.tokens)
-            && (self.tokens[i].is_kind(TokKind.Newline) || self.tokens[i].is_kind(TokKind.DocComment)) {
-            i = step_inc(i)
+            && (self.tokens[i].kind == TokKind.Newline || self.tokens[i].kind == TokKind.DocComment)
+            invariant i >= 0
+        {
+            i = i + 1
         }
         i
     }
 
     pub pure fn peek_non_nl(self) Token {
-        self.tok_at(self.peek_non_nl_idx(self.pos.raw()))
+        let idx = self.peek_non_nl_idx(self.pos.raw())
+        self.tok_at(idx)
     }
 
-    pub pure fn peek_ahead_non_nl(self, n Int) Token {
+    pure fn peek_ahead_non_nl_idx(self, n Int) Int {
         var idx = self.peek_non_nl_idx(self.pos.raw())
         var rem = if n < 0 { 0 } else { n }
         while rem > 0 && idx < self.tok_len {
             idx = self.peek_non_nl_idx(step_inc(idx))
             rem = step_dec(rem)
         }
-        self.tok_at(idx)
+        idx
     }
 
-    pub pure fn peek_offset(self, offset Int) Token {
+    pub pure fn peek_ahead_non_nl(self, n Int) Token {
+        self.tok_at(self.peek_ahead_non_nl_idx(n))
+    }
+
+    pure fn peek_offset_idx(self, offset Int) Int {
         let p = self.pos.raw()
         if offset < 0 {
-            return self.eof_token()
+            return -1
         }
         if p <= 4611686018427387903 && offset <= 4611686018427387903 {
-            return self.tok_at(p + offset)
+            return p + offset
         }
         let rem = (MAX_SYNTAX_INT - p) - offset
         if rem < 0 {
-            return self.eof_token()
+            return -1
         }
-        self.tok_at(MAX_SYNTAX_INT - rem)
+        MAX_SYNTAX_INT - rem
     }
 
-    pub pure fn skip_newlines(inout self) {
+    pub pure fn peek_offset(self, offset Int) Token {
+        self.tok_at(self.peek_offset_idx(offset))
+    }
+
+    pub pure fn skip_newlines(inout self)
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var i = self.pos.raw()
         while i < len(self.tokens)
-            && (self.tokens[i].is_kind(TokKind.Newline) || self.tokens[i].is_kind(TokKind.DocComment))
+            && (self.tokens[i].kind == TokKind.Newline || self.tokens[i].kind == TokKind.DocComment)
             invariant i >= 0
+            invariant len(self.tokens) == old(len(self.tokens))
         {
-            i = step_inc(i)
+            i = i + 1
         }
         self.pos = TokIdx.from(i)
     }
@@ -330,30 +426,33 @@ impl Parser {
     /// immediately preceding the next declaration, parameter, field, or variant.
     /// Any blank line (`>= 2` consecutive newlines) resets the doc buffer so detached
     /// comments never attach to a later item.
-    pub pure fn take_leading_doc(inout self) Text {
+    pub pure fn take_leading_doc(inout self) Text
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var lines List[Text] = []
         var nl_run = 0
         var i = self.pos.raw()
         while i < len(self.tokens)
             invariant i >= 0
+            invariant len(self.tokens) == old(len(self.tokens))
         {
             let tk = self.tokens[i]
-            if tk.is_kind(TokKind.Newline) {
+            if tk.kind == TokKind.Newline {
                 nl_run = step_inc(nl_run)
                 if nl_run >= 2 {
                     lines = []
                 }
-                i = step_inc(i)
-            } else if tk.is_kind(TokKind.DocComment) {
+                i = i + 1
+            } else if tk.kind == TokKind.DocComment {
                 let is_trailing_same_line = i > 0
-                    && !self.tokens[i - 1].is_kind(TokKind.Newline)
-                    && !self.tokens[i - 1].is_kind(TokKind.DocComment)
+                    && self.tokens[i - 1].kind != TokKind.Newline
+                    && self.tokens[i - 1].kind != TokKind.DocComment
                     && tk.span.line == self.tokens[i - 1].span.line
                 if !is_trailing_same_line {
                     lines.push(tk.text)
                 }
                 nl_run = 0
-                i = step_inc(i)
+                i = i + 1
             } else {
                 break
             }
@@ -386,7 +485,9 @@ impl Parser {
 
     /// Parses either an identifier/keyword segment or `unquote_ident(<expr>)` in declaration,
     /// field, variant, or parameter name position.
-    pub pure fn expect_name_or_unquote(inout self, allow_kw Bool) Result[Token, SyntaxError] {
+    pub pure fn expect_name_or_unquote(inout self, allow_kw Bool) Result[Token, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if self.at_ident("unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
             let start_tok = self.bump()
             let lp = self.bump()
@@ -427,15 +528,20 @@ impl Parser {
         }
     }
 
-    pub pure fn bump(inout self) Token {
+    pub pure fn bump(inout self) Token
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
-        if self.pos.raw() < self.tok_len {
-            self.pos = TokIdx.from(step_inc(self.pos.raw()))
+        let p = self.pos.raw()
+        if p < self.tok_len && p < MAX_SYNTAX_INT {
+            self.pos = TokIdx.from(p + 1)
         }
         tok
     }
 
-    pub pure fn eat(inout self, k TokKind) Bool {
+    pub pure fn eat(inout self, k TokKind) Bool
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if self.at(k) {
             discard self.bump()
             true
@@ -444,7 +550,9 @@ impl Parser {
         }
     }
 
-    pub pure fn eat_ident(inout self, name Text) Bool {
+    pub pure fn eat_ident(inout self, name Text) Bool
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         if self.at_ident(name) {
             discard self.bump()
             true
@@ -453,9 +561,11 @@ impl Parser {
         }
     }
 
-    pub pure fn expect(inout self, k TokKind, label Text) Result[Token, SyntaxError] {
+    pub pure fn expect(inout self, k TokKind, label Text) Result[Token, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
-        if tok.is_kind(k) {
+        if tok.kind.tag() == k.tag() {
             discard self.bump()
             Ok(tok)
         } else {
@@ -463,9 +573,11 @@ impl Parser {
         }
     }
 
-    pub pure fn expect_ident(inout self) Result[Token, SyntaxError] {
+    pub pure fn expect_ident(inout self) Result[Token, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
-        if tok.is_kind(TokKind.Ident) {
+        if tok.kind.tag() == TokKind.Ident.tag() {
             discard self.bump()
             Ok(tok)
         } else {
@@ -474,9 +586,11 @@ impl Parser {
     }
 
     /// Accepts identifiers or keywords as attribute / dotted-member segments (e.g. `@ffi.repr`, `set.union`).
-    pub pure fn expect_word_segment(inout self) Result[Token, SyntaxError] {
+    pub pure fn expect_word_segment(inout self) Result[Token, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
-        if tok.is_kind(TokKind.Ident) || tok.kind.tag() <= 34 {
+        if tok.kind.tag() == TokKind.Ident.tag() || tok.kind.tag() <= 34 {
             discard self.bump()
             Ok(tok)
         } else {
@@ -485,16 +599,23 @@ impl Parser {
     }
 
     /// Consumes at least one `;` or `\n` separator (or succeeds before `}` / EOF).
-    pub pure fn eat_sep(inout self) Bool {
+    pub pure fn eat_sep(inout self) Bool
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var ate = false
-        while self.at(TokKind.Newline) || self.at(TokKind.Semi) || self.at(TokKind.DocComment) {
+        while self.at(TokKind.Newline) || self.at(TokKind.Semi) || self.at(TokKind.DocComment)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             discard self.bump()
             ate = true
         }
         ate || self.at(TokKind.RBrace) || self.at_eof()
     }
 
-    pub pure fn enter_recursion(inout self, sp Span) Result[Bool, SyntaxError] {
+    pub pure fn enter_recursion(inout self, sp Span) Result[Bool, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+        ensures match result { Ok(_) => self.recursion_depth >= 0, Err(_) => self.recursion_depth >= 256 }
+    {
         if self.recursion_depth >= 256 {
             return Err(SyntaxError.new("E0019", "nesting depth exceeds parser limit (256)", sp))
         }
@@ -502,12 +623,19 @@ impl Parser {
         Ok(true)
     }
 
-    pub pure fn exit_recursion(inout self) {
+    pub pure fn exit_recursion(inout self)
+        ensures len(self.tokens) == old(len(self.tokens))
+        ensures self.recursion_depth >= 0
+    {
         self.recursion_depth = step_dec(self.recursion_depth)
     }
 
-    pub pure fn sync_to_stmt_end(inout self) {
-        while !self.at_eof() {
+    pub pure fn sync_to_stmt_end(inout self)
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.at(TokKind.Newline) || self.at(TokKind.Semi) {
                 discard self.bump()
                 break
@@ -519,8 +647,12 @@ impl Parser {
         }
     }
 
-    pub pure fn sync_to_top_level_item(inout self) {
-        while !self.at_eof() {
+    pub pure fn sync_to_top_level_item(inout self)
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let k = self.peek_kind()
             let is_boundary = match k {
                 At | KwPub | KwImport | KwFn | KwPure | KwAsync | KwUnsafe | KwComptime | KwRecord | KwEnum | KwUnion
@@ -541,7 +673,10 @@ impl Parser {
         }
     }
 
-    pub pure fn parse_attr(inout self) Result[AttrNode, SyntaxError] {
+    pub pure fn parse_attr(inout self) Result[AttrNode, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+        ensures match result { Ok(a) => a.id.raw() >= 1, Err(_) => true }
+    {
         let at_tok = match self.expect(TokKind.At, "`@`") {
             Ok(t) => t
             Err(e) => { return Err(e) }
@@ -553,7 +688,10 @@ impl Parser {
         let b = text.TextBuilder.new()
         b.push(first.text)
         var end_sp = first.span
-        while self.eat(TokKind.Dot) {
+        while self.at(TokKind.Dot)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
+            discard self.bump()
             match self.expect_word_segment() {
                 Ok(seg) => {
                     b.push(".")
@@ -572,7 +710,9 @@ impl Parser {
         if self.eat(TokKind.LParen) {
             self.paren_depth = step_inc(self.paren_depth)
             self.skip_newlines()
-            while !self.at(TokKind.RParen) && !self.at_eof() {
+            while !self.at(TokKind.RParen) && !self.at_eof()
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 // Support both positional `expr` and named `key = expr` attribute args (including keywords as keys)
                 var aname = ""
                 let cur = self.peek()
@@ -620,9 +760,13 @@ impl Parser {
         })
     }
 
-    pub pure fn parse_attrs_with_doc(inout self, inout doc_acc Text) Result[List[AttrNode], SyntaxError] {
+    pub pure fn parse_attrs_with_doc(inout self, inout doc_acc Text) Result[List[AttrNode], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var out List[AttrNode] = []
-        while self.at(TokKind.At) {
+        while self.at(TokKind.At)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let a = self.parse_attr()?
             out.push(a)
             let mid = self.take_leading_doc()
@@ -634,13 +778,20 @@ impl Parser {
         Ok(out)
     }
 
-    pub pure fn parse_attrs(inout self) Result[List[AttrNode], SyntaxError] {
+    pub pure fn parse_attrs(inout self) Result[List[AttrNode], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var ignored = ""
         self.parse_attrs_with_doc(ignored)
     }
 
     /// Rejects retired attributes (`@distinct` -> `E0452`, batch-A `@ghost`/`@bitfield`/`@bits` -> `E0018`).
-    pub pure fn check_retired_attrs(self, attrs List[AttrNode]) Result[Bool, SyntaxError] {
+    pub pure fn check_retired_attrs(self, attrs List[AttrNode]) Result[Bool, SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => len(attrs) > 0 }
+    {
+        if len(attrs) == 0 {
+            return Ok(true)
+        }
         var i = 0
         while i < len(attrs) {
             let p = attrs[i].path

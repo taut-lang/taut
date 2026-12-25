@@ -38,11 +38,11 @@ pure fn clone_text_list(xs List[Text]) List[Text] {
 }
 
 /// Collects all local variable names bound by pattern `pid`.
-pub pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, depth Int) List[Text] {
-    var out List[Text] = []
+pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, depth Int) List[Text] {
     if depth > 16 || !pid.is_some() {
-        return out
+        return []
     }
+    var out List[Text] = []
     let pn = match arena_get_pat(arena, pid) {
         Some(n) => n
         None => { return out }
@@ -68,7 +68,7 @@ pub pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, dep
 }
 
 /// True iff `arms` contains at least one unguarded wildcard or catch-all identifier pattern.
-pub pure fn match_has_unguarded_wild(arena syntax.AstArena, arms List[syntax.MatchArmNode]) Bool {
+pure fn match_has_unguarded_wild(arena syntax.AstArena, arms List[syntax.MatchArmNode]) Bool {
     var i = 0
     while i < len(arms) {
         let arm = arms[i]
@@ -93,7 +93,7 @@ pub pure fn match_has_unguarded_wild(arena syntax.AstArena, arms List[syntax.Mat
 /// Conservative `must_diverge` predicate over a statement list:
 /// returns true ONLY when EVERY execution path through `stmts` unconditionally exits via
 /// `return`, `break`, or `continue` (NEVER true for one-armed `if` or `while`/`for` loops).
-pub pure fn stmt_list_diverges_all_paths(
+pure fn stmt_list_diverges_all_paths(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     depth Int
@@ -163,7 +163,7 @@ pure fn scope_pat_short_variant(name Text) Text {
 /// Covers nested exhaustive constructors (`Some(true)` + `Some(false)` + `None` on `Option[Bool]`,
 /// `Ok(Some(v))` + `Ok(None)` + `Err(_)` on `Result[Option[T], E]`) while failing closed on
 /// partial literal matches like `Some(0)` + `None` on `Option[Int]`!
-pub pure fn pats_are_exhaustive_for_ty(
+pure fn pats_are_exhaustive_for_ty(
     arena syntax.AstArena,
     pats List[syntax.PatId],
     ty Ty,
@@ -293,7 +293,7 @@ pub pure fn pats_are_exhaustive_for_ty(
 
 /// Resolved exhaustiveness check for `match` arms against resolved scrutinee type `scrut_t`.
 /// Never relies on bare variant-name heuristics without matching `scrut_t.kind`.
-pub pure fn match_is_exhaustive_for_ty(
+pure fn match_is_exhaustive_for_ty(
     arena syntax.AstArena,
     arms List[syntax.MatchArmNode],
     scrut_t Ty,
@@ -313,7 +313,7 @@ pub pure fn match_is_exhaustive_for_ty(
     pats_are_exhaustive_for_ty(arena, unguarded, scrut_t, types, 0)
 }
 
-pub pure fn pat_is_irrefutable(arena syntax.AstArena, pid syntax.PatId, depth Int) Bool {
+pure fn pat_is_irrefutable(arena syntax.AstArena, pid syntax.PatId, depth Int) Bool {
     if depth > 16 || !pid.is_some() {
         return false
     }
@@ -380,7 +380,7 @@ pure fn collect_pat_variant_names(
 
 /// Conservative `must_diverge` predicate over an expression (sound without type info:
 /// only treats `match` as exhaustive if an unguarded wildcard arm is present).
-pub pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
     if depth > 64 || !eid.is_some() {
         return false
     }
@@ -420,7 +420,7 @@ pub pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, de
 }
 
 /// Returns true iff every execution path through `stmts` terminates via `return`.
-pub pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
     if depth > 16 || len(stmts) == 0 {
         return false
     }
@@ -482,7 +482,7 @@ pure fn scope_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth In
 }
 
 /// Collects direct block-local `let`/`var` binding names declared in `stmts`.
-pub pure fn collect_block_local_decls(arena syntax.AstArena, stmts List[syntax.StmtId]) List[Text] {
+pure fn collect_block_local_decls(arena syntax.AstArena, stmts List[syntax.StmtId]) List[Text] {
     var out List[Text] = []
     var i = 0
     while i < len(stmts) {
@@ -507,13 +507,13 @@ pub pure fn collect_block_local_decls(arena syntax.AstArena, stmts List[syntax.S
 /// Replaces all ad-hoc partial AST walkers for outer writes, break/continue/return tracking,
 /// monotonic decrement validation, `D-20` counting loops, defer effects, and `&&`/`||` RHS purity.
 impl L0Env {
-    pub pure fn has_binding(self, name Text) Bool {
+    pure fn has_binding(self, name Text) Bool {
         self.has_local_binding(name) || self.consts.has_int(name)
     }
 
     /// Resets a newly-bound inner variable (e.g. `match` pattern binding) inside a child env
     /// without marking outer variables mutated, delegating atomically to `clear_facts_for_key`.
-    pub pure fn reset_local_binding(inout self, name Text) {
+    pure fn reset_local_binding(inout self, name Text) {
         self.clear_facts_for_key(name, true, true, true)
         self.set(name, Interval.top())
         self.set_len(name, Interval.alloc_len())
@@ -522,7 +522,7 @@ impl L0Env {
     /// Soundly commits mutations and refinements from a finished lexical block `child` back into
     /// outer `self` (`DEF-231`), without leaking inner shadowed `let`/`var` bindings!
     /// Handles write-then-shadow (`{ z = z + 1; let z = 0 }`) fail-closed by widening outer `z` to Top.
-    pub pure fn commit_block_scope(
+    pure fn commit_block_scope(
         inout self,
         child L0Env,
         local_decls List[Text],
@@ -905,7 +905,8 @@ impl L0Env {
         self.ext.views.commit_from_block(child.ext.views, local_decls, all_outer_muts)
         self.ext.span_snaps.commit_from_block(child.ext.span_snaps, local_decls, all_outer_muts)
         var svi = 0
-        while svi < len(self.ext.views.entries) {
+        let n_sv = len(self.ext.views.entries)
+        while svi < n_sv && svi < len(self.ext.views.entries) {
             let sv = self.ext.views.entries[svi]
             if !sv.is_map {
                 self.set_sym_len_lin(sv.key, sv.cur_len_lin)
@@ -947,26 +948,24 @@ pure fn collect_counted_loop_guards(
         Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
         None => ""
     }
-    // Two-pointer shrinking `hi > lo` (`lo < hi`) or constant countdown `i > C` (`C >= 0`)
-    if !inc {
-        let hi_var = match arena_get_expr(a, rhs_e) {
-            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { "" }
-            None => ""
-        }
-        if !hi_var.is_empty() && hi_var != ctr {
-            let hi_iv = env.get(hi_var)
-            if !ctr.is_empty() {
-                let lo_iv = env.get(ctr)
-                if !lo_iv.empty && lo_iv.lo >= 0 && !hi_iv.empty && hi_iv.lo >= 0 {
-                    out.push(CountedLoopInfo { ctr = hi_var, arr = "", lim = ctr, inclusive = false, lim_hi = hi_iv.hi, is_const_lim = false, is_twoptr_dec = true })
+    // Two-pointer shrinking `hi > lo` (`lo < hi`) or constant countdown `i > C` / `i >= 0` (`C >= 0`)
+    let hi_var = match arena_get_expr(a, rhs_e) {
+        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { "" }
+        None => ""
+    }
+    if !hi_var.is_empty() && hi_var != ctr {
+        let hi_iv = env.get(hi_var)
+        if !inc && !ctr.is_empty() {
+            let lo_iv = env.get(ctr)
+            if !lo_iv.empty && lo_iv.lo >= 0 && !hi_iv.empty && hi_iv.lo >= 0 {
+                out.push(CountedLoopInfo { ctr = hi_var, arr = "", lim = ctr, inclusive = false, lim_hi = hi_iv.hi, is_const_lim = false, is_twoptr_dec = true })
+            }
+        } else if ctr.is_empty() {
+            match eval_const_int_expr(a, lhs_e, 0) {
+                Some(c) => if c == 0 && !hi_iv.empty && ((!inc && hi_iv.lo >= 0) || (inc && hi_iv.lo >= -1)) {
+                    out.push(CountedLoopInfo { ctr = hi_var, arr = "", lim = text.from_int(c), inclusive = inc, lim_hi = hi_iv.hi, is_const_lim = true, is_twoptr_dec = true })
                 }
-            } else {
-                match eval_const_int_expr(a, lhs_e, 0) {
-                    Some(c) => if c == 0 && !hi_iv.empty && hi_iv.lo >= 0 && env.has_any_eq_len_idx(hi_var) {
-                        out.push(CountedLoopInfo { ctr = hi_var, arr = "", lim = text.from_int(c), inclusive = false, lim_hi = hi_iv.hi, is_const_lim = true, is_twoptr_dec = true })
-                    }
-                    None => {}
-                }
+                None => {}
             }
         }
     }
@@ -1001,7 +1000,7 @@ pure fn collect_counted_loop_guards(
                 ei = v_inc(ei)
             }
             let liv = env.get(lim_k)
-            if !liv.empty && liv.lo >= 0 && (!inc || liv.hi < VERIFY_I64_MAX) {
+            if !liv.empty && (!inc || (liv.lo >= 0 && liv.hi < VERIFY_I64_MAX)) {
                 out.push(CountedLoopInfo { ctr, arr = "", lim = lim_k, inclusive = inc, lim_hi = liv.hi, is_const_lim = false, is_twoptr_dec = false })
             }
         }
@@ -1020,66 +1019,14 @@ pure fn expr_mut_or_cnt(
 
 /// Fail-closed check (`0 _ =>`): returns `true` iff `stmts` may mutate `len(arr)` (e.g. `push`,
 /// `pop`, `clear`, reassignment, or `inout` call on `arr`). Allows in-place element writes `arr[k] = v`.
-pub pure fn loop_body_mutates_container_len(
+pure fn loop_body_mutates_container_len(
     a syntax.AstArena, stmts List[syntax.StmtId], arr Text,
     fs L0FrameIndex, nio List[Text], hio List[Text]
 ) Bool {
     let eff = summarize_stmts_effects_indexed(a, stmts, fs, nio, hio)
     let rt = key_root_ident(arr)
     if !eff.has_unknown_node && !eff.may_mutate(rt) { return false }
-    stmts_mut_len_rec(a, stmts, arr, rt, fs, nio, hio, 0)
-}
-
-pure fn stmts_mut_len_rec(
-    a syntax.AstArena, stmts List[syntax.StmtId], arr Text, rt Text,
-    fs L0FrameIndex, nio List[Text], hio List[Text], d Int
-) Bool {
-    if d > 12 { return true }
-    var i = 0
-    while i < len(stmts) {
-        let muts = match arena_get_stmt(a, stmts[i]) {
-            Some(st) => match st.kind {
-                syntax.StmtKind.StLet | syntax.StmtKind.StVar => st.name == rt
-                    || expr_mut_or_cnt(a, st.expr, rt, false, fs, nio, hio)
-                    || stmts_mut_len_rec(a, st.else_body, arr, rt, fs, nio, hio, v_inc(d))
-                syntax.StmtKind.StAssign => expr_mut_or_cnt(a, st.expr, rt, false, fs, nio, hio)
-                    || match arena_get_expr(a, st.lhs) {
-                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-                        match expr_arr_key(a, ln.lhs) {
-                            Some(b) => (b != arr && env_key_overlaps(b, arr))
-                                || expr_mut_or_cnt(a, ln.rhs, rt, false, fs, nio, hio)
-                            None => true
-                        }
-                    } else {
-                        match expr_arr_key(a, st.lhs) { Some(lk) => env_key_overlaps(lk, arr), None => true }
-                    }
-                    None => true
-                }
-                syntax.StmtKind.StExpr => match arena_get_expr(a, st.expr) {
-                    Some(en) => if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
-                        expr_mut_or_cnt(a, en.cond, rt, false, fs, nio, hio)
-                            || stmts_mut_len_rec(a, en.stmts, arr, rt, fs, nio, hio, v_inc(d))
-                            || expr_mut_or_cnt(a, en.rhs, rt, false, fs, nio, hio)
-                    } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
-                        stmts_mut_len_rec(a, en.stmts, arr, rt, fs, nio, hio, v_inc(d))
-                    } else { expr_mut_or_cnt(a, st.expr, rt, false, fs, nio, hio) }
-                    None => true
-                }
-                syntax.StmtKind.StWhile | syntax.StmtKind.StFor => expr_mut_or_cnt(a, st.expr, rt, false, fs, nio, hio)
-                    || stmts_mut_len_rec(a, st.body, arr, rt, fs, nio, hio, v_inc(d))
-                syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
-                    expr_mut_or_cnt(a, st.expr, rt, false, fs, nio, hio)
-                }
-                syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost
-                    | syntax.StmtKind.StProof | syntax.StmtKind.StDecl => false
-                syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => true
-            }
-            None => true
-        }
-        if muts { return true }
-        i = v_inc(i)
-    }
-    false
+    stmts_mut_len_rec_precise(a, stmts, arr, rt, fs, nio, hio, 0)
 }
 
 /// Matches exact `-1` step on `ctr` (`ctr - 1` or `step_dec(ctr)` via `pos_dec_fns`).
@@ -1100,7 +1047,7 @@ pure fn stmts_uncond_unit_step_ctr(
     av List[Text], uinc List[Text], fs L0FrameIndex, nio List[Text], hio List[Text], d Int
 ) (Bool, Int) {
     if d > 10 { return (false, 0) }
-    var step = prior; var i = 0
+    var step = prior; var dec_alias = ""; var i = 0
     while i < len(stmts) {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return (false, 0) } }
         match st.kind {
@@ -1112,6 +1059,12 @@ pure fn stmts_uncond_unit_step_ctr(
                     || eb.has_unknown_node || eb.has_unlabeled_cnt || eb.has_labeled_cnt || eb.may_mutate(ctr) {
                     return (false, 0)
                 }
+                if is_dec && st.kind.tag() == syntax.StmtKind.StLet.tag() && step == 0
+                    && !st.name.is_empty() && match_unit_dec_with_pos_dec(a, st.expr, ctr, av, uinc) {
+                    dec_alias = st.name
+                } else if !dec_alias.is_empty() && st.name == dec_alias {
+                    dec_alias = ""
+                }
             }
             syntax.StmtKind.StAssign => {
                 if scope_expr_root_ident(a, st.lhs, 0) == ctr {
@@ -1121,6 +1074,7 @@ pure fn stmts_uncond_unit_step_ctr(
                                 match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
                             } else if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                 match_unit_dec_with_pos_dec(a, st.expr, ctr, av, uinc)
+                                || (!dec_alias.is_empty() && expr_is_ident_named(a, st.expr, dec_alias))
                             } else { false }
                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                             match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
@@ -1133,6 +1087,8 @@ pure fn stmts_uncond_unit_step_ctr(
                 } else if expr_mut_or_cnt(a, st.lhs, ctr, true, fs, nio, hio)
                     || expr_mut_or_cnt(a, st.expr, ctr, true, fs, nio, hio) {
                     return (false, 0)
+                } else if !dec_alias.is_empty() && scope_expr_root_ident(a, st.lhs, 0) == dec_alias {
+                    dec_alias = ""
                 }
             }
             syntax.StmtKind.StExpr => {
@@ -1216,26 +1172,6 @@ pure fn stmts_uncond_unit_step_ctr(
         i = v_inc(i)
     }
     (true, step)
-}
-
-/// Checks if `cond` is a disjunction (`||`) containing `p > K` or `p >= K` with `0 <= K < VERIFY_I64_MAX`.
-pure fn extract_rec_depth_guard(a syntax.AstArena, cond syntax.ExprId, p Text, d Int) Option[Int] {
-    if d > 8 || !cond.is_some() { return None }
-    let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
-    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
-    if en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
-        return match extract_rec_depth_guard(a, en.lhs, p, v_inc(d)) {
-            Some(k) => Some(k)
-            None => extract_rec_depth_guard(a, en.rhs, p, v_inc(d))
-        }
-    }
-    if en.bin_op.match(syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe) && expr_is_ident_named(a, en.lhs, p) {
-        return match eval_const_int_expr(a, en.rhs, 0) { Some(k) => if k >= 0 && k < VERIFY_I64_MAX { Some(k) } else { None }, None => None }
-    }
-    if en.bin_op.match(syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe) && expr_is_ident_named(a, en.rhs, p) {
-        return match eval_const_int_expr(a, en.lhs, 0) { Some(k) => if k >= 0 && k < VERIFY_I64_MAX { Some(k) } else { None }, None => None }
-    }
-    None
 }
 
 /// Exhaustive fail-closed check (0 `_ =>`): verifies EVERY self-call to `fn_name` passes
@@ -1326,12 +1262,13 @@ impl L0Verifier {
     /// Automatically discharges standard counted upward `while` loops (`i < len(xs)`, `i < n`,
     /// `i < C`, `i <= bound`, `wrapping { i + 1 }` when strictly `< I64_MAX`) and two-pointer
     /// shrinking loops (`hi > lo` with `lo >= 0`, `hi -= 1`), preserving sound `decreases`.
-    pub pure fn analyze_counted_while_loop(
+    pure fn analyze_counted_while_loop(
         self, a syntax.AstArena, st syntax.StmtNode, entry_env L0Env, inout loop_env L0Env
     ) Option[CountedLoopInfo] {
         if self.in_wrapping { return None }
         var cands List[CountedLoopInfo] = []
         collect_counted_loop_guards(a, st.expr, entry_env, 0, cands)
+        collect_counted_loop_guards_ext(a, st.expr, entry_env, 0, cands)
         var ci = 0
         while ci < len(cands) {
             let info = cands[ci]
@@ -1347,15 +1284,39 @@ impl L0Verifier {
                 !be.has_unknown_node && !be.may_mutate(key_root_ident(info.lim))
             }
             if info.is_twoptr_dec {
-                if !ce.empty && ce.lo >= 0 && lim_ok {
+                let lo_ok = !ce.empty && (if info.inclusive { ce.lo >= -1 } else { ce.lo >= 0 })
+                if lo_ok && lim_ok {
+                    // For `i >= 0`, strictly forbid saturating `pos_dec_fns` (`sat_dec(0) == 0` loops forever!)
+                    let dec_fns = if info.inclusive { [] } else { self.pos_dec_fns }
                     let ur = stmts_uncond_unit_step_ctr(
                         a, st.body, info.ctr, 0, true, false,
-                        self.active_var_names, self.pos_dec_fns, self.frame_index,
+                        self.active_var_names, dec_fns, self.frame_index,
                         self.non_inout_fns, self.has_inout_fns, 0
                     )
                     if ur.0 && (ur.1 == 1 || ur.1 == -1) {
-                        let nar = loop_env.get(info.ctr).intersect(Interval.range(0, ce.hi))
+                        let lb = if info.inclusive { -1 } else { 0 }
+                        let nar = loop_env.get(info.ctr).intersect(Interval.range(lb, ce.hi))
                         if !nar.empty { loop_env.set(info.ctr, nar) }
+                        var lti = 0
+                        while lti < len(entry_env.lt_len) {
+                            let b = entry_env.lt_len[lti]
+                            if b.idx_var == info.ctr && !loop_body_mutates_container_len(
+                                a, st.body, b.arr_var, self.frame_index, self.non_inout_fns, self.has_inout_fns
+                            ) {
+                                loop_env.add_lt_len(info.ctr, b.arr_var)
+                            }
+                            lti = v_inc(lti)
+                        }
+                        var lei = 0
+                        while lei < len(entry_env.le_len) {
+                            let b = entry_env.le_len[lei]
+                            if b.idx_var == info.ctr && !loop_body_mutates_container_len(
+                                a, st.body, b.arr_var, self.frame_index, self.non_inout_fns, self.has_inout_fns
+                            ) {
+                                loop_env.add_le_len(info.ctr, b.arr_var)
+                            }
+                            lei = v_inc(lei)
+                        }
                         return Some(info)
                     }
                 }
@@ -1395,9 +1356,29 @@ impl L0Verifier {
                         }
                         return Some(info)
                     }
+                    // Strictly-increasing non-wrapping upward step (`step >= 1`, e.g. `i += 2`, `i = step_inc(i1)`):
+                    // proves `ctr >= 0` & finite termination (`decreases bound - ctr`) without claiming `ctr <= bound`.
+                    if !info.inclusive || info.lim_hi < VERIFY_I64_MAX {
+                        let sr = stmts_strict_inc_step_ctr(
+                            a, st.body, info.ctr, 0, [],
+                            self.active_var_names, self.unit_inc_fns, self.frame_index,
+                            self.non_inout_fns, self.has_inout_fns, 0
+                        )
+                        if sr.0 && (sr.1 == 1 || sr.1 == -1) {
+                            let nar = loop_env.get(info.ctr).intersect(Interval.non_neg())
+                            if !nar.empty { loop_env.set(info.ctr, nar) }
+                            return Some(info)
+                        }
+                    }
                 }
             }
             ci = v_inc(ci)
+        }
+        match match_list_push_pop_loop(
+            a, st.expr, st.body, entry_env, self.frame_index, self.non_inout_fns, self.has_inout_fns, 0
+        ) {
+            Some(li) => { return Some(li) }
+            None => {}
         }
         None
     }
@@ -1405,7 +1386,7 @@ impl L0Verifier {
     /// Soundly certifies termination (`decreases (K + 1) - depth`) for direct self-recursive pure
     /// functions guarded at entry by `if depth > K || ... { return ... }` where every self-call
     /// increments `depth` by `+1` (or verified unit-inc) and `depth` is never mutated in the body.
-    pub pure fn analyze_bounded_recursion(inout self, a syntax.AstArena, d syntax.DeclNode) {
+    pure fn analyze_bounded_recursion(inout self, a syntax.AstArena, d syntax.DeclNode) {
         if !d.is_pure || d.is_unsafe || len(d.body) == 0 || len(d.params) == 0 { return }
         let ife = match find_rec_depth_guard_if(a, d) { Some(v) => v, None => { return } }
         let beff = summarize_stmts_effects_indexed(
@@ -1416,11 +1397,17 @@ impl L0Verifier {
             self.has_inout_fns
         )
         if beff.has_unknown_node { return }
+        var pnames List[Text] = []
+        var pj = 0
+        while pj < len(d.params) {
+            pnames.push(d.params[pj].name)
+            pj = v_inc(pj)
+        }
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
             if !p.is_inout && !beff.may_mutate(p.name) {
-                match extract_rec_depth_guard(a, ife.cond, p.name, 0) {
+                match extract_rec_depth_guard(a, ife.cond, p.name, self.const_table, pnames, 0) {
                     Some(k) => {
                         var hits = 0
                         if rec_check_stmts(a, d.body, d.name, p.name, pi, self.active_var_names, self.unit_inc_fns, 0, hits)

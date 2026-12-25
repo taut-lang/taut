@@ -2072,3 +2072,58 @@ pub fn main() Int {
         Err(msg) => { assert msg.contains("MatMul") }
     }
 }
+
+@test
+fn test_record_lit_out_of_order_fields_and_update_e2e() {
+    // Regression for S2->S3 P0 bug: `LinExpr { terms = rem_terms, const_val = self.const_val }`
+    // where declared field order is `(const_val: Int, terms: List[Int])`.
+    // Previously `lower_record_lit_expr` ignored `e.arg_names`, swapping `Int` (0) into `List` pointer slot -> SIGSEGV!
+    let src = "pub record PairRec {\n"
+        ++ "    pub tag   Int\n"
+        ++ "    pub items List[Int]\n"
+        ++ "    pub label Text\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let xs List[Int] = [10, 20, 30]\n"
+        ++ "    let r = PairRec { label = \"ok\", items = xs, tag = 7 }\n"
+        ++ "    let r2 = PairRec { ..r, tag = 5 }\n"
+        ++ "    r.tag + len(r.items) + r.items[1] + r.label.len() + r2.tag + len(r2.items) + r2.label.len()\n"
+        ++ "}\n"
+    var m = match mir.AstLowerer.lower_source("rec_order_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("rec_order MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("rec_order KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("rec_order_mod", kbc)
+    // r.tag(7) + len(3) + items[1](20) + label.len(2) + r2.tag(5) + len(3) + label.len(2) = 42
+    assert rc == 42
+    discard out
+
+    // Fail-closed negative controls: unknown field and missing field MUST return Err
+    let bad_unk = "pub record R { pub a Int\n pub b Int }\npub fn f() R { R { a = 1, z = 2 } }\n"
+    match mir.AstLowerer.lower_source("bad_rec_unk", bad_unk) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("unknown field") }
+    }
+    let bad_miss = "pub record R { pub a Int\n pub b Int }\npub fn f() R { R { a = 1 } }\n"
+    match mir.AstLowerer.lower_source("bad_rec_miss", bad_miss) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("missing required field") }
+    }
+}

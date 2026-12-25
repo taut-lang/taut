@@ -9,7 +9,7 @@ import taut_compiler.syntax
 
 /// Number of non-negative value bits safely representable in a signed 64-bit `KnownBits`
 /// for exact integer type `head` (returns `0` to fail closed on floats, generics, or unknown types).
-pub pure fn int_nonneg_bits_for_head(head Text, ptr_width_bits Int) Int {
+pure fn int_nonneg_bits_for_head(head Text, ptr_width_bits Int) Int {
     if head == "Int8" { return 7 }
     if head == "UInt8" || head == "Byte" { return 8 }
     if head == "Int16" { return 15 }
@@ -48,7 +48,7 @@ impl KnownBits {
         KnownBits { must_ones = c, possible_ones = c, valid = true }
     }
 
-    pub pure fn from_interval(iv Interval) KnownBits {
+    pure fn from_interval(iv Interval) KnownBits {
         if iv.empty || iv.lo < 0 {
             return KnownBits.invalid()
         }
@@ -62,7 +62,7 @@ impl KnownBits {
         }
     }
 
-    pub pure fn fits_nonneg_bits(self, width_bits Int) Bool {
+    pure fn fits_nonneg_bits(self, width_bits Int) Bool {
         if !self.valid || width_bits <= 0 || width_bits > 63 {
             return false
         }
@@ -72,7 +72,7 @@ impl KnownBits {
         (self.possible_ones >> width_bits) == 0
     }
 
-    pub pure fn bit_and(self, rhs KnownBits) KnownBits {
+    pure fn bit_and(self, rhs KnownBits) KnownBits {
         if self.valid && rhs.valid {
             return KnownBits {
                 must_ones = self.must_ones & rhs.must_ones
@@ -90,7 +90,7 @@ impl KnownBits {
         KnownBits.invalid()
     }
 
-    pub pure fn bit_or(self, rhs KnownBits) KnownBits {
+    pure fn bit_or(self, rhs KnownBits) KnownBits {
         if !self.valid || !rhs.valid {
             return KnownBits.invalid()
         }
@@ -103,7 +103,7 @@ impl KnownBits {
 
     /// Width-aware left shift: fails closed if `k >= width_bits` or ANY possible 1-bit would
     /// be truncated or shifted into the sign bit of the concrete integer type.
-    pub pure fn shl_const_width(self, k Int, width_bits Int) KnownBits {
+    pure fn shl_const_width(self, k Int, width_bits Int) KnownBits {
         if !self.valid || width_bits <= 0 || width_bits > 63 || k < 0 || k >= width_bits {
             return KnownBits.invalid()
         }
@@ -125,7 +125,7 @@ impl KnownBits {
     }
 
     /// Width-aware right shift: requires `0 <= k < width_bits` and value strictly in `[0, 2^width_bits - 1]`.
-    pub pure fn shr_const_width(self, k Int, width_bits Int) KnownBits {
+    pure fn shr_const_width(self, k Int, width_bits Int) KnownBits {
         if !self.valid || width_bits <= 0 || width_bits > 63 || k < 0 || k >= width_bits {
             return KnownBits.invalid()
         }
@@ -142,17 +142,17 @@ impl KnownBits {
         }
     }
 
-    pub pure fn shl_const(self, k Int) KnownBits {
+    pure fn shl_const(self, k Int) KnownBits {
         self.shl_const_width(k, 63)
     }
 
-    pub pure fn shr_const(self, k Int) KnownBits {
+    pure fn shr_const(self, k Int) KnownBits {
         self.shr_const_width(k, 63)
     }
 }
 
 /// Computes the smallest `(2^k - 1)` bitmask `>= hi` for `0 <= hi <= VERIFY_I64_MAX`.
-pub pure fn next_pow2_mask_nonneg(hi Int) Int {
+pure fn next_pow2_mask_nonneg(hi Int) Int {
     if hi <= 0 {
         return 0
     }
@@ -184,7 +184,7 @@ impl BitPackDecomp {
         BitPackDecomp { slices = [], total_mask = 0, valid = false }
     }
 
-    pub pure fn single_w(shift Int, possible_ones Int, val_eid syntax.ExprId, width_bits Int) BitPackDecomp {
+    pure fn single_w(shift Int, possible_ones Int, val_eid syntax.ExprId, width_bits Int) BitPackDecomp {
         if width_bits <= 0 || width_bits > 63 || shift < 0 || shift >= width_bits || possible_ones < 0 {
             return BitPackDecomp.invalid()
         }
@@ -200,7 +200,7 @@ impl BitPackDecomp {
         }
     }
 
-    pub pure fn merge_disjoint(self, other BitPackDecomp) BitPackDecomp {
+    pure fn merge_disjoint(self, other BitPackDecomp) BitPackDecomp {
         if !self.valid || !other.valid {
             return BitPackDecomp.invalid()
         }
@@ -226,7 +226,7 @@ impl BitPackDecomp {
         }
     }
 
-    pub pure fn shift_left_w(self, k Int, width_bits Int) BitPackDecomp {
+    pure fn shift_left_w(self, k Int, width_bits Int) BitPackDecomp {
         if !self.valid || width_bits <= 0 || width_bits > 63 || k < 0 || k >= width_bits {
             return BitPackDecomp.invalid()
         }
@@ -261,7 +261,7 @@ impl BitPackDecomp {
 impl L0Verifier {
     /// Infers the exact concrete integer type head (`"Int"`, `"UInt8"`, `"Int32"`, etc.)
     /// of `eid`, returning `""` (fail-closed) for floats, generics, wrapping, or unknown types.
-    pub pure fn infer_exact_int_head(
+    pure fn infer_exact_int_head(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -385,7 +385,7 @@ impl L0Verifier {
 
     /// Evaluates sound width-aware `KnownBits` for an expression under `env` (0 `_ =>` wildcards).
     /// Fails closed inside `wrapping { ... }` or when operand integer width cannot be proved.
-    pub pure fn eval_expr_known_bits(
+    pure fn eval_expr_known_bits_inner(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -480,7 +480,7 @@ impl L0Verifier {
     /// Decomposes a bitwise-OR / left-shift packing expression into strictly pairwise-disjoint
     /// width-bounded non-negative slices. Fails closed on wrapping, unknown/narrow bit truncation,
     /// bit overlap, or negative operand.
-    pub pure fn decompose_bitpack_expr(
+    pure fn decompose_bitpack_expr_inner(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -526,7 +526,7 @@ impl L0Verifier {
 
     /// Soundly proves `((result >> S) & M) == target` (or `(result & M) == target`) for
     /// bitwise-OR / shift-packed non-negative return expressions (`D-21`).
-    pub pure fn verify_bitpack_extract_eq(
+    pure fn verify_bitpack_extract_eq(
         inout self,
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
@@ -555,7 +555,19 @@ impl L0Verifier {
                     slice = sl
                     other_eid = lhs_eid
                 }
-                None => { return None }
+                None => match extract_unmasked_result_shr_slice(arena, lhs_eid, env) {
+                    Some(sl) => {
+                        slice = sl
+                        other_eid = rhs_eid
+                    }
+                    None => match extract_unmasked_result_shr_slice(arena, rhs_eid, env) {
+                        Some(sl) => {
+                            slice = sl
+                            other_eid = lhs_eid
+                        }
+                        None => { return None }
+                    }
+                }
             }
         }
         if slice.shift < 0 || slice.shift >= ret_w || slice.mask <= 0 {
@@ -605,7 +617,7 @@ impl L0Verifier {
         None
     }
 
-    pub pure fn seed_record_field_type_tags(
+    pure fn seed_record_field_type_tags(
         self,
         arena syntax.AstArena,
         types TypeTable,
@@ -1088,7 +1100,7 @@ impl L0Verifier {
         types.ty_unknown()
     }
 
-    pub pure fn lookup_ty_id_by_name(self, tname Text, types TypeTable) SemTypeId {
+    pure fn lookup_ty_id_by_name(self, tname Text, types TypeTable) SemTypeId {
         match types.find_record(tname) {
             Some(ri) => { return ri.ty_id }
             None => {}
@@ -1104,7 +1116,7 @@ impl L0Verifier {
         types.lookup_named_type(tname)
     }
 
-    pub pure fn infer_l0_ty_name(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Text {
+    pure fn infer_l0_ty_name(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Text {
         let tid = self.infer_l0_ty_id(arena, eid, types, depth)
         let tn = types.get(tid).name
         if !tn.is_empty() && tn != "Any" {
@@ -1228,15 +1240,17 @@ impl L0Verifier {
     }
 }
 
-pub pure fn text_contains_word(s Text, word Text) Bool {
+pure fn text_contains_word(s Text, word Text) Bool {
     let slen = s.len()
     if slen <= 0 || word.is_empty() {
         return false
     }
-    var i = 0
-    while i >= 0 && i < slen {
+    var i = 0; var steps = 0
+    while i >= 0 && i < slen && steps < slen {
+        steps = v_inc(steps)
         if is_ascii_ident_byte(s.byte_at(i)) {
             let start = i
+            i = v_inc(i)
             while i >= 0 && i < slen && is_ascii_ident_byte(s.byte_at(i)) {
                 i = v_inc(i)
             }
@@ -1254,7 +1268,7 @@ pub pure fn text_contains_word(s Text, word Text) Bool {
 
 /// Fail-closed discrete integer-domain check for affine `LinExpr` comparisons in `ensures`/`requires`
 /// (Item 9): rejects `Float`/NaN/generic cancellation (`x - x <= y - y`) before `expr_to_lin` runs.
-pub pure fn expr_is_proven_int_for_lin(
+pure fn expr_is_proven_int_for_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -1340,7 +1354,7 @@ pub pure fn expr_is_proven_int_for_lin(
 }
 
 impl L0Verifier {
-    pub pure fn check_i64_div_overflow(inout self, a Interval, b Interval, sp syntax.Span) {
+    pure fn check_i64_div_overflow(inout self, a Interval, b Interval, sp syntax.Span) {
         if !self.in_ghost { self.active_may_trap = true }
         let sure_trap = !a.empty && a.is_point() && a.lo == VERIFY_I64_MIN && !b.empty && b.is_point() && b.lo == -1
         if (self.strict_overflow && !self.defer_helper_ovf) || sure_trap {
@@ -1349,7 +1363,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_i64_shr_overflow(inout self, b Interval, sp syntax.Span) {
+    pure fn check_i64_shr_overflow(inout self, b Interval, sp syntax.Span) {
         if !self.in_ghost { self.active_may_trap = true }
         let sure_oob = !b.empty && (b.hi < 0 || b.lo >= 64)
         if (self.strict_overflow && !self.defer_helper_ovf) || sure_oob {

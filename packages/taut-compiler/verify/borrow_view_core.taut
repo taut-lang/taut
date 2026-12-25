@@ -168,7 +168,7 @@ impl OriginState {
     }
 
     /// Monotone 3-state lattice join pinned to `view_origin_join_tag` / `view_origin_join_root`.
-    pub pure fn join(self, other OriginState) OriginState {
+    pure fn join(self, other OriginState) OriginState {
         let a_tag = self.kind.code()
         let b_tag = other.kind.code()
         let a_id = if a_tag == 1 { 1 } else { -1 }
@@ -267,7 +267,13 @@ pub record ViewInterfaceManifest {
 }
 
 impl ViewInterfaceManifest {
-    pub pure fn find_record(self, name Text) Option[ViewRecordIface] {
+    pub pure fn find_record(self, name Text) Option[ViewRecordIface]
+        ensures match result {
+        Some(_) => len(self.records) > 0
+        None => true
+    }
+    {
+        if len(self.records) == 0 { return None }
         var i = 0
         while i < len(self.records) {
             if self.records[i].name == name {
@@ -278,7 +284,13 @@ impl ViewInterfaceManifest {
         None
     }
 
-    pub pure fn find_fn(self, owner_type Text, fn_name Text) Option[ViewFnIface] {
+    pub pure fn find_fn(self, owner_type Text, fn_name Text) Option[ViewFnIface]
+        ensures match result {
+        Some(_) => len(self.fns) > 0
+        None => true
+    }
+    {
+        if len(self.fns) == 0 { return None }
         var i = 0
         while i < len(self.fns) {
             let f = self.fns[i]

@@ -99,7 +99,7 @@ impl SpecLockEntry {
         }
     }
 
-    pub pure fn compute_sha256(self) Text {
+    pure fn compute_sha256(self) Text {
         crypto.crypto_sha256_hex(self.canonical_payload())
     }
 
@@ -270,7 +270,7 @@ impl SpecLockCheckResult {
         .stringify()
     }
 
-    pub pure fn to_ai_json(self, target Text) Text {
+    pure fn to_ai_json(self, target Text) Text {
         if self.ok {
             return AiDiagEmitter.render_pass()
         }
@@ -362,7 +362,7 @@ impl SpecLockFile {
 
     pure fn fmt_norm_expr(arena syntax.AstArena, eid syntax.ExprId) Text {
         let b = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_expr(arena, eid, b, 0)
+        b.push(syntax.SyntaxFmt.expr_to_text(arena, eid))
         AiDiagEmitter.compact_text(b.finish(), 4096)
     }
 
@@ -370,9 +370,7 @@ impl SpecLockFile {
         if !tid.is_some() {
             return "Unit"
         }
-        let b = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_type(arena, tid, b, 0)
-        AiDiagEmitter.compact_text(b.finish(), 1024)
+        AiDiagEmitter.compact_text(syntax.SyntaxFmt.type_to_text(arena, tid), 1024)
     }
 
     pure fn fmt_norm_attr(arena syntax.AstArena, a syntax.AttrNode) Text {
@@ -711,7 +709,7 @@ impl SpecLockFile {
         .stringify()
     }
 
-    pub pure fn parse_json(raw Text) Result[SpecLockFile, Text] {
+    pure fn parse_json(raw Text) Result[SpecLockFile, Text] {
         let jv = match json.JsonValue.parse(raw) {
             Ok(v) => v
             Err(_) => { return Err("error[E0795]: malformed spec-lock JSON") }
@@ -771,7 +769,7 @@ impl SpecLockFile {
     }
 
     /// Compares every locked entry against `current`, failing closed on any drift, deletion, or escape addition.
-    pub pure fn verify_against(self, current SpecLockFile) SpecLockCheckResult {
+    pure fn verify_against(self, current SpecLockFile) SpecLockCheckResult {
         var viols List[SpecLockViolation] = []
         var i = 0
         while i < len(self.entries) {
