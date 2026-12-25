@@ -59,7 +59,8 @@ impl DriverCliParser {
                 | spec.DriverCmd.CmdBootstrapCheck | spec.DriverCmd.CmdSelfTest
                 | spec.DriverCmd.CmdUnknown | spec.DriverCmd.CmdExpand
                 | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdEmitSig
-                | spec.DriverCmd.CmdApi | spec.DriverCmd.CmdModelCheck => false
+                | spec.DriverCmd.CmdApi | spec.DriverCmd.CmdModelCheck
+                | spec.DriverCmd.CmdSkill => false
         }
     }
 

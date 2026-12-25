@@ -44,6 +44,7 @@ impl TautcDriver {
         b.push_line("  tautc run [--backend kova|auto] [--opt O0|O1|O2|O3|Oz] [--c-src <c>] [-L <dir>] [-l <lib>] <file|pkg> [-- <program-args...>]")
         b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Oz] [--cache-dir <dir>] [--no-cache] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
         b.push_line("  tautc modelcheck [--json] [--std <dir>] <file.taut>")
+        b.push_line("  tautc skill [--list] [--topic <name> | <topic>] [--json] [--verify-examples]")
         b.push_line("  tautc api <dump|check|diff|next> [--baseline <path>|--api-dir <dir>] [--std <dir>] [--out <path>] [--pkg <prefix>] [--require-next] [--json]")
         b.push_line("  tautc emit-sig <file|pkg> [-o <out.taut.sig>] [--json]")
         b.push_line("  tautc expand [--target <triple>] [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
@@ -200,6 +201,15 @@ impl TautcDriver {
                 ai = d_inc(ai)
             }
             return ApiCompatRunner.run_argv(api_tail)
+        }
+        if cmd.tag() == spec.DriverCmd.CmdSkill.tag() {
+            var skill_tail List[Text] = []
+            var si = 1
+            while si < len(argv) {
+                skill_tail.push(argv[si])
+                si = d_inc(si)
+            }
+            return SkillCmd.run_argv(skill_tail)
         }
         let parsed_cli = DriverCliParser.parse(argv)
         if parsed_cli.want_help {
@@ -759,6 +769,9 @@ impl TautcDriver {
             }
             CmdModelCheck => {
                 ModelCheckCliRunner.run_file(target, opts)
+            }
+            CmdSkill => {
+                SkillCmd.run_argv([])
             }
             CmdUnknown => {
                 io.eprintln("error: unknown command `" ++ argv[0] ++ "` (run `tautc --help`)")

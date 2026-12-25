@@ -1245,6 +1245,17 @@ def check_arch_dag_policy(errors: list[str]) -> None:
             _dfs(node)
 
 
+def check_skills_single_source(errors: list[str]) -> None:
+    """Enforce Single-Source-of-Truth sync between `skills/*/SKILL.md` and `skill_data.taut`."""
+    script_dir = str(ROOT / "scripts")
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import sync_skills  # noqa: PLC0415
+
+    for err in sync_skills.check_in_sync():
+        errors.append(f"[H14:skills-sync] {err}")
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -1261,6 +1272,7 @@ def main() -> int:
     check_no_tracked_wasm_binaries(errors)
     check_stdlib_oop_api_norm(errors)
     check_decisions_governance(errors)
+    check_skills_single_source(errors)
     check_arch_modularity_ratchets(errors)
     check_tcb_boundary(errors)
     check_no_checked_in_generated_ll(errors)
