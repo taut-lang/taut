@@ -5,7 +5,7 @@
 import std.text
 
 impl Parser {
-    /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, *, effect E, D = Float32]`,
+    /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, effect E, D = Float32]`,
     /// preserving `type_params`, `type_param_bounds`, `type_param_splices`, `effect_params`, and `generic_params`.
     pub pure fn parse_type_params_with_effects(inout self) Result[ParsedTypeParams, SyntaxError] {
         var out List[Text] = []
@@ -86,6 +86,10 @@ impl Parser {
                 if saw_star {
                     self.paren_depth = step_dec(self.paren_depth)
                     return Err(SyntaxError.new("E0019", "duplicate `*` keyword-only separator in parameter list", st_tok.span))
+                }
+                if saw_variadic {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(SyntaxError.new("E0019", "redundant `*` keyword-only separator after variadic parameter (`...` already makes following parameters keyword-only)", st_tok.span))
                 }
                 saw_star = true
                 star_sp = st_tok.span

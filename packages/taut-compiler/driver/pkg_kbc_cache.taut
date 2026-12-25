@@ -17,6 +17,7 @@ import std.crypto
 import std.encoding.json
 import std.os.env
 import std.os.fs
+import std.os.io
 import std.os.process
 import std.text
 import taut_compiler.loader
@@ -789,9 +790,12 @@ impl PkgKbcCache {
             )?
             expanded_src = exp_s
             parsed = p_out
-            let (rep, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+            let (rep, vstats, _) = VerifyFineCache.check_parsed_cached_and_profiled(
                 in_path, mod_name, full_raw_src, expanded_src, parsed, all_embeds, fn_mods, opts
             )
+            if !vstats.watchdog_advisory.is_empty() {
+                io.eprintln(vstats.watchdog_advisory)
+            }
             report = rep
             has_report = true
             summary = CompilerPipeline.summary_from_report(rep)

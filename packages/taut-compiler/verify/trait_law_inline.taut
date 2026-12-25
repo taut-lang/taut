@@ -1,0 +1,926 @@
+// packages/taut-compiler/verify/trait_law_inline.taut
+// Expression-level capture-avoiding AST substitution, pure method body normalization,
+// concrete trait-method inlining, record field projection reduction, and `if`-split
+// AST helpers for fail-closed `@verify.law` checking (0 `_ =>` wildcards).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Safe Flat-Arena Allocation Helpers (Zero Law-of-Exclusivity Violations)
+// ============================================================================
+
+pub pure fn alloc_expr_stmt(inout arena syntax.AstArena, expr_id syntax.ExprId, sp syntax.Span) syntax.StmtId {
+    let nid = arena.alloc_node_id()
+    var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StExpr, "", sp)
+    sn.expr = expr_id
+    arena.alloc_stmt(sn)
+}
+
+pub pure fn alloc_ident_expr(inout arena syntax.AstArena, name Text, sp syntax.Span) syntax.ExprId {
+    let nid = arena.alloc_node_id()
+    arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExIdent, name, sp))
+}
+
+pub pure fn alloc_int_expr(inout arena syntax.AstArena, lit Text, sp syntax.Span) syntax.ExprId {
+    let nid = arena.alloc_node_id()
+    arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, lit, sp))
+}
+
+pub pure fn alloc_bool_expr(inout arena syntax.AstArena, val Bool, sp syntax.Span) syntax.ExprId {
+    let nid = arena.alloc_node_id()
+    arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExBool, if val { "true" } else { "false" }, sp))
+}
+
+pub pure fn alloc_bin_expr(
+    inout arena syntax.AstArena,
+    op syntax.BinOpKind,
+    sym Text,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    sp syntax.Span
+) syntax.ExprId {
+    let nid = arena.alloc_node_id()
+    var n = syntax.ExprNode.make(nid, syntax.ExprKind.ExBinary, sym, sp)
+    n.bin_op = op
+    n.lhs = lhs
+    n.rhs = rhs
+    arena.alloc_expr(n)
+}
+
+pub pure fn alloc_method_call_expr(
+    inout arena syntax.AstArena,
+    recv syntax.ExprId,
+    mname Text,
+    args List[syntax.ExprId],
+    sp syntax.Span
+) syntax.ExprId {
+    let nid = arena.alloc_node_id()
+    var n = syntax.ExprNode.make(nid, syntax.ExprKind.ExMethodCall, mname, sp)
+    n.lhs = recv
+    n.args = args
+    arena.alloc_expr(n)
+}
+
+// ============================================================================
+// 2. Expression-Level Capture-Avoiding Substitution Cloner (0 `_ =>` wildcards)
+// ============================================================================
+
+pure fn lookup_subst_expr(name Text, from_names List[Text], to_exprs List[syntax.ExprId]) Option[syntax.ExprId] {
+    var i = 0
+    while i < len(from_names) && i < len(to_exprs) {
+        if from_names[i] == name {
+            return Some(to_exprs[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn clone_expr_list_subst_exprs(
+    inout arena syntax.AstArena,
+    eids List[syntax.ExprId],
+    from_names List[Text],
+    to_exprs List[syntax.ExprId],
+    depth Int
+) List[syntax.ExprId] {
+    var out List[syntax.ExprId] = []
+    var i = 0
+    while i < len(eids) {
+        out.push(clone_expr_subst_exprs(arena, eids[i], from_names, to_exprs, depth))
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn clone_stmt_list_subst_exprs(
+    inout arena syntax.AstArena,
+    sids List[syntax.StmtId],
+    from_names List[Text],
+    to_exprs List[syntax.ExprId],
+    depth Int
+) List[syntax.StmtId] {
+    var out List[syntax.StmtId] = []
+    var i = 0
+    while i < len(sids) {
+        out.push(clone_stmt_subst_exprs(arena, sids[i], from_names, to_exprs, depth))
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Clones `eid` into `arena`, substituting free identifiers in `from_names` with freshly cloned `to_exprs`.
+pub pure fn clone_expr_subst_exprs(
+    inout arena syntax.AstArena,
+    eid syntax.ExprId,
+    from_names List[Text],
+    to_exprs List[syntax.ExprId],
+    depth Int
+) syntax.ExprId {
+    if !eid.is_some() || depth > 28 {
+        return eid
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return eid }
+    }
+    let d1 = v_inc(depth)
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        match lookup_subst_expr(en.text, from_names, to_exprs) {
+            Some(rep) => { return clone_expr_subst(arena, rep, [], [], 0) }
+            None => {}
+        }
+    }
+    var cp = en
+    cp.id = arena.alloc_node_id()
+    match en.kind {
+        syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+            | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExComptime => {}
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex | syntax.ExprKind.ExArrayRepeat => {
+            cp.lhs = clone_expr_subst_exprs(arena, en.lhs, from_names, to_exprs, d1)
+            cp.rhs = clone_expr_subst_exprs(arena, en.rhs, from_names, to_exprs, d1)
+        }
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField
+            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait => {
+            cp.lhs = clone_expr_subst_exprs(arena, en.lhs, from_names, to_exprs, d1)
+        }
+        syntax.ExprKind.ExSlice => {
+            cp.lhs = clone_expr_subst_exprs(arena, en.lhs, from_names, to_exprs, d1)
+            cp.rhs = clone_expr_subst_exprs(arena, en.rhs, from_names, to_exprs, d1)
+            cp.cond = clone_expr_subst_exprs(arena, en.cond, from_names, to_exprs, d1)
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExMacroCall => {
+            cp.lhs = clone_expr_subst_exprs(arena, en.lhs, from_names, to_exprs, d1)
+            cp.args = clone_expr_list_subst_exprs(arena, en.args, from_names, to_exprs, d1)
+        }
+        syntax.ExprKind.ExIf => {
+            cp.cond = clone_expr_subst_exprs(arena, en.cond, from_names, to_exprs, d1)
+            cp.stmts = clone_stmt_list_subst_exprs(arena, en.stmts, from_names, to_exprs, d1)
+            cp.rhs = clone_expr_subst_exprs(arena, en.rhs, from_names, to_exprs, d1)
+        }
+        syntax.ExprKind.ExMatch => {
+            cp.lhs = clone_expr_subst_exprs(arena, en.lhs, from_names, to_exprs, d1)
+            var new_arms List[syntax.MatchArmNode] = []
+            var ai = 0
+            while ai < len(en.arms) {
+                let arm = en.arms[ai]
+                let bound = collect_pat_bound_names(arena, arm.pat, 0)
+                var nf List[Text] = []
+                var nt List[syntax.ExprId] = []
+                var fi = 0
+                while fi < len(from_names) && fi < len(to_exprs) {
+                    if !list_has_text(bound, from_names[fi]) {
+                        nf.push(from_names[fi])
+                        nt.push(to_exprs[fi])
+                    }
+                    fi = v_inc(fi)
+                }
+                new_arms.push(syntax.MatchArmNode {
+                        pat = arm.pat
+                        guard = clone_expr_subst_exprs(arena, arm.guard, nf, nt, d1)
+                        body = clone_expr_subst_exprs(arena, arm.body, nf, nt, d1)
+                        span = arm.span
+                })
+                ai = v_inc(ai)
+            }
+            cp.arms = new_arms
+        }
+        syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+            cp.stmts = clone_stmt_list_subst_exprs(arena, en.stmts, from_names, to_exprs, d1)
+        }
+        syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits => {
+            cp.args = clone_expr_list_subst_exprs(arena, en.args, from_names, to_exprs, d1)
+        }
+        syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+            var qbound List[Text] = []
+            if !en.text.is_empty() { qbound.push(en.text) }
+            var qi = 0
+            while qi < len(en.arg_names) {
+                let raw_q = en.arg_names[qi]
+                let qn = if raw_q.ends_with(" in") && raw_q.len() > 3 {
+                    raw_q[0..(raw_q.len() - 3)]
+                } else { raw_q }
+                if !qn.is_empty() { qbound.push(qn) }
+                qi = v_inc(qi)
+            }
+            var nf List[Text] = []
+            var nt List[syntax.ExprId] = []
+            var fi = 0
+            while fi < len(from_names) && fi < len(to_exprs) {
+                if !list_has_text(qbound, from_names[fi]) {
+                    nf.push(from_names[fi])
+                    nt.push(to_exprs[fi])
+                }
+                fi = v_inc(fi)
+            }
+            cp.args = clone_expr_list_subst_exprs(arena, en.args, from_names, to_exprs, d1)
+            cp.lhs = clone_expr_subst_exprs(arena, en.lhs, nf, nt, d1)
+            cp.rhs = clone_expr_subst_exprs(arena, en.rhs, nf, nt, d1)
+        }
+        syntax.ExprKind.ExLambda => {
+            var nf List[Text] = []
+            var nt List[syntax.ExprId] = []
+            var fi = 0
+            while fi < len(from_names) && fi < len(to_exprs) {
+                if !list_has_text(en.arg_names, from_names[fi]) {
+                    nf.push(from_names[fi])
+                    nt.push(to_exprs[fi])
+                }
+                fi = v_inc(fi)
+            }
+            cp.lhs = clone_expr_subst_exprs(arena, en.lhs, nf, nt, d1)
+            cp.stmts = clone_stmt_list_subst_exprs(arena, en.stmts, nf, nt, d1)
+        }
+    }
+    arena.alloc_expr(cp)
+}
+
+pub pure fn clone_stmt_subst_exprs(
+    inout arena syntax.AstArena,
+    sid syntax.StmtId,
+    from_names List[Text],
+    to_exprs List[syntax.ExprId],
+    depth Int
+) syntax.StmtId {
+    if !sid.is_some() || depth > 28 {
+        return sid
+    }
+    let st = match arena_get_stmt(arena, sid) {
+        Some(n) => n
+        None => { return sid }
+    }
+    let d1 = v_inc(depth)
+    var cp = st
+    cp.id = arena.alloc_node_id()
+    match st.kind {
+        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+            cp.expr = clone_expr_subst_exprs(arena, st.expr, from_names, to_exprs, d1)
+            cp.else_body = clone_stmt_list_subst_exprs(arena, st.else_body, from_names, to_exprs, d1)
+        }
+        syntax.StmtKind.StAssign => {
+            cp.lhs = clone_expr_subst_exprs(arena, st.lhs, from_names, to_exprs, d1)
+            cp.expr = clone_expr_subst_exprs(arena, st.expr, from_names, to_exprs, d1)
+        }
+        syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StAssert
+            | syntax.StmtKind.StDiscard => {
+            cp.expr = clone_expr_subst_exprs(arena, st.expr, from_names, to_exprs, d1)
+            cp.body = clone_stmt_list_subst_exprs(arena, st.body, from_names, to_exprs, d1)
+        }
+        syntax.StmtKind.StWhile => {
+            cp.expr = clone_expr_subst_exprs(arena, st.expr, from_names, to_exprs, d1)
+            cp.invariants = clone_expr_list_subst_exprs(arena, st.invariants, from_names, to_exprs, d1)
+            cp.decreases = clone_expr_subst_exprs(arena, st.decreases, from_names, to_exprs, d1)
+            cp.body = clone_stmt_list_subst_exprs(arena, st.body, from_names, to_exprs, d1)
+        }
+        syntax.StmtKind.StFor => {
+            cp.expr = clone_expr_subst_exprs(arena, st.expr, from_names, to_exprs, d1)
+            cp.invariants = clone_expr_list_subst_exprs(arena, st.invariants, from_names, to_exprs, d1)
+            var nf List[Text] = []
+            var nt List[syntax.ExprId] = []
+            var fi = 0
+            while fi < len(from_names) && fi < len(to_exprs) {
+                if from_names[fi] != st.name {
+                    nf.push(from_names[fi])
+                    nt.push(to_exprs[fi])
+                }
+                fi = v_inc(fi)
+            }
+            cp.body = clone_stmt_list_subst_exprs(arena, st.body, nf, nt, d1)
+        }
+        syntax.StmtKind.StDefer | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+            | syntax.StmtKind.StPhase => {
+            cp.expr = clone_expr_subst_exprs(arena, st.expr, from_names, to_exprs, d1)
+            cp.body = clone_stmt_list_subst_exprs(arena, st.body, from_names, to_exprs, d1)
+        }
+        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDecl => {}
+    }
+    arena.alloc_stmt(cp)
+}
+
+// ============================================================================
+// 3. Pure Method Body Normalizer, Concrete Method Inliner & `if`-Split Helpers
+// ============================================================================
+
+/// Normalizes a pure statement list (`let`, early `if cond { return e }`, trailing expr/return)
+/// into a single pure AST expression for sound beta-reduction during `@verify.law` checking.
+pub pure fn normalize_pure_body_to_expr(
+    inout arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    start_idx Int,
+    depth Int
+) Option[syntax.ExprId] {
+    if depth > 16 || start_idx < 0 || start_idx >= len(stmts) {
+        return None
+    }
+    let st = match arena_get_stmt(arena, stmts[start_idx]) {
+        Some(s) => s
+        None => { return None }
+    }
+    let next_idx = v_inc(start_idx)
+    let is_last = next_idx >= len(stmts)
+    match st.kind {
+        syntax.StmtKind.StReturn => {
+            if st.expr.is_some() { Some(st.expr) } else { None }
+        }
+        syntax.StmtKind.StExpr => {
+            if is_last {
+                return normalize_pure_expr_returns(arena, st.expr, v_inc(depth))
+            }
+            match arena_get_expr(arena, st.expr) {
+                Some(en) => {
+                    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && !en.rhs.is_some() {
+                        match normalize_pure_body_to_expr(arena, en.stmts, 0, v_inc(depth)) {
+                            Some(t_val) => match normalize_pure_body_to_expr(arena, stmts, next_idx, v_inc(depth)) {
+                                Some(e_val) => {
+                                    let ts_id = alloc_expr_stmt(arena, t_val, en.span)
+                                    let if_nid = arena.alloc_node_id()
+                                    var if_n = syntax.ExprNode.make(if_nid, syntax.ExprKind.ExIf, "if", en.span)
+                                    if_n.cond = en.cond
+                                    if_n.stmts = [ts_id]
+                                    if_n.rhs = e_val
+                                    return Some(arena.alloc_expr(if_n))
+                                }
+                                None => { return None }
+                            }
+                            None => { return None }
+                        }
+                    }
+                    None
+                }
+                None => None
+            }
+        }
+        syntax.StmtKind.StLet => {
+            if is_last || st.name.is_empty() || !st.expr.is_some() || len(st.else_body) > 0 {
+                return None
+            }
+            match normalize_pure_body_to_expr(arena, stmts, next_idx, v_inc(depth)) {
+                Some(rest_e) => Some(clone_expr_subst_exprs(arena, rest_e, [st.name], [st.expr], 0))
+                None => None
+            }
+        }
+        syntax.StmtKind.StDiscard => {
+            if is_last { None } else { normalize_pure_body_to_expr(arena, stmts, next_idx, v_inc(depth)) }
+        }
+        syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StWhile | syntax.StmtKind.StFor
+            | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StAssert
+            | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+            | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => None
+    }
+}
+
+pure fn normalize_pure_expr_returns(
+    inout arena syntax.AstArena,
+    eid syntax.ExprId,
+    depth Int
+) Option[syntax.ExprId] {
+    if depth > 16 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+        return normalize_pure_body_to_expr(arena, en.stmts, 0, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+        match normalize_pure_body_to_expr(arena, en.stmts, 0, v_inc(depth)) {
+            Some(tv) => match normalize_pure_expr_returns(arena, en.rhs, v_inc(depth)) {
+                Some(ev) => {
+                    let ts_id = alloc_expr_stmt(arena, tv, en.span)
+                    var cp = en
+                    cp.id = arena.alloc_node_id()
+                    cp.stmts = [ts_id]
+                    cp.rhs = ev
+                    return Some(arena.alloc_expr(cp))
+                }
+                None => { return None }
+            }
+            None => { return None }
+        }
+    }
+    Some(eid)
+}
+
+pure fn expr_has_target_type_in_law(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    target_ty Text,
+    target_vars List[Text],
+    reg TraitLawRegistry,
+    trait_nm Text,
+    depth Int
+) Bool {
+    if depth > 8 || !eid.is_some() { return false }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return list_has_text(target_vars, en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+        return en.text == target_ty
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+        let te = trait_law_body_expr(arena, en.stmts)
+        return expr_has_target_type_in_law(arena, te, target_ty, target_vars, reg, trait_nm, v_inc(depth))
+            || expr_has_target_type_in_law(arena, en.rhs, target_ty, target_vars, reg, trait_nm, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+        let be = trait_law_body_expr(arena, en.stmts)
+        return expr_has_target_type_in_law(arena, be, target_ty, target_vars, reg, trait_nm, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        if expr_has_target_type_in_law(arena, en.lhs, target_ty, target_vars, reg, trait_nm, v_inc(depth)) {
+            match reg.find_method_for_bounds(trait_nm, en.text) {
+                Some(tms) => {
+                    if tms.ret_ast_ty.is_some() {
+                        let ridx = tms.ret_ast_ty.raw() - 1
+                        if ridx >= 0 && ridx < len(arena.types) {
+                            let rtn = arena.types[ridx].name
+                            return rtn == "Self" || rtn == target_ty
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    false
+}
+
+/// Projects field `fname` out of a possibly-branching record expression (reducing `(Rec { f = e }).f -> e`).
+pure fn project_record_field_in_law(
+    inout arena syntax.AstArena,
+    recv syntax.ExprId,
+    fname Text,
+    sp syntax.Span,
+    depth Int
+) syntax.ExprId {
+    if depth > 12 || !recv.is_some() {
+        let nid = arena.alloc_node_id()
+        var f = syntax.ExprNode.make(nid, syntax.ExprKind.ExField, fname, sp)
+        f.lhs = recv
+        return arena.alloc_expr(f)
+    }
+    match arena_get_expr(arena, recv) {
+        Some(rn) => {
+            if rn.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+                var fi = 0
+                while fi < len(rn.args) && fi < len(rn.arg_names) {
+                    if rn.arg_names[fi] == fname {
+                        return clone_expr_subst(arena, rn.args[fi], [], [], 0)
+                    }
+                    fi = v_inc(fi)
+                }
+            }
+            if rn.kind.tag() == syntax.ExprKind.ExIf.tag() && rn.rhs.is_some() {
+                let te = trait_law_body_expr(arena, rn.stmts)
+                if te.is_some() {
+                    let pt = project_record_field_in_law(arena, te, fname, sp, v_inc(depth))
+                    let pe = project_record_field_in_law(arena, rn.rhs, fname, sp, v_inc(depth))
+                    let ts_id = alloc_expr_stmt(arena, pt, rn.span)
+                    var cp = rn
+                    cp.id = arena.alloc_node_id()
+                    cp.stmts = [ts_id]
+                    cp.rhs = pe
+                    return arena.alloc_expr(cp)
+                }
+            }
+            if rn.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                let be = trait_law_body_expr(arena, rn.stmts)
+                if be.is_some() {
+                    return project_record_field_in_law(arena, be, fname, sp, v_inc(depth))
+                }
+            }
+        }
+        None => {}
+    }
+    let nid = arena.alloc_node_id()
+    var fn_node = syntax.ExprNode.make(nid, syntax.ExprKind.ExField, fname, sp)
+    fn_node.lhs = recv
+    arena.alloc_expr(fn_node)
+}
+
+/// Bottom-up inlines concrete `impl Trait for target_ty` methods, reduces record projections,
+/// and expands record structural equality inside a `@verify.law` expression (0 `_ =>` wildcards!).
+pub pure fn inline_impl_methods_for_law(
+    inout arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    reg TraitLawRegistry,
+    trait_nm Text,
+    target_ty Text,
+    target_vars List[Text],
+    eid syntax.ExprId,
+    types TypeTable,
+    depth Int
+) Option[syntax.ExprId] {
+    if !eid.is_some() || depth > 14 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    let d1 = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+            | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr => Some(eid)
+        syntax.ExprKind.ExUnary => {
+            let nl = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.lhs, types, d1)?
+            var cp = en
+            cp.id = arena.alloc_node_id()
+            cp.lhs = nl
+            Some(arena.alloc_expr(cp))
+        }
+        syntax.ExprKind.ExField => {
+            let nl = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.lhs, types, d1)?
+            Some(project_record_field_in_law(arena, nl, en.text, en.span, 0))
+        }
+        syntax.ExprKind.ExMethodCall => {
+            let is_static_self = expr_is_ident_named(arena, en.lhs, "Self")
+                || expr_is_ident_named(arena, en.lhs, target_ty)
+            var in_args List[syntax.ExprId] = []
+            var ai = 0
+            while ai < len(en.args) {
+                let ia = inline_impl_methods_for_law(
+                    arena,
+                    prog,
+                    reg,
+                    trait_nm,
+                    target_ty,
+                    target_vars,
+                    en.args[ai],
+                    types,
+                    d1
+                )?
+                in_args.push(ia)
+                ai = v_inc(ai)
+            }
+            if is_static_self {
+                match find_concrete_impl_method(arena, prog, reg, trait_nm, target_ty, en.text) {
+                    Some(md) => {
+                        if len(md.params) == len(in_args) {
+                            let body_e = normalize_pure_body_to_expr(arena, md.body, 0, 0)?
+                            var pns List[Text] = []
+                            var pi = 0
+                            while pi < len(md.params) {
+                                pns.push(md.params[pi].name)
+                                pi = v_inc(pi)
+                            }
+                            let sub = clone_expr_subst_exprs(arena, body_e, pns, in_args, 0)
+                            return inline_impl_methods_for_law(
+                                arena,
+                                prog,
+                                reg,
+                                trait_nm,
+                                target_ty,
+                                target_vars,
+                                sub,
+                                types,
+                                d1
+                            )
+                        }
+                    }
+                    None => {}
+                }
+                return None
+            }
+            let recv_is_target = expr_has_target_type_in_law(arena, en.lhs, target_ty, target_vars, reg, trait_nm, 0)
+            let nl = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.lhs, types, d1)?
+            if recv_is_target || expr_has_target_type_in_law(arena, nl, target_ty, target_vars, reg, trait_nm, 0) {
+                match find_concrete_impl_method(arena, prog, reg, trait_nm, target_ty, en.text) {
+                    Some(md) => {
+                        if len(md.params) == v_inc(len(in_args)) && len(md.params) > 0 {
+                            let body_e = normalize_pure_body_to_expr(arena, md.body, 0, 0)?
+                            var pns List[Text] = [md.params[0].name]
+                            var vals List[syntax.ExprId] = [nl]
+                            var pi = 0
+                            var mp_idx = 1
+                            while pi < len(in_args) && mp_idx < len(md.params) {
+                                pns.push(md.params[mp_idx].name)
+                                vals.push(in_args[pi])
+                                pi = v_inc(pi)
+                                mp_idx = v_inc(mp_idx)
+                            }
+                            let sub = clone_expr_subst_exprs(arena, body_e, pns, vals, 0)
+                            return inline_impl_methods_for_law(
+                                arena,
+                                prog,
+                                reg,
+                                trait_nm,
+                                target_ty,
+                                target_vars,
+                                sub,
+                                types,
+                                d1
+                            )
+                        }
+                    }
+                    None => {
+                        if target_type_is_reflexive_builtin(target_ty, types) && en.text == "eq" && len(in_args) == 1 {
+                            return Some(alloc_bin_expr(arena, syntax.BinOpKind.BinEq, "==", nl, in_args[0], en.span))
+                        }
+                        return None
+                    }
+                }
+                return None
+            }
+            var cp = en
+            cp.id = arena.alloc_node_id()
+            cp.lhs = nl
+            cp.args = in_args
+            Some(arena.alloc_expr(cp))
+        }
+        syntax.ExprKind.ExBinary => {
+            let l_is_t = expr_has_target_type_in_law(arena, en.lhs, target_ty, target_vars, reg, trait_nm, 0)
+            let r_is_t = expr_has_target_type_in_law(arena, en.rhs, target_ty, target_vars, reg, trait_nm, 0)
+            let nl = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.lhs, types, d1)?
+            let nr = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.rhs, types, d1)?
+            if en.bin_op.match(syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe)
+                && !target_type_is_reflexive_builtin(target_ty, types)
+                && (l_is_t || r_is_t
+                || expr_has_target_type_in_law(arena, nl, target_ty, target_vars, reg, trait_nm, 0)
+                || expr_has_target_type_in_law(arena, nr, target_ty, target_vars, reg, trait_nm, 0)) {
+                match find_concrete_impl_method(arena, prog, reg, trait_nm, target_ty, "eq") {
+                    Some(eq_md) => {
+                        if len(eq_md.params) == 2 {
+                            match normalize_pure_body_to_expr(arena, eq_md.body, 0, 0) {
+                                Some(body_e) => {
+                                    let sub = clone_expr_subst_exprs(
+                                        arena,
+                                        body_e,
+                                        [eq_md.params[0].name, eq_md.params[1].name],
+                                        [nl, nr],
+                                        0
+                                    )
+                                    let inl = inline_impl_methods_for_law(
+                                        arena, prog, reg, trait_nm, target_ty, target_vars, sub, types, d1
+                                    )?
+                                    if en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+                                        let nid = arena.alloc_node_id()
+                                        var nn = syntax.ExprNode.make(nid, syntax.ExprKind.ExUnary, "!", en.span)
+                                        nn.un_op = syntax.UnOpKind.UnNot
+                                        nn.lhs = inl
+                                        return Some(arena.alloc_expr(nn))
+                                    }
+                                    return Some(inl)
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                match types.find_record(target_ty) {
+                    Some(ri) => {
+                        if len(ri.fields) == 0 {
+                            return Some(alloc_bool_expr(arena, en.bin_op.tag() == syntax.BinOpKind.BinEq.tag(), en.span))
+                        }
+                        var acc = syntax.ExprId.none()
+                        var fi = 0
+                        while fi < len(ri.fields) {
+                            let fnm = ri.fields[fi].name
+                            let lf = project_record_field_in_law(arena, nl, fnm, en.span, 0)
+                            let rf = project_record_field_in_law(arena, nr, fnm, en.span, 0)
+                            let feq_id = alloc_bin_expr(arena, syntax.BinOpKind.BinEq, "==", lf, rf, en.span)
+                            if !acc.is_some() {
+                                acc = feq_id
+                            } else {
+                                acc = alloc_bin_expr(arena, syntax.BinOpKind.BinAnd, "&&", acc, feq_id, en.span)
+                            }
+                            fi = v_inc(fi)
+                        }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+                            let nid = arena.alloc_node_id()
+                            var nn = syntax.ExprNode.make(nid, syntax.ExprKind.ExUnary, "!", en.span)
+                            nn.un_op = syntax.UnOpKind.UnNot
+                            nn.lhs = acc
+                            return Some(arena.alloc_expr(nn))
+                        }
+                        return Some(acc)
+                    }
+                    None => {}
+                }
+            }
+            var cp = en
+            cp.id = arena.alloc_node_id()
+            cp.lhs = nl
+            cp.rhs = nr
+            Some(arena.alloc_expr(cp))
+        }
+        syntax.ExprKind.ExImplies => {
+            let nl = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.lhs, types, d1)?
+            let nr = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.rhs, types, d1)?
+            var cp = en
+            cp.id = arena.alloc_node_id()
+            cp.lhs = nl
+            cp.rhs = nr
+            Some(arena.alloc_expr(cp))
+        }
+        syntax.ExprKind.ExIf => {
+            if !en.rhs.is_some() { return None }
+            let nc = inline_impl_methods_for_law(
+                arena,
+                prog,
+                reg,
+                trait_nm,
+                target_ty,
+                target_vars,
+                en.cond,
+                types,
+                d1
+            )?
+            let te = normalize_pure_body_to_expr(arena, en.stmts, 0, 0)?
+            let nt = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, te, types, d1)?
+            let ne = inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, en.rhs, types, d1)?
+            let ts_id = alloc_expr_stmt(arena, nt, en.span)
+            var cp = en
+            cp.id = arena.alloc_node_id()
+            cp.cond = nc
+            cp.stmts = [ts_id]
+            cp.rhs = ne
+            Some(arena.alloc_expr(cp))
+        }
+        syntax.ExprKind.ExRecordLit => {
+            var nargs List[syntax.ExprId] = []
+            var fi = 0
+            while fi < len(en.args) {
+                let na = inline_impl_methods_for_law(
+                    arena,
+                    prog,
+                    reg,
+                    trait_nm,
+                    target_ty,
+                    target_vars,
+                    en.args[fi],
+                    types,
+                    d1
+                )?
+                nargs.push(na)
+                fi = v_inc(fi)
+            }
+            var cp = en
+            cp.id = arena.alloc_node_id()
+            cp.args = nargs
+            Some(arena.alloc_expr(cp))
+        }
+        syntax.ExprKind.ExBlock => {
+            let be = normalize_pure_body_to_expr(arena, en.stmts, 0, 0)?
+            inline_impl_methods_for_law(arena, prog, reg, trait_nm, target_ty, target_vars, be, types, d1)
+        }
+        syntax.ExprKind.ExCall => {
+            var nargs List[syntax.ExprId] = []
+            var ai = 0
+            while ai < len(en.args) {
+                let na = inline_impl_methods_for_law(
+                    arena,
+                    prog,
+                    reg,
+                    trait_nm,
+                    target_ty,
+                    target_vars,
+                    en.args[ai],
+                    types,
+                    d1
+                )?
+                nargs.push(na)
+                ai = v_inc(ai)
+            }
+            var cp = en
+            cp.id = arena.alloc_node_id()
+            cp.args = nargs
+            Some(arena.alloc_expr(cp))
+        }
+        syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Finds an innermost `ExIf(cond, then, else)` (whose `cond` contains no nested `ExIf`) for path-splitting.
+pub pure fn find_innermost_if_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[syntax.ExprId] {
+    if depth > 20 || !eid.is_some() { return None }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    let d1 = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExIf => {
+            match find_innermost_if_expr(arena, en.cond, d1) {
+                Some(inner) => Some(inner)
+                None => if en.rhs.is_some() { Some(eid) } else { None }
+            }
+        }
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies => {
+            match find_innermost_if_expr(arena, en.lhs, d1) {
+                Some(f) => Some(f)
+                None => find_innermost_if_expr(arena, en.rhs, d1)
+            }
+        }
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExField | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx => {
+            find_innermost_if_expr(arena, en.lhs, d1)
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExRecordLit => {
+            match find_innermost_if_expr(arena, en.lhs, d1) {
+                Some(f) => { return Some(f) }
+                None => {}
+            }
+            var i = 0
+            while i < len(en.args) {
+                match find_innermost_if_expr(arena, en.args[i], d1) {
+                    Some(f) => { return Some(f) }
+                    None => {}
+                }
+                i = v_inc(i)
+            }
+            None
+        }
+        syntax.ExprKind.ExBlock => {
+            let be = trait_law_body_expr(arena, en.stmts)
+            find_innermost_if_expr(arena, be, d1)
+        }
+        syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+            | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Replaces every `ExIf` whose `cond` structurally equals `target_cond` with its `then` (`take_then=true`) or `else` branch.
+pub pure fn collapse_if_cond_in_expr(
+    inout arena syntax.AstArena,
+    eid syntax.ExprId,
+    target_cond syntax.ExprId,
+    take_then Bool,
+    env L0Env,
+    depth Int
+) syntax.ExprId {
+    if depth > 24 || !eid.is_some() { return eid }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return eid } }
+    let d1 = v_inc(depth)
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some()
+        && expr_struct_eq_pure(arena, en.cond, target_cond, env, 0) {
+        let chosen = if take_then { trait_law_body_expr(arena, en.stmts) } else { en.rhs }
+        if chosen.is_some() {
+            return collapse_if_cond_in_expr(arena, chosen, target_cond, take_then, env, d1)
+        }
+    }
+    var cp = en
+    cp.id = arena.alloc_node_id()
+    match en.kind {
+        syntax.ExprKind.ExIf => {
+            cp.cond = collapse_if_cond_in_expr(arena, en.cond, target_cond, take_then, env, d1)
+            let te = trait_law_body_expr(arena, en.stmts)
+            if te.is_some() {
+                let nt = collapse_if_cond_in_expr(arena, te, target_cond, take_then, env, d1)
+                let ts_id = alloc_expr_stmt(arena, nt, en.span)
+                cp.stmts = [ts_id]
+            }
+            cp.rhs = collapse_if_cond_in_expr(arena, en.rhs, target_cond, take_then, env, d1)
+        }
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies => {
+            cp.lhs = collapse_if_cond_in_expr(arena, en.lhs, target_cond, take_then, env, d1)
+            cp.rhs = collapse_if_cond_in_expr(arena, en.rhs, target_cond, take_then, env, d1)
+        }
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExField | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx => {
+            cp.lhs = collapse_if_cond_in_expr(arena, en.lhs, target_cond, take_then, env, d1)
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExRecordLit => {
+            cp.lhs = collapse_if_cond_in_expr(arena, en.lhs, target_cond, take_then, env, d1)
+            var na List[syntax.ExprId] = []
+            var i = 0
+            while i < len(en.args) {
+                na.push(collapse_if_cond_in_expr(arena, en.args[i], target_cond, take_then, env, d1))
+                i = v_inc(i)
+            }
+            cp.args = na
+        }
+        syntax.ExprKind.ExBlock => {
+            let be = trait_law_body_expr(arena, en.stmts)
+            if be.is_some() {
+                return collapse_if_cond_in_expr(arena, be, target_cond, take_then, env, d1)
+            }
+        }
+        syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+            | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => { return eid }
+    }
+    arena.alloc_expr(cp)
+}

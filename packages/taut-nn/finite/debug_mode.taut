@@ -1,0 +1,367 @@
+// packages/taut-nn/finite/debug_mode.taut
+// Milestone F2: Mode 3 — Numeric Debug Mode (`Off`, `OpOutputBoundary`, `OpIntermediateStep`)
+// with zero closed-enum `_ =>` wildcards and exact first-anomaly pinpointing.
+
+import std.core as types
+import std.ffi
+import std.text
+
+/// Numeric debugging instrumentation granularity (`0` closed-enum `_ =>` wildcards).
+/// - `Off`: zero debug instrumentation overhead.
+/// - `OpOutputBoundary`: TensorFlow `enable_check_numerics` style — checks outputs at operator
+///   boundaries (`0` false alarms on `softmax([-MAX, +MAX])`, catches `matmul` / FP16 writeback overflow).
+/// - `OpIntermediateStep`: fine-grained step instrumentation inside ops — ALSO reports the FIRST
+///   intermediate step producing a non-finite value (e.g. `x_i - max = -Inf` inside `softmax([-MAX, +MAX])`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum NumericDebugMode {
+    Off = 0
+    OpOutputBoundary = 1
+    OpIntermediateStep = 2
+}
+
+impl NumericDebugMode {
+    pub pure fn name(self) Text {
+        match self {
+            Off => "Off"
+            OpOutputBoundary => "OpOutputBoundary"
+            OpIntermediateStep => "OpIntermediateStep"
+        }
+    }
+}
+
+/// Structured anomaly record reported by `NumericDebugContext`.
+pub record NumericAnomaly {
+    pub op_name    Text
+    pub stage      Text
+    pub flat_index types.NonNegative[Int]
+    pub kind       NonFiniteKind
+    pub value      Float
+}
+
+impl NumericAnomaly {
+    pub pure fn new(
+        op_name Text,
+        stage Text,
+        flat_index types.NonNegative[Int],
+        kind NonFiniteKind,
+        value Float
+    ) NumericAnomaly {
+        NumericAnomaly {
+            op_name
+            stage
+            flat_index
+            kind
+            value
+        }
+    }
+
+    pub pure fn summary(self) Text {
+        "NumericAnomaly(op=" ++ self.op_name ++ ", stage=" ++ self.stage
+            ++ ", flat_index=" ++ text.from_int(self.flat_index)
+            ++ ", kind=" ++ self.kind.name() ++ ")"
+    }
+}
+
+/// Stateful OOP numeric debugging session recording anomalies across operator pipelines.
+pub record NumericDebugContext {
+    mode      NumericDebugMode
+    anomalies List[NumericAnomaly]
+}
+
+impl NumericDebugContext {
+    pub pure fn new(mode NumericDebugMode) NumericDebugContext {
+        NumericDebugContext { mode, anomalies = [] }
+    }
+
+    pub pure fn mode(self) NumericDebugMode {
+        self.mode
+    }
+
+    pub pure fn has_anomaly(self) Bool {
+        self.anomalies.len() > 0
+    }
+
+    pub pure fn anomaly_count(self) types.NonNegative[Int] {
+        self.anomalies.len()
+    }
+
+    pub pure fn first_anomaly(self) Option[NumericAnomaly] {
+        if self.anomalies.len() == 0 {
+            return None
+        }
+        Some(self.anomalies[0])
+    }
+
+    pub pure fn anomalies(self) List[NumericAnomaly] {
+        self.anomalies
+    }
+
+    pub pure fn clear(inout self) {
+        self.anomalies = []
+    }
+
+    pure fn record_if_non_finite(
+        inout self,
+        op_name Text,
+        stage Text,
+        flat_index Int,
+        v Float
+    ) Bool {
+        match classify_non_finite_f64(v) {
+            Some(k) => {
+                self.anomalies.push(NumericAnomaly.new(op_name, stage, clamp_non_neg_idx(flat_index), k, v))
+                true
+            }
+            None => false
+        }
+    }
+
+    pure fn check_output_boundary(inout self, op_name Text, out Tensor) {
+        let n = out.data.len()
+        var i = 0
+        while i < n {
+            if self.record_if_non_finite(op_name, "output_boundary", i, out.data[i]) {
+                return
+            }
+            i += 1
+        }
+    }
+
+    /// Executes Softmax under active `NumericDebugMode`:
+    /// - `Off`: delegates straight to `x.softmax()` (zero overhead).
+    /// - `OpOutputBoundary`: inspects final output only -> `0` false alarms on `softmax([-MAX, +MAX])`!
+    /// - `OpIntermediateStep`: inspects `shift_sub_max` (`x_i - max`), `exp_shifted`, `sum_exp`,
+    ///   `normalize_div`, and `output_boundary` -> catches `x_0 - max = -Inf` on `softmax([-MAX, +MAX])`!
+    pub pure fn softmax(inout self, op_name Text, x Tensor) Tensor {
+        match self.mode {
+            NumericDebugMode.Off => x.softmax()
+            NumericDebugMode.OpOutputBoundary => {
+                let out = x.softmax()
+                self.check_output_boundary(op_name, out)
+                out
+            }
+            NumericDebugMode.OpIntermediateStep => {
+                let sz = x.data.len()
+                var out = List.filled(sz, 0.0)
+                let nan_val = 0.0 / 0.0
+                var recorded = false
+                var r = 0
+                while r < x.rows {
+                    let base = r * x.cols
+                    if base >= sz {
+                        break
+                    }
+                    var mx = x.data[base]
+                    var has_nan = mx.is_nan()
+                    if !recorded && self.record_if_non_finite(op_name, "intermediate:max_reduce", base, mx) {
+                        recorded = true
+                    }
+                    var c = 1
+                    while c < x.cols {
+                        let idx = base + c
+                        if idx < sz {
+                            let v = x.data[idx]
+                            if !recorded && self.record_if_non_finite(op_name, "intermediate:max_reduce", idx, v) {
+                                recorded = true
+                            }
+                            if v.is_nan() {
+                                has_nan = true
+                            } else if !has_nan && v > mx {
+                                mx = v
+                            }
+                        }
+                        c += 1
+                    }
+                    if has_nan {
+                        var cn = 0
+                        while cn < x.cols {
+                            let idx = base + cn
+                            if idx < sz {
+                                out[idx] = nan_val
+                            }
+                            cn += 1
+                        }
+                    } else {
+                        var sum_e = 0.0
+                        var c2 = 0
+                        while c2 < x.cols {
+                            let idx = base + c2
+                            if idx < sz {
+                                let diff = x.data[idx] - mx
+                                if !recorded
+                                    && self.record_if_non_finite(op_name, "intermediate:shift_sub_max", idx, diff) {
+                                    recorded = true
+                                }
+                                let e = exact_exp_f64(diff)
+                                if !recorded
+                                    && self.record_if_non_finite(op_name, "intermediate:exp_shifted", idx, e) {
+                                    recorded = true
+                                }
+                                out[idx] = e
+                                sum_e = sum_e + e
+                                if !recorded
+                                    && self.record_if_non_finite(op_name, "intermediate:sum_exp", idx, sum_e) {
+                                    recorded = true
+                                }
+                            }
+                            c2 += 1
+                        }
+                        var c3 = 0
+                        while c3 < x.cols {
+                            let idx = base + c3
+                            if idx < sz {
+                                let norm = out[idx] / sum_e
+                                if !recorded
+                                    && self.record_if_non_finite(op_name, "intermediate:normalize_div", idx, norm) {
+                                    recorded = true
+                                }
+                                out[idx] = norm
+                            }
+                            c3 += 1
+                        }
+                    }
+                    r += 1
+                }
+                let res = Tensor { rows = x.rows, cols = x.cols, data = out }
+                if !recorded {
+                    self.check_output_boundary(op_name, res)
+                }
+                res
+            }
+        }
+    }
+
+    /// Executes `a @ b` (`Tensor.matmul`) under active `NumericDebugMode`.
+    pub pure fn matmul(inout self, op_name Text, a Tensor, b Tensor) Result[Tensor, Text] {
+        match self.mode {
+            NumericDebugMode.Off => a.matmul(b)
+            NumericDebugMode.OpOutputBoundary => {
+                let out = a.matmul(b)?
+                self.check_output_boundary(op_name, out)
+                Ok(out)
+            }
+            NumericDebugMode.OpIntermediateStep => {
+                if a.cols != b.rows {
+                    return Err("Tensor.matmul inner dimension mismatch")
+                }
+                let m = a.rows
+                let k = a.cols
+                let n = b.cols
+                if m > 4096 || k > 4096 || n > 4096 || a.data.len() != m * k || b.data.len() != k * n {
+                    return Err("Tensor.matmul shape/buffer invariant violation")
+                }
+                var out = List.filled(m * n, 0.0)
+                var recorded = false
+                var r = 0
+                while r < m {
+                    var c = 0
+                    while c < n {
+                        let out_idx = r * n + c
+                        var acc = 0.0
+                        var p = 0
+                        while p < k {
+                            let prod = a.data[r * k + p] * b.data[p * n + c]
+                            if !recorded
+                                && self.record_if_non_finite(op_name, "intermediate:mul_term", out_idx, prod) {
+                                recorded = true
+                            }
+                            acc = acc + prod
+                            if !recorded
+                                && self.record_if_non_finite(op_name, "intermediate:accum_add", out_idx, acc) {
+                                recorded = true
+                            }
+                            p += 1
+                        }
+                        out[out_idx] = acc
+                        c += 1
+                    }
+                    r += 1
+                }
+                let res = Tensor { rows = m, cols = n, data = out }
+                if !recorded {
+                    self.check_output_boundary(op_name, res)
+                }
+                Ok(res)
+            }
+        }
+    }
+
+    /// Executes elementwise `add` under active `NumericDebugMode`.
+    pub pure fn add(inout self, op_name Text, a Tensor, b Tensor) Result[Tensor, Text] {
+        match self.mode {
+            NumericDebugMode.Off => a.add(b)
+            NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
+                let out = a.add(b)?
+                self.check_output_boundary(op_name, out)
+                Ok(out)
+            }
+        }
+    }
+
+    /// Executes scalar `scale` under active `NumericDebugMode`.
+    pub pure fn scale(inout self, op_name Text, x Tensor, factor Float) Tensor {
+        match self.mode {
+            NumericDebugMode.Off => x.scale(factor)
+            NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
+                let out = x.scale(factor)
+                self.check_output_boundary(op_name, out)
+                out
+            }
+        }
+    }
+
+    /// Executes FP32 -> FP16 target-format writeback under active `NumericDebugMode`.
+    pub pure fn writeback_f16(
+        inout self,
+        op_name Text,
+        x TensorF32
+    ) Result[FiniteF16Tensor, NonFiniteReport] {
+        let res = x.try_writeback_finite_f16()
+        match self.mode {
+            NumericDebugMode.Off => {}
+            NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
+                match res {
+                    Ok(_) => {}
+                    Err(rep) => {
+                        self.anomalies.push(NumericAnomaly.new(
+                                op_name,
+                                "writeback_f16",
+                                rep.flat_index,
+                                rep.kind,
+                                rep.value
+                        ))
+                    }
+                }
+            }
+        }
+        res
+    }
+
+    /// Executes FP64 -> FP16 target-format writeback under active `NumericDebugMode`.
+    pub pure fn writeback_f64_to_f16(
+        inout self,
+        op_name Text,
+        x Tensor
+    ) Result[FiniteF16Tensor, NonFiniteReport] {
+        let res = x.try_writeback_finite_f16()
+        match self.mode {
+            NumericDebugMode.Off => {}
+            NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
+                match res {
+                    Ok(_) => {}
+                    Err(rep) => {
+                        self.anomalies.push(NumericAnomaly.new(
+                                op_name,
+                                "writeback_f16",
+                                rep.flat_index,
+                                rep.kind,
+                                rep.value
+                        ))
+                    }
+                }
+            }
+        }
+        res
+    }
+}

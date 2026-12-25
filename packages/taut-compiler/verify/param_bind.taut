@@ -137,128 +137,6 @@ pub pure fn bind_callee_call_args(
     syntax.CallParamBinder.bind(specs, args, false)
 }
 
-/// Collects all free identifier names referenced inside `eid` (exhaustive over all 42 `ExprKind`
-/// variants, 0 `_ =>` wildcards) for declaration-site default non-circularity checking.
-pub pure fn collect_default_expr_idents(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    inout out List[Text],
-    depth Int
-) {
-    if depth > 24 || !eid.is_some() {
-        return
-    }
-    let en = match arena_get_expr(arena, eid) {
-        Some(n) => n
-        None => { return }
-    }
-    match en.kind {
-        syntax.ExprKind.ExIdent => {
-            if !list_has_text(out, en.text) {
-                out.push(en.text)
-            }
-        }
-        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
-            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
-            | syntax.ExprKind.ExContinue => {}
-        syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
-            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
-            collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
-        }
-        syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
-            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
-            collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
-            collect_default_expr_idents(arena, en.rhs, out, v_inc(depth))
-        }
-        syntax.ExprKind.ExSlice => {
-            collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
-            collect_default_expr_idents(arena, en.rhs, out, v_inc(depth))
-            collect_default_expr_idents(arena, en.cond, out, v_inc(depth))
-        }
-        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
-            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits
-            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
-            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
-            collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
-            collect_default_expr_idents(arena, en.rhs, out, v_inc(depth))
-            var ai = 0
-            while ai < len(en.args) {
-                collect_default_expr_idents(arena, en.args[ai], out, v_inc(depth))
-                ai = v_inc(ai)
-            }
-        }
-        syntax.ExprKind.ExIf => {
-            collect_default_expr_idents(arena, en.cond, out, v_inc(depth))
-            collect_default_stmts_idents(arena, en.stmts, out, v_inc(depth))
-            collect_default_expr_idents(arena, en.rhs, out, v_inc(depth))
-        }
-        syntax.ExprKind.ExMatch => {
-            collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
-            var ai = 0
-            while ai < len(en.arms) {
-                collect_default_expr_idents(arena, en.arms[ai].guard, out, v_inc(depth))
-                collect_default_expr_idents(arena, en.arms[ai].body, out, v_inc(depth))
-                ai = v_inc(ai)
-            }
-        }
-        syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
-            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExLambda => {
-            collect_default_stmts_idents(arena, en.stmts, out, v_inc(depth))
-            collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
-            collect_default_expr_idents(arena, en.rhs, out, v_inc(depth))
-        }
-    }
-}
-
-pure fn collect_default_stmts_idents(
-    arena syntax.AstArena,
-    stmts List[syntax.StmtId],
-    inout out List[Text],
-    depth Int
-) {
-    if depth > 24 {
-        return
-    }
-    var i = 0
-    while i < len(stmts) {
-        match arena_get_stmt(arena, stmts[i]) {
-            Some(st) => {
-                collect_default_expr_idents(arena, st.lhs, out, v_inc(depth))
-                collect_default_expr_idents(arena, st.expr, out, v_inc(depth))
-                collect_default_stmts_idents(arena, st.body, out, v_inc(depth))
-                collect_default_stmts_idents(arena, st.else_body, out, v_inc(depth))
-            }
-            None => {}
-        }
-        i = v_inc(i)
-    }
-}
-
-/// Checks whether a default expression at formal parameter index `pi` illegally references
-/// itself (`pj == pi`) or a later parameter (`pj > pi`). Returns `Some(bad_name)` if circular.
-pub pure fn find_circular_param_default_ref(
-    arena syntax.AstArena,
-    params List[syntax.ParamNode],
-    pi Int,
-    def_expr syntax.ExprId
-) Option[Text] {
-    var refs List[Text] = []
-    collect_default_expr_idents(arena, def_expr, refs, 0)
-    var ri = 0
-    while ri < len(refs) {
-        let nm = refs[ri]
-        var pj = if pi < 0 { 0 } else { pi }
-        while pj >= 0 && pj < len(params) {
-            if !params[pj].name.is_empty() && params[pj].name == nm {
-                return Some(nm)
-            }
-            pj = v_inc(pj)
-        }
-        ri = v_inc(ri)
-    }
-    None
-}
-
 impl Resolver {
     /// Checks declaration-site default expressions in strict declaration order (Rule 3):
     ///   - Rejects self-circular (`y = y`) and forward-referencing (`a = b, b = 1`) defaults (`E0201`).
@@ -396,10 +274,7 @@ impl L0Verifier {
         }
         if raw_ty_name == "NonZero" {
             let known_nz = (!def_iv.empty && (def_iv.lo >= 1 || def_iv.hi <= -1))
-                || match expr_arr_key_in_env(arena, p.def_expr, def_env) {
-                Some(k) => def_env.has_ne_const(k, 0)
-                None => false
-            }
+                || match expr_arr_key_in_env(arena, p.def_expr, def_env) { Some(k) => def_env.has_ne_const(k, 0), None => false }
             if !known_nz {
                 self.add_diag(
                     DiagCode.E0411,
@@ -418,27 +293,57 @@ impl L0Verifier {
             discard self.check_float_ag_value(arena, p.def_expr, flt_ob, def_env, types, target_label, p.span)
             return
         }
-        // Check nominal `type Name = Base where ...` bounds
+        // Check nominal `type` / transparent `alias` `where` bounds & non-interval predicates
         match types.find_distinct(raw_ty_name) {
             Some(di) => {
-                if di.has_bounds {
-                    if def_iv.empty || def_iv.lo < di.bound_lo || def_iv.hi > di.bound_hi {
+                if di.has_bounds && (def_iv.empty || def_iv.lo < di.bound_lo || def_iv.hi > di.bound_hi) {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        target_label ++ " does not satisfy refinement bounds of `" ++ raw_ty_name ++ "`",
+                        "ensure preceding parameters imply `" ++ raw_ty_name ++ "`'s `where` invariant",
+                        p.span
+                    )
+                } else if di.has_bounds {
+                    self.add_proof(
+                        ProofTier.TierL0Interval,
+                        target_label ++ " satisfies `" ++ raw_ty_name ++ "`",
+                        p.span
+                    )
+                } else if di.where_expr.is_some() {
+                    let wres = self.verify_ag_where_on_expr(
+                        arena,
+                        di.where_expr,
+                        p.name,
+                        p.def_expr,
+                        def_iv,
+                        def_env,
+                        types,
+                        0
+                    )
+                    if wres.status.tag() != ClauseStatus.Proved.tag() {
                         self.add_diag(
                             DiagCode.E0411,
-                            target_label ++ " does not satisfy refinement bounds of `" ++ raw_ty_name ++ "`",
+                            target_label ++ " fails `where` invariant of `" ++ raw_ty_name ++ "`",
                             "ensure preceding parameters imply `" ++ raw_ty_name ++ "`'s `where` invariant",
-                            p.span
-                        )
-                    } else {
-                        self.add_proof(
-                            ProofTier.TierL0Interval,
-                            target_label ++ " satisfies `" ++ raw_ty_name ++ "`",
                             p.span
                         )
                     }
                 }
             }
             None => {}
+        }
+        // Check narrow fixed-width integer range bounds (`UInt8`..`Int32`) on default value
+        let p_under = unwrap_underlying_int_head_tid(arena, types, p.ty, 0)
+        if is_narrow_int_type_head(p_under) {
+            let nb = int_width_bounds_for_head(p_under)
+            if def_iv.empty || def_iv.lo < nb.lo || def_iv.hi > nb.hi {
+                self.add_diag(
+                    DiagCode.E0411,
+                    target_label ++ " out of range for `" ++ p_under ++ "`",
+                    "ensure default fits within `" ++ p_under ++ "` bounds",
+                    p.span
+                )
+            }
         }
         // Check inline `param Type where pred` predicate with `self` bound to `def_iv`
         if p.where_expr.is_some() {

@@ -1257,6 +1257,9 @@ impl L0Verifier {
             arg_keys.push(ak)
             pi = v_inc(pi)
         }
+        if self_eid.is_some() {
+            seed_inline_self_span_in_call_env(arena, self_eid, pnames, arg_keys, env, call_env)
+        }
         var ai = 0
         while ai < len(arg_keys) && ai < len(pnames) {
             if !arg_keys[ai].is_empty() {

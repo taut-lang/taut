@@ -203,6 +203,8 @@ impl Resolver {
                     res = self.types.ty_bool()
                 } else if op == syntax.BinOpKind.BinConcat.tag() {
                     res = self.types.ty_text()
+                } else if op == syntax.BinOpKind.BinMatMul.tag() {
+                    res = self.check_matmul_binary(arena, eid, en, lt, rt)
                 } else {
                     if !self.types_compatible(lt, rt) {
                         self.add_diag(
@@ -615,20 +617,9 @@ impl Resolver {
                     if self.syms.lookup(rn.text).is_none() && self.types.is_known_type_name(rn.text) {
                         is_type_qual = true
                         type_qual_name = rn.text
-                        if len(rn.generic_args) > 0 {
-                            match self.types.find_generic_decl(rn.text) {
-                                Some(gde) => match arena_get_decl(arena, gde.decl_id) {
-                                    Some(gd) => if len(gd.generic_params) > 0 {
-                                        let (_, itid) = self.instantiate_generic_type_decl(
-                                            arena, gde, gd, rn.generic_args, GenericSubst.empty(), rn.span, 0
-                                        )
-                                        type_qual_inst_ty = itid
-                                    }
-                                    None => {}
-                                }
-                                None => {}
-                            }
-                        }
+                        type_qual_inst_ty = self.instantiate_type_qual_generic_args(
+                            arena, rn.text, rn.generic_args, rn.span
+                        )
                     } else if self.syms.lookup(rn.text).is_none() && list_has_text(self.imported_mods, rn.text) {
                         if rn.text == "text" && en.text == "from_int" {
                             return self.types.ty_text()
@@ -654,6 +645,9 @@ impl Resolver {
                                 && self.types.is_known_type_name(rn.text) {
                                 is_type_qual = true
                                 type_qual_name = rn.text
+                                type_qual_inst_ty = self.instantiate_type_qual_generic_args(
+                                    arena, rn.text, rn.generic_args, rn.span
+                                )
                             }
                         }
                         None => {}

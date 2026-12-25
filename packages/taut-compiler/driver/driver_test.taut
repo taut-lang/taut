@@ -1998,3 +1998,104 @@ fn test_v07_stale_cache_soundness_negative_controls() {
 
     remove_temp_dir_best_effort(tmp)
 }
+
+@test
+fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
+    // 1. CLI flag parsing positive controls (space-separated & `=` forms) + default-ON check
+    let p_def = DriverCliParser.parse(["check", "sample.taut"])
+    assert p_def.exit_code == 0
+    assert p_def.opts.watchdog_enabled
+    assert p_def.opts.slow_fn_ms == 2000
+    assert p_def.opts.verify_timeout_ms == 0
+    assert p_def.opts.z3_rlimit == 0
+
+    let p_set = DriverCliParser.parse([
+            "check", "--verify-timeout", "15000", "--slow-fn-ms", "750",
+            "--z3-rlimit", "300000", "sample.taut"
+    ])
+    assert p_set.exit_code == 0
+    assert p_set.opts.watchdog_enabled
+    assert p_set.opts.verify_timeout_ms == 15000
+    assert p_set.opts.slow_fn_ms == 750
+    assert p_set.opts.z3_rlimit == 300000
+
+    let p_eq = DriverCliParser.parse([
+            "check", "--verify-timeout=9000", "--slow-fn-ms=500",
+            "--z3-rlimit=125000", "--no-verify-watchdog", "sample.taut"
+    ])
+    assert p_eq.exit_code == 0
+    assert !p_eq.opts.watchdog_enabled
+    assert p_eq.opts.verify_timeout_ms == 9000
+    assert p_eq.opts.slow_fn_ms == 500
+    assert p_eq.opts.z3_rlimit == 125000
+
+    // Negative CLI controls (fail-closed exit code 2)
+    assert DriverCliParser.parse(["check", "--verify-timeout", "-1", "a.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--verify-timeout=abc", "a.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--slow-fn-ms", "0", "a.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--slow-fn-ms", "-5", "a.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--slow-fn-ms=xyz", "a.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--z3-rlimit", "-10", "a.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--z3-rlimit=bad", "a.taut"]).exit_code == 2
+
+    // Help usage advertises all 4 watchdog flags
+    let help_txt = TautcDriver.usage()
+    assert help_txt.contains("--verify-timeout")
+    assert help_txt.contains("--slow-fn-ms")
+    assert help_txt.contains("--z3-rlimit")
+    assert help_txt.contains("--no-verify-watchdog")
+
+    // 2. End-to-end driver verification: fast clean fn -> 0 watchdog advisories!
+    let tmp = match make_unique_temp_dir("tautc_arch1b_wd") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let fast_f = loader.PathUtil.join(tmp, "fast_clean.taut")
+    assert fs.write(
+        fast_f,
+        "pub pure fn add_ok(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result >= 0\n{\n    a + b\n}\n"
+    ).is_ok()
+    var opts_fast = CompileOptions.default()
+    opts_fast.coverage_policy = CoveragePolicy.PartialAllowed
+    opts_fast.no_cache = true
+    let (s_fast, _, _, st_fast, _) = VerifyFineCache.check_file_with_policy_and_profile(fast_f, opts_fast)
+    assert s_fast.ok
+    assert st_fast.watchdog_flagged_fns == 0
+    assert !st_fast.watchdog_budget_exceeded
+    assert st_fast.watchdog_advisory.is_empty()
+
+    // 3. End-to-end driver verification: unannotated loop + unproved/SMT-escalated clause ->
+    //    default-ON watchdog emits actionable advisory mentioning `invariant` + CLI tuning!
+    let hard_f = loader.PathUtil.join(tmp, "hard_loop.taut")
+    assert fs.write(
+        hard_f,
+        "pub pure fn loop_unsup(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a * b\n{\n    var i = 0\n    var acc = 0\n    while i < b {\n        acc = acc + a\n        i = i + 1\n    }\n    acc\n}\n"
+    ).is_ok()
+    var opts_wd = CompileOptions.default()
+    opts_wd.coverage_policy = CoveragePolicy.PartialAllowed
+    opts_wd.no_cache = true
+    opts_wd.z3_rlimit = 200000
+    let (s_hard, _, warn_hard, st_hard, _) = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_wd)
+    assert !s_hard.ok
+    assert st_hard.watchdog_flagged_fns >= 1
+    assert st_hard.watchdog_advisory.contains("[verify-watchdog] ADVISORY:")
+    assert st_hard.watchdog_advisory.contains("loop_unsup")
+    assert st_hard.watchdog_advisory.contains("add loop `invariant`")
+    assert st_hard.watchdog_advisory.contains("--z3-rlimit")
+    assert st_hard.watchdog_advisory.contains("--solver taut-lean")
+    assert warn_hard.contains("[verify-watchdog] ADVISORY:")
+
+    // 4. Negative control: `--no-verify-watchdog` suppresses advisory cleanly!
+    var opts_off = opts_wd
+    opts_off.watchdog_enabled = false
+    let (s_off, _, warn_off, st_off, _) = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_off)
+    assert !s_off.ok
+    assert st_off.watchdog_flagged_fns == 0
+    assert st_off.watchdog_advisory.is_empty()
+    assert warn_off.is_empty()
+
+    remove_temp_dir_best_effort(tmp)
+}

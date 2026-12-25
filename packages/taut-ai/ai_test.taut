@@ -2,6 +2,7 @@
 
 import std.math
 import taut_gpu.tensor
+import taut_nn.finite
 import std.core as types
 
 @test
@@ -218,5 +219,31 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
         assert dp1.max_skew < 0.000001 && dp1.mean_loss < dp0.mean_loss
     } else {
         assert false
+    }
+}
+
+@test
+fn test_f2_ai_softmax_extreme_honesty_and_debug_modes() {
+    // Mode 1: `ai_softmax([-DBL_MAX, +DBL_MAX])` produces exact finite `[0.0, 1.0]`
+    let extreme = [0.0 - finite.F64_MAX_FINITE, finite.F64_MAX_FINITE]
+    let sm = ai_softmax(extreme)
+    assert len(sm) == 2 && sm[0] == 0.0 && sm[1] == 1.0
+
+    // Mode 3: `OpOutputBoundary` -> 0 false alarms; `OpIntermediateStep` -> catches `-Inf` shift!
+    var dbg_out = finite.NumericDebugContext.new(finite.NumericDebugMode.OpOutputBoundary)
+    let sm_out = ai_softmax_debug(extreme, dbg_out, "ai_softmax_extreme")
+    assert sm_out[0] == 0.0 && sm_out[1] == 1.0 && !dbg_out.has_anomaly()
+
+    var dbg_step = finite.NumericDebugContext.new(finite.NumericDebugMode.OpIntermediateStep)
+    let sm_step = ai_softmax_debug(extreme, dbg_step, "ai_softmax_extreme")
+    assert sm_step[0] == 0.0 && sm_step[1] == 1.0 && dbg_step.has_anomaly()
+    match dbg_step.first_anomaly() {
+        Some(an) => {
+            assert an.op_name == "ai_softmax_extreme"
+            assert an.stage == "intermediate:shift_sub_max"
+            assert an.flat_index == 0
+            assert an.kind == finite.NonFiniteKind.NegInf
+        }
+        None => { assert false }
     }
 }

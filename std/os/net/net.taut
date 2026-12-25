@@ -398,6 +398,9 @@ impl io.Reader for TcpIo {
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
         }
+        if n > cap {
+            return Err(io.IoError.InvalidInput("taut_net_read_ptr returned byte count exceeding buffer length"))
+        }
         Ok(n)
     }
 }
@@ -417,6 +420,9 @@ impl io.Writer for TcpIo {
         }
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        if n > count {
+            return Err(io.IoError.InvalidInput("taut_net_write_ptr returned byte count exceeding buffer length"))
         }
         Ok(n)
     }
@@ -746,6 +752,9 @@ impl io.Reader for UnixIo {
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
         }
+        if n > cap {
+            return Err(io.IoError.InvalidInput("taut_net_read_ptr returned byte count exceeding buffer length"))
+        }
         Ok(n)
     }
 }
@@ -765,6 +774,9 @@ impl io.Writer for UnixIo {
         }
         if n < 0 {
             return Err(net_error_to_io_error(NetError.IoError(n)))
+        }
+        if n > count {
+            return Err(io.IoError.InvalidInput("taut_net_write_ptr returned byte count exceeding buffer length"))
         }
         Ok(n)
     }
@@ -859,4 +871,45 @@ pub fn raw_set_nodelay(fd Int, on Bool) Bool {
 
 pub fn raw_close(fd Int) {
     discard net_close(fd)
+}
+
+/// Zero-allocation receive directly into uniquely-owned `dst[0..max_bytes]`.
+/// Returns bytes received (`>= 0`, `0` on EOF), `-2` on `EAGAIN`/`WouldBlock`, or `-1` on error.
+pub fn raw_read_into_bytes(fd Int, inout dst Bytes, max_bytes Int) Int
+    requires max_bytes >= 0
+{
+    if fd < 0 || max_bytes <= 0 {
+        return 0
+    }
+    let cap = dst.len()
+    let lim = if max_bytes < cap { max_bytes } else { cap }
+    if lim <= 0 {
+        return 0
+    }
+    // Guarantee `dst` is uniquely owned (`rc == 1`) before writing its backing payload in-place.
+    dst[0] = 0u8
+    unsafe {
+        let p = bytes_ptr(dst).as(MutPtr[UInt8])
+        taut_net_read_ptr(fd, p, lim)
+    }
+}
+
+/// Zero-allocation send directly from `src[off..off + count]`.
+/// Returns bytes written (`>= 0`), `-2` on `EAGAIN`/`WouldBlock`, or `-1` on error.
+pub fn raw_write_bytes_range(fd Int, src Bytes, off Int, count Int) Int
+    requires off >= 0 && count >= 0
+{
+    if fd < 0 || count <= 0 {
+        return 0
+    }
+    let slen = src.len()
+    if off >= slen {
+        return 0
+    }
+    let rem = slen - off
+    let lim = if count < rem { count } else { rem }
+    unsafe {
+        let p = ptr_add(bytes_ptr(src), off)
+        taut_net_write_ptr(fd, p, lim)
+    }
 }

@@ -1,0 +1,674 @@
+// packages/taut-compiler/verify/trait_law_lex.taut
+// Lexicographic `ExExists` First-Difference Prover, Immutable Bool-Eq Path Facts,
+// Relational Disequality (`!=`), & Verified Signed-Lexicographic Total-Order Recognition.
+
+import std.text
+import taut_compiler.syntax
+
+impl L0Env {
+    pub pure fn check_rel_diff_pair_ne(self, dp DiffPair) Option[AtomicCheckRes] {
+        let lt_ok = match v_checked_sub(-1, dp.offset) {
+            Some(r) => match self.best_local_or_rel_le(dp.lhs, dp.rhs) {
+                Some(a) => a <= r
+                None => false
+            }
+            None => false
+        }
+        let gt_ok = match v_checked_sub(dp.offset, 1) {
+            Some(r) => match self.best_local_or_rel_le(dp.rhs, dp.lhs) {
+                Some(b) => b <= r
+                None => false
+            }
+            None => false
+        }
+        if lt_ok || gt_ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "strict relational order proves !=", false))
+        }
+        None
+    }
+}
+
+// ============================================================================
+// 3. Lexicographic `ExExists`, Bool-Eq Facts & Verified Signed-Lex Total Order
+// ============================================================================
+
+impl L0Env {
+    pub pure fn record_elem_order_witness(inout self, arr_a Text, arr_b Text, idx_var Text, op_tag UInt8) {
+        self.add_elem_ne_witness(arr_a, arr_b, idx_var)
+        if op_tag == syntax.BinOpKind.BinLt.tag() {
+            self.add_rel_le(l_alias_key(arr_a, idx_var), l_alias_key(arr_b, idx_var), -1)
+        } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+            self.add_rel_le(l_alias_key(arr_b, idx_var), l_alias_key(arr_a, idx_var), -1)
+        }
+    }
+}
+
+pure fn bool_pair_fact_key(a Text, b Text) Text {
+    if a <= b { "$beq:" ++ a ++ "," ++ b } else { "$beq:" ++ b ++ "," ++ a }
+}
+
+pure fn is_bool_pair_ident(env L0Env, nm Text) Bool {
+    if nm.is_empty() || env.is_mutated(nm) || list_has_text(env.ext.int_scalar_vars, nm) {
+        return false
+    }
+    let iv = env.get(nm)
+    !iv.empty && iv.lo >= 0 && iv.hi <= 1
+}
+
+/// Refines container view conditions AND immutable boolean equality/disequality (`a_neg == b_neg`, `a_neg != b_neg`).
+pub pure fn refine_container_and_bool_eq_cond(
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    op_tag UInt8,
+    inout env L0Env
+) {
+    refine_container_view_cond(arena, lhs, rhs, op_tag, env)
+    if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
+        return
+    }
+    let ln = match arena_get_expr(arena, lhs) { Some(n) => n, None => { return } }
+    let rn = match arena_get_expr(arena, rhs) { Some(n) => n, None => { return } }
+    if ln.kind.tag() != syntax.ExprKind.ExIdent.tag() || rn.kind.tag() != syntax.ExprKind.ExIdent.tag()
+        || ln.text == rn.text {
+        return
+    }
+    if !is_bool_pair_ident(env, ln.text) || !is_bool_pair_ident(env, rn.text) {
+        return
+    }
+    let is_eq = op_tag == syntax.BinOpKind.BinEq.tag()
+    let pk = bool_pair_fact_key(ln.text, rn.text)
+    match env.get_bool_fact(pk) {
+        Some(prev) => { if prev != is_eq { env.unreachable = true } }
+        None => {}
+    }
+    env.set_bool_fact(pk, is_eq)
+    match env.get_bool_fact(ln.text) {
+        Some(lv) => { env.set_bool_fact(rn.text, if is_eq { lv } else { !lv }) }
+        None => {}
+    }
+    match env.get_bool_fact(rn.text) {
+        Some(rv) => { env.set_bool_fact(ln.text, if is_eq { rv } else { !rv }) }
+        None => {}
+    }
+}
+
+pure fn resolve_bool_ident_via_pairs(env L0Env, nm Text) Option[Bool] {
+    if nm.is_empty() || env.is_mutated(nm) { return None }
+    match env.get_bool_fact(nm) {
+        Some(v) => { return Some(v) }
+        None => {}
+    }
+    var i = 0
+    while i < len(env.ext.bool_facts) {
+        let bf = env.ext.bool_facts[i]
+        if bf.name.starts_with("$beq:") && bf.name.len() > 5 {
+            let rest = text_tail_from(bf.name, 5)
+            match rest.find(",") {
+                Some(cpos) => if cpos > 0 && v_inc(cpos) < rest.len() {
+                    let a = rest[0..cpos]
+                    let b = rest[v_inc(cpos)..rest.len()]
+                    if a == nm && !env.is_mutated(b) {
+                        match env.get_bool_fact(b) {
+                            Some(bv) => { return Some(if bf.val { bv } else { !bv }) }
+                            None => {}
+                        }
+                    } else if b == nm && !env.is_mutated(a) {
+                        match env.get_bool_fact(a) {
+                            Some(av) => { return Some(if bf.val { av } else { !av }) }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+/// Extracts canonical MSB-first lexicographic `exists k in 0..len(a) { a[k] <|> b[k] && forall j in (k + 1)..len(a) { a[j] == b[j] } }`.
+/// Returns `Some((arr_a, arr_b, want_lt))` where `want_lt == true` for `<` and `false` for `>`.
+pure fn extract_lex_exists_info(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Text, Bool)] {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExExists.tag() || len(en.arg_names) != 1 || len(en.args) != 1 {
+        return None
+    }
+    let raw_k = en.arg_names[0]
+    let kv = if raw_k.ends_with(" in") && raw_k.len() > 3 { raw_k[0..(raw_k.len() - 3)] } else { raw_k }
+    let rng_hi = match arena_get_expr(arena, en.args[0]) {
+        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExRange.tag() && !rn.flag
+            && expr_is_zero_ref(arena, rn.lhs) {
+            extract_len_target_name(arena, rn.rhs) ?? ""
+        } else { "" }
+        None => ""
+    }
+    if rng_hi.is_empty() { return None }
+    let body_e = unwrap_single_stmt_block_expr(arena, en.lhs)
+    let bn = match arena_get_expr(arena, body_e) { Some(n) => n, None => { return None } }
+    if bn.kind.tag() != syntax.ExprKind.ExBinary.tag() || bn.bin_op.tag() != syntax.BinOpKind.BinAnd.tag() {
+        return None
+    }
+    let cmp_n = match arena_get_expr(arena, bn.lhs) { Some(n) => n, None => { return None } }
+    if cmp_n.kind.tag() != syntax.ExprKind.ExBinary.tag()
+        || !cmp_n.bin_op.match(syntax.BinOpKind.BinLt | syntax.BinOpKind.BinGt) {
+        return None
+    }
+    let want_lt = cmp_n.bin_op.tag() == syntax.BinOpKind.BinLt.tag()
+    let arr_a = match arena_get_expr(arena, cmp_n.lhs) {
+        Some(ix) => if ix.kind.tag() == syntax.ExprKind.ExIndex.tag() && expr_is_ident_named(arena, ix.rhs, kv) {
+            match arena_get_expr(arena, ix.lhs) {
+                Some(an) => if an.kind.tag() == syntax.ExprKind.ExIdent.tag() { an.text } else { "" }
+                None => ""
+            }
+        } else { "" }
+        None => ""
+    }
+    let arr_b = match arena_get_expr(arena, cmp_n.rhs) {
+        Some(ix) => if ix.kind.tag() == syntax.ExprKind.ExIndex.tag() && expr_is_ident_named(arena, ix.rhs, kv) {
+            match arena_get_expr(arena, ix.lhs) {
+                Some(an) => if an.kind.tag() == syntax.ExprKind.ExIdent.tag() { an.text } else { "" }
+                None => ""
+            }
+        } else { "" }
+        None => ""
+    }
+    if arr_a.is_empty() || arr_b.is_empty() || arr_a == arr_b || (rng_hi != arr_a && rng_hi != arr_b) {
+        return None
+    }
+    // Check suffix universal quantifier `forall j in (k + 1)..len(arr_a) { arr_a[j] == arr_b[j] }`
+    let fn_e = match arena_get_expr(arena, bn.rhs) { Some(n) => n, None => { return None } }
+    if fn_e.kind.tag() != syntax.ExprKind.ExForall.tag() || len(fn_e.arg_names) != 1 || len(fn_e.args) != 1 {
+        return None
+    }
+    let raw_j = fn_e.arg_names[0]
+    let jv = if raw_j.ends_with(" in") && raw_j.len() > 3 { raw_j[0..(raw_j.len() - 3)] } else { raw_j }
+    let suf_ok = match arena_get_expr(arena, fn_e.args[0]) {
+        Some(sr) => sr.kind.tag() == syntax.ExprKind.ExRange.tag() && !sr.flag
+            && match arena_get_expr(arena, sr.lhs) {
+            Some(lo) => lo.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && lo.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
+                && expr_is_ident_named(arena, lo.lhs, kv)
+                && match arena_get_expr(arena, lo.rhs) {
+                Some(o) => o.kind.tag() == syntax.ExprKind.ExInt.tag() && o.text == "1"
+                None => false
+            }
+            None => false
+        }
+            && match extract_len_target_name(arena, sr.rhs) {
+            Some(h) => h == arr_a || h == arr_b
+            None => false
+        }
+        None => false
+    }
+    if !suf_ok { return None }
+    let fbody = unwrap_single_stmt_block_expr(arena, fn_e.lhs)
+    let fbeq = match arena_get_expr(arena, fbody) { Some(n) => n, None => { return None } }
+    if fbeq.kind.tag() != syntax.ExprKind.ExBinary.tag() || fbeq.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
+        return None
+    }
+    let f_ok = match arena_get_expr(arena, fbeq.lhs) {
+        Some(ix1) => match arena_get_expr(arena, fbeq.rhs) {
+            Some(ix2) => ix1.kind.tag() == syntax.ExprKind.ExIndex.tag()
+                && ix2.kind.tag() == syntax.ExprKind.ExIndex.tag()
+                && expr_is_ident_named(arena, ix1.rhs, jv) && expr_is_ident_named(arena, ix2.rhs, jv)
+                && ((expr_is_ident_named(arena, ix1.lhs, arr_a) && expr_is_ident_named(arena, ix2.lhs, arr_b))
+                || (expr_is_ident_named(arena, ix1.lhs, arr_b) && expr_is_ident_named(arena, ix2.lhs, arr_a)))
+            None => false
+        }
+        None => false
+    }
+    if f_ok { Some((arr_a, arr_b, want_lt)) } else { None }
+}
+
+pure fn arr_len_lin_in_env(env L0Env, arr_name Text) LinExpr {
+    var eqi = 0
+    while eqi < len(env.eq_len) {
+        if env.eq_len[eqi].arr_var == arr_name && !env.eq_len[eqi].idx_var.starts_with("#") {
+            return LinExpr.var_term(env.eq_len[eqi].idx_var)
+        }
+        eqi = v_inc(eqi)
+    }
+    LinExpr.var_term("#len:" ++ arr_name)
+}
+
+pure fn env_has_lex_diff_witness(env L0Env, arr_a Text, arr_b Text, want_lt Bool) Bool {
+    let hi_len = arr_len_lin_in_env(env, arr_a)
+    var i = 0
+    while i < len(env.ext.elem_ne_witnesses) {
+        let ef = env.ext.elem_ne_witnesses[i]
+        if (ef.arr_a == arr_a && ef.arr_b == arr_b) || (ef.arr_a == arr_b && ef.arr_b == arr_a) {
+            let iv = env.get(ef.idx_var)
+            if !iv.empty && iv.lo >= 0 && env.proves_lt_len(ef.idx_var, arr_a) {
+                let ord_ok = if want_lt {
+                    match env.best_diff_le(l_alias_key(arr_a, ef.idx_var), l_alias_key(arr_b, ef.idx_var)) {
+                        Some(d) => d <= -1
+                        None => false
+                    }
+                } else {
+                    match env.best_diff_le(l_alias_key(arr_b, ef.idx_var), l_alias_key(arr_a, ef.idx_var)) {
+                        Some(d) => d <= -1
+                        None => false
+                    }
+                }
+                if ord_ok {
+                    let suf_lo = LinExpr.var_term(ef.idx_var).add(LinExpr.constant(1)) ?? LinExpr.constant(0)
+                    var ri = 0
+                    while ri < len(env.ext.range_eq_facts) {
+                        let rf = env.ext.range_eq_facts[ri]
+                        if (rf.arr_a == arr_a && rf.arr_b == arr_b)
+                            || (rf.arr_a == arr_b && rf.arr_b == arr_a) {
+                            if rf.lo_lin.le_in_env(suf_lo, env) && hi_len.le_in_env(rf.hi_lin, env) {
+                                return true
+                            }
+                        }
+                        ri = v_inc(ri)
+                    }
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Verifies MSB-first lexicographic `ExExists` predicates and boolean equality/disequality facts.
+pub pure fn verify_lex_exists_and_bool_eq_pred(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    polarity Bool,
+    env L0Env
+) Option[AtomicCheckRes] {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() == syntax.ExprKind.ExExists.tag() {
+        match extract_lex_exists_info(arena, eid) {
+            Some((arr_a, arr_b, want_lt)) => {
+                if polarity {
+                    if env_has_lex_diff_witness(env, arr_a, arr_b, want_lt) {
+                        return Some(AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "MSB-first lexicographic witness proves existential order",
+                                false
+                        ))
+                    }
+                    return Some(AtomicCheckRes.unsupported("lexicographic exists unproved by L0"))
+                } else {
+                    if env.get_len(arr_a).hi <= 0 {
+                        return Some(AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "empty sequence refutes lexicographic exists",
+                                false
+                        ))
+                    }
+                    let lo0 = LinExpr.constant(0)
+                    let hi_len = arr_len_lin_in_env(env, arr_a)
+                    var ri = 0
+                    while ri < len(env.ext.range_eq_facts) {
+                        let rf = env.ext.range_eq_facts[ri]
+                        if (rf.arr_a == arr_a && rf.arr_b == arr_b)
+                            || (rf.arr_a == arr_b && rf.arr_b == arr_a) {
+                            if rf.lo_lin.le_in_env(lo0, env) && hi_len.le_in_env(rf.hi_lin, env) {
+                                return Some(AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "universal equality refutes lexicographic exists",
+                                        false
+                                ))
+                            }
+                        }
+                        ri = v_inc(ri)
+                    }
+                    if env_has_lex_diff_witness(env, arr_a, arr_b, !want_lt) {
+                        return Some(AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "opposite MSB-first witness refutes lexicographic exists",
+                                false
+                        ))
+                    }
+                    return Some(AtomicCheckRes.unsupported("negated lexicographic exists unproved by L0"))
+                }
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text != "result" {
+        match resolve_bool_ident_via_pairs(env, en.text) {
+            Some(bv) => {
+                let eff = if polarity { bv } else { !bv }
+                return Some(if eff {
+                        AtomicCheckRes.proved(ProofTier.TierL0Interval, "boolean pair equality fact holds", false)
+                    } else {
+                        AtomicCheckRes.refuted("boolean pair equality fact contradicts contract")
+                })
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+        && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        let lp = match arena_get_expr(arena, en.lhs) {
+            Some(n) => if n.kind.tag() == syntax.ExprKind.ExIdent.tag() { (n.text, true) }
+            else if n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                match arena_get_expr(arena, n.lhs) {
+                    Some(i) => if i.kind.tag() == syntax.ExprKind.ExIdent.tag() { (i.text, false) } else { ("", false) }
+                    None => ("", false)
+                }
+            } else { ("", false) }
+            None => ("", false)
+        }
+        let rp = match arena_get_expr(arena, en.rhs) {
+            Some(n) => if n.kind.tag() == syntax.ExprKind.ExIdent.tag() { (n.text, true) }
+            else if n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                match arena_get_expr(arena, n.lhs) {
+                    Some(i) => if i.kind.tag() == syntax.ExprKind.ExIdent.tag() { (i.text, false) } else { ("", false) }
+                    None => ("", false)
+                }
+            } else { ("", false) }
+            None => ("", false)
+        }
+        if !lp.0.is_empty() && !rp.0.is_empty() && lp.0 != rp.0 && lp.1 != rp.1
+            && !env.is_mutated(lp.0) && !env.is_mutated(rp.0) {
+            if env.get_bool_fact(bool_pair_fact_key(lp.0, rp.0)) == Some(true) {
+                return Some(if !polarity {
+                        AtomicCheckRes.proved(
+                            ProofTier.TierL0Interval,
+                            "boolean equality refutes contradictory conjunction",
+                            false
+                        )
+                    } else {
+                        AtomicCheckRes.refuted("boolean equality contradicts x && !y")
+                })
+            }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+        && en.bin_op.match(syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe) {
+        let ln = match arena_get_expr(arena, en.lhs) { Some(n) => n, None => { return None } }
+        let rn = match arena_get_expr(arena, en.rhs) { Some(n) => n, None => { return None } }
+        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+            && !env.is_mutated(ln.text) && !env.is_mutated(rn.text) {
+            let want_eq = if polarity {
+                en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            } else {
+                en.bin_op.tag() == syntax.BinOpKind.BinNe.tag()
+            }
+            let pk = bool_pair_fact_key(ln.text, rn.text)
+            match env.get_bool_fact(pk) {
+                Some(eq_val) => {
+                    return Some(if eq_val == want_eq {
+                            AtomicCheckRes.proved(ProofTier.TierL0Interval, "boolean equality path fact holds", false)
+                        } else {
+                            AtomicCheckRes.refuted("boolean equality path fact contradicts contract")
+                    })
+                }
+                None => {}
+            }
+            match resolve_bool_ident_via_pairs(env, ln.text) {
+                Some(lv) => match resolve_bool_ident_via_pairs(env, rn.text) {
+                    Some(rv) => {
+                        return Some(if (lv == rv) == want_eq {
+                                AtomicCheckRes.proved(
+                                    ProofTier.TierL0Interval,
+                                    "known boolean values prove eq/ne",
+                                    false
+                                )
+                            } else {
+                                AtomicCheckRes.refuted("known boolean values refute eq/ne")
+                        })
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+    }
+    None
+}
+
+pure fn expr_is_len_eq_zero_conj(arena syntax.AstArena, eid syntax.ExprId, al Text, bl Text) Bool {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinAnd.tag() {
+        return false
+    }
+    let l0 = match arena_get_expr(arena, en.lhs) {
+        Some(n) => n.kind.tag() == syntax.ExprKind.ExBinary.tag() && n.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            && match extract_len_target_name(arena, n.lhs) { Some(x) => x == al, None => false }
+            && expr_is_zero_ref(arena, n.rhs)
+        None => false
+    }
+    let r0 = match arena_get_expr(arena, en.rhs) {
+        Some(n) => n.kind.tag() == syntax.ExprKind.ExBinary.tag() && n.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            && match extract_len_target_name(arena, n.lhs) { Some(x) => x == bl, None => false }
+            && expr_is_zero_ref(arena, n.rhs)
+        None => false
+    }
+    l0 && r0
+}
+
+pure fn expr_is_ident_pair_eq(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(n) => n.kind.tag() == syntax.ExprKind.ExBinary.tag() && n.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            && ((expr_is_ident_named(arena, n.lhs, a) && expr_is_ident_named(arena, n.rhs, b))
+            || (expr_is_ident_named(arena, n.lhs, b) && expr_is_ident_named(arena, n.rhs, a)))
+        None => false
+    }
+}
+
+/// Checks `(result == 0) == ((len(al) == 0 && len(bl) == 0) || (an == bn && len(al) == len(bl) && forall k in 0..len(al) { al[k] == bl[k] }))`.
+pub pure fn expr_is_zero_iff_signed_seq_eq(
+    arena syntax.AstArena,
+    cid syntax.ExprId,
+    an Text,
+    al Text,
+    bn Text,
+    bl Text
+) Bool {
+    let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
+        return false
+    }
+    let lhs_res0 = match arena_get_expr(arena, en.lhs) {
+        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && ln.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            && expr_is_ident_named(arena, ln.lhs, "result") && expr_is_zero_ref(arena, ln.rhs)
+        None => false
+    }
+    if !lhs_res0 { return false }
+    let rhs = match arena_get_expr(arena, en.rhs) { Some(n) => n, None => { return false } }
+    if rhs.kind.tag() != syntax.ExprKind.ExBinary.tag() || rhs.bin_op.tag() != syntax.BinOpKind.BinOr.tag() {
+        return false
+    }
+    if !expr_is_len_eq_zero_conj(arena, rhs.lhs, al, bl) { return false }
+    var conj List[syntax.ExprId] = []
+    collect_and_conjuncts(arena, rhs.rhs, conj, 0)
+    if len(conj) != 3 { return false }
+    let has_neg_eq = expr_is_ident_pair_eq(arena, conj[0], an, bn)
+    let has_len_eq = match arena_get_expr(arena, conj[1]) {
+        Some(le) => le.kind.tag() == syntax.ExprKind.ExBinary.tag() && le.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            && match extract_len_target_name(arena, le.lhs) { Some(a) => a == al, None => false }
+            && match extract_len_target_name(arena, le.rhs) { Some(b) => b == bl, None => false }
+        None => false
+    }
+    let has_forall = match arena_get_expr(arena, conj[2]) {
+        Some(fe) => fe.kind.tag() == syntax.ExprKind.ExForall.tag() && len(fe.arg_names) == 1 && len(fe.args) == 1
+            && match arena_get_expr(arena, fe.args[0]) {
+            Some(rng) => rng.kind.tag() == syntax.ExprKind.ExRange.tag() && !rng.flag
+                && expr_is_zero_ref(arena, rng.lhs)
+                && match extract_len_target_name(arena, rng.rhs) { Some(h) => h == al || h == bl, None => false }
+            None => false
+        }
+            && match arena_get_expr(arena, unwrap_single_stmt_block_expr(arena, fe.lhs)) {
+            Some(be) => {
+                let raw_q = fe.arg_names[0]
+                let qv = if raw_q.ends_with(" in") && raw_q.len() > 3 { raw_q[0..(raw_q.len() - 3)] } else { raw_q }
+                be.kind.tag() == syntax.ExprKind.ExBinary.tag() && be.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+                    && match arena_get_expr(arena, be.lhs) {
+                    Some(i0) => i0.kind.tag() == syntax.ExprKind.ExIndex.tag()
+                        && expr_is_ident_named(arena, i0.lhs, al) && expr_is_ident_named(arena, i0.rhs, qv)
+                    None => false
+                }
+                    && match arena_get_expr(arena, be.rhs) {
+                    Some(i1) => i1.kind.tag() == syntax.ExprKind.ExIndex.tag()
+                        && expr_is_ident_named(arena, i1.lhs, bl) && expr_is_ident_named(arena, i1.rhs, qv)
+                    None => false
+                }
+            }
+            None => false
+        }
+        None => false
+    }
+    has_neg_eq && has_len_eq && has_forall
+}
+
+pure fn expr_is_lex_mag_order(arena syntax.AstArena, eid syntax.ExprId, al Text, bl Text, want_lt Bool) Bool {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinOr.tag() {
+        return false
+    }
+    let want_op = if want_lt { syntax.BinOpKind.BinLt.tag() } else { syntax.BinOpKind.BinGt.tag() }
+    let len_ord = match arena_get_expr(arena, en.lhs) {
+        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExBinary.tag() && ln.bin_op.tag() == want_op
+            && match extract_len_target_name(arena, ln.lhs) { Some(a) => a == al, None => false }
+            && match extract_len_target_name(arena, ln.rhs) { Some(b) => b == bl, None => false }
+        None => false
+    }
+    if !len_ord { return false }
+    let rhs = match arena_get_expr(arena, en.rhs) { Some(n) => n, None => { return false } }
+    if rhs.kind.tag() != syntax.ExprKind.ExBinary.tag() || rhs.bin_op.tag() != syntax.BinOpKind.BinAnd.tag() {
+        return false
+    }
+    let len_eq = match arena_get_expr(arena, rhs.lhs) {
+        Some(le) => le.kind.tag() == syntax.ExprKind.ExBinary.tag() && le.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            && match extract_len_target_name(arena, le.lhs) { Some(a) => a == al, None => false }
+            && match extract_len_target_name(arena, le.rhs) { Some(b) => b == bl, None => false }
+        None => false
+    }
+    if !len_eq { return false }
+    match extract_lex_exists_info(arena, rhs.rhs) {
+        Some((ea, eb, elt)) => ea == al && eb == bl && elt == want_lt
+        None => false
+    }
+}
+
+/// Checks canonical signed-lexicographic strict-order `ensures (result < 0) == ...` on 4-arg pure comparator.
+pub pure fn expr_is_lt_iff_signed_seq_lex(
+    arena syntax.AstArena,
+    cid syntax.ExprId,
+    an Text,
+    al Text,
+    bn Text,
+    bl Text
+) Bool {
+    let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
+        return false
+    }
+    let lhs_lt = match arena_get_expr(arena, en.lhs) {
+        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && ln.bin_op.tag() == syntax.BinOpKind.BinLt.tag()
+            && expr_is_ident_named(arena, ln.lhs, "result") && expr_is_zero_ref(arena, ln.rhs)
+        None => false
+    }
+    if !lhs_lt { return false }
+    let rhs = match arena_get_expr(arena, en.rhs) { Some(n) => n, None => { return false } }
+    if rhs.kind.tag() != syntax.ExprKind.ExBinary.tag() || rhs.bin_op.tag() != syntax.BinOpKind.BinAnd.tag() {
+        return false
+    }
+    let not_both_zero = match arena_get_expr(arena, rhs.lhs) {
+        Some(un) => un.kind.tag() == syntax.ExprKind.ExUnary.tag() && un.un_op.tag() == syntax.UnOpKind.UnNot.tag()
+            && expr_is_len_eq_zero_conj(arena, un.lhs, al, bl)
+        None => false
+    }
+    if !not_both_zero { return false }
+    let body = match arena_get_expr(arena, rhs.rhs) { Some(n) => n, None => { return false } }
+    if body.kind.tag() != syntax.ExprKind.ExBinary.tag() || body.bin_op.tag() != syntax.BinOpKind.BinOr.tag() {
+        return false
+    }
+    let neg_lt_pos = match arena_get_expr(arena, body.lhs) {
+        Some(n) => n.kind.tag() == syntax.ExprKind.ExBinary.tag() && n.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+            && expr_is_ident_named(arena, n.lhs, an)
+            && match arena_get_expr(arena, n.rhs) {
+            Some(nb) => nb.kind.tag() == syntax.ExprKind.ExUnary.tag() && nb.un_op.tag() == syntax.UnOpKind.UnNot.tag()
+                && expr_is_ident_named(arena, nb.lhs, bn)
+            None => false
+        }
+        None => false
+    }
+    if !neg_lt_pos { return false }
+    let same_sign = match arena_get_expr(arena, body.rhs) { Some(n) => n, None => { return false } }
+    if same_sign.kind.tag() != syntax.ExprKind.ExBinary.tag() || same_sign.bin_op.tag() != syntax.BinOpKind.BinAnd.tag()
+        || !expr_is_ident_pair_eq(arena, same_sign.lhs, an, bn) {
+        return false
+    }
+    let cases = match arena_get_expr(arena, same_sign.rhs) { Some(n) => n, None => { return false } }
+    if cases.kind.tag() != syntax.ExprKind.ExBinary.tag() || cases.bin_op.tag() != syntax.BinOpKind.BinOr.tag() {
+        return false
+    }
+    let pos_ok = match arena_get_expr(arena, cases.lhs) {
+        Some(p) => p.kind.tag() == syntax.ExprKind.ExBinary.tag() && p.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+            && match arena_get_expr(arena, p.lhs) {
+            Some(na) => na.kind.tag() == syntax.ExprKind.ExUnary.tag() && na.un_op.tag() == syntax.UnOpKind.UnNot.tag()
+                && expr_is_ident_named(arena, na.lhs, an)
+            None => false
+        }
+            && expr_is_lex_mag_order(arena, p.rhs, al, bl, true)
+        None => false
+    }
+    let neg_ok = match arena_get_expr(arena, cases.rhs) {
+        Some(n) => n.kind.tag() == syntax.ExprKind.ExBinary.tag() && n.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+            && expr_is_ident_named(arena, n.lhs, an)
+            && expr_is_lex_mag_order(arena, n.rhs, al, bl, false)
+        None => false
+    }
+    pos_ok && neg_ok
+}
+
+/// Checks whether `cmp_md` returns a call `f(p0.neg, p0.limbs, p1.neg, p1.limbs)` to a verified
+/// pure signed-lexicographic total-order comparator `f`.
+pub pure fn cmp_body_is_verified_signed_lex_call(
+    arena syntax.AstArena,
+    cmp_md syntax.DeclNode,
+    types TypeTable,
+    verified_ensures List[Text],
+    failed_ensures List[Text]
+) Bool {
+    if len(cmp_md.params) != 2 { return false }
+    let p0 = cmp_md.params[0].name
+    let p1 = cmp_md.params[1].name
+    let be = trait_law_body_expr(arena, cmp_md.body)
+    let ce = match arena_get_expr(arena, be) { Some(n) => n, None => { return false } }
+    if ce.kind.tag() != syntax.ExprKind.ExCall.tag() || len(ce.args) != 4 { return false }
+    let fn_nm = match arena_get_expr(arena, ce.lhs) {
+        Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExIdent.tag() { fe.text } else { "" }
+        None => ""
+    }
+    if fn_nm.is_empty() || !list_has_text(verified_ensures, fn_nm) || list_has_text(failed_ensures, fn_nm) {
+        return false
+    }
+    if !expr_eq_under_swap(arena, ce.args[0], ce.args[2], p0, p1, 0)
+        || !expr_eq_under_swap(arena, ce.args[1], ce.args[3], p0, p1, 0) {
+        return false
+    }
+    match types.find_fn(fn_nm) {
+        Some(fs) => if len(fs.param_names) == 4 {
+            var has_eq = false
+            var has_lt = false
+            var ci = 0
+            while ci < len(fs.clauses) {
+                if expr_is_zero_iff_signed_seq_eq(
+                    arena, fs.clauses[ci], fs.param_names[0], fs.param_names[1], fs.param_names[2], fs.param_names[3]
+                ) {
+                    has_eq = true
+                }
+                if expr_is_lt_iff_signed_seq_lex(
+                    arena, fs.clauses[ci], fs.param_names[0], fs.param_names[1], fs.param_names[2], fs.param_names[3]
+                ) {
+                    has_lt = true
+                }
+                ci = v_inc(ci)
+            }
+            has_eq && has_lt
+        } else { false }
+        None => false
+    }
+}

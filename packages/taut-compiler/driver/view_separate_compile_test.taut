@@ -505,3 +505,348 @@ pub fn mir_http_result_and_span_cursor() Int {
     }
     assert_zero_rc_on_views(m2, f2)
 }
+
+@test
+pub fn test_spancursor_cross_module_taut_sig_borrow_and_offset_contracts() {
+    let mod_a_src = """
+pub record Span[T] {
+    pub ptr Int
+    pub len Int
+}
+@mem.view
+pub record MutSpan[T] {
+    pub ptr Int
+    pub len Int
+}
+impl[T] Span[T] {
+    pub pure fn empty() Span[T]
+        ensures result.len == 0
+    {
+        Span { ptr = 0, len = 0 }
+    }
+    @mem.borrows(b)
+    pub pure fn from_bytes(b Bytes) Span[UInt8]
+        ensures result.len == len(b)
+    {
+        let secret_from_bytes_body = len(b)
+        Span { ptr = 0, len = secret_from_bytes_body }
+    }
+    @mem.borrows(self)
+    pub pure fn subspan(self, start Int, count Int) Span[T]
+        requires start >= 0 && count >= 0 && start + count <= self.len
+        ensures result.len == count
+    {
+        Span { ptr = self.ptr, len = count }
+    }
+    @mem.borrows(self)
+    pub pure fn slice(self, start Int, end Int) Span[T]
+        requires start >= 0 && start <= end && end <= self.len
+        ensures result.len == end - start
+    {
+        Span { ptr = self.ptr, len = end - start }
+    }
+    pub pure fn get_byte(self, idx Int) UInt8
+        requires idx >= 0 && idx < self.len
+    {
+        0u8
+    }
+}
+pub trait Reader {
+    fn read(inout self, inout dst MutSpan[UInt8]) Int
+}
+pub record Cursor {
+    pub data Bytes
+    pub pos  Int
+}
+impl Cursor {
+    pub pure fn new(data Bytes) Cursor
+        ensures result.pos == 0
+    {
+        Cursor { data = data, pos = 0 }
+    }
+    @mem.borrows(self)
+    pub pure fn as_span(self) Span[UInt8]
+        requires self.pos >= 0
+    {
+        let secret_cursor_as_span_body = Span[UInt8].from_bytes(self.data)
+        if self.pos >= secret_cursor_as_span_body.len {
+            return Span[UInt8].empty()
+        }
+        Span { ptr = secret_cursor_as_span_body.ptr, len = secret_cursor_as_span_body.len - self.pos }
+    }
+    pub pure fn reset(inout self)
+        ensures self.pos == 0
+    {
+        self.pos = 0
+    }
+}
+@mem.view
+pub record SpanCursor {
+    pub data Span[UInt8]
+    pub pos  Int
+}
+impl SpanCursor {
+    @mem.borrows(data)
+    pub pure fn new(data Span[UInt8]) SpanCursor
+        ensures result.pos == 0
+    {
+        SpanCursor { data = data, pos = 0 }
+    }
+    pub pure fn reset(inout self)
+        ensures self.pos == 0
+        ensures self.data.ptr == old(self.data.ptr)
+        ensures self.data.len == old(self.data.len)
+    {
+        self.pos = 0
+    }
+    pub pure fn seek(inout self, pos Int) Int
+        requires pos >= 0 && pos <= self.data.len
+        ensures self.data.ptr == old(self.data.ptr)
+        ensures self.data.len == old(self.data.len)
+    {
+        self.pos = pos
+        pos
+    }
+    @mem.borrows(self)
+    pub pure fn as_span(self) Span[UInt8]
+        requires self.pos >= 0
+    {
+        if self.pos >= self.data.len {
+            return Span[UInt8].empty()
+        }
+        Span { ptr = self.data.ptr, len = self.data.len - self.pos }
+    }
+}
+impl Reader for SpanCursor {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Int
+        ensures self.data.ptr == old(self.data.ptr)
+        ensures self.data.len == old(self.data.len)
+    {
+        let secret_reader_body = dst.len
+        if self.pos < self.data.len && secret_reader_body > 0 {
+            self.pos = self.pos + 1
+            1
+        } else {
+            0
+        }
+    }
+}
+@mem.borrows(buf)
+pub pure fn window_slice(buf Bytes, start Int, end Int) Span[UInt8]
+    requires start >= 0 && start <= end && end <= len(buf)
+    ensures result.len == end - start
+{
+    let secret_window_slice_body = Span[UInt8].from_bytes(buf)
+    secret_window_slice_body.slice(start, end)
+}
+"""
+    // 1. Emit SHA-256-sealed `.taut.sig` (0% implementation bodies!)
+    let rep_a = match SigEmitter.emit_verified_source("spancursor_lib.taut", mod_a_src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "emit_verified_source spancursor_lib MUST succeed: " ++ e)
+            return
+        }
+    }
+    let sig_a = rep_a.sig_text
+    testing.assert_true(!sig_a.contains("secret_from_bytes_body"), ".taut.sig MUST strip Span.from_bytes body")
+    testing.assert_true(!sig_a.contains("secret_cursor_as_span_body"), ".taut.sig MUST strip Cursor.as_span body")
+    testing.assert_true(!sig_a.contains("secret_reader_body"), ".taut.sig MUST strip Reader.read body")
+    testing.assert_true(!sig_a.contains("secret_window_slice_body"), ".taut.sig MUST strip window_slice body")
+    testing.assert_true(sig_a.contains("@mem.view"), ".taut.sig MUST preserve @mem.view")
+    testing.assert_true(sig_a.contains("@mem.borrows(buf)"), ".taut.sig MUST preserve @mem.borrows(buf)")
+    testing.assert_true(sig_a.contains("@mem.borrows(self)"), ".taut.sig MUST preserve @mem.borrows(self)")
+    testing.assert_true(sig_a.contains("@mem.borrows(data)"), ".taut.sig MUST preserve @mem.borrows(data)")
+    testing.assert_true(sig_a.contains("impl Reader for SpanCursor"), ".taut.sig MUST preserve impl Reader for SpanCursor")
+    testing.assert_true(sig_a.contains("// taut.sig.witness.fns: "), ".taut.sig MUST carry verified fn witnesses")
+    testing.assert_true(sig_a.contains("// taut.sig.witness.sha256: "), ".taut.sig MUST carry SHA-256 witness digest")
+    testing.assert_true(SigEmitter.parse_sig(sig_a).is_ok(), ".taut.sig MUST parse losslessly")
+
+    // 1b. Broken library returning dangling SpanCursor over local Bytes MUST be refused by emit_verified_source!
+    let bad_lib = mod_a_src ++ """
+@mem.borrows(buf)
+pub pure fn broken_escape_sc(buf Bytes) SpanCursor {
+    let tmp = Bytes.new()
+    SpanCursor.new(Span[UInt8].from_bytes(tmp))
+}
+"""
+    testing.assert_true(
+        SigEmitter.emit_verified_source("broken_sc_lib.taut", bad_lib).is_err(),
+        "emit_verified_source MUST refuse library returning dangling SpanCursor"
+    )
+
+    // 2. POSITIVE separate-compilation consumer seeing ONLY `sig_a` (0% library bodies!):
+    //    - `cur.as_span()` -> `SpanCursor.new(sp)` -> `sc.read(dst)` -> `sc.reset()` -> `sc.read(dst)` -> `cur.reset()`
+    //    - `window_slice(buf, 2, 6)` -> `SpanCursor` -> `sc.read` -> `sc.reset` -> `sl.get_byte(3)` -> ASAP `buf.push(0u8)`
+    //    - Offset-4 `Span.slice(4, 8)` -> `SpanCursor` -> `sc.reset()` -> `sc.as_span().get_byte(0) == buf.get(4)`!
+    let pos_consumer = """
+pub fn consumer_cursor_roundtrip_ok(inout cur Cursor, inout dst MutSpan[UInt8]) Int
+    requires cur.pos >= 0
+{
+    let sp = cur.as_span()
+    var sc = SpanCursor.new(sp)
+    let a = sc.read(dst)
+    sc.reset()
+    let b = sc.read(dst)
+    cur.reset()
+    a + b
+}
+pub fn consumer_window_slice_and_asap_ok(inout buf Bytes, inout dst MutSpan[UInt8]) UInt8
+    requires len(buf) >= 10
+{
+    let sl = window_slice(buf, 2, 6)
+    var sc = SpanCursor.new(sl)
+    discard sc.read(dst)
+    discard sc.seek(0)
+    sc.reset()
+    discard sc.read(dst)
+    let last = sl.get_byte(3)
+    buf.push(0u8)
+    last
+}
+pub pure fn consumer_slice_reset_offset_ok(buf Bytes) UInt8
+    requires len(buf) >= 12
+    ensures result == buf.get(4)
+{
+    let sl = Span[UInt8].from_bytes(buf).slice(4, 8)
+    var sc = SpanCursor.new(sl)
+    sc.reset()
+    assert sc.pos == 0 by {}
+    assert sc.as_span().get_byte(0) == buf.get(4) by {}
+    sc.as_span().get_byte(0)
+}
+"""
+    let r_pos = SigEmitter.check_caller_against_sig(sig_a, pos_consumer)
+    testing.assert_true(
+        r_pos.ok && r_pos.clauses_proved >= 1,
+        "CROSS-MODULE .taut.sig POS consumer MUST PASS: " ++ tv.PureVerifier.format_human(r_pos)
+    )
+
+    // 3. NEGATIVE 1: `buf.push(0u8)` while `sc` derived from `window_slice(buf, ...)` is live -> E0880!
+    let neg_push = """
+pub fn bad_cross_mod_push(inout buf Bytes, inout dst MutSpan[UInt8]) Int
+    requires len(buf) >= 10
+{
+    let sp = window_slice(buf, 2, 6)
+    var sc = SpanCursor.new(sp)
+    discard sc.read(dst)
+    buf.push(0u8)
+    sc.reset()
+    sc.read(dst)
+}
+"""
+    let r_n1 = SigEmitter.check_caller_against_sig(sig_a, neg_push)
+    testing.assert_true(
+        !r_n1.ok && r_n1.has_code(tv.DiagCode.E0880),
+        "CROSS-MODULE .taut.sig NEG buf.push while SpanCursor live MUST fail with E0880"
+    )
+
+    // 4. NEGATIVE 2: `buf.clear()` while `sp` is live -> E0880!
+    let neg_clear = """
+pub fn bad_cross_mod_clear(inout buf Bytes) UInt8
+    requires len(buf) >= 10
+{
+    let sp = window_slice(buf, 2, 6)
+    buf.clear()
+    sp.get_byte(0)
+}
+"""
+    let r_n2 = SigEmitter.check_caller_against_sig(sig_a, neg_clear)
+    testing.assert_true(
+        !r_n2.ok && r_n2.has_code(tv.DiagCode.E0880),
+        "CROSS-MODULE .taut.sig NEG buf.clear while Span live MUST fail with E0880"
+    )
+
+    // 5. NEGATIVE 3: `cur.reset()` while `sc = SpanCursor.new(cur.as_span())` is live -> E0880!
+    let neg_cur = """
+pub fn bad_cross_mod_cur_reset(inout cur Cursor, inout dst MutSpan[UInt8]) Int
+    requires cur.pos >= 0
+{
+    let sp = cur.as_span()
+    var sc = SpanCursor.new(sp)
+    cur.reset()
+    sc.read(dst)
+}
+"""
+    let r_n3 = SigEmitter.check_caller_against_sig(sig_a, neg_cur)
+    testing.assert_true(
+        !r_n3.ok && r_n3.has_code(tv.DiagCode.E0880),
+        "CROSS-MODULE .taut.sig NEG cur.reset while SpanCursor live MUST fail with E0880"
+    )
+
+    // 6. NEGATIVE 4: escaping `sp` or `sc` past lifetime of local `buf` -> E0881!
+    let neg_escape_sp = """
+pub pure fn bad_escape_local_sp() Span[UInt8] {
+    let local_buf = Bytes.new()
+    Span[UInt8].from_bytes(local_buf)
+}
+"""
+    let r_n4a = SigEmitter.check_caller_against_sig(sig_a, neg_escape_sp)
+    testing.assert_true(
+        !r_n4a.ok && r_n4a.has_code(tv.DiagCode.E0881),
+        "CROSS-MODULE .taut.sig NEG escaping Span over local buf MUST fail with E0881"
+    )
+
+    let neg_escape_sc = """
+pub pure fn bad_escape_local_sc() SpanCursor {
+    let local_buf = Bytes.new()
+    let sp = Span[UInt8].from_bytes(local_buf)
+    SpanCursor.new(sp)
+}
+"""
+    let r_n4b = SigEmitter.check_caller_against_sig(sig_a, neg_escape_sc)
+    testing.assert_true(
+        !r_n4b.ok && r_n4b.has_code(tv.DiagCode.E0881),
+        "CROSS-MODULE .taut.sig NEG escaping SpanCursor over local buf MUST fail with E0881"
+    )
+
+    // 7. NEGATIVE 5: cross-module `ensures result.len == end - start` OOB index `sl.get_byte(4)` -> E0411!
+    let neg_oob = """
+pub pure fn bad_cross_mod_oob(buf Bytes) UInt8
+    requires len(buf) >= 10
+{
+    let sl = window_slice(buf, 2, 6)
+    sl.get_byte(4)
+}
+"""
+    let r_n5 = SigEmitter.check_caller_against_sig(sig_a, neg_oob)
+    testing.assert_true(
+        !r_n5.ok && r_n5.has_code(tv.DiagCode.E0411),
+        "CROSS-MODULE .taut.sig NEG OOB sl.get_byte(4) on len=4 window_slice MUST fail with E0411"
+    )
+
+    // 8. NEGATIVE 6: broken reset offset `sc.as_span().get_byte(0) == buf.get(0)` -> E0411!
+    let neg_reset_off = """
+pub pure fn bad_cross_mod_reset_zero(buf Bytes) UInt8
+    requires len(buf) >= 12
+    ensures result == buf.get(0)
+{
+    let sl = Span[UInt8].from_bytes(buf).slice(4, 8)
+    var sc = SpanCursor.new(sl)
+    sc.reset()
+    sc.as_span().get_byte(0)
+}
+"""
+    let r_n6 = SigEmitter.check_caller_against_sig(sig_a, neg_reset_off)
+    testing.assert_true(
+        !r_n6.ok && r_n6.has_code(tv.DiagCode.E0411),
+        "CROSS-MODULE .taut.sig NEG claiming offset-4 reset == buf.get(0) MUST fail with E0411"
+    )
+
+    // 9. NEGATIVE 7: tampered `.taut.sig` forging an unverified `@mem.borrows` fn -> fail closed with E0886!
+    let tampered_sig = sig_a.replace_all(
+        "// taut.sig.witness.fns: ",
+        "@mem.borrows(buf)\npub pure fn forged_view(buf Bytes) Span[UInt8] { ... }\n// taut.sig.witness.fns: forged_view,"
+    )
+    let caller_forged = """
+pub pure fn try_forged(buf Bytes) Int {
+    let s = forged_view(buf)
+    s.len
+}
+"""
+    let r_n7 = SigEmitter.check_caller_against_sig(tampered_sig, caller_forged)
+    testing.assert_true(
+        !r_n7.ok && r_n7.has_code(tv.DiagCode.E0886),
+        "CROSS-MODULE .taut.sig NEG tampered witness forging @mem.borrows fn MUST fail closed with E0886"
+    )
+}

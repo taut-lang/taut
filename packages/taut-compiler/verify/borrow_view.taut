@@ -160,9 +160,12 @@ pub record BorrowViewChecker {
     pub records            List[ViewRecMeta]
     pub fns                List[ViewFnMeta]
     pub verified_ifaces    List[ViewInterfaceManifest]
+    pub sig_verified_fns   List[Text]
+    pub enforce_sig_witness Bool
     pub local_nonview_span Bool
     pub imported_mods      List[Text]
     pub has_any_iface_err  Bool
+    pub call_bindings      List[CallBindingEntry]
     rec_meta_idx           StrIndex
     fn_meta_idx            StrPairIndex
 }
@@ -222,9 +225,12 @@ impl BorrowViewChecker {
             records = []
             fns = []
             verified_ifaces = []
+            sig_verified_fns = []
+            enforce_sig_witness = false
             local_nonview_span = false
             imported_mods = []
             has_any_iface_err = false
+            call_bindings = []
             rec_meta_idx = StrIndex.new()
             fn_meta_idx = StrPairIndex.new()
         }
@@ -233,6 +239,18 @@ impl BorrowViewChecker {
     pub pure fn with_verified_ifaces(ifaces List[ViewInterfaceManifest]) BorrowViewChecker {
         var c = BorrowViewChecker.new()
         c.verified_ifaces = ifaces
+        c
+    }
+
+    pub pure fn with_verified_ifaces_and_sig_fns(
+        ifaces List[ViewInterfaceManifest],
+        sig_fns List[Text],
+        enforce_sig Bool
+    ) BorrowViewChecker {
+        var c = BorrowViewChecker.new()
+        c.verified_ifaces = ifaces
+        c.sig_verified_fns = sig_fns
+        c.enforce_sig_witness = enforce_sig
         c
     }
 
@@ -618,6 +636,81 @@ impl BorrowViewChecker {
                 origin_kind = OriginKind.StaticOrEmpty
                 borrows_param = ""
                 borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "seek"
+                owner_type = "SpanCursor"
+                param_names = ["self", "pos"]
+                param_is_view = [true, false]
+                param_is_inout = [true, false]
+                ret_ty = "Result[Int, IoError]"
+                ret_is_view = false
+                origin_kind = OriginKind.StaticOrEmpty
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "read"
+                owner_type = "SpanCursor"
+                param_names = ["self", "dst"]
+                param_is_view = [true, true]
+                param_is_inout = [true, true]
+                ret_ty = "Result[Int, IoError]"
+                ret_is_view = false
+                origin_kind = OriginKind.StaticOrEmpty
+                borrows_param = ""
+                borrows_param_idx = -1
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "as_span"
+                owner_type = "SpanCursor"
+                param_names = ["self"]
+                param_is_view = [true]
+                param_is_inout = [false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "slice"
+                owner_type = "Span"
+                param_names = ["self", "start", "end"]
+                param_is_view = [true, false, false]
+                param_is_inout = [false, false, false]
+                ret_ty = "Span[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
+                is_pub = true
+                is_unsafe = false
+                from_verified_if = true
+        })
+        self.fns.push(ViewFnMeta {
+                name = "slice"
+                owner_type = "MutSpan"
+                param_names = ["self", "start", "end"]
+                param_is_view = [true, false, false]
+                param_is_inout = [false, false, false]
+                ret_ty = "MutSpan[UInt8]"
+                ret_is_view = true
+                origin_kind = OriginKind.Borrowed
+                borrows_param = "self"
+                borrows_param_idx = 0
                 is_pub = true
                 is_unsafe = false
                 from_verified_if = true
@@ -1030,6 +1123,16 @@ impl BorrowViewChecker {
             }
         }
 
+        var from_sig_if = false
+        if self.enforce_sig_witness && len(d.body) == 0 && ret_is_view && !d.is_unsafe
+            && okind.tag() == OriginKind.Borrowed.tag() {
+            let qn = if owner_type.is_empty() { d.name } else { owner_type ++ "." ++ d.name }
+            from_sig_if = true
+            if !list_has_text(self.sig_verified_fns, qn) {
+                okind = OriginKind.Unknown
+            }
+        }
+
         self.upsert_fn_meta(ViewFnMeta {
                 name = d.name
                 owner_type = owner_type
@@ -1043,7 +1146,7 @@ impl BorrowViewChecker {
                 borrows_param_idx = borrows_idx
                 is_pub = is_pub
                 is_unsafe = d.is_unsafe
-                from_verified_if = false
+                from_verified_if = from_sig_if
         })
     }
 
@@ -1115,6 +1218,121 @@ impl BorrowViewChecker {
         None
     }
 
+    /// Looks up the verified `CallBindingEntry` recorded by `Resolver` in `VerifiedHir.call_bindings`
+    /// (keyed by `ExprId`, fail-closed on `ExprId(0)` / `DUMMY`).
+    pub pure fn find_hir_call_binding(self, eid syntax.ExprId) Option[CallBindingEntry] {
+        if !eid.is_some() {
+            return None
+        }
+        var i = len(self.call_bindings)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.call_bindings[idx].expr_id.raw() == eid.raw() {
+                return Some(self.call_bindings[idx])
+            }
+            i = idx
+        }
+        None
+    }
+
+    /// Reorders call arguments into exact formal parameter slot order, consuming `VerifiedHir.call_bindings`
+    /// FIRST (Rule 2: identical `slot_map` shared across Resolver, L0, `@mem.borrows(param)`, and MIR!)
+    /// and falling back to shared `syntax.CallParamBinder` only when no HIR entry exists.
+    pub pure fn reorder_borrow_call_args_with_hir(
+        self,
+        eid syntax.ExprId,
+        fm ViewFnMeta,
+        param_offset Int,
+        raw_exprs List[syntax.ExprId],
+        raw_views List[Bool],
+        raw_origins List[OriginState],
+        arg_names List[Text]
+    ) (List[syntax.ExprId], List[Bool], List[OriginState]) {
+        let off = if param_offset < 0 { 0 } else { param_offset }
+        match self.find_hir_call_binding(eid) {
+            Some(cb) => {
+                var out_e List[syntax.ExprId] = []
+                var out_v List[Bool] = []
+                var out_o List[OriginState] = []
+                if off == 1 && len(raw_exprs) >= 1 && len(raw_views) >= 1 && len(raw_origins) >= 1 {
+                    out_e.push(raw_exprs[0])
+                    out_v.push(raw_views[0])
+                    out_o.push(raw_origins[0])
+                }
+                var k = 0
+                while k < len(cb.slot_map) {
+                    let ai = cb.slot_map[k]
+                    let ri = off + ai
+                    if ai >= 0 && ri >= 0 && ri < len(raw_exprs) && ri < len(raw_views)
+                        && ri < len(raw_origins) {
+                        out_e.push(raw_exprs[ri])
+                        out_v.push(raw_views[ri])
+                        out_o.push(raw_origins[ri])
+                    } else {
+                        out_e.push(syntax.ExprId.none())
+                        out_v.push(false)
+                        out_o.push(OriginState.static_or_empty())
+                    }
+                    k = v_inc(k)
+                }
+                return (out_e, out_v, out_o)
+            }
+            None => {}
+        }
+        if !call_has_named_args(arg_names) {
+            return (raw_exprs, raw_views, raw_origins)
+        }
+        var specs List[syntax.ParamSpec] = []
+        var si = off
+        while si < len(fm.param_names) {
+            specs.push(syntax.ParamSpec {
+                    name = fm.param_names[si]
+                    kind = syntax.ParamKind.PkValue
+                    is_variadic = false
+                    named_only = false
+                    has_default = true
+                    is_inout = si < len(fm.param_is_inout) && fm.param_is_inout[si]
+                    decl_index = si - off
+            })
+            si = v_inc(si)
+        }
+        let non_self_n = if len(raw_exprs) > off { len(raw_exprs) - off } else { 0 }
+        let plan = match syntax.CallParamBinder.bind(
+            specs,
+            syntax.CallParamBinder.args_from_call(non_self_n, arg_names),
+            true
+        ) {
+            Ok(p) => p
+            Err(_) => { return (raw_exprs, raw_views, raw_origins) }
+        }
+        var out_e List[syntax.ExprId] = []
+        var out_v List[Bool] = []
+        var out_o List[OriginState] = []
+        if off == 1 && len(raw_exprs) >= 1 && len(raw_views) >= 1 && len(raw_origins) >= 1 {
+            out_e.push(raw_exprs[0])
+            out_v.push(raw_views[0])
+            out_o.push(raw_origins[0])
+        }
+        var k = 0
+        while k < len(plan.slots) {
+            let sl = plan.slots[k]
+            let ri = off + sl.arg_index
+            if sl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
+                && sl.arg_index >= 0 && ri >= 0 && ri < len(raw_exprs) && ri < len(raw_views)
+                && ri < len(raw_origins) {
+                out_e.push(raw_exprs[ri])
+                out_v.push(raw_views[ri])
+                out_o.push(raw_origins[ri])
+            } else {
+                out_e.push(syntax.ExprId.none())
+                out_v.push(false)
+                out_o.push(OriginState.static_or_empty())
+            }
+            k = v_inc(k)
+        }
+        (out_e, out_v, out_o)
+    }
+
     /// Main entry point: runs all Milestone 1 `@mem.view` / `@mem.borrows` checks across `prog`.
     pub pure fn check_program(
         inout self,
@@ -1122,7 +1340,7 @@ impl BorrowViewChecker {
         prog syntax.ProgramNode,
         hir VerifiedHir
     ) {
-        discard hir
+        self.call_bindings = hir.call_bindings
         self.seed_builtin_view_sigs()
         self.ingest_verified_interfaces(prog.span)
         self.rebuild_fn_index()
@@ -1136,7 +1354,7 @@ impl BorrowViewChecker {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         self.register_fn_decl_meta(arena, d, "")
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        let owner = d.name
                         var mi = 0
                         while mi < len(d.methods) {
                             match arena_get_decl(arena, d.methods[mi]) {
@@ -1164,7 +1382,7 @@ impl BorrowViewChecker {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         self.check_fn_body_views(arena, d, "")
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        let owner = d.name
                         var mi = 0
                         while mi < len(d.methods) {
                             match arena_get_decl(arena, d.methods[mi]) {

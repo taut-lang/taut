@@ -335,6 +335,20 @@ impl Parser {
                         const_expr = ceid
                         span = item_sp.merge(lit.span)
                 })
+            } else if self.at(TokKind.KwTrue) || self.at(TokKind.KwFalse) {
+                let btok = self.bump()
+                let cnid = self.arena.alloc_node_id()
+                let ctid = self.arena.alloc_type(TypeNode.make(cnid, TypeKind.TyNamed, btok.text, btok.span))
+                let bnid = self.arena.alloc_node_id()
+                let beid = self.arena.alloc_expr(ExprNode.make(bnid, ExprKind.ExBool, btok.text, btok.span))
+                args.push(ctid)
+                gargs.push(GenericArgNode {
+                        label = arg_label
+                        kind = GenericArgKind.GaConst
+                        ty = ctid
+                        const_expr = beid
+                        span = item_sp.merge(btok.span)
+                })
             } else if self.at(TokKind.DotDotDot) {
                 // Variadic shape/type pack expansion `...Shape`
                 let dtok = self.bump()
@@ -631,6 +645,9 @@ impl Parser {
                 if saw_star {
                     return Err(SyntaxError.new("E0019", "duplicate `*` keyword-only separator in generic parameter list", st_tok.span))
                 }
+                if saw_variadic {
+                    return Err(SyntaxError.new("E0019", "redundant `*` keyword-only separator after variadic generic parameter (`...` already makes following parameters keyword-only)", st_tok.span))
+                }
                 saw_star = true
                 star_sp = st_tok.span
                 count_after_star = 0
@@ -729,10 +746,11 @@ impl Parser {
             if self.eat(TokKind.Eq) {
                 self.skip_newlines()
                 has_def = true
-                let is_int_start = self.at(TokKind.IntLit)
+                let is_const_lit = self.at(TokKind.IntLit)
                     || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit))
-                if gp_kind.tag() == GenericParamKind.GpConst.tag() || is_int_start {
-                    if is_int_start && gp_kind.tag() == GenericParamKind.GpType.tag() {
+                    || self.at(TokKind.KwTrue) || self.at(TokKind.KwFalse)
+                if gp_kind.tag() == GenericParamKind.GpConst.tag() || is_const_lit {
+                    if is_const_lit && gp_kind.tag() == GenericParamKind.GpType.tag() {
                         gp_kind = GenericParamKind.GpConst
                     }
                     let prev_nsl = self.no_struct_lit

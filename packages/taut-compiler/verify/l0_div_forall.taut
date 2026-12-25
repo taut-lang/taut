@@ -941,6 +941,11 @@ impl L0Verifier {
                 None => {}
             }
         }
+        // 3b. Bounded MSB-first lexicographic `exists` & boolean equality/disequality facts
+        match verify_lex_exists_and_bool_eq_pred(arena, eid, polarity, env) {
+            Some(lr) => { return Some(lr) }
+            None => {}
+        }
         // 4. Biconditional `A == B` on boolean subexpressions & `len(p) == / >= old(len(p))` frame relations:
         match verify_old_len_rel(arena, en, polarity, ret_eid, env) {
             Some(olr) => { return Some(olr) }

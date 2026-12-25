@@ -359,19 +359,24 @@ pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
     var out = ag_zeros_f64(sz)
     var r = 0
     while r < x.rows {
-        var mx = -1000000000.0
-        var c = 0
+        let base = r * x.cols
+        if base >= sz {
+            break
+        }
+        var mx = x.data[base]
+        var c = 1
         while c < x.cols {
-            let idx = r * x.cols + c
+            let idx = base + c
             if idx < sz && x.data[idx] > mx { mx = x.data[idx] }
             c += 1
         }
         var sum_e = 0.0
         var c2 = 0
         while c2 < x.cols {
-            let idx = r * x.cols + c2
+            let idx = base + c2
             if idx < sz {
-                let e = nn_exp(x.data[idx] - mx)
+                let diff = x.data[idx] - mx
+                let e = if diff < -745.0 { 0.0 } else { nn_exp(diff) }
                 out[idx] = e
                 sum_e += e
             }
@@ -873,116 +878,7 @@ pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
     }
 }
 
-// =========================================================================
-// 2. Learnable Parameter & Composable ParamGroup (`encoder.parameters() + head.parameters()`)
-// =========================================================================
-
-pub record ParamData {
-    rows Int
-    cols Int
-    data List[Float]
-    grad List[Float]
-}
-
-/// Learnable weight/bias tensor cell (mirrors `torch.nn.Parameter`) carrying static `rows`/`cols: Dim`.
-pub record Parameter {
-    rows Dim
-    cols Dim
-    cell Mutex[ParamData]
-}
-
-impl Parameter {
-    pub fn new(rows Dim, cols Dim, data List[Float]) Parameter
-        ensures result.rows == rows && result.cols == cols
-    {
-        Parameter {
-            rows,
-            cols,
-            cell = mutex_new(ParamData {
-                    rows,
-                    cols,
-                    data,
-                    grad = ag_zeros_f64(len(data)),
-            }),
-        }
-    }
-
-    pub fn data(self) List[Float] {
-        mutex_get(self.cell).data
-    }
-
-    pub fn set_data(self, data List[Float]) {
-        var pd = mutex_get(self.cell)
-        pd.data = data
-        mutex_set(self.cell, pd)
-    }
-
-    pub fn grad(self) List[Float] {
-        mutex_get(self.cell).grad
-    }
-
-    pub fn zero_grad(self) {
-        var pd = mutex_get(self.cell)
-        pd.grad = ag_zeros_f64(len(pd.data))
-        mutex_set(self.cell, pd)
-    }
-
-    pub fn tensor(self) GradTensor
-        ensures result.rows == self.rows && result.cols == self.cols
-    {
-        let pd = mutex_get(self.cell)
-        GradTensor {
-            rows = self.rows,
-            cols = self.cols,
-            id = -1,
-            leaf_data = pd.data,
-            use_leaf_data = false,
-            param = Some(self),
-            graph = None,
-        }
-    }
-
-    /// Creates a differentiable view using custom forward values (e.g. FP16 quantized shadow weights)
-    /// while accumulating analytical backward gradients directly into this master `Parameter`!
-    pub fn tensor_with_values(self, values List[Float]) GradTensor
-        ensures result.rows == self.rows && result.cols == self.cols
-    {
-        GradTensor {
-            id = -1,
-            rows = self.rows,
-            cols = self.cols,
-            leaf_data = values,
-            use_leaf_data = true,
-            param = Some(self),
-            graph = None,
-        }
-    }
-}
-
-/// Composable parameter list supporting `+` concatenation (`blk.parameters() + head.parameters()`).
-pub record ParamGroup {
-    items List[Parameter]
-}
-
-impl ParamGroup {
-    pub pure fn empty() ParamGroup {
-        ParamGroup { items = [] }
-    }
-
-    pub pure fn add(self, rhs ParamGroup) ParamGroup {
-        var out = self.items
-        var i = 0
-        while i < len(rhs.items) {
-            out = push(out, rhs.items[i])
-            i += 1
-        }
-        ParamGroup { items = out }
-    }
-
-    pub pure fn len(self) Int {
-        len(self.items)
-    }
-}
+// (`ParamData`, `Parameter`, and `ParamGroup` live in sibling `packages/taut-nn/param.taut`.)
 
 // =========================================================================
 // 3. Statically Shape-Verified `GradTensor` & `Tensor[R, C]` Alias

@@ -12,6 +12,20 @@ pub record JsonEntry {
     val JsonValue
 }
 
+impl JsonEntry {
+    pub pure fn new(key Text, val JsonValue) JsonEntry {
+        JsonEntry { key, val }
+    }
+
+    pub pure fn entry_key(self) Text {
+        self.key
+    }
+
+    pub pure fn entry_val(self) JsonValue {
+        self.val
+    }
+}
+
 pub record JsonError {
     pub pos     types.NonNegative[Int]
     pub message Text

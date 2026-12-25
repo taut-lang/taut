@@ -9,6 +9,13 @@
 import std.core as types
 import std.text
 import taut_gpu.tensor
+pub import taut_nn.finite.{
+    F64_MAX_FINITE, F32_MAX_FINITE, F16_MAX_FINITE, F16_MAX_FINITE_F32,
+    NonFiniteKind, FiniteTargetFmt, NonFiniteReport,
+    TensorF32, FiniteTensor, FiniteF32Tensor, FiniteF16Tensor, BoundedTensor,
+    NumericDebugMode, NumericAnomaly, NumericDebugContext,
+    matmul_bound_fits_target, classify_non_finite_f64, classify_for_target_fmt,
+}
 
 pub alias Dim          = Int   where self >= 1
 pub alias PosFloat     = Float where is_finite(self) && self > 0.0

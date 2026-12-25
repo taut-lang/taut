@@ -45,6 +45,13 @@ pub trait Eq: PartialEq {
     {
         x.eq(y) == y.eq(x)
     }
+
+    @verify.law
+    pure fn law_trans(x Self, y Self, z Self) Bool
+        ensures result == true
+    {
+        !(x.eq(y) && y.eq(z)) || x.eq(z)
+    }
 }
 
 /// Partial ordering trait: returns `Some(-1 / 0 / 1)` when comparable, `None` for NaN/incomparable values.
@@ -63,6 +70,13 @@ pub trait Ord: Eq + PartialOrd {
         ensures result == true
     {
         (x.cmp(y) == 0) == x.eq(y)
+    }
+
+    @verify.law
+    pure fn law_trans(x Self, y Self, z Self) Bool
+        ensures result == true
+    {
+        !(x.cmp(y) <= 0 && y.cmp(z) <= 0) || x.cmp(z) <= 0
     }
 }
 
@@ -203,6 +217,18 @@ pub alias UnitInterval[T Floating] = T where is_finite(self) && self >= 0.0 && s
 /// Deterministic non-negative hash trait (powering `@derive(Hash)` and hash collections).
 pub trait Hash {
     pure fn hash(self) NonNegative[Int]
+
+    @verify.law
+    pure fn law_hash_eq(x Self, y Self) Bool
+        ensures result == true
+    {
+        !(x == y) || x.hash() == y.hash()
+    }
+}
+
+/// Deterministic 63-bit non-negative FNV-1a hash step (used by `@derive(Hash)`).
+pub pure fn hash_combine(h Int, v Int) NonNegative[Int] {
+    wrapping_mul(h ^ v, 16777619) & 9223372036854775807
 }
 
 pub trait Index {
@@ -751,37 +777,41 @@ pub comptime fn derive_hash_impl(info TypeInfo) Text {
     let hdr = _derive_impl_header(info, "Hash")
     if info.kind == "Record" {
         let h = buf_new()
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[Int] {{\n        var __h = 2166136261\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[Int] {{\n        let __h0 = 2166136261\n")
         for i in 0..len(info.fields) {
             let f = info.fields[i]
-            discard buf_push_str(h, f"        __h = wrapping_mul(__h ^ self.{f.name}.hash(), 16777619)\n")
+            let nxt = i + 1
+            discard buf_push_str(h, f"        let __h{nxt} = hash_combine(__h{i}, self.{f.name}.hash())\n")
         }
-        discard buf_push_str(h, "        __h & 9223372036854775807\n    }\n}\n")
+        let last = len(info.fields)
+        discard buf_push_str(h, f"        __h{last}\n    }}\n}}\n")
         return buf_finish(h)
     }
     if info.kind == "Enum" {
         let h = buf_new()
-        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[Int] {{\n        let __raw = match self {{\n")
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative[Int] {{\n        match self {{\n")
         for vi in 0..len(info.variant_infos) {
             let v = info.variant_infos[vi]
             if v.payload_count == 0 {
-                discard buf_push_str(h, f"            {info.name}.{v.name} => wrapping_mul(2166136261 ^ {v.index}, 16777619)\n")
+                discard buf_push_str(h, f"            {info.name}.{v.name} => hash_combine(2166136261, {v.index})\n")
             } else {
                 let pt = buf_new()
                 let mx = buf_new()
-                discard buf_push_str(mx, f"var __h = wrapping_mul(2166136261 ^ {v.index}, 16777619); ")
+                discard buf_push_str(mx, f"let __h0 = hash_combine(2166136261, {v.index}); ")
                 for pi in 0..v.payload_count {
                     let pn = f"__p{pi}"
+                    let nxt = pi + 1
                     if pi > 0 { discard buf_push_str(pt, ", ") }
                     discard buf_push_str(pt, pn)
-                    discard buf_push_str(mx, f"__h = wrapping_mul(__h ^ {pn}.hash(), 16777619); ")
+                    discard buf_push_str(mx, f"let __h{nxt} = hash_combine(__h{pi}, {pn}.hash()); ")
                 }
                 let pats = buf_finish(pt)
                 let mix = buf_finish(mx)
-                discard buf_push_str(h, f"            {info.name}.{v.name}({pats}) => {{ {mix}__h }}\n")
+                let last = v.payload_count
+                discard buf_push_str(h, f"            {info.name}.{v.name}({pats}) => {{ {mix}__h{last} }}\n")
             }
         }
-        discard buf_push_str(h, "        }\n        __raw & 9223372036854775807\n    }\n}\n")
+        discard buf_push_str(h, "        }\n    }\n}\n")
         return buf_finish(h)
     }
     ""

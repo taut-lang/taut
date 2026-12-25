@@ -723,6 +723,7 @@ pub record BatchMutItem {
     pub is_inout     Bool
     pub inout_rec    Text
     pub returns_unit Bool
+    pub returns_list Bool
     pub has_loop     Bool
     pub param_names  List[Text]
     pub param_tys    List[mir.MirType]
@@ -816,23 +817,30 @@ impl PccMutateBatch {
         while ai < len(item.param_names) {
             let pname = item.param_names[ai]
             let pty = if ai < len(item.param_tys) { item.param_tys[ai] } else { mir.MirType.int64() }
-            let lty = if pty.kind.tag() == mir.MirTypeKind.MtRecord.tag() {
-                pty.name
-            } else if pty.kind.tag() == mir.MirTypeKind.MtBool.tag() {
-                "Bool"
+            if pty.kind.tag() == mir.MirTypeKind.MtList.tag() {
+                b.push(" ("); b.push(pname); b.push("_len : Int) (_h_"); b.push(pname); b.push("_len : ")
+                b.push(pname); b.push("_len >= (0 : Int)) ("); b.push(pname); b.push("_at : Int -> Int)")
+                if ai > 0 { args_b.push(" ") }
+                args_b.push(pname ++ "_len " ++ pname ++ "_at")
             } else {
-                "Int"
+                let lty = if pty.kind.tag() == mir.MirTypeKind.MtRecord.tag() {
+                    pty.name
+                } else if pty.kind.tag() == mir.MirTypeKind.MtBool.tag() {
+                    "Bool"
+                } else {
+                    "Int"
+                }
+                b.push(" ("); b.push(pname); b.push(" : "); b.push(lty); b.push(")")
+                if pty.kind.is_narrow_int() {
+                    let lo = pty.kind.int_min_i64()
+                    let hi = pty.kind.int_max_i64()
+                    b.push(" (_h_"); b.push(pname); b.push("_lo : ("); b.push(pname); b.push(" >= (")
+                    b.push_int(lo); b.push(" : Int))) (_h_"); b.push(pname); b.push("_hi : ("); b.push(pname)
+                    b.push(" <= ("); b.push_int(hi); b.push(" : Int)))")
+                }
+                if ai > 0 { args_b.push(" ") }
+                args_b.push(pname)
             }
-            b.push(" ("); b.push(pname); b.push(" : "); b.push(lty); b.push(")")
-            if pty.kind.is_narrow_int() {
-                let lo = pty.kind.int_min_i64()
-                let hi = pty.kind.int_max_i64()
-                b.push(" (_h_"); b.push(pname); b.push("_lo : ("); b.push(pname); b.push(" >= (")
-                b.push_int(lo); b.push(" : Int))) (_h_"); b.push(pname); b.push("_hi : ("); b.push(pname)
-                b.push(" <= ("); b.push_int(hi); b.push(" : Int)))")
-            }
-            if ai > 0 { args_b.push(" ") }
-            args_b.push(pname)
             ai = d_inc(ai)
         }
         var ri = 0
@@ -852,6 +860,15 @@ impl PccMutateBatch {
                 b.push(")."); b.push(rec_fields[rfi]); b.push(")")
                 rfi = d_inc(rfi)
             }
+        } else if item.returns_list {
+            b.push("(("); b.push(lfn); b.push(" "); b.push(args_s); b.push(").len = (")
+            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").len ∧ (")
+            b.push(lfn); b.push(" "); b.push(args_s); b.push(").e0 = (")
+            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").e0 ∧ (")
+            b.push(lfn); b.push(" "); b.push(args_s); b.push(").e1 = (")
+            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").e1 ∧ (")
+            b.push(lfn); b.push(" "); b.push(args_s); b.push(").e2 = (")
+            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").e2)")
         } else {
             b.push(lfn); b.push(" "); b.push(args_s)
             b.push(" = "); b.push(mut_fn); b.push(" "); b.push(args_s)
@@ -859,13 +876,16 @@ impl PccMutateBatch {
         b.push_line(" := by")
         let n_ifs = PccMutationAuditor.count_ifs(orig_def) + PccMutationAuditor.count_ifs(mut_def_txt)
         b.push("  dsimp only ["); b.push(lfn); b.push(", "); b.push(mut_fn)
-        if n_ifs >= 2 || item.is_inout {
+        if n_ifs >= 2 || item.is_inout || item.returns_list {
             b.push_line("]")
-            let max_s = if n_ifs > 6 { 6 } else if n_ifs < 2 { 2 } else { n_ifs }
+            let max_s = if n_ifs > 8 { 8 } else if n_ifs < 2 { 2 } else { n_ifs }
             var si = 0
             while si < max_s {
                 b.push_line("  all_goals try split")
                 si = d_inc(si)
+            }
+            if item.returns_list {
+                b.push_line("  all_goals dsimp only")
             }
             b.push_line("  all_goals omega")
         } else if n_ifs == 1 {

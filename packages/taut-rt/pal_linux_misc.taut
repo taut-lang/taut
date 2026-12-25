@@ -1,0 +1,172 @@
+// Direct Linux Kernel Syscall & `libc.so.6` PAL — HTTP, CSPRNG & `/proc/self/cmdline` (`packages/taut-rt/pal_linux_misc.taut`).
+// Companion module to `pal_linux.taut` within the `taut_rt` package.
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// Wave 8D: Direct Linux HTTP PAL Hooks (Zero-libcurl `popen` + `/tmp`)
+// =========================================================================
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_http_is_windows() Int { 0 }
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_http_popen_read(cmd CStr) FileStreamPtr {
+    pal_popen_read(cmd)
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
+    if cap < 5 { return 0 }
+    unsafe {
+        ptr_write(dst, 47u8) // '/'
+        ptr_write((dst.as(Int) + 1).as(MutPtr[UInt8]), 116u8) // 't'
+        ptr_write((dst.as(Int) + 2).as(MutPtr[UInt8]), 109u8) // 'm'
+        ptr_write((dst.as(Int) + 3).as(MutPtr[UInt8]), 112u8) // 'p'
+        ptr_write((dst.as(Int) + 4).as(MutPtr[UInt8]), 0u8)
+    }
+    4
+}
+
+// =========================================================================
+// D-74 Wave 3: Direct Linux Raw Syscall CSPRNG (`SYS_getrandom`) & `/proc/self/cmdline`
+// =========================================================================
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_read_urandom_into(path Ptr[UInt8], dst MutPtr[UInt8], n Int, got_init Int, out_err MutPtr[Int]) Int {
+    let fd = linux_syscall4(linux_sys_nr(257, 56), -100, path.as(Int), 0, 0) // SYS_openat(AT_FDCWD, "/dev/urandom", O_RDONLY, 0)
+    if fd < 0 {
+        unsafe { ptr_write(out_err, pal_errno().as(Int)) }
+        return 0
+    }
+    var got = got_init
+    while got < n {
+        let r = unsafe { read(fd.as!(Int32), (dst.as(Int) + got).as(MutPtr[CVoid]), (n - got).as(USize)).as(Int) }
+        if r > 0 {
+            got += r
+        } else if r < 0 && pal_errno() == 4i32 {
+            continue
+        } else {
+            let e = if r < 0 { pal_errno().as(Int) } else { 5 }
+            discard pal_close_fd(fd.as!(Int32))
+            unsafe { ptr_write(out_err, e) }
+            return 0
+        }
+    }
+    discard pal_close_fd(fd.as!(Int32))
+    unsafe { ptr_write(out_err, 0) }
+    1
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
+    // SYS_getrandom(buf, buflen, 0): x86_64=318, aarch64=278
+    let nr_getrandom = linux_sys_nr(318, 278)
+    var got = 0
+    while got < n {
+        let r = linux_syscall3(nr_getrandom, (dst.as(Int)) + got, n - got, 0)
+        if r > 0 {
+            got += r
+        } else if r < 0 && pal_errno() == 4i32 {
+            continue
+        } else if r < 0 && pal_errno() == 38i32 {
+            // ENOSYS: fall back to `/dev/urandom` via SYS_openat
+            var path = LinuxPath16 { w0 = 7021803615734293551, w1 = 1836016750 }
+            return linux_read_urandom_into(mut_ptr_of(path).as(Ptr[UInt8]), dst, n, got, out_err)
+        } else {
+            let e = if r < 0 { pal_errno().as(Int) } else { 5 }
+            unsafe { ptr_write(out_err, e) }
+            return 0
+        }
+    }
+    unsafe { ptr_write(out_err, 0) }
+    1
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_read_proc_cmdline(path Ptr[UInt8]) Int {
+    let fd = linux_syscall4(linux_sys_nr(257, 56), -100, path.as(Int), 0, 0)
+    if fd < 0 { return 0 }
+    var cap = 1024
+    var total = 0
+    var buf = unsafe { malloc(cap.as(USize)) }
+    if (buf.as(Int)) == 0 {
+        discard pal_close_fd(fd.as!(Int32))
+        return 0
+    }
+    while true {
+        let r = unsafe { read(fd.as!(Int32), (buf.as(Int) + total).as(MutPtr[CVoid]), (cap - total).as!(USize)).as(Int) }
+        if r > 0 {
+            total += r
+            if total >= cap {
+                let next_cap = cap * 2
+                let nb = unsafe { realloc(buf, next_cap.as!(USize)) }
+                if (nb.as(Int)) == 0 {
+                    unsafe { free(buf) }
+                    discard pal_close_fd(fd.as!(Int32))
+                    return 0
+                }
+                buf = nb
+                cap = next_cap
+            }
+        } else if r < 0 && pal_errno() == 4i32 {
+            continue
+        } else {
+            break
+        }
+    }
+    discard pal_close_fd(fd.as!(Int32))
+    if total <= 0 {
+        unsafe { free(buf) }
+        return 0
+    }
+    var count = 0
+    var i = 0
+    while i < total {
+        if unsafe { ptr_read((buf.as(Int) + i).as(Ptr[UInt8])) } == 0u8 {
+            count += 1
+        }
+        i += 1
+    }
+    if unsafe { ptr_read((buf.as(Int) + total - 1).as(Ptr[UInt8])) } != 0u8 {
+        count += 1
+    }
+    let list_cap = if count > 0 { count } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, count.as!(ISize), list_cap) }.raw()
+    if list == 0 {
+        unsafe { free(buf) }
+        return 0
+    }
+    unsafe { ptr_write((list + 32).as(MutPtr[Int]), -1) }
+    var pos = 0
+    var idx = 0
+    while pos < total && idx < count {
+        var end = pos
+        while end < total && unsafe { ptr_read((buf.as(Int) + end).as(Ptr[UInt8])) } != 0u8 {
+            end += 1
+        }
+        let item = unsafe { taut_text_new(PalAddr.from(buf.as(Int) + pos), (end - pos).as!(ISize)) }.raw()
+        unsafe { ptr_write((list + 40 + idx * 8).as(MutPtr[Int]), item) }
+        idx += 1
+        pos = end + 1
+    }
+    unsafe { free(buf) }
+    list
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_args_fallback(out_argc MutPtr[Int], out_argv MutPtr[Int]) Int {
+    discard out_argc
+    discard out_argv
+    // "/proc/self/cmdline\0" packed LE
+    var path = LinuxPath24 { w0 = 7310238724270485551, w1 = 7596557092445447788, w2 = 25966 }
+    linux_read_proc_cmdline(mut_ptr_of(path).as(Ptr[UInt8]))
+}

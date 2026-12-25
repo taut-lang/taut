@@ -900,8 +900,8 @@
   - **Gate C3 (Pure-Taut Verification & Physical Extraction)**: Pure-Taut verifier (`packages/taut-compiler/verify/`) is wired end-to-end to `packages/taut-kernel/`, `taut-lean`, and official Lean 4.36.0 (`verify-proofs --solver kernel|taut-lean|lean4`), and frozen `crates/` is physically extracted to `taut-lang/taut-stage0`.
 
 ### D-80 · Formal Law-Carrying Typeclasses, `ISize`/`USize` Completeness & Unified Generic Refinements
-- **Zero Grammar / Keyword Changes (`D-01`, `D-78`) & Pure-Taut Implementation (`D-79`)**:
-  - Adds zero lexer hard keywords, zero grammar extensions, and zero default type parameters on `alias`.
+- **Zero New Lexer Keywords (`D-01`, `D-78`) & Pure-Taut Implementation (`D-79`)**:
+  - Adds zero lexer hard keywords; `std/prelude` refinement aliases (`NonNegative[T]`, `Positive[T]`, `NonZero[T]`, `Finite[T]`, `UnitInterval[T]`) take an explicit type argument `[T]` without default type parameters on those prelude aliases (general generic declarations support default type/const parameters under `D-87`).
   - All core typeclasses and primitive implementations are defined in Pure Taut (`std/prelude/prelude.taut`, `std/core/ops.taut`, `std/core/types.taut`) with zero hardcoded compiler trait whitelists for primitive types.
 - **Sound `PartialEq`/`Eq` & `PartialOrd`/`Ord` Separation (IEEE-754 `NaN` Soundness)**:
   - `pub trait PartialEq { pure fn eq(self, other Self) Bool; pure fn ne(self, other Self) Bool { !self.eq(other) } }` governs `==`/`!=` without assuming reflexivity.
@@ -912,7 +912,7 @@
 - **Complete Algebraic, Systems & `ISize`/`USize` Primitive Hierarchy**:
   - Canonical prelude traits: `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Zero`, `One`, `Bounded: PartialOrd`, `Numeric: PartialEq + PartialOrd + Zero + One + Add + Sub + Mul + Div`, `Signed: Numeric + Neg`, `Integer: Numeric + Eq + Ord + Rem + Bounded`, `SignedInt: Integer + Signed`, `UnsignedInt: Integer`, `Floating: Signed + PartialOrd`, `Bitwise` (including target-width `shift_mask() Int`), `Pod`, `Error: Display`, alongside `Display`, `Hash`, `Default`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `MatMul`, `Neg`, `Index`, `IndexMut`, `From[T]`, `TryFrom[T]`, `Drop`, and `StateMachine`.
   - All 12 integer primitives (`Int`, `Int8`, `Int16`, `Int32`, `Int64`, `ISize`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) and all 3 IEEE-754 float primitives (`Float`, `Float32`, `Float64`) receive complete `comptime`-generated trait implementations in `std/core/ops.taut`; `ISize` and `USize` `Bounded` bounds (`min_value`, `max_value`) and `Bitwise` shift masks (`shift_mask`, `shl`, `shr`) adapt to the active target pointer width (`32`-bit for Wasm32/Cortex-M/ARM32 vs `64`-bit), isolated in all verification cache keys.
-- **Unified Parameterized Generic Refinement Aliases (Zero Default Type Parameters)**:
+- **Unified Parameterized Generic Refinement Aliases (Explicit `[T]` Argument)**:
   - `std/prelude/prelude.taut` (re-exported by `std/core/types.taut`) defines the sole unified refinement aliases:
     - `pub alias NonNegative[T PartialOrd + Zero] = T where self >= 0`
     - `pub alias Positive[T PartialOrd + Zero] = T where self > 0`
@@ -972,7 +972,7 @@
 - **Tracked Post-Cutover Language & Representation Backlog (Single Ledger in `docs/roadmap-tracker.md`)**:
   - User-approved language and runtime upgrades deferred by `D-78`/`D-79` freeze are explicitly tracked to completion in `docs/roadmap-tracker.md` rather than lost in transient threads:
     1. `Wrapping[T]` modular arithmetic wrapper record in `std/core` (complementing landed `wrapping { ... }`, `wrapping_*`, and `.wrapping_as(T)`).
-    2. Keyword-only `*` parameter separator and strict all-named positional call mode (post-C1 Pure-Taut surface evolution).
+    2. Strict all-named positional call opt-in mode (bare `, *,` keyword-only separator & unified parameter binding landed under `D-87`).
     3. 4-item `dyn Trait` representation upgrade (inline small-object optimization / fat-pointer / devirtualization / zero-RC non-escaping dispatch).
     4. 5-tier allocation hierarchy completion (stack/inline `[T; N]`, `Span[T]`, `ScratchArena` B+C landed; completing formal escape-driven stack/inline promotion and slab/pool allocators).
     5. Formalized closure capability tiers (zero-heap non-escaping closures, `inout` capture & single-shot HOF proofs, full `[effect E]` propagation).
@@ -1019,3 +1019,34 @@
   - `Wrapping[T]` (`+`, `-`, `*`, unary `-`, bitwise, shifts, rotates), `Saturating[T]` (`+`, `-`, `*`, signed unary `-`), and `ModInt[P]` (`+`, `-`, `*`, unary `-`) emit zero overflow proof obligations (`@verify.checkfree` clean), seed exact range invariants (`[T.min_value(), T.max_value()]` and `[0, P - 1]`) in L0/L1, and erase completely in MIR/KBC to unboxed scalar machine integers with zero heap allocations, zero RC, and zero `.ovf.` overflow traps.
   - Lexical `wrapping { ... }` blocks remain parsed for `v0.8.0` Stage-0 bootstrap compatibility and emit non-fatal deprecation warning **`W0460`** (suppressible via `@allow(legacy_wrapping_block)`), targeting hard **`E0460`** retirement in `v0.9.0`.
   - Algebraic ring, saturating clamp, and prime-field inverse laws are machine-checked with `0 sorry` in [`proofs/lean4/AlgebraicNumsMetatheory.lean`](../proofs/lean4/AlgebraicNumsMetatheory.lean).
+
+### D-87 · Unified Parameter Binding, Defaults & Bare `*` Keyword-Only Separator (`ParamSpec + ArgList -> BindingPlan`)
+- **Zero New Lexer Hard Keywords (`D-01` Locked at 35) & Single Shared Engine (`syntax/param_bind.taut`)**:
+  - Function calls (`(...)`) and generic instantiations (`[...]`) in both type position (`Matrix[3, 4, DType = Float16]`) and expression position (`f[DType = Float16](...)`) share one structured AST representation (`GenericParamNode`, `GenericArgNode`, `ParamNode`) and one canonical binding engine (`CallParamBinder.bind`: `ParamSpec + ArgSpec -> BindingPlan`).
+  - `is_variadic: Bool` (`...Shape Int`, `...Ts`, `...effect Es`, `...xs Int`) is orthogonal to `ParamKind` (`Value | Type | Const | Effect`).
+  - Bare `, *,` keyword-only separators work uniformly in both function parameter lists `(host Text, port Port, *, timeout_ms Int = 5000, mode OpenMode)` and generic parameter lists `[R Int, C Int, *, DType = Float32]` via shared `named_only: Bool`, enforcing at most one `*`, forbidding trailing empty `*` and redundant `*` after `...Pack` (`E0019`), permitting required keyword-only parameters without defaults, and rejecting positional passing into `named_only` parameters (`E0202`).
+- **Strict Left-to-Right Evaluation Order vs Formal Slot Mapping (`VerifiedHir.call_bindings`)**:
+  - Explicit call-site arguments evaluate strictly left-to-right in call-site order (`eval_order`), once each, preserving observable side effects (e.g. `f(b = mark(2), a = mark(1))` executes `mark(2)` before `mark(1)` and binds `a = 1, b = 2`), followed by omitted defaults in strict declaration order (`default_eval_order`), then passed by formal parameter slot (`slot_map`).
+  - `VerifiedHir.call_bindings` records `(eval_order, slot_map, default_eval_order, pack_slot, pack_indices)` keyed by `ExprId` (never `span.start`), consumed uniformly by L0 contract/frame checking, `@mem.borrows(param)` / `inout` overlap analysis, and MIR lowering while preserving writable `inout` places.
+- **Generic Inference vs Default Precedence & Exact Canonical Type Identity**:
+  - Type-position generic applications (`Matrix[3, 4]`) bind explicit args and apply declared defaults in declaration order; inferable generic function calls bind explicit generic arguments first, solve remaining parameters from value arguments and expected types second, and apply declared defaults last only to still-undetermined parameters (failing closed on inference conflicts, never masking a conflict with a default).
+  - Canonical generic type identity satisfies `Matrix[3, 4] == Matrix[3, 4, Float32] == Matrix[3, 4, DType = Float32]` and `Matrix[3, 4, Float16] == Matrix[3, 4, DType = Float16]`, strictly distinct across distinct type arguments (`Float32 != Float16 != BFloat16`); transparent generic `alias` declarations unfold to their canonical RHS type while nominal `type` declarations retain distinct identity.
+- **Dependent Default Scope, Non-Circular Declaration Proofs, Comptime Parity & `.taut.sig` Compatibility**:
+  - Dependent defaults (`b = a`) resolve `a` strictly to previously bound formal parameters and free names in the declaring module (never caller locals); `ComptimeEvaluator` evaluates omitted defaults (both trailing and named-arg gaps) in the same populated `callee_env`.
+  - Declaration-site verification rejects self-circular and forward-referencing defaults (`E0201`) and proves every default satisfies its parameter's refinement/`where`/narrow-width constraint under prior parameter constraints ONLY (zero self-seeding of the parameter's own constraints).
+  - Cross-module `.taut.sig` emission and parsing preserve parameter names, defaults, `is_variadic`, and `named_only`; `SigEmitter.check_compat` distinguishes breaking changes (`SevBreaking`: public param rename, tightening `named_only` `false -> true`, default removal, arity/variadic change), behavioral changes (`SevBehavioralChange`: default value change), and backwards-compatible changes (relaxing `named_only` `true -> false`, additive trailing defaulted params).
+
+### D-88 · File-Level `@file(...)`, `impl`-Block Attribute Propagation & `taut.toml` Directory Policy Gate
+- **Syntax & Scope (Zero New Lexer Hard Keywords; `D-01` Locked at 35)**:
+  - File-level attributes use `@file(...)` at the top of a `.taut` file strictly before `import` and any top-level declaration (supporting single-line grouping `@file(mem.no_heap, mem.no_cow, verify.checkfree)`, multi-line lists with arguments such as `mem.max_stack(4096)`, and multiple consecutive `@file(...)` directives). Placing `@file(...)` after `import`/declarations or attaching it to an item fails closed at parse time.
+  - `impl`-block attributes (`@mem.no_heap @mem.no_cow impl Type { ... }`) propagate to every method defined inside that `impl` block.
+- **Strict Monotonic Allowlist (Restriction-Only)**:
+  - `@file(...)` and `impl`-level propagation permit **only** monotonic restriction and lint attributes: `mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, and `deny(...)`.
+  - Safety-weakening, trust-assumption, ABI, or item-specific attributes (`unsafe`, `verify.trusted`, `verify.assume`, `ffi.export`, `verify.lean(...)`, `verify.model_check(...)`, `mem.fip`, `test`) are strictly forbidden in `@file(...)` and fail closed at check time.
+  - Inner function overrides are strictly monotonic: `@mem.max_stack(M)` on a function inside `@file(mem.max_stack(N))` MUST satisfy `M <= N`; silent opt-out from file-level `@file(mem.no_heap)` / `@file(mem.no_cow)` / `@file(verify.checkfree)` is forbidden.
+- **Ghost/Proof Isolation, Test Semantics & Single Canonical Expansion**:
+  - Zero-byte erased `ghost`, `proof`, and contract (`requires`/`ensures`/`invariant`/`assert ... by`) contexts remain unaffected by runtime `@file(mem.*)` restrictions; `@test` functions are NOT silently exempted.
+  - Effective per-function attributes are expanded in one canonical AST-to-HIR normalization pass so effect checking (`E0701`), CoW enforcement, `checkfree` (`E0622`), stack-budget auditing, proof receipts, LSP hover, and `D-70` `taut api check` observe identical effective attributes with zero duplication.
+- **Package / Directory Policy Enforcement Gate (`taut.toml`)**:
+  - `taut.toml` supports directory-scoped mandatory policy gates (`[[policy]]` with `paths = [...]` and `enforce = ["mem.no_heap", "mem.no_cow", "verify.checkfree", ...]`) operating in **enforcement mode** (never silent attribute injection): every `.taut` file matching `paths` MUST explicitly declare or satisfy the enforced attributes (via `@file(...)` or per-function attributes), failing closed at compile time if any file or function omits them.
+  - Under `A-06`, `@file(...)` and `[[policy]]` land in Pure-Taut `tautc` (`>= v0.8`) for immediate downstream adoption (`keel`, `taut-rt-core`, etc.), while `packages/taut-compiler/` itself adopts `@file(...)` only after a controlled rolling bootstrap seed upgrade.

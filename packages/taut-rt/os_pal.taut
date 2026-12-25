@@ -14,6 +14,7 @@ extern "C" fn fopen(path CStr, mode CStr) FileStreamPtr
 extern "C" fn fread(dst MutPtr[CVoid], elem_sz USize, count USize, fp FileStreamPtr) USize
 extern "C" fn fwrite(src Ptr[CVoid], elem_sz USize, count USize, fp FileStreamPtr) USize
 extern "C" fn fflush(fp FileStreamPtr) CInt
+extern "C" fn ferror(fp FileStreamPtr) CInt
 extern "C" fn fclose(fp FileStreamPtr) CInt
 extern "C" fn getchar() CInt
 extern "C" fn strerror(err CInt) CStr
@@ -551,7 +552,11 @@ pub fn rt_sys_fs_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int {
     if (dst.as(Int)) == 0 { return PalStatus.Err.code() }
     unsafe {
         let cap = if max_bytes > 16777216 { 16777216 } else { max_bytes }
-        fread(dst.as(MutPtr[CVoid]), 1usize, cap.as(USize), fp.as_file_stream()).as!(Int)
+        let got = fread(dst.as(MutPtr[CVoid]), 1usize, cap.as(USize), fp.as_file_stream()).as!(Int)
+        if got == 0 && ferror(fp.as_file_stream()) != 0i32 {
+            return PalStatus.Err.code()
+        }
+        got
     }
 }
 
@@ -564,7 +569,11 @@ pub fn rt_sys_fs_write_ptr(fd Int, src Ptr[UInt8], count Int) Int {
     if count == 0 { return 0 }
     if (src.as(Int)) == 0 { return PalStatus.Err.code() }
     unsafe {
-        fwrite(src.as(Ptr[CVoid]), 1usize, count.as(USize), fp.as_file_stream()).as!(Int)
+        let wrote = fwrite(src.as(Ptr[CVoid]), 1usize, count.as(USize), fp.as_file_stream()).as!(Int)
+        if wrote == 0 && ferror(fp.as_file_stream()) != 0i32 {
+            return PalStatus.Err.code()
+        }
+        wrote
     }
 }
 
@@ -1382,62 +1391,4 @@ pub fn rt_sys_fs_remove_dir_all(path Int) Int {
     }
     let rm = rt_sys_fs_unlinkat(-100, path, 2)
     if rm == 0 && all_ok != 0 { 1 } else { 0 }
-}
-
-// =========================================================================
-// D-74 Wave 3: Pure-Taut OS CSPRNG (`taut_sys_random_bytes`) & Safe Host CLI `argv` (`taut_sys_args`)
-// =========================================================================
-
-@mem.no_heap
-@ffi.export("taut_sys_random_bytes")
-pub fn rt_sys_random_bytes(n Int) Int {
-    if n <= 0 || n > 67108864 {
-        unsafe { tls_fs_last_errno = if n == 0 { 0 } else { 22 } }
-        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1) }.raw()
-    }
-    let w = (n + 7) / 8
-    let words = if w < 1 { 1 } else { w }
-    let obj = unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, n.as!(ISize), words) }.raw()
-    if obj == 0 {
-        unsafe { tls_fs_last_errno = 12 } // ENOMEM
-        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1) }.raw()
-    }
-    var err = 0
-    let ok = pal_random_bytes((obj + TAUT_OBJ_DATA_OFF).as(MutPtr[UInt8]), n, mut_ptr_of(err))
-    if ok == 0 {
-        unsafe {
-            taut_rc_dec(PalObjPtr.from(obj))
-            tls_fs_last_errno = if err != 0 { err } else { 5 } // EIO
-            return taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1).raw()
-        }
-    }
-    unsafe { tls_fs_last_errno = 0 }
-    obj
-}
-
-@mem.no_heap
-@ffi.export("taut_sys_args")
-pub fn rt_sys_args() Int {
-    var argc = unsafe { taut_rt_saved_argc_abi() }
-    var argv = unsafe { taut_rt_saved_argv_abi() }.raw()
-    if argc <= 0 || argv == 0 {
-        let fb = pal_args_fallback(mut_ptr_of(argc), mut_ptr_of(argv))
-        if fb != 0 { return fb }
-    }
-    if argc <= 0 || argv == 0 { return rt_empty_list_rc_raw() }
-    let list = unsafe { taut_rc_alloc_raw_abi(4, argc.as!(ISize), argc) }.raw()
-    if list == 0 { return 0 }
-    unsafe { ptr_write((list + 32).as(MutPtr[Int]), -1) }
-    var i = 0
-    while i < argc {
-        let s_ptr = unsafe { ptr_read((argv + i * 8).as(Ptr[Int])) }
-        let item = if s_ptr != 0 {
-            unsafe { taut_text_new(PalAddr.from(s_ptr), strlen(s_ptr.as(CStr)).as!(ISize)) }.raw()
-        } else {
-            rt_empty_text_raw()
-        }
-        unsafe { ptr_write((list + TAUT_OBJ_DATA_OFF + i * 8).as(MutPtr[Int]), item) }
-        i += 1
-    }
-    list
 }

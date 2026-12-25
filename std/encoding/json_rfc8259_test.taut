@@ -1,0 +1,85 @@
+// Regression tests for strict RFC 8259 JSON parsing & exact IEEE-754 double serialization.
+import std.encoding.json as json
+
+@test
+fn json_exact_ieee754_float_roundtrip() {
+    let cases List[Text] = [
+        "0.30000000000000004",
+        "1.0000000000000002",
+        "0.058324808288595716",
+        "439.22315865269354",
+        "6378140032349.415",
+        "3.25e-7",
+        "-2.5e-5",
+        "5e-324",
+        "2.2250738585072014e-308",
+        "1.7976931348623157e+308",
+        "-0.0",
+        "0.0",
+    ]
+    var i = 0
+    while i < len(cases) {
+        let s = cases[i]
+        match json.JsonValue.parse(s) {
+            Ok(v) => {
+                match v {
+                    json.JFloat(orig) => {
+                        let out = v.stringify()
+                        match json.JsonValue.parse(out) {
+                            Ok(v2) => {
+                                match v2 {
+                                    json.JFloat(rt) => {
+                                        assert f64_to_bits(orig) == f64_to_bits(rt)
+                                    }
+                                    _ => { assert false }
+                                }
+                            }
+                            Err(_) => { assert false }
+                        }
+                    }
+                    _ => { assert false }
+                }
+            }
+            Err(_) => { assert false }
+        }
+        i += 1
+    }
+}
+
+@test
+fn json_rfc8259_strict_rejection_and_depth_limit() {
+    let bad List[Text] = [
+        "[01]",
+        "[-012]",
+        "[\"\\a\"]",
+        "[\"\\x00\"]",
+        "[\"\\u00A\"]",
+        "[\"\\uqqqq\"]",
+        "[\"new\nline\"]",
+        "[\"\t\"]",
+        "[1e9999]",
+    ]
+    var i = 0
+    while i < len(bad) {
+        match json.JsonValue.parse(bad[i]) {
+            Ok(_) => { assert false }
+            Err(_) => {}
+        }
+        i += 1
+    }
+    // Deep nesting beyond JSON_MAX_DEPTH (512) must fail closed without stack overflow
+    var deep = ""
+    var d = 0
+    while d < 600 {
+        deep = deep ++ "["
+        d += 1
+    }
+    match json.JsonValue.parse(deep) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+    // JsonEntry OOP accessors
+    let e = json.JsonEntry.new("k", json.JInt(42))
+    assert e.entry_key() == "k"
+    assert e.entry_val().as_int() == Some(42)
+}

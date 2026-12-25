@@ -28,6 +28,8 @@ pub enum ObligationKind {
     Safety    = 3
     Theorem   = 4
     Frame     = 5
+    Where     = 6
+    Law       = 7
 }
 
 impl ObligationKind {
@@ -39,6 +41,8 @@ impl ObligationKind {
             "safety" => Some(ObligationKind.Safety)
             "theorem" => Some(ObligationKind.Theorem)
             "frame" => Some(ObligationKind.Frame)
+            "where" => Some(ObligationKind.Where)
+            "law" => Some(ObligationKind.Law)
             _ => None
         }
     }
@@ -52,6 +56,8 @@ impl ObligationKind {
             ObligationKind.Safety => "safety"
             ObligationKind.Theorem => "theorem"
             ObligationKind.Frame => "frame"
+            ObligationKind.Where => "where"
+            ObligationKind.Law => "law"
         }
     }
 }
@@ -259,6 +265,10 @@ pub pure fn classify_three_surface_verdict(
     SurfaceAdequacyVerdict.Adequate
 }
 
+pure fn is_disallowed_surface_axiom(ax Text) Bool {
+    ax.match("sorryAx" | "sorry" | "admit" | "Taut.CertifiedOmega" | "unsafe" | "implemented_by" | "native_decide")
+}
+
 // =========================================================================
 // 3. Canonical Serializer (`ReceiptSurfacesCanon`)
 // =========================================================================
@@ -295,6 +305,30 @@ impl ReceiptSurfacesCanon {
         b.push_int(fail.raw())
         serde_push_key(b, "unproved_obligations", false)
         b.push_int(unp.raw())
+        match sa.get("checker_backends") {
+            Some(_) => {
+                let cbs = canon_req_str_list(sa, "checker_backends")?
+                serde_push_key(b, "checker_backends", false)
+                serde_push_str_list(b, cbs)
+            }
+            None => {}
+        }
+        match sa.get("axioms") {
+            Some(_) => {
+                let axs = canon_req_str_list(sa, "axioms")?
+                serde_push_key(b, "axioms", false)
+                serde_push_str_list(b, axs)
+            }
+            None => {}
+        }
+        match sa.get("zero_sorry") {
+            Some(_) => {
+                let zs = canon_req_bool(sa, "zero_sorry")?
+                serde_push_key(b, "zero_sorry", false)
+                serde_push_bool(b, zs)
+            }
+            None => {}
+        }
         b.push_byte(125)
         Ok(true)
     }
@@ -354,6 +388,22 @@ impl ReceiptSurfacesCanon {
             serde_push_bool(b, acc)
             serde_push_key(b, "lock_verified", false)
             serde_push_bool(b, lver)
+            match o.get("program_unit") {
+                Some(_) => {
+                    let pu = canon_req_str(o, "program_unit")?
+                    serde_push_key(b, "program_unit", false)
+                    serde_push_str(b, pu)
+                }
+                None => {}
+            }
+            match o.get("spec_text") {
+                Some(_) => {
+                    let stx = canon_req_str(o, "spec_text")?
+                    serde_push_key(b, "spec_text", false)
+                    serde_push_str(b, stx)
+                }
+                None => {}
+            }
             b.push_byte(125)
             i = step_inc(i)
         }
@@ -572,6 +622,14 @@ impl ReceiptSurfacesCanon {
             discard ReceiptSurfacesCanon.push_mutation_audit(b, ma_v)?
             serde_push_key(b, "unknown_gaps", false)
             serde_push_str_list(b, gaps)
+            match t.get("missing_properties") {
+                Some(_) => {
+                    let mps = canon_req_str_list(t, "missing_properties")?
+                    serde_push_key(b, "missing_properties", false)
+                    serde_push_str_list(b, mps)
+                }
+                None => {}
+            }
             b.push_byte(125)
             i = step_inc(i)
         }
@@ -635,6 +693,21 @@ pure fn find_spec_surface_digests(root json.JsonValue, sym Text) Option[(Text, T
 const THREE_SURFACE_COUNT_MAX Int = 4611686018427387903
 
 impl ThreeSurfaceAuditor {
+    /// Permits pure Unit-return functions with zero obligations (`NoObligations`) and zero verifier
+    /// failures to classify honestly as `NonApplicable` (NEVER `Adequate`, NEVER falsely rejected).
+    pub pure fn allow_unit_no_obligations(
+        sa_verdict CoverageVerdict,
+        sa_failed Int,
+        sa_unproved Int,
+        all_na Bool
+    ) Bool
+        ensures result == (sa_verdict.tag() == CoverageVerdict.NoObligations.tag()
+        && sa_failed == 0 && sa_unproved == 0 && all_na)
+    {
+        sa_verdict.tag() == CoverageVerdict.NoObligations.tag()
+            && sa_failed == 0 && sa_unproved == 0 && all_na
+    }
+
     /// Fail-closed semantic & cross-binding verification of the `surfaces` section:
     ///   - Surface A: canonical layers, exact non-vacuous `verdict`/`all_green` vs counts
     ///   - Surface B: non-empty per-obligation bindings, unique IDs, valid `obligation_kind`,
@@ -727,6 +800,45 @@ impl ThreeSurfaceAuditor {
             && sa_exp > 0 && sa_acc >= sa_exp && sa_fail == 0 && sa_unp == 0 && layers.len() > 0
         if sa_all_green != expected_green {
             return CheckResult.tampered("`surface_a.all_green` contradicts verifier acceptance state")
+        }
+        match sa.get("checker_backends") {
+            Some(cb_v) => {
+                match parse_nonblank_text_list(cb_v, "surface_a.checker_backends", false) {
+                    Ok(_) => {}
+                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                }
+            }
+            None => {}
+        }
+        match sa.get("axioms") {
+            Some(ax_v) => {
+                let axs = match parse_nonblank_text_list(ax_v, "surface_a.axioms", false) {
+                    Ok(xs) => xs
+                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                }
+                var axi = 0
+                while axi < axs.len()
+                    invariant axi >= 0
+                {
+                    if sa_all_green && is_disallowed_surface_axiom(axs[axi]) {
+                        return CheckResult.tampered("disallowed axiom `" ++ axs[axi] ++ "` under `surface_a.all_green=true`")
+                    }
+                    axi = step_inc(axi)
+                }
+            }
+            None => {}
+        }
+        match sa.get("zero_sorry") {
+            Some(zs_v) => {
+                let zs = zs_v.as_bool() ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`surface_a.zero_sorry` must be a boolean"
+                )
+                if sa_all_green && !zs {
+                    return CheckResult.tampered("`surface_a.zero_sorry=false` contradicts `all_green=true`")
+                }
+            }
+            None => {}
         }
 
         // --- Surface B: Per-Obligation Spec Binding ---
@@ -841,6 +953,22 @@ impl ThreeSurfaceAuditor {
                     "`surface_b` obligation `" ++ oid ++ "` `spec_cone_sha256` does not match `spec_surface` for `" ++ sym ++ "`"
                 )
             }
+            match o.get("program_unit") {
+                Some(pu_v) => {
+                    if pu_v.as_str().is_none() {
+                        return CheckResult.rejected(InvalidFormat, "`surface_b` `program_unit` must be string")
+                    }
+                }
+                None => {}
+            }
+            match o.get("spec_text") {
+                Some(st_v) => {
+                    if st_v.as_str().is_none() {
+                        return CheckResult.rejected(InvalidFormat, "`surface_b` `spec_text` must be string")
+                    }
+                }
+                None => {}
+            }
             oi = step_inc(oi)
         }
         if sb_all_bound != all_obls_valid {
@@ -920,6 +1048,7 @@ impl ThreeSurfaceAuditor {
             var t_unknown_reqs = 0
             var t_proven = 0
             var t_has_na_req = false
+            var gap_req_names List[Text] = []
             var ri = 0
             while ri < reqs.len()
                 invariant ri >= 0 && t_missing_cex >= 0 && t_unknown_reqs >= 0 && t_proven >= 0
@@ -932,7 +1061,6 @@ impl ThreeSurfaceAuditor {
                     Ok(s) => s
                     Err(e) => { return CheckResult.rejected(e.code, e.detail) }
                 }
-                discard rname
                 let rs_raw = match get_req_nonblank_str(r, "status", "`independent_requirements`") {
                     Ok(s) => s
                     Err(e) => { return CheckResult.rejected(e.code, e.detail) }
@@ -945,6 +1073,9 @@ impl ThreeSurfaceAuditor {
                     RequirementStatus.ProvenBySpec => { t_proven = step_inc(t_proven) }
                     RequirementStatus.MissingFromSpec | RequirementStatus.CounterexampleFound => {
                         t_missing_cex = step_inc(t_missing_cex)
+                        if !text_list_contains(gap_req_names, rname) {
+                            gap_req_names.push(rname)
+                        }
                     }
                     RequirementStatus.Unknown => { t_unknown_reqs = step_inc(t_unknown_reqs) }
                     RequirementStatus.TautologyExempt => {}
@@ -1027,18 +1158,46 @@ impl ThreeSurfaceAuditor {
             if neg_len < 0 || pos_len < 0 || gaps_len < 0 {
                 return CheckResult.tampered("negative witness or gap count")
             }
+            var mp_len = 0
+            match t.get("missing_properties") {
+                Some(mp_v) => {
+                    let mps = match parse_nonblank_text_list(mp_v, "missing_properties", false) {
+                        Ok(xs) => xs
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                    }
+                    var gki = 0
+                    while gki < gap_req_names.len()
+                        invariant gki >= 0
+                    {
+                        if !text_list_contains(mps, gap_req_names[gki]) {
+                            return CheckResult.tampered(
+                                "`missing_properties` on `" ++ sym ++ "` omits failing requirement `" ++ gap_req_names[gki] ++ "`"
+                            )
+                        }
+                        gki = step_inc(gki)
+                    }
+                    mp_len = mps.len()
+                }
+                None => {}
+            }
+            if mp_len < 0 {
+                return CheckResult.tampered("negative `missing_properties` length")
+            }
+            let eff_missing_cex = if mp_len > t_missing_cex { mp_len } else { t_missing_cex }
 
-            let t_na = t_has_na_req && t_proven == 0 && t_missing_cex == 0 && t_unknown_reqs == 0
-            if taut_ex && (t_missing_cex > 0 || ma_sur > 0 || neg_len > 0) {
+            let t_na = t_has_na_req && t_proven == 0 && eff_missing_cex == 0 && t_unknown_reqs == 0
+            if taut_ex && (eff_missing_cex > 0 || ma_sur > 0 || neg_len > 0) {
                 return CheckResult.tampered("`tautology_exempt=true` contradicts missing requirements or negative witnesses on `" ++ sym ++ "`")
             }
+            let sa_t_eff = sa_all_green
+                || ThreeSurfaceAuditor.allow_unit_no_obligations(sa_verdict, sa_fail, sa_unp, t_na)
             let exp_tv = classify_three_surface_verdict(
-                sa_all_green,
+                sa_t_eff,
                 sb_all_bound,
                 sc_audited,
                 taut_ex,
                 t_na,
-                t_missing_cex,
+                eff_missing_cex,
                 t_unknown_reqs,
                 ma_sur,
                 neg_len,
@@ -1054,10 +1213,10 @@ impl ThreeSurfaceAuditor {
             }
             if !taut_ex { all_targets_taut = false }
             if !t_na { all_targets_na = false }
-            if agg_missing_cex > THREE_SURFACE_COUNT_MAX || t_missing_cex > THREE_SURFACE_COUNT_MAX {
+            if agg_missing_cex > THREE_SURFACE_COUNT_MAX || eff_missing_cex > THREE_SURFACE_COUNT_MAX {
                 return CheckResult.tampered("count overflow")
             }
-            agg_missing_cex = agg_missing_cex + t_missing_cex
+            agg_missing_cex = agg_missing_cex + eff_missing_cex
             if agg_unknown_reqs > THREE_SURFACE_COUNT_MAX || t_unknown_reqs > THREE_SURFACE_COUNT_MAX {
                 return CheckResult.tampered("count overflow")
             }
@@ -1085,8 +1244,10 @@ impl ThreeSurfaceAuditor {
             ti = step_inc(ti)
         }
 
+        let sa_all_eff = sa_all_green
+            || ThreeSurfaceAuditor.allow_unit_no_obligations(sa_verdict, sa_fail, sa_unp, all_targets_na)
         let expected_overall = classify_three_surface_verdict(
-            sa_all_green,
+            sa_all_eff,
             sb_all_bound,
             sc_audited,
             all_targets_taut,

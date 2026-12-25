@@ -64,7 +64,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
         }
     }
     let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
-    assert len(comp_imps) == 122
+    assert len(comp_imps) == 128
 
     // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc` built by Stage-0)
     let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"

@@ -86,11 +86,7 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
             b.push_int(n)
         }
         JFloat(f) => {
-            let s = Text.from_float(f)
-            b.push(s)
-            if !s.contains(".") && !s.contains("e") && !s.contains("E") {
-                b.push(".0")
-            }
+            json_write_float(b, f)
         }
         JStr(s) => {
             b.push_byte(34)

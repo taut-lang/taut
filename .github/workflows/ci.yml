@@ -81,7 +81,7 @@ jobs:
             printf '%s\n' "$CHANGED" | grep -Eq "$1" && echo "true" || echo "false"
           }
 
-          COMPILER=$(match '^(packages/taut-(compiler|rt|rt-core|kernel)/|std/|api/|tests/|benchmarks/|scripts/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
+          COMPILER=$(match '^(packages/taut-(compiler|rt|rt-core|kernel)/|std/|api/|skills/|tests/|benchmarks/|scripts/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
           GPU_ROCM=$(match '^(packages/taut-gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
           APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|editors/|\.github/workflows/ci\.yml$)')
           MACOS_NATIVE=$(match '^(packages/(taut-compiler|taut-rt|taut-gpu|taut-wasm|taut-pkg|taut-desktop|taut-python|taut-polyglot|taut-evolve)/|tests/(gpu|targets)/|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
@@ -121,6 +121,7 @@ jobs:
           git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           python3 scripts/fetch_stage0.py --self-test
           python3 scripts/sync_site.py --check
+          python3 scripts/sync_skills.py --check
           python3 scripts/audit_hygiene.py
           ./target/release/taut api check
           for js in $(find site -name '*.js' | sort); do
@@ -294,6 +295,8 @@ jobs:
           set -euo pipefail
           ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
           "$RUNNER_TEMP/tautc" --self-test
+          "$RUNNER_TEMP/tautc" skill --verify-examples
+          ./target/release/taut test --backend kova packages/taut-compiler/driver/skill_cmd_test.taut
           TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc" \
             ./target/release/taut test --backend kova packages/taut-compiler/driver/driver_test.taut
 
@@ -385,7 +388,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       TAUT_KOVA_JOBS: "4"
     steps:

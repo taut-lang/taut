@@ -1,0 +1,821 @@
+// Taut Standard Library — Layer 2: std/encoding/json/f64_fmt.taut
+// Zero-allocation Grisu3 + exact base-2^30 Dragon4 fallback for shortest exact
+// IEEE-754 binary64 decimal serialization (`pure`, zero C FFI, bit-exact round-trip).
+
+import std.text as builder
+
+@inline
+pure fn grisu_pow10_sig(idx Int) UInt64 {
+    match idx {
+        0 => 18054884314459144840u64
+        1 => 13451937075301367670u64
+        2 => 10022474136428063862u64
+        3 => 14934650266808366570u64
+        4 => 11127181549972568877u64
+        5 => 16580792590934885855u64
+        6 => 12353653155963782858u64
+        7 => 18408377700990114895u64
+        8 => 13715310171984221708u64
+        9 => 10218702384817765436u64
+        10 => 15227053142812498563u64
+        11 => 11345038669416679861u64
+        12 => 16905424996341287883u64
+        13 => 12595523146049147757u64
+        14 => 9384396036005875287u64
+        15 => 13983839803942852151u64
+        16 => 10418772551374772303u64
+        17 => 15525180923007089351u64
+        18 => 11567161174868858868u64
+        19 => 17236413322193710309u64
+        20 => 12842128665889583758u64
+        21 => 9568131466127621947u64
+        22 => 14257626930069360058u64
+        23 => 10622759856335341974u64
+        24 => 15829145694278690180u64
+        25 => 11793632577567316726u64
+        26 => 17573882009934360870u64
+        27 => 13093562431584567480u64
+        28 => 9755464219737475723u64
+        29 => 14536774485912137811u64
+        30 => 10830740992659433045u64
+        31 => 16139061738043178685u64
+        32 => 12024538023802026127u64
+        33 => 17917957937422433684u64
+        34 => 13349918974505688015u64
+        35 => 9946464728195732843u64
+        36 => 14821387422376473014u64
+        37 => 11042794154864902060u64
+        38 => 16455045573212060422u64
+        39 => 12259964326927110867u64
+        40 => 18268770466636286478u64
+        41 => 13611294676837538539u64
+        42 => 10141204801825835212u64
+        43 => 15111572745182864684u64
+        44 => 11258999068426240000u64
+        45 => 16777216000000000000u64
+        46 => 12500000000000000000u64
+        47 => 9313225746154785156u64
+        48 => 13877787807814456755u64
+        49 => 10339757656912845936u64
+        50 => 15407439555097886824u64
+        51 => 11479437019748901445u64
+        52 => 17105694144590052135u64
+        53 => 12744735289059618216u64
+        54 => 9495567745759798747u64
+        55 => 14149498560666738074u64
+        56 => 10542197943230523224u64
+        57 => 15709099088952724970u64
+        58 => 11704190886730495818u64
+        59 => 17440603504673385349u64
+        60 => 12994262207056124023u64
+        61 => 9681479787123295682u64
+        62 => 14426529090290212157u64
+        63 => 10748601772107342003u64
+        64 => 16016664761464807395u64
+        65 => 11933345169920330789u64
+        66 => 17782069995880619868u64
+        67 => 13248674568444952270u64
+        68 => 9871031767461413346u64
+        69 => 14708983551653345445u64
+        70 => 10959046745042015199u64
+        71 => 16330252207878254650u64
+        72 => 12166986024289022870u64
+        73 => 18130221999122236476u64
+        74 => 13508068024458167312u64
+        75 => 10064294952495520794u64
+        76 => 14996968138956309548u64
+        77 => 11173611982879273257u64
+        78 => 16649979327439178909u64
+        79 => 12405201291620119593u64
+        80 => 9242595204427927429u64
+        81 => 13772540099066387757u64
+        82 => 10261342003245940623u64
+        83 => 15290591125556738113u64
+        84 => 11392378155556871081u64
+        85 => 16975966327722178521u64
+        _ => 12648080533535911531u64
+    }
+}
+
+@inline
+pure fn grisu_pow10_bin_exp(idx Int) Int {
+    match idx {
+        0 => -1220
+        1 => -1193
+        2 => -1166
+        3 => -1140
+        4 => -1113
+        5 => -1087
+        6 => -1060
+        7 => -1034
+        8 => -1007
+        9 => -980
+        10 => -954
+        11 => -927
+        12 => -901
+        13 => -874
+        14 => -847
+        15 => -821
+        16 => -794
+        17 => -768
+        18 => -741
+        19 => -715
+        20 => -688
+        21 => -661
+        22 => -635
+        23 => -608
+        24 => -582
+        25 => -555
+        26 => -529
+        27 => -502
+        28 => -475
+        29 => -449
+        30 => -422
+        31 => -396
+        32 => -369
+        33 => -343
+        34 => -316
+        35 => -289
+        36 => -263
+        37 => -236
+        38 => -210
+        39 => -183
+        40 => -157
+        41 => -130
+        42 => -103
+        43 => -77
+        44 => -50
+        45 => -24
+        46 => 3
+        47 => 30
+        48 => 56
+        49 => 83
+        50 => 109
+        51 => 136
+        52 => 162
+        53 => 189
+        54 => 216
+        55 => 242
+        56 => 269
+        57 => 295
+        58 => 322
+        59 => 348
+        60 => 375
+        61 => 402
+        62 => 428
+        63 => 455
+        64 => 481
+        65 => 508
+        66 => 534
+        67 => 561
+        68 => 588
+        69 => 614
+        70 => 641
+        71 => 667
+        72 => 694
+        73 => 720
+        74 => 747
+        75 => 774
+        76 => 800
+        77 => 827
+        78 => 853
+        79 => 880
+        80 => 907
+        81 => 933
+        82 => 960
+        83 => 986
+        84 => 1013
+        85 => 1039
+        _ => 1066
+    }
+}
+
+@inline
+pure fn diy_mul_f(af UInt64, bf UInt64) UInt64 {
+    let mask32 = 4294967295u64
+    let a_hi = af >> 32u64
+    let a_lo = af & mask32
+    let b_hi = bf >> 32u64
+    let b_lo = bf & mask32
+    let ac = a_hi.wrapping_mul(b_hi)
+    let bc = a_lo.wrapping_mul(b_hi)
+    let ad = a_hi.wrapping_mul(b_lo)
+    let bd = a_lo.wrapping_mul(b_lo)
+    let tmp = (bd >> 32u64)
+    .wrapping_add(ad & mask32)
+    .wrapping_add(bc & mask32)
+    .wrapping_add(2147483648u64)
+    ac.wrapping_add(ad >> 32u64).wrapping_add(bc >> 32u64).wrapping_add(tmp >> 32u64)
+}
+
+@inline
+pure fn grisu_cached_idx(bin_exp Int) Int {
+    let target = -124 - bin_exp
+    var lo = 0
+    var hi = 86
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if grisu_pow10_bin_exp(mid) < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pure fn grisu3_round_weed(
+    inout digits_val UInt64,
+    rest_in UInt64,
+    ten_kappa UInt64,
+    unit UInt64,
+    wp_w UInt64,
+    unsafe_interval UInt64
+) Bool {
+    if wp_w < unit {
+        return false
+    }
+    let small_dist = wp_w - unit
+    let big_dist = wp_w + unit
+    var rest = rest_in
+    while rest < small_dist && unsafe_interval >= rest && unsafe_interval - rest >= ten_kappa {
+        let next_rest = rest + ten_kappa
+        if next_rest < small_dist || small_dist - rest >= next_rest - small_dist {
+            if digits_val == 0u64 {
+                return false
+            }
+            digits_val -= 1u64
+            rest = next_rest
+        } else {
+            break
+        }
+    }
+    if rest < big_dist && unsafe_interval >= rest && unsafe_interval - rest >= ten_kappa {
+        let next_rest = rest + ten_kappa
+        if next_rest < big_dist || big_dist - rest > next_rest - big_dist {
+            return false
+        }
+    }
+    let u2 = unit.wrapping_mul(2u64)
+    let u4 = unit.wrapping_mul(4u64)
+    rest >= u2 && unsafe_interval >= u4 && rest <= unsafe_interval - u4
+}
+
+pure fn grisu3_try(
+    sig UInt64,
+    exp Int,
+    low_closer Bool,
+    inout out_digits UInt64,
+    inout out_len Int,
+    inout out_exp10 Int
+) Bool {
+    var p_f = (sig << 1u64) + 1u64
+    var p_e = exp - 1
+    let hi_bit = 9223372036854775808u64
+    while (p_f & hi_bit) == 0u64 {
+        p_f = p_f << 1u64
+        p_e -= 1
+    }
+    var m_f = if low_closer { (sig << 2u64) - 1u64 } else { (sig << 1u64) - 1u64 }
+    let m_e = if low_closer { exp - 2 } else { exp - 1 }
+    let m_sh = m_e - p_e
+    if m_sh < 0 || m_sh > 63 {
+        return false
+    }
+    m_f = m_f << m_sh.as(UInt64)
+    let w_sh = exp - p_e
+    if w_sh < 0 || w_sh > 63 {
+        return false
+    }
+    let w_f = sig << w_sh.as(UInt64)
+    let idx = grisu_cached_idx(p_e)
+    let cp_f = grisu_pow10_sig(idx)
+    let cp_e = grisu_pow10_bin_exp(idx)
+    let dec_exp = -348 + idx * 8
+    let sw_e = p_e + cp_e + 64
+    if sw_e < -60 || sw_e > -32 {
+        return false
+    }
+    let sw_f = diy_mul_f(w_f, cp_f)
+    let sm_f = diy_mul_f(m_f, cp_f)
+    let sp_f = diy_mul_f(p_f, cp_f)
+    if sm_f < 1u64 || sp_f >= 18446744073709551615u64 || sp_f + 1u64 <= sm_f - 1u64 {
+        return false
+    }
+    let too_low_f = sm_f - 1u64
+    let too_high_f = sp_f + 1u64
+    var unsafe_interval = too_high_f - too_low_f
+    if too_high_f < sw_f {
+        return false
+    }
+    let wp_w = too_high_f - sw_f
+    let neg_e = (-sw_e).as(UInt64)
+    let one_f = 1u64 << neg_e
+    let one_mask = one_f - 1u64
+    let int_u = too_high_f >> neg_e
+    if int_u > 4294967295u64 {
+        return false
+    }
+    var integrals = int_u.as(Int)
+    var fractionals = too_high_f & one_mask
+    var kappa = 10
+    var div = 1000000000
+    while kappa > 1 && integrals < div && div >= 10
+        invariant div >= 1
+    {
+        kappa -= 1
+        div = div / 10
+    }
+    var digits_val = 0u64
+    var digits_len = 0
+    var unit = 1u64
+    while kappa > 0 && div > 0
+        invariant integrals >= 0 && div >= 0
+    {
+        let d = integrals / div
+        if d < 0 {
+            return false
+        }
+        if d != 0 || digits_len > 0 {
+            digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d.as(UInt64))
+            digits_len += 1
+        }
+        integrals = integrals - d * div
+        kappa -= 1
+        if integrals < 0 {
+            return false
+        }
+        let rest = (integrals.as(UInt64) << neg_e).wrapping_add(fractionals)
+        if rest < unsafe_interval {
+            if digits_len == 0 {
+                return false
+            }
+            let ok = grisu3_round_weed(
+                digits_val,
+                rest,
+                div.as(UInt64) << neg_e,
+                unit,
+                wp_w,
+                unsafe_interval
+            )
+            if ok {
+                out_digits = digits_val
+                out_len = digits_len
+                out_exp10 = kappa - dec_exp
+            }
+            return ok
+        }
+        div = div / 10
+    }
+    var guard = 0
+    while guard < 24 {
+        guard += 1
+        fractionals = fractionals.wrapping_mul(10u64)
+        unit = unit.wrapping_mul(10u64)
+        unsafe_interval = unsafe_interval.wrapping_mul(10u64)
+        let d_u = fractionals >> neg_e
+        if d_u > 9u64 {
+            return false
+        }
+        if d_u != 0u64 || digits_len > 0 {
+            digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d_u)
+            digits_len += 1
+        }
+        fractionals = fractionals & one_mask
+        kappa -= 1
+        if fractionals < unsafe_interval {
+            if digits_len == 0 {
+                return false
+            }
+            let ok = grisu3_round_weed(
+                digits_val,
+                fractionals,
+                one_f,
+                unit,
+                wp_w.wrapping_mul(unit),
+                unsafe_interval
+            )
+            if ok {
+                out_digits = digits_val
+                out_len = digits_len
+                out_exp10 = kappa - dec_exp
+            }
+            return ok
+        }
+    }
+    false
+}
+
+// =========================================================================
+// Exact Base-2^30 Big-Integer Dragon4 Fallback (~0.5% boundary doubles)
+// =========================================================================
+
+const BI_BASE Int = 1073741824
+const BI_MASK Int = 1073741823
+
+pure fn bi_trim(inout a List[Int]) {
+    while a.len() > 1 && a[a.len() - 1] == 0 {
+        discard a.pop()
+    }
+}
+
+pure fn bi_from_u64(v UInt64) List[Int] {
+    var out List[Int] = []
+    out.push((v & 1073741823u64).as(Int))
+    let m = v >> 30u64
+    if m > 0u64 {
+        out.push((m & 1073741823u64).as(Int))
+        let h = m >> 30u64
+        if h > 0u64 {
+            out.push(h.as(Int))
+        }
+    }
+    out
+}
+
+pure fn bi_shl(a List[Int], bits Int) List[Int] {
+    if bits <= 0 {
+        return a
+    }
+    let word_shift = bits / 30
+    let bit_shift = bits % 30
+    var out List[Int] = []
+    var w = 0
+    while w < word_shift {
+        out.push(0)
+        w += 1
+    }
+    var carry = 0
+    let n = a.len()
+    var i = 0
+    while i < n {
+        let cur = a[i]
+        let lo = ((cur << bit_shift) & BI_MASK) | carry
+        out.push(lo)
+        carry = if bit_shift == 0 { 0 } else { cur >> (30 - bit_shift) }
+        i += 1
+    }
+    if carry > 0 {
+        out.push(carry)
+    }
+    out
+}
+
+pure fn bi_mul_small(inout a List[Int], m Int) {
+    var carry = 0
+    let n = a.len()
+    var i = 0
+    while i < n {
+        let prod = a[i] * m + carry
+        a[i] = prod & BI_MASK
+        carry = prod >> 30
+        i += 1
+    }
+    while carry > 0 {
+        a.push(carry & BI_MASK)
+        carry = carry >> 30
+    }
+}
+
+pure fn bi_mul_pow10(inout a List[Int], p_in Int) {
+    var p = p_in
+    while p >= 9 {
+        bi_mul_small(a, 1000000000)
+        p -= 9
+    }
+    while p > 0 {
+        bi_mul_small(a, 10)
+        p -= 1
+    }
+}
+
+pure fn bi_add(a List[Int], b List[Int]) List[Int] {
+    let na = a.len()
+    let nb = b.len()
+    let n = if na > nb { na } else { nb }
+    var out List[Int] = []
+    var carry = 0
+    var i = 0
+    while i < n {
+        let av = if i < na { a[i] } else { 0 }
+        let bv = if i < nb { b[i] } else { 0 }
+        let sum = av + bv + carry
+        out.push(sum & BI_MASK)
+        carry = sum >> 30
+        i += 1
+    }
+    if carry > 0 {
+        out.push(carry)
+    }
+    out
+}
+
+pure fn bi_cmp(a List[Int], b List[Int]) Int {
+    let na = a.len()
+    let nb = b.len()
+    if na != nb {
+        return if na > nb { 1 } else { -1 }
+    }
+    var i = na - 1
+    while i >= 0 {
+        if a[i] != b[i] {
+            return if a[i] > b[i] { 1 } else { -1 }
+        }
+        i -= 1
+    }
+    0
+}
+
+pure fn bi_sub_inplace(inout a List[Int], b List[Int]) {
+    let na = a.len()
+    let nb = b.len()
+    var borrow = 0
+    var i = 0
+    while i < na {
+        let bv = if i < nb { b[i] } else { 0 }
+        var diff = a[i] - bv - borrow
+        if diff < 0 {
+            diff += BI_BASE
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        a[i] = diff
+        i += 1
+    }
+    bi_trim(a)
+}
+
+@cold
+pure fn dragon4_exact(
+    sig UInt64,
+    exp Int,
+    low_closer Bool,
+    inout out_digits UInt64,
+    inout out_len Int,
+    inout out_exp10 Int
+) {
+    let even = (sig & 1u64) == 0u64
+    var r List[Int] = []
+    var s List[Int] = []
+    var m_plus List[Int] = []
+    var m_minus List[Int] = []
+    if exp >= 0 {
+        if low_closer {
+            r = bi_shl(bi_from_u64(sig), exp + 2)
+            s = bi_from_u64(4u64)
+            m_plus = bi_shl(bi_from_u64(1u64), exp + 1)
+            m_minus = bi_shl(bi_from_u64(1u64), exp)
+        } else {
+            r = bi_shl(bi_from_u64(sig), exp + 1)
+            s = bi_from_u64(2u64)
+            m_plus = bi_shl(bi_from_u64(1u64), exp)
+            m_minus = bi_shl(bi_from_u64(1u64), exp)
+        }
+    } else {
+        if low_closer {
+            r = bi_shl(bi_from_u64(sig), 2)
+            s = bi_shl(bi_from_u64(1u64), 2 - exp)
+            m_plus = bi_from_u64(2u64)
+            m_minus = bi_from_u64(1u64)
+        } else {
+            r = bi_shl(bi_from_u64(sig), 1)
+            s = bi_shl(bi_from_u64(1u64), 1 - exp)
+            m_plus = bi_from_u64(1u64)
+            m_minus = bi_from_u64(1u64)
+        }
+    }
+    // Estimate floor(log10(sig * 2^exp)) from highest set bit
+    var sig_bits = 0
+    var tmp_s = sig
+    while tmp_s > 0u64 {
+        sig_bits += 1
+        tmp_s = tmp_s >> 1u64
+    }
+    let msb = exp + sig_bits - 1
+    var k = (msb * 1233) / 4096
+    if k > 0 {
+        bi_mul_pow10(s, k)
+    } else if k < 0 {
+        let pk = -k
+        bi_mul_pow10(r, pk)
+        bi_mul_pow10(m_plus, pk)
+        bi_mul_pow10(m_minus, pk)
+    }
+    var s10 = s
+    bi_mul_small(s10, 10)
+    while true {
+        let rp = bi_add(r, m_plus)
+        let c = bi_cmp(rp, s10)
+        if c > 0 || (even && c == 0) {
+            s = s10
+            s10 = s
+            bi_mul_small(s10, 10)
+            k += 1
+        } else {
+            break
+        }
+    }
+    while true {
+        let rp = bi_add(r, m_plus)
+        let c = bi_cmp(rp, s)
+        if c < 0 || (!even && c == 0) {
+            bi_mul_small(r, 10)
+            bi_mul_small(m_plus, 10)
+            bi_mul_small(m_minus, 10)
+            k -= 1
+        } else {
+            break
+        }
+    }
+    s10 = s
+    bi_mul_small(s10, 10)
+    while true {
+        let rp = bi_add(r, m_plus)
+        let c = bi_cmp(rp, s10)
+        if c > 0 || (even && c == 0) {
+            s = s10
+            s10 = s
+            bi_mul_small(s10, 10)
+            k += 1
+        } else {
+            break
+        }
+    }
+    var digits_val = 0u64
+    var digits_len = 0
+    var iter = 0
+    while iter < 24 {
+        iter += 1
+        bi_mul_small(r, 10)
+        bi_mul_small(m_plus, 10)
+        bi_mul_small(m_minus, 10)
+        var d = 0
+        while bi_cmp(r, s10) >= 0 && d < 10 {
+            bi_sub_inplace(r, s10)
+            d += 1
+        }
+        let cmp_low = bi_cmp(r, m_minus)
+        let low = cmp_low < 0 || (even && cmp_low == 0)
+        let rp = bi_add(r, m_plus)
+        let cmp_high = bi_cmp(rp, s10)
+        let high = cmp_high > 0 || (even && cmp_high == 0)
+        if low && !high {
+            if d != 0 || digits_len > 0 {
+                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d.as(UInt64))
+                digits_len += 1
+            } else {
+                k -= 1
+            }
+            break
+        } else if high && !low {
+            let dp = d + 1
+            if dp != 0 || digits_len > 0 {
+                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(dp.as(UInt64))
+                digits_len += 1
+            } else {
+                k -= 1
+            }
+            break
+        } else if low && high {
+            let r2 = bi_shl(r, 1)
+            let c2 = bi_cmp(r2, s10)
+            let pick = if c2 < 0 || (c2 == 0 && (d % 2) == 0) { d } else { d + 1 }
+            if pick != 0 || digits_len > 0 {
+                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(pick.as(UInt64))
+                digits_len += 1
+            } else {
+                k -= 1
+            }
+            break
+        } else {
+            if d != 0 || digits_len > 0 {
+                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d.as(UInt64))
+                digits_len += 1
+            } else {
+                k -= 1
+            }
+        }
+    }
+    out_digits = digits_val
+    out_len = digits_len
+    out_exp10 = k - digits_len + 1
+}
+
+@inline
+pure fn json_pow10_u64(n Int) UInt64 {
+    var p = 1u64
+    var i = 0
+    while i < n {
+        p = p.wrapping_mul(10u64)
+        i += 1
+    }
+    p
+}
+
+pure fn json_push_u64_digits(b builder.TextBuilder, val UInt64, ndigits Int) {
+    var div = json_pow10_u64(ndigits - 1)
+    var rem = val
+    var i = 0
+    while i < ndigits && div > 0u64 {
+        let d_u = rem / div
+        let d = if d_u <= 9u64 { d_u.as(Int) } else { 9 }
+        b.push_byte(48 + d)
+        rem = rem - d_u.wrapping_mul(div)
+        div = div / 10u64
+        i += 1
+    }
+}
+
+/// Writes an exact shortest IEEE-754 round-trip JSON number representation of `f`
+/// directly into `b` without intermediate string allocations.
+pure fn json_write_float(b builder.TextBuilder, f Float) {
+    let raw_bits = f64_to_bits(f)
+    if (raw_bits & 9218868437227405312) == 9218868437227405312 {
+        b.push("null")
+        return
+    }
+    let bits = raw_bits.wrapping_as(UInt64)
+    let neg = (bits >> 63u64) != 0u64
+    let mag = bits & 9223372036854775807u64
+    if mag == 0u64 {
+        if neg {
+            b.push("-0.0")
+        } else {
+            b.push("0.0")
+        }
+        return
+    }
+    if neg {
+        b.push_byte(45)
+    }
+    let exp_bits = ((mag >> 52u64) & 2047u64).as(Int)
+    let frac_bits = mag & 4503599627370495u64
+    let sig = if exp_bits == 0 { frac_bits } else { frac_bits | 4503599627370496u64 }
+    let exp = if exp_bits == 0 { -1074 } else { exp_bits - 1075 }
+    let low_closer = exp_bits > 1 && frac_bits == 0u64
+    var digits_val = 0u64
+    var digits_len = 0
+    var exp10 = 0
+    let ok = grisu3_try(sig, exp, low_closer, digits_val, digits_len, exp10)
+    if !ok {
+        dragon4_exact(sig, exp, low_closer, digits_val, digits_len, exp10)
+    }
+    while digits_len > 1 && digits_val % 10u64 == 0u64 {
+        digits_val = digits_val / 10u64
+        digits_len -= 1
+        exp10 += 1
+    }
+    let kk = digits_len + exp10
+    if kk > 0 && kk <= 21 {
+        if digits_len <= kk {
+            json_push_u64_digits(b, digits_val, digits_len)
+            var z = kk - digits_len
+            while z > 0 {
+                b.push_byte(48)
+                z -= 1
+            }
+            b.push(".0")
+        } else {
+            let split_div = json_pow10_u64(digits_len - kk)
+            if split_div > 0u64 {
+                let hi_part = digits_val / split_div
+                let lo_part = digits_val - hi_part.wrapping_mul(split_div)
+                json_push_u64_digits(b, hi_part, kk)
+                b.push_byte(46)
+                json_push_u64_digits(b, lo_part, digits_len - kk)
+            }
+        }
+    } else if kk > -5 && kk <= 0 {
+        b.push("0.")
+        var z = -kk
+        while z > 0 {
+            b.push_byte(48)
+            z -= 1
+        }
+        json_push_u64_digits(b, digits_val, digits_len)
+    } else {
+        let e = kk - 1
+        if digits_len == 1 {
+            let d0 = if digits_val <= 9u64 { digits_val.as(Int) } else { 9 }
+            b.push_byte(48 + d0)
+        } else {
+            let split_div = json_pow10_u64(digits_len - 1)
+            if split_div > 0u64 {
+                let d0_u = digits_val / split_div
+                let d0 = if d0_u <= 9u64 { d0_u.as(Int) } else { 9 }
+                let rest = digits_val - d0_u.wrapping_mul(split_div)
+                b.push_byte(48 + d0)
+                b.push_byte(46)
+                json_push_u64_digits(b, rest, digits_len - 1)
+            }
+        }
+        b.push_byte(101)
+        if e >= 0 {
+            b.push_byte(43)
+            b.push_int(e)
+        } else {
+            b.push_int(e)
+        }
+    }
+}

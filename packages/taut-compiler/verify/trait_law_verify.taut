@@ -671,6 +671,18 @@ impl L0Verifier {
         if trait_entry.has_cycle {
             return
         }
+        let prev_enc_names = self.enclosing_tparam_names
+        let prev_enc_bounds = self.enclosing_tparam_bounds
+        self.enclosing_tparam_names = []
+        self.enclosing_tparam_bounds = []
+        var epi = 0
+        while epi < len(impl_d.type_params) {
+            let tp = impl_d.type_params[epi]
+            self.enclosing_tparam_names.push(tp)
+            let rb = extract_decl_tparam_bound(impl_d, tp)
+            self.enclosing_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(rb))
+            epi = v_inc(epi)
+        }
 
         // (A) Check ALL trait method contracts (`requires` contravariance + `ensures`) across supertrait closure
         var contracts_ok = true
@@ -717,6 +729,8 @@ impl L0Verifier {
             li = v_inc(li)
         }
 
+        self.enclosing_tparam_names = prev_enc_names
+        self.enclosing_tparam_bounds = prev_enc_bounds
         self.trait_state.registry.record_impl_witness(VerifiedImplWitness {
                 trait_name = trait_nm
                 target_type = target_ty
@@ -724,7 +738,7 @@ impl L0Verifier {
                 laws_checked = laws_checked
                 laws_proved = laws_proved
                 contracts_ok = contracts_ok
-                verified = contracts_ok && laws_proved == laws_checked
+                verified = trait_law_witness_valid(trait_entry.has_cycle, contracts_ok, laws_proved, laws_checked)
                 from_sig = false
                 span = impl_d.span
         })
@@ -894,10 +908,13 @@ impl L0Verifier {
         match law.kind {
             TraitLawKind.TlEqRefl => self.verify_impl_law_refl(arena, prog, law, trait_nm, target_ty, types, impl_sp)
             TraitLawKind.TlEqSym => self.verify_impl_law_sym(arena, prog, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlEqTrans => self.verify_impl_law_eq_trans(arena, prog, law, trait_nm, target_ty, types, impl_sp)
             TraitLawKind.TlNonNeg => self.verify_impl_law_nonneg(arena, law, trait_nm, target_ty, types, impl_sp)
-            TraitLawKind.TlCmpEq => self.verify_impl_law_cmp_eq(arena, prog, law, trait_nm, target_ty, types, impl_sp)
-            TraitLawKind.TlEqTrans | TraitLawKind.TlBounds | TraitLawKind.TlHashEq | TraitLawKind.TlCustom => {
-                self.verify_impl_law_custom(arena, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlCmpEq => self.verify_impl_law_cmp_eq_strict(arena, prog, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlOrdTrans => self.verify_impl_law_ord_trans(arena, prog, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlHashEq => self.verify_impl_law_hash_eq(arena, prog, law, trait_nm, target_ty, types, impl_sp)
+            TraitLawKind.TlBounds | TraitLawKind.TlCustom => {
+                self.verify_impl_law_custom_general(arena, prog, law, trait_nm, target_ty, types, impl_sp)
             }
         }
     }
@@ -1148,105 +1165,5 @@ impl L0Verifier {
             impl_sp
         )
         false
-    }
-
-    pure fn verify_impl_law_cmp_eq(
-        inout self,
-        arena syntax.AstArena,
-        prog syntax.ProgramNode,
-        law TraitLawDecl,
-        trait_nm Text,
-        target_ty Text,
-        types TypeTable,
-        impl_sp syntax.Span
-    ) Bool {
-        if target_type_is_reflexive_builtin(target_ty, types) {
-            return true
-        }
-        match find_concrete_impl_method(arena, prog, self.trait_state.registry, trait_nm, target_ty, "cmp") {
-            Some(cmp_md) => {
-                if len(cmp_md.body) > 0 && len(cmp_md.params) == 2 {
-                    return true
-                }
-            }
-            None => {}
-        }
-        self.add_diag(
-            DiagCode.E0411,
-            "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-            ++ "`: missing concrete `cmp` implementation",
-            "implement `cmp(self, other " ++ target_ty ++ ") Int` consistent with `eq`",
-            impl_sp
-        )
-        false
-    }
-
-    pure fn verify_impl_law_custom(
-        inout self,
-        arena syntax.AstArena,
-        law TraitLawDecl,
-        trait_nm Text,
-        target_ty Text,
-        types TypeTable,
-        impl_sp syntax.Span
-    ) Bool {
-        if len(law.body) == 0 {
-            return true
-        }
-        var work_arena = arena
-        let t_nid = work_arena.alloc_node_id()
-        let target_tid = work_arena.alloc_type(syntax.TypeNode.make(t_nid, syntax.TypeKind.TyNamed, target_ty, impl_sp))
-        let b_nid = work_arena.alloc_node_id()
-        let bool_tid = work_arena.alloc_type(syntax.TypeNode.make(b_nid, syntax.TypeKind.TyNamed, "Bool", impl_sp))
-        var ps List[syntax.ParamNode] = []
-        var pi = 0
-        while pi < len(law.param_names) {
-            ps.push(syntax.ParamNode {
-                    name = law.param_names[pi]
-                    ty = target_tid
-                    is_inout = false
-                    is_var = false
-                    named_only = false
-                    has_def = false
-                    def_expr = syntax.ExprId.none()
-                    where_expr = syntax.ExprId.none()
-                    doc = ""
-                    comptime_expr = syntax.ExprId.none()
-                    span = impl_sp
-            })
-            pi = v_inc(pi)
-        }
-        let cloned_body = clone_stmt_list_subst(work_arena, law.body, [], [], 0)
-        var synth = syntax.DeclNode.make(
-            work_arena.alloc_node_id(),
-            syntax.DeclKind.DkFn,
-            syntax.VisKind.VisPrivate,
-            [],
-            "__law_" ++ law.name ++ "_" ++ target_ty,
-            impl_sp
-        )
-        synth.is_pure = true
-        synth.params = ps
-        synth.ret_ty = bool_tid
-        synth.clauses = law.clauses
-        synth.clause_kinds = law.clause_kinds
-        synth.body = cloned_body
-        let d0 = len(self.diagnostics)
-        let r0 = self.clauses_refuted
-        let u0 = self.clauses_unsupported
-        let prev_self = self.active_self_ty
-        self.active_self_ty = ""
-        self.verify_fn_decl(work_arena, synth, types)
-        self.active_self_ty = prev_self
-        if len(self.diagnostics) > d0 || self.clauses_refuted > r0 || self.clauses_unsupported > u0 {
-            self.add_diag(
-                DiagCode.E0411,
-                "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name ++ "`",
-                "ensure implementation satisfies trait `@verify.law` obligation",
-                impl_sp
-            )
-            return false
-        }
-        true
     }
 }

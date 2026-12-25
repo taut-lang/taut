@@ -1,0 +1,358 @@
+// packages/taut-compiler/driver/skill_cmd_test.taut
+// Comprehensive FTDD + CI Zero-Drift Test Suite for `tautc skill`:
+//   1. All topics (`overview` + 7 `skills/*/SKILL.md` skills) render cleanly with end sentinel
+//   2. `--list`, `--list --json`, `--topic <name>`, `--topic=<name>`, positional `<topic>`,
+//      short aliases (`syntax`, `verify`, `systems`, `perf`, `audit`, `meta`, `pitfalls`),
+//      `show <topic>`, and `--json` (`format: "taut-skill-v1"` valid parsed JSON)
+//   3. Fail-closed CLI controls (unknown topic, bad flag, conflicting flags -> exit 2)
+//   4. GOLD GATE: Extract ALL ```taut code blocks across ALL embedded skills and verify 100% pass
+//      `PureVerifier.check_source(code, true)` (`ok == true`, `0` diagnostics, `0` warnings)
+//   5. FTDD Negative Controls: verify `SkillCmd.verify_examples_in_markdown` FAILS CLOSED on
+//      `x as Int` (E0454), `x as? UInt8` (E0454), `@distinct` (E0452), `await foo` (E0453),
+//      OOB index (E0410), `size_of[Int]()` (W0455), `wrapping { ... }` (W0460),
+//      `@verify.pin`/`@verify.strict_match`/`@verify.induct` (E0456-E0458),
+//      colon quantifier & standalone `by { ... }` (E0459), broken `ensures`, unclosed fence, and 0 examples.
+
+import std.encoding.json
+import std.os.io
+import std.text
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+@test
+fn test_skill_topics_render_and_sentinel() {
+    let topics = SkillTopic.all()
+    assert len(topics) == 8
+    assert len(SkillTopic.skill_files()) == 7
+
+    var i = 0
+    while i < len(topics) {
+        let t = topics[i]
+        assert t.is_valid()
+        let rendered = SkillCmd.render_topic(t)
+        assert rendered.len() > 200
+        assert rendered.contains(SKILL_END_SENTINEL)
+        let cnt = SkillCmd.count_topic_examples(t)
+        assert cnt >= 1
+        i = d_inc(i)
+    }
+
+    // Verify key content coverage across focused skills
+    let ov = SkillCmd.render_topic(SkillTopic.TopicOverview)
+    assert ov.contains("tautc skill --topic taut-core")
+    assert ov.contains("tautc skill --topic taut-vericoding")
+    assert ov.contains(SKILL_END_SENTINEL)
+
+    let syn = SkillCmd.render_topic(SkillTopic.TopicCore)
+    assert syn.contains("E0452") && syn.contains("E0453") && syn.contains("E0454")
+    assert syn.contains("E0456") && syn.contains("E0457") && syn.contains("E0458") && syn.contains("E0459")
+    assert syn.contains("W0455") && syn.contains("W0460")
+    assert syn.contains("Wrapping[") && syn.contains("Saturating[") && syn.contains("ModInt[")
+    assert syn.contains("T.type.size") && syn.contains(".wrapping_as(") && syn.contains(".await")
+
+    let ver = SkillCmd.render_topic(SkillTopic.TopicVerify)
+    assert ver.contains("--proof-coverage") && ver.contains("--spec-mutate")
+    assert ver.contains("--three-surface-receipt") && ver.contains("--lock-specs")
+    assert ver.contains("--diff-oracle") && ver.contains("--profile-slow-fns")
+    assert ver.contains("@verify.law") && ver.contains("@verify.model_check")
+    assert ver.contains("import std.proof") && ver.contains("verify-proofs")
+
+    let sys = SkillCmd.render_topic(SkillTopic.TopicSystems)
+    assert sys.contains("Ptr[") && sys.contains("MutPtr[") && sys.contains("CStr") && sys.contains("CVoid")
+    assert sys.contains("S042") && sys.contains("@ffi.repr(UInt8)") && sys.contains("@linear")
+    assert sys.contains("@mem.no_heap") && sys.contains("try_from")
+
+    let prf = SkillCmd.render_topic(SkillTopic.TopicPerf)
+    assert prf.contains("TextBuilder") && prf.contains("TAUT_KOVA_JOBS") && prf.contains("@mem.no_cow")
+
+    let pit = SkillCmd.render_topic(SkillTopic.TopicPitfalls)
+    assert pit.contains("S042") && pit.contains("W0460") && pit.contains("E0454")
+    assert pit.contains("S020") && pit.contains("--spec-mutate")
+}
+
+@test
+fn test_skill_cli_parsing_aliases_and_fail_closed_controls() {
+    // 1. Default invocation -> overview guide
+    match SkillCmd.parse_args([]) {
+        Ok(c) => {
+            assert c.action == SkillAction.ActGuide
+            assert !c.has_topic
+            assert c.topic == SkillTopic.TopicOverview
+            assert !c.as_json
+        }
+        Err(_) => { assert false }
+    }
+
+    // 2. `--list` and `list` + `--json`
+    match SkillCmd.parse_args(["--list", "--json"]) {
+        Ok(c) => { assert c.action == SkillAction.ActList && c.as_json }
+        Err(_) => { assert false }
+    }
+    match SkillCmd.parse_args(["list"]) {
+        Ok(c) => { assert c.action == SkillAction.ActList && !c.as_json }
+        Err(_) => { assert false }
+    }
+
+    // 3. Topic selection via `--topic <name>`, `--topic=<name>`, positional `<name>`, and `show <name>`
+    let alias_pairs = [
+        ("overview", SkillTopic.TopicOverview),
+        ("syntax", SkillTopic.TopicCore),
+        ("core", SkillTopic.TopicCore),
+        ("taut-core", SkillTopic.TopicCore),
+        ("verify", SkillTopic.TopicVerify),
+        ("vericoding", SkillTopic.TopicVerify),
+        ("taut-vericoding", SkillTopic.TopicVerify),
+        ("systems", SkillTopic.TopicSystems),
+        ("ffi", SkillTopic.TopicSystems),
+        ("taut-systems", SkillTopic.TopicSystems),
+        ("perf", SkillTopic.TopicPerf),
+        ("taut-perf", SkillTopic.TopicPerf),
+        ("audit", SkillTopic.TopicAudit),
+        ("taut-boundary-audit", SkillTopic.TopicAudit),
+        ("meta", SkillTopic.TopicMeta),
+        ("taut-metaprogramming", SkillTopic.TopicMeta),
+        ("pitfalls", SkillTopic.TopicPitfalls),
+        ("taut-pitfalls", SkillTopic.TopicPitfalls),
+    ]
+    var ai = 0
+    while ai < len(alias_pairs) {
+        let (arg, expected) = alias_pairs[ai]
+        match SkillCmd.parse_args(["--topic", arg]) {
+            Ok(c) => { assert c.action == SkillAction.ActGuide && c.has_topic && c.topic == expected }
+            Err(_) => { assert false }
+        }
+        match SkillCmd.parse_args(["--topic=" ++ arg]) {
+            Ok(c) => { assert c.action == SkillAction.ActGuide && c.has_topic && c.topic == expected }
+            Err(_) => { assert false }
+        }
+        match SkillCmd.parse_args([arg]) {
+            Ok(c) => { assert c.action == SkillAction.ActGuide && c.has_topic && c.topic == expected }
+            Err(_) => { assert false }
+        }
+        match SkillCmd.parse_args(["show", arg]) {
+            Ok(c) => { assert c.action == SkillAction.ActGuide && c.has_topic && c.topic == expected }
+            Err(_) => { assert false }
+        }
+        ai = d_inc(ai)
+    }
+
+    // 4. `--verify-examples` + optional `--topic` + `--json`
+    match SkillCmd.parse_args(["--verify-examples", "--json"]) {
+        Ok(c) => { assert c.action == SkillAction.ActVerifyExamples && !c.has_topic && c.as_json }
+        Err(_) => { assert false }
+    }
+    match SkillCmd.parse_args(["--topic", "verify", "--verify-examples"]) {
+        Ok(c) => {
+            assert c.action == SkillAction.ActVerifyExamples
+            assert c.has_topic && c.topic == SkillTopic.TopicVerify
+        }
+        Err(_) => { assert false }
+    }
+
+    // 5. Fail-closed CLI negative controls (unknown topic, bad flag, conflicting flags -> exit 2)
+    match SkillCmd.parse_args(["--topic", "nonexistent_topic_xyz"]) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("unknown skill topic")
+            assert msg.contains("taut-core")
+            assert msg.contains("taut-vericoding")
+        }
+    }
+    assert SkillCmd.parse_args(["nonexistent_topic_xyz"]).is_err()
+    assert SkillCmd.parse_args(["--bogus-flag"]).is_err()
+    assert SkillCmd.parse_args(["--topic"]).is_err()
+    assert SkillCmd.parse_args(["--topic="]).is_err()
+    assert SkillCmd.parse_args(["--list", "--verify-examples"]).is_err()
+    assert SkillCmd.parse_args(["--list", "--topic", "syntax"]).is_err()
+    assert SkillCmd.parse_args(["syntax", "verify"]).is_err()
+
+    // 6. Full driver dispatch checks (`TautcDriver.run_argv` & `DriverCmd.parse`)
+    assert spec.DriverCmd.parse("skill") == spec.DriverCmd.CmdSkill
+    assert TautcDriver.usage().contains("tautc skill")
+    assert TautcDriver.run_argv(["skill", "--help"]) == 0
+    assert TautcDriver.run_argv(["skill", "--list"]) == 0
+    assert TautcDriver.run_argv(["skill", "--topic", "bogus_xyz"]) == 2
+    assert TautcDriver.run_argv(["skill", "--unknown-flag"]) == 2
+}
+
+@test
+fn test_skill_json_structure_and_list_output() {
+    let list_txt = SkillCmd.render_list_human()
+    assert list_txt.contains("taut-core")
+    assert list_txt.contains("taut-vericoding")
+    assert list_txt.contains("taut-systems")
+    assert list_txt.contains("taut-perf")
+    assert list_txt.contains("taut-boundary-audit")
+    assert list_txt.contains("taut-metaprogramming")
+    assert list_txt.contains("taut-pitfalls")
+    assert list_txt.contains("skills/taut-core/SKILL.md")
+
+    // Parse full `--json` output with `std.encoding.json` to prove valid RFC-8259 JSON
+    let full_json = SkillCmd.render_json(false, SkillTopic.TopicOverview)
+    let parsed = match json.parse(full_json) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    assert (parsed.get_str("format") ?? "") == "taut-skill-v1"
+    assert (parsed.get_str("version") ?? "") == "0.8.0"
+    assert (parsed.get_str("sentinel") ?? "") == SKILL_END_SENTINEL
+    assert (parsed.get_str("selected_topic") ?? "") == "overview"
+    assert (parsed.get_str("body") ?? "").contains(SKILL_END_SENTINEL)
+    assert (parsed.get("topics") ?? json.JNull).len() == 8
+    assert (parsed.get("retired_syntax") ?? json.JNull).len() >= 10
+    assert (parsed.get("examples") ?? json.JNull).len() >= 20
+
+    // Parse focused topic `--topic verify --json`
+    let ver_json = SkillCmd.render_json(true, SkillTopic.TopicVerify)
+    let vp = match json.parse(ver_json) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    assert (vp.get_str("format") ?? "") == "taut-skill-v1"
+    assert (vp.get_str("selected_topic") ?? "") == "taut-vericoding"
+    assert (vp.get("examples") ?? json.JNull).len() >= 4
+    assert (vp.get_str("body") ?? "").contains("--spec-mutate")
+
+    // Parse `--list --json`
+    let lj = SkillCmd.render_list_json()
+    let lp = match json.parse(lj) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    assert (lp.get_str("format") ?? "") == "taut-skill-v1"
+    assert (lp.get("topics") ?? json.JNull).len() == 8
+    assert (lp.get("retired_syntax") ?? json.JNull).len() >= 10
+}
+
+@test
+fn test_skill_gold_gate_all_embedded_examples_pass_pure_verifier() {
+    // 1. End-to-end `SkillCmd.verify_all_topics()` across ALL embedded skills (reports every failure at once)
+    let rep = SkillCmd.verify_all_topics()
+    if !rep.ok {
+        io.println(rep.format_human())
+    }
+    assert rep.ok
+    assert rep.failed == 0
+    assert rep.total_examples >= 20
+
+    // 2. Direct per-snippet `PureVerifier.check_source(ex.code, true)` double-check (`0` diags, `0` warnings)
+    let topics = SkillTopic.all()
+    var total_checked = 0
+    var ti = 0
+    while ti < len(topics) {
+        let t = topics[ti]
+        let md = SkillCmd.topic_body(t)
+        let examples = SkillCmd.extract_taut_examples(t.slug(), md)
+        assert len(examples) >= 1
+        var ei = 0
+        while ei < len(examples) {
+            let ex = examples[ei]
+            let vr = taut_verify_pure.PureVerifier.check_source(ex.code, true)
+            assert vr.ok
+            assert len(vr.diagnostics) == 0
+            assert len(vr.warnings) == 0
+            total_checked = d_inc(total_checked)
+            ei = d_inc(ei)
+        }
+        ti = d_inc(ti)
+    }
+    assert rep.passed == total_checked
+    assert rep.total_examples == total_checked
+
+    let rep_json = match json.parse(rep.to_json()) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            json.JNull
+        }
+    }
+    assert rep_json.get_bool("ok") ?? false
+    assert (rep_json.get_int("failed") ?? -1) == 0
+    assert (rep_json.get_int("passed") ?? 0) == total_checked
+
+    assert TautcDriver.run_argv(["skill", "--verify-examples"]) == 0
+    assert TautcDriver.run_argv(["skill", "--topic", "verify", "--verify-examples", "--json"]) == 0
+}
+
+@test
+fn test_skill_ftdd_negative_controls_fail_closed() {
+    // 1. Retired infix cast `x as Int` (E0454)
+    let bad_as = "# Bad\n```taut\npub pure fn f(x UInt8) Int {\n    x as Int\n}\n```\n"
+    let r_as = SkillCmd.verify_examples_in_markdown("neg_as", bad_as)
+    assert !r_as.ok && r_as.failed == 1 && r_as.failures[0].reason.contains("E0454")
+
+    // 2. Retired infix try-cast `x as? UInt8` (E0454)
+    let bad_asq = "# Bad\n```taut\npub pure fn f(x Int) Option[UInt8] {\n    x as? UInt8\n}\n```\n"
+    let r_asq = SkillCmd.verify_examples_in_markdown("neg_asq", bad_asq)
+    assert !r_asq.ok && r_asq.failed == 1 && r_asq.failures[0].reason.contains("E0454")
+
+    // 3. Retired `@distinct` attribute (E0452)
+    let bad_dist = "# Bad\n```taut\n@distinct\npub type OldId = Int\n```\n"
+    let r_dist = SkillCmd.verify_examples_in_markdown("neg_dist", bad_dist)
+    assert !r_dist.ok && r_dist.failed == 1 && r_dist.failures[0].reason.contains("E0452")
+
+    // 4. Retired prefix `await foo` (E0453)
+    let bad_await = "# Bad\n```taut\nasync fn foo() Int { 1 }\npub async fn bar() Int {\n    await foo()\n}\n```\n"
+    let r_await = SkillCmd.verify_examples_in_markdown("neg_await", bad_await)
+    assert !r_await.ok && r_await.failed == 1 && r_await.failures[0].reason.contains("E0453")
+
+    // 5. Out-of-bounds index violation (E0410 / bounds failure)
+    let bad_oob = "# Bad\n```taut\npub pure fn oob(xs List[Int], i Int) Int {\n    xs[i]\n}\n```\n"
+    let r_oob = SkillCmd.verify_examples_in_markdown("neg_oob", bad_oob)
+    assert !r_oob.ok && r_oob.failed == 1
+
+    // 6. Deprecated procedural `size_of[Int]()` (W0455)
+    let bad_w0455 = "# Bad\n```taut\npub pure fn old_sz() Int {\n    size_of[Int]()\n}\n```\n"
+    let r_w0455 = SkillCmd.verify_examples_in_markdown("neg_w0455", bad_w0455)
+    assert !r_w0455.ok && r_w0455.failed == 1 && r_w0455.failures[0].reason.contains("W0455")
+
+    // 7. Deprecated lexical `wrapping { ... }` (W0460)
+    let bad_w0460 = "# Bad\n```taut\npub pure fn old_wrap(x UInt8) UInt8 {\n    wrapping { x + 1u8 }\n}\n```\n"
+    let r_w0460 = SkillCmd.verify_examples_in_markdown("neg_w0460", bad_w0460)
+    assert !r_w0460.ok && r_w0460.failed == 1 && r_w0460.failures[0].reason.contains("W0460")
+
+    // 8. Retired `@verify.pin` (E0456), `@verify.strict_match` (E0457), `@verify.induct` (E0458)
+    let bad_pin = "# Bad\n```taut\n@verify.pin(\"proofs/X.lean#t\")\npub pure fn p(x Int) Int { x }\n```\n"
+    let r_pin = SkillCmd.verify_examples_in_markdown("neg_pin", bad_pin)
+    assert !r_pin.ok && r_pin.failed == 1 && r_pin.failures[0].reason.contains("E0456")
+
+    let bad_sm = "# Bad\n```taut\n@verify.strict_match\npub pure fn sm(x Int) Int { x }\n```\n"
+    let r_sm = SkillCmd.verify_examples_in_markdown("neg_sm", bad_sm)
+    assert !r_sm.ok && r_sm.failed == 1 && r_sm.failures[0].reason.contains("E0457")
+
+    let bad_ind = "# Bad\n```taut\n@verify.induct\npub pure fn ind(x Int) Int { x }\n```\n"
+    let r_ind = SkillCmd.verify_examples_in_markdown("neg_ind", bad_ind)
+    assert !r_ind.ok && r_ind.failed == 1 && r_ind.failures[0].reason.contains("E0458")
+
+    // 9. Retired D-85 colon quantifier & standalone `by { ... }` (E0459)
+    let bad_d85_q = "# Bad\n```taut\npub pure fn q() Bool\n    ensures forall x: Int: x == x\n{\n    true\n}\n```\n"
+    let r_d85_q = SkillCmd.verify_examples_in_markdown("neg_d85_q", bad_d85_q)
+    assert !r_d85_q.ok && r_d85_q.failed == 1 && r_d85_q.failures[0].reason.contains("E0459")
+
+    let bad_d85_by = "# Bad\n```taut\npub pure fn b(x Int)\n    ensures x == x\n{\n    by {\n        refl\n    }\n}\n```\n"
+    let r_d85_by = SkillCmd.verify_examples_in_markdown("neg_d85_by", bad_d85_by)
+    assert !r_d85_by.ok && r_d85_by.failed == 1 && r_d85_by.failures[0].reason.contains("E0459")
+
+    // 10. Broken postcondition contract (refuted `ensures`)
+    let bad_ens = "# Bad\n```taut\npub pure fn wrong_contract(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x\n}\n```\n"
+    let r_ens = SkillCmd.verify_examples_in_markdown("neg_ens", bad_ens)
+    assert !r_ens.ok && r_ens.failed == 1
+
+    // 11. Unclosed ```taut fence & vacuous 0-example markdown MUST fail closed!
+    let unclosed = "# Bad\n```taut\npub pure fn ok(x Int) Int { x }\n"
+    let r_unc = SkillCmd.verify_examples_in_markdown("neg_unc", unclosed)
+    assert !r_unc.ok && r_unc.failed == 1 && r_unc.failures[0].reason.contains("unclosed")
+
+    let empty_md = "# No examples here\nJust prose.\n"
+    let r_empty = SkillCmd.verify_examples_in_markdown("neg_empty", empty_md)
+    assert !r_empty.ok && r_empty.failed == 1 && r_empty.failures[0].reason.contains("vacuous")
+}

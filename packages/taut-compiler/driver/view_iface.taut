@@ -102,7 +102,7 @@ impl ViewInterfaceEmitter {
                         && !tv.attrs_has(d.attrs, "test") {
                         ViewInterfaceEmitter.push_fn_iface(parsed.arena, expanded, d, "", bv, fn_ifaces)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner = if !d.target_name.is_empty() { d.target_name } else { d.name }
+                        let owner = d.name
                         var mi = 0
                         while mi < len(d.methods) {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {

@@ -109,7 +109,7 @@ pure fn bv_is_builtin_mutating_method(mname Text) Bool {
         | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain"
         | "retain" | "split_off" | "push_byte" | "push_u16_le" | "push_u32_le"
         | "push_u64_le" | "push_text" | "set_byte" | "write_u8" | "write_u32_le"
-        | "write_u64_le" | "release" | "close" | "reset"
+        | "write_u64_le" | "release" | "close" | "reset" | "seek"
     )
 }
 
@@ -118,10 +118,10 @@ pure fn bv_is_builtin_mutating_free_fn(fname Text) Bool {
     fname.match("bytes_set" | "bytes_push" | "bytes_clear" | "bytes_append" | "push" | "drop")
 }
 
-/// Returns true ONLY for view-exclusive consumer methods (`get_byte`, `subspan`, `as_span`, `read_byte`).
+/// Returns true ONLY for view-exclusive consumer methods (`get_byte`, `subspan`, `slice`, `as_span`, `read_byte`).
 /// (Never includes universal container methods like `.len()`/`.get()`/`.is_empty()` to prevent false `E0886`!)
 pure fn bv_is_view_read_method(mname Text) Bool {
-    mname.match("get_byte" | "subspan" | "as_span" | "read_byte")
+    mname.match("get_byte" | "subspan" | "slice" | "as_span" | "read_byte")
 }
 
 impl BorrowViewChecker {
@@ -652,10 +652,10 @@ impl BorrowViewChecker {
                 (any_v, res_ty, joined)
             }
             syntax.ExprKind.ExCall => {
-                self.eval_call_view(arena, en, ctx, stmt_reads, live_after, expect_view, depth)
+                self.eval_call_view(arena, eid, en, ctx, stmt_reads, live_after, expect_view, depth)
             }
             syntax.ExprKind.ExMethodCall => {
-                self.eval_method_call_view(arena, en, ctx, stmt_reads, live_after, expect_view, depth)
+                self.eval_method_call_view(arena, eid, en, ctx, stmt_reads, live_after, expect_view, depth)
             }
             syntax.ExprKind.ExFStr | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime
                 | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
@@ -765,75 +765,11 @@ impl BorrowViewChecker {
         OriginState.borrowed("#temp_" ++ text.from_int(ctx.temp_counter))
     }
 
-    /// Reorders call arguments into formal parameter slot order via shared `syntax.CallParamBinder`
-    /// so `inout` overlap checks (`E0880`) and `@mem.borrows(param)` use exact formal slots (Rule 1).
-    pure fn reorder_borrow_call_args(
-        fm ViewFnMeta,
-        param_offset Int,
-        raw_exprs List[syntax.ExprId],
-        raw_views List[Bool],
-        raw_origins List[OriginState],
-        arg_names List[Text]
-    ) (List[syntax.ExprId], List[Bool], List[OriginState]) {
-        if !call_has_named_args(arg_names) {
-            return (raw_exprs, raw_views, raw_origins)
-        }
-        let off = if param_offset < 0 { 0 } else { param_offset }
-        var specs List[syntax.ParamSpec] = []
-        var si = off
-        while si < len(fm.param_names) {
-            specs.push(syntax.ParamSpec {
-                    name = fm.param_names[si]
-                    kind = syntax.ParamKind.PkValue
-                    is_variadic = false
-                    named_only = false
-                    has_default = true
-                    is_inout = si < len(fm.param_is_inout) && fm.param_is_inout[si]
-                    decl_index = si - off
-            })
-            si = v_inc(si)
-        }
-        let non_self_n = if len(raw_exprs) > off { len(raw_exprs) - off } else { 0 }
-        let plan = match syntax.CallParamBinder.bind(
-            specs,
-            syntax.CallParamBinder.args_from_call(non_self_n, arg_names),
-            true
-        ) {
-            Ok(p) => p
-            Err(_) => { return (raw_exprs, raw_views, raw_origins) }
-        }
-        var out_e List[syntax.ExprId] = []
-        var out_v List[Bool] = []
-        var out_o List[OriginState] = []
-        if off == 1 && len(raw_exprs) >= 1 && len(raw_views) >= 1 && len(raw_origins) >= 1 {
-            out_e.push(raw_exprs[0])
-            out_v.push(raw_views[0])
-            out_o.push(raw_origins[0])
-        }
-        var k = 0
-        while k < len(plan.slots) {
-            let sl = plan.slots[k]
-            let ri = off + sl.arg_index
-            if sl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
-                && sl.arg_index >= 0 && ri >= 0 && ri < len(raw_exprs) && ri < len(raw_views)
-                && ri < len(raw_origins) {
-                out_e.push(raw_exprs[ri])
-                out_v.push(raw_views[ri])
-                out_o.push(raw_origins[ri])
-            } else {
-                out_e.push(syntax.ExprId.none())
-                out_v.push(false)
-                out_o.push(OriginState.static_or_empty())
-            }
-            k = v_inc(k)
-        }
-        (out_e, out_v, out_o)
-    }
-
     /// Computes call-result `(is_view, ty_name, OriginState)` for `callee` with owner-vs-view distinction.
     pure fn apply_callee_borrow_sig(
         inout self,
         arena syntax.AstArena,
+        eid syntax.ExprId,
         fm ViewFnMeta,
         raw_exprs List[syntax.ExprId],
         raw_views List[Bool],
@@ -845,8 +781,8 @@ impl BorrowViewChecker {
         live_after List[LiveUseEntry],
         sp syntax.Span
     ) (Bool, Text, OriginState) {
-        let (arg_exprs, arg_views, arg_origins) = BorrowViewChecker.reorder_borrow_call_args(
-            fm, param_offset, raw_exprs, raw_views, raw_origins, arg_names
+        let (arg_exprs, arg_views, arg_origins) = self.reorder_borrow_call_args_with_hir(
+            eid, fm, param_offset, raw_exprs, raw_views, raw_origins, arg_names
         )
         // Check `inout` parameter mutations against `ActiveViewsDuring(op)` (`E0880`)!
         var pi = 0
@@ -915,6 +851,7 @@ impl BorrowViewChecker {
     pure fn eval_call_view(
         inout self,
         arena syntax.AstArena,
+        eid syntax.ExprId,
         en syntax.ExprNode,
         inout ctx ViewFlowCtx,
         stmt_reads List[LiveUseEntry],
@@ -979,7 +916,7 @@ impl BorrowViewChecker {
         match self.find_fn_meta("", cname) {
             Some(fm) => {
                 return self.apply_callee_borrow_sig(
-                    arena, fm, en.args, arg_views, arg_origins, en.arg_names, 0, ctx, stmt_reads, live_after, en.span
+                    arena, eid, fm, en.args, arg_views, arg_origins, en.arg_names, 0, ctx, stmt_reads, live_after, en.span
                 )
             }
             None => {}
@@ -1017,6 +954,7 @@ impl BorrowViewChecker {
     pure fn eval_method_call_view(
         inout self,
         arena syntax.AstArena,
+        eid syntax.ExprId,
         en syntax.ExprNode,
         inout ctx ViewFlowCtx,
         stmt_reads List[LiveUseEntry],
@@ -1076,7 +1014,7 @@ impl BorrowViewChecker {
             match self.find_fn_meta(lookup_owner, en.text) {
                 Some(fm) => {
                     return self.apply_callee_borrow_sig(
-                        arena, fm, en.args, arg_views, arg_origins, en.arg_names, 0, ctx, stmt_reads, live_after, en.span
+                        arena, eid, fm, en.args, arg_views, arg_origins, en.arg_names, 0, ctx, stmt_reads, live_after, en.span
                     )
                 }
                 None => {}
@@ -1086,7 +1024,7 @@ impl BorrowViewChecker {
             match self.find_fn_meta(bare_sr, en.text) {
                 Some(fm) => {
                     return self.apply_callee_borrow_sig(
-                        arena, fm, en.args, arg_views, arg_origins, en.arg_names, 0, ctx, stmt_reads, live_after, en.span
+                        arena, eid, fm, en.args, arg_views, arg_origins, en.arg_names, 0, ctx, stmt_reads, live_after, en.span
                     )
                 }
                 None => {}
@@ -1162,13 +1100,13 @@ impl BorrowViewChecker {
         match self.find_fn_meta(owner_lookup, en.text) {
             Some(fm) => {
                 return self.apply_callee_borrow_sig(
-                    arena, fm, full_exprs, full_views, full_origins, en.arg_names, 1, ctx, stmt_reads, live_after, en.span
+                    arena, eid, fm, full_exprs, full_views, full_origins, en.arg_names, 1, ctx, stmt_reads, live_after, en.span
                 )
             }
             None => {}
         }
-        // Fallback for `subspan` / `as_span` when receiver type wasn't explicitly annotated
-        if en.text == "subspan" && len(en.args) == 2 && rv {
+        // Fallback for `subspan` / `slice` / `as_span` when receiver type wasn't explicitly annotated
+        if en.text.match("subspan" | "slice") && len(en.args) == 2 && rv {
             return (true, rty, ro)
         }
         if en.text == "as_span" && len(en.args) == 0 {

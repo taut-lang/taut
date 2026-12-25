@@ -1,43 +1,58 @@
-# Taut Boundary Audit & Verification Receipt Skill (`taut-boundary-audit`)
+# Taut Boundary Audit & Three-Surface Receipt Skill (`taut-boundary-audit`)
 
-Use this guide when reviewing AI-authored or contributor PRs using Taut's **Bounded Two-Surface Human Review** workflow (`docs/THREAT_MODEL.md`).
+Use this guide when auditing AI-authored or contributor PRs using Taut v0.8.0's **Three-Surface Bounded Human Review** workflow (`docs/THREAT_MODEL.md`).
 
-## Two-Surface Review Protocol
-Instead of line-by-line manual review of complex implementations or proof bodies, audit strictly two machine-bounded surfaces:
-1. **Specification Surface (`spec_surface` + `spec_cone_sha256`)**:
-   - Every function/method/refined-type/invariant-record gets:
-     - `spec_sha256`: canonical span-free hash of its direct signature and contracts (`requires`/`ensures`/`where`).
-     - `spec_cone_sha256`: canonical hash of the **full transitive closure** of every helper `fn` (including body), `const`, `type`, `record`, and `enum` referenced by those contracts.
-   - Pure implementation edits or reformatting never change `spec_cone_sha256`.
-   - **Indirect specification tampering** (mutating an upstream helper predicate without touching the caller) immediately flips `spec_cone_sha256` and is flagged as `INDIRECT SPEC CHANGE`.
-2. **Assumptions & TCB Receipt (`assumptions` + `taint_reasons`)**:
-   - Surfaces every direct and **transitively reachable** `unsafe_block`, `unsafe_fn`, `extern_ffi`, `unverified_c_src` (`@ffi.c_src`), `opaque_spec` (`@verify.opaque`), and L1 SMT count (`z3_smt_obligations`).
-   - Every receipt is sealed with `receipt_sha256`; any JSON tampering fails `taut receipt inspect --verify`.
+## Three-Surface Review Protocol
+Instead of manually re-auditing complex proof or implementation bodies, inspect strictly three machine-sealed surfaces:
+1. **Specification & Spec-Cone Surface (`spec_sha256` + `spec_cone_sha256`)**:
+   - Captures direct signatures/contracts (`requires`/`ensures`/`where`) plus the full transitive closure of every helper `fn`, `const`, `type`, `record`, and `enum` referenced by those contracts.
+   - Lock specifications against silent weakening with `--write-spec-lock <lock>` / `--lock-specs <lock>`.
+2. **Assumptions & TCB Surface (`assumptions` + `taint_reasons`)**:
+   - Surfaces every direct and transitively reachable `unsafe` block/fn, `extern "C"`, `@ffi.c_src`, `@verify.opaque`, and Z3 fallback count.
+   - Sealed by SHA-256; tampered receipts fail `tautc verify-receipt --strict-coverage <receipt.json>`.
+3. **Proof Coverage & Adequacy Surface (`--proof-coverage` + `--spec-mutate`)**:
+   - Certifies `FullCertified` (0 `NeedsProofOrSpec`, non-vacuous `> 0` fns) vs opt-out `PartialCoverage`/`Unproved`, plus mutation kill scores proving specs are non-vacuous.
 
-## End-to-End Turnkey Vericoding Audit Pipeline
-```sh
-# 1. Capture baseline receipt before AI/PR edits
-taut check main.taut --mir-verify --receipt-out before.receipt.json
+## Turnkey v0.8.0 Audit Pipeline
+```bash
+# 1. Lock baseline specifications before edits
+tautc check --write-spec-lock specs.lock.json main.taut
 
-# 2. Re-check after edits, emit offline certificates & Lean 4 export
-taut check main.taut --mir-verify \
-  --receipt-out after.receipt.json \
-  --emit-proofs proofs_out/ \
-  --export-lean4 lean_out/
+# 2. After edits: verify spec lock + emit sealed 3-surface receipt + mutation adequacy
+tautc check --lock-specs specs.lock.json main.taut
+tautc check --three-surface-receipt --spec-receipt after.receipt.json main.taut
+tautc check --spec-mutate main.taut
 
-# 3. Verify receipt integrity + bounded two-surface diff (fails closed on spec/assumption drift!)
-taut receipt inspect after.receipt.json --verify
-taut receipt diff before.receipt.json after.receipt.json --fail-on-spec-or-assumption-change
-
-# 4. Independently audit L0 kernel, Alethe 2.0 (cvc5), Z3, and Lean 4 proofs
-taut verify-proofs proofs_out/ --solver all
-taut verify-proofs lean_out/ --solver lean4
-
-# 5. Build with Translation Validation enabled (MIR <-> LLVM IR SMT equivalence check)
-taut build main.taut --opt O2 --validate-lowering
+# 3. Independently audit sealed receipt, pins, and 3-solver Lean 4 proof bundle
+tautc verify-receipt --strict-coverage after.receipt.json
+tautc check --export-lean4 lean_out/ main.taut
+tautc verify-proofs lean_out/ --solver kernel
+tautc verify-proofs lean_out/ --solver taut-lean
+tautc verify-proofs --pins proofs/pins.txt --root .
 ```
 
-## Review Decision Rules
-- **`[BOUNDED-REVIEW-CLEAN]`**: `verdict` is untainted pass, 0 direct spec changes, 0 indirect spec-cone changes, 0 assumption changes -> implementation/proof body changes are machine-checked and safe to skip manual proof review.
-- **`[REVIEW REQUIRED]`**: audit ONLY the flagged `direct_spec_changes`, `indirect_spec_changes`, `added_assumptions`, or `added_taints`.
-- **Fail-Closed CI Guard**: reject PRs where `--fail-on-spec-or-assumption-change` exits non-zero unless a human reviewer explicitly signs off on the spec/assumption delta.
+## Capability-Gate Boundary Example (`D-72`, CI-Verified)
+```taut
+import std.verify
+
+@verify.gate
+pub pure fn auth_check(token_id Int) Bool {
+    token_id > 0
+}
+
+@verify.requires_gate(auth_check)
+pub pure fn privileged_op(token_id Int) Int
+    requires token_id > 0
+    ensures result == token_id
+{
+    token_id
+}
+
+pub pure fn audited_entry(token_id Int) Option[Int] {
+    if auth_check(token_id) && token_id > 0 {
+        Some(privileged_op(token_id))
+    } else {
+        None
+    }
+}
+```

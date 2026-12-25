@@ -475,7 +475,7 @@ pub pure fn refine_env_from_cond_subst(
         if both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag() {
             refine_env_from_cond(arena, eff_eid, polarity, env, 0)
         }
-        refine_container_view_cond(arena, cn.lhs, cn.rhs, op_tag, env)
+        refine_container_and_bool_eq_cond(arena, cn.lhs, cn.rhs, op_tag, env)
     } else {
         refine_cmp_pair_subst(arena, cn.lhs, cn.rhs, eff_snames, eff_sexprs, op_tag, both_int, env)
     }
@@ -586,7 +586,7 @@ pub pure fn refine_env_from_cond_subst(
                         if op_tag == syntax.BinOpKind.BinLt.tag()
                             || op_tag == syntax.BinOpKind.BinGt.tag()
                             || op_tag == syntax.BinOpKind.BinNe.tag() {
-                            env.add_elem_ne_witness(arr_a, arr_b, idx_a)
+                            env.record_elem_order_witness(arr_a, arr_b, idx_a, op_tag)
                         } else if op_tag == syntax.BinOpKind.BinEq.tag() {
                             env.add_elem_eq(arr_a, arr_b, idx_a)
                         } else if both_int_arr && op_tag == syntax.BinOpKind.BinGe.tag() {

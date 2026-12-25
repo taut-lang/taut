@@ -1,0 +1,1239 @@
+// std/net/http/http_server.taut — High-Performance HTTP/1.1 Servers
+// Non-blocking TCP/Reactor/Multiplexed/Sharded SO_REUSEPORT/Hardened servers
+// with graceful SIGTERM/SIGINT drain and RFC 9112 §9.6 staged close (`live_objects == 0`).
+
+import std.sync
+import std.net.reactor
+import std.os.net as os_net
+import std.os.process as process
+
+/// Bounded socket write loop so a stalled/backpressured peer can never hang a worker
+/// or single-threaded reactor event loop indefinitely on repeated `EAGAIN`/`EWOULDBLOCK`.
+/// Computes the monotonic deadline lazily ONLY on `EAGAIN` (0 clock syscalls on fast path).
+fn http_write_all_bytes_bounded(fd Int, wire Bytes, timeout_ms Int) Int {
+    let total = wire.len()
+    if total == 0 {
+        return 0
+    }
+    var dl = -1
+    var sent = 0
+    while sent < total {
+        let slice = if sent == 0 { wire } else { wire[sent..total] }
+        let n = net_write(fd, slice)
+        if n > 0 {
+            sent += n
+        } else if n == 0 {
+            return -1
+        } else {
+            if net_last_would_block() {
+                if timeout_ms <= 0 {
+                    return -1
+                }
+                let now = time_now_ms()
+                if dl < 0 {
+                    dl = now + timeout_ms
+                }
+                if now >= dl {
+                    return -1
+                }
+                thread_sleep_ms(1)
+            } else {
+                return -1
+            }
+        }
+    }
+    sent
+}
+
+fn http_write_all_bytes(fd Int, wire Bytes) Int {
+    http_write_all_bytes_bounded(fd, wire, 5000)
+}
+
+fn http_bytes_tail(rbuf Bytes, consumed Int) Bytes {
+    let cur_len = rbuf.len()
+    if consumed >= 0 && consumed < cur_len {
+        rbuf[consumed..cur_len]
+    } else {
+        Bytes.new(0)
+    }
+}
+
+pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_requests Int) Int {
+    net_set_nodelay(fd, true)
+    var rbuf = bytes_new(8192)
+    var served = 0
+    var alive = true
+    var need_staged_close = false
+    while alive && (max_requests <= 0 || served < max_requests) {
+        var parsed HttpParseResult = Incomplete
+        if rbuf.len() > 0 {
+            parsed = parse_http_request_bytes_strict(rbuf)
+        }
+        match parsed {
+            Complete(req, consumed) => {
+                let req_ka = req.keep_alive
+                var res = handler(req)
+                if !req_ka {
+                    res = HttpResponse { ..res, keep_alive = false }
+                }
+                let wire = encode_http_response_bytes(res)
+                let wn = http_write_all_bytes(fd, wire)
+                served = wrapping_add(served, 1)
+                if wn < 0 || !res.keep_alive {
+                    if wn >= 0 && !res.keep_alive {
+                        need_staged_close = true
+                    }
+                    alive = false
+                } else if max_requests > 0 && served >= max_requests {
+                    need_staged_close = true
+                    alive = false
+                } else {
+                    rbuf = http_bytes_tail(rbuf, consumed)
+                }
+            }
+            BadRequest(reason) => {
+                let bwn = http_write_all_bytes_bounded(fd, text_to_bytes(http_bad_request_wire(reason)), 200)
+                if bwn >= 0 {
+                    need_staged_close = true
+                }
+                alive = false
+            }
+            Incomplete => {
+                let chunk = net_read(fd, 16384)
+                if chunk.len() == 0 {
+                    alive = false
+                } else {
+                    rbuf = bytes_append(rbuf, chunk)
+                }
+            }
+        }
+    }
+    if need_staged_close {
+        http_staged_close_fd(fd, HTTP_STAGED_CLOSE_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+    } else {
+        discard net_close(fd)
+    }
+    served
+}
+
+/// Bounded graceful-shutdown drain window in milliseconds (`0..=600000`, up to 10 minutes).
+@derive(Eq, Ord, Hash, Display)
+pub type DrainTimeoutMs = Int where self >= 0 && self <= 600000
+
+/// Configuration for production HTTP/1.1 servers with OS signal handling (`SIGTERM`/`SIGINT`)
+/// and bounded in-flight connection drain.
+pub record GracefulShutdownConfig {
+    pub drain_timeout_ms   DrainTimeoutMs
+    pub listen_for_signals Bool
+    pub ignore_sigpipe     Bool
+}
+
+impl GracefulShutdownConfig {
+    pub pure fn default() GracefulShutdownConfig {
+        GracefulShutdownConfig {
+            drain_timeout_ms = DrainTimeoutMs.from(5000),
+            listen_for_signals = true,
+            ignore_sigpipe = true,
+        }
+    }
+
+    pub pure fn with_drain_timeout(drain_timeout_ms DrainTimeoutMs, listen_for_signals Bool) GracefulShutdownConfig {
+        GracefulShutdownConfig {
+            drain_timeout_ms,
+            listen_for_signals,
+            ignore_sigpipe = true,
+        }
+    }
+}
+
+/// Summary returned by `http_serve_graceful` once listener shutdown and in-flight drain complete.
+pub record GracefulServeStats {
+    pub served            Int
+    pub drained_inflight  Int
+    pub stopped_by_signal Bool
+    pub bind_failed       Bool
+}
+
+fn http_serve_conn_draining(
+    fd Int,
+    handler fn(HttpRequest) HttpResponse,
+    draining AtomicInt,
+    drain_deadline AtomicInt,
+    in_flight AtomicInt
+) Int {
+    net_set_nodelay(fd, true)
+    var rbuf = bytes_new(8192)
+    var served = 0
+    var alive = true
+    var need_staged_close = false
+    while alive {
+        var parsed HttpParseResult = Incomplete
+        if rbuf.len() > 0 {
+            parsed = parse_http_request_bytes_strict(rbuf)
+        }
+        match parsed {
+            Complete(req, consumed) => {
+                let req_ka = req.keep_alive
+                let is_draining = draining.load(sync.ORDER_ACQUIRE) != 0
+                discard in_flight.fetch_add(1, sync.ORDER_SEQ_CST)
+                var res = handler(req)
+                if !req_ka || is_draining {
+                    res = HttpResponse { ..res, keep_alive = false }
+                }
+                let wire = encode_http_response_bytes(res)
+                var write_budget = 5000
+                if draining.load(sync.ORDER_ACQUIRE) != 0 {
+                    let dl = drain_deadline.load(sync.ORDER_ACQUIRE)
+                    if dl > 0 {
+                        let rem = dl - time_now_ms()
+                        write_budget = if rem > 0 { rem } else { 1 }
+                    }
+                }
+                let wn = http_write_all_bytes_bounded(fd, wire, write_budget)
+                discard in_flight.fetch_sub(1, sync.ORDER_SEQ_CST)
+                served = wrapping_add(served, 1)
+                if wn < 0 || !res.keep_alive || draining.load(sync.ORDER_ACQUIRE) != 0 {
+                    if wn >= 0 {
+                        need_staged_close = true
+                    }
+                    alive = false
+                } else {
+                    rbuf = http_bytes_tail(rbuf, consumed)
+                }
+            }
+            BadRequest(reason) => {
+                let bwn = http_write_all_bytes_bounded(fd, text_to_bytes(http_bad_request_wire(reason)), 200)
+                if bwn >= 0 {
+                    need_staged_close = true
+                }
+                alive = false
+            }
+            Incomplete => {
+                let is_draining = draining.load(sync.ORDER_ACQUIRE) != 0
+                if is_draining && rbuf.len() == 0 {
+                    // Stop waiting on idle keep-alive sockets immediately during drain.
+                    alive = false
+                } else {
+                    var wait_ms = 25
+                    if is_draining {
+                        let dl = drain_deadline.load(sync.ORDER_ACQUIRE)
+                        if dl > 0 {
+                            let rem = dl - time_now_ms()
+                            if rem <= 0 {
+                                // Drain deadline expired while request remained incomplete: evict connection.
+                                alive = false
+                                continue
+                            }
+                            if rem < wait_ms {
+                                wait_ms = rem
+                            }
+                        }
+                    }
+                    let poll_rc = os_net.poll_readable(fd, wait_ms)
+                    if poll_rc < 0 {
+                        alive = false
+                    } else if poll_rc > 0 {
+                        let chunk = net_read(fd, 16384)
+                        if chunk.len() == 0 {
+                            alive = false
+                        } else {
+                            rbuf = bytes_append(rbuf, chunk)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if need_staged_close {
+        var sc_wait = HTTP_STAGED_CLOSE_WAIT_MS
+        if draining.load(sync.ORDER_ACQUIRE) != 0 {
+            let dl = drain_deadline.load(sync.ORDER_ACQUIRE)
+            if dl > 0 {
+                let rem = dl - time_now_ms()
+                sc_wait = if rem <= 0 { 0 } else if rem < sc_wait { rem } else { sc_wait }
+            }
+        }
+        http_staged_close_fd(fd, sc_wait, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+    } else {
+        discard net_close(fd)
+    }
+    served
+}
+
+/// Production HTTP/1.1 reactor server with cross-platform `SIGINT`/`SIGTERM` graceful shutdown,
+/// `SIGPIPE` suppression, immediate listener close, and bounded in-flight request drain.
+pub fn http_serve_graceful(
+    addr Text,
+    workers Int,
+    port_out AtomicInt,
+    stop AtomicInt,
+    cfg GracefulShutdownConfig,
+    handler fn(HttpRequest) HttpResponse
+) GracefulServeStats {
+    if cfg.ignore_sigpipe {
+        discard os_net.ignore_sigpipe()
+    }
+    if cfg.listen_for_signals {
+        discard process.ShutdownSignals.install()
+    }
+    let lfd = net_tcp_listen(addr)
+    if lfd < 0 {
+        port_out.store(-1, sync.ORDER_SEQ_CST)
+        return GracefulServeStats {
+            served = 0,
+            drained_inflight = 0,
+            stopped_by_signal = false,
+            bind_failed = true,
+        }
+    }
+    let port = net_tcp_local_port(lfd)
+    net_set_nonblocking(lfd, true)
+    let rfd = reactor_new()
+    reactor_add(rfd, lfd, reactor.EVENT_READ, 1)
+
+    let conn_ch Channel[Int] = chan_new()
+    let total_reqs = atomic_new(0)
+    let draining = atomic_new(0)
+    let drain_deadline = atomic_new(0)
+    let in_flight = atomic_new(0)
+    let nworkers = if workers < 1 { 1 } else { workers }
+    var threads List[sync.Thread] = []
+    var wi = 0
+    while wi < nworkers {
+        let th = sync.thread_start(|| {
+                var count = 0
+                var running = true
+                while running {
+                    match conn_ch.recv() {
+                        Some(cfd) => {
+                            if draining.load(sync.ORDER_ACQUIRE) != 0 {
+                                let dl = drain_deadline.load(sync.ORDER_ACQUIRE)
+                                if dl > 0 && time_now_ms() >= dl {
+                                    net_close(cfd)
+                                    continue
+                                }
+                            }
+                            let n = http_serve_conn_draining(cfd, handler, draining, drain_deadline, in_flight)
+                            count = wrapping_add(count, n)
+                        }
+                        None => {
+                            running = false
+                        }
+                    }
+                }
+                discard total_reqs.fetch_add(count, sync.ORDER_SEQ_CST)
+                count
+        })
+        threads = push(threads, th)
+        wi += 1
+    }
+
+    port_out.store(port, sync.ORDER_SEQ_CST)
+
+    var by_signal = false
+    while true {
+        if stop.load(sync.ORDER_SEQ_CST) != 0 {
+            break
+        }
+        if cfg.listen_for_signals && process.ShutdownSignals.requested() {
+            by_signal = true
+            break
+        }
+        let evs = reactor_wait(rfd, 15, 64)
+        var ei = 0
+        while ei < len(evs) {
+            var accepting = true
+            while accepting {
+                let cfd = net_tcp_accept(lfd)
+                if cfd >= 0 {
+                    net_set_nonblocking(cfd, false)
+                    discard conn_ch.send(cfd)
+                } else {
+                    accepting = false
+                }
+            }
+            ei += 1
+        }
+    }
+
+    // 1. Stop accepting new connections immediately.
+    reactor_del(rfd, lfd)
+    reactor_close(rfd)
+    net_close(lfd)
+
+    // 2. Publish drain deadline BEFORE entering drain phase so workers never hang past timeout.
+    let inflight_at_stop = in_flight.load(sync.ORDER_SEQ_CST)
+    let dl = time_now_ms() + cfg.drain_timeout_ms.raw()
+    drain_deadline.store(dl, sync.ORDER_RELEASE)
+    draining.store(1, sync.ORDER_SEQ_CST)
+    conn_ch.close()
+
+    // 3. Wait up to `drain_timeout_ms` for in-flight requests to finish cleanly.
+    while in_flight.load(sync.ORDER_SEQ_CST) > 0 && time_now_ms() < dl {
+        thread_sleep_ms(2)
+    }
+
+    var ti = 0
+    while ti < len(threads) {
+        discard threads[ti].join()
+        ti += 1
+    }
+    GracefulServeStats {
+        served = total_reqs.load(sync.ORDER_SEQ_CST),
+        drained_inflight = inflight_at_stop,
+        stopped_by_signal = by_signal,
+        bind_failed = false,
+    }
+}
+
+/// Bind an HTTP/1.1 server on `addr` (e.g. `"127.0.0.1:0"`), write bound port into `port_out`,
+/// accept connections via OS `kqueue`/`epoll` Reactor, and dispatch persistent Keep-Alive
+/// connections across `workers` OS threads until `stop != 0`.
+pub fn http_serve_reactor(
+    addr Text,
+    workers Int,
+    port_out AtomicInt,
+    stop AtomicInt,
+    handler fn(HttpRequest) HttpResponse
+) Int {
+    let lfd = net_tcp_listen(addr)
+    if lfd < 0 {
+        port_out.store(-1, sync.ORDER_SEQ_CST)
+        return -1
+    }
+    let port = net_tcp_local_port(lfd)
+    net_set_nonblocking(lfd, true)
+    let rfd = reactor_new()
+    reactor_add(rfd, lfd, reactor.EVENT_READ, 1)
+
+    let conn_ch Channel[Int] = chan_new()
+    let total_reqs = atomic_new(0)
+    let nworkers = if workers < 1 { 1 } else { workers }
+    var threads List[sync.Thread] = []
+    var wi = 0
+    while wi < nworkers {
+        let th = sync.thread_start(|| {
+                var count = 0
+                var running = true
+                while running {
+                    match conn_ch.recv() {
+                        Some(cfd) => {
+                            let n = http_serve_conn(cfd, handler, 0)
+                            count = wrapping_add(count, n)
+                        }
+                        None => {
+                            running = false
+                        }
+                    }
+                }
+                total_reqs.fetch_add(count, sync.ORDER_SEQ_CST)
+                count
+        })
+        threads = push(threads, th)
+        wi += 1
+    }
+
+    // Signal callers that the server is listening and workers are ready!
+    port_out.store(port, sync.ORDER_SEQ_CST)
+
+    while stop.load(sync.ORDER_SEQ_CST) == 0 {
+        let evs = reactor_wait(rfd, 15, 64)
+        var ei = 0
+        while ei < len(evs) {
+            // Drain all pending incoming connections on the non-blocking listener
+            var accepting = true
+            while accepting {
+                let cfd = net_tcp_accept(lfd)
+                if cfd >= 0 {
+                    net_set_nonblocking(cfd, false)
+                    conn_ch.send(cfd)
+                } else {
+                    accepting = false
+                }
+            }
+            ei += 1
+        }
+    }
+
+    conn_ch.close()
+    var ti = 0
+    while ti < len(threads) {
+        threads[ti].join()
+        ti += 1
+    }
+    reactor_del(rfd, lfd)
+    reactor_close(rfd)
+    net_close(lfd)
+    total_reqs.load(sync.ORDER_SEQ_CST)
+}
+
+/// C10K Single-Thread Event-Driven Multiplexed HTTP/1.1 Server:
+/// Registers BOTH the listener socket and ALL active Keep-Alive client sockets directly into
+/// a single non-blocking OS `kqueue`/`epoll` Reactor event loop, servicing many concurrent
+/// persistent connections on 1 OS thread without blocking!
+pub fn http_serve_multiplexed(
+    addr Text,
+    port_out AtomicInt,
+    stop AtomicInt,
+    handler fn(HttpRequest) HttpResponse
+) Int {
+    let lfd = net_tcp_listen(addr)
+    if lfd < 0 {
+        port_out.store(-1, sync.ORDER_SEQ_CST)
+        return -1
+    }
+    let port = net_tcp_local_port(lfd)
+    net_set_nonblocking(lfd, true)
+    let rfd = reactor_new()
+    // Token 0 identifies the listener socket; client sockets use token = cfd (>= 3).
+    reactor_add(rfd, lfd, reactor.EVENT_READ, 0)
+
+    var conn_fds List[Int] = []
+    var conn_bufs List[Bytes] = []
+    var fd_slot List[Int] = List.filled(256, -1)
+    var served = 0
+
+    port_out.store(port, sync.ORDER_SEQ_CST)
+
+    while stop.load(sync.ORDER_SEQ_CST) == 0 {
+        let evs = reactor_wait(rfd, 15, 512)
+        var ei = 0
+        while ei < len(evs) {
+            let tok = reactor.event_token(evs[ei])
+            if tok == 0 {
+                var accepting = true
+                while accepting {
+                    let cfd = net_tcp_accept(lfd)
+                    if cfd >= 0 {
+                        net_set_nonblocking(cfd, true)
+                        reactor_add(rfd, cfd, reactor.EVENT_READ, cfd)
+                        let slot_idx = len(conn_fds)
+                        conn_fds = push(conn_fds, cfd)
+                        conn_bufs = push(conn_bufs, bytes_new(0))
+                        while len(fd_slot) <= cfd {
+                            fd_slot = push(fd_slot, -1)
+                        }
+                        fd_slot[cfd] = slot_idx
+                    } else {
+                        accepting = false
+                    }
+                }
+            } else {
+                // O(1) direct fd -> slot lookup (scales cleanly to C10K+ connections!)
+                let slot = if tok >= 0 && tok < len(fd_slot) { fd_slot[tok] } else { -1 }
+                if slot >= 0 && slot < len(conn_fds) {
+                    var should_close = false
+                    var reading = true
+                    while reading {
+                        let chunk = net_read(tok, 8192)
+                        let clen = chunk.len()
+                        if clen > 0 {
+                            if conn_bufs[slot].len() == 0 {
+                                conn_bufs[slot] = chunk
+                            } else {
+                                conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
+                            }
+                            if clen < 8192 {
+                                reading = false
+                            }
+                        } else {
+                            if !net_last_would_block() {
+                                should_close = true
+                            }
+                            reading = false
+                        }
+                    }
+                    // Process all complete pipelined / Keep-Alive HTTP/1.1 requests buffered for this fd
+                    var need_staged_close = false
+                    var draining = true
+                    while draining && !should_close {
+                        match parse_http_request_bytes_strict(conn_bufs[slot]) {
+                            Complete(req, consumed) => {
+                                let req_ka = req.keep_alive
+                                var res = handler(req)
+                                if !req_ka {
+                                    res = HttpResponse { ..res, keep_alive = false }
+                                }
+                                let wire = encode_http_response_bytes(res)
+                                let wn = http_write_all_bytes_bounded(tok, wire, 200)
+                                served = wrapping_add(served, 1)
+                                if wn < 0 || !res.keep_alive {
+                                    if wn >= 0 && !res.keep_alive {
+                                        need_staged_close = true
+                                    }
+                                    should_close = true
+                                } else {
+                                    conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
+                                }
+                            }
+                            BadRequest(reason) => {
+                                let bwn = http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes(http_bad_request_wire(reason)),
+                                    200
+                                )
+                                if bwn >= 0 {
+                                    need_staged_close = true
+                                }
+                                should_close = true
+                            }
+                            Incomplete => {
+                                draining = false
+                            }
+                        }
+                    }
+                    if should_close {
+                        reactor_del(rfd, tok)
+                        if need_staged_close {
+                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                        } else {
+                            discard net_close(tok)
+                        }
+                        let last = len(conn_fds) - 1
+                        if slot < last {
+                            let moved_fd = conn_fds[last]
+                            conn_fds[slot] = moved_fd
+                            conn_bufs[slot] = conn_bufs[last]
+                            if moved_fd >= 0 && moved_fd < len(fd_slot) {
+                                fd_slot[moved_fd] = slot
+                            }
+                        }
+                        fd_slot[tok] = -1
+                        discard conn_fds.pop()
+                        discard conn_bufs.pop()
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+
+    var ci = 0
+    while ci < len(conn_fds) {
+        let cfd = conn_fds[ci]
+        reactor_del(rfd, cfd)
+        net_close(cfd)
+        ci += 1
+    }
+    reactor_del(rfd, lfd)
+    reactor_close(rfd)
+    net_close(lfd)
+    served
+}
+
+pure fn http_addr_host_part(addr Text) Text {
+    let n = len(addr)
+    var i = n - 1
+    while i >= 0 {
+        if byte_at(addr, i) == b':' {
+            return addr[0..i]
+        }
+        i -= 1
+    }
+    addr
+}
+
+fn http_reuseport_worker(
+    my_lfd Int,
+    stop AtomicInt,
+    total_served AtomicInt,
+    handler fn(HttpRequest) HttpResponse
+) Int {
+    let wrfd = reactor_new()
+    // Token -1 identifies this worker's listener fd; client fds use token = cfd (>= 0).
+    reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
+    var conn_fds List[Int] = []
+    var conn_bufs List[Bytes] = []
+    var fd_slot List[Int] = List.filled(256, -1)
+    var local_served = 0
+    while stop.load(sync.ORDER_RELAXED) == 0 {
+        let evs = reactor_wait(wrfd, 15, 512)
+        var ei = 0
+        while ei < len(evs) {
+            let tok = reactor.event_token(evs[ei])
+            if tok < 0 {
+                var accepting = true
+                while accepting {
+                    let cfd = net_tcp_accept(my_lfd)
+                    if cfd >= 0 {
+                        net_set_nonblocking(cfd, true)
+                        net_set_nodelay(cfd, true)
+                        reactor_add(wrfd, cfd, reactor.EVENT_READ, cfd)
+                        let slot_idx = len(conn_fds)
+                        conn_fds = push(conn_fds, cfd)
+                        conn_bufs = push(conn_bufs, bytes_new(0))
+                        while len(fd_slot) <= cfd {
+                            fd_slot = push(fd_slot, -1)
+                        }
+                        fd_slot[cfd] = slot_idx
+                    } else {
+                        accepting = false
+                    }
+                }
+            } else {
+                let slot = if tok < len(fd_slot) { fd_slot[tok] } else { -1 }
+                if slot >= 0 && slot < len(conn_fds) {
+                    var should_close = false
+                    var reading = true
+                    while reading {
+                        let chunk = net_read(tok, 16384)
+                        let clen = chunk.len()
+                        if clen > 0 {
+                            if conn_bufs[slot].len() == 0 {
+                                conn_bufs[slot] = chunk
+                            } else {
+                                conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
+                            }
+                            if clen < 16384 {
+                                reading = false
+                            }
+                        } else {
+                            if !net_last_would_block() {
+                                should_close = true
+                            }
+                            reading = false
+                        }
+                    }
+                    var need_staged_close = false
+                    var draining = true
+                    var cursor = 0
+                    var out_batch = bytes_new(0)
+                    let rbuf_ref = conn_bufs[slot]
+                    while draining && !should_close && cursor >= 0 {
+                        match parse_http_request_bytes_strict_from(rbuf_ref, cursor) {
+                            Complete(req, next_off) => {
+                                let req_ka = req.keep_alive
+                                var res = handler(req)
+                                if !req_ka {
+                                    res = HttpResponse { ..res, keep_alive = false }
+                                }
+                                out_batch = res.encode_into(out_batch)
+                                local_served = wrapping_add(local_served, 1)
+                                cursor = next_off
+                                if !res.keep_alive {
+                                    need_staged_close = true
+                                    should_close = true
+                                }
+                            }
+                            BadRequest(reason) => {
+                                out_batch = bytes_push_text(out_batch, http_bad_request_wire(reason))
+                                need_staged_close = true
+                                should_close = true
+                            }
+                            Incomplete => {
+                                draining = false
+                            }
+                        }
+                    }
+                    if out_batch.len() > 0 {
+                        let wn = http_write_all_bytes_bounded(tok, out_batch, 200)
+                        if wn < 0 {
+                            need_staged_close = false
+                            should_close = true
+                        }
+                    }
+                    if !should_close && cursor > 0 {
+                        conn_bufs[slot] = http_bytes_tail(rbuf_ref, cursor)
+                    }
+                    if should_close {
+                        reactor_del(wrfd, tok)
+                        if need_staged_close {
+                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                        } else {
+                            discard net_close(tok)
+                        }
+                        let last = len(conn_fds) - 1
+                        if slot < last {
+                            let moved_fd = conn_fds[last]
+                            conn_fds[slot] = moved_fd
+                            conn_bufs[slot] = conn_bufs[last]
+                            if moved_fd >= 0 && moved_fd < len(fd_slot) {
+                                fd_slot[moved_fd] = slot
+                            }
+                        }
+                        fd_slot[tok] = -1
+                        discard conn_fds.pop()
+                        discard conn_bufs.pop()
+                    }
+                }
+            }
+            ei += 1
+        }
+    }
+    var ci = 0
+    while ci < len(conn_fds) {
+        let cfd = conn_fds[ci]
+        reactor_del(wrfd, cfd)
+        net_close(cfd)
+        ci += 1
+    }
+    reactor_del(wrfd, my_lfd)
+    reactor_close(wrfd)
+    net_close(my_lfd)
+    discard total_served.fetch_add(local_served, sync.ORDER_SEQ_CST)
+    local_served
+}
+
+/// Multi-Core Sharded C10K+ Event-Driven HTTP/1.1 Server:
+/// Spawns `workers` independent OS threads, each owning its own lock-free `kqueue`/`epoll`
+/// Reactor and O(1) per-fd buffer table. On Linux (`SO_REUSEPORT` kernel load-balancing),
+/// each worker binds its own listener socket and accepts connections directly in its own
+/// `epoll` loop with zero cross-core accept contention. On macOS/Windows, a dedicated
+/// acceptor distributes accepted Keep-Alive sockets round-robin across worker reactors.
+pub fn http_serve_sharded(
+    addr Text,
+    workers Int,
+    port_out AtomicInt,
+    stop AtomicInt,
+    handler fn(HttpRequest) HttpResponse
+) Int {
+    let lfd = net_tcp_listen(addr)
+    if lfd < 0 {
+        port_out.store(-1, sync.ORDER_SEQ_CST)
+        return -1
+    }
+    let port = net_tcp_local_port(lfd)
+    net_set_nonblocking(lfd, true)
+    let nw = if workers < 1 { 1 } else if workers > 64 { 64 } else { workers }
+
+    // Linux SO_REUSEPORT multi-acceptor fast path: each worker owns its own listener + epoll!
+    if nw > 1 && net_has_reuseport_lb() {
+        let host = http_addr_host_part(addr)
+        let bind_addr = f"{host}:{port}"
+        var reuse_lfds List[Int] = [lfd]
+        var ok = true
+        var li = 1
+        while li < nw {
+            let extra = net_tcp_listen(bind_addr)
+            if extra < 0 {
+                ok = false
+                break
+            }
+            net_set_nonblocking(extra, true)
+            reuse_lfds = push(reuse_lfds, extra)
+            li += 1
+        }
+        if ok {
+            var threads List[sync.Thread] = []
+            let total_served = atomic_new(0)
+            var wi = 0
+            while wi < nw {
+                let my_lfd = reuse_lfds[wi]
+                let t = sync.thread_start(|| http_reuseport_worker(my_lfd, stop, total_served, handler))
+                threads = push(threads, t)
+                wi += 1
+            }
+            port_out.store(port, sync.ORDER_SEQ_CST)
+            var ti = 0
+            while ti < len(threads) {
+                threads[ti].join()
+                ti += 1
+            }
+            return total_served.load(sync.ORDER_SEQ_CST)
+        } else {
+            var ci = 1
+            while ci < len(reuse_lfds) {
+                net_close(reuse_lfds[ci])
+                ci += 1
+            }
+        }
+    }
+
+    var worker_rfds List[Int] = []
+    var threads List[sync.Thread] = []
+    let total_served = atomic_new(0)
+
+    var wi = 0
+    while wi < nw {
+        let wrfd = reactor_new()
+        worker_rfds = push(worker_rfds, wrfd)
+        let t = sync.thread_start(|| {
+                var conn_fds List[Int] = []
+                var conn_bufs List[Bytes] = []
+                var fd_slot List[Int] = List.filled(256, -1)
+                var local_served = 0
+                while stop.load(sync.ORDER_RELAXED) == 0 {
+                    let evs = reactor_wait(wrfd, 15, 512)
+                    var ei = 0
+                    while ei < len(evs) {
+                        let tok = reactor.event_token(evs[ei])
+                        if tok >= 0 {
+                            while len(fd_slot) <= tok {
+                                fd_slot = push(fd_slot, -1)
+                            }
+                            var slot = fd_slot[tok]
+                            if slot < 0 {
+                                slot = len(conn_fds)
+                                conn_fds = push(conn_fds, tok)
+                                conn_bufs = push(conn_bufs, bytes_new(0))
+                                fd_slot[tok] = slot
+                            }
+                            var should_close = false
+                            var reading = true
+                            while reading {
+                                let chunk = net_read(tok, 16384)
+                                let clen = chunk.len()
+                                if clen > 0 {
+                                    if conn_bufs[slot].len() == 0 {
+                                        conn_bufs[slot] = chunk
+                                    } else {
+                                        conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
+                                    }
+                                    if clen < 16384 {
+                                        reading = false
+                                    }
+                                } else {
+                                    if !net_last_would_block() {
+                                        should_close = true
+                                    }
+                                    reading = false
+                                }
+                            }
+                            var need_staged_close = false
+                            var draining = true
+                            var cursor = 0
+                            var out_batch = bytes_new(0)
+                            let rbuf_ref = conn_bufs[slot]
+                            while draining && !should_close && cursor >= 0 {
+                                match parse_http_request_bytes_strict_from(rbuf_ref, cursor) {
+                                    Complete(req, next_off) => {
+                                        let req_ka = req.keep_alive
+                                        var res = handler(req)
+                                        if !req_ka {
+                                            res = HttpResponse { ..res, keep_alive = false }
+                                        }
+                                        out_batch = res.encode_into(out_batch)
+                                        local_served = wrapping_add(local_served, 1)
+                                        cursor = next_off
+                                        if !res.keep_alive {
+                                            need_staged_close = true
+                                            should_close = true
+                                        }
+                                    }
+                                    BadRequest(reason) => {
+                                        out_batch = bytes_push_text(out_batch, http_bad_request_wire(reason))
+                                        need_staged_close = true
+                                        should_close = true
+                                    }
+                                    Incomplete => {
+                                        draining = false
+                                    }
+                                }
+                            }
+                            if out_batch.len() > 0 {
+                                let wn = http_write_all_bytes_bounded(tok, out_batch, 200)
+                                if wn < 0 {
+                                    need_staged_close = false
+                                    should_close = true
+                                }
+                            }
+                            if !should_close && cursor > 0 {
+                                conn_bufs[slot] = http_bytes_tail(rbuf_ref, cursor)
+                            }
+                            if should_close {
+                                reactor_del(wrfd, tok)
+                                if need_staged_close {
+                                    http_staged_close_fd(
+                                        tok,
+                                        HTTP_STAGED_CLOSE_MUX_WAIT_MS,
+                                        HTTP_STAGED_CLOSE_DRAIN_BYTES
+                                    )
+                                } else {
+                                    discard net_close(tok)
+                                }
+                                let last = len(conn_fds) - 1
+                                if slot < last {
+                                    let moved_fd = conn_fds[last]
+                                    conn_fds[slot] = moved_fd
+                                    conn_bufs[slot] = conn_bufs[last]
+                                    if moved_fd >= 0 && moved_fd < len(fd_slot) {
+                                        fd_slot[moved_fd] = slot
+                                    }
+                                }
+                                fd_slot[tok] = -1
+                                discard conn_fds.pop()
+                                discard conn_bufs.pop()
+                            }
+                        }
+                        ei += 1
+                    }
+                }
+                var ci = 0
+                while ci < len(conn_fds) {
+                    let cfd = conn_fds[ci]
+                    reactor_del(wrfd, cfd)
+                    net_close(cfd)
+                    ci += 1
+                }
+                reactor_close(wrfd)
+                discard total_served.fetch_add(local_served, sync.ORDER_SEQ_CST)
+                local_served
+        })
+        threads = push(threads, t)
+        wi += 1
+    }
+
+    let arfd = reactor_new()
+    reactor_add(arfd, lfd, reactor.EVENT_READ, 0)
+    var rr = 0
+    port_out.store(port, sync.ORDER_SEQ_CST)
+
+    while stop.load(sync.ORDER_RELAXED) == 0 {
+        let evs = reactor_wait(arfd, 15, 64)
+        if len(evs) > 0 {
+            var accepting = true
+            while accepting {
+                let cfd = net_tcp_accept(lfd)
+                if cfd >= 0 {
+                    net_set_nonblocking(cfd, true)
+                    net_set_nodelay(cfd, true)
+                    let target_rfd = worker_rfds[rr % nw]
+                    rr = if rr < nw - 1 { rr + 1 } else { 0 }
+                    reactor_add(target_rfd, cfd, reactor.EVENT_READ, cfd)
+                } else {
+                    accepting = false
+                }
+            }
+        }
+    }
+
+    var ti = 0
+    while ti < len(threads) {
+        threads[ti].join()
+        ti += 1
+    }
+    reactor_del(arfd, lfd)
+    reactor_close(arfd)
+    net_close(lfd)
+    total_served.load(sync.ORDER_SEQ_CST)
+}
+
+/// Hardening limits for high-concurrency / slow-connection (Slowloris-resistant) multiplexed servers.
+pub record HttpConnLimits {
+    pub max_connections  Int
+    pub max_header_bytes Int
+    pub max_buf_bytes    Int
+    pub idle_timeout_ms  Int
+}
+
+pub pure fn http_default_limits() HttpConnLimits {
+    HttpConnLimits {
+        max_connections = 10000,
+        max_header_bytes = 16384,
+        max_buf_bytes = 1048576,
+        idle_timeout_ms = 5000
+    }
+}
+
+/// Slow-Connection & Slowloris-Hardened C10K Multiplexed HTTP/1.1 Server:
+///   - Non-blocking OS `kqueue`/`epoll` event loop with zero retained idle buffers (`conn_bufs[slot] = ""` after each reply)
+///   - Enforces `max_connections` (`503`), `max_header_bytes` (`431`), `max_buf_bytes` (`413`), and `idle_timeout_ms` eviction
+///   - Reports evicted slow/abusive connection count into `evicted_out` so callers/tests can verify bounded memory & zero leaks
+pub fn http_serve_multiplexed_hardened(
+    addr Text,
+    limits HttpConnLimits,
+    port_out AtomicInt,
+    stop AtomicInt,
+    evicted_out AtomicInt,
+    handler fn(HttpRequest) HttpResponse
+) Int {
+    let lfd = net_tcp_listen(addr)
+    if lfd < 0 {
+        port_out.store(-1, sync.ORDER_SEQ_CST)
+        return -1
+    }
+    let port = net_tcp_local_port(lfd)
+    net_set_nonblocking(lfd, true)
+    let rfd = reactor_new()
+    reactor_add(rfd, lfd, reactor.EVENT_READ, 0)
+
+    var conn_fds List[Int] = []
+    var conn_bufs List[Bytes] = []
+    var conn_last_ms List[Int] = []
+    var served = 0
+
+    port_out.store(port, sync.ORDER_SEQ_CST)
+
+    while stop.load(sync.ORDER_SEQ_CST) == 0 {
+        let evs = reactor_wait(rfd, 15, 64)
+        let now_ms = time_now_ms()
+        var ei = 0
+        while ei < len(evs) {
+            let tok = reactor.event_token(evs[ei])
+            if tok == 0 {
+                var accepting = true
+                while accepting {
+                    let cfd = net_tcp_accept(lfd)
+                    if cfd >= 0 {
+                        if len(conn_fds) >= limits.max_connections {
+                            let wn503 = http_write_all_bytes_bounded(
+                                cfd,
+                                text_to_bytes("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"),
+                                200
+                            )
+                            if wn503 >= 0 {
+                                http_staged_close_fd(cfd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                            } else {
+                                discard net_close(cfd)
+                            }
+                            evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
+                        } else {
+                            net_set_nonblocking(cfd, true)
+                            net_set_nodelay(cfd, true)
+                            reactor_add(rfd, cfd, reactor.EVENT_READ, cfd)
+                            conn_fds = push(conn_fds, cfd)
+                            conn_bufs = push(conn_bufs, bytes_new(0))
+                            conn_last_ms = push(conn_last_ms, now_ms)
+                        }
+                    } else {
+                        accepting = false
+                    }
+                }
+            } else {
+                var slot = -1
+                var si = 0
+                while si < len(conn_fds) {
+                    if conn_fds[si] == tok {
+                        slot = si
+                        break
+                    }
+                    si += 1
+                }
+                if slot >= 0 {
+                    var should_close = false
+                    var need_staged_close = false
+                    var reading = true
+                    while reading && !should_close {
+                        let chunk = net_read(tok, 8192)
+                        if chunk.len() > 0 {
+                            conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
+                            conn_last_ms[slot] = now_ms
+                            let blen = conn_bufs[slot].len()
+                            if blen > limits.max_buf_bytes {
+                                let wn413 = http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large"),
+                                    200
+                                )
+                                if wn413 >= 0 {
+                                    need_staged_close = true
+                                }
+                                evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
+                                should_close = true
+                            } else if find_header_end_bytes(conn_bufs[slot]) < 0 && blen > limits.max_header_bytes {
+                                let wn431 = http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!"),
+                                    200
+                                )
+                                if wn431 >= 0 {
+                                    need_staged_close = true
+                                }
+                                evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
+                                should_close = true
+                            }
+                        } else {
+                            if !net_last_would_block() {
+                                should_close = true
+                            }
+                            reading = false
+                        }
+                    }
+                    var draining = true
+                    while draining && !should_close {
+                        match parse_http_request_bytes_strict(conn_bufs[slot]) {
+                            Complete(req, consumed) => {
+                                let req_ka = req.keep_alive
+                                var res = handler(req)
+                                if !req_ka {
+                                    res = HttpResponse { ..res, keep_alive = false }
+                                }
+                                let wire = encode_http_response_bytes(res)
+                                let wn = http_write_all_bytes_bounded(tok, wire, 200)
+                                served = wrapping_add(served, 1)
+                                conn_last_ms[slot] = now_ms
+                                if wn < 0 || !res.keep_alive {
+                                    if wn >= 0 && !res.keep_alive {
+                                        need_staged_close = true
+                                    }
+                                    should_close = true
+                                } else {
+                                    conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
+                                }
+                            }
+                            BadRequest(reason) => {
+                                let bwn = http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes(http_bad_request_wire(reason)),
+                                    200
+                                )
+                                if bwn >= 0 {
+                                    need_staged_close = true
+                                }
+                                should_close = true
+                            }
+                            Incomplete => {
+                                draining = false
+                            }
+                        }
+                    }
+                    if should_close {
+                        reactor_del(rfd, tok)
+                        if need_staged_close {
+                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                        } else {
+                            discard net_close(tok)
+                        }
+                        let last = len(conn_fds) - 1
+                        if slot < last {
+                            conn_fds[slot] = conn_fds[last]
+                            conn_bufs[slot] = conn_bufs[last]
+                            conn_last_ms[slot] = conn_last_ms[last]
+                        }
+                        discard conn_fds.pop()
+                        discard conn_bufs.pop()
+                        discard conn_last_ms.pop()
+                    }
+                }
+            }
+            ei += 1
+        }
+        // Sweep & evict stalled / Slowloris connections that exceeded `idle_timeout_ms`
+        if limits.idle_timeout_ms > 0 && len(conn_fds) > 0 {
+            let sweep_now = time_now_ms()
+            var k = 0
+            while k < len(conn_fds) {
+                if sweep_now >= conn_last_ms[k] && conn_last_ms[k] >= 0
+                    && sweep_now - conn_last_ms[k] >= limits.idle_timeout_ms {
+                    let sfd = conn_fds[k]
+                    reactor_del(rfd, sfd)
+                    net_close(sfd)
+                    evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
+                    let last = len(conn_fds) - 1
+                    if k < last {
+                        conn_fds[k] = conn_fds[last]
+                        conn_bufs[k] = conn_bufs[last]
+                        conn_last_ms[k] = conn_last_ms[last]
+                    }
+                    discard conn_fds.pop()
+                    discard conn_bufs.pop()
+                    discard conn_last_ms.pop()
+                } else {
+                    k += 1
+                }
+            }
+        }
+    }
+
+    var ci = 0
+    while ci < len(conn_fds) {
+        let cfd = conn_fds[ci]
+        reactor_del(rfd, cfd)
+        net_close(cfd)
+        ci += 1
+    }
+    reactor_del(rfd, lfd)
+    reactor_close(rfd)
+    net_close(lfd)
+    served
+}

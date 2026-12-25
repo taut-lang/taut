@@ -1,0 +1,564 @@
+// packages/taut-compiler/verify/matmul_bind.taut
+// Heterogeneous `MatMul[Rhs = Self]` (`[M, K] @ [K, N] -> [M, N]`) with associated `type Output`
+// and default generic parameters (`Matrix[M Int, N Int, DType = Float32]`).
+//
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Registered `impl MatMul[Rhs] for SelfTy` (or inherent `matmul`) entry for `@` operator resolution.
+pub record MatMulImplInfo {
+    pub impl_decl_id   syntax.DeclId
+    pub method_decl_id syntax.DeclId
+    pub is_trait_impl  Bool
+    pub owner_name     Text
+    pub generic_params List[syntax.GenericParamNode]
+    pub self_ty        syntax.TypeId
+    pub rhs_ty         syntax.TypeId
+    pub output_ty      syntax.TypeId
+    pub span           syntax.Span
+}
+
+record MatMulUnifyResult {
+    pub matched  Bool
+    pub conflict Text
+}
+
+impl MatMulUnifyResult {
+    pub pure fn ok() MatMulUnifyResult {
+        MatMulUnifyResult { matched = true, conflict = "" }
+    }
+
+    pub pure fn fail(msg Text) MatMulUnifyResult {
+        MatMulUnifyResult { matched = false, conflict = msg }
+    }
+}
+
+pure fn matmul_is_trait_name(name Text) Bool {
+    name == "MatMul" || name.ends_with(".MatMul")
+}
+
+pure fn matmul_type_is_self_ref(arena syntax.AstArena, tid syntax.TypeId) Bool {
+    if !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return false
+    }
+    let tn = arena.types[idx]
+    tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && tn.name == "Self"
+        && len(tn.args) == 0 && len(tn.generic_args) == 0
+}
+
+pure fn matmul_type_is_self_output(arena syntax.AstArena, tid syntax.TypeId) Bool {
+    if !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return false
+    }
+    let tn = arena.types[idx]
+    tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && (tn.name == "Self.Output" || tn.name == "Output")
+        && len(tn.args) == 0 && len(tn.generic_args) == 0
+}
+
+pure fn matmul_find_gparam(
+    gparams List[syntax.GenericParamNode],
+    name Text
+) Option[syntax.GenericParamNode] {
+    var i = 0
+    while i < len(gparams) {
+        if gparams[i].name == name {
+            return Some(gparams[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn matmul_gparam_kind_to_pkind(k syntax.GenericParamKind) syntax.ParamKind {
+    match k {
+        syntax.GenericParamKind.GpType => syntax.ParamKind.PkType
+        syntax.GenericParamKind.GpConst => syntax.ParamKind.PkConst
+        syntax.GenericParamKind.GpEffect => syntax.ParamKind.PkEffect
+    }
+}
+
+impl Resolver {
+    /// Checks declaration-site generic defaults on `trait` declarations (e.g. `trait MatMul[Rhs = Self]`).
+    pub pure fn check_trait_decl_generics(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        if len(d.generic_params) > 0 {
+            self.check_generic_decl_defaults(arena, d)
+        }
+    }
+
+    /// Registers a `MatMul` trait `impl` (supporting heterogeneous `MatMul[Rhs]`, default `Rhs = Self`,
+    /// and associated `type Output = ...`) or an inherent `impl` defining `matmul(self, rhs)`.
+    pub pure fn register_matmul_impl(inout self, arena syntax.AstArena, d syntax.DeclNode, did syntax.DeclId) {
+        let is_mm_trait = matmul_is_trait_name(d.target_name)
+        var method_did = syntax.DeclId.none()
+        var method_rhs_ty = syntax.TypeId.none()
+        var method_ret_ty = syntax.TypeId.none()
+        var assoc_out_ty = syntax.TypeId.none()
+        var has_assoc_out = false
+        var mi = 0
+        while mi < len(d.methods) {
+            match arena_get_decl(arena, d.methods[mi]) {
+                Some(md) => {
+                    if md.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && md.name == "Output" {
+                        has_assoc_out = true
+                        if md.ret_ty.is_some() {
+                            assoc_out_ty = md.ret_ty
+                        }
+                    } else if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == "matmul" {
+                        method_did = d.methods[mi]
+                        if len(md.params) >= 2 {
+                            method_rhs_ty = md.params[1].ty
+                        }
+                        method_ret_ty = md.ret_ty
+                    }
+                }
+                None => {}
+            }
+            mi = v_inc(mi)
+        }
+        if !is_mm_trait && !method_did.is_some() {
+            return
+        }
+        if len(d.generic_params) > 0 {
+            self.check_generic_decl_defaults(arena, d)
+        }
+        let self_ty = d.ret_ty
+        var rhs_ty = syntax.TypeId.none()
+        if is_mm_trait {
+            if d.trait_ty.is_some() {
+                let tidx = d.trait_ty.raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) {
+                    let tr_tn = arena.types[tidx]
+                    if len(tr_tn.generic_args) >= 1 && tr_tn.generic_args[0].ty.is_some() {
+                        rhs_ty = tr_tn.generic_args[0].ty
+                    } else if len(tr_tn.args) >= 1 && tr_tn.args[0].is_some() {
+                        rhs_ty = tr_tn.args[0]
+                    }
+                }
+            }
+            // Default `Rhs = Self` when `impl MatMul for T` omits `[Rhs]`!
+            if !rhs_ty.is_some() || matmul_type_is_self_ref(arena, rhs_ty) {
+                rhs_ty = if self_ty.is_some() { self_ty } else { method_rhs_ty }
+            }
+        } else {
+            rhs_ty = if method_rhs_ty.is_some() && !matmul_type_is_self_ref(arena, method_rhs_ty) {
+                method_rhs_ty
+            } else {
+                self_ty
+            }
+        }
+        var out_ty = syntax.TypeId.none()
+        if assoc_out_ty.is_some() {
+            out_ty = assoc_out_ty
+        } else if method_ret_ty.is_some() && !matmul_type_is_self_output(arena, method_ret_ty) {
+            out_ty = if matmul_type_is_self_ref(arena, method_ret_ty) { self_ty } else { method_ret_ty }
+        } else if !has_assoc_out && is_mm_trait && matmul_type_is_self_output(arena, method_ret_ty) {
+            self.add_diag(
+                DiagCode.E0501,
+                "missing associated `type Output = ...` in `impl MatMul` for `" ++ d.name ++ "`",
+                "declare `type Output = ...` inside the `impl MatMul` block",
+                d.span
+            )
+            out_ty = self_ty
+        } else {
+            out_ty = self_ty
+        }
+        self.matmul_impls.push(MatMulImplInfo {
+                impl_decl_id = did
+                method_decl_id = method_did
+                is_trait_impl = is_mm_trait
+                owner_name = d.name
+                generic_params = d.generic_params
+                self_ty = self_ty
+                rhs_ty = rhs_ty
+                output_ty = out_ty
+                span = d.span
+        })
+    }
+
+    /// Unfolds one level of a refined transparent generic `alias` (`Matrix[2, 3, Float32]` -> `Tensor2D[Float32]`)
+    /// so `impl[DType] Tensor2D[DType]` can match `Matrix[R, C, DType]` while preserving exact `DType` checks.
+    pure fn unfold_refined_generic_alias_once(
+        inout self,
+        arena syntax.AstArena,
+        actual_tid SemTypeId
+    ) Option[SemTypeId] {
+        let at = self.types.get(actual_tid)
+        if !at.name.contains("[") {
+            return None
+        }
+        let head = strip_generic_inst_args(at.name)
+        let gde = match self.types.find_generic_decl(head) {
+            Some(g) => g
+            None => { return None }
+        }
+        let gd = match arena_get_decl(arena, gde.decl_id) {
+            Some(d) => d
+            None => { return None }
+        }
+        if gd.kind.tag() != syntax.DeclKind.DkTypeAlias.tag() || gd.is_distinct || !gd.ret_ty.is_some() {
+            return None
+        }
+        let parts = split_canonical_generic_args(at.name)
+        var subst = GenericSubst.empty()
+        var i = 0
+        while i < len(gd.generic_params) && i < len(parts) {
+            let gp = gd.generic_params[i]
+            let pk = matmul_gparam_kind_to_pkind(gp.kind)
+            let ptid = if pk.tag() == syntax.ParamKind.PkConst.tag() {
+                self.types.ty_int()
+            } else {
+                self.types.lookup_named_type(parts[i])
+            }
+            subst.set(gp.name, pk, parts[i], ptid)
+            i = v_inc(i)
+        }
+        let (_, unfolded_tid) = self.canonicalize_type_under_subst(arena, gd.ret_ty, subst, 0)
+        if unfolded_tid.raw() > 0 && unfolded_tid.raw() != actual_tid.raw() {
+            Some(unfolded_tid)
+        } else {
+            None
+        }
+    }
+
+    /// Unifies a single generic slot (`gp_decl` from the container declaration) of pattern arg `pat_arg_opt`
+    /// against concrete canonical slot string `actual_part`, binding impl-level `impl_gparams` into `subst`
+    /// and failing closed on any const/type conflict (`K: 3 vs 5`, `DType: Float32 vs Float16`).
+    pure fn unify_matmul_slot(
+        inout self,
+        arena syntax.AstArena,
+        impl_gparams List[syntax.GenericParamNode],
+        decl_gp syntax.GenericParamNode,
+        has_explicit Bool,
+        pat_arg syntax.GenericArgNode,
+        actual_part Text,
+        inout subst GenericSubst
+    ) MatMulUnifyResult {
+        if has_explicit {
+            var pat_sym = ""
+            if pat_arg.kind.tag() == syntax.GenericArgKind.GaConst.tag() && pat_arg.const_expr.is_some() {
+                match arena_get_expr(arena, pat_arg.const_expr) {
+                    Some(en) => {
+                        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            pat_sym = en.text
+                        }
+                    }
+                    None => {}
+                }
+            } else if pat_arg.kind.tag() == syntax.GenericArgKind.GaType.tag() && pat_arg.ty.is_some() {
+                let tidx = pat_arg.ty.raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) {
+                    let tn = arena.types[tidx]
+                    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag()
+                        && len(tn.args) == 0 && len(tn.generic_args) == 0 {
+                        pat_sym = tn.name
+                    }
+                }
+            }
+            if !pat_sym.is_empty() {
+                match matmul_find_gparam(impl_gparams, pat_sym) {
+                    Some(igp) => {
+                        let pk = matmul_gparam_kind_to_pkind(igp.kind)
+                        match subst.find(igp.name) {
+                            Some(prev) => {
+                                if prev.canon_key != actual_part {
+                                    return MatMulUnifyResult.fail(
+                                        "matmul `@` mismatch for `" ++ igp.name ++ "`: left has `"
+                                        ++ prev.canon_key ++ "`, right has `" ++ actual_part ++ "`"
+                                    )
+                                }
+                                return MatMulUnifyResult.ok()
+                            }
+                            None => {
+                                let ptid = if pk.tag() == syntax.ParamKind.PkConst.tag() {
+                                    self.types.ty_int()
+                                } else {
+                                    self.types.lookup_named_type(actual_part)
+                                }
+                                subst.set(igp.name, pk, actual_part, ptid)
+                                return MatMulUnifyResult.ok()
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            // Concrete const or type argument in pattern (e.g. `Matrix[M, 3, Float32]`)
+            let exp_key = match decl_gp.kind {
+                syntax.GenericParamKind.GpConst => {
+                    if pat_arg.kind.tag() == syntax.GenericArgKind.GaConst.tag() {
+                        self.eval_const_generic_arg_key(arena, pat_arg.const_expr, subst)
+                            ?? syntax.SyntaxFmt.type_to_text(arena, pat_arg.ty)
+                    } else if pat_arg.ty.is_some() {
+                        let tidx = pat_arg.ty.raw() - 1
+                        if tidx >= 0 && tidx < len(arena.types) {
+                            let tn = arena.types[tidx]
+                            match subst.find(tn.name) {
+                                Some(se) => se.canon_key
+                                None => tn.name
+                            }
+                        } else {
+                            ""
+                        }
+                    } else {
+                        ""
+                    }
+                }
+                syntax.GenericParamKind.GpType | syntax.GenericParamKind.GpEffect => {
+                    let (ck, _) = self.canonicalize_type_under_subst(arena, pat_arg.ty, subst, 0)
+                    ck
+                }
+            }
+            if exp_key != actual_part {
+                return MatMulUnifyResult.fail(
+                    "matmul `@` parameter `" ++ decl_gp.name ++ "` expects `"
+                    ++ exp_key ++ "`, found `" ++ actual_part ++ "`"
+                )
+            }
+            return MatMulUnifyResult.ok()
+        }
+        // Pattern omitted this slot -> compare against declaration default (e.g. `DType = Float32`)!
+        if decl_gp.has_def {
+            let def_key = match decl_gp.kind {
+                syntax.GenericParamKind.GpConst => {
+                    self.eval_const_generic_arg_key(arena, decl_gp.def_expr, subst) ?? "_"
+                }
+                syntax.GenericParamKind.GpType | syntax.GenericParamKind.GpEffect => {
+                    let (ck, _) = self.canonicalize_type_under_subst(arena, decl_gp.def_type, subst, 0)
+                    ck
+                }
+            }
+            if def_key != actual_part {
+                return MatMulUnifyResult.fail(
+                    "matmul `@` parameter `" ++ decl_gp.name ++ "` expects `"
+                    ++ def_key ++ "`, found `" ++ actual_part ++ "`"
+                )
+            }
+        }
+        MatMulUnifyResult.ok()
+    }
+
+    /// Structurally unifies an impl pattern AST type `pat_tid` (`Matrix[M, K, DType]`, `Matrix[K, N, DType]`,
+    /// `Tensor2D[DType]`, or concrete `Vec3`) against an actual resolved `SemTypeId`.
+    pure fn unify_matmul_pattern_ty(
+        inout self,
+        arena syntax.AstArena,
+        impl_gparams List[syntax.GenericParamNode],
+        pat_tid syntax.TypeId,
+        actual_tid SemTypeId,
+        inout subst GenericSubst
+    ) MatMulUnifyResult {
+        if !pat_tid.is_some() {
+            return MatMulUnifyResult.fail("missing pattern type")
+        }
+        let at = self.types.get(actual_tid)
+        if at.kind.tag() == TyKind.TyError.tag() {
+            return MatMulUnifyResult.ok()
+        }
+        let pidx = pat_tid.raw() - 1
+        if pidx < 0 || pidx >= len(arena.types) {
+            return MatMulUnifyResult.fail("invalid pattern type")
+        }
+        let ptn = arena.types[pidx]
+        if ptn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+            let (ek, et) = self.canonicalize_type_under_subst(arena, pat_tid, subst, 0)
+            if self.types_compatible(et, actual_tid) {
+                return MatMulUnifyResult.ok()
+            }
+            return MatMulUnifyResult.fail("expected `" ++ ek ++ "`, found `" ++ at.display_name() ++ "`")
+        }
+        // Direct impl generic type parameter (e.g. `impl[R] MatMul[R] for T`)
+        if len(ptn.args) == 0 && len(ptn.generic_args) == 0 {
+            match matmul_find_gparam(impl_gparams, ptn.name) {
+                Some(igp) => {
+                    let pk = matmul_gparam_kind_to_pkind(igp.kind)
+                    let cur_key = at.display_name()
+                    match subst.find(igp.name) {
+                        Some(prev) => {
+                            if !self.generic_inferred_types_match(prev.canon_key, prev.ty_id, cur_key, actual_tid) {
+                                return MatMulUnifyResult.fail(
+                                    "matmul `@` mismatch for `" ++ igp.name ++ "`: left has `"
+                                    ++ prev.canon_key ++ "`, right has `" ++ cur_key ++ "`"
+                                )
+                            }
+                            return MatMulUnifyResult.ok()
+                        }
+                        None => {
+                            subst.set(igp.name, pk, cur_key, actual_tid)
+                            return MatMulUnifyResult.ok()
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        let actual_head = strip_generic_inst_args(at.name)
+        if actual_head != ptn.name {
+            // Try unfolding a transparent refined generic alias (`Matrix[2, 3, Float32]` -> `Tensor2D[Float32]`)
+            match self.unfold_refined_generic_alias_once(arena, actual_tid) {
+                Some(unfolded_tid) => {
+                    return self.unify_matmul_pattern_ty(arena, impl_gparams, pat_tid, unfolded_tid, subst)
+                }
+                None => {}
+            }
+            return MatMulUnifyResult.fail(
+                "matmul `@` expects `" ++ syntax.SyntaxFmt.type_to_text(arena, pat_tid)
+                ++ "`, found `" ++ at.display_name() ++ "`"
+            )
+        }
+        // Generic type pattern (`Matrix[M, K, DType]` or `Matrix[M, K]` with default `DType = Float32`)
+        let pat_gargs = if len(ptn.generic_args) > 0 {
+            ptn.generic_args
+        } else {
+            Resolver.synth_generic_args_from_types(arena, ptn.args)
+        }
+        if at.name.contains("[") {
+            let actual_parts = split_canonical_generic_args(at.name)
+            match self.types.find_generic_decl(ptn.name) {
+                Some(gde) => match arena_get_decl(arena, gde.decl_id) {
+                    Some(gd) => if len(gd.generic_params) > 0 {
+                        match syntax.CallParamBinder.bind_generic_args(gd, pat_gargs, false) {
+                            Ok(bplan) => {
+                                let empty_arg = syntax.GenericArgNode {
+                                    label = None
+                                    kind = syntax.GenericArgKind.GaType
+                                    ty = syntax.TypeId.none()
+                                    const_expr = syntax.ExprId.none()
+                                    span = syntax.Span.zero()
+                                }
+                                var si = 0
+                                while si < len(bplan.slots) && si < len(gd.generic_params) && si < len(actual_parts) {
+                                    let sl = bplan.slots[si]
+                                    let dgp = gd.generic_params[si]
+                                    let ures = match sl.source {
+                                        syntax.SlotSourceKind.SrcExplicit => {
+                                            if sl.arg_index >= 0 && sl.arg_index < len(pat_gargs) {
+                                                self.unify_matmul_slot(
+                                                    arena, impl_gparams, dgp, true, pat_gargs[sl.arg_index],
+                                                    actual_parts[si], subst
+                                                )
+                                            } else {
+                                                MatMulUnifyResult.ok()
+                                            }
+                                        }
+                                        syntax.SlotSourceKind.SrcDefault => {
+                                            self.unify_matmul_slot(
+                                                arena, impl_gparams, dgp, false, empty_arg,
+                                                actual_parts[si], subst
+                                            )
+                                        }
+                                        syntax.SlotSourceKind.SrcPack | syntax.SlotSourceKind.SrcUnbound => {
+                                            MatMulUnifyResult.ok()
+                                        }
+                                    }
+                                    if !ures.matched {
+                                        return ures
+                                    }
+                                    si = v_inc(si)
+                                }
+                                return MatMulUnifyResult.ok()
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        // Concrete non-generic type match (`Square2 @ Square2`, `Mat2x3 @ Vec3`)
+        let (exp_k, exp_tid) = self.canonicalize_type_under_subst(arena, pat_tid, subst, 0)
+        if self.types_compatible(exp_tid, actual_tid) {
+            return MatMulUnifyResult.ok()
+        }
+        MatMulUnifyResult.fail("matmul `@` expects `" ++ exp_k ++ "`, found `" ++ at.display_name() ++ "`")
+    }
+
+    /// Resolves `lhs @ rhs` (`BinOpKind.BinMatMul`) across registered heterogeneous `MatMul[Rhs = Self]`
+    /// trait impls (with associated `type Output`) and inherent `matmul` methods, failing closed with
+    /// `E0205` on inner-dimension mismatch, dtype mismatch, or missing `MatMul` implementation.
+    pub pure fn check_matmul_binary(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        lt SemTypeId,
+        rt SemTypeId
+    ) SemTypeId {
+        let lt_info = self.types.get(lt)
+        let rt_info = self.types.get(rt)
+        if lt_info.kind.tag() == TyKind.TyError.tag() || rt_info.kind.tag() == TyKind.TyError.tag() {
+            return self.types.ty_error()
+        }
+        let lhs_head = strip_generic_inst_args(lt_info.name)
+        var unfolded_lhs_head = ""
+        match self.unfold_refined_generic_alias_once(arena, lt) {
+            Some(utid) => { unfolded_lhs_head = strip_generic_inst_args(self.types.get(utid).name) }
+            None => {}
+        }
+        var best_conflict = ""
+        // Pass 1: trait `impl MatMul` candidates first; Pass 2: inherent `matmul` impls
+        var pass = 0
+        while pass < 2 {
+            let want_trait = pass == 0
+            var ci = 0
+            while ci < len(self.matmul_impls) {
+                let cand = self.matmul_impls[ci]
+                if cand.is_trait_impl == want_trait
+                    && (cand.owner_name == lhs_head
+                    || (!unfolded_lhs_head.is_empty() && cand.owner_name == unfolded_lhs_head)) {
+                    var subst = GenericSubst.empty()
+                    let l_res = self.unify_matmul_pattern_ty(arena, cand.generic_params, cand.self_ty, lt, subst)
+                    if l_res.matched {
+                        let r_res = self.unify_matmul_pattern_ty(arena, cand.generic_params, cand.rhs_ty, rt, subst)
+                        if r_res.matched {
+                            self.hir.record_resolved_call(
+                                eid,
+                                ResolvedCallKind.RcInstanceMethod,
+                                "matmul",
+                                cand.owner_name
+                            )
+                            if cand.output_ty.is_some() {
+                                let (_, out_tid) = self.canonicalize_type_under_subst(
+                                    arena, cand.output_ty, subst, 0
+                                )
+                                if out_tid.raw() > 0 {
+                                    return out_tid
+                                }
+                            }
+                            return lt
+                        }
+                        if best_conflict.is_empty() && !r_res.conflict.is_empty() {
+                            best_conflict = r_res.conflict
+                        }
+                    } else if best_conflict.is_empty() && !l_res.conflict.is_empty() {
+                        best_conflict = l_res.conflict
+                    }
+                }
+                ci = v_inc(ci)
+            }
+            pass = v_inc(pass)
+        }
+        let msg = if !best_conflict.is_empty() {
+            best_conflict ++ " (`" ++ lt_info.display_name() ++ " @ " ++ rt_info.display_name() ++ "`)"
+        } else {
+            "no `MatMul` implementation for `" ++ lt_info.display_name() ++ " @ " ++ rt_info.display_name() ++ "`"
+        }
+        self.add_diag(
+            DiagCode.E0205,
+            msg,
+            "ensure inner matrix dimensions and element `DType` match an `impl MatMul[Rhs] for Lhs`",
+            en.span
+        )
+        self.types.ty_error()
+    }
+}

@@ -139,11 +139,7 @@ impl Bitwise for {ty} {{
 }}
 impl Hash for {ty} {{
     pub pure fn hash(self) NonNegative[Int] {{
-        var h = {to_i}
-        h = wrapping_mul(h ^ (h >> 30), 490278349)
-        h = wrapping_mul(h ^ (h >> 27), 16777619)
-        h = h ^ (h >> 31)
-        h & 9223372036854775807
+        _hash_mix_i64({to_i})
     }}
 }}
 impl Display for {ty} {{
@@ -251,11 +247,7 @@ impl Floating for {ty} {{
 }}
 impl Hash for {ty} {{
     pub pure fn hash(self) NonNegative[Int] {{
-        var h = float_bits({a})
-        h = wrapping_mul(h ^ (h >> 30), 490278349)
-        h = wrapping_mul(h ^ (h >> 27), 16777619)
-        h = h ^ (h >> 31)
-        h & 9223372036854775807
+        _hash_float_bits({a})
     }}
 }}
 impl Display for {ty} {{
@@ -345,10 +337,29 @@ impl Pod for {ty} {{}}
                     pub pure fn display(self) Text { self }
                 }
 
+                pure fn _bytes_eq_verified(a Bytes, b Bytes) Bool
+                    ensures result == (bytes_len(a) == bytes_len(b) && forall k in 0..bytes_len(a) { bytes_get(a, k) == bytes_get(b, k) })
+                {
+                    let n = bytes_len(a)
+                    if n != bytes_len(b) {
+                        return false
+                    }
+                    var i = 0
+                    while i < n
+                        invariant 0 <= i && i <= n
+                        invariant forall k in 0..i { bytes_get(a, k) == bytes_get(b, k) }
+                    {
+                        if bytes_get(a, i) != bytes_get(b, i) {
+                            return false
+                        }
+                        i += 1
+                    }
+                    true
+                }
+
                 impl PartialEq for Bytes {
                     pub pure fn eq(self, other Bytes) Bool {
-                        let n = bytes_len(self)
-                        n == bytes_len(other) && bytes_eq_range(self, 0, other, 0, n)
+                        _bytes_eq_verified(self, other)
                     }
                 }
 
@@ -360,19 +371,35 @@ impl Pod for {ty} {{}}
                     }
                 }
 
+                pure fn _hash_mix_i64(v Int) NonNegative[Int] {
+                    let h1 = wrapping_mul(v ^ (v >> 30), 490278349)
+                    let h2 = wrapping_mul(h1 ^ (h1 >> 27), 16777619)
+                    let h3 = h2 ^ (h2 >> 31)
+                    h3 & 9223372036854775807
+                }
+
+                pure fn _hash_float_bits(v Float) NonNegative[Int] {
+                    let h0 = if v == 0.0 { 0 } else { float_bits(v) }
+                    _hash_mix_i64(h0)
+                }
+
+                pure fn _text_hash_fnv1a(s Text) NonNegative[Int] {
+                    let n = len(s)
+                    var h = 2166136261
+                    var i = 0
+                    while i < n {
+                        h = wrapping_mul(h ^ byte_at(s, i), 16777619)
+                        i += 1
+                    }
+                    h = wrapping_mul(h ^ (h >> 33), 490278349)
+                    h = h ^ (h >> 29)
+                    h & 9223372036854775807
+                }
+
                 impl Hash for Text {
                     /// 63-bit FNV-1a + SplitMix avalanche finalizer (pure Taut, zero heap allocation).
                     pub pure fn hash(self) NonNegative[Int] {
-                        let n = len(self)
-                        var h = 2166136261
-                        var i = 0
-                        while i < n {
-                            h = wrapping_mul(h ^ byte_at(self, i), 16777619)
-                            i += 1
-                        }
-                        h = wrapping_mul(h ^ (h >> 33), 490278349)
-                        h = h ^ (h >> 29)
-                        h & 9223372036854775807
+                        _text_hash_fnv1a(self)
                     }
                 }
 

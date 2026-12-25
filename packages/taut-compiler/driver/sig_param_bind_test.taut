@@ -24,8 +24,18 @@ pub record MatrixKW[M Int, N Int, *, DType = Float32] {
     pub tag Int
 }
 
-pub record Tensor[...Shape Int, *, DType = Float32] {
+pub record Tensor[...Shape Int, DType = Float32] {
     pub tag Int
+}
+
+impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] {
+    pub pure fn get_tag(self) Int {
+        self.tag
+    }
+}
+
+pub pure fn run_eff[...effect Es](*, mode Int) Int {
+    mode
 }
 
 pub pure fn scale(a Int, *, factor Int = 2) Int {
@@ -62,6 +72,8 @@ pub pure fn take_f32(m Matrix[3, 4]) Int {
     testing.assert_true(sig_v1.contains("Matrix[M Int, N Int, DType = Float32]"), "sig preserves Matrix generic default: " ++ sig_v1)
     testing.assert_true(sig_v1.contains("MatrixKW[M Int, N Int, *, DType = Float32]"), "sig preserves generic `, *,`: " ++ sig_v1)
     testing.assert_true(sig_v1.contains("Tensor[...Shape Int, DType = Float32]"), "sig preserves generic variadic + default: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("impl[M Int, N Int, DType = Float32] Matrix[M, N, DType]"), "sig preserves generic impl header order: " ++ sig_v1)
+    testing.assert_true(sig_v1.contains("run_eff[...effect Es](*, mode Int)"), "sig preserves variadic effect pack & leading `*`: " ++ sig_v1)
     testing.assert_true(sig_v1.contains("scale(a Int, *, factor Int = 2)"), "sig preserves fn `, *,` + default: " ++ sig_v1)
     testing.assert_true(sig_v1.contains("dep_pos(x Positive[Int], y Positive[Int] = x)"), "sig preserves dependent default: " ++ sig_v1)
     testing.assert_true(sig_v1.contains("sum_var(...xs Int, offset Int = 0)"), "sig preserves fn variadic + post-pack default: " ++ sig_v1)
@@ -133,7 +145,9 @@ pub pure fn client_ok(m Matrix[3, 4, DType = Float32], mk MatrixKW[3, 4, DType =
     let lib_compat = """
 pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
 pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
-pub record Tensor[...Shape Int, *, DType = Float32] { pub tag Int }
+pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
+impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
+pub pure fn run_eff[...effect Es](*, mode Int) Int { mode }
 pub pure fn scale(a Int, *, factor Int = 2, bias Int = 0) Int { a * factor + bias }
 pub pure fn pair_sum(x Int, y Int = 10) Int { x + y }
 pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
@@ -152,11 +166,13 @@ pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
         Err(e) => { testing.assert_true(false, "check_compat failed: " ++ e) }
     }
 
-    // 3b. Breaking changes: rename param, positional -> `, *,`, change default, remove default, change generic default
+    // 3b. Breaking + behavioral changes: rename param, positional -> `, *,`, change default, remove default
     let lib_break = """
 pub record Matrix[M Int, N Int, DType = Float16] { pub tag Int }
 pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
-pub record Tensor[...Shape Int, *, DType = Float32] { pub tag Int }
+pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
+impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
+pub pure fn run_eff[...effect Es](*, mode Int) Int { mode }
 pub pure fn scale(val Int, *, factor Int = 4) Int { val * factor }
 pub pure fn pair_sum(x Int, *, y Int) Int { x + y }
 pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
@@ -172,13 +188,68 @@ pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
     }
     match SigEmitter.check_compat(sig_v1, sig_break) {
         Ok(cr) => {
-            testing.assert_true(!cr.compatible, "breaking sig changes MUST report incompatible")
+            testing.assert_true(!cr.compatible && cr.has_breaking() && cr.has_behavioral_change() && !cr.is_source_compatible(), "breaking + behavioral sig changes MUST report both severities")
             testing.assert_true(cr.has_kind(SigCompatKind.ScParamRenamed), "must detect renamed param `a` -> `val`")
             testing.assert_true(cr.has_kind(SigCompatKind.ScParamBecameNamedOnly), "must detect `y` becoming keyword-only")
             testing.assert_true(cr.has_kind(SigCompatKind.ScDefaultChanged), "must detect default change (`2->4`, `Float32->Float16`)")
             testing.assert_true(cr.has_kind(SigCompatKind.ScDefaultRemoved), "must detect default removed on `pair_sum.y`")
         }
         Err(e) => { testing.assert_true(false, "check_compat break failed: " ++ e) }
+    }
+
+    // 3c. Behavioral-only change (default value changed, zero renames/tightening) -> source-compatible!
+    let lib_behav = """
+pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
+pub record MatrixKW[M Int, N Int, *, DType = Float32] { pub tag Int }
+pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
+impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
+pub pure fn run_eff[...effect Es](*, mode Int) Int { mode }
+pub pure fn scale(a Int, *, factor Int = 4) Int { a * factor }
+pub pure fn pair_sum(x Int, y Int = 10) Int { x + y }
+pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
+pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+"""
+    let sig_behav = match SigEmitter.emit_source("lib_behav.taut", lib_behav) {
+        Ok(r) => r.sig_text
+        Err(_) => {
+            testing.assert_true(false, "emit lib_behav failed")
+            return
+        }
+    }
+    match SigEmitter.check_compat(sig_v1, sig_behav) {
+        Ok(cr) => {
+            testing.assert_true(!cr.compatible && cr.has_behavioral_change() && !cr.has_breaking() && cr.is_source_compatible(), "default change alone MUST be SevBehavioralChange (source-compatible, non-breaking)")
+            testing.assert_true(cr.has_kind(SigCompatKind.ScDefaultChanged), "must report ScDefaultChanged")
+        }
+        Err(e) => { testing.assert_true(false, "check_compat behav failed: " ++ e) }
+    }
+
+    // 3d. Relaxing `named_only` (`true -> false` on BOTH fn `scale`/`run_eff` and generic `MatrixKW`) -> BACKWARDS-COMPATIBLE!
+    let lib_relax = """
+pub record Matrix[M Int, N Int, DType = Float32] { pub tag Int }
+pub record MatrixKW[M Int, N Int, DType = Float32] { pub tag Int }
+pub record Tensor[...Shape Int, DType = Float32] { pub tag Int }
+impl[M Int, N Int, DType = Float32] Matrix[M, N, DType] { pub pure fn get_tag(self) Int { self.tag } }
+pub pure fn run_eff[...effect Es](mode Int) Int { mode }
+pub pure fn scale(a Int, factor Int = 2) Int { a * factor }
+pub pure fn pair_sum(x Int, y Int = 10) Int { x + y }
+pub pure fn dep_pos(x Positive[Int], y Positive[Int] = x) Positive[Int] { y }
+pub pure fn sum_var(...xs Int, offset Int = 0) Int { offset }
+pub pure fn take_f32(m Matrix[3, 4]) Int { m.tag }
+"""
+    let sig_relax = match SigEmitter.emit_source("lib_relax.taut", lib_relax) {
+        Ok(r) => r.sig_text
+        Err(_) => {
+            testing.assert_true(false, "emit lib_relax failed")
+            return
+        }
+    }
+    match SigEmitter.check_compat(sig_v1, sig_relax) {
+        Ok(cr) => {
+            testing.assert_true(cr.compatible && !cr.has_breaking() && !cr.has_behavioral_change() && len(cr.issues) == 0, "relaxing named_only (true -> false) MUST be backwards-compatible")
+        }
+        Err(e) => { testing.assert_true(false, "check_compat relax failed: " ++ e) }
     }
 }
 

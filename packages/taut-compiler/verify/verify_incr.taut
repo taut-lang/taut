@@ -479,8 +479,29 @@ impl L0Verifier {
             let b_el = if !ann_elem.is_empty() { ann_elem } else { self.lookup_active_var_elem(st.name) }
             let b_is_int_arr = bound_ty_name == "Bytes"
                 || (bound_ty_name == "List" && is_scalar_int_type_head(b_el, types))
+            let rhs_non_refl = !b_is_int && ((st.expr.is_some()
+                    && self.expr_may_be_non_reflexive(arena, st.expr, pre_bind_env, 0))
+                || (list_has_text(self.active_tparam_names, bound_ty_name)
+                    && !self.trait_state.registry.bounds_have_law_kind(
+                        self.lookup_active_tparam_bounds(bound_ty_name), TraitLawKind.TlEqRefl
+            )))
+            if rhs_non_refl {
+                if !list_has_text(self.active_non_refl, st.name) {
+                    self.active_non_refl.push(st.name)
+                }
+            } else if list_has_text(self.active_non_refl, st.name) {
+                var kept_nr List[Text] = []
+                var nri = 0
+                while nri < len(self.active_non_refl) {
+                    if self.active_non_refl[nri] != st.name { kept_nr.push(self.active_non_refl[nri]) }
+                    nri = v_inc(nri)
+                }
+                self.active_non_refl = kept_nr
+            }
             let b_is_non_int = bound_ty_name.match("Float" | "Float32" | "Float64")
                 || float_ag_oblig_for_name_elem(arena, bound_ty_name, b_el, types, 0).active
+                || rhs_non_refl
+                || (!b_is_int && list_has_text(self.active_tparam_names, bound_ty_name))
             env.record_var_type_tags(st.name, b_is_int, b_is_i64, b_is_int_arr, b_is_non_int)
             if b_is_int && st.expr.is_some() {
                 match extract_field_path_key(arena, st.expr) {

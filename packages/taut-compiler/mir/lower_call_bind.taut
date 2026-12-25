@@ -450,6 +450,26 @@ impl AstLowerer {
                             dst_st.a0 = fv
                             self.emit_inst(dst_st)
                             def_scope.push(LocalScopeEntry { name = pm_name, lid = d_lid })
+                        } else if slot_map[dsi] >= 0 && slot_map[dsi] < len(arg_exprs) {
+                            // Bind caller's writable local slot directly for `inout` params so dependent
+                            // defaults (e.g. `b Int = x` or `b Int = mark(log, 3)`) see the bound `inout` param!
+                            let io_eid = arg_exprs[slot_map[dsi]]
+                            if io_eid.is_some() {
+                                let io_idx = io_eid.raw() - 1
+                                if io_idx >= 0 && io_idx < len(self.arena.exprs) {
+                                    let io_en = self.arena.exprs[io_idx]
+                                    if io_en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        var si_l = len(saved_scope)
+                                        while si_l > 0 {
+                                            si_l = si_l - 1
+                                            if saved_scope[si_l].name == io_en.text {
+                                                def_scope.push(LocalScopeEntry { name = pm_name, lid = saved_scope[si_l].lid })
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1090,5 +1110,42 @@ impl AstLowerer {
                 is_embed_blob = false
         })
         Ok(true)
+    }
+
+    /// Lowers `@` (`BinMatMul`) to the resolved `matmul(self, other)` method call when an
+    /// `impl MatMul` or inherent `matmul` exists, failing closed otherwise (`Int @ Int`).
+    pub pure fn lower_matmul_binop(
+        inout self,
+        eid syntax.ExprId,
+        lv MirValId,
+        rv MirValId
+    ) Result[MirValId, Text] {
+        let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
+        if rc_kind == MirCallHintKind.MchInstance.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
+            let trait_mname = rc_owner ++ "__MatMul__" ++ rc_target
+            if self.module.find_func(trait_mname) >= 0 {
+                return self.emit_direct_call(trait_mname, [lv, rv])
+            }
+            let mname = self.find_method_func(rc_owner, rc_target)?
+            if !mname.is_empty() {
+                return self.emit_direct_call(mname, [lv, rv])
+            }
+        }
+        let l_ty = self.val_type(lv)
+        if !l_ty.name.is_empty()
+            && !l_ty.kind.is_int()
+            && l_ty.kind.tag() != MirTypeKind.MtFloat.tag()
+            && l_ty.kind.tag() != MirTypeKind.MtBool.tag() {
+            let base_nm = mir_strip_generic_args(l_ty.name)
+            let trait_mname = base_nm ++ "__MatMul__matmul"
+            if self.module.find_func(trait_mname) >= 0 {
+                return self.emit_direct_call(trait_mname, [lv, rv])
+            }
+            let mname = self.find_method_func(base_nm, "matmul")?
+            if !mname.is_empty() {
+                return self.emit_direct_call(mname, [lv, rv])
+            }
+        }
+        Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
     }
 }

@@ -764,9 +764,11 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
     )
 }
 
-pure fn find_header_end_bytes(b Bytes) Int {
+pure fn find_header_end_bytes_from(b Bytes, start Int) Int
+    requires start >= 0
+{
     let n = b.len()
-    var i = 0
+    var i = start
     while i >= 0 && n - i > 3 {
         if b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
             return i
@@ -774,6 +776,10 @@ pure fn find_header_end_bytes(b Bytes) Int {
         i += 1
     }
     -1
+}
+
+pure fn find_header_end_bytes(b Bytes) Int {
+    find_header_end_bytes_from(b, 0)
 }
 
 pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start Int, end Int) Bool
@@ -847,23 +853,25 @@ pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
     ChunkBytesComplete(out, consumed)
 }
 
-/// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes`.
-/// Preserves arbitrary binary payloads (including embedded NUL `0x00` and non-UTF8 bytes)
-/// losslessly in `HttpRequest.body_bytes` while enforcing strict smuggling checks on headers.
-pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
+/// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes` starting at byte cursor `start`.
+/// Enables O(1) zero-copy pipelined Keep-Alive request draining without per-request buffer tail copies.
+/// On `Complete(req, next_offset)`, `next_offset` is the absolute end byte index in `raw` (`next_offset > start`).
+pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParseResult
+    requires start >= 0
+{
     let raw_len = raw.len()
-    if raw_len == 0 {
+    if start >= raw_len {
         return Incomplete
     }
-    let hend = find_header_end_bytes(raw)
-    if hend < 0 || raw_len - hend < 4 {
-        var s = 0
+    let hend = find_header_end_bytes_from(raw, start)
+    if hend < start || raw_len - hend < 4 {
+        var s = start
         while s < raw_len {
             let b = bytes_get(raw, s).as(Int)
             if b == 0 {
                 return BadRequest("NUL byte in HTTP header")
             }
-            if b == b'\n' && (s == 0 || bytes_get(raw, s - 1).as(Int) != b'\r') {
+            if b == b'\n' && (s == start || bytes_get(raw, s - 1).as(Int) != b'\r') {
                 return BadRequest("bare LF in HTTP header")
             }
             s += 1
@@ -871,13 +879,14 @@ pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
         return Incomplete
     }
     let body_start = hend + 4
-    if http_has_bare_lf_or_cr_bytes(raw, 0, body_start) {
+    let hend_rel = hend - start
+    if http_has_bare_lf_or_cr_bytes(raw, start, body_start) {
         return BadRequest("bare LF, bare CR, or NUL in HTTP header block")
     }
     // Header block is verified NUL-free ASCII/obs-text; parse strictly into headers + framing.
-    let hdr_text = bytes_slice_to_text(raw, 0, body_start)
+    let hdr_text = bytes_slice_to_text(raw, start, body_start)
     let line0_end = find_crlf(hdr_text, 0)
-    if line0_end <= 0 || line0_end > hend {
+    if line0_end <= 0 || line0_end > hend_rel {
         return BadRequest("malformed HTTP request line")
     }
     var sp1 = 0
@@ -936,9 +945,9 @@ pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
     var host_count = 0
     var keep_alive = version != "HTTP/1.0"
     var pos = line0_end + 2
-    while pos >= 0 && pos < hend {
+    while pos >= 0 && pos < hend_rel {
         let nl = find_crlf(hdr_text, pos)
-        let lend = if nl < 0 || nl > hend { hend } else { nl }
+        let lend = if nl < 0 || nl > hend_rel { hend_rel } else { nl }
         if lend <= pos {
             return BadRequest("empty header line inside header block")
         }
@@ -1040,7 +1049,7 @@ pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
     if is_chunked {
         return match decode_chunked_bytes_strict(raw, body_start) {
             ChunkBytesComplete(body_raw, consumed) => {
-                let body_txt = bytes_to_text(body_raw)
+                let body_txt = if body_raw.len() > 0 { bytes_to_text(body_raw) } else { "" }
                 Complete(
                     HttpRequest {
                         method
@@ -1066,12 +1075,23 @@ pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
         return Incomplete
     }
     let total_need = body_start + content_len
-    let body_raw = if content_len > 0 {
-        raw[body_start..total_need]
-    } else {
-        Bytes.new(0)
+    if content_len == 0 {
+        return Complete(
+            HttpRequest {
+                method
+                target
+                path
+                query
+                headers
+                body = ""
+                keep_alive
+                body_bytes = None
+            },
+            total_need
+        )
     }
-    let body_txt = if content_len > 0 { bytes_to_text(body_raw) } else { "" }
+    let body_raw = raw[body_start..total_need]
+    let body_txt = bytes_to_text(body_raw)
     Complete(
         HttpRequest {
             method
@@ -1085,6 +1105,13 @@ pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
         },
         total_need
     )
+}
+
+/// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes`.
+/// Preserves arbitrary binary payloads (including embedded NUL `0x00` and non-UTF8 bytes)
+/// losslessly in `HttpRequest.body_bytes` while enforcing strict smuggling checks on headers.
+pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
+    parse_http_request_bytes_strict_from(raw, 0)
 }
 
 pure fn http_bad_request_wire(reason Text) Text {

@@ -97,6 +97,19 @@ impl[T] Span[T] {
         Span { ptr = p, len = count }
     }
 
+    /// Returns a contiguous sub-view covering half-open range `[start, end)` with static bounds proof
+    /// (`0 <= start <= end <= self.len`) and inherited single-origin borrow provenance (`@mem.borrows(self)`).
+    @inline
+    @no_cow
+    @borrows(self)
+    pub fn slice(self, start Int, end Int) Span[T]
+        requires start >= 0 && start <= end && end <= self.len
+        ensures result.len == end - start
+    {
+        let p = unsafe { self.ptr.add(start) }
+        Span { ptr = p, len = end - start }
+    }
+
     /// Bounds-verified byte read at byte offset `i` (bounds check elided via `@verify.checkfree`).
     @inline
     @verify.checkfree
@@ -202,6 +215,19 @@ impl[T] MutSpan[T] {
     {
         let p = unsafe { self.ptr.add(start) }
         MutSpan { ptr = p, len = count }
+    }
+
+    /// Returns a mutable contiguous sub-view covering half-open range `[start, end)` with static bounds proof
+    /// (`0 <= start <= end <= self.len`) and inherited single-origin borrow provenance (`@mem.borrows(self)`).
+    @inline
+    @no_cow
+    @borrows(self)
+    pub fn slice(self, start Int, end Int) MutSpan[T]
+        requires start >= 0 && start <= end && end <= self.len
+        ensures result.len == end - start
+    {
+        let p = unsafe { self.ptr.add(start) }
+        MutSpan { ptr = p, len = end - start }
     }
 
     /// Bounds-verified byte read at byte offset `i` (bounds check elided via `@verify.checkfree`).

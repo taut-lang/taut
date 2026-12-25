@@ -1674,20 +1674,34 @@ pub pure fn sum_var(...xs Int, offset Int = 0) Int {
     acc
 }
 
+pub fn log_order(inout log List[Int], a Int, b Int = mark(log, 3), c Int = 0) Int {
+    a * 100 + b * 10 + c
+}
+
+pub pure fn connect(host Int, port Int, *, timeout_ms Int = 5000, mode Int) Int {
+    host * 100000 + port * 1000 + timeout_ms + mode
+}
+
 pub fn main() Int {
-    // 1. Rule 1: f(b = mark(2), a = mark(1)) executes mark(2) BEFORE mark(1), passes (a=1, b=2)!
+    // 1. Rule 1/2: f(b = mark(2), a = mark(1)) executes mark(2) BEFORE mark(1), passes (a=1, b=2)!
     var log List[Int] = []
     let code = pair_code(b = mark(log, 2), a = mark(log, 1))
     let order_ok = code == 12 && len(log) == 2 && log[0] == 2 && log[1] == 1
 
-    // 2. Rule 3: dependent defaults evaluate in callee scope (never capture caller `a = 999`!)
+    // 1b. Rule 2: explicit args evaluate L->R BEFORE omitted defaults (decl order), then formal slots!
+    var log2 List[Int] = []
+    let code2 = log_order(log2, c = mark(log2, 2), a = mark(log2, 1))
+    let def_order_ok = code2 == 132 && len(log2) == 3 && log2[0] == 2 && log2[1] == 1 && log2[2] == 3
+
+    // 2. Rule 4: dependent defaults evaluate in callee scope (never capture caller `a = 999`!)
     let a = 999
     let d_trail = dep_chain(7)
     let d_gap = dep_chain(7, c = 9)
     let dep_ok = d_trail == 778 && d_gap == 779 && a == 999
 
-    // 3. `, *,` keyword-only defaults & named calls
+    // 3. `, *,` keyword-only defaults, named calls & required kw-only after defaulted kw-only
     let kw_ok = scale_kw(5) == 10 && scale_kw(5, factor = 3) == 15
+        && connect(1, 8, mode = 7) == 113007 && connect(1, 8, mode = 7, timeout_ms = 200) == 108207
 
     // 4. `inout` slot mapping under named-arg reordering
     var x = 10
@@ -1698,7 +1712,7 @@ pub fn main() Int {
     // 5. Variadic pack + post-pack named-only default
     let var_ok = sum_var(1, 2, 3, 4) == 10 && sum_var(10, 20, offset = 5) == 35
 
-    if order_ok && dep_ok && kw_ok && io_ok && var_ok {
+    if order_ok && def_order_ok && dep_ok && kw_ok && io_ok && var_ok {
         println("WAVE_L1B_LIVE_KOVA_OK")
         return 19
     }
@@ -1730,9 +1744,11 @@ pub fn main() Int {
     let (rc, out) = run_kbc_native_for_test("wave_l1b_live", kbc)
     assert rc == 19 && out.contains("WAVE_L1B_LIVE_KOVA_OK")
 
-    // Negative MIR control: positional arg into `, *,` keyword-only param fails closed!
+    // Negative MIR controls: positional arg into `, *,` and missing required `, *,` fail closed!
     let bad_kw = "pub pure fn scale_kw(a Int, *, factor Int = 2) Int { a * factor }\npub fn main() Int { scale_kw(5, 3) }\n"
     assert mir.AstLowerer.lower_source("bad_kw_mir", bad_kw).is_err()
+    let bad_req = "pub pure fn connect(h Int, p Int, *, timeout_ms Int = 5000, mode Int) Int { h + p + timeout_ms + mode }\npub fn main() Int { connect(1, 8, timeout_ms = 200) }\n"
+    assert mir.AstLowerer.lower_source("bad_req_mir", bad_req).is_err()
 }
 
 @test
@@ -1982,5 +1998,77 @@ pub fn main() Int {
         Err(msg) => {
             assert msg.contains("fail-closed")
         }
+    }
+}
+
+@test
+fn test_mir_heterogeneous_matmul_lower_and_native_exec() {
+    let src = """
+pub trait MatMul[Rhs = Self] {
+    type Output
+    pure fn matmul(self, other Rhs) Self.Output
+}
+
+pub record Matrix[M Int, N Int, DType = Float32] {
+    pub rows Int
+    pub cols Int
+    pub acc  Int
+}
+
+impl[M Int, K Int, N Int, DType] MatMul[Matrix[K, N, DType]] for Matrix[M, K, DType] {
+    type Output = Matrix[M, N, DType]
+    pub pure fn matmul(self, other Matrix[K, N, DType]) Matrix[M, N, DType] {
+        Matrix {
+            rows = self.rows
+            cols = other.cols
+            acc = self.acc * other.acc + self.cols
+        }
+    }
+}
+
+pub pure fn run_mm(a Matrix[2, 3], b Matrix[3, 4]) Matrix[2, 4] {
+    a @ b
+}
+
+pub fn main() Int {
+    let a = Matrix { rows = 2, cols = 3, acc = 5 }
+    let b = Matrix { rows = 3, cols = 4, acc = 7 }
+    let c = run_mm(a, b)
+    c.rows * 100 + c.cols * 10 + (c.acc - 38)
+}
+"""
+    var m = match mir.AstLowerer.lower_source("matmul_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("matmul MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    assert dumped.contains("OpCall @Matrix__MatMul__matmul")
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("matmul KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("matmul_mod", kbc)
+    // rows=2, cols=4, acc = 5*7 + 3 = 38 => 2*100 + 4*10 + 0 = 240
+    assert rc == 240
+    discard out
+
+    // Fail-closed negative control: `Int @ Int` with no MatMul impl MUST fail closed
+    let bad_mm = "pub fn bad(a Int, b Int) Int { a @ b }\n"
+    match mir.AstLowerer.lower_source("bad_mm_int", bad_mm) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("MatMul") }
     }
 }

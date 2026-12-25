@@ -459,6 +459,16 @@ pub pure fn refine_env_float_cond(
     }
     let lhs_e = resolve_subst_expr(arena, cn.lhs, eff_sn, eff_se)
     let rhs_e = resolve_subst_expr(arena, cn.rhs, eff_sn, eff_se)
+    // IEEE-754 reflexivity: `x == x` (or `!(x != x)`) proves `NonNaN` ONLY — NEVER `Finite` (`+Inf == +Inf`)!
+    if ((polarity && raw_op == syntax.BinOpKind.BinEq.tag())
+        || (!polarity && raw_op == syntax.BinOpKind.BinNe.tag()))
+        && expr_struct_eq_pure(arena, lhs_e, rhs_e, env, 0) {
+        match resolve_subst_arr_key(arena, lhs_e, [], [], env, 0) {
+            Some(vk) => { env.add_non_nan(vk) }
+            None => {}
+        }
+        return
+    }
     let lhs_c = extract_float_const_expr(arena, lhs_e, 0)
     let rhs_c = extract_float_const_expr(arena, rhs_e, 0)
     // Only refine float facts when at least one side is a float literal or tracked float variable
@@ -813,7 +823,13 @@ impl L0Verifier {
                 if !owner_tn.is_empty() {
                     let qm = owner_tn ++ "." ++ en.text
                     if !list_has_text(self.failed_ensures_fns, qm)
-                        && !(self.active_self_ty == owner_tn && self.active_fn_name == en.text) {
+                        && !self.method_can_reach_target(
+                        arena,
+                        owner_tn,
+                        en.text,
+                        self.active_self_ty,
+                        self.active_fn_name
+                    ) {
                         match types.find_method(owner_tn, en.text) {
                             Some(mi) => match arena_get_decl(arena, mi.decl_id) {
                                 Some(md) => {
@@ -1075,26 +1091,6 @@ impl L0Verifier {
         }
     }
 
-    pure fn eval_float_prefix_stmts(
-        inout self,
-        arena syntax.AstArena,
-        stmts List[syntax.StmtId],
-        prefix_len Int,
-        inout env L0Env,
-        types TypeTable
-    ) {
-        var prefix List[syntax.StmtId] = []
-        var i = 0
-        while i < prefix_len && i < len(stmts) {
-            prefix.push(stmts[i])
-            i = v_inc(i)
-        }
-        let prev_sup = self.suppress_diags
-        self.suppress_diags = true
-        discard self.eval_stmt_list(arena, prefix, env, types, 0)
-        self.suppress_diags = prev_sup
-    }
-
     pure fn callee_ensures_float_fact(
         self,
         arena syntax.AstArena,
@@ -1150,7 +1146,7 @@ impl L0Verifier {
                 let f32 = fa.is_finite_f32 && fb.is_finite_f32 && sum_iv.fits_in_fmt(FloatFmt.FmtF32)
                 let f64 = if op_fmt.is_f32() { f32 } else { sum_iv.fits_in_fmt(FloatFmt.FmtF64) }
                 return FloatValFact {
-                    is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = f64,
+                    is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = true,
                     fmt = op_fmt, iv = if f64 { sum_iv } else { FloatInterval.top() },
                     is_lit_overflow = false, detail = ""
                 }
@@ -1164,13 +1160,9 @@ impl L0Verifier {
                 let b_le_one = match fb.iv.max_abs() { Some(m) => m.cmp_abs(DecFloat.one()) <= 0, None => false }
                 let f32 = fa.is_finite_f32 && fb.is_finite_f32
                     && (prod_iv.fits_in_fmt(FloatFmt.FmtF32) || a_le_one || b_le_one)
-                let f64 = if op_fmt.is_f32() {
-                    f32
-                } else {
-                    prod_iv.fits_in_fmt(FloatFmt.FmtF64) || a_le_one || b_le_one
-                }
+                let f64 = if op_fmt.is_f32() { f32 } else { prod_iv.fits_in_fmt(FloatFmt.FmtF64) || a_le_one || b_le_one }
                 return FloatValFact {
-                    is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = f64,
+                    is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = true,
                     fmt = op_fmt, iv = if f64 { prod_iv } else { FloatInterval.top() },
                     is_lit_overflow = false, detail = ""
                 }
@@ -1410,6 +1402,7 @@ pub pure fn method_is_known_pure_observer(name Text, fidx L0FrameIndex) Bool {
         | "byte_at" | "starts_with" | "ends_with" | "contains" | "slice"
         | "from" | "try_from" | "from_tag" | "from_int"
         | "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq"
+        | "is_finite" | "is_nan" | "is_infinite"
         | "to_int" | "to_text" | "abs" | "neg" | "add" | "sub" | "mul"
         | "pow" | "div_rem" | "zero" | "one" | "trim" | "to_bytes"
         | "push_int" | "push_line" | "finish"

@@ -1,27 +1,143 @@
-# Taut Vericoding & Formal Proofs Skill (`taut-vericoding`)
+# Taut Vericoding & 100% Formal Coverage Skill (`taut-vericoding`)
 
-Use this guide when authoring refinements, contracts, bitfield proofs, loop invariants, Lean 4 proof exports, or debugging verification diagnostics (`E04xx` / `V1xxx`).
+Best practices for achieving **100% formal proof coverage**, **non-vacuous specifications**, and fast, stable verification in Taut v0.8.0.
 
-## Proof Tiers (L0 -> L1 -> L2 -> L3 + External Machine-Check)
-1. **L0Fast (`<1ms`, zero Z3, zero-dep kernel certified)**:
-   - Interval, congruence, octagon/difference bounds, known-bits bitfield domain (`(must_ones, possible_ones)`), N-field `pack_bits` invertibility, IEEE-754 affine float intervals, and counting-loop `len(xs) == n` / push-only monotonic `len(xs) >= l0`.
-   - Prefer L0-friendly refinements (`x Int where self >= 0 && self < 32`) so bounds/overflow checks and bitfield pack/unpack `ensures` discharge in L0Fast with 0 Z3 calls.
-   - Multi-statement hygienic `quote expr` macros, `if let`/`let ... else`, and `if`/`match` opcode bases penetrate `L0Fast` `BitPackSpec` automatically.
-2. **L1 SMT (Z3 / live cvc5 Alethe 2.0, deterministic `rlimit`, Fail-Closed)**:
-   - Discharges nonlinear arithmetic, cross-field invariants, `requires`/`ensures`/`old()`, and `evolve` migration lenses.
-   - Use `@verify.checkfree` + `--mir-verify` for zero-trap M5 SSA MIR verification + zero silent overflow/cast assumptions.
-   - Export offline-checkable certificates with `taut check --emit-proofs <dir>` and audit independently with `taut verify-proofs <dir> --solver kernel|alethe|z3|cvc5|lean4|all`.
-3. **Production Lean 4 Compiler Export & Metatheory (`D-33`/`D-42`)**:
-   - Export zero-`sorry` Lean 4 proof obligations directly from real Taut programs (including Hoare while-loop invariants and N-field `pack_bits`) via `taut check <file> --export-lean4 <dir>` and machine-check with `taut verify-proofs <dir> --solver lean4`.
-   - Core Taut metatheory (`proofs/lean4/CoreTautSoundness.lean`) mechanizes 11 top-level theorems (0 `sorry`, 0 custom axioms): linear conservation, refinement soundness, ghost erasure, progress+preservation, `inout` framing, `StateMachine` inductive invariants + ghost bisimulation, and Biased-RC ownership + irreversible promotion + exact-once free.
-4. **L2 Ghost & Model Checking (0-byte runtime erasure)**:
-   - `ghost pure fn`, `ghost linear record`, `GhostSeq`/`GhostMap`/`GhostSet`/`GhostMultiset`, `assert P by { ... }`, scoped `reveal(fn_name)`, `@verify.opaque`, `@verify.lemma`, and `@verify.model_check` (`taut modelcheck`).
-   - Ghost data may never influence runtime control flow or outputs (`E0703`).
-5. **L3 Dependent Proofs (`import std.proof`)**:
-   - `proof fn`, `proof { ... }`, `by { ... }` LCF tactics re-checked by zero-Z3 `dep_kernel`, plus Iris-style concurrent separation logic (`E0754`–`E0758`).
+## Progressive Verification Ladder (L0 -> L1 -> L2 -> L3)
+1. **L0Fast (`<1ms`, zero Z3, `taut_kernel` certified)**: Intervals, difference bounds, known-bits (`BvBoundsUnsat`), `FarkasUnsat`, `EufUnsat`, IEEE-754 finite intervals, `Wrapping`/`Saturating`/`ModInt`, and `pack_bits` invertibility. Keep `where`/`requires` tight so ~95%+ of obligations discharge in L0Fast.
+2. **L1 SMT (Z3 / cvc5, fail-closed)**: Nonlinear arithmetic, cross-field invariants, `old(self.f)`, and complex path conditions. Never weaken specs to silence an error; inspect the counterexample (`--emit-cex-test`) and fix the implementation or invariant.
+3. **L2 Ghost & Model Checking (0-byte runtime erasure)**: `ghost pure fn`, `GhostSeq`/`GhostMap`, `@verify.opaque` + scoped `reveal(fn)`, and `@verify.model_check` (`tautc modelcheck <file.taut>`, fails closed `Unknown` on bound exhaustion). Ghost data can never influence runtime flow (`E0703`).
+4. **L3 Dependent Proofs & Lean 4 (`import std.proof` / `@verify.lean`)**: Use `import std.proof` (`E0750` if omitted) with `assert P by { ... }` (`D-85`; standalone `by { ... }` is retired `E0459`), or bind external zero-`sorry` Lean 4.36.0 theorems via `@verify.lean("proofs/File.lean#thm")`. Audit exported bundles with `tautc verify-proofs <dir> --solver kernel|taut-lean|lean4`.
 
-## High-Leverage Vericoding Patterns
-- **Keep hot paths zero-check**: annotate performance-critical functions with `@verify.checkfree` (and `@mem.no_heap` for allocation-free kernels) to fail closed if any bounds/overflow/div check remains unproved.
-- **Loop proofs**: write explicit `invariant` and `decreases` clauses when proving complex postconditions; simple counting push loops (`while i < n { xs.push(...); i += 1 }`) infer `len(xs) == n` automatically.
-- **Reference corpus**: consult `benchmarks/verification/SCOREBOARD.md` (150 verified tasks across SV-COMP, VerifyThis, DafnyBench, VeriFast, and Prusti/Kani) for idiomatic loop invariants, ghost proofs, and termination measures.
-- **Never weaken specs to silence an error**: inspect the concrete counterexample (`--emit-repro-test <file>`) and strengthen the implementation or loop invariant rather than weakening `ensures` or adding `unsafe`.
+## Writing Effective, Non-Vacuous Specifications
+- **Avoid vacuous specs**: NEVER write `ensures true`, `ensures result == result`, or unsatisfiable `requires false`. Always bind outputs relationally to inputs (`ensures result >= a && result >= b && (result == a || result == b)`).
+- **Test spec strength with `--spec-mutate`**: Mutation testing mutates function bodies and fails if your `ensures` contract still accepts broken mutants!
+- **Canonical D-85 formal syntax**: Use block quantifiers `forall i in 0..n { P(i) }`, `exists x Int { P(x) }`, logical implication `==>`, and `assert P by { ... }`. Never use colon quantifiers or standalone `by { ... }` (`E0459`).
+- **Loop proofs**: Supply tight `invariant` (preserving entry, step, and postcondition) plus `decreases` (strictly decreasing non-negative measure) on every non-trivial `while` loop.
+
+## CLI Playbook for 100% Formal Coverage & Diagnostics
+```bash
+# 1. Default-ON 100% proof coverage (fails closed on any NeedsProofOrSpec or vacuous 0/0)
+tautc check --proof-coverage <file|pkg>
+tautc check --proof-coverage-json --proof-coverage-out cov.json <file>
+
+# 2. Prove specs are non-vacuous & lock them against silent weakening
+tautc check --spec-mutate [--spec-mutate-fn <name>] <file>
+tautc check --write-spec-lock specs.lock.json <file>
+tautc check --lock-specs specs.lock.json <file>
+
+# 3. Three-surface receipt, differential oracle & PCC dual-solver replay
+tautc check --three-surface-receipt --spec-receipt receipt.json <file>
+tautc check --diff-oracle [--diff-oracle-fn <name>] <file>
+tautc check --verify-pcc --pcc-solver taut-lean <file>
+
+# 4. Model checking & 3-solver Lean 4 proof export/audit
+tautc modelcheck [--json] <protocol.taut>
+tautc check --export-lean4 lean_out/ <file>
+tautc verify-proofs lean_out/ --solver kernel|taut-lean|lean4
+
+# 5. Diagnose slow verifications (watchdog is ON by default!)
+tautc check --profile-slow-fns 15 --profile-json prof.json <file|pkg>
+tautc check --slow-fn-ms 1000 --verify-timeout 30000 --z3-rlimit 500000 --max-z3-per-fn 8 <file>
+```
+
+## Verified Proof Patterns (CI-Verified)
+
+### 1. Non-Vacuous Contract + Loop `invariant` + `decreases`
+```taut
+@verify.checkfree
+pub pure fn clamp_range(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+    ensures (x < lo ==> result == lo) && (x > hi ==> result == hi)
+{
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+@verify.checkfree
+pub pure fn count_positive_capped(xs List[Int]) Int
+    ensures result >= 0 && result <= 64
+{
+    var i = 0
+    var count = 0
+    while i < len(xs) && count < 64
+        invariant i >= 0 && i <= len(xs) && count >= 0 && count <= 64
+        decreases len(xs) - i
+    {
+        if xs[i] > 0 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+```
+
+### 2. Record Conservation Law (`where` + `old(...)` + Auto Restoration `D-65`)
+```taut
+pub record Ledger {
+    acct  Int
+    avail NonNegative[Int]
+    held  NonNegative[Int]
+}
+
+impl Ledger {
+    pub pure fn new(acct Int, avail Int) Ledger
+        requires avail >= 0 && avail <= 1000000
+        ensures result.avail == avail && result.held == 0 && result.acct == acct
+    {
+        Ledger { acct = acct, avail = avail, held = 0 }
+    }
+
+    pub fn reserve(inout self, qty Positive[Int])
+        requires qty <= self.avail && self.held <= 1000000 && qty <= 1000000
+        ensures self.avail == old(self.avail) - qty
+        ensures self.held == old(self.held) + qty
+        ensures self.acct == old(self.acct)
+    {
+        self.avail = self.avail - qty
+        self.held = self.held + qty
+    }
+}
+```
+
+### 3. Law-Carrying Traits (`@verify.law`, `D-82` Slice 1)
+```taut
+pub trait KeyEq {
+    pure fn keq(self, other Self) Bool
+
+    @verify.law
+    pure fn law_refl(a Self) Bool
+        ensures a.keq(a) == true
+}
+
+pub record Tag {
+    pub id Int
+}
+
+impl KeyEq for Tag {
+    pub pure fn keq(self, other Tag) Bool {
+        self.id == other.id
+    }
+}
+```
+
+### 4. Canonical D-85 `assert P by { ... }` & `==>`
+```taut
+pub pure fn bounded_margin(cap Int, used Int) Int
+    requires cap >= 0 && cap <= 10000 && used >= 0 && used <= cap
+    ensures result >= 0 && result <= cap
+    ensures used == cap ==> result == 0
+{
+    let rem = cap - used
+    assert rem >= 0 && rem <= cap by {
+        assert used <= cap
+    }
+    rem
+}
+```

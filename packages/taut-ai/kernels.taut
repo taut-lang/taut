@@ -4,12 +4,23 @@
 import std.core as types
 import std.math
 import std.ffi
+import taut_nn.finite
 
 /// Comptime-configurable GEMM tile block width (specializes inner tiling with zero runtime branch).
 pub const AI_TILE_K Int = comptime { 4 }
 
-/// Deterministic pure-Taut `exp(x)` (range reduction + 12-term Taylor, portable across CPU/Wasm).
+/// Deterministic pure-Taut `exp(x)` (range reduction + 14-term Taylor, portable across CPU/Wasm).
+/// Preserves exact IEEE-754 `-Inf` / `< -745.0` underflow to `0.0` and honest `NaN` propagation.
 pub pure fn exp_float(x Float) Float {
+    if x.is_nan() {
+        return x
+    }
+    if x == 0.0 {
+        return 1.0
+    }
+    if x < -745.0 {
+        return 0.0
+    }
     var clamped = math.clamp(x, -40.0, 40.0)
     // Scale by 2^-4 so |u| <= 2.5, compute Taylor series, then square 4 times
     let u = clamped * 0.0625
@@ -159,6 +170,21 @@ pub pure fn ai_softmax(logits List[Float]) List[Float]
         k += 1
     }
     out
+}
+
+/// Softmax with opt-in Milestone F2 `NumericDebugContext` instrumentation
+/// (`Off` / `OpOutputBoundary` / `OpIntermediateStep`).
+pub pure fn ai_softmax_debug(
+    logits List[Float],
+    inout dbg finite.NumericDebugContext,
+    op_name Text
+) List[Float]
+    requires len(logits) > 0
+{
+    match finite.Tensor.from_row(logits) {
+        Ok(t) => dbg.softmax(op_name, t).data
+        Err(_) => ai_softmax(logits)
+    }
 }
 
 /// Verified LayerNorm (`(x - mean) / sqrt(var + eps) * gamma + beta`).

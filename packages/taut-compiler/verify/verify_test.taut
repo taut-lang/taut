@@ -5165,3 +5165,136 @@ pub pure fn bad_imp_straight(x Int) Int
     let r_ns = PureVerifier.check_source(neg_straight, false)
     testing.assert_true(!r_ns.ok && r_ns.has_code(DiagCode.E0414) && r_ns.clauses_refuted >= 1, "DEF-243 NEG 2: straight-line violated implication MUST still fail E0414 via concrete counterexample")
 }
+
+// ============================================================================
+// ARCH-1B: Pure-Taut Slow-Verify Watchdog & Advisor Tests + Negative Controls
+// ============================================================================
+
+@test
+fn test_arch1b_watchdog_z3_version_budget_heartbeat_and_advisories() {
+    // 1. Z3VersionInfo.parse: legacy (< 4.12) vs modern (>= 4.12) vs malformed negative controls
+    let z_old_1 = Z3VersionInfo.parse("Z3 version 4.8.12 - 64 bit")
+    testing.assert_true(z_old_1.parsed_ok && z_old_1.major == 4 && z_old_1.minor == 8 && z_old_1.patch == 12, "Z3 4.8.12 parse")
+    testing.assert_true(z_old_1.is_legacy() && z_old_1.version_text() == "4.8.12", "Z3 4.8.12 is legacy")
+    let z_adv = z_old_1.legacy_advisory() ?? ""
+    testing.assert_true(z_adv.contains(">= 4.12") && z_adv.contains("--solver taut-lean") && z_adv.contains("--z3-rlimit"), "legacy Z3 advice")
+
+    let z_old_2 = Z3VersionInfo.parse("Z3 version 4.11.2 - 64 bit")
+    testing.assert_true(z_old_2.parsed_ok && z_old_2.is_legacy(), "Z3 4.11.2 is legacy")
+
+    let z_old_3 = Z3VersionInfo.parse("z3 3.9.1")
+    testing.assert_true(z_old_3.parsed_ok && z_old_3.is_legacy(), "Z3 3.9.1 is legacy")
+
+    let z_mod_1 = Z3VersionInfo.parse("Z3 version 4.12.0 - 64 bit")
+    testing.assert_true(z_mod_1.parsed_ok && !z_mod_1.is_legacy() && z_mod_1.legacy_advisory().is_none(), "Z3 4.12.0 is modern")
+
+    let z_mod_2 = Z3VersionInfo.parse("Z3 version 4.13.4 - 64 bit")
+    testing.assert_true(z_mod_2.parsed_ok && !z_mod_2.is_legacy(), "Z3 4.13.4 is modern")
+
+    let z_bad_1 = Z3VersionInfo.parse("")
+    let z_bad_2 = Z3VersionInfo.parse("Z3 version unknown-dev")
+    testing.assert_true(!z_bad_1.parsed_ok && !z_bad_1.is_legacy() && z_bad_1.version_text() == "unknown", "NEG: empty banner")
+    testing.assert_true(!z_bad_2.parsed_ok && !z_bad_2.is_legacy() && z_bad_2.legacy_advisory().is_none(), "NEG: malformed banner")
+
+    // 2. VerifyWatchdogConfig defaults, rlimit option, and soft-budget boundaries
+    let def_cfg = VerifyWatchdogConfig.default()
+    testing.assert_true(def_cfg.enabled && def_cfg.slow_fn_ms.raw() == 2000 && def_cfg.heartbeat_ms.raw() == 5000, "default watchdog config")
+    testing.assert_true(def_cfg.soft_budget_ms.raw() == 0 && def_cfg.z3_rlimit.raw() == 0 && !def_cfg.has_soft_budget(), "default budget/rlimit unset")
+    testing.assert_true(def_cfg.z3_rlimit_smt_option().is_none(), "rlimit=0 emits no option")
+
+    let bud_cfg = def_cfg.with_soft_budget_ms(10000).with_z3_rlimit(500000)
+    testing.assert_true(bud_cfg.has_soft_budget() && !bud_cfg.budget_exceeded(9999) && bud_cfg.budget_exceeded(10000), "soft budget boundary")
+    testing.assert_true((bud_cfg.z3_rlimit_smt_option() ?? "") == "(set-option :rlimit 500000)", "rlimit SMT option")
+    testing.assert_true(!bud_cfg.with_enabled(false).budget_exceeded(999999), "NEG: disabled watchdog never trips budget")
+
+    // 3. Heartbeat cadence (default 5000ms) + jump handling + disabled negative control
+    var wd_hb = VerifyWatchdog.new(VerifyWatchdogConfig.default().with_soft_budget_ms(30000))
+    wd_hb.with_planned_fns(10)
+    testing.assert_true(wd_hb.poll_heartbeat(0, "fn_a").is_none(), "0ms: no heartbeat")
+    testing.assert_true(wd_hb.poll_heartbeat(4999, "fn_a").is_none(), "4999ms: no heartbeat")
+    let hb1 = wd_hb.poll_heartbeat(5000, "fn_a") ?? ""
+    testing.assert_true(hb1.contains("[verify-watchdog] progress: elapsed=5000ms") && hb1.contains("active=`fn_a`") && hb1.contains("budget=30000ms"), "5000ms heartbeat")
+    testing.assert_true(wd_hb.poll_heartbeat(9999, "fn_b").is_none(), "9999ms: no heartbeat")
+    let hb2 = wd_hb.poll_heartbeat(12345, "fn_b") ?? ""
+    testing.assert_true(hb2.contains("elapsed=12345ms") && wd_hb.next_heartbeat_ms.raw() == 15000 && wd_hb.heartbeats_emitted == 2, "12345ms jump advances next to 15000ms")
+    var wd_dis = VerifyWatchdog.new(VerifyWatchdogConfig.disabled())
+    testing.assert_true(wd_dis.poll_heartbeat(99999, "fn_x").is_none(), "NEG: disabled watchdog emits 0 heartbeats")
+
+    // 4. Exhaustive AST metrics inspection (loops, invariants, nonlinear mul, wide shift)
+    let ast_src = """
+pub pure fn clean_fast(x Int) Int {
+    let y = x + 1
+    y + 2
+}
+pub pure fn hard_fn(a Int, b Int) Int {
+    var i = 0
+    var acc = 0
+    while i < 10 {
+        acc = acc + a * b
+        i = i + 1
+    }
+    (acc << 40) ^ acc
+}
+"""
+    match syntax.Parser.parse_source(ast_src) {
+        Ok(p) => {
+            testing.assert_true(len(p.program.decls) == 2, "2 parsed decls")
+            match arena_get_decl(p.arena, p.program.decls[0]) {
+                Some(d0) => {
+                    let m0 = WatchdogAstMetrics.inspect_fn_decl(p.arena, d0)
+                    testing.assert_true(m0.stmt_count.raw() == 2 && m0.loop_count.raw() == 0 && m0.unannotated_loops.raw() == 0 && !m0.has_nonlinear_or_wide_bv, "clean_fast AST metrics")
+                }
+                None => { testing.assert_true(false, "missing decl 0") }
+            }
+            match arena_get_decl(p.arena, p.program.decls[1]) {
+                Some(d1) => {
+                    let m1 = WatchdogAstMetrics.inspect_fn_decl(p.arena, d1)
+                    testing.assert_true(m1.loop_count.raw() == 1 && m1.unannotated_loops.raw() == 1 && m1.has_nonlinear_or_wide_bv && m1.stmt_count.raw() >= 5, "hard_fn AST metrics")
+                }
+                None => { testing.assert_true(false, "missing decl 1") }
+            }
+        }
+        Err(_) => { testing.assert_true(false, "AST parse failed") }
+    }
+
+    // 5. NEGATIVE CONTROL: fast clean function & cached entry produce 0 warnings / empty report!
+    var wd_clean = VerifyWatchdog.default()
+    wd_clean.observe_entry(WatchdogEntry.new("fast_ok", "mod_a", 120, 12, 0, 0, 0, 0, false, false))
+    wd_clean.observe_entry(WatchdogEntry.new("cached_slow", "mod_a", 5000, 120, 2, 2, 10, 0, true, true))
+    testing.assert_true(!wd_clean.has_advisories() && wd_clean.flagged_count() == 0, "NEG: fast & cached fns -> 0 advisories")
+    testing.assert_true(wd_clean.format_advisory_report(10).is_empty(), "NEG: clean report must be empty")
+
+    // 6. All 7 root-cause diagnosis classes + top-N descending report + soft budget tripped
+    var wd_full = VerifyWatchdog.new(VerifyWatchdogConfig.default().with_slow_fn_ms(1000).with_soft_budget_ms(5000).with_z3_rlimit(250000))
+    wd_full.set_z3_version(z_old_1)
+    let e_all = WatchdogEntry.new("heavy_crypto", "crypto", 3400, 95, 3, 2, 12, 2, true, false)
+    let e_slow_only = WatchdogEntry.new("pure_slow", "misc", 1500, 10, 0, 0, 0, 0, false, false)
+    wd_full.observe_entry(e_slow_only)
+    wd_full.observe_entry(e_all)
+
+    let d_all = wd_full.analyze_entry(e_all)
+    testing.assert_true(d_all.is_flagged, "heavy_crypto flagged")
+    testing.assert_true(d_all.has_cause(WatchdogCauseKind.CauseUnannotatedLoops), "cause: unannotated loops")
+    testing.assert_true(d_all.has_cause(WatchdogCauseKind.CauseMonolithicFn), "cause: monolithic fn")
+    testing.assert_true(d_all.has_cause(WatchdogCauseKind.CauseNonlinearOrWideBv), "cause: nonlinear/wide BV")
+    testing.assert_true(d_all.has_cause(WatchdogCauseKind.CauseSmtTimeoutOrUnknown), "cause: SMT timeout/unknown")
+    testing.assert_true(d_all.has_cause(WatchdogCauseKind.CauseHighSmtFanout), "cause: high SMT fanout")
+    testing.assert_true(d_all.has_cause(WatchdogCauseKind.CauseLegacyZ3Version), "cause: legacy Z3")
+
+    let d_slow = wd_full.analyze_entry(e_slow_only)
+    testing.assert_true(d_slow.is_flagged && d_slow.has_cause(WatchdogCauseKind.CauseSlowExecution), "cause: pure slow execution")
+
+    let top = wd_full.slowest_entries(2)
+    testing.assert_true(len(top) == 2 && top[0].fn_name == "heavy_crypto" && top[1].fn_name == "pure_slow", "descending slowest sort")
+
+    let adv_rep = wd_full.format_advisory_report(5)
+    testing.assert_true(adv_rep.contains("[verify-watchdog] ADVISORY:") && adv_rep.contains("heavy_crypto"), "advisory header & fn")
+    testing.assert_true(adv_rep.contains("add loop `invariant`") && adv_rep.contains("split monolithic function") && adv_rep.contains("fold/bound wide BV"), "structural advice")
+    testing.assert_true(adv_rep.contains("--z3-rlimit") && adv_rep.contains("--verify-timeout") && adv_rep.contains("--solver taut-lean"), "CLI advice")
+    testing.assert_true(adv_rep.contains("legacy Z3 4.8.12"), "legacy Z3 banner in report")
+
+    testing.assert_true(wd_full.check_soft_budget(5500, "next_fn") && wd_full.budget_tripped, "soft budget trips cleanly")
+    testing.assert_true(wd_full.severity().tag() == WatchdogSeverity.SevBudgetExceeded.tag(), "severity=BUDGET_EXCEEDED")
+    let bud_rep = wd_full.format_advisory_report(5)
+    testing.assert_true(bud_rep.contains("[verify-watchdog] BUDGET_EXCEEDED:") && bud_rep.contains("stopped at `next_fn`"), "budget exceeded report")
+}

@@ -27,15 +27,17 @@ impl ExpectedRequirement {
         ExpectedRequirement { name, category }
     }
 
-    /// Canonical 3-property sorting requirement catalog (Formal Review §3.17):
+    /// Canonical sorting requirement catalog (Formal Review §3.17):
     ///   1. `sorted_order` (output is non-decreasing)
     ///   2. `length_preserved` (output cardinality equals input cardinality)
-    ///   3. `multiset_element_preservation` (output preserves the exact multiset / permutation of input elements)
+    ///   3. `element_multiset_preservation` (output preserves the exact multiset / permutation of input elements)
+    ///   4. `requires_non_vacuous` (precondition admits concrete valid inputs)
     pub pure fn sorting_catalog() List[ExpectedRequirement] {
         [
             ExpectedRequirement.new("sorted_order", "ordering"),
             ExpectedRequirement.new("length_preserved", "cardinality"),
-            ExpectedRequirement.new("multiset_element_preservation", "element_preservation"),
+            ExpectedRequirement.new("element_multiset_preservation", "element_preservation"),
+            ExpectedRequirement.new("requires_non_vacuous", "vacuity_check"),
         ]
     }
 }
@@ -133,6 +135,7 @@ pub record TargetSurfaceC {
     pub skipped_mutants          Int
     pub mutants                  List[MutantAuditRecord]
     pub unknown_gaps             List[Text]
+    pub missing_properties       List[Text]
 }
 
 impl TargetSurfaceC {
@@ -145,6 +148,17 @@ impl TargetSurfaceC {
             i = d_inc(i)
         }
         None
+    }
+
+    pub pure fn has_missing_property(self, prop Text) Bool {
+        var i = 0
+        while i < len(self.missing_properties) {
+            if self.missing_properties[i] == prop {
+                return true
+            }
+            i = d_inc(i)
+        }
+        false
     }
 
     pub pure fn to_json_value(self) json.JsonValue {
@@ -178,6 +192,12 @@ impl TargetSurfaceC {
             gaps_j.push(json.JStr(self.unknown_gaps[i]))
             i = d_inc(i)
         }
+        var mp_j List[json.JsonValue] = []
+        i = 0
+        while i < len(self.missing_properties) {
+            mp_j.push(json.JStr(self.missing_properties[i]))
+            i = d_inc(i)
+        }
         let ma = json.JsonValue.object()
         .set("total", json.JInt(self.total_mutants))
         .set("killed", json.JInt(self.killed_mutants))
@@ -195,6 +215,7 @@ impl TargetSurfaceC {
         .set("negative_witnesses", json.JArr(neg_j))
         .set("mutation_audit", ma)
         .set("unknown_gaps", json.JArr(gaps_j))
+        .set("missing_properties", json.JArr(mp_j))
     }
 }
 
@@ -209,7 +230,9 @@ impl SurfaceCAdequacyAuditor {
         if fn_name.contains("sort") || fn_name.contains("Sort") {
             return true
         }
-        if sl.has_inout && (sl.inout_is_list || len(sl.inout_rec_fields) >= 2) {
+        let is_seq_shape = (sl.has_inout && (sl.inout_is_list || len(sl.inout_rec_fields) >= 2))
+            || (!sl.has_inout && sl.ret_is_list && !sl.list_param_name.is_empty())
+        if is_seq_shape {
             var i = 0
             while i < len(sl.ensures_texts) {
                 if sl.ensures_texts[i].contains("<=") || sl.ensures_texts[i].contains("is_sorted") {
@@ -282,9 +305,12 @@ impl SurfaceCAdequacyAuditor {
         false
     }
 
-    /// Detects genuine Unit-return / tautological laws (e.g. `eq_refl`) WITHOUT ever
+    /// Detects genuine `@verify.law` / Unit-return / tautological laws (e.g. `eq_refl`) WITHOUT ever
     /// misclassifying stateful `inout` functions (like `sort(inout a Arr2)`).
     pub pure fn detect_tautology_or_unit_exemption(sl AstFnBodySlice) (Bool, Bool, Text) {
+        if sl.is_law {
+            return (true, false, "`@verify.law` algebraic law (valid tautological identity; negative witness exempt)")
+        }
         if sl.has_inout {
             return (false, false, "")
         }
@@ -452,8 +478,9 @@ impl SurfaceCAdequacyAuditor {
             return out
         }
 
-        // Case 3: `inout` `List[Int]` function (`sort_list(inout xs List[Int])`)
+        // Case 3: `List[Int]` function (`inout xs List[Int]` or value-returning `fn sort(xs List[Int]) List[Int]`)
         if len(f.params) >= 1 && len(f.params) <= 2 && f.params[0].ty.kind.tag() == mir.MirTypeKind.MtList.tag() {
+            let val_ret_l = !f.params[0].is_inout && f.ret_ty.kind.tag() == mir.MirTypeKind.MtList.tag()
             let lprobes = PccMutateFast.build_list_probes()
             var li = 0
             while li < len(lprobes) && len(out) < 2 {
@@ -461,12 +488,14 @@ impl SurfaceCAdequacyAuditor {
                 var old_bds List[(Text, Int)] = []
                 let sargs = if len(f.params) == 2 {
                     old_bds.push((f.params[1].name, 1))
-                    [2, 1]
-                } else { [2] }
-                if PccMutateFast.check_clauses_all_true(parsed.arena, reqs, old_bds, old_bds, lv, lv) {
+                    [1, 1]
+                } else { [1] }
+                if PccMutateFast.check_clauses_all_true_mode(parsed.arena, reqs, old_bds, old_bds, lv, lv, val_ret_l) {
                     let ev = PccMutateFast.eval_mir_ext(orig_mod, f, sargs, [], lv, 0)
                     if ev.status.tag() == MirEvalStatus.EvOk.tag() {
-                        if PccMutateFast.check_clauses_all_true(parsed.arena, enss, old_bds, old_bds, ev.list_out, lv) {
+                        if PccMutateFast.check_clauses_all_true_mode(
+                            parsed.arena, enss, old_bds, old_bds, ev.list_out, lv, val_ret_l
+                        ) {
                             out.push(PositiveWitnessEntry {
                                     input = PccMutateFast.format_int_list(lv)
                                     output = PccMutateFast.format_int_list(ev.list_out)
@@ -553,7 +582,8 @@ impl SurfaceCAdequacyAuditor {
         var i = 0
         while i < len(enss) {
             let e = enss[i]
-            if (e.contains(".length") || e.contains("len(")) && (e.contains("old(") || e.contains("==")) {
+            if (e.contains(".length") || e.contains(".len()") || e.contains("len("))
+                && (e.contains("old(") || e.contains("==")) {
                 return true
             }
             i = d_inc(i)
@@ -565,7 +595,8 @@ impl SurfaceCAdequacyAuditor {
         var i = 0
         while i < len(enss) {
             let e = enss[i]
-            let has_perm_kw = e.contains("multiset") || e.contains("perm") || e.contains("count(")
+            let has_perm_kw = e.contains("multiset") || e.contains("perm") || e.contains("count_eq")
+                || e.contains("count(")
             let has_old_sum = e.contains("old(") && e.contains("+") && e.contains("==")
             let has_old_swap = e.contains("old(") && e.contains("||") && e.contains("&&")
             if has_perm_kw || has_old_sum || has_old_swap {
@@ -610,7 +641,10 @@ impl SurfaceCAdequacyAuditor {
         src Text,
         parsed syntax.ParseOutput,
         fn_name Text,
+        sa_verdict taut_kernel.CoverageVerdict,
         sa_all_green Bool,
+        sa_failed Int,
+        sa_unproved Int,
         sb_all_bound Bool,
         pcc_ok Bool,
         opts ThreeSurfaceOptions,
@@ -638,6 +672,7 @@ impl SurfaceCAdequacyAuditor {
                     skipped_mutants = 0
                     mutants = []
                     unknown_gaps = gaps
+                    missing_properties = []
                 }
             }
         }
@@ -685,6 +720,7 @@ impl SurfaceCAdequacyAuditor {
                 skipped_mutants = 0
                 mutants = []
                 unknown_gaps = gaps
+                missing_properties = []
             }
         }
 
@@ -704,7 +740,7 @@ impl SurfaceCAdequacyAuditor {
             None => []
         }
 
-        // Scenario 3: Legitimate Tautology / Unit-Return Negative Control (zero false rejection!)
+        // Scenario 3: Legitimate `@verify.law` / Tautology / Unit-Return Negative Control (zero false rejection!)
         let (is_taut, is_na, taut_reason) = SurfaceCAdequacyAuditor.detect_tautology_or_unit_exemption(sl)
         if is_taut {
             let req_st = if is_na {
@@ -721,8 +757,10 @@ impl SurfaceCAdequacyAuditor {
                 evidence = taut_reason
                 witness = if len(pos_wits) > 0 { "in=(" ++ pos_wits[0].input ++ ") -> " ++ pos_wits[0].output } else { "" }
             }
+            let sa_eff = sa_all_green
+                || taut_kernel.ThreeSurfaceAuditor.allow_unit_no_obligations(sa_verdict, sa_failed, sa_unproved, is_na)
             let v = taut_kernel.classify_three_surface_verdict(
-                sa_all_green, sb_all_bound, true, true, is_na, 0, 0, 0, 0, 0, 0, len(pos_wits)
+                sa_eff, sb_all_bound, true, true, is_na, 0, 0, 0, 0, 0, 0, len(pos_wits)
             )
             return TargetSurfaceC {
                 program_symbol = fn_name
@@ -739,6 +777,7 @@ impl SurfaceCAdequacyAuditor {
                 skipped_mutants = 0
                 mutants = []
                 unknown_gaps = []
+                missing_properties = []
             }
         }
 
@@ -857,11 +896,15 @@ impl SurfaceCAdequacyAuditor {
                 req_catalog = ExpectedRequirement.sorting_catalog()
             } else {
                 req_catalog = [ExpectedRequirement.new("functional_postcondition_adequacy", "functional")]
+                if len(sl.requires_texts) > 0 {
+                    req_catalog.push(ExpectedRequirement.new("requires_non_vacuous", "vacuity_check"))
+                }
             }
         }
 
         var req_entries List[RequirementAuditEntry] = []
         var unknown_gaps List[Text] = []
+        var missing_props List[Text] = []
         var n_missing_cex = 0
         var n_unknown_reqs = 0
         var n_proven = 0
@@ -875,6 +918,7 @@ impl SurfaceCAdequacyAuditor {
                 match SurfaceCAdequacyAuditor.find_neg_witness_for_req(neg_wits, "sorted_order") {
                     Some(nw) => {
                         n_missing_cex = d_inc(n_missing_cex)
+                        if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
                         req_entries.push(RequirementAuditEntry {
                                 name = rq.name
                                 category = rq.category
@@ -896,6 +940,7 @@ impl SurfaceCAdequacyAuditor {
                             })
                         } else {
                             n_missing_cex = d_inc(n_missing_cex)
+                            if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
@@ -910,6 +955,7 @@ impl SurfaceCAdequacyAuditor {
                 match SurfaceCAdequacyAuditor.find_neg_witness_for_req(neg_wits, "length_preserved") {
                     Some(nw) => {
                         n_missing_cex = d_inc(n_missing_cex)
+                        if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
                         req_entries.push(RequirementAuditEntry {
                                 name = rq.name
                                 category = rq.category
@@ -930,6 +976,7 @@ impl SurfaceCAdequacyAuditor {
                             })
                         } else {
                             n_missing_cex = d_inc(n_missing_cex)
+                            if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
@@ -940,10 +987,11 @@ impl SurfaceCAdequacyAuditor {
                         }
                     }
                 }
-            } else if rq.name == "multiset_element_preservation" {
-                match SurfaceCAdequacyAuditor.find_neg_witness_for_req(neg_wits, "multiset_element_preservation") {
+            } else if rq.name.match("element_multiset_preservation" | "multiset_element_preservation") {
+                match SurfaceCAdequacyAuditor.find_neg_witness_for_req(neg_wits, "element_multiset_preservation") {
                     Some(nw) => {
                         n_missing_cex = d_inc(n_missing_cex)
+                        if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
                         let wdesc = if nw.kind == "spec_bypass_counterexample" {
                             "in=(" ++ nw.input ++ ") orig=" ++ nw.expected_output ++ " bypass=" ++ nw.bypass_output
                         } else {
@@ -956,7 +1004,7 @@ impl SurfaceCAdequacyAuditor {
                                 evidence = "MISSING FROM SPEC: `" ++ nw.mutant_id ++ "` passes every `ensures` clause while corrupting element multiset"
                                 witness = wdesc
                         })
-                        unknown_gaps.push("multiset_element_preservation: absent from `ensures`; concrete spec-bypass witness `" ++ nw.mutant_id ++ "` survived")
+                        unknown_gaps.push(rq.name ++ ": absent from `ensures`; concrete spec-bypass witness `" ++ nw.mutant_id ++ "` survived")
                     }
                     None => {
                         if SurfaceCAdequacyAuditor.ensures_mentions_multiset_or_perm(sl.ensures_texts)
@@ -971,6 +1019,7 @@ impl SurfaceCAdequacyAuditor {
                             })
                         } else if !SurfaceCAdequacyAuditor.ensures_mentions_multiset_or_perm(sl.ensures_texts) {
                             n_missing_cex = d_inc(n_missing_cex)
+                            if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
@@ -978,7 +1027,7 @@ impl SurfaceCAdequacyAuditor {
                                     evidence = "no multiset/permutation element-preservation postcondition found in `ensures`"
                                     witness = ""
                             })
-                            unknown_gaps.push("multiset_element_preservation: not specified in `ensures`")
+                            unknown_gaps.push(rq.name ++ ": not specified in `ensures`")
                         } else {
                             n_unknown_reqs = d_inc(n_unknown_reqs)
                             req_entries.push(RequirementAuditEntry {
@@ -988,13 +1037,55 @@ impl SurfaceCAdequacyAuditor {
                                     evidence = "element-preservation bypass probes could not execute concretely"
                                     witness = ""
                             })
-                            unknown_gaps.push("multiset_element_preservation: concrete bypass probe not executed")
+                            unknown_gaps.push(rq.name ++ ": concrete bypass probe not executed")
                         }
                     }
+                }
+            } else if rq.name == "requires_non_vacuous" {
+                if len(pos_wits) > 0 {
+                    n_proven = d_inc(n_proven)
+                    req_entries.push(RequirementAuditEntry {
+                            name = rq.name
+                            category = rq.category
+                            status = taut_kernel.RequirementStatus.ProvenBySpec
+                            evidence = "precondition satisfiable (concrete valid input witness found)"
+                            witness = "in=(" ++ pos_wits[0].input ++ ") -> " ++ pos_wits[0].output
+                    })
+                } else if len(sl.requires_texts) == 0 {
+                    n_proven = d_inc(n_proven)
+                    req_entries.push(RequirementAuditEntry {
+                            name = rq.name
+                            category = rq.category
+                            status = taut_kernel.RequirementStatus.ProvenBySpec
+                            evidence = "unconstrained precondition domain (non-vacuous)"
+                            witness = ""
+                    })
+                } else if orig_mir_opt.is_some() {
+                    n_missing_cex = d_inc(n_missing_cex)
+                    if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
+                    req_entries.push(RequirementAuditEntry {
+                            name = rq.name
+                            category = rq.category
+                            status = taut_kernel.RequirementStatus.CounterexampleFound
+                            evidence = "VACUOUS PRECONDITION: zero probe inputs satisfied `requires` clauses"
+                            witness = sl.requires_texts[0]
+                    })
+                    unknown_gaps.push("requires_non_vacuous: no input satisfied `requires` (potentially unsatisfiable/vacuous contract)")
+                } else {
+                    n_unknown_reqs = d_inc(n_unknown_reqs)
+                    req_entries.push(RequirementAuditEntry {
+                            name = rq.name
+                            category = rq.category
+                            status = taut_kernel.RequirementStatus.Unknown
+                            evidence = "could not concretely probe `requires` satisfiability"
+                            witness = ""
+                    })
+                    unknown_gaps.push("requires_non_vacuous: concrete probe unavailable")
                 }
             } else if rq.name == "functional_postcondition_adequacy" {
                 if m_survived > 0 || len(neg_wits) > 0 {
                     n_missing_cex = d_inc(n_missing_cex)
+                    if !SpecAstSlicer.list_has_text(missing_props, rq.name) { missing_props.push(rq.name) }
                     let w0 = if len(neg_wits) > 0 { neg_wits[0].input } else { "" }
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
@@ -1037,7 +1128,8 @@ impl SurfaceCAdequacyAuditor {
             rqi = d_inc(rqi)
         }
 
-        if len(pos_wits) == 0 && len(sl.ensures_texts) > 0 {
+        if len(pos_wits) == 0 && len(sl.ensures_texts) > 0
+            && !SpecAstSlicer.list_has_text(missing_props, "requires_non_vacuous") {
             unknown_gaps.push("non_vacuity: no concrete positive witness found for `" ++ fn_name ++ "`")
         }
         var egi = 0
@@ -1076,6 +1168,7 @@ impl SurfaceCAdequacyAuditor {
             skipped_mutants = m_skipped
             mutants = mut_records
             unknown_gaps = unknown_gaps
+            missing_properties = missing_props
         }
     }
 }

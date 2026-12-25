@@ -105,13 +105,19 @@ import "../../verify/l0_checker.taut"
 import "../../verify/verify_target_dep.taut"
 import "../../verify/verify_fn_deps.taut"
 import "../../verify/verify_incr.taut"
+import "../../verify/verify_watchdog.taut"
 import "../../verify/trait_law_verify.taut"
 import "../../verify/trait_law_calls.taut"
+import "../../verify/trait_law_inline.taut"
+import "../../verify/trait_law_match.taut"
+import "../../verify/trait_law_provers.taut"
+import "../../verify/trait_law_lex.taut"
 import "../../verify/l0_ergonomics.taut"
 import "../../verify/l0_eval_stmt.taut"
 import "../../verify/l0_eval_expr.taut"
 import "../../verify/resolve.taut"
 import "../../verify/resolve_expr.taut"
+import "../../verify/matmul_bind.taut"
 import "../../verify/algebraic_nums.taut"
 import "../../verify/algebraic_l0.taut"
 import "../../verify/safety_rules.taut"
@@ -221,7 +227,14 @@ pure fn fnv1a_kbc_checksum(bs Bytes) Int {
 }
 
 pub fn main() Int {
-    // 1. Exercise `ddc_spec` + `driver/types` + `loader/{types,toml,topo}` formal kernels LIVE!
+    // 1. Exercise `ddc_spec` + `driver/types` + `loader/{types,toml,topo}` + `verify_watchdog` formal kernels LIVE!
+    let wd_z3 = Z3VersionInfo.parse("Z3 version 4.8.12 - 64 bit")
+    let wd_ok = VerifyWatchdog.default()
+    if !wd_z3.is_legacy() || wd_ok.has_advisories()
+        || !VerifyWatchdogConfig.default().with_soft_budget_ms(1000).budget_exceeded(1000) {
+        println("SELFHOST_COMPILER_FAIL: verify_watchdog")
+        return 16
+    }
     if !verify_gate_all_clauses_proved(true, 0, 0)
         || verify_gate_all_clauses_proved(true, 1, 0)
         || !ddc_fixed_point_holds(true, true)

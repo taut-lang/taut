@@ -331,6 +331,11 @@ pub record CompileOptions {
     pub profile_json_path          Text
     pub cache_dir                  Text
     pub no_cache                   Bool
+    pub verify_timeout_ms          Int
+    pub slow_fn_ms                 Int
+    pub z3_rlimit                  Int
+    pub watchdog_enabled           Bool
+    pub watchdog_heartbeat_ms      Int
 }
 
 impl CompileOptions {
@@ -411,6 +416,11 @@ impl CompileOptions {
             profile_json_path = ""
             cache_dir = ""
             no_cache = false
+            verify_timeout_ms = 0
+            slow_fn_ms = 2000
+            z3_rlimit = 0
+            watchdog_enabled = true
+            watchdog_heartbeat_ms = 5000
         }
     }
 }

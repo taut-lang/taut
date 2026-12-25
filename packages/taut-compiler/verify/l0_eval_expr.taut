@@ -490,7 +490,10 @@ impl L0Verifier {
                 var then_env = env.clone_env()
                 refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
                 self.apply_active_bool_implies(arena, then_env)
+                let prev_ap = self.trait_state.assumed_preds
+                if en.cond.is_some() { self.trait_state.assumed_preds.push(en.cond) }
                 let t_iv = self.eval_stmt_list(arena, en.stmts, then_env, types, v_inc(depth))
+                self.trait_state.assumed_preds = prev_ap
                 let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0) || then_env.is_unreachable()
                 var then_out = env.clone_env()
                 if then_div {
@@ -695,30 +698,17 @@ impl L0Verifier {
                     match self.find_frame_summary(owner_tn ++ "." ++ en.text) {
                         Some(fsum) => {
                             applied_method_frame = true
-                            let m_off = if len(fsum.params) > 0 && fsum.params[0].param_name == "self" { 1 } else { 0 }
-                            if call_has_named_args(en.arg_names) {
-                                match order_call_arg_indices(en.args, en.arg_names, fsum.param_names_list(), m_off) {
-                                    Ok(_) => {}
-                                    Err(msg) => {
-                                        self.add_diag(
-                                            DiagCode.E0411,
-                                            "invalid method call arguments to `" ++ fsum.fn_name ++ "`: " ++ msg,
-                                            "place all positional arguments before named arguments and match declared parameter names",
-                                            en.span
-                                        )
-                                        self.invalidate_single_arg(arena, en.lhs, env)
-                                        self.invalidate_all_call_args(arena, en.args, env)
-                                        return Interval.top()
-                                    }
-                                }
-                            }
                             if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
                                 discard self.check_frame_call_inout_aliasing(
                                     arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                 )
+                                let saved_sc_snap = self.save_span_cursor_snap_before_mut(
+                                    arena, owner_tn, en.text, en.lhs, fsum.params[0], env
+                                )
                                 self.apply_method_self_frame_with_ensured_lens(
                                     arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
+                                self.restore_span_cursor_snap_after_mut(owner_tn, en.text, saved_sc_snap, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                                 self.mark_method_call_inout_wheres(
                                     arena,
@@ -821,9 +811,14 @@ impl L0Verifier {
                                         arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                     )
                                 }
+                                let eff_sc_owner = if !owner_tn.is_empty() { owner_tn } else { owner_pfx }
+                                let saved_sc_snap = self.save_span_cursor_snap_before_mut(
+                                    arena, eff_sc_owner, en.text, en.lhs, fsum.params[0], env
+                                )
                                 self.apply_method_self_frame_with_ensured_lens(
                                     arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
+                                self.restore_span_cursor_snap_after_mut(eff_sc_owner, en.text, saved_sc_snap, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                             } else {
                                 if matches_tparam || (owner_tn.is_empty() && len(fsum.params) == len(en.args)) {
@@ -875,19 +870,7 @@ impl L0Verifier {
                 }
                 match types.find_fn(en.text) {
                     Some(fs) => {
-                        let is_mod_qual = match arena_get_expr(arena, en.lhs) {
-                            Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                && !self.is_shadowed_callee(ln.text, env)
-                            None => false
-                        }
-                        if is_mod_qual {
-                            self.check_call_params_ag(
-                                arena, en.text, fs.decl_id, fs.param_names, fs.param_tys, 0, en.args, arg_ivs, env, types, en.span
-                            )
-                        }
-                        return self.eval_callee_ensures_ret(
-                            arena, en.text, fs, arg_ivs, env, types, Interval.top(), false
-                        )
+                        return self.eval_mod_qual_fn_call(arena, en, fs, arg_ivs, env, types)
                     }
                     None => {}
                 }
@@ -1024,7 +1007,7 @@ impl L0Verifier {
                                             if !list_has_text(self.non_inout_fns, cn.text) {
                                                 self.active_bool_implies = []
                                             }
-                                            self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
+                                            self.apply_call_frame_args(arena, ord_args, ord_arg_names, 0, fsum, env)
                                         }
                                         None => {
                                             self.active_bool_implies = []

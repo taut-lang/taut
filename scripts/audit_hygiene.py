@@ -36,6 +36,8 @@ examples, and documentation so regressions cannot silently re-enter the tree:
   22. 3-tier closed compiler enum exhaustiveness in `packages/taut-compiler/{verify,mir}/` (`H22`).
   23. Zero-Rust Pure-Taut repository hard invariant (`H23:zero-rust-pure-taut-repo`): strictly forbids
       `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain*`, `.cargo/`, or any `*.rs` file anywhere in repo.
+  24. Declarative 1-way module layering architecture DAG (`H24:arch-dag`): enforces `arch_dag.txt`
+      (`forbid <from> -> <to>`, `forbid_cycles`, `exclude <prefix>`) across all production `.taut` packages.
 """
 from __future__ import annotations
 
@@ -965,6 +967,295 @@ def check_zero_rust_pure_taut_repo(errors: list[str]) -> None:
                 )
 
 
+def check_arch_dag_policy(errors: list[str]) -> None:
+    """Enforce declarative 1-way module layering DAG policy (`H24:arch-dag`, `arch_dag.txt`).
+
+    Mirrors `taut-kit/fmt_lint/style_arch_dag.taut` (`lint_style --dag-config arch_dag.txt`)
+    fail-closed: validates `arch_dag.txt` directives, enforces every `forbid <from> -> <to>`
+    boundary rule across production `.taut` files, and runs cycle detection across both
+    repo-relative package paths and `[package].name` manifest aliases when `forbid_cycles` is set.
+    """
+    dag_path = ROOT / "arch_dag.txt"
+    if not dag_path.is_file():
+        errors.append("[H24:arch-dag] missing repository architecture DAG policy `arch_dag.txt`")
+        return
+
+    rules: list[tuple[str, str, str, int]] = []
+    excludes: list[str] = []
+    forbid_cycles = False
+    prefix_rx = re.compile(r"^(?:\.|[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*)$")
+
+    for lineno, raw_line in enumerate(dag_path.read_text(encoding="utf-8").splitlines(), 1):
+        body, comment = (raw_line.split("#", 1) + [""])[:2]
+        body = body.strip()
+        comment = comment.strip()
+        if not body:
+            continue
+        if body == "forbid_cycles":
+            forbid_cycles = True
+            continue
+        if body.startswith(("exclude ", "exclude\t")):
+            ex = body[7:].strip().replace("\\", "/").lstrip("./").rstrip("/")
+            if not ex:
+                errors.append(f"[H24:arch-dag] arch_dag.txt:{lineno}: empty `exclude` prefix")
+                return
+            excludes.append(ex)
+            continue
+        if body.startswith(("forbid ", "forbid\t")):
+            rest = body[6:].strip()
+            if "->" not in rest:
+                errors.append(f"[H24:arch-dag] arch_dag.txt:{lineno}: missing `->` in `forbid` rule")
+                return
+            from_p, to_p = [part.strip() for part in rest.split("->", 1)]
+            if not prefix_rx.match(from_p) or not prefix_rx.match(to_p):
+                errors.append(
+                    f"[H24:arch-dag] arch_dag.txt:{lineno}: invalid module prefix in `{from_p} -> {to_p}`"
+                )
+                return
+            reason = comment or f"`{from_p}` must not depend on `{to_p}`"
+            rules.append((from_p, to_p, reason, lineno))
+            continue
+        errors.append(f"[H24:arch-dag] arch_dag.txt:{lineno}: unknown directive `{body}`")
+        return
+
+    if not forbid_cycles or not rules:
+        errors.append("[H24:arch-dag] `arch_dag.txt` must enable `forbid_cycles` and declare non-empty `forbid` rules")
+        return
+
+    def _norm_ident(s: str) -> str:
+        return s.replace("-", "_")
+
+    def _prefix_matches(mod: str, pref: str) -> bool:
+        nm = _norm_ident(mod)
+        np = _norm_ident(pref)
+        return nm == np or nm.startswith(np + ".")
+
+    def _is_excluded(rel: str) -> bool:
+        for ex in excludes:
+            if rel == ex or rel.startswith(ex + "/"):
+                return True
+        return False
+
+    def _extract_imports(src: str) -> list[tuple[str, int]]:
+        out: list[tuple[str, int]] = []
+        n = len(src)
+        i = 0
+        line = 1
+        depth = 0
+        toks: list[tuple[str, str, int, int]] = []
+        while i < n:
+            ch = src[i]
+            if ch == "\n":
+                line += 1
+                i += 1
+                continue
+            if ch in " \t\r":
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and src[i + 1] == "/":
+                while i < n and src[i] != "\n":
+                    i += 1
+                continue
+            if ch == "/" and i + 1 < n and src[i + 1] == "*":
+                i += 2
+                while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                    if src[i] == "\n":
+                        line += 1
+                    i += 1
+                i = min(n, i + 2)
+                continue
+            if ch == '"':
+                if i + 2 < n and src[i : i + 3] == '"""':
+                    i += 3
+                    while i + 2 < n and src[i : i + 3] != '"""':
+                        if src[i] == "\n":
+                            line += 1
+                        i += 1
+                    i = min(n, i + 3)
+                else:
+                    i += 1
+                    while i < n:
+                        c2 = src[i]
+                        if c2 == "\\" and i + 1 < n:
+                            if src[i + 1] == "\n":
+                                line += 1
+                            i += 2
+                            continue
+                        if c2 == "\n":
+                            line += 1
+                        i += 1
+                        if c2 == '"':
+                            break
+                toks.append(("STR", '""', line, depth))
+                continue
+            if ch == "'":
+                i += 1
+                while i < n:
+                    c2 = src[i]
+                    if c2 == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    i += 1
+                    if c2 == "'":
+                        break
+                toks.append(("CHAR", "''", line, depth))
+                continue
+            if ch == "{":
+                depth += 1
+                toks.append(("{", "{", line, depth))
+                i += 1
+                continue
+            if ch == "}":
+                depth = max(0, depth - 1)
+                toks.append(("}", "}", line, depth))
+                i += 1
+                continue
+            if ch == ".":
+                toks.append((".", ".", line, depth))
+                i += 1
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (src[j].isalnum() or src[j] == "_"):
+                    j += 1
+                toks.append(("IDENT", src[i:j], line, depth))
+                i = j
+                continue
+            toks.append(("SYM", ch, line, depth))
+            i += 1
+
+        nt = len(toks)
+        ti = 0
+        while ti < nt:
+            tk, tv, tln, td = toks[ti]
+            if td == 0 and tk == "IDENT" and tv == "import" and ti + 1 < nt and toks[ti + 1][0] == "IDENT":
+                prev_blocks = ti > 0 and toks[ti - 1][1] in (".", "fn", "let", "var", "const", ":")
+                if not prev_blocks:
+                    parts = [toks[ti + 1][1]]
+                    k = ti + 2
+                    while k + 1 < nt and toks[k][0] == "." and toks[k + 1][0] == "IDENT":
+                        parts.append(toks[k + 1][1])
+                        k += 2
+                    out.append((".".join(parts), tln))
+                    ti = k
+                    continue
+            ti += 1
+        return out
+
+    skip_dirs = {".git", ".lake", "node_modules", "target", "build"}
+    # Build manifest alias map (`[package].name` -> repo-relative pkg_norm) for cycle resolution.
+    manifest_aliases: dict[str, str] = {}
+    name_rx = re.compile(r'^\s*name\s*=\s*"([^"]+)"', re.M)
+    for dp, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        if "taut.toml" in filenames:
+            p = Path(dp) / "taut.toml"
+            rel_dir = Path(dp).relative_to(ROOT).as_posix()
+            if rel_dir != "." and not _is_excluded(rel_dir):
+                m = name_rx.search(p.read_text(encoding="utf-8", errors="ignore"))
+                if m:
+                    pkg_norm = _norm_ident(rel_dir.replace("/", "."))
+                    manifest_aliases[_norm_ident(m.group(1))] = pkg_norm
+
+    pkg_files: list[tuple[str, str, str, list[tuple[str, int]]]] = []
+    pkg_set: set[str] = set()
+    for dp, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        for fn in sorted(filenames):
+            if not fn.endswith(".taut") or fn.endswith("_test.taut"):
+                continue
+            p = Path(dp) / fn
+            rel = p.relative_to(ROOT).as_posix()
+            if _is_excluded(rel):
+                continue
+            pkg = rel.rsplit("/", 1)[0].replace("/", ".") if "/" in rel else "."
+            pkg_norm = _norm_ident(pkg)
+            imps = _extract_imports(p.read_text(encoding="utf-8"))
+            pkg_set.add(pkg_norm)
+            pkg_files.append((rel, pkg, pkg_norm, imps))
+            for imp_tgt, imp_ln in imps:
+                for from_p, to_p, reason, _ in rules:
+                    if _prefix_matches(pkg, from_p) and _prefix_matches(imp_tgt, to_p):
+                        errors.append(
+                            f"[H24:arch-dag] {rel}:{imp_ln}: forbidden dependency `{pkg}` -> `{imp_tgt}` "
+                            f"(violates `forbid {from_p} -> {to_p}`: {reason})"
+                        )
+
+    # Resolve package import edges for cycle detection (directory prefix + manifest alias prefix).
+    node_aliases: dict[str, str] = {pn: pn for pn in pkg_set}
+    for alias, base_pkg in manifest_aliases.items():
+        if base_pkg in pkg_set:
+            node_aliases[alias] = base_pkg
+        base_pref = base_pkg + "."
+        for pn in pkg_set:
+            if pn.startswith(base_pref):
+                sub = pn[len(base_pref):]
+                node_aliases[f"{alias}.{sub}"] = pn
+
+    def _resolve_node(imp_tgt: str) -> str | None:
+        norm = _norm_ident(imp_tgt)
+        if norm in node_aliases:
+            return node_aliases[norm]
+        while "." in norm:
+            norm = norm.rsplit(".", 1)[0]
+            if norm in node_aliases:
+                return node_aliases[norm]
+        return None
+
+    adj: dict[str, set[str]] = {pn: set() for pn in pkg_set}
+    edge_witness: dict[tuple[str, str], tuple[str, int, str]] = {}
+    for rel, _pkg, pkg_norm, imps in pkg_files:
+        for imp_tgt, imp_ln in imps:
+            if imp_tgt == "std" or imp_tgt.startswith("std."):
+                continue
+            dst = _resolve_node(imp_tgt)
+            if dst is not None and dst != pkg_norm:
+                adj[pkg_norm].add(dst)
+                edge_witness.setdefault((pkg_norm, dst), (rel, imp_ln, imp_tgt))
+
+    # Deterministic DFS 3-color cycle detection across sorted nodes
+    state: dict[str, int] = {}
+    stack: list[str] = []
+    reported_cycles: set[tuple[str, ...]] = set()
+
+    def _dfs(u: str) -> None:
+        state[u] = 1
+        stack.append(u)
+        for v in sorted(adj.get(u, ())):
+            sv = state.get(v, 0)
+            if sv == 1:
+                idx = stack.index(v)
+                cyc = stack[idx:]
+                canon = tuple(sorted(cyc))
+                if canon not in reported_cycles:
+                    reported_cycles.add(canon)
+                    chain = " -> ".join(cyc + [v])
+                    rel, ln, tgt = edge_witness.get((u, v), (u, 1, v))
+                    errors.append(
+                        f"[H24:arch-dag] {rel}:{ln}: import cycle detected: {chain} "
+                        f"(offending `import {tgt}` violates `forbid_cycles`)"
+                    )
+            elif sv == 0:
+                _dfs(v)
+        stack.pop()
+        state[u] = 2
+
+    for node in sorted(pkg_set):
+        if state.get(node, 0) == 0:
+            _dfs(node)
+
+
+def check_skills_single_source(errors: list[str]) -> None:
+    """Enforce Single-Source-of-Truth sync between `skills/*/SKILL.md` and `skill_data.taut`."""
+    script_dir = str(ROOT / "scripts")
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import sync_skills  # noqa: PLC0415
+
+    for err in sync_skills.check_in_sync():
+        errors.append(f"[H14:skills-sync] {err}")
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -981,6 +1272,7 @@ def main() -> int:
     check_no_tracked_wasm_binaries(errors)
     check_stdlib_oop_api_norm(errors)
     check_decisions_governance(errors)
+    check_skills_single_source(errors)
     check_arch_modularity_ratchets(errors)
     check_tcb_boundary(errors)
     check_no_checked_in_generated_ll(errors)
@@ -990,6 +1282,7 @@ def main() -> int:
     check_no_ghost_attrs(errors)
     check_compiler_enum_exhaustiveness(errors)
     check_zero_rust_pure_taut_repo(errors)
+    check_arch_dag_policy(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -1005,7 +1298,8 @@ def main() -> int:
         "H16 Pure-Taut TCB kernel boundary, H17 0 checked-in .ll blobs, H18 0 std/*.c, "
         "H19 wait-free Perceus drop lookup hot-path, H20 Pure-Taut Zero-C Perceus bridge, "
         "H21 0 undeclared stdlib ghost @-attributes, H22 3-tier closed compiler enum exhaustiveness in verify/ & mir/, "
-        "H23 zero-Rust Pure-Taut repo invariant [0 crates/, 0 Cargo.toml/lock, 0 *.rs])"
+        "H23 zero-Rust Pure-Taut repo invariant [0 crates/, 0 Cargo.toml/lock, 0 *.rs], "
+        "H24 declarative arch_dag.txt 1-way module layering DAG [0 upward leaks, 0 import cycles])"
     )
     return 0
 

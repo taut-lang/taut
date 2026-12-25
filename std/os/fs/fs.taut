@@ -148,8 +148,31 @@ impl FileHandle {
     }
 }
 
+pure fn fs_mode_access_flags(mode Text) Int {
+    let n = len(mode)
+    if n == 0 {
+        return 3
+    }
+    var i = 0
+    while i < n {
+        if byte_at(mode, i) == b'+' {
+            return 3
+        }
+        i += 1
+    }
+    let first = byte_at(mode, 0)
+    if first == b'r' {
+        1
+    } else if first == b'w' || first == b'a' {
+        2
+    } else {
+        3
+    }
+}
+
 /// Streaming binary file handle (`open`, `read`, `write`, `seek`, `flush`, `close`)
 /// with deterministic RAII `Drop` automatic close and double-close protection.
+/// `open_state` packs liveness + mode permissions (`0` = closed, bit 0 = readable, bit 1 = writable).
 pub record File {
     fd         Fd
     open_state AtomicInt
@@ -164,7 +187,7 @@ impl File {
         if h < 0 {
             return Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
         }
-        Ok(File { fd = Fd.from(h), open_state = atomic_new(1) })
+        Ok(File { fd = Fd.from(h), open_state = atomic_new(fs_mode_access_flags(mode)) })
     }
 
     pub pure fn descriptor(self) Fd {
@@ -201,9 +224,17 @@ impl File {
     /// Returns bytes read (`0` on EOF or empty span), or `Err(FsError)`.
     pub fn read_into(self, inout dst mem.MutSpan[UInt8]) Result[Int, FsError]
         ensures dst.len == old(dst.len)
+        ensures match result {
+        Ok(n) => n >= 0 && n <= dst.len
+        Err(_) => true
+    }
     {
-        if !self.is_open() {
+        let st = atomic_load(self.open_state, 2)
+        if self.fd.raw() < 0 || st == 0 {
             return Err(IoFailure("file handle is closed"))
+        }
+        if (st & 1) == 0 {
+            return Err(IoFailure("file handle is not open for reading"))
         }
         let cap = dst.len()
         if cap <= 0 {
@@ -213,22 +244,37 @@ impl File {
         if n < 0 {
             return Err(IoFailure("file read_into failed"))
         }
+        if n > cap {
+            return Err(IoFailure("file read_into exceeded destination span length"))
+        }
         Ok(n)
     }
 
     /// Zero-allocation write directly from `src` (`mem.Span[UInt8]`), avoiding intermediate `Bytes`.
     /// Returns bytes written (`>= 0`), or `Err(FsError)`.
-    pub fn write_span(self, src mem.Span[UInt8]) Result[Int, FsError] {
-        if !self.is_open() {
+    pub fn write_span(self, src mem.Span[UInt8]) Result[Int, FsError]
+        ensures match result {
+        Ok(n) => n >= 0 && n <= src.len
+        Err(_) => true
+    }
+    {
+        let st = atomic_load(self.open_state, 2)
+        if self.fd.raw() < 0 || st == 0 {
             return Err(IoFailure("file handle is closed"))
+        }
+        if (st & 2) == 0 {
+            return Err(IoFailure("file handle is not open for writing"))
         }
         let count = src.len()
         if count <= 0 {
             return Ok(0)
         }
         let n = unsafe { taut_sys_fs_write_ptr(self.fd.raw(), src.as_ptr(), count) }
-        if n < 0 {
+        if n <= 0 {
             return Err(IoFailure("file write_span failed"))
+        }
+        if n > count {
+            return Err(IoFailure("file write_span exceeded source span length"))
         }
         Ok(n)
     }
@@ -265,11 +311,18 @@ impl File {
         false
     }
 
+    /// Returns a zero-cost `std.io.{Reader, Writer}` adapter (`FileStream`) sharing this `File`'s
+    /// open/closed state without disarming `File`'s RAII `Drop` ownership.
+    /// Closing `self` immediately causes subsequent `FileStream` operations to fail closed with `IoError.Other`.
+    pub pure fn io(self) FileStream {
+        FileStream { fd = self.fd, open_state = self.open_state }
+    }
+
     /// Transfers ownership of this open `File` into a zero-cost `std.io.{Reader, Writer}` adapter (`FileIo`).
     /// Atomically disarms `self`'s RAII close guard so `FileIo` becomes the sole closing owner.
     pub fn into_io(self) FileIo {
-        let was_open = if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
-        FileIo { fd = self.fd, open_state = atomic_new(was_open) }
+        let prev_state = if self.fd.raw() >= 0 { atomic_swap(self.open_state, 0, 3) } else { 0 }
+        FileIo { fd = self.fd, open_state = atomic_new(prev_state) }
     }
 }
 
@@ -290,8 +343,8 @@ impl ops.ByteWriter for File {
 
 /// Zero-cost `std.io.{Reader, Writer}` stream adapter over an OS file descriptor.
 /// Keeps `File`'s frozen inherent `read`/`write`/`flush` (`api/taut0.6.txt`) intact while
-/// enabling direct generic composition with `std.io.{read_exact, write_all, copy_all, BufWriter, LimitReader}`
-/// with deterministic RAII `Drop` automatic close.
+/// enabling direct generic composition with `std.io.{read_exact, write_all, copy, copy_all, BufReader, BufWriter, LimitReader}`
+/// with deterministic RAII `Drop` automatic close and zero `-1` error sentinels.
 pub record FileIo {
     fd         Fd
     open_state AtomicInt
@@ -310,17 +363,21 @@ impl FileIo {
         if h < 0 {
             return Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
         }
-        Ok(FileIo { fd = Fd.from(h), open_state = atomic_new(1) })
+        Ok(FileIo { fd = Fd.from(h), open_state = atomic_new(fs_mode_access_flags(mode)) })
     }
 
     /// Transfers ownership back into a `File` handle, disarming `self`'s RAII close guard.
     pub fn into_inner(self) File {
-        let was_open = if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
-        File { fd = self.fd, open_state = atomic_new(was_open) }
+        let prev_state = if self.fd.raw() >= 0 { atomic_swap(self.open_state, 0, 3) } else { 0 }
+        File { fd = self.fd, open_state = atomic_new(prev_state) }
     }
 
     pub pure fn descriptor(self) Fd {
         self.fd
+    }
+
+    pub pure fn handle(self) FileHandle {
+        self.fd.to_handle()
     }
 
     pub fn is_open(self) Bool {
@@ -341,6 +398,10 @@ impl FileIo {
         Ok(pos)
     }
 
+    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError] {
+        self.seek(offset, whence)
+    }
+
     pub fn close(self) Bool {
         if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             return sys_fs_close(self.fd.raw())
@@ -351,8 +412,12 @@ impl FileIo {
 
 impl io.Reader for FileIo {
     fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError] {
-        if !self.is_open() {
+        let st = atomic_load(self.open_state, 2)
+        if self.fd.raw() < 0 || st == 0 {
             return Err(io.IoError.Other("file handle is closed"))
+        }
+        if (st & 1) == 0 {
+            return Err(io.IoError.Other("file handle is not open for reading"))
         }
         let cap = dst.len()
         if cap <= 0 {
@@ -362,22 +427,131 @@ impl io.Reader for FileIo {
         if n < 0 {
             return Err(io.IoError.Other("file read failed"))
         }
+        if n > cap {
+            return Err(io.IoError.InvalidInput("taut_sys_fs_read_ptr returned byte count exceeding buffer length"))
+        }
         Ok(n)
     }
 }
 
 impl io.Writer for FileIo {
     fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError] {
-        if !self.is_open() {
+        let st = atomic_load(self.open_state, 2)
+        if self.fd.raw() < 0 || st == 0 {
             return Err(io.IoError.Other("file handle is closed"))
+        }
+        if (st & 2) == 0 {
+            return Err(io.IoError.Other("file handle is not open for writing"))
         }
         let count = src.len()
         if count <= 0 {
             return Ok(0)
         }
         let n = unsafe { taut_sys_fs_write_ptr(self.fd.raw(), src.as_ptr(), count) }
-        if n < 0 {
+        if n <= 0 {
             return Err(io.IoError.Other("file write failed"))
+        }
+        if n > count {
+            return Err(io.IoError.InvalidInput("taut_sys_fs_write_ptr returned byte count exceeding buffer length"))
+        }
+        Ok(n)
+    }
+
+    fn flush(inout self) Result[Unit, io.IoError] {
+        if !self.is_open() {
+            return Err(io.IoError.Other("file handle is closed"))
+        }
+        if !sys_fs_flush(self.fd.raw()) {
+            return Err(io.IoError.Other("file flush failed"))
+        }
+        Ok(())
+    }
+}
+
+/// Non-closing `std.io.{Reader, Writer}` stream adapter returned by `File.io()`.
+/// Shares the host `File`'s atomic liveness/mode state so the host `File` retains deterministic
+/// RAII `Drop` ownership while composing seamlessly with `std.io.{read_exact, write_all, copy,
+/// copy_with_buf, BufReader, BufWriter, LimitReader}` with zero `-1` error sentinels.
+pub record FileStream {
+    fd         Fd
+    open_state AtomicInt
+}
+
+impl FileStream {
+    pub pure fn descriptor(self) Fd {
+        self.fd
+    }
+
+    pub pure fn handle(self) FileHandle {
+        self.fd.to_handle()
+    }
+
+    pub fn is_open(self) Bool {
+        self.fd.raw() >= 0 && atomic_load(self.open_state, 2) != 0
+    }
+
+    pub fn seek(self, offset Int, whence Int) Result[Int, FsError] {
+        if !self.is_open() {
+            return Err(IoFailure("file handle is closed"))
+        }
+        if whence < SEEK_START || whence > SEEK_END {
+            return Err(IoFailure("invalid seek whence (must be 0..=2)"))
+        }
+        let pos = sys_fs_seek(self.fd.raw(), offset, whence)
+        if pos < 0 {
+            return Err(IoFailure("file seek failed"))
+        }
+        Ok(pos)
+    }
+
+    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError] {
+        self.seek(offset, whence)
+    }
+}
+
+impl io.Reader for FileStream {
+    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError] {
+        let st = atomic_load(self.open_state, 2)
+        if self.fd.raw() < 0 || st == 0 {
+            return Err(io.IoError.Other("file handle is closed"))
+        }
+        if (st & 1) == 0 {
+            return Err(io.IoError.Other("file handle is not open for reading"))
+        }
+        let cap = dst.len()
+        if cap <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_sys_fs_read_ptr(self.fd.raw(), dst.as_mut_ptr(), cap) }
+        if n < 0 {
+            return Err(io.IoError.Other("file read failed"))
+        }
+        if n > cap {
+            return Err(io.IoError.InvalidInput("taut_sys_fs_read_ptr returned byte count exceeding buffer length"))
+        }
+        Ok(n)
+    }
+}
+
+impl io.Writer for FileStream {
+    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError] {
+        let st = atomic_load(self.open_state, 2)
+        if self.fd.raw() < 0 || st == 0 {
+            return Err(io.IoError.Other("file handle is closed"))
+        }
+        if (st & 2) == 0 {
+            return Err(io.IoError.Other("file handle is not open for writing"))
+        }
+        let count = src.len()
+        if count <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_sys_fs_write_ptr(self.fd.raw(), src.as_ptr(), count) }
+        if n <= 0 {
+            return Err(io.IoError.Other("file write failed"))
+        }
+        if n > count {
+            return Err(io.IoError.InvalidInput("taut_sys_fs_write_ptr returned byte count exceeding buffer length"))
         }
         Ok(n)
     }

@@ -32,6 +32,13 @@ const STD_SPAN_HEADER Text = """
         {
             Span { ptr = self.ptr, len = count }
         }
+        @mem.borrows(self)
+        pub pure fn slice(self, start Int, end Int) Span[T]
+            requires start >= 0 && start <= end && end <= self.len
+            ensures result.len == end - start
+        {
+            Span { ptr = self.ptr, len = end - start }
+        }
         pub pure fn get_byte(self, idx Int) UInt8
             requires idx >= 0 && idx < self.len
         {
@@ -76,13 +83,32 @@ const STD_SPAN_HEADER Text = """
     }
     impl SpanCursor {
         @mem.borrows(data)
-        pub pure fn new(data Span[UInt8]) SpanCursor {
+        pub pure fn new(data Span[UInt8]) SpanCursor
+            ensures result.pos == 0
+        {
             SpanCursor { data = data, pos = 0 }
         }
         pub pure fn reset(inout self)
             ensures self.pos == 0
+            ensures self.data.len == old(self.data.len)
         {
             self.pos = 0
+        }
+        pub pure fn seek(inout self, pos Int) Int
+            requires pos >= 0 && pos <= self.data.len
+            ensures self.data.len == old(self.data.len)
+        {
+            self.pos = pos
+            pos
+        }
+        @mem.borrows(self)
+        pub pure fn as_span(self) Span[UInt8]
+            requires self.pos >= 0
+        {
+            if self.pos >= self.data.len {
+                return Span[UInt8].empty()
+            }
+            Span { ptr = self.data.ptr, len = self.data.len - self.pos }
         }
         pub pure fn read_byte(inout self) UInt8
             requires self.pos >= 0 && self.pos < self.data.len
@@ -643,4 +669,180 @@ pub fn test_p0_6_view_iface_json_decoder_fail_closed() {
         Ok(_) => testing.assert_true(false, "missing `is_view` in record entry must fail closed")
         Err(e) => testing.assert_true(e.contains("missing required"), "missing record field err: " ++ e)
     }
+}
+
+@test
+pub fn test_spancursor_slice_offset_reset_seek_and_borrow_contracts() {
+    // 1. Positive: `Span.slice(4, 9)` -> `SpanCursor.new` -> `read_byte` -> `seek` -> `reset`
+    //    Formally proves `sc.pos == 0`, `sc.data.get_byte(sc.pos) == buf.get(4)`, and `sc.as_span().get_byte(0) == buf.get(4)`!
+    let pos_reset_src = STD_SPAN_HEADER ++ """
+pub pure fn slice_reset_preserves_offset_ok(buf Bytes) UInt8
+    requires len(buf) >= 12
+    ensures result == buf.get(4)
+{
+    let full = Span[UInt8].from_bytes(buf)
+    let sl = full.slice(4, 9)
+    var sc = SpanCursor.new(sl)
+    let b0 = sc.read_byte()
+    discard b0
+    discard sc.seek(2)
+    sc.reset()
+    assert sc.pos == 0 by {}
+    assert sc.data.get_byte(sc.pos) == buf.get(4) by {}
+    let tail = sc.as_span()
+    assert tail.get_byte(0) == buf.get(4) by {}
+    assert tail.get_byte(4) == buf.get(8) by {}
+    tail.get_byte(0)
+}
+"""
+    let r_pos_reset = PureVerifier.check_source(pos_reset_src, false)
+    testing.assert_true(
+        r_pos_reset.ok && r_pos_reset.clauses_proved >= 1,
+        "POS: Span.slice + SpanCursor.reset MUST preserve offset 4: " ++ PureVerifier.format_human(r_pos_reset)
+    )
+
+    // 2. Positive: `impl Reader for SpanCursor` trait-impl method (`DkImpl` owner regression check!),
+    //    cursor self-mutability (`sc.read`, `sc.seek`, `sc.reset`), and ASAP host reuse after last use!
+    let pos_trait_src = STD_SPAN_HEADER ++ """
+@mem.view
+pub record MutSpan[T] {
+    pub ptr Int
+    pub len Int
+}
+pub trait Reader {
+    fn read(inout self, inout dst MutSpan[UInt8]) Int
+}
+impl Reader for SpanCursor {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Int {
+        if self.pos < self.data.len && dst.len > 0 {
+            self.pos = self.pos + 1
+            1
+        } else {
+            0
+        }
+    }
+}
+pub fn trait_reader_spancursor_ok(inout buf Bytes, inout dst MutSpan[UInt8]) Int
+    requires len(buf) >= 8
+{
+    let sl = Span[UInt8].from_bytes(buf).slice(2, 6)
+    var sc = SpanCursor.new(sl)
+    let n1 = sc.read(dst)
+    sc.reset()
+    let n2 = sc.read(dst)
+    buf.push(0u8)
+    n1 + n2
+}
+"""
+    let r_pos_tr = PureVerifier.check_source(pos_trait_src, false)
+    testing.assert_true(
+        r_pos_tr.ok,
+        "POS: impl Reader for SpanCursor + sc.read + sc.reset + ASAP buf.push MUST PASS: "
+        ++ PureVerifier.format_human(r_pos_tr)
+    )
+
+    // 3. Negative: `SpanCursor.reset()` MUST NOT claim to reset to underlying buffer index 0 -> E0411!
+    let neg_reset_zero = STD_SPAN_HEADER ++ """
+pub pure fn slice_reset_wrong_buf_zero(buf Bytes) UInt8
+    requires len(buf) >= 12
+    ensures result == buf.get(0)
+{
+    let full = Span[UInt8].from_bytes(buf)
+    let sl = full.slice(4, 9)
+    var sc = SpanCursor.new(sl)
+    sc.reset()
+    sc.as_span().get_byte(0)
+}
+"""
+    let r_neg_zero = PureVerifier.check_source(neg_reset_zero, false)
+    testing.assert_true(
+        !r_neg_zero.ok && r_neg_zero.has_code(DiagCode.E0411),
+        "NEG: SpanCursor.reset() claiming buf.get(0) on offset-4 slice MUST fail closed with E0411"
+    )
+
+    // 4. Negative: mutating host `buf` via `buf.push(0u8)` or `buf.clear()` while `sc` is still live -> E0880!
+    let neg_push_live = STD_SPAN_HEADER ++ """
+@mem.view
+pub record MutSpan[T] { pub ptr Int, pub len Int }
+pub trait Reader { fn read(inout self, inout dst MutSpan[UInt8]) Int }
+impl Reader for SpanCursor {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Int { 0 }
+}
+pub fn bad_buf_push_while_sc_live(inout buf Bytes, inout dst MutSpan[UInt8]) Int
+    requires len(buf) >= 8
+{
+    let sl = Span[UInt8].from_bytes(buf).slice(2, 6)
+    var sc = SpanCursor.new(sl)
+    discard sc.read(dst)
+    buf.push(0u8)
+    sc.reset()
+    sc.read(dst)
+}
+"""
+    let r_neg_push = PureVerifier.check_source(neg_push_live, false)
+    testing.assert_true(
+        !r_neg_push.ok && r_neg_push.has_code(DiagCode.E0880),
+        "NEG: buf.push while SpanCursor still live MUST fail closed with E0880"
+    )
+
+    let neg_clear_live = STD_SPAN_HEADER ++ """
+pub fn bad_buf_clear_while_sp_live(inout buf Bytes) UInt8
+    requires len(buf) >= 8
+{
+    let sp = Span[UInt8].from_bytes(buf).slice(2, 6)
+    buf.clear()
+    sp.get_byte(0)
+}
+"""
+    let r_neg_clear = PureVerifier.check_source(neg_clear_live, false)
+    testing.assert_true(
+        !r_neg_clear.ok && r_neg_clear.has_code(DiagCode.E0880),
+        "NEG: buf.clear while sliced Span still live MUST fail closed with E0880"
+    )
+
+    // 5. Negative: mutating `cur` via `cur.reset()` while `sc = SpanCursor.new(cur.as_span())` is still live -> E0880!
+    let neg_cur_mut = STD_SPAN_HEADER ++ """
+pub fn bad_cur_reset_while_sc_live(inout cur Cursor) UInt8
+    requires len(cur.data) >= 8 && cur.pos == 2
+{
+    let sp = cur.as_span()
+    var sc = SpanCursor.new(sp)
+    cur.reset()
+    sc.read_byte()
+}
+"""
+    let r_neg_cur = PureVerifier.check_source(neg_cur_mut, false)
+    testing.assert_true(
+        !r_neg_cur.ok && r_neg_cur.has_code(DiagCode.E0880),
+        "NEG: cur.reset while SpanCursor borrowing cur.as_span() is live MUST fail closed with E0880"
+    )
+
+    // 6. Negative: escaping `SpanCursor` derived from local `buf` -> E0881!
+    let neg_escape_sc = STD_SPAN_HEADER ++ """
+pub pure fn bad_escape_local_sc() SpanCursor {
+    let local_buf = Bytes.new()
+    let sp = Span[UInt8].from_bytes(local_buf)
+    SpanCursor.new(sp)
+}
+"""
+    let r_neg_esc = PureVerifier.check_source(neg_escape_sc, false)
+    testing.assert_true(
+        !r_neg_esc.ok && r_neg_esc.has_code(DiagCode.E0881),
+        "NEG: escaping SpanCursor over local Bytes MUST fail closed with E0881"
+    )
+
+    // 7. Negative: invalid `Span.slice(6, 4)` (`start > end`) -> E0411/E0414!
+    let neg_slice_oob = STD_SPAN_HEADER ++ """
+pub pure fn bad_inverted_slice(buf Bytes) Int
+    requires len(buf) >= 10
+{
+    let sl = Span[UInt8].from_bytes(buf).slice(6, 4)
+    sl.len
+}
+"""
+    let r_neg_sl = PureVerifier.check_source(neg_slice_oob, false)
+    testing.assert_true(
+        !r_neg_sl.ok && (r_neg_sl.has_code(DiagCode.E0411) || r_neg_sl.has_code(DiagCode.E0414)),
+        "NEG: inverted Span.slice(6, 4) MUST fail closed with E0411/E0414"
+    )
 }

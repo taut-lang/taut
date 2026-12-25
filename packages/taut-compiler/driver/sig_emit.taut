@@ -33,11 +33,29 @@ pub enum SigCompatKind {
     ScGenericParamChanged  = 7
 }
 
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum SigCompatSeverity {
+    SevBreaking         = 0
+    SevBehavioralChange = 1
+}
+
 pub record SigCompatIssue {
     pub kind       SigCompatKind
+    pub severity   SigCompatSeverity
     pub symbol     Text
     pub param_name Text
     pub detail     Text
+}
+
+impl SigCompatIssue {
+    pub pure fn breaking(kind SigCompatKind, symbol Text, param_name Text, detail Text) SigCompatIssue {
+        SigCompatIssue { kind = kind, severity = SigCompatSeverity.SevBreaking, symbol = symbol, param_name = param_name, detail = detail }
+    }
+
+    pub pure fn behavioral(kind SigCompatKind, symbol Text, param_name Text, detail Text) SigCompatIssue {
+        SigCompatIssue { kind = kind, severity = SigCompatSeverity.SevBehavioralChange, symbol = symbol, param_name = param_name, detail = detail }
+    }
 }
 
 pub record SigCompatReport {
@@ -49,12 +67,32 @@ impl SigCompatReport {
     pub pure fn has_kind(self, kind SigCompatKind) Bool {
         var i = 0
         while i < len(self.issues) {
-            if self.issues[i].kind.tag() == kind.tag() {
-                return true
-            }
+            if self.issues[i].kind.tag() == kind.tag() { return true }
             i = d_inc(i)
         }
         false
+    }
+
+    pub pure fn has_breaking(self) Bool {
+        var i = 0
+        while i < len(self.issues) {
+            if self.issues[i].severity.tag() == SigCompatSeverity.SevBreaking.tag() { return true }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pub pure fn has_behavioral_change(self) Bool {
+        var i = 0
+        while i < len(self.issues) {
+            if self.issues[i].severity.tag() == SigCompatSeverity.SevBehavioralChange.tag() { return true }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pub pure fn is_source_compatible(self) Bool {
+        !self.has_breaking()
     }
 }
 
@@ -199,6 +237,10 @@ impl SigEmitter {
                 if wrote { b.push(", ") }
                 match gp.kind {
                     syntax.GenericParamKind.GpEffect => {
+                        if gp.is_variadic {
+                            b.push("...")
+                            saw_variadic = true
+                        }
                         b.push("effect ")
                         b.push(gp.name)
                     }
@@ -752,15 +794,21 @@ impl SigEmitter {
                 if !is_trait_impl && len(pub_methods) == 0 {
                     return false
                 }
-                b.push("impl ")
-                if is_trait_impl {
+                b.push("impl")
+                SigEmitter.push_type_params(arena, d, b)
+                b.push(" ")
+                if d.trait_ty.is_some() {
+                    syntax.SyntaxFmt.fmt_type(arena, d.trait_ty, b, 0)
+                    b.push(" for ")
+                } else if is_trait_impl {
                     b.push(d.target_name)
                     b.push(" for ")
-                    b.push(owner)
+                }
+                if d.ret_ty.is_some() {
+                    syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
                 } else {
                     b.push(owner)
                 }
-                SigEmitter.push_type_params(arena, d, b)
                 if len(pub_methods) == 0 {
                     b.push_line(" {}")
                     return true
@@ -897,15 +945,98 @@ impl SigEmitter {
         out
     }
 
+    /// Extracts cryptographically verified `pub` fn/method witnesses ONLY when the
+    /// `.taut.sig` carries a matching `// taut.sig.witness.sha256:` digest (fail-closed!).
+    pub pure fn extract_verified_sig_fns(sig_text Text) List[Text] {
+        let lines = sig_text.lines()
+        var witness_line = ""
+        var claimed_sha = ""
+        let payload_b = text.TextBuilder.new()
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            if ln.starts_with("// taut.sig.witness.sha256: ") && ln.len() > 28 {
+                claimed_sha = ln[28..ln.len()].trim()
+            } else {
+                if ln.starts_with("// taut.sig.witness.fns: ") && ln.len() > 25 {
+                    witness_line = ln[25..ln.len()].trim()
+                }
+                payload_b.push_line(ln)
+            }
+            i = d_inc(i)
+        }
+        if claimed_sha.is_empty() || witness_line.is_empty() {
+            return []
+        }
+        if SigEmitter.sha256_text(payload_b.finish()) != claimed_sha {
+            return []
+        }
+        var out List[Text] = []
+        let entries = witness_line.split(",")
+        var ei = 0
+        while ei < len(entries) {
+            let item = entries[ei].trim()
+            if !item.is_empty() {
+                out.push(item)
+            }
+            ei = d_inc(ei)
+        }
+        out
+    }
+
     /// Verifies a separately compiled caller against ONLY an emitted `.taut.sig` (zero bodies!).
     pub pure fn check_caller_against_sig(sig_text Text, caller_src Text) tv.VerifyReport {
         let verified_impls = SigEmitter.extract_verified_sig_impls(sig_text)
+        let verified_fns = SigEmitter.extract_verified_sig_fns(sig_text)
         let combined = SigEmitter.sig_to_parseable_source(sig_text) ++ "\n" ++ caller_src
-        tv.PureVerifier.check_source_with_sig_witnesses(combined, false, verified_impls)
+        tv.PureVerifier.check_source_with_sig_witnesses_and_fns(combined, false, verified_impls, verified_fns, true)
+    }
+
+    pure fn collect_verified_pub_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) Text {
+        let fb = text.TextBuilder.new()
+        var fcnt = 0
+        var di = 0
+        while di < len(prog.decls) {
+            match tv.arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                        && d.vis.tag() == syntax.VisKind.VisPub.tag()
+                        && !SigEmitter.has_test_attr(d.attrs) {
+                        if fcnt > 0 { fb.push(",") }
+                        fb.push(d.name)
+                        fcnt = d_inc(fcnt)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        && !SigEmitter.is_private_type_decl(arena, d.name) {
+                        let is_tr = !d.target_name.is_empty()
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                        && !SigEmitter.has_test_attr(md.attrs)
+                                        && (is_tr || md.vis.tag() == syntax.VisKind.VisPub.tag()) {
+                                        if fcnt > 0 { fb.push(",") }
+                                        fb.push(d.name)
+                                        fb.push(".")
+                                        fb.push(md.name)
+                                        fcnt = d_inc(fcnt)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        fb.finish()
     }
 
     /// Verifies `src` with `PureVerifier` FIRST (fail-closed!) and emits a SHA-256-sealed `.taut.sig`
-    /// carrying verified trait/supertrait/`@verify.law`/method-contract/`impl` witnesses.
+    /// carrying verified trait/supertrait/`@verify.law`/method-contract/`impl` & `@mem.borrows` witnesses.
     pub pure fn emit_verified_source(target Text, src Text) Result[SigEmitReport, Text] {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
@@ -931,11 +1062,16 @@ impl SigEmitter {
             wi = d_inc(wi)
         }
         let impls_str = wb.finish()
+        let fns_str = SigEmitter.collect_verified_pub_fn_names(parsed.arena, parsed.program)
         let out_b = text.TextBuilder.new()
         out_b.push(base.sig_text)
         if !impls_str.is_empty() {
             out_b.push("// taut.sig.witness.impls: ")
             out_b.push_line(impls_str)
+        }
+        if !fns_str.is_empty() {
+            out_b.push("// taut.sig.witness.fns: ")
+            out_b.push_line(fns_str)
         }
         let payload = out_b.finish()
         let digest = SigEmitter.sha256_text(payload)
@@ -989,58 +1125,27 @@ impl SigEmitter {
         while i < len(old_gps) {
             let op = old_gps[i]
             if i >= len(new_gps) {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScArityChanged
-                        symbol = sym_name
-                        param_name = op.name
-                        detail = "generic parameter `" ++ op.name ++ "` removed on `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScArityChanged, sym_name, op.name, "generic parameter `" ++ op.name ++ "` removed on `" ++ sym_name ++ "`"))
                 i = d_inc(i)
                 continue
             }
             let np = new_gps[i]
             if op.name != np.name {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScParamRenamed
-                        symbol = sym_name
-                        param_name = op.name
-                        detail = "generic parameter `" ++ op.name ++ "` renamed to `" ++ np.name ++ "` on `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScParamRenamed, sym_name, op.name, "generic parameter `" ++ op.name ++ "` renamed to `" ++ np.name ++ "` on `" ++ sym_name ++ "`"))
             }
             if !op.named_only && np.named_only {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScParamBecameNamedOnly
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "generic parameter `" ++ np.name ++ "` became keyword-only (`, *,`) on `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScParamBecameNamedOnly, sym_name, np.name, "generic parameter `" ++ np.name ++ "` became keyword-only (`, *,`) on `" ++ sym_name ++ "`"))
             }
             if op.is_variadic != np.is_variadic {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScVariadicChanged
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "variadic flag changed on generic parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScVariadicChanged, sym_name, np.name, "variadic flag changed on generic parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"))
             }
             if op.has_def && !np.has_def {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScDefaultRemoved
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "default removed on generic parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScDefaultRemoved, sym_name, np.name, "default removed on generic parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"))
             } else if op.has_def && np.has_def {
                 let od = SigEmitter.fmt_generic_default(old_arena, op)
                 let nd = SigEmitter.fmt_generic_default(new_arena, np)
                 if od != nd {
-                    issues.push(SigCompatIssue {
-                            kind = SigCompatKind.ScDefaultChanged
-                            symbol = sym_name
-                            param_name = np.name
-                            detail = "default changed on generic parameter `" ++ np.name ++ "` of `" ++ sym_name
-                            ++ "`: `" ++ od ++ "` -> `" ++ nd ++ "`"
-                    })
+                    issues.push(SigCompatIssue.behavioral(SigCompatKind.ScDefaultChanged, sym_name, np.name, "default changed on generic parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`: `" ++ od ++ "` -> `" ++ nd ++ "`"))
                 }
             }
             i = d_inc(i)
@@ -1049,12 +1154,7 @@ impl SigEmitter {
         while j >= 0 && j < len(new_gps) {
             let np = new_gps[j]
             if !np.has_def && !np.is_variadic {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScGenericParamChanged
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "new required generic parameter `" ++ np.name ++ "` added to `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScGenericParamChanged, sym_name, np.name, "new required generic parameter `" ++ np.name ++ "` added to `" ++ sym_name ++ "`"))
             }
             j = d_inc(j)
         }
@@ -1072,58 +1172,27 @@ impl SigEmitter {
         while i < len(old_ps) {
             let op = old_ps[i]
             if i >= len(new_ps) {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScArityChanged
-                        symbol = sym_name
-                        param_name = op.name
-                        detail = "parameter `" ++ op.name ++ "` removed on `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScArityChanged, sym_name, op.name, "parameter `" ++ op.name ++ "` removed on `" ++ sym_name ++ "`"))
                 i = d_inc(i)
                 continue
             }
             let np = new_ps[i]
             if op.name != np.name {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScParamRenamed
-                        symbol = sym_name
-                        param_name = op.name
-                        detail = "parameter `" ++ op.name ++ "` renamed to `" ++ np.name ++ "` on `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScParamRenamed, sym_name, op.name, "parameter `" ++ op.name ++ "` renamed to `" ++ np.name ++ "` on `" ++ sym_name ++ "`"))
             }
             if !op.named_only && np.named_only {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScParamBecameNamedOnly
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "parameter `" ++ np.name ++ "` became keyword-only (`, *,`) on `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScParamBecameNamedOnly, sym_name, np.name, "parameter `" ++ np.name ++ "` became keyword-only (`, *,`) on `" ++ sym_name ++ "`"))
             }
             if op.is_var != np.is_var {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScVariadicChanged
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "variadic flag changed on parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScVariadicChanged, sym_name, np.name, "variadic flag changed on parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"))
             }
             if op.has_def && !np.has_def {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScDefaultRemoved
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "default removed on parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScDefaultRemoved, sym_name, np.name, "default removed on parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`"))
             } else if op.has_def && np.has_def {
                 let od = SigEmitter.fmt_param_default(old_arena, op)
                 let nd = SigEmitter.fmt_param_default(new_arena, np)
                 if od != nd {
-                    issues.push(SigCompatIssue {
-                            kind = SigCompatKind.ScDefaultChanged
-                            symbol = sym_name
-                            param_name = np.name
-                            detail = "default changed on parameter `" ++ np.name ++ "` of `" ++ sym_name
-                            ++ "`: `" ++ od ++ "` -> `" ++ nd ++ "`"
-                    })
+                    issues.push(SigCompatIssue.behavioral(SigCompatKind.ScDefaultChanged, sym_name, np.name, "default changed on parameter `" ++ np.name ++ "` of `" ++ sym_name ++ "`: `" ++ od ++ "` -> `" ++ nd ++ "`"))
                 }
             }
             i = d_inc(i)
@@ -1132,12 +1201,7 @@ impl SigEmitter {
         while j >= 0 && j < len(new_ps) {
             let np = new_ps[j]
             if !np.has_def && !np.is_var {
-                issues.push(SigCompatIssue {
-                        kind = SigCompatKind.ScArityChanged
-                        symbol = sym_name
-                        param_name = np.name
-                        detail = "new required parameter `" ++ np.name ++ "` added to `" ++ sym_name ++ "`"
-                })
+                issues.push(SigCompatIssue.breaking(SigCompatKind.ScArityChanged, sym_name, np.name, "new required parameter `" ++ np.name ++ "` added to `" ++ sym_name ++ "`"))
             }
             j = d_inc(j)
         }
@@ -1204,12 +1268,7 @@ impl SigEmitter {
                                 )
                             }
                             None => {
-                                issues.push(SigCompatIssue {
-                                        kind = SigCompatKind.ScMissingSymbol
-                                        symbol = od.name
-                                        param_name = ""
-                                        detail = "public function `" ++ od.name ++ "` removed"
-                                })
+                                issues.push(SigCompatIssue.breaking(SigCompatKind.ScMissingSymbol, od.name, "", "public function `" ++ od.name ++ "` removed"))
                             }
                         }
                     } else if od.kind.tag() == syntax.DeclKind.DkRecord.tag()
@@ -1222,12 +1281,7 @@ impl SigEmitter {
                                 )
                             }
                             None => {
-                                issues.push(SigCompatIssue {
-                                        kind = SigCompatKind.ScMissingSymbol
-                                        symbol = od.name
-                                        param_name = ""
-                                        detail = "public type `" ++ od.name ++ "` removed"
-                                })
+                                issues.push(SigCompatIssue.breaking(SigCompatKind.ScMissingSymbol, od.name, "", "public type `" ++ od.name ++ "` removed"))
                             }
                         }
                     } else if od.kind.tag() == syntax.DeclKind.DkImpl.tag() {
@@ -1253,12 +1307,7 @@ impl SigEmitter {
                                                 )
                                             }
                                             None => {
-                                                issues.push(SigCompatIssue {
-                                                        kind = SigCompatKind.ScMissingSymbol
-                                                        symbol = qn
-                                                        param_name = ""
-                                                        detail = "public method `" ++ qn ++ "` removed"
-                                                })
+                                                issues.push(SigCompatIssue.breaking(SigCompatKind.ScMissingSymbol, qn, "", "public method `" ++ qn ++ "` removed"))
                                             }
                                         }
                                     }

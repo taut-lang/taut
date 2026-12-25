@@ -568,6 +568,179 @@ theorem thm_float_join_sound (a_fin a_nn b_fin b_nn : Bool) :
   unfold float_fact_join_finite float_fact_join_non_nan
   cases a_fin <;> cases a_nn <;> cases b_fin <;> cases b_nn <;> decide
 
+/-- IEEE-754 self-equality `x == x` model (`NaN ≠ NaN`, every NonNaN value including `±Inf` equals itself). -/
+def IeeeVal.selfEq : IeeeVal → Bool
+  | .nan => false
+  | _ => true
+
+/-- `x == x` is equivalent to `NonNaN` (NEVER `Finite`), witnessed by `+Inf == +Inf ∧ ¬(+Inf).isFinite`. -/
+theorem thm_eq_refl_iff_non_nan_not_finite (x : IeeeVal) :
+    (x.selfEq = x.isNonNaN) ∧
+      (IeeeVal.posInf.selfEq = true ∧ IeeeVal.posInf.isFinite = false) ∧
+      (IeeeVal.nan.selfEq = false) := by
+  refine ⟨?_, ⟨rfl, rfl⟩, rfl⟩
+  cases x <;> rfl
+
+/-- Softmax `[-DBL_MAX, +DBL_MAX]` intermediate-overflow witness:
+    for `x = +DBL_MAX` and `y = -DBL_MAX`, `|y - max(x, y)| = 2 * DBL_MAX = 2 * (2^53 - 1) * 2^971`
+    strictly exceeds the binary64 RNE overflow threshold `(2^54 - 1) * 2^970` (overflows to `-Inf`). -/
+theorem thm_softmax_dblmax_shift_overflow_witness :
+    ((2^54 - 1) * 2^970 : Nat) < 2 * ((2^53 - 1) * 2^971) := by
+  have hfactor : (2^53 - 1) * 2^971 = (2^53 - 1) * 2 * 2^970 := by
+    have hpow : (2^971 : Nat) = 2 * 2^970 := by rw [Nat.pow_succ, Nat.mul_comm]
+    rw [hpow, ← Nat.mul_assoc]
+  rw [hfactor]
+  have h1 : (2^54 - 1 : Nat) < 2 * ((2^53 - 1) * 2) := by decide
+  have hpos : 0 < (2^970 : Nat) := Nat.two_pow_pos 970
+  have hmul : (2^54 - 1) * 2^970 < (2 * ((2^53 - 1) * 2)) * 2^970 :=
+    Nat.mul_lt_mul_of_pos_right h1 hpos
+  rw [← Nat.mul_assoc]
+  exact hmul
+
+/-- IEEE-754 binary op NaN-generation soundness:
+    - `0.0 / 0.0` produces `NaN` from two `Finite` operands (`isFinite → ¬isNonNaN(a/b)` in general);
+    - `(+Inf) - (+Inf)` and `(+Inf) + (-Inf)` produce `NaN` from two `NonNaN` operands;
+    - `Finite + Finite`, `Finite - Finite`, `Finite * Finite` NEVER produce `NaN` (only `Finite` or `±Inf`). -/
+def ieeeClassAddMayNaN (a b : IeeeVal) : Bool :=
+  match a, b with
+  | .nan, _ | _, .nan => true
+  | .posInf, .negInf | .negInf, .posInf => true
+  | _, _ => false
+
+def ieeeClassDivMayNaN (a b : IeeeVal) : Bool :=
+  match a, b with
+  | .nan, _ | _, .nan => true
+  | .posInf, .posInf | .posInf, .negInf | .negInf, .posInf | .negInf, .negInf => true
+  | .finite x, .finite y => decide (x.num = 0 ∧ y.num = 0)
+  | _, _ => false
+
+theorem thm_ieee_binop_nan_soundness (a b : IeeeVal) :
+    (a.isFinite = true → b.isFinite = true → ieeeClassAddMayNaN a b = false) ∧
+      (ieeeClassAddMayNaN IeeeVal.posInf IeeeVal.negInf = true) ∧
+      (ieeeClassDivMayNaN (IeeeVal.finite ExactRat.zero) (IeeeVal.finite ExactRat.zero) = true) ∧
+      (ieeeClassDivMayNaN IeeeVal.posInf IeeeVal.posInf = true) := by
+  refine ⟨?_, rfl, by decide, rfl⟩
+  intro ha hb
+  cases a <;> cases b <;> simp [IeeeVal.isFinite, ieeeClassAddMayNaN] at ha hb ⊢
+
+-- ============================================================================
+-- 5. End-to-End Trait Law Chain & Behavioral Subtyping Metatheory (`trait_laws.taut`)
+-- ============================================================================
+
+/-- Abstract trait hierarchy & `@verify.law` table with ZERO hardcoded trait names. -/
+structure TraitGraph (Tr Law : Type) where
+  super : Tr → Tr → Prop
+  declaredLaw : Tr → Law → Prop
+
+/-- Reflexive-transitive supertrait inheritance closure (`sub : sup`). -/
+inductive SubtraitPath {Tr Law : Type} (G : TraitGraph Tr Law) : Tr → Tr → Prop where
+  | refl (t : Tr) : SubtraitPath G t t
+  | step {a b c : Tr} : G.super a b → SubtraitPath G b c → SubtraitPath G a c
+
+/-- A law `l` is effective on trait `t` iff declared on `t` or any transitive supertrait of `t`. -/
+def EffectiveLaw {Tr Law : Type} (G : TraitGraph Tr Law) (t : Tr) (l : Law) : Prop :=
+  ∃ s, SubtraitPath G t s ∧ G.declaredLaw s l
+
+/-- An `impl t for ty` discharges ALL effective laws of `t` (own + transitive supertraits). -/
+def ImplProvesLaws {Tr Law Ty : Type} (G : TraitGraph Tr Law)
+    (sat : Ty → Law → Prop) (ty : Ty) (t : Tr) : Prop :=
+  ∀ l, EffectiveLaw G t l → sat ty l
+
+/-- A generic caller bounded by `[T : bound]` derives `goal T` strictly from `EffectiveLaw G bound`. -/
+def GenericCallerValid {Tr Law Ty : Type} (G : TraitGraph Tr Law)
+    (sat : Ty → Law → Prop) (bound : Tr) (goal : Ty → Prop) : Prop :=
+  ∀ ty, (∀ l, EffectiveLaw G bound l → sat ty l) → goal ty
+
+theorem thm_subtrait_path_trans {Tr Law : Type} (G : TraitGraph Tr Law) {a b c : Tr}
+    (hab : SubtraitPath G a b) (hbc : SubtraitPath G b c) :
+    SubtraitPath G a c := by
+  induction hab with
+  | refl => exact hbc
+  | step h _ ih => exact SubtraitPath.step h (ih hbc)
+
+/-- Supertrait law inheritance: any law effective on `sup` is automatically effective on `sub`. -/
+theorem thm_subtrait_inherits_laws {Tr Law : Type} (G : TraitGraph Tr Law) {sub sup : Tr} {l : Law}
+    (hpath : SubtraitPath G sub sup) (hlaw : EffectiveLaw G sup l) :
+    EffectiveLaw G sub l := by
+  rcases hlaw with ⟨root, hroot, hdecl⟩
+  exact ⟨root, thm_subtrait_path_trans G hpath hroot, hdecl⟩
+
+/-- End-to-End Trait Law Chain Soundness:
+    `impl_proves_laws -> subtrait_inherits_laws -> caller_instantiation_sound`.
+    For ANY concrete type `ty` satisfying `impl sub for ty`, ANY transitive supertrait `sup`
+    (e.g. `Key : Eq`, `SubIdem : Idem`), and ANY generic caller verified under `[T : sup]` or `[T : sub]`,
+    instantiating the generic caller at `ty` is semantically sound! -/
+theorem thm_trait_law_chain_sound {Tr Law Ty : Type} (G : TraitGraph Tr Law)
+    (sat : Ty → Law → Prop) {ty : Ty} {sub sup : Tr} {goal : Ty → Prop}
+    (himpl : ImplProvesLaws G sat ty sub)
+    (hpath : SubtraitPath G sub sup)
+    (hcaller : GenericCallerValid G sat sup goal) :
+    goal ty ∧ (∀ l, EffectiveLaw G sup l → sat ty l) := by
+  have hsup : ∀ l, EffectiveLaw G sup l → sat ty l :=
+    fun l hl => himpl l (thm_subtrait_inherits_laws G hpath hl)
+  exact ⟨hcaller ty hsup, hsup⟩
+
+/-- Behavioral subtyping (Liskov) soundness for trait method `requires`/`ensures` propagation:
+    if `impl` has contravariant `requires` and covariant `ensures`, any generic caller discharging
+    trait `requires` soundly receives trait `ensures` at every concrete instantiation. -/
+theorem thm_trait_method_contract_subtyping_sound {Arg Res : Type}
+    (reqTrait reqImpl : Arg → Prop)
+    (ensTrait ensImpl : Arg → Res → Prop)
+    (hcontra : ∀ x, reqTrait x → reqImpl x)
+    (hcov : ∀ x r, reqImpl x → ensImpl x r → ensTrait x r) :
+    ∀ x r, reqTrait x → ensImpl x r → ensTrait x r :=
+  fun x r hrt hei => hcov x r (hcontra x hrt) hei
+
+/-- Kernel fail-closed witness theorem (`trait_law_witness_valid` from `trait_laws.taut`):
+    trait inheritance cycles, contract failures, or ANY unproved `@verify.law` (`laws_proved ≠ laws_checked`)
+    strictly block witness creation so a broken `impl` can NEVER supply laws downstream! -/
+theorem thm_trait_law_witness_fail_closed
+    (has_cycle contracts_ok : Bool) (laws_proved laws_checked : Int) :
+    trait_law_witness_valid true contracts_ok laws_proved laws_checked = false ∧
+      trait_law_witness_valid has_cycle false laws_proved laws_checked = false ∧
+      (laws_proved ≠ laws_checked →
+        trait_law_witness_valid has_cycle contracts_ok laws_proved laws_checked = false) ∧
+      (trait_law_witness_valid has_cycle contracts_ok laws_proved laws_checked = true →
+        has_cycle = false ∧ contracts_ok = true ∧ 0 ≤ laws_checked ∧ laws_proved = laws_checked) := by
+  unfold trait_law_witness_valid
+  refine ⟨by simp, by simp, ?_, ?_⟩
+  · intro hne
+    have hbeq : (laws_proved == laws_checked) = false := beq_eq_false_iff_ne.mpr hne
+    simp [hbeq]
+  · intro hok
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq] at hok
+    exact ⟨hok.1.1.1, hok.1.1.2, hok.1.2, hok.2⟩
+
+/-- Cross-module `.taut.sig` witness gate fail-closed theorem (`trait_sig_witness_gate_ok`):
+    missing `.taut.sig`, tampered SHA-256 digest, unverified impl witness, or trait cycle ALWAYS fails closed. -/
+theorem thm_trait_sig_witness_gate_fail_closed
+    (sig_present hash_ok witness_verified has_cycle : Bool) :
+    trait_sig_witness_gate_ok false hash_ok witness_verified has_cycle = false ∧
+      trait_sig_witness_gate_ok sig_present false witness_verified has_cycle = false ∧
+      trait_sig_witness_gate_ok sig_present hash_ok false has_cycle = false ∧
+      trait_sig_witness_gate_ok sig_present hash_ok witness_verified true = false ∧
+      (trait_sig_witness_gate_ok sig_present hash_ok witness_verified has_cycle = true →
+        sig_present = true ∧ hash_ok = true ∧ witness_verified = true ∧ has_cycle = false) := by
+  unfold trait_sig_witness_gate_ok
+  cases sig_present <;> cases hash_ok <;> cases witness_verified <;> cases has_cycle <;> decide
+
+/-- Combined behavioral subtyping + law discharge gate (`trait_impl_subtyping_ok`). -/
+theorem thm_trait_impl_subtyping_gate_sound
+    (req_contra ens_cov all_laws : Bool) :
+    trait_impl_subtyping_ok req_contra ens_cov all_laws = true ↔
+      (req_contra = true ∧ ens_cov = true ∧ all_laws = true) := by
+  unfold trait_impl_subtyping_ok
+  cases req_contra <;> cases ens_cov <;> cases all_laws <;> decide
+
+/-- Explicit soundness counterexample: a broken `eq := fun _ _ => false` (or IEEE-754 `NaN`)
+    violates reflexivity `∀ x, eq x x = true` and therefore CANNOT satisfy `Eq.law_refl`. -/
+theorem thm_broken_eq_violates_refl :
+    ¬ (∀ x : Int, (fun (_ _ : Int) => false) x x = true) ∧
+      ¬ (∀ x : IeeeVal, x.selfEq = true) := by
+  constructor
+  · intro h; exact Bool.false_ne_true (h 0)
+  · intro h; exact Bool.false_ne_true (h IeeeVal.nan)
+
 -- Verify zero custom axioms / zero sorry on core metatheorems
 #print axioms thm_iv_mul_corners_sound
 #print axioms thm_iv_add_sound
@@ -592,3 +765,14 @@ theorem thm_float_join_sound (a_fin a_nn b_fin b_nn : Bool) :
 #print axioms thm_f32_literal_overflow_witness
 #print axioms thm_f32_widening_to_f64_sound
 #print axioms thm_float_join_sound
+#print axioms thm_eq_refl_iff_non_nan_not_finite
+#print axioms thm_softmax_dblmax_shift_overflow_witness
+#print axioms thm_ieee_binop_nan_soundness
+#print axioms thm_subtrait_path_trans
+#print axioms thm_subtrait_inherits_laws
+#print axioms thm_trait_law_chain_sound
+#print axioms thm_trait_method_contract_subtyping_sound
+#print axioms thm_trait_law_witness_fail_closed
+#print axioms thm_trait_sig_witness_gate_fail_closed
+#print axioms thm_trait_impl_subtyping_gate_sound
+#print axioms thm_broken_eq_violates_refl

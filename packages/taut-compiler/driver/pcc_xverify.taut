@@ -217,6 +217,7 @@ impl PccMutationAuditor {
                                                     is_inout = fmeta.is_inout
                                                     inout_rec = fmeta.inout_record
                                                     returns_unit = fmeta.returns_unit
+                                                    returns_list = fmeta.returns_list
                                                     has_loop = fmeta.has_loop
                                                     param_names = fmeta.param_names
                                                     param_tys = fmeta.param_tys
@@ -627,6 +628,7 @@ impl PccMutationAuditor {
                                                 is_inout = fmeta.is_inout
                                                 inout_rec = fmeta.inout_record
                                                 returns_unit = fmeta.returns_unit
+                                                returns_list = fmeta.returns_list
                                                 has_loop = fmeta.has_loop
                                                 param_names = fmeta.param_names
                                                 param_tys = fmeta.param_tys

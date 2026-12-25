@@ -1,0 +1,746 @@
+// packages/taut-compiler/verify/trait_law_match.taut
+// General Caller-Side `@verify.law` AST Pattern Matcher & Instantiation (`verify_via_trait_laws`)
+// — ZERO hardcoded trait names, ZERO hardcoding to `Eq`: works for ANY user-defined `@verify.law`
+// (idempotence, involution, commutativity, congruence, reflexivity, symmetry, transitivity, hash-eq,
+// order consistency/transitivity) across arbitrary supertrait DAGs and `.taut.sig` boundaries!
+
+import std.text
+import taut_compiler.syntax
+
+pure fn expr_is_pure_law_term(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 12 || !eid.is_some() { return false }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+    let d1 = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+            | syntax.ExprKind.ExStr => true
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx => {
+            expr_is_pure_law_term(arena, en.lhs, d1)
+        }
+        syntax.ExprKind.ExBinary => {
+            expr_is_pure_law_term(arena, en.lhs, d1) && expr_is_pure_law_term(arena, en.rhs, d1)
+        }
+        syntax.ExprKind.ExMethodCall => {
+            if !expr_is_pure_law_term(arena, en.lhs, d1) { return false }
+            var i = 0
+            while i < len(en.args) {
+                if !expr_is_pure_law_term(arena, en.args[i], d1) { return false }
+                i = v_inc(i)
+            }
+            true
+        }
+        syntax.ExprKind.ExCall => {
+            if !expr_is_pure_law_term(arena, en.lhs, d1) { return false }
+            var i = 0
+            while i < len(en.args) {
+                if !expr_is_pure_law_term(arena, en.args[i], d1) { return false }
+                i = v_inc(i)
+            }
+            true
+        }
+        syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+            | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+    }
+}
+
+/// Checks if a binary/method expression represents `lhs == rhs` (normalizing `a.eq(b)` <-> `a == b`).
+pure fn unpack_eq_pair_expr(arena syntax.AstArena, eid syntax.ExprId) Option[(syntax.ExprId, syntax.ExprId)] {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                return Some((en.lhs, en.rhs))
+            }
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                && en.text == "eq" && len(en.args) == 1 {
+                return Some((en.lhs, en.args[0]))
+            }
+            None
+        }
+        None => None
+    }
+}
+
+pure fn unpack_cmp_le_pair_expr(arena syntax.AstArena, eid syntax.ExprId) Option[(syntax.ExprId, syntax.ExprId, Bool)] {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
+            if en.bin_op.match(syntax.BinOpKind.BinLe | syntax.BinOpKind.BinLt) {
+                let strict = en.bin_op.tag() == syntax.BinOpKind.BinLt.tag()
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                            && ln.text == "cmp" && len(ln.args) == 1
+                            && expr_is_zero_ref(arena, en.rhs) {
+                            return Some((ln.lhs, ln.args[0], strict))
+                        }
+                    }
+                    None => {}
+                }
+                return Some((en.lhs, en.rhs, strict))
+            }
+            None
+        }
+        None => None
+    }
+}
+
+pure fn unpack_cmp_zero_pair_expr(arena syntax.AstArena, eid syntax.ExprId) Option[(syntax.ExprId, syntax.ExprId)] {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+                && expr_is_zero_ref(arena, en.rhs) {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                        && ln.text == "cmp" && len(ln.args) == 1 {
+                        return Some((ln.lhs, ln.args[0]))
+                    }
+                    None => {}
+                }
+            }
+            None
+        }
+        None => None
+    }
+}
+
+impl L0Verifier {
+    /// Returns `true` iff `eid` statically has generic type parameter `tp_name` (including trait methods returning `Self`).
+    pub pure fn expr_has_tparam_ty(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        tp_name Text,
+        types TypeTable,
+        depth Int
+    ) Bool {
+        if depth > 8 || !eid.is_some() || tp_name.is_empty() { return false }
+        let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            if en.text == "result" { return self.active_ret_ty_name == tp_name }
+            return self.lookup_active_var_ty(en.text) == tp_name
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            let bounds = self.lookup_active_tparam_bounds(tp_name)
+            let recv_is_tp = self.expr_has_tparam_ty(arena, en.lhs, tp_name, types, v_inc(depth))
+                || expr_is_ident_named(arena, en.lhs, tp_name)
+            if recv_is_tp && !bounds.is_empty() {
+                match self.trait_state.registry.find_method_for_bounds(bounds, en.text) {
+                    Some(tms) => {
+                        if tms.ret_ast_ty.is_some() {
+                            let ridx = tms.ret_ast_ty.raw() - 1
+                            if ridx >= 0 && ridx < len(arena.types) {
+                                let rn = arena.types[ridx].name
+                                return rn == "Self" || rn == tp_name
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            match extract_ident_or_raw_in_env(arena, en.lhs, L0Env.new()) {
+                Some(anm) => { return self.lookup_active_var_elem(anm) == tp_name }
+                None => {}
+            }
+        }
+        false
+    }
+
+    /// First-order typed AST pattern unification matching law template `pat_eid` (with params `law_params` of type `tp_name`)
+    /// against concrete goal expression `goal_eid`!
+    pure fn unify_law_ast(
+        self,
+        arena syntax.AstArena,
+        pat_eid syntax.ExprId,
+        goal_eid syntax.ExprId,
+        tp_name Text,
+        law_params List[Text],
+        inout bound_exprs List[syntax.ExprId],
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) Bool {
+        if depth > 16 || !pat_eid.is_some() || !goal_eid.is_some() { return false }
+        let pn = match arena_get_expr(arena, pat_eid) { Some(n) => n, None => { return false } }
+        let gn = match arena_get_expr(arena, goal_eid) { Some(n) => n, None => { return false } }
+        let d1 = v_inc(depth)
+        if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var pi = 0
+            while pi < len(law_params) && pi < len(bound_exprs) {
+                if law_params[pi] == pn.text {
+                    if !expr_is_pure_law_term(arena, goal_eid, 0)
+                        || !self.expr_has_tparam_ty(arena, goal_eid, tp_name, types, 0) {
+                        return false
+                    }
+                    if bound_exprs[pi].is_some() {
+                        return expr_struct_eq_pure(arena, bound_exprs[pi], goal_eid, env, 0)
+                    }
+                    bound_exprs[pi] = goal_eid
+                    return true
+                }
+                pi = v_inc(pi)
+            }
+            if pn.text == "Self" {
+                return gn.kind.tag() == syntax.ExprKind.ExIdent.tag() && gn.text == tp_name
+            }
+            return gn.kind.tag() == syntax.ExprKind.ExIdent.tag() && pn.text == gn.text
+        }
+        match unpack_eq_pair_expr(arena, pat_eid) {
+            Some((pl, pr)) => match unpack_eq_pair_expr(arena, goal_eid) {
+                Some((gl, gr)) => {
+                    var save = bound_exprs
+                    if self.unify_law_ast(arena, pl, gl, tp_name, law_params, bound_exprs, env, types, d1)
+                        && self.unify_law_ast(arena, pr, gr, tp_name, law_params, bound_exprs, env, types, d1) {
+                        return true
+                    }
+                    bound_exprs = save
+                    if self.unify_law_ast(arena, pl, gr, tp_name, law_params, bound_exprs, env, types, d1)
+                        && self.unify_law_ast(arena, pr, gl, tp_name, law_params, bound_exprs, env, types, d1) {
+                        return true
+                    }
+                    bound_exprs = save
+                    return false
+                }
+                None => { return false }
+            }
+            None => {}
+        }
+        if pn.kind.tag() != gn.kind.tag() { return false }
+        match pn.kind {
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr => {
+                pn.text == gn.text
+            }
+            syntax.ExprKind.ExUnary => {
+                pn.un_op.tag() == gn.un_op.tag()
+                    && self.unify_law_ast(arena, pn.lhs, gn.lhs, tp_name, law_params, bound_exprs, env, types, d1)
+            }
+            syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx => {
+                pn.text == gn.text
+                    && self.unify_law_ast(arena, pn.lhs, gn.lhs, tp_name, law_params, bound_exprs, env, types, d1)
+            }
+            syntax.ExprKind.ExBinary => {
+                if pn.bin_op.tag() != gn.bin_op.tag() { return false }
+                var save = bound_exprs
+                if self.unify_law_ast(arena, pn.lhs, gn.lhs, tp_name, law_params, bound_exprs, env, types, d1)
+                    && self.unify_law_ast(arena, pn.rhs, gn.rhs, tp_name, law_params, bound_exprs, env, types, d1) {
+                    return true
+                }
+                bound_exprs = save
+                false
+            }
+            syntax.ExprKind.ExImplies => {
+                var save = bound_exprs
+                if self.unify_law_ast(arena, pn.lhs, gn.lhs, tp_name, law_params, bound_exprs, env, types, d1)
+                    && self.unify_law_ast(arena, pn.rhs, gn.rhs, tp_name, law_params, bound_exprs, env, types, d1) {
+                    return true
+                }
+                bound_exprs = save
+                false
+            }
+            syntax.ExprKind.ExMethodCall => {
+                if pn.text != gn.text || len(pn.args) != len(gn.args) { return false }
+                var save = bound_exprs
+                if !self.unify_law_ast(arena, pn.lhs, gn.lhs, tp_name, law_params, bound_exprs, env, types, d1) {
+                    bound_exprs = save
+                    return false
+                }
+                var ai = 0
+                while ai < len(pn.args) {
+                    if !self.unify_law_ast(arena, pn.args[ai], gn.args[ai], tp_name, law_params, bound_exprs, env, types, d1) {
+                        bound_exprs = save
+                        return false
+                    }
+                    ai = v_inc(ai)
+                }
+                true
+            }
+            syntax.ExprKind.ExCall => {
+                if len(pn.args) != len(gn.args) { return false }
+                var save = bound_exprs
+                if !self.unify_law_ast(arena, pn.lhs, gn.lhs, tp_name, law_params, bound_exprs, env, types, d1) {
+                    bound_exprs = save
+                    return false
+                }
+                var ai = 0
+                while ai < len(pn.args) {
+                    if !self.unify_law_ast(arena, pn.args[ai], gn.args[ai], tp_name, law_params, bound_exprs, env, types, d1) {
+                        bound_exprs = save
+                        return false
+                    }
+                    ai = v_inc(ai)
+                }
+                true
+            }
+            syntax.ExprKind.ExIdent | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExIndex
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+        }
+    }
+
+    /// Collects all currently active, unmutated assumed predicates from `active_requires` and `trait_state.assumed_preds`.
+    pure fn collect_active_assumed_preds(self, arena syntax.AstArena, env L0Env) List[syntax.ExprId] {
+        var out List[syntax.ExprId] = []
+        var ri = 0
+        while ri < len(self.active_requires) {
+            let re = self.active_requires[ri]
+            if !self.expr_has_any_mutated_var(arena, re, env) {
+                collect_and_conjuncts(arena, re, out, 0)
+            }
+            ri = v_inc(ri)
+        }
+        var ai = 0
+        while ai < len(self.trait_state.assumed_preds) {
+            let ae = self.trait_state.assumed_preds[ai]
+            if !self.expr_has_any_mutated_var(arena, ae, env) {
+                collect_and_conjuncts(arena, ae, out, 0)
+            }
+            ai = v_inc(ai)
+        }
+        out
+    }
+
+    pure fn assumed_has_eq_pair(
+        self,
+        arena syntax.AstArena,
+        assumed List[syntax.ExprId],
+        a syntax.ExprId,
+        b syntax.ExprId,
+        allow_sym Bool,
+        env L0Env
+    ) Bool {
+        var i = 0
+        while i < len(assumed) {
+            match unpack_eq_pair_expr(arena, assumed[i]) {
+                Some((al, ar)) => {
+                    if expr_struct_eq_pure(arena, al, a, env, 0) && expr_struct_eq_pure(arena, ar, b, env, 0) {
+                        return true
+                    }
+                    if allow_sym && expr_struct_eq_pure(arena, al, b, env, 0)
+                        && expr_struct_eq_pure(arena, ar, a, env, 0) {
+                        return true
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn assumed_has_cmp_le(
+        self,
+        arena syntax.AstArena,
+        assumed List[syntax.ExprId],
+        a syntax.ExprId,
+        b syntax.ExprId,
+        env L0Env
+    ) Bool {
+        var i = 0
+        while i < len(assumed) {
+            match unpack_cmp_le_pair_expr(arena, assumed[i]) {
+                Some((al, ar, _)) => {
+                    if expr_struct_eq_pure(arena, al, a, env, 0) && expr_struct_eq_pure(arena, ar, b, env, 0) {
+                        return true
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Runs `verify_ensures_on_branch_stmts` with `cond` pushed onto `assumed_preds` for the then-branch.
+    pub pure fn verify_ensures_with_cond_assumed(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        cond syntax.ExprId,
+        stmts List[syntax.StmtId],
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        let prev_ap = self.trait_state.assumed_preds
+        if cond.is_some() { self.trait_state.assumed_preds.push(cond) }
+        let res = self.verify_ensures_on_branch_stmts(arena, ecid, stmts, env, types, depth)
+        self.trait_state.assumed_preds = prev_ap
+        res
+    }
+
+    /// Universal caller-side `@verify.law` checker: matches ANY `@verify.law` declared on ANY trait
+    /// (or transitive supertrait) of any active generic type parameter `T` — ZERO hardcoded trait names!
+    pub pure fn verify_via_trait_laws(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        polarity Bool,
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) Option[AtomicCheckRes] {
+        match self.verify_trait_eq_method_refl(arena, eid, polarity, env) {
+            Some(tr) => { return Some(tr) }
+            None => {}
+        }
+        if len(self.active_tparam_names) == 0 || depth > 14 {
+            return None
+        }
+        let assumed = self.collect_active_assumed_preds(arena, env)
+        if polarity {
+            var ai = 0
+            while ai < len(assumed) {
+                if expr_struct_eq_pure(arena, assumed[ai], eid, env, 0) {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "proved from assumed generic predicate", false))
+                }
+                ai = v_inc(ai)
+            }
+        }
+        var tpi = 0
+        while tpi < len(self.active_tparam_names) && tpi < len(self.active_tparam_bounds) {
+            let tp_nm = self.active_tparam_names[tpi]
+            let tp_bounds = self.active_tparam_bounds[tpi]
+            let laws = self.trait_state.registry.collect_effective_laws_for_bounds(tp_bounds)
+            let has_sym = self.trait_state.registry.bounds_have_law_kind(tp_bounds, TraitLawKind.TlEqSym)
+            var li = 0
+            while li < len(laws) {
+                let law = laws[li]
+                let body_e = trait_law_body_expr(arena, law.body)
+                if body_e.is_some() && len(law.param_names) > 0 {
+                    var law_reqs List[syntax.ExprId] = []
+                    var ci = 0
+                    while ci < len(law.clauses) {
+                        if ci < len(law.clause_kinds) && law.clause_kinds[ci] == "requires" {
+                            collect_and_conjuncts(arena, law.clauses[ci], law_reqs, 0)
+                        }
+                        ci = v_inc(ci)
+                    }
+                    let law_concl = split_law_implication(arena, body_e, law_reqs) ?? body_e
+                    var bound List[syntax.ExprId] = []
+                    var bi = 0
+                    while bi < len(law.param_names) {
+                        bound.push(syntax.ExprId.none())
+                        bi = v_inc(bi)
+                    }
+                    if self.unify_law_ast(arena, law_concl, eid, tp_nm, law.param_names, bound, env, types, 0) {
+                        var all_bound = true
+                        var bci = 0
+                        while bci < len(bound) {
+                            if !bound[bci].is_some() {
+                                all_bound = false
+                                break
+                            }
+                            bci = v_inc(bci)
+                        }
+                        if all_bound {
+                            if len(law_reqs) == 0 {
+                                if polarity {
+                                    return Some(AtomicCheckRes.proved(
+                                            ProofTier.TierL0Interval,
+                                            "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                            false
+                                    ))
+                                } else {
+                                    return Some(AtomicCheckRes.refuted(
+                                            "contradicts `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`"
+                                    ))
+                                }
+                            } else if polarity {
+                                var work_arena = arena
+                                var all_reqs_ok = true
+                                var rqi = 0
+                                while rqi < len(law_reqs) {
+                                    let inst_req = clone_expr_subst_exprs(
+                                        work_arena, law_reqs[rqi], law.param_names, bound, 0
+                                    )
+                                    var req_matched = false
+                                    var ami = 0
+                                    while ami < len(assumed) {
+                                        if expr_struct_eq_pure(work_arena, assumed[ami], inst_req, env, 0) {
+                                            req_matched = true
+                                            break
+                                        }
+                                        ami = v_inc(ami)
+                                    }
+                                    if !req_matched {
+                                        match unpack_eq_pair_expr(work_arena, inst_req) {
+                                            Some((rl, rr)) => {
+                                                if self.assumed_has_eq_pair(work_arena, assumed, rl, rr, has_sym, env) {
+                                                    req_matched = true
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    if !req_matched {
+                                        let rchk = self.verify_pred_expr(
+                                            work_arena, inst_req, true, env, syntax.ExprId.none(),
+                                            Interval.top(), false, types, v_inc(depth)
+                                        )
+                                        if rchk.status.tag() == ClauseStatus.Proved.tag() {
+                                            req_matched = true
+                                        }
+                                    }
+                                    if !req_matched {
+                                        all_reqs_ok = false
+                                        break
+                                    }
+                                    rqi = v_inc(rqi)
+                                }
+                                if all_reqs_ok {
+                                    return Some(AtomicCheckRes.proved(
+                                            ProofTier.TierL0Interval,
+                                            "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                            false
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                }
+                if polarity {
+                    match self.verify_classified_trait_law_goal(
+                        arena, eid, tp_nm, law, assumed, has_sym, env, types
+                    ) {
+                        Some(cr) => { return Some(cr) }
+                        None => {}
+                    }
+                }
+                li = v_inc(li)
+            }
+            tpi = v_inc(tpi)
+        }
+        None
+    }
+
+    pure fn verify_classified_trait_law_goal(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        tp_nm Text,
+        law TraitLawDecl,
+        assumed List[syntax.ExprId],
+        has_sym Bool,
+        env L0Env,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        match law.kind {
+            TraitLawKind.TlEqRefl => {
+                match unpack_eq_pair_expr(arena, eid) {
+                    Some((gl, gr)) => {
+                        if expr_struct_eq_pure(arena, gl, gr, env, 0)
+                            && self.expr_has_tparam_ty(arena, gl, tp_nm, types, 0) {
+                            return Some(AtomicCheckRes.proved(
+                                    ProofTier.TierL0Interval,
+                                    "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                    false
+                            ))
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            TraitLawKind.TlEqSym => {
+                match arena_get_expr(arena, eid) {
+                    Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                        && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                        match unpack_eq_pair_expr(arena, en.lhs) {
+                            Some((l1, l2)) => match unpack_eq_pair_expr(arena, en.rhs) {
+                                Some((r1, r2)) => {
+                                    if expr_struct_eq_pure(arena, l1, r2, env, 0)
+                                        && expr_struct_eq_pure(arena, l2, r1, env, 0)
+                                        && self.expr_has_tparam_ty(arena, l1, tp_nm, types, 0) {
+                                        return Some(AtomicCheckRes.proved(
+                                                ProofTier.TierL0Interval,
+                                                "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                                false
+                                        ))
+                                    }
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                match unpack_eq_pair_expr(arena, eid) {
+                    Some((gl, gr)) => {
+                        if self.expr_has_tparam_ty(arena, gl, tp_nm, types, 0)
+                            && self.assumed_has_eq_pair(arena, assumed, gl, gr, true, env) {
+                            return Some(AtomicCheckRes.proved(
+                                    ProofTier.TierL0Interval,
+                                    "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                    false
+                            ))
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            TraitLawKind.TlEqTrans => {
+                match unpack_eq_pair_expr(arena, eid) {
+                    Some((ga, gc)) => {
+                        if self.expr_has_tparam_ty(arena, ga, tp_nm, types, 0) {
+                            var i = 0
+                            while i < len(assumed) {
+                                match unpack_eq_pair_expr(arena, assumed[i]) {
+                                    Some((l1, r1)) => {
+                                        if expr_struct_eq_pure(arena, l1, ga, env, 0)
+                                            && self.assumed_has_eq_pair(arena, assumed, r1, gc, has_sym, env) {
+                                            return Some(AtomicCheckRes.proved(
+                                                    ProofTier.TierL0Interval,
+                                                    "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                                    false
+                                            ))
+                                        }
+                                        if has_sym && expr_struct_eq_pure(arena, r1, ga, env, 0)
+                                            && self.assumed_has_eq_pair(arena, assumed, l1, gc, has_sym, env) {
+                                            return Some(AtomicCheckRes.proved(
+                                                    ProofTier.TierL0Interval,
+                                                    "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                                    false
+                                            ))
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                i = v_inc(i)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            TraitLawKind.TlCmpEq => {
+                match arena_get_expr(arena, eid) {
+                    Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                        && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                        match unpack_cmp_zero_pair_expr(arena, en.lhs) {
+                            Some((c1, c2)) => match unpack_eq_pair_expr(arena, en.rhs) {
+                                Some((e1, e2)) => if expr_struct_eq_pure(arena, c1, e1, env, 0)
+                                    && expr_struct_eq_pure(arena, c2, e2, env, 0)
+                                    && self.expr_has_tparam_ty(arena, c1, tp_nm, types, 0) {
+                                    return Some(AtomicCheckRes.proved(
+                                            ProofTier.TierL0Interval,
+                                            "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                            false
+                                    ))
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                match unpack_eq_pair_expr(arena, eid) {
+                    Some((ea, eb)) => if self.expr_has_tparam_ty(arena, ea, tp_nm, types, 0) {
+                        var i = 0
+                        while i < len(assumed) {
+                            match unpack_cmp_zero_pair_expr(arena, assumed[i]) {
+                                Some((ca, cb)) => if expr_struct_eq_pure(arena, ca, ea, env, 0)
+                                    && expr_struct_eq_pure(arena, cb, eb, env, 0) {
+                                    return Some(AtomicCheckRes.proved(
+                                            ProofTier.TierL0Interval,
+                                            "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                            false
+                                    ))
+                                }
+                                None => {}
+                            }
+                            i = v_inc(i)
+                        }
+                    }
+                    None => {}
+                }
+                match unpack_cmp_zero_pair_expr(arena, eid) {
+                    Some((ca, cb)) => if self.expr_has_tparam_ty(arena, ca, tp_nm, types, 0)
+                        && self.assumed_has_eq_pair(arena, assumed, ca, cb, has_sym, env) {
+                        return Some(AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                false
+                        ))
+                    }
+                    None => {}
+                }
+                None
+            }
+            TraitLawKind.TlOrdTrans => {
+                match unpack_cmp_le_pair_expr(arena, eid) {
+                    Some((ga, gc, _)) => if self.expr_has_tparam_ty(arena, ga, tp_nm, types, 0) {
+                        var i = 0
+                        while i < len(assumed) {
+                            match unpack_cmp_le_pair_expr(arena, assumed[i]) {
+                                Some((l1, r1, _)) => {
+                                    if expr_struct_eq_pure(arena, l1, ga, env, 0)
+                                        && self.assumed_has_cmp_le(arena, assumed, r1, gc, env) {
+                                        return Some(AtomicCheckRes.proved(
+                                                ProofTier.TierL0Interval,
+                                                "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                                false
+                                        ))
+                                    }
+                                }
+                                None => {}
+                            }
+                            i = v_inc(i)
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            TraitLawKind.TlHashEq => {
+                match arena_get_expr(arena, eid) {
+                    Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                        && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                        match arena_get_expr(arena, en.lhs) {
+                            Some(lh) => match arena_get_expr(arena, en.rhs) {
+                                Some(rh) => {
+                                    if lh.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                        && rh.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                        && lh.text == "hash" && rh.text == "hash"
+                                        && len(lh.args) == 0 && len(rh.args) == 0
+                                        && self.expr_has_tparam_ty(arena, lh.lhs, tp_nm, types, 0)
+                                        && self.assumed_has_eq_pair(arena, assumed, lh.lhs, rh.lhs, has_sym, env) {
+                                        return Some(AtomicCheckRes.proved(
+                                                ProofTier.TierL0Interval,
+                                                "proved via `@verify.law " ++ law.origin_trait ++ "." ++ law.name ++ "`",
+                                                false
+                                        ))
+                                    }
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            TraitLawKind.TlNonNeg | TraitLawKind.TlBounds | TraitLawKind.TlCustom => None
+        }
+    }
+}

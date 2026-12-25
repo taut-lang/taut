@@ -987,6 +987,52 @@ impl ComptimeEvaluator {
             })
             ai = ct_step_inc(ai)
         }
+        var has_tp_splice = false
+        var tsi = 0
+        while tsi < len(d.type_param_splices) {
+            if d.type_param_splices[tsi].is_some() {
+                has_tp_splice = true
+                break
+            }
+            tsi = ct_step_inc(tsi)
+        }
+        var ngparams List[syntax.GenericParamNode] = []
+        if !has_tp_splice && len(d.generic_params) > 0 {
+            var gpi = 0
+            while gpi < len(d.generic_params) {
+                let gp = d.generic_params[gpi]
+                let gname = self.resolve_unquote_name(gp.name, env, gp.span)?
+                let gcty = if gp.const_ty.is_some() {
+                    self.instantiate_type(gp.const_ty, env, ct_step_inc(depth))?
+                } else {
+                    syntax.TypeId.none()
+                }
+                let gdty = if gp.def_type.is_some() {
+                    self.instantiate_type(gp.def_type, env, ct_step_inc(depth))?
+                } else {
+                    syntax.TypeId.none()
+                }
+                let gdex = if gp.def_expr.is_some() {
+                    self.instantiate_expr(gp.def_expr, env, ct_step_inc(depth))?
+                } else {
+                    syntax.ExprId.none()
+                }
+                ngparams.push(syntax.GenericParamNode {
+                        name = gname
+                        kind = gp.kind
+                        is_variadic = gp.is_variadic
+                        named_only = gp.named_only
+                        bound_text = gp.bound_text
+                        const_ty = gcty
+                        has_def = gp.has_def
+                        def_type = gdty
+                        def_expr = gdex
+                        comptime_expr = syntax.ExprId.none()
+                        span = gp.span
+                })
+                gpi = ct_step_inc(gpi)
+            }
+        }
         let idx = did.raw() - 1
         if idx >= 0 && idx < len(self.ctx.arena.decls) {
             var nd = self.ctx.arena.decls[idx]
@@ -996,6 +1042,7 @@ impl ComptimeEvaluator {
             nd.type_params = ntps
             nd.type_param_bounds = ntbnds
             nd.type_param_splices = []
+            nd.generic_params = ngparams
             nd.attrs = nattrs
             nd.params = nparams
             nd.ret_ty = nret

@@ -1104,6 +1104,15 @@ impl ComptimeExpander {
             }
             mi = ct_step_inc(mi)
         }
+        var had_tp_splice = false
+        var tsi_c = 0
+        while tsi_c < len(d.type_param_splices) {
+            if d.type_param_splices[tsi_c].is_some() {
+                had_tp_splice = true
+                break
+            }
+            tsi_c = ct_step_inc(tsi_c)
+        }
         let idx = did.raw() - 1
         if idx >= 0 && idx < len(ev.ctx.arena.decls) {
             var nd = ev.ctx.arena.decls[idx]
@@ -1112,6 +1121,7 @@ impl ComptimeExpander {
             nd.type_params = ntps
             nd.type_param_bounds = ntbnds
             nd.type_param_splices = []
+            if had_tp_splice { nd.generic_params = [] }
             nd.params = nparams
             nd.ret_ty = nret
             nd.fields = nfields
