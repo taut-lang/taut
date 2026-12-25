@@ -371,10 +371,8 @@ pub pure fn tensor2d_add_relu(a Tensor2D, b Tensor2D) Tensor2D
 }
 
 impl[DType] Tensor2D[DType] {
-    /// Compile-time shape-verified heterogeneous matrix multiplication (`x @ w`):
-    /// `[M, K, DType] @ [K, N, DType] -> [M, N, DType]` across `Float32`, `Float16`, `BFloat16`, and `Float64`.
-    /// Statically proves `self.cols == rhs.rows` (rejects mismatches with `E0440`),
-    /// enforces matching element `DType` (`E0205`), and propagates exact output shape `[self.rows, rhs.cols]`.
+    /// Compile-time shape- & DType-verified matrix multiplication (`x @ w`): `[M, K, DType] @ [K, N, DType] -> [M, N, DType]`.
+    /// Statically proves `self.cols == rhs.rows` (`E0440`), matching `DType` (`E0205`), and shape across Float32, Float16, BFloat16, and Float64.
     pub pure fn matmul(self, rhs Tensor2D[DType]) Tensor2D[DType]
         requires self.rows <= 4096 && self.cols <= 4096 && rhs.cols <= 4096
         requires self.cols == rhs.rows

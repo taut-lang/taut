@@ -715,17 +715,6 @@ impl FiniteTensor {
         Ok(acc)
     }
 
-    /// Upgrades a certified `FiniteTensor` into a `BoundedTensor` using its tight `max_abs` bound.
-    pub pure fn into_bounded(self) BoundedTensor {
-        let b = self.max_abs()
-        BoundedTensor {
-            rows = self.rows
-            cols = self.cols
-            data = self.data
-            bound = b
-        }
-    }
-
     /// Target-format FP32 writeback check from a certified `Float64` `FiniteTensor`.
     pub pure fn try_writeback_finite_f32(self) Result[FiniteF32Tensor, NonFiniteReport] {
         self.into_tensor().try_writeback_finite_f32()
@@ -840,6 +829,17 @@ pub record BoundedTensor {
 }
 
 impl BoundedTensor {
+    /// Upgrades a certified `FiniteTensor` into a `BoundedTensor` using its tight `max_abs` bound.
+    pub pure fn from_finite(t FiniteTensor) BoundedTensor {
+        let b = t.max_abs()
+        BoundedTensor {
+            rows = t.rows
+            cols = t.cols
+            data = t.data
+            bound = b
+        }
+    }
+
     pub pure fn rows(self) types.Positive[Int] { self.rows }
     pub pure fn cols(self) types.Positive[Int] { self.cols }
     pub pure fn bound(self) Float { self.bound }
