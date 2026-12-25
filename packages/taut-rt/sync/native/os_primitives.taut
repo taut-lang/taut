@@ -317,9 +317,11 @@ record OsTimespec {
 }
 
 @target(os = "macos")
+@mem.no_heap
 pub fn os_yield() { unsafe { discard sched_yield() } }
 
 @target(os = "macos")
+@mem.no_heap
 pub fn os_sleep_ms(ms Int) {
     if ms <= 0 {
         os_yield()
@@ -331,6 +333,7 @@ pub fn os_sleep_ms(ms Int) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 pub fn os_mono_ms() Int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
     unsafe { discard clock_gettime(6i32, mut_ptr_of(ts)) }
@@ -353,17 +356,20 @@ fn os_mu_free(mu OsMuHandle) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_mu_lock(mu OsMuHandle) {
     if !mu.is_null() { unsafe { discard pthread_mutex_lock(mu.raw()) } }
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_mu_trylock(mu OsMuHandle) Bool {
     if mu.is_null() { return false }
     unsafe { pthread_mutex_trylock(mu.raw()) == 0i32 }
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_mu_unlock(mu OsMuHandle) {
     if !mu.is_null() { unsafe { discard pthread_mutex_unlock(mu.raw()) } }
 }
@@ -384,6 +390,7 @@ fn os_cv_free(cv OsCvHandle) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
     if !cv.is_null() && !mu.is_null() {
         unsafe { discard pthread_cond_wait(cv.raw(), mu.raw()) }
@@ -391,6 +398,7 @@ fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
     if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
@@ -405,11 +413,13 @@ fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_cv_signal(cv OsCvHandle) {
     if !cv.is_null() { unsafe { discard pthread_cond_signal(cv.raw()) } }
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_cv_broadcast(cv OsCvHandle) {
     if !cv.is_null() { unsafe { discard pthread_cond_broadcast(cv.raw()) } }
 }
@@ -473,19 +483,23 @@ pure fn linux_sys_futex_nr() Int { 202 }
 pure fn linux_sys_futex_nr() Int { 98 }
 
 @target(os = "linux")
+@mem.no_heap
 fn linux_futex_wait(word_addr MutPtr[Int], expected Int, ts_ptr Ptr[OsTimespec]) Int {
     unsafe { syscall(linux_sys_futex_nr(), word_addr.as(Int), 128, expected, ts_ptr.as(Int), 0, 0) }
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn linux_futex_wake(word_addr MutPtr[Int], count Int) Int {
     unsafe { syscall(linux_sys_futex_nr(), word_addr.as(Int), 129, count, 0, 0, 0) }
 }
 
 @target(os = "linux")
+@mem.no_heap
 pub fn os_yield() { unsafe { discard sched_yield() } }
 
 @target(os = "linux")
+@mem.no_heap
 pub fn os_sleep_ms(ms Int) {
     if ms <= 0 {
         os_yield()
@@ -497,6 +511,7 @@ pub fn os_sleep_ms(ms Int) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 pub fn os_mono_ms() Int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
     unsafe { discard clock_gettime(1i32, mut_ptr_of(ts)) }
@@ -510,6 +525,7 @@ fn os_mu_alloc() OsMuHandle { OsMuHandle.from(os_alloc_zero(8).raw()) }
 fn os_mu_free(mu OsMuHandle) { os_free(SyncRawPtr.from(mu.raw())) }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_mu_lock(mu OsMuHandle) {
     if mu.is_null() { return }
     let p = mu.raw().as(MutPtr[Int])
@@ -526,12 +542,14 @@ fn os_mu_lock(mu OsMuHandle) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_mu_trylock(mu OsMuHandle) Bool {
     if mu.is_null() { return false }
     unsafe { atomic_cas_raw(mu.raw().as(MutPtr[Int]), 0, 1, 4, 4) }
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_mu_unlock(mu OsMuHandle) {
     if mu.is_null() { return }
     let p = mu.raw().as(MutPtr[Int])
@@ -547,6 +565,7 @@ fn os_cv_alloc() OsCvHandle { OsCvHandle.from(os_alloc_zero(8).raw()) }
 fn os_cv_free(cv OsCvHandle) { os_free(SyncRawPtr.from(cv.raw())) }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
     if cv.is_null() || mu.is_null() { return }
     let p = cv.raw().as(MutPtr[Int])
@@ -557,6 +576,7 @@ fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
     if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
@@ -570,6 +590,7 @@ fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_cv_signal(cv OsCvHandle) {
     if !cv.is_null() {
         let p = cv.raw().as(MutPtr[Int])
@@ -580,6 +601,7 @@ fn os_cv_signal(cv OsCvHandle) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_cv_broadcast(cv OsCvHandle) {
     if !cv.is_null() {
         let p = cv.raw().as(MutPtr[Int])
@@ -664,9 +686,11 @@ extern "C" fn Sleep(ms UInt32)
 extern "C" fn GetTickCount64() UInt64
 
 @target(os = "windows")
+@mem.no_heap
 pub fn os_yield() { unsafe { discard SwitchToThread() } }
 
 @target(os = "windows")
+@mem.no_heap
 pub fn os_sleep_ms(ms Int) {
     if ms <= 0 {
         os_yield()
@@ -677,6 +701,7 @@ pub fn os_sleep_ms(ms Int) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 pub fn os_mono_ms() Int { unsafe { GetTickCount64().wrapping_as(Int) } }
 
 @target(os = "windows")
@@ -690,17 +715,20 @@ fn os_mu_alloc() OsMuHandle {
 fn os_mu_free(mu OsMuHandle) { os_free(SyncRawPtr.from(mu.raw())) }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_mu_lock(mu OsMuHandle) {
     if !mu.is_null() { unsafe { AcquireSRWLockExclusive(mu.raw()) } }
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_mu_trylock(mu OsMuHandle) Bool {
     if mu.is_null() { return false }
     unsafe { TryAcquireSRWLockExclusive(mu.raw()) != 0u8 }
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_mu_unlock(mu OsMuHandle) {
     if !mu.is_null() { unsafe { ReleaseSRWLockExclusive(mu.raw()) } }
 }
@@ -716,6 +744,7 @@ fn os_cv_alloc() OsCvHandle {
 fn os_cv_free(cv OsCvHandle) { os_free(SyncRawPtr.from(cv.raw())) }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
     if !cv.is_null() && !mu.is_null() {
         unsafe { discard SleepConditionVariableSRW(cv.raw(), mu.raw(), 4294967295u32, 0u32) }
@@ -723,6 +752,7 @@ fn os_cv_wait(cv OsCvHandle, mu OsMuHandle) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
     if cv.is_null() || mu.is_null() { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
@@ -730,11 +760,13 @@ fn os_cv_timedwait_ms(cv OsCvHandle, mu OsMuHandle, timeout_ms Int) Bool {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_cv_signal(cv OsCvHandle) {
     if !cv.is_null() { unsafe { WakeConditionVariable(cv.raw()) } }
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_cv_broadcast(cv OsCvHandle) {
     if !cv.is_null() { unsafe { WakeAllConditionVariable(cv.raw()) } }
 }

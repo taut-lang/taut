@@ -7,6 +7,7 @@
 // `_open`, `_read`, `_close`, `_rmdir` and `taut_portable_core.c` freestanding glue.
 
 import std.ffi
+import std.mem
 import std.verify
 
 // =========================================================================
@@ -269,6 +270,7 @@ fn pal_getenv_raw(name CStr) CStr {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_register_atexit(cb Ptr[CVoid]) Bool {
     let p = unsafe { static_addr(g_win_atexit_cb) }
     unsafe { discard atomic_store_raw(p, cb.as(USize).wrapping_as(Int), 2) }
@@ -313,6 +315,7 @@ fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
     let total = count.wrapping_mul(elem_size)
     let req = if total == 0usize { 1usize } else { total }
@@ -320,6 +323,7 @@ fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
     let req = if new_size == 0usize { 1usize } else { new_size }
     if (ptr.as(USize)) == 0usize {
@@ -329,6 +333,7 @@ fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_heap_free(ptr MutPtr[CVoid]) {
     if (ptr.as(USize)) != 0usize {
         unsafe { discard HeapFree(GetProcessHeap(), 0u32, ptr) }
@@ -336,6 +341,7 @@ fn pal_heap_free(ptr MutPtr[CVoid]) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
     let d = dst.as(MutPtr[UInt8])
     let s = src.as(Ptr[UInt8])
@@ -351,6 +357,7 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
     let d = dst.as(MutPtr[UInt8])
     var i USize = 0usize
@@ -361,12 +368,14 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
     let req = if bytes == 0usize { 64usize } else { bytes }
     unsafe { VirtualAlloc(null_cvoid(), req, 12288u32, 4u32) }
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
     let p = unsafe { VirtualAlloc(null_cvoid(), 65536usize, 12288u32, 4u32) }
     let pu = p.as(USize)
@@ -381,6 +390,7 @@ fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
     if (page.as(USize)) != 0usize {
         unsafe { discard VirtualFree(page, 0usize, 32768u32) }
@@ -420,6 +430,7 @@ fn pal_mutex_alloc_init() MutPtr[CVoid] {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_mutex_lock(mu MutPtr[CVoid]) {
     if (mu.as(USize)) != 0usize {
         unsafe { AcquireSRWLockExclusive(mu) }
@@ -427,6 +438,7 @@ fn pal_mutex_lock(mu MutPtr[CVoid]) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn pal_mutex_unlock(mu MutPtr[CVoid]) {
     if (mu.as(USize)) != 0usize {
         unsafe { ReleaseSRWLockExclusive(mu) }
@@ -485,6 +497,7 @@ fn pal_getenv_raw(name CStr) CStr {
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_register_atexit(cb Ptr[CVoid]) Bool {
     discard cb
     true
@@ -514,6 +527,7 @@ fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
     discard count
     discard elem_size
@@ -521,6 +535,7 @@ fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
     discard ptr
     discard new_size
@@ -528,11 +543,13 @@ fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_heap_free(ptr MutPtr[CVoid]) {
     discard ptr
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
     let d = dst.as(MutPtr[UInt8])
     let s = src.as(Ptr[UInt8])
@@ -548,6 +565,7 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
     let d = dst.as(MutPtr[UInt8])
     var i USize = 0usize
@@ -558,17 +576,20 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
     discard bytes
     null_cvoid()
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
     null_cvoid()
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
     discard page
 }
@@ -628,11 +649,13 @@ fn pal_mutex_alloc_init() MutPtr[CVoid] {
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_mutex_lock(mu MutPtr[CVoid]) {
     discard mu
 }
 
 @target(arch = "wasm32")
+@mem.no_heap
 fn pal_mutex_unlock(mu MutPtr[CVoid]) {
     discard mu
 }

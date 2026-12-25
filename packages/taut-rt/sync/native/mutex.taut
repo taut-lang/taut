@@ -8,6 +8,7 @@
 //   - Baton pass on timeout (a timed-out waiter never orphans another parked waiter)
 
 import std.ffi
+import std.mem
 
 @derive(Eq, Ord, Hash)
 pub type MutexId = Int
@@ -44,26 +45,32 @@ impl RtMutex {
         RtMutex { id = rt_mutex_new() }
     }
 
+    @mem.no_heap
     pub fn is_valid(self) Bool {
         self.id != NULL_MUTEX
     }
 
+    @mem.no_heap
     pub fn lock(self) {
         rt_mutex_lock(self.id)
     }
 
+    @mem.no_heap
     pub fn try_lock(self) Bool {
         rt_mutex_try_lock(self.id)
     }
 
+    @mem.no_heap
     pub fn lock_timeout_ms(self, timeout_ms Int) Bool {
         rt_mutex_lock_timeout_ms(self.id, timeout_ms)
     }
 
+    @mem.no_heap
     pub fn unlock(self) {
         rt_mutex_unlock(self.id)
     }
 
+    @mem.no_heap
     pub fn state(self) MutexState {
         let p = SyncRawPtr.from_raw(self.id.raw())
         if p.is_null() { return MutexState.Unlocked }
@@ -96,6 +103,7 @@ pub fn rt_mutex_new() MutexId {
     MutexId.from(p.to_raw())
 }
 
+@mem.no_heap
 pub fn rt_mutex_lock(id MutexId) {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return }
@@ -126,6 +134,7 @@ pub fn rt_mutex_lock(id MutexId) {
     os_mu_unlock(mu)
 }
 
+@mem.no_heap
 pub fn rt_mutex_try_lock(id MutexId) Bool {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return false }
@@ -141,6 +150,7 @@ pub fn rt_mutex_try_lock(id MutexId) Bool {
     false
 }
 
+@mem.no_heap
 pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return false }
@@ -194,6 +204,7 @@ pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool {
     acquired
 }
 
+@mem.no_heap
 pub fn rt_mutex_unlock(id MutexId) {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return }

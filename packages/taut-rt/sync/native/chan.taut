@@ -125,10 +125,12 @@ fn chan_register_select_link(ch_p SyncRawPtr, link_p SyncRawPtr, waiter_p SyncRa
     let old_head = sync_rd64(ch_p.add(CH_OFF_SEL_HEAD))
     sync_wr64(link_p.add(SL_OFF_NEXT), old_head)
     sync_wr64(ch_p.add(CH_OFF_SEL_HEAD), link_p.to_raw())
-    // Dekker re-check: if item arrived or channel closed before link registration, signal immediately!
+    // Dekker re-check: release `ch->mu` BEFORE signaling `waiter->mu` (caller owns `waiter_p`, zero nested lock!).
     let len = sync_rd64(ch_p.add(CH_OFF_LEN))
     let closed = sync_rd64(ch_p.add(CH_OFF_CLOSED))
-    if len > 0 || closed != 0 {
+    let need_signal = len > 0 || closed != 0
+    os_mu_unlock(mu)
+    if need_signal {
         let wmu = OsMuHandle.from_raw(sync_rd64(waiter_p.add(SW_OFF_MU)))
         let wcv = OsCvHandle.from_raw(sync_rd64(waiter_p.add(SW_OFF_CV)))
         os_mu_lock(wmu)
@@ -136,7 +138,6 @@ fn chan_register_select_link(ch_p SyncRawPtr, link_p SyncRawPtr, waiter_p SyncRa
         os_cv_signal(wcv)
         os_mu_unlock(wmu)
     }
-    os_mu_unlock(mu)
 }
 
 fn chan_unregister_select_link(ch_p SyncRawPtr, link_p SyncRawPtr) {

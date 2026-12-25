@@ -24,6 +24,7 @@
 //   native sub-word KIR `OpAtomic{Load,Store,Cas}{8,16,32}` lowering in Wave T3 (`crates/` frozen).
 
 import std.ffi
+import std.mem
 import std.verify
 
 @static_global var g_zc_preempt_flag Int = 0
@@ -41,6 +42,7 @@ pub enum SubwordWidth {
 }
 
 impl SubwordWidth {
+    @mem.no_heap
     @verify.checkfree
     pub pure fn bytes(self) Int
         ensures result == 1 || result == 2 || result == 4
@@ -52,6 +54,7 @@ impl SubwordWidth {
         }
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn from_raw_width(w Int) SubwordWidth {
         if w == 1 {
@@ -63,6 +66,7 @@ impl SubwordWidth {
         }
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn lane_mask(self) UInt64 {
         match self {
@@ -86,6 +90,7 @@ pub enum VolatileAccessKind {
 }
 
 impl VolatileAccessKind {
+    @mem.no_heap
     @verify.checkfree
     pub pure fn from_width_signed(w Int) VolatileAccessKind {
         match w {
@@ -99,6 +104,7 @@ impl VolatileAccessKind {
         }
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn byte_width(self) Int
         ensures result == 1 || result == 2 || result == 4 || result == 8
@@ -117,6 +123,7 @@ impl VolatileAccessKind {
 // =========================================================================
 
 impl VirtAddr {
+    @mem.no_heap
     @verify.checkfree
     pub pure fn is_subword_aligned(self, width SubwordWidth) Bool {
         let raw = self.raw().wrapping_as(UInt64)
@@ -124,12 +131,14 @@ impl VirtAddr {
         raw != 0u64 && (raw & align_mask) == 0u64
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn aligned_word_base_64(self) VirtAddr {
         let mask = 7usize
         VirtAddr.from(self.raw() & (~mask))
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn word_byte_offset_64(self) Int
         ensures 0 <= result && result <= 7
@@ -140,6 +149,7 @@ impl VirtAddr {
 }
 
 /// Proves no 64-bit word boundary crossing for any aligned 1/2/4-byte sub-word access.
+@mem.no_heap
 @verify.checkfree
 pub pure fn subword_bit_shift(byte_off Int, width Int) Int
     requires width == 1 || width == 2 || width == 4
@@ -152,6 +162,7 @@ pub pure fn subword_bit_shift(byte_off Int, width Int) Int
     byte_off * 8
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn subword_shifted_mask(byte_off Int, width SubwordWidth) UInt64
     requires 0 <= byte_off && byte_off <= 7
@@ -161,6 +172,7 @@ pub pure fn subword_shifted_mask(byte_off Int, width SubwordWidth) UInt64
     width.lane_mask() << sh
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn subword_extract_u64(word UInt64, byte_off Int, width SubwordWidth) UInt64
     requires 0 <= byte_off && byte_off <= 7
@@ -172,6 +184,7 @@ pub pure fn subword_extract_u64(word UInt64, byte_off Int, width SubwordWidth) U
 
 /// Pure bitmask lane update proved in Lean 4 (`thm_subword_mask_preserve_outside`,
 /// `thm_subword_adjacent_bit_preserved`, `thm_subword_read_after_write`).
+@mem.no_heap
 @verify.checkfree
 pub pure fn subword_insert_u64(word UInt64, byte_off Int, width SubwordWidth, val UInt64) UInt64
     requires 0 <= byte_off && byte_off <= 7
@@ -185,6 +198,7 @@ pub pure fn subword_insert_u64(word UInt64, byte_off Int, width SubwordWidth, va
 
 /// Exact two's-complement sign extension for 8/16/32-bit unsigned lane values.
 /// Equivalence to `BitVec.signExtend 64` proved in `ZeroCSubwordAtomic.lean`.
+@mem.no_heap
 @verify.checkfree
 pub pure fn subword_sign_extend_i64(raw UInt64, width SubwordWidth) Int
     ensures -2147483648 <= result && result <= 2147483647
@@ -227,6 +241,7 @@ pub pure fn subword_sign_extend_i64(raw UInt64, width SubwordWidth) Int
 // 3. Zero-Alloc Internal Subword & MMIO Core
 // =========================================================================
 
+@mem.no_heap
 fn subword_load_raw(addr VirtAddr, width SubwordWidth) UInt64 {
     if !addr.is_subword_aligned(width) {
         return 0u64
@@ -241,6 +256,7 @@ fn subword_load_raw(addr VirtAddr, width SubwordWidth) UInt64 {
     subword_extract_u64(word, off, width)
 }
 
+@mem.no_heap
 fn subword_store_raw(addr VirtAddr, width SubwordWidth, val UInt64) {
     if !addr.is_subword_aligned(width) {
         return
@@ -263,6 +279,7 @@ fn subword_store_raw(addr VirtAddr, width SubwordWidth, val UInt64) {
     }
 }
 
+@mem.no_heap
 fn subword_cas_raw(addr VirtAddr, width SubwordWidth, expected UInt64, desired UInt64) UInt64 {
     if !addr.is_subword_aligned(width) {
         return 0u64
@@ -293,6 +310,7 @@ fn subword_cas_raw(addr VirtAddr, width SubwordWidth, expected UInt64, desired U
     0u64
 }
 
+@mem.no_heap
 fn mmio_read_raw(addr VirtAddr, kind VolatileAccessKind) Int {
     if addr.is_null() {
         return 0
@@ -333,6 +351,7 @@ fn mmio_read_raw(addr VirtAddr, kind VolatileAccessKind) Int {
     res
 }
 
+@mem.no_heap
 fn mmio_write_raw(addr VirtAddr, val Int, width Int) Bool {
     if addr.is_null() {
         return false
@@ -375,6 +394,7 @@ impl AtomicWord64 {
         AtomicWord64 { word = initial }
     }
 
+    @mem.no_heap
     pub fn raw(inout self) UInt64 {
         let p = unsafe { MutPtr.of(self).as(MutPtr[Int]) }
         unsafe { atomic_load_raw(p, 4) }.wrapping_as(UInt64)
@@ -444,19 +464,23 @@ impl SubwordAtomic {
         }
     }
 
+    @mem.no_heap
     pub fn load(self) UInt64 {
         subword_load_raw(self.addr, self.width)
     }
 
+    @mem.no_heap
     pub fn load_signed(self) Int {
         subword_sign_extend_i64(subword_load_raw(self.addr, self.width), self.width)
     }
 
+    @mem.no_heap
     pub fn store(self, val UInt64) {
         subword_store_raw(self.addr, self.width, val)
     }
 
     /// Lock-free sub-word CAS returning the previous lane value (exact `taut_os_atomic_sub_cas_abi` contract).
+    @mem.no_heap
     pub fn cas(self, expected UInt64, desired UInt64) UInt64 {
         subword_cas_raw(self.addr, self.width, expected, desired)
     }
@@ -472,6 +496,7 @@ impl PreemptFlag {
         PreemptFlag { ready = true }
     }
 
+    @mem.no_heap
     pub fn set(self, active Bool) {
         discard self.ready
         let p = unsafe { static_addr(g_zc_preempt_flag) }
@@ -479,6 +504,7 @@ impl PreemptFlag {
         unsafe { discard atomic_store_raw(p, v, 0) }
     }
 
+    @mem.no_heap
     pub fn is_set(self) Bool {
         discard self.ready
         let p = unsafe { static_addr(g_zc_preempt_flag) }
@@ -508,10 +534,12 @@ impl MmioAccess {
         (self.addr.raw() & mask) == 0usize
     }
 
+    @mem.no_heap
     pub fn read(self, kind VolatileAccessKind) Int {
         mmio_read_raw(self.addr, kind)
     }
 
+    @mem.no_heap
     pub fn write(self, val Int, width Int) Bool {
         mmio_write_raw(self.addr, val, width)
     }
@@ -521,28 +549,33 @@ impl MmioAccess {
 // 5. Zero-Alloc C-ABI Exports (`taut_sync.c` 24L + `taut_simd_rt.c` 24L)
 // =========================================================================
 
+@mem.no_heap
 @ffi.export("taut_zc_sched_set_preempt_flag_abi")
 pub fn zc_sched_set_preempt_flag_abi(val Int) {
     let p = unsafe { static_addr(g_zc_preempt_flag) }
     unsafe { discard atomic_store_raw(p, if val != 0 { 1 } else { 0 }, 0) }
 }
 
+@mem.no_heap
 @ffi.export("taut_zc_sched_get_preempt_flag_abi")
 pub fn zc_sched_get_preempt_flag_abi() Int {
     let p = unsafe { static_addr(g_zc_preempt_flag) }
     if unsafe { atomic_load_raw(p, 0) } != 0 { 1 } else { 0 }
 }
 
+@mem.no_heap
 @ffi.export("taut_zc_os_atomic_sub_load_abi")
 pub fn zc_os_atomic_sub_load_abi(addr VirtAddr, width Int) Int {
     subword_load_raw(addr, SubwordWidth.from_raw_width(width)).wrapping_as(Int)
 }
 
+@mem.no_heap
 @ffi.export("taut_zc_os_atomic_sub_store_abi")
 pub fn zc_os_atomic_sub_store_abi(addr VirtAddr, width Int, val Int) {
     subword_store_raw(addr, SubwordWidth.from_raw_width(width), val.wrapping_as(UInt64))
 }
 
+@mem.no_heap
 @ffi.export("taut_zc_os_atomic_sub_cas_abi")
 pub fn zc_os_atomic_sub_cas_abi(addr VirtAddr, width Int, expected Int, desired Int) Int {
     subword_cas_raw(
@@ -553,11 +586,13 @@ pub fn zc_os_atomic_sub_cas_abi(addr VirtAddr, width Int, expected Int, desired 
     ).wrapping_as(Int)
 }
 
+@mem.no_heap
 @ffi.export("taut_zc_volatile_read")
 pub fn zc_volatile_read(addr VirtAddr, width_signed Int) Int {
     mmio_read_raw(addr, VolatileAccessKind.from_width_signed(width_signed))
 }
 
+@mem.no_heap
 @ffi.export("taut_zc_volatile_write")
 pub fn zc_volatile_write(addr VirtAddr, val Int, width Int) Int {
     discard mmio_write_raw(addr, val, width)

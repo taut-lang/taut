@@ -198,14 +198,22 @@ fn poller_loop(arg Int) Int {
 }
 
 @mem.no_heap
-fn poller_ensure_started_locked() {
-    if unsafe { g_poller_started } != 0 { return }
-    let rfd = unsafe { taut_reactor_new() }
-    unsafe { g_poller_rfd = rfd }
-    let entry = OsFnPtr.from(unsafe { c_fn_ptr(poller_loop).as(USize) })
-    unsafe {
-        discard taut_os_spawn_detached_abi(entry, NULL_SYNC_ADDR)
-        g_poller_started = 1
+fn poller_ensure_started() {
+    let st_p = unsafe { static_addr(g_poller_started) }
+    if unsafe { atomic_load_raw(st_p, 1) } == 2 { return }
+    // Initialize reactor & spawn poller thread strictly outside `g_poller_mu` (A-08 zero spawn/alloc under lock).
+    if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
+        let rfd = unsafe { taut_reactor_new() }
+        unsafe { g_poller_rfd = rfd }
+        let entry = OsFnPtr.from(unsafe { c_fn_ptr(poller_loop).as(USize) })
+        unsafe {
+            discard taut_os_spawn_detached_abi(entry, NULL_SYNC_ADDR)
+            atomic_store_raw(st_p, 2, 2)
+        }
+    } else {
+        while unsafe { atomic_load_raw(st_p, 1) } != 2 {
+            unsafe { taut_os_yield_abi() }
+        }
     }
 }
 
@@ -215,10 +223,10 @@ fn rt_poller_park_timer(t TaskPtr, deadline_ms Int) {
         return
     }
     poller_ensure_mu()
+    poller_ensure_started()
     let mu = OsMutexPtr.from(unsafe { g_poller_mu })
     let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
     unsafe { taut_os_mu_lock(mu) }
-    poller_ensure_started_locked()
     t.field_addr(TASK_OFF_WAIT_DL).wr(deadline_ms)
     t.field_addr(TASK_OFF_NEXT_WAIT).wr(unsafe { g_poller_timer_head })
     unsafe {
@@ -230,10 +238,10 @@ fn rt_poller_park_timer(t TaskPtr, deadline_ms Int) {
 
 fn rt_poller_park_fd(t TaskPtr, fd Int32, is_write Int) {
     poller_ensure_mu()
+    poller_ensure_started()
     let mu = OsMutexPtr.from(unsafe { g_poller_mu })
     let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
     unsafe { taut_os_mu_lock(mu) }
-    poller_ensure_started_locked()
     let rfd = unsafe { g_poller_rfd }
     unsafe {
         ptr_write(t.field_addr(TASK_OFF_WAIT_FD).raw().as(MutPtr[Int32]), fd)

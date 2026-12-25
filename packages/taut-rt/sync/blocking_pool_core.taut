@@ -127,15 +127,25 @@ pub fn rt_sched_submit_blocking(fn_ptr OsFnPtr, arg Int) Int {
         g_blk_tail = sync_blk_q_next(clamped_t)
         g_blk_count = g_blk_count + 1
     }
+    var need_spawn = false
     if unsafe { g_blk_idle } == 0 && unsafe { g_blk_threads } < BLK_MAX_THREADS {
-        let entry = OsFnPtr.from(unsafe { c_fn_ptr(rt_blocking_worker_loop).as(USize) })
-        if unsafe { taut_os_spawn_detached_abi(entry, NULL_SYNC_ADDR) } != 0 {
-            unsafe { g_blk_threads = g_blk_threads + 1 }
-        }
+        unsafe { g_blk_threads = g_blk_threads + 1 }
+        need_spawn = true
     }
     unsafe {
         taut_os_cv_signal(cv)
         taut_os_mu_unlock(mu)
+    }
+    // Spawn OS blocking worker thread strictly outside `g_blk_mu` (A-08 zero thread spawn/alloc under lock).
+    if need_spawn {
+        let entry = OsFnPtr.from(unsafe { c_fn_ptr(rt_blocking_worker_loop).as(USize) })
+        if unsafe { taut_os_spawn_detached_abi(entry, NULL_SYNC_ADDR) } == 0 {
+            unsafe {
+                taut_os_mu_lock(mu)
+                if g_blk_threads > 0 { g_blk_threads = g_blk_threads - 1 }
+                taut_os_mu_unlock(mu)
+            }
+        }
     }
     req.raw()
 }

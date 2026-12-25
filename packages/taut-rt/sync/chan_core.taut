@@ -254,6 +254,18 @@ pub fn rt_chan_send(ch_obj SyncObjPtr, val Int) Int {
     if ch_obj.is_null() { return 0 }
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
+    // Pre-allocate node & promote RC value strictly outside `ch->mu` (A-08 zero alloc/RC traversal under lock).
+    let node = SyncAddr.from(unsafe { malloc(CN_SIZE.as(USize)).as(Int) })
+    if node.is_null() { return 0 }
+    node.offset(CN_OFF_VAL).wr(val)
+    node.offset(CN_OFF_NEXT).wr(0)
+    if is_rc && val != 0 {
+        let val_obj = SyncObjPtr.from(val)
+        unsafe {
+            taut_rc_make_shared(val_obj)
+            discard taut_rc_inc(val_obj)
+        }
+    }
     let mu = OsMutexPtr.from(ch.offset(CH_OFF_MU).rd())
     unsafe { taut_os_mu_lock(mu) }
     let cap = ch.offset(CH_OFF_CAP).rd()
@@ -266,19 +278,15 @@ pub fn rt_chan_send(ch_obj SyncObjPtr, val Int) Int {
         unsafe { rt_sched_exit_blocking() }
     }
     if ch.offset(CH_OFF_CLOSED).rd() != 0 {
-        unsafe { taut_os_mu_unlock(mu) }
+        unsafe {
+            taut_os_mu_unlock(mu)
+            free(node.as_mut_cvoid())
+        }
+        if is_rc && val != 0 {
+            unsafe { taut_rc_dec(SyncObjPtr.from(val)) }
+        }
         return 0
     }
-    if is_rc && val != 0 {
-        let val_obj = SyncObjPtr.from(val)
-        unsafe {
-            taut_rc_make_shared(val_obj)
-            discard taut_rc_inc(val_obj)
-        }
-    }
-    let node = SyncAddr.from(unsafe { malloc(CN_SIZE.as(USize)).as(Int) })
-    node.offset(CN_OFF_VAL).wr(val)
-    node.offset(CN_OFF_NEXT).wr(0)
     let tail = SyncAddr.from(ch.offset(CH_OFF_TAIL).rd())
     if !tail.is_null() {
         tail.offset(CN_OFF_NEXT).wr(node.raw())
@@ -299,13 +307,11 @@ pub fn rt_chan_try_send(ch_obj SyncObjPtr, val Int) Int {
     if ch_obj.is_null() { return 0 }
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
-    let mu = OsMutexPtr.from(ch.offset(CH_OFF_MU).rd())
-    unsafe { taut_os_mu_lock(mu) }
-    let cap = ch.offset(CH_OFF_CAP).rd()
-    if ch.offset(CH_OFF_CLOSED).rd() != 0 || (cap > 0 && ch.offset(CH_OFF_LEN).rd() >= cap) {
-        unsafe { taut_os_mu_unlock(mu) }
-        return 0
-    }
+    // Pre-allocate node & promote RC value strictly outside `ch->mu` (A-08 zero alloc/RC traversal under lock).
+    let node = SyncAddr.from(unsafe { malloc(CN_SIZE.as(USize)).as(Int) })
+    if node.is_null() { return 0 }
+    node.offset(CN_OFF_VAL).wr(val)
+    node.offset(CN_OFF_NEXT).wr(0)
     if is_rc && val != 0 {
         let val_obj = SyncObjPtr.from(val)
         unsafe {
@@ -313,9 +319,19 @@ pub fn rt_chan_try_send(ch_obj SyncObjPtr, val Int) Int {
             discard taut_rc_inc(val_obj)
         }
     }
-    let node = SyncAddr.from(unsafe { malloc(CN_SIZE.as(USize)).as(Int) })
-    node.offset(CN_OFF_VAL).wr(val)
-    node.offset(CN_OFF_NEXT).wr(0)
+    let mu = OsMutexPtr.from(ch.offset(CH_OFF_MU).rd())
+    unsafe { taut_os_mu_lock(mu) }
+    let cap = ch.offset(CH_OFF_CAP).rd()
+    if ch.offset(CH_OFF_CLOSED).rd() != 0 || (cap > 0 && ch.offset(CH_OFF_LEN).rd() >= cap) {
+        unsafe {
+            taut_os_mu_unlock(mu)
+            free(node.as_mut_cvoid())
+        }
+        if is_rc && val != 0 {
+            unsafe { taut_rc_dec(SyncObjPtr.from(val)) }
+        }
+        return 0
+    }
     let tail = SyncAddr.from(ch.offset(CH_OFF_TAIL).rd())
     if !tail.is_null() {
         tail.offset(CN_OFF_NEXT).wr(node.raw())
@@ -353,11 +369,13 @@ pub fn rt_chan_recv(ch_obj SyncObjPtr) Int {
         if nxt == 0 { ch.offset(CH_OFF_TAIL).wr(0) }
         ch.offset(CH_OFF_LEN).wr(ch.offset(CH_OFF_LEN).rd() - 1)
         let v = head.offset(CN_OFF_VAL).rd()
-        unsafe { free(head.as_mut_cvoid()) }
         if ch.offset(CH_OFF_CAP).rd() > 0 {
             unsafe { taut_os_cv_signal(OsCondvarPtr.from(ch.offset(CH_OFF_CV_NF).rd())) }
         }
-        unsafe { taut_os_mu_unlock(mu) }
+        unsafe {
+            taut_os_mu_unlock(mu)
+            free(head.as_mut_cvoid())
+        }
         return rt_chan_make_option(true, v, is_rc)
     }
     unsafe { taut_os_mu_unlock(mu) }
@@ -379,11 +397,13 @@ pub fn rt_chan_try_recv(ch_obj SyncObjPtr) Int {
         if nxt == 0 { ch.offset(CH_OFF_TAIL).wr(0) }
         ch.offset(CH_OFF_LEN).wr(ch.offset(CH_OFF_LEN).rd() - 1)
         let v = head.offset(CN_OFF_VAL).rd()
-        unsafe { free(head.as_mut_cvoid()) }
         if ch.offset(CH_OFF_CAP).rd() > 0 {
             unsafe { taut_os_cv_signal(OsCondvarPtr.from(ch.offset(CH_OFF_CV_NF).rd())) }
         }
-        unsafe { taut_os_mu_unlock(mu) }
+        unsafe {
+            taut_os_mu_unlock(mu)
+            free(head.as_mut_cvoid())
+        }
         return rt_chan_make_option(true, v, is_rc)
     }
     unsafe { taut_os_mu_unlock(mu) }
@@ -419,14 +439,14 @@ fn rt_chan_pop_status(ch SyncAddr, out_val MutPtr[Int]) SyncChanStatus {
         if nxt == 0 { ch.offset(CH_OFF_TAIL).wr(0) }
         ch.offset(CH_OFF_LEN).wr(ch.offset(CH_OFF_LEN).rd() - 1)
         let v = head.offset(CN_OFF_VAL).rd()
-        unsafe {
-            ptr_write(out_val, v)
-            free(head.as_mut_cvoid())
-        }
         if ch.offset(CH_OFF_CAP).rd() > 0 {
             unsafe { taut_os_cv_signal(OsCondvarPtr.from(ch.offset(CH_OFF_CV_NF).rd())) }
         }
-        unsafe { taut_os_mu_unlock(mu) }
+        unsafe {
+            taut_os_mu_unlock(mu)
+            ptr_write(out_val, v)
+            free(head.as_mut_cvoid())
+        }
         return SyncChanStatus.Ready
     }
     let closed = ch.offset(CH_OFF_CLOSED).rd()

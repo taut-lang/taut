@@ -767,27 +767,51 @@ pub fn rt_cow_record_abi(tag Int, len Int, bytes Int) {
 
 @mem.no_heap
 fn rt_immortal_record_root(root ObjPtr) {
-    unsafe { taut_drops_lock_abi() }
-    let cnt = unsafe { g_immortal_roots_len }
-    var cap = unsafe { g_immortal_roots_cap }
-    var tbl = RawAddr.from(unsafe { g_immortal_roots_ptr }.wrapping_as(Int))
-    if cnt >= cap {
-        let nc = if cap == 0 { 16 } else { cap * 2 }
-        let nb = RawAddr.from(unsafe { realloc(tbl.as_mut_cvoid(), (nc * 8).as!(USize)).as(Int) })
-        if !nb.is_null() {
-            tbl = nb
-            cap = nc
+    // Allocate/grow backing array strictly outside `g_drops_mu` (A-08 zero heap alloc under lock).
+    var candidate = NULL_ADDR
+    var cand_cap = 0
+    while true {
+        unsafe { taut_drops_lock_abi() }
+        let cnt = unsafe { g_immortal_roots_len }
+        var cap = unsafe { g_immortal_roots_cap }
+        var tbl = RawAddr.from(unsafe { g_immortal_roots_ptr }.wrapping_as(Int))
+        var to_free = NULL_ADDR
+        if cnt >= cap && cand_cap > cap && !candidate.is_null() {
+            if cnt > 0 && !tbl.is_null() {
+                unsafe { discard memcpy(candidate.as_mut_cvoid(), tbl.as_cvoid(), (cnt * 8).as!(USize)) }
+            }
+            to_free = tbl
+            tbl = candidate
+            cap = cand_cap
+            candidate = NULL_ADDR
+            cand_cap = 0
             unsafe {
-                g_immortal_roots_ptr = nb.raw().wrapping_as(USize)
-                g_immortal_roots_cap = nc
+                g_immortal_roots_ptr = tbl.raw().wrapping_as(USize)
+                g_immortal_roots_cap = cap
             }
         }
+        if cnt < cap && !tbl.is_null() {
+            tbl.offset(cnt * 8).wr_i64(root.raw())
+            unsafe { g_immortal_roots_len = cnt + 1 }
+            let unused = candidate
+            unsafe { taut_drops_unlock_abi() }
+            if !to_free.is_null() { unsafe { free(to_free.as_mut_cvoid()) } }
+            if !unused.is_null() { unsafe { free(unused.as_mut_cvoid()) } }
+            return
+        }
+        let nc = if cap == 0 { 16 } else if cap <= 536870912 { cap * 2 } else { cap }
+        unsafe { taut_drops_unlock_abi() }
+        if !to_free.is_null() { unsafe { free(to_free.as_mut_cvoid()) } }
+        if !candidate.is_null() {
+            unsafe { free(candidate.as_mut_cvoid()) }
+            candidate = NULL_ADDR
+            cand_cap = 0
+        }
+        if nc <= cap { return }
+        candidate = RawAddr.from(unsafe { malloc((nc * 8).as!(USize)).as(Int) })
+        if candidate.is_null() { return }
+        cand_cap = nc
     }
-    if cnt < cap && !tbl.is_null() {
-        tbl.offset(cnt * 8).wr_i64(root.raw())
-        unsafe { g_immortal_roots_len = cnt + 1 }
-    }
-    unsafe { taut_drops_unlock_abi() }
 }
 
 @mem.no_heap
@@ -1201,20 +1225,21 @@ pub fn rt_rc_register_drop(tag Int, fn_ptr RawAddr, is_inout Int) {
             return
         }
     }
-    unsafe { taut_drops_lock_abi() }
-    let old_head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
-    if !old_head.is_null() && rt_drop_chain_matches(old_head, tag, fp, io_flag) {
-        unsafe { taut_drops_unlock_abi() }
-        return
-    }
+    // Pre-allocate DropNode outside `g_drops_mu` (A-08 zero heap alloc under lock).
     let node = DropNodePtr.from(unsafe { malloc(32usize).as(Int) })
-    if node.is_null() {
-        unsafe { taut_drops_unlock_abi() }
-        return
-    }
+    if node.is_null() { return }
     node.set_tag(tag)
     node.set_fn_ptr(fn_ptr.raw())
     node.set_is_inout(io_flag)
+    unsafe { taut_drops_lock_abi() }
+    let old_head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
+    if !old_head.is_null() && rt_drop_chain_matches(old_head, tag, fp, io_flag) {
+        unsafe {
+            taut_drops_unlock_abi()
+            free(node.raw().as(MutPtr[CVoid]))
+        }
+        return
+    }
     node.set_next(old_head)
     let old_bloom = unsafe { atomic_load_raw(static_addr(g_drops_bloom), 0) }
     unsafe {

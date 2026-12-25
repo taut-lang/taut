@@ -24,6 +24,7 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -983,6 +984,80 @@ def sanitize_ir_module(
     return "\n".join(out) + "\n"
 
 
+def find_kova_bin(taut_bin: Path) -> str | None:
+    if os.environ.get("KOVA_BIN"):
+        p = Path(os.environ["KOVA_BIN"])
+        if p.is_file():
+            return str(p.resolve())
+    found = shutil.which("kova")
+    if found:
+        return found
+    for cand in (taut_bin.parent / "kova", Path.home() / ".local" / "bin" / "kova"):
+        if cand.is_file():
+            return str(cand.resolve())
+    return None
+
+
+def run_a09_rt_coloring_gate(taut: Path, td: Path, env: dict[str, str]) -> tuple[bool, str]:
+    """Emit live -O0 and -O2 Kova KIR for all 5 packages/taut-rt units and run the Pure-Taut A-09 gate."""
+    kir_dir = td / "a09_kir"
+    kir_dir.mkdir(parents=True, exist_ok=True)
+    kova_bin = find_kova_bin(taut)
+    units = [
+        ("core", RT_CORE_ABI_ENTRY),
+        ("sync", RT_SYNC_ABI_ENTRY),
+        ("alloc", RT_PAL_DIR / "alloc" / "perceus_heap.taut"),
+        ("sync_native", RT_PAL_DIR / "sync" / "native" / "task_sched.taut"),
+        ("zero_c", RT_PAL_DIR / "zero_c" / "trace_and_entry.taut"),
+    ]
+    for name, entry in units:
+        o0_path = kir_dir / f"{name}_o0.kir"
+        obj_path = kir_dir / f"{name}.o"
+        bld = subprocess.run(
+            [
+                str(taut), "build", str(entry),
+                "--backend", "kova", "--opt", "O0", "--unchecked-overflow", "--lib", "obj",
+                "--emit-kir", str(o0_path), "-o", str(obj_path),
+            ],
+            cwd=ROOT, env=env, text=True, capture_output=True,
+        )
+        if bld.returncode != 0:
+            return (
+                False,
+                f"FAIL: A-09 KIR emit for `{name}` ({entry}):\n{bld.stdout}\n{bld.stderr}",
+            )
+        if kova_bin is not None:
+            o2_path = kir_dir / f"{name}_o2.kir"
+            opt = subprocess.run(
+                [kova_bin, "opt", str(o0_path), "-O2"],
+                cwd=ROOT, env=env, text=True, capture_output=True,
+            )
+            if opt.returncode != 0:
+                return (
+                    False,
+                    f"FAIL: A-09 `kova opt -O2` for `{name}`:\n{opt.stdout}\n{opt.stderr}",
+                )
+            o2_path.write_text(opt.stdout, encoding="utf-8")
+
+    audit_env = env.copy()
+    audit_env["TAUT_RT_KIR_DIR"] = str(kir_dir)
+    if kova_bin is None:
+        audit_env["TAUT_RT_KIR_O0_ONLY"] = "1"
+    test_entry = RT_PAL_DIR / "proofs" / "rt_coloring_audit_test.taut"
+    res = subprocess.run(
+        [str(taut), "test", "--backend", "kova", str(test_entry)],
+        cwd=ROOT, env=audit_env, text=True, capture_output=True,
+    )
+    if res.returncode != 0:
+        return (
+            False,
+            f"FAIL: A-09 5-Color & Universal CFG Lock-Held Audit:\n{res.stdout}\n{res.stderr}",
+        )
+    summary_lines = [ln.strip() for ln in res.stdout.splitlines() if "A-09 [" in ln]
+    mode = "O0+O2" if kova_bin is not None else "O0-only (kova not on PATH)"
+    return (True, f"A-09 KIR Gate PASS ({mode}): " + " | ".join(summary_lines))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--taut-bin", default=None)
@@ -1121,12 +1196,18 @@ def main() -> int:
         if emit_dir is not None:
             (emit_dir / OUT_SYNC_ABI_LL_NAME).write_text(clean_sync_ir, encoding="utf-8")
 
+        a09_ok, a09_msg = run_a09_rt_coloring_gate(taut, Path(td), env)
+        if not a09_ok:
+            print(a09_msg, file=sys.stderr)
+            return 1
+
     print(
         f"Pure-Taut Runtime Live Verification PASS: 3 OS PAL x {len(REQUIRED_EXPORTS)} exports + "
         f"Core ABI x {len(REQUIRED_CORE_ABI_EXPORTS)} exports + "
         f"Sync ABI x {len(REQUIRED_SYNC_ABI_EXPORTS)} exports | DEF-124 isolated | contracts={contract_clauses} "
         f"(pal={pal_sha256[:12]}, core={core_sha256[:12]}, sync={sync_sha256[:12]})"
     )
+    print(a09_msg)
     return 0
 
 
