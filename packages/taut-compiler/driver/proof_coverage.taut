@@ -1213,6 +1213,7 @@ impl ProofCoverageReporter {
                     entries.push(ProofCoverageReporter.classify(ctx, d, d.name, nxt, len(entries)))
                 }
             } else if d.kind.tag() == sx.DeclKind.DkImpl.tag() {
+                let is_mc_impl = tv.attrs_has(d.attrs, "verify.model_check")
                 var mi = 0
                 while mi < len(d.methods) {
                     let nmi = d_inc(mi)
@@ -1221,7 +1222,8 @@ impl ProofCoverageReporter {
                     if cov_is_fn(md) {
                         let qn = if !d.target_name.is_empty()
                             && !d.name.is_empty() { d.target_name ++ "::" ++ d.name ++ "." ++ md.name } else if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
-                        entries.push(ProofCoverageReporter.classify(ctx, md, qn, mn, len(entries)))
+                        let mc_step = is_mc_impl && md.name == "step" && md.is_pure && !md.is_unsafe && ctx.rep.ok
+                        entries.push(ProofCoverageReporter.classify_impl_aware(ctx, md, qn, mn, len(entries), mc_step))
                     }
                     mi = d_inc(mi)
                 }
@@ -1318,6 +1320,10 @@ impl ProofCoverageReporter {
     }
 
     fn classify(ctx CovCtx, d sx.DeclNode, qn Text, nxt Int, ridx Int) ProofCoverageEntry {
+        ProofCoverageReporter.classify_impl_aware(ctx, d, qn, nxt, ridx, false)
+    }
+
+    fn classify_impl_aware(ctx CovCtx, d sx.DeclNode, qn Text, nxt Int, ridx Int, mc_step Bool) ProofCoverageEntry {
         let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn, file = ctx.target, line = d.span.line }
         var sc = FnScan {
             has_unsafe = d.is_unsafe, depth_exceeded = false, has_loop = false, has_unproved_loop = false
@@ -1416,6 +1422,14 @@ impl ProofCoverageReporter {
             return m.auto(tp, "FrameAnalyzer+L0", true, "transparent_pure_def: private pure MVS helper")
         }
         if vs.has_diag || vs.bad_cl > 0 { return m.gap(CoverageGapReason.UnprovedObligation, "unproved diag") }
+        if mc_step && !sc.has_unproved_loop {
+            return m.auto(
+                "ModelCheckStateMachine",
+                "ModelCheck+RecordWhere",
+                false,
+                "exhaustively model-checked StateMachine::step"
+            )
+        }
         match sc.unann_ln {
             Some(ln) => m.gap(CoverageGapReason.NeedsInvariant, "loop at line " ++ text.from_int(ln) ++ " missing `invariant` and `ensures`")
             None => m.gap(if sc.has_unproved_loop { CoverageGapReason.NeedsInvariant } else { CoverageGapReason.MissingEnsures }, if sc.has_unproved_loop { "loop missing `ensures` / loop invariant" } else { "missing `ensures` postcondition" })

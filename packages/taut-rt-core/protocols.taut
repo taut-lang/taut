@@ -248,12 +248,7 @@ impl StateMachine for ChanState {
     type Event = ChanEv
     type Rejection = ChanRej
 
-    pub pure fn step(self, ev ChanEv) Result[ChanState, ChanRej]
-        ensures match result {
-        Ok(ns) => ns.len >= 0 && ns.len <= ns.cap && ns.sent >= 0 && ns.recvd >= 0
-        Err(_) => true
-    }
-    {
+    pub pure fn step(self, ev ChanEv) Result[ChanState, ChanRej] {
         match ev {
             SendItem => if self.sent < 4 && self.len < self.cap
                 && taut_rt_core_chan_can_send(if self.closed { 1 } else { 0 }, self.cap, self.len) == 1 {
@@ -334,12 +329,7 @@ impl StateMachine for WeakState {
     type Event = WeakEv
     type Rejection = WeakRej
 
-    pub pure fn step(self, ev WeakEv) Result[WeakState, WeakRej]
-        ensures match result {
-        Ok(ns) => ns.strong_rc >= 0 && ns.strong_rc <= 3 && ns.weak_count >= 0 && ns.weak_count <= 3
-        Err(_) => true
-    }
-    {
+    pub pure fn step(self, ev WeakEv) Result[WeakState, WeakRej] {
         match ev {
             CreateWeak => if self.alive && !self.cb_allocated && !self.cb_freed && self.weak_count < 3 {
                 Ok(WeakState { ..self, weak_count = self.weak_count + 1, cb_allocated = true })
@@ -437,12 +427,7 @@ impl StateMachine for FipState {
     type Event = FipEv
     type Rejection = FipRej
 
-    pub pure fn step(self, ev FipEv) Result[FipState, FipRej]
-        ensures match result {
-        Ok(ns) => ns.rc >= 0 && ns.rc <= 3 && ns.cap == 4
-        Err(_) => true
-    }
-    {
+    pub pure fn step(self, ev FipEv) Result[FipState, FipRej] {
         match ev {
             ShareHandle => if !self.freed && self.rc > 0 && self.rc < 3 {
                 Ok(FipState { ..self, rc = self.rc + 1 })

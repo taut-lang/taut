@@ -485,11 +485,73 @@ impl L0Verifier {
             }
             if is_ens && !expr_contains_old_node(arena, md.clauses[ci], 0) {
                 refine_env_from_cond_subst(arena, md.clauses[ci], true, post_n, post_e, [], [], tmp_env, 0)
+                self.refine_callee_result_bitpack_nonneg(arena, md.clauses[ci], post_n, post_e, tmp_env, types)
             }
             ci = v_inc(ci)
         }
         if tmp_env.is_unreachable() { return }
         tmp_env.transfer_result_facts_to_target(target_var, env)
+    }
+
+    /// Soundly deduces `result >= 0` from verified callee bitpack postconditions:
+    ///   1. `(result >> k) == rhs` with `0 < k < 63` and `rhs >= 0` (signed arithmetic right shift preserves sign bit).
+    ///   2. `result == ((a << k) | b)` with `0 < k < 63`, `0 <= a <= (VERIFY_I64_MAX >> k)`, and `b >= 0`.
+    pure fn refine_callee_result_bitpack_nonneg(
+        inout self,
+        arena syntax.AstArena,
+        clause_eid syntax.ExprId,
+        post_n List[Text],
+        post_e List[syntax.ExprId],
+        inout tmp_env L0Env,
+        types TypeTable
+    ) {
+        let cn = match arena_get_expr(arena, clause_eid) { Some(v) => v, None => { return } }
+        if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() || cn.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
+            return
+        }
+        // Case 1: `(result >> k) == rhs` (or symmetric)
+        let shr_other = match extract_unmasked_result_shr_slice(arena, cn.lhs, tmp_env) {
+            Some(_) => Some(cn.rhs)
+            None => match extract_unmasked_result_shr_slice(arena, cn.rhs, tmp_env) {
+                Some(_) => Some(cn.lhs)
+                None => None
+            }
+        }
+        match shr_other {
+            Some(oe) => {
+                let eff = resolve_subst_expr(arena, oe, post_n, post_e)
+                let iv = self.eval_expr_silent(arena, eff, tmp_env, types)
+                if !iv.empty && iv.lo >= 0 {
+                    tmp_env.set("result", tmp_env.get("result").refine_ge(0))
+                }
+                return
+            }
+            None => {}
+        }
+        // Case 2: `result == ((a << k) | b)` (or symmetric)
+        let eq_other = if is_result_expr(arena, cn.lhs, tmp_env) {
+            Some(cn.rhs)
+        } else if is_result_expr(arena, cn.rhs, tmp_env) {
+            Some(cn.lhs)
+        } else {
+            None
+        }
+        let rhs_eid = match eq_other { Some(e) => e, None => { return } }
+        let rn = match arena_get_expr(arena, rhs_eid) { Some(v) => v, None => { return } }
+        if rn.kind.tag() != syntax.ExprKind.ExBinary.tag() || rn.bin_op.tag() != syntax.BinOpKind.BinBitOr.tag() {
+            return
+        }
+        let ln = match arena_get_expr(arena, rn.lhs) { Some(v) => v, None => { return } }
+        if ln.kind.tag() != syntax.ExprKind.ExBinary.tag() || ln.bin_op.tag() != syntax.BinOpKind.BinShl.tag() {
+            return
+        }
+        let sh = match eval_const_int_expr(arena, ln.rhs, 0) { Some(k) => k, None => { return } }
+        if sh <= 0 || sh >= 63 { return }
+        let a_iv = self.eval_expr_silent(arena, resolve_subst_expr(arena, ln.lhs, post_n, post_e), tmp_env, types)
+        let b_iv = self.eval_expr_silent(arena, resolve_subst_expr(arena, rn.rhs, post_n, post_e), tmp_env, types)
+        if !a_iv.empty && a_iv.lo >= 0 && a_iv.hi <= (VERIFY_I64_MAX >> sh) && !b_iv.empty && b_iv.lo >= 0 {
+            tmp_env.set("result", tmp_env.get("result").refine_ge(0))
+        }
     }
 
     pure fn seed_try_ok_ensures_to_var(
