@@ -62,7 +62,9 @@ impl SourceFormatter {
         var in_char = false
         var esc = false
 
-        while i < n {
+        while i < n
+            invariant i >= 0
+        {
             let b = trimmed.byte_at(i)
             if triple {
                 if d_add(i, 2) < n && b == b'"' && trimmed.byte_at(d_inc(i)) == b'"'

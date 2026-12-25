@@ -10,7 +10,7 @@ import taut_compiler.syntax
 // ============================================================================
 
 /// Resolves a direct identifier substitution `(snames, sexprs)`.
-pub pure fn resolve_subst_expr(
+pure fn resolve_subst_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
@@ -39,7 +39,7 @@ pub pure fn resolve_subst_expr(
 /// Fail-closed check: returns `true` iff EVERY free identifier inside `eid` is bound in `snames`
 /// (or is a known module constant in `env.const_names`) and `eid` contains zero shadowing binders
 /// or unsupported/effectful constructs (0 `_ =>` wildcards over all 42 `ExprKind` variants).
-pub pure fn subst_expr_is_closed_and_safe(
+pure fn subst_expr_is_closed_and_safe(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
@@ -100,7 +100,7 @@ pub pure fn subst_expr_is_closed_and_safe(
 
 /// Capture-avoiding recursive place-key resolution under `(snames, sexprs)`.
 /// Whenever an identifier is substituted from `snames`, evaluation switches to caller scope (`[]`, `[]`).
-pub pure fn resolve_subst_arr_key(
+pure fn resolve_subst_arr_key(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
@@ -164,7 +164,7 @@ pub pure fn resolve_subst_arr_key(
 }
 
 /// Capture-avoiding recursive `len(x)` / `x.len()` target resolution under `(snames, sexprs)`.
-pub pure fn resolve_subst_len_target(
+pure fn resolve_subst_len_target(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
@@ -208,7 +208,7 @@ pub pure fn resolve_subst_len_target(
 }
 
 /// Capture-avoiding recursive constant-int evaluation under `(snames, sexprs)`.
-pub pure fn eval_subst_const_int(
+pure fn eval_subst_const_int(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
@@ -259,7 +259,7 @@ pub pure fn eval_subst_const_int(
 }
 
 /// Capture-avoiding recursive affine linear expression extraction under `(snames, sexprs)`.
-pub pure fn eval_subst_lin(
+pure fn eval_subst_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
@@ -343,7 +343,7 @@ pub pure fn eval_subst_lin(
 }
 
 /// Capture-avoiding recursive discrete-integer domain check under `(snames, sexprs)`.
-pub pure fn subst_expr_is_proven_int(
+pure fn subst_expr_is_proven_int(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
@@ -415,7 +415,7 @@ pub pure fn subst_expr_is_proven_int(
 
 /// Checks if `eid` is a pure side-effect-free expression safe to duplicate in substitutions (0 `_ =>`).
 /// Requires `env.allows_raw_identity` for `.raw()` and rejects arbitrary/unknown calls.
-pub pure fn expr_is_pure_subst_arg(
+pure fn expr_is_pure_subst_arg(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -479,7 +479,7 @@ pub pure fn expr_is_pure_subst_arg(
 
 /// Orders arguments for a pure Bool helper call via canonical `order_call_arg_indices`,
 /// returning `None` on invalid/reordered named arg errors or arity mismatch.
-pub pure fn order_pure_helper_call_args(
+pure fn order_pure_helper_call_args(
     pd syntax.DeclNode,
     en syntax.ExprNode
 ) Option[(List[Text], List[syntax.ExprId])] {
@@ -629,7 +629,7 @@ pure fn subst_req_clause_holds(
 }
 
 /// Returns `true` iff every `requires` clause of `pd` is proved under `(p_names, a_exprs)` in `env`.
-pub pure fn helper_decl_requires_satisfied(
+pure fn helper_decl_requires_satisfied(
     arena syntax.AstArena,
     pd syntax.DeclNode,
     p_names List[Text],
@@ -649,7 +649,7 @@ pub pure fn helper_decl_requires_satisfied(
 }
 
 /// Returns `true` iff `pd` has NO `requires` clauses.
-pub pure fn helper_decl_has_no_requires(pd syntax.DeclNode) Bool {
+pure fn helper_decl_has_no_requires(pd syntax.DeclNode) Bool {
     var i = 0
     while i < len(pd.clause_kinds) {
         if pd.clause_kinds[i] == "requires" {
@@ -673,16 +673,21 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
         ci = v_inc(ci)
     }
     var width = 1
-    while width < n {
+    var passes = 0
+    while width < n && passes < 64 {
+        passes = v_inc(passes)
         let clen = len(cur)
         var next List[Text] = []
-        var left = 0
-        while left < clen {
+        var left = 0; var lsteps = 0
+        while left < clen && lsteps < clen {
+            lsteps = v_inc(lsteps)
             let mid = if left <= clen - width { left + width } else { clen }
             let right = if mid <= clen - width { mid + width } else { clen }
             var i = left
             var j = mid
-            while i < mid && j < right && i < clen && j < clen {
+            var msteps = 0
+            while i < mid && j < right && i < clen && j < clen && msteps < clen {
+                msteps = v_inc(msteps)
                 if cur[i] <= cur[j] {
                     next.push(cur[i])
                     i = v_inc(i)
@@ -719,10 +724,12 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
 }
 
 /// O(log N) binary search on a sorted `List[Text]`.
-pub pure fn sorted_text_contains(xs List[Text], target Text) Bool {
+pure fn sorted_text_contains(xs List[Text], target Text) Bool {
     var lo = 0
     var hi = len(xs)
-    while lo < hi {
+    var steps = 0
+    while lo < hi && steps < 64 {
+        steps = v_inc(steps)
         let mid = lo + ((hi - lo) / 2)
         if mid < 0 || mid >= len(xs) {
             return false
@@ -742,7 +749,7 @@ pub pure fn sorted_text_contains(xs List[Text], target Text) Bool {
 /// Precomputes sorted `(non_inout_fns, has_inout_fns)` ONCE per program in O(N log N).
 /// A function/method name is in `non_inout_fns` iff >= 1 `DkFn` has that name and ZERO of them
 /// declare an `inout` parameter.
-pub pure fn precompute_call_mut_tables(arena syntax.AstArena) (List[Text], List[Text]) {
+pure fn precompute_call_mut_tables(arena syntax.AstArena) (List[Text], List[Text]) {
     var all_names List[Text] = []
     var io_names List[Text] = []
     var i = 0
@@ -802,7 +809,7 @@ pure fn expr_only_depends_on_ident(
 
 /// Projects caller `assumed_disjs` (e.g. `bv_valid_width(cert.bits)` with `let bits = cert.bits`)
 /// into callee `call_env` strictly without root-identifier collisions with ANY callee param or `self`.
-pub pure fn project_assumed_disjs_to_call_env(
+pure fn project_assumed_disjs_to_call_env(
     arena syntax.AstArena,
     env L0Env,
     pnames List[Text],
@@ -934,7 +941,7 @@ pub pure fn project_assumed_disjs_to_call_env(
 
 impl L0Verifier {
     /// Capture-avoiding recursive interval evaluation under `(snames, sexprs)`.
-    pub pure fn eval_subst_interval(
+    pure fn eval_subst_interval_inner(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1015,7 +1022,7 @@ impl L0Verifier {
 
     /// Type- and purity-checked predicate expression check (Item 13): verifies EVERY comparison
     /// operand is pure and EVERY function call resolves to a known `is_pure`, zero-`inout` callee!
-    pub pure fn expr_is_pure_bool_checkable(
+    pure fn expr_is_pure_bool_checkable(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1092,7 +1099,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_method_call_contracts(
+    pure fn check_method_call_contracts(
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
@@ -1165,7 +1172,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_callee_requires_clauses(
+    pure fn check_callee_requires_clauses(
         inout self,
         arena syntax.AstArena,
         callee_name Text,
@@ -1305,7 +1312,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn try_prove_runtime_assert(
+    pure fn try_prove_runtime_assert(
         inout self,
         arena syntax.AstArena,
         expr_id syntax.ExprId,
@@ -1326,7 +1333,7 @@ impl L0Verifier {
         res.status.tag() == ClauseStatus.Proved.tag()
     }
 
-    pub pure fn check_assert_block(
+    pure fn check_assert_block(
         inout self,
         arena syntax.AstArena,
         body List[syntax.StmtId],
@@ -1372,7 +1379,7 @@ impl L0Verifier {
         ok
     }
 
-    pub pure fn check_assert_clause(
+    pure fn check_assert_clause(
         inout self,
         arena syntax.AstArena,
         expr_id syntax.ExprId,

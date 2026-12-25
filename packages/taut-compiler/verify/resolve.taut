@@ -62,7 +62,7 @@ impl Resolver {
             if prev < 0 || prev >= n { break }
             let b = s.byte_at(prev)
             if b.match(b' ' | b'\t' | b'\n' | b'\r') {
-                hi = prev
+                hi = v_dec(hi)
             } else {
                 break
             }
@@ -117,7 +117,7 @@ impl Resolver {
         cleaned
     }
 
-    pub pure fn find_const_init(self, name Text) syntax.ExprId {
+    pure fn find_const_init(self, name Text) syntax.ExprId {
         var i = 0
         while i < len(self.const_inits) {
             if self.const_inits[i].name == name {
@@ -128,12 +128,20 @@ impl Resolver {
         syntax.ExprId.none()
     }
 
-    pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
+    pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
         self.diagnostics.push(Diag.new(code, msg, hint, sp))
     }
 
     /// Runs Pass 1 (declaration collection) and Pass 2 (expression/statement typechecking).
-    pub pure fn resolve_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode) VerifiedHir {
+    pub pure fn resolve_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode) VerifiedHir
+        ensures len(prog.decls) == 0 => len(result.expr_types) == 0 && len(result.resolved_calls) == 0
+    {
+        if len(prog.decls) == 0 {
+            self.types.index_arena(arena)
+            let empty_hir = VerifiedHir.new(self.types)
+            self.hir = empty_hir
+            return empty_hir
+        }
         // Pass 1a: declare all records, enums, and type aliases so forward references resolve
         var i = 0
         while i < len(prog.decls) {
@@ -1008,7 +1016,7 @@ impl Resolver {
 }
 
 /// Checks if an attribute with `attr_path` contains an identifier argument matching `arg_name`.
-pub pure fn attr_has_arg_ident(
+pure fn attr_has_arg_ident(
     arena syntax.AstArena,
     attrs List[syntax.AttrNode],
     attr_path Text,

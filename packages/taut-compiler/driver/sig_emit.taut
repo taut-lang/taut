@@ -64,36 +64,57 @@ pub record SigCompatReport {
 }
 
 impl SigCompatReport {
-    pub pure fn has_kind(self, kind SigCompatKind) Bool {
-        var i = 0
-        while i < len(self.issues) {
-            if self.issues[i].kind.tag() == kind.tag() { return true }
-            i = d_inc(i)
+    pure fn has_sev(self, want UInt8) Bool
+        ensures len(self.issues) == 0 => !result
+    {
+        if len(self.issues) == 0 {
+            false
+        } else {
+            var found = false
+            var i = 0
+            while i < len(self.issues) {
+                if self.issues[i].severity.tag() == want {
+                    found = true
+                    break
+                }
+                i = d_inc(i)
+            }
+            found
         }
-        false
     }
 
-    pub pure fn has_breaking(self) Bool {
-        var i = 0
-        while i < len(self.issues) {
-            if self.issues[i].severity.tag() == SigCompatSeverity.SevBreaking.tag() { return true }
-            i = d_inc(i)
+    pub pure fn has_kind(self, kind SigCompatKind) Bool
+        ensures len(self.issues) == 0 => !result
+    {
+        if len(self.issues) == 0 {
+            false
+        } else {
+            var found = false
+            var i = 0
+            while i < len(self.issues) {
+                if self.issues[i].kind.tag() == kind.tag() {
+                    found = true
+                    break
+                }
+                i = d_inc(i)
+            }
+            found
         }
-        false
     }
 
-    pub pure fn has_behavioral_change(self) Bool {
-        var i = 0
-        while i < len(self.issues) {
-            if self.issues[i].severity.tag() == SigCompatSeverity.SevBehavioralChange.tag() { return true }
-            i = d_inc(i)
-        }
-        false
+    pub pure fn has_breaking(self) Bool
+        ensures len(self.issues) == 0 => !result
+    {
+        if len(self.issues) == 0 { false } else { self.has_sev(SigCompatSeverity.SevBreaking.tag()) }
     }
 
-    pub pure fn is_source_compatible(self) Bool {
-        !self.has_breaking()
+    pub pure fn has_behavioral_change(self) Bool
+        ensures len(self.issues) == 0 => !result
+    {
+        if len(self.issues) == 0 { false } else { self.has_sev(SigCompatSeverity.SevBehavioralChange.tag()) }
     }
+
+    pub pure fn is_source_compatible(self) Bool { !self.has_breaking() }
 }
 
 pub record SigEmitReport {
@@ -108,40 +129,29 @@ pub record SigEmitReport {
     pub sig_text          Text
 }
 
-impl SigEmitReport {
-    pub pure fn to_json(self) Text {
-        json.JsonValue.object()
-        .set("format", json.JStr(SIG_EMIT_FORMAT))
-        .set("target", json.JStr(self.target))
-        .set("files_processed", json.JInt(self.files_processed))
-        .set("source_bytes", json.JInt(self.source_bytes))
-        .set("sig_bytes", json.JInt(self.sig_bytes))
-        .set("approx_src_tokens", json.JInt(self.approx_src_tokens))
-        .set("approx_sig_tokens", json.JInt(self.approx_sig_tokens))
-        .set("byte_compression_x100", json.JInt(self.byte_ratio_x100))
-        .set("token_compression_x100", json.JInt(self.token_ratio_x100))
-        .set("sig", json.JStr(self.sig_text))
-        .stringify()
-    }
-}
-
 pub record SigEmitter {}
 
 impl SigEmitter {
     /// Estimates LLM token count deterministically via word/punctuation tokenization
     /// (closely tracking BPE token counts on source code).
-    pub pure fn approx_tokens(s Text) Int {
+    pub pure fn approx_tokens(s Text) Int
+        ensures result >= 0
+    {
         let n = s.len()
         var toks = 0
         var i = 0
-        while i < n {
+        while i < n
+            invariant i >= 0 && toks >= 0
+        {
             let c = s.byte_at(i)
             if c.match(b' ' | b'\t' | b'\n' | b'\r') {
                 i = d_inc(i)
             } else if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z')
                 || (c >= b'0' && c <= b'9') || c == b'_' {
                 var run = 0
-                while i < n {
+                while i < n
+                    invariant i >= 0 && run >= 0
+                {
                     let k = s.byte_at(i)
                     if (k >= b'a' && k <= b'z') || (k >= b'A' && k <= b'Z')
                         || (k >= b'0' && k <= b'9') || k == b'_' {
@@ -208,7 +218,7 @@ impl SigEmitter {
                             b.push(a.arg_names[ai])
                             b.push(" = ")
                         }
-                        syntax.SyntaxFmt.fmt_expr(arena, a.args[ai], b, 0)
+                        b.push(syntax.SyntaxFmt.expr_to_text(arena, a.args[ai]))
                         ai = d_inc(ai)
                     }
                     b.push(")")
@@ -252,14 +262,14 @@ impl SigEmitter {
                         b.push(gp.name)
                         if gp.const_ty.is_some() {
                             b.push(" ")
-                            syntax.SyntaxFmt.fmt_type(arena, gp.const_ty, b, 0)
+                            b.push(syntax.SyntaxFmt.type_to_text(arena, gp.const_ty))
                         }
                         if gp.has_def {
                             b.push(" = ")
                             if gp.def_expr.is_some() {
-                                syntax.SyntaxFmt.fmt_expr(arena, gp.def_expr, b, 0)
+                                b.push(syntax.SyntaxFmt.expr_to_text(arena, gp.def_expr))
                             } else if gp.def_type.is_some() {
-                                syntax.SyntaxFmt.fmt_type(arena, gp.def_type, b, 0)
+                                b.push(syntax.SyntaxFmt.type_to_text(arena, gp.def_type))
                             }
                         }
                     }
@@ -276,9 +286,9 @@ impl SigEmitter {
                         if gp.has_def {
                             b.push(" = ")
                             if gp.def_type.is_some() {
-                                syntax.SyntaxFmt.fmt_type(arena, gp.def_type, b, 0)
+                                b.push(syntax.SyntaxFmt.type_to_text(arena, gp.def_type))
                             } else if gp.def_expr.is_some() {
-                                syntax.SyntaxFmt.fmt_expr(arena, gp.def_expr, b, 0)
+                                b.push(syntax.SyntaxFmt.expr_to_text(arena, gp.def_expr))
                             }
                         }
                     }
@@ -376,7 +386,7 @@ impl SigEmitter {
 
     pure fn fmt_expr_clean(arena syntax.AstArena, eid syntax.ExprId) Text {
         let eb = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_expr(arena, eid, eb, 0)
+        eb.push(syntax.SyntaxFmt.expr_to_text(arena, eid))
         var s = eb.finish().trim()
         // Strip single matching outer parentheses `(a && b)` -> `a && b` for cleaner, shorter `.taut.sig`
         if s.len() >= 2 && s.byte_at(0) == b'(' && s.byte_at(d_dec(s.len())) == b')' {
@@ -454,22 +464,22 @@ impl SigEmitter {
             b.push(pm.name)
             if pm.ty.is_some() {
                 b.push(" ")
-                syntax.SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
+                b.push(syntax.SyntaxFmt.type_to_text(arena, pm.ty))
             }
             if pm.where_expr.is_some() {
                 b.push(" where ")
-                syntax.SyntaxFmt.fmt_expr(arena, pm.where_expr, b, 0)
+                b.push(syntax.SyntaxFmt.expr_to_text(arena, pm.where_expr))
             }
             if pm.has_def && pm.def_expr.is_some() {
                 b.push(" = ")
-                syntax.SyntaxFmt.fmt_expr(arena, pm.def_expr, b, 0)
+                b.push(syntax.SyntaxFmt.expr_to_text(arena, pm.def_expr))
             }
             pi = d_inc(pi)
         }
         b.push(")")
         if d.ret_ty.is_some() {
             b.push(" ")
-            syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+            b.push(syntax.SyntaxFmt.type_to_text(arena, d.ret_ty))
         }
         if len(d.effects) > 0 {
             b.push(" / ")
@@ -547,7 +557,7 @@ impl SigEmitter {
         }
         SigEmitter.push_indent(b, indent)
         b.push("{ ")
-        syntax.SyntaxFmt.fmt_stmts_inline(arena, md.body, b, 0)
+        b.push(syntax.SyntaxFmt.stmts_to_text(arena, md.body))
         b.push_line(" }")
     }
 
@@ -575,11 +585,11 @@ impl SigEmitter {
                 b.push(d.name)
                 if d.ret_ty.is_some() {
                     b.push(" ")
-                    syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    b.push(syntax.SyntaxFmt.type_to_text(arena, d.ret_ty))
                 }
                 if d.expr.is_some() {
                     let eb = text.TextBuilder.new()
-                    syntax.SyntaxFmt.fmt_expr(arena, d.expr, eb, 0)
+                    eb.push(syntax.SyntaxFmt.expr_to_text(arena, d.expr))
                     let etxt = eb.finish()
                     if etxt.len() <= 80 && !etxt.contains("\n") {
                         b.push(" = ")
@@ -598,11 +608,11 @@ impl SigEmitter {
                 b.push(d.name)
                 SigEmitter.push_type_params(arena, d, b)
                 b.push(" = ")
-                syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                b.push(syntax.SyntaxFmt.type_to_text(arena, d.ret_ty))
                 var ci = 0
                 while ci < len(d.clauses) {
                     b.push(" where ")
-                    syntax.SyntaxFmt.fmt_expr(arena, d.clauses[ci], b, 0)
+                    b.push(syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci]))
                     ci = d_inc(ci)
                 }
                 b.push_line("")
@@ -637,11 +647,11 @@ impl SigEmitter {
                     b.push(f.name)
                     if f.ty.is_some() {
                         b.push(" ")
-                        syntax.SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                        b.push(syntax.SyntaxFmt.type_to_text(arena, f.ty))
                     }
                     if f.has_pred && f.pred.is_some() {
                         b.push(" where ")
-                        syntax.SyntaxFmt.fmt_expr(arena, f.pred, b, 0)
+                        b.push(syntax.SyntaxFmt.expr_to_text(arena, f.pred))
                     }
                     b.push_line("")
                     pfi = d_inc(pfi)
@@ -649,7 +659,7 @@ impl SigEmitter {
                 var ci = 0
                 while ci < len(d.clauses) {
                     b.push("    where ")
-                    syntax.SyntaxFmt.fmt_expr(arena, d.clauses[ci], b, 0)
+                    b.push(syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci]))
                     b.push_line("")
                     ci = d_inc(ci)
                 }
@@ -673,14 +683,14 @@ impl SigEmitter {
                         var pti = 0
                         while pti < len(v.payload) {
                             if pti > 0 { b.push(", ") }
-                            syntax.SyntaxFmt.fmt_type(arena, v.payload[pti], b, 0)
+                            b.push(syntax.SyntaxFmt.type_to_text(arena, v.payload[pti]))
                             pti = d_inc(pti)
                         }
                         b.push(")")
                     }
                     if v.discr.is_some() {
                         b.push(" = ")
-                        syntax.SyntaxFmt.fmt_expr(arena, v.discr, b, 0)
+                        b.push(syntax.SyntaxFmt.expr_to_text(arena, v.discr))
                     }
                     b.push_line("")
                     vi = d_inc(vi)
@@ -702,7 +712,7 @@ impl SigEmitter {
                         b.push(f.name)
                         if f.ty.is_some() {
                             b.push(" ")
-                            syntax.SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                            b.push(syntax.SyntaxFmt.type_to_text(arena, f.ty))
                         }
                         b.push_line("")
                     }
@@ -798,14 +808,14 @@ impl SigEmitter {
                 SigEmitter.push_type_params(arena, d, b)
                 b.push(" ")
                 if d.trait_ty.is_some() {
-                    syntax.SyntaxFmt.fmt_type(arena, d.trait_ty, b, 0)
+                    b.push(syntax.SyntaxFmt.type_to_text(arena, d.trait_ty))
                     b.push(" for ")
                 } else if is_trait_impl {
                     b.push(d.target_name)
                     b.push(" for ")
                 }
                 if d.ret_ty.is_some() {
-                    syntax.SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                    b.push(syntax.SyntaxFmt.type_to_text(arena, d.ret_ty))
                 } else {
                     b.push(owner)
                 }
@@ -840,14 +850,14 @@ impl SigEmitter {
                                     b.push(md.params[pi].name)
                                     if md.params[pi].ty.is_some() {
                                         b.push(" ")
-                                        syntax.SyntaxFmt.fmt_type(arena, md.params[pi].ty, b, 0)
+                                        b.push(syntax.SyntaxFmt.type_to_text(arena, md.params[pi].ty))
                                     }
                                     pi = d_inc(pi)
                                 }
                                 b.push(")")
                                 if md.ret_ty.is_some() {
                                     b.push(" ")
-                                    syntax.SyntaxFmt.fmt_type(arena, md.ret_ty, b, 0)
+                                    b.push(syntax.SyntaxFmt.type_to_text(arena, md.ret_ty))
                                 }
                                 b.push_line("")
                                 emitted = true
@@ -866,7 +876,7 @@ impl SigEmitter {
 
     /// Normalizes `.taut.sig` body stubs `{ ... }` to empty `{}` so the full Pure-Taut parser
     /// and verifier consume `.taut.sig` interfaces losslessly during separate compilation (Rule 5).
-    pub pure fn sig_to_parseable_source(sig_text Text) Text {
+    pure fn sig_to_parseable_source(sig_text Text) Text {
         let lines = sig_text.lines()
         let b = text.TextBuilder.new()
         var i = 0
@@ -898,7 +908,7 @@ impl SigEmitter {
 
     /// Extracts cryptographically verified `impl Trait for Type` witnesses ONLY when the
     /// `.taut.sig` carries a matching `// taut.sig.witness.sha256:` digest (fail-closed against forgery!).
-    pub pure fn extract_verified_sig_impls(sig_text Text) List[tv.SigImplWitnessKey] {
+    pure fn extract_verified_sig_impls(sig_text Text) List[tv.SigImplWitnessKey] {
         let lines = sig_text.lines()
         var witness_line = ""
         var claimed_sha = ""
@@ -947,7 +957,7 @@ impl SigEmitter {
 
     /// Extracts cryptographically verified `pub` fn/method witnesses ONLY when the
     /// `.taut.sig` carries a matching `// taut.sig.witness.sha256:` digest (fail-closed!).
-    pub pure fn extract_verified_sig_fns(sig_text Text) List[Text] {
+    pure fn extract_verified_sig_fns(sig_text Text) List[Text] {
         let lines = sig_text.lines()
         var witness_line = ""
         var claimed_sha = ""
@@ -1097,9 +1107,9 @@ impl SigEmitter {
         }
         let b = text.TextBuilder.new()
         if gp.def_expr.is_some() {
-            syntax.SyntaxFmt.fmt_expr(arena, gp.def_expr, b, 0)
+            b.push(syntax.SyntaxFmt.expr_to_text(arena, gp.def_expr))
         } else if gp.def_type.is_some() {
-            syntax.SyntaxFmt.fmt_type(arena, gp.def_type, b, 0)
+            b.push(syntax.SyntaxFmt.type_to_text(arena, gp.def_type))
         }
         b.finish().trim()
     }
@@ -1109,7 +1119,7 @@ impl SigEmitter {
             return ""
         }
         let b = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_expr(arena, p.def_expr, b, 0)
+        b.push(syntax.SyntaxFmt.expr_to_text(arena, p.def_expr))
         b.finish().trim()
     }
 

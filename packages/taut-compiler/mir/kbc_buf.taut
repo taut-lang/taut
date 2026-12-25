@@ -161,8 +161,22 @@ pub record KbcFnBuf {
 }
 
 impl KbcFnBuf {
-    pub pure fn new_defined(name Text, param_tys List[Int], ret_tys List[Int]) KbcFnBuf {
-        var b = KbcFnBuf {
+    pub pure fn new_defined(name Text, param_tys List[Int], ret_tys List[Int]) KbcFnBuf
+        ensures !result.is_extern && len(result.blk_insts) == 1
+    {
+        var p0_tys List[Int] = []
+        var p0_vids List[Int] = []
+        var nv = 0
+        var pi = 0
+        while pi < len(param_tys)
+            invariant nv >= 0
+        {
+            p0_tys.push(param_tys[pi])
+            p0_vids.push(nv)
+            nv = mir_inc(nv)
+            pi = mir_inc(pi)
+        }
+        KbcFnBuf {
             name = name
             is_extern = false
             param_tys = param_tys
@@ -170,25 +184,14 @@ impl KbcFnBuf {
             consts = []
             pool_vids = []
             br_descs = []
-            blk_param_tys = [[]]
-            blk_param_vids = [[]]
+            blk_param_tys = [p0_tys]
+            blk_param_vids = [p0_vids]
             blk_insts = [[]]
             blk_sealed = [false]
             cur_bb = KirBlockId.entry()
-            next_vid = KirValId.zero()
+            next_vid = KirValId.from(nv)
             encode_err = ""
         }
-        var pi = 0
-        while pi < len(param_tys) {
-            let vid = b.next_vid.raw()
-            b.next_vid = KirValId.from(mir_inc(vid))
-            if len(b.blk_param_tys) > 0 && len(b.blk_param_vids) > 0 {
-                b.blk_param_tys[0].push(param_tys[pi])
-                b.blk_param_vids[0].push(vid)
-            }
-            pi = mir_inc(pi)
-        }
-        b
     }
 
     pure fn new_extern(name Text, param_tys List[Int], ret_tys List[Int]) KbcFnBuf {
@@ -210,13 +213,15 @@ impl KbcFnBuf {
         }
     }
 
-    pure fn record_err(inout self, msg Text) {
+    pure fn record_err(inout self, msg Text)
+        ensures len(self.blk_insts) == old(len(self.blk_insts))
+    {
         if self.encode_err.is_empty() {
             self.encode_err = msg
         }
     }
 
-    pub pure fn alloc_bb(inout self) Int {
+    pure fn alloc_bb(inout self) Int {
         let bid = len(self.blk_insts)
         self.blk_param_tys.push([])
         self.blk_param_vids.push([])
@@ -225,7 +230,9 @@ impl KbcFnBuf {
         bid
     }
 
-    pub pure fn add_bb_param(inout self, bid Int, ty Int) Int {
+    pub pure fn add_bb_param(inout self, bid Int, ty Int) Int
+        ensures result == old(self.next_vid.raw())
+    {
         let vid = self.next_vid.raw()
         self.next_vid = KirValId.from(mir_inc(vid))
         if bid >= 0 && bid < len(self.blk_param_tys) && bid < len(self.blk_param_vids) {
@@ -237,7 +244,9 @@ impl KbcFnBuf {
         vid
     }
 
-    pub pure fn switch_to(inout self, bid Int) {
+    pub pure fn switch_to(inout self, bid Int)
+        ensures len(self.blk_insts) == old(len(self.blk_insts))
+    {
         if bid >= 0 && bid < len(self.blk_insts) {
             self.cur_bb = KirBlockId.from(bid)
         } else {
@@ -245,13 +254,18 @@ impl KbcFnBuf {
         }
     }
 
-    pub pure fn push_pool(inout self, vids List[Int]) Int {
+    pub pure fn push_pool(inout self, vids List[Int]) Int
+        ensures result >= 0
+        ensures len(self.blk_insts) == old(len(self.blk_insts))
+    {
         let st = len(self.pool_vids)
         var i = 0
         while i < len(vids) {
             let v = vids[i]
             if !kbc_fits_i32(v) {
-                self.record_err("KBC buf fail-closed: pool vid overflows Int32")
+                if self.encode_err.is_empty() {
+                    self.encode_err = "KBC buf fail-closed: pool vid overflows Int32"
+                }
                 return st
             }
             self.pool_vids.push(v.as!(Int32))
@@ -260,20 +274,27 @@ impl KbcFnBuf {
         st
     }
 
-    pure fn emit(inout self, op Int, flags Int, ty Int, extra Int, a0 Int, a1 Int, mk Int) Int {
+    pure fn emit(inout self, op Int, flags Int, ty Int, extra Int, a0 Int, a1 Int, mk Int) Int
+        ensures len(self.blk_insts) == old(len(self.blk_insts))
+    {
         let vid = self.next_vid.raw()
         self.next_vid = KirValId.from(mir_inc(vid))
         let bb = self.cur_bb.raw()
         if bb < 0 || bb >= len(self.blk_insts) {
-            self.record_err("KBC buf fail-closed: emit current block id out of range")
+            if self.encode_err.is_empty() {
+                self.encode_err = "KBC buf fail-closed: emit current block id out of range"
+            }
             return vid
         }
         if !kbc_fits_i32(vid) || !kbc_fits_i32(op) || !kbc_fits_i32(flags) || !kbc_fits_i32(ty)
             || !kbc_fits_i32(extra) || !kbc_fits_i32(a0) || !kbc_fits_i32(a1) || !kbc_fits_i32(mk) {
-            self.record_err("KBC buf fail-closed: instruction field overflows Int32")
+            if self.encode_err.is_empty() {
+                self.encode_err = "KBC buf fail-closed: instruction field overflows Int32"
+            }
             return vid
         }
-        self.blk_insts[bb].push(KbcInst {
+        var bb_insts = self.blk_insts[bb]
+        bb_insts.push(KbcInst {
                 vid = vid.as!(Int32)
                 op = op.as!(Int32)
                 flags = flags.as!(Int32)
@@ -283,6 +304,7 @@ impl KbcFnBuf {
                 a1 = a1.as!(Int32)
                 mode = mk.as!(Int32)
         })
+        self.blk_insts[bb] = bb_insts
         if kbc_is_terminator_op(op) && bb < len(self.blk_sealed) {
             self.blk_sealed[bb] = true
         }
@@ -295,25 +317,35 @@ impl KbcFnBuf {
         self.emit(K_OP_CONST_INT, K_FLAG_NONE, ty, 0, ci, 0, MK_RAW)
     }
 
-    pub pure fn emit_jmp(inout self, tbb Int, args List[Int]) {
+    pub pure fn emit_jmp(inout self, tbb Int, args List[Int])
+        ensures len(self.blk_insts) == old(len(self.blk_insts))
+    {
         if tbb < 0 || tbb >= len(self.blk_insts) {
-            self.record_err("KBC buf fail-closed: emit_jmp target block out of range")
+            if self.encode_err.is_empty() {
+                self.encode_err = "KBC buf fail-closed: emit_jmp target block out of range"
+            }
             return
         }
         let st = self.push_pool(args)
         discard self.emit(K_OP_JMP, K_FLAG_NONE, K_TY_VOID, tbb, st, len(args), MK_JMP)
     }
 
-    pub pure fn emit_br(inout self, cond Int, tbb Int, targs List[Int], fbb Int, fargs List[Int]) {
+    pub pure fn emit_br(inout self, cond Int, tbb Int, targs List[Int], fbb Int, fargs List[Int])
+        ensures len(self.blk_insts) == old(len(self.blk_insts))
+    {
         if tbb < 0 || tbb >= len(self.blk_insts) || fbb < 0 || fbb >= len(self.blk_insts) {
-            self.record_err("KBC buf fail-closed: emit_br target block out of range")
+            if self.encode_err.is_empty() {
+                self.encode_err = "KBC buf fail-closed: emit_br target block out of range"
+            }
             return
         }
         let ts = self.push_pool(targs)
         let fs = self.push_pool(fargs)
         if !kbc_fits_i32(tbb) || !kbc_fits_i32(ts) || !kbc_fits_i32(len(targs))
             || !kbc_fits_i32(fbb) || !kbc_fits_i32(fs) || !kbc_fits_i32(len(fargs)) {
-            self.record_err("KBC buf fail-closed: emit_br descriptor overflows Int32")
+            if self.encode_err.is_empty() {
+                self.encode_err = "KBC buf fail-closed: emit_br descriptor overflows Int32"
+            }
             return
         }
         let di = len(self.br_descs)
@@ -328,12 +360,14 @@ impl KbcFnBuf {
         discard self.emit(K_OP_BR, K_FLAG_NONE, K_TY_VOID, 0, cond, di, MK_BR)
     }
 
-    pub pure fn emit_ret(inout self, vals List[Int]) {
+    pure fn emit_ret(inout self, vals List[Int]) {
         let st = self.push_pool(vals)
         discard self.emit(K_OP_RET, K_FLAG_NONE, K_TY_VOID, 0, st, len(vals), MK_POOL)
     }
 
-    pub pure fn encode_checked(inout self) Result[Bytes, Text] {
+    pub pure fn encode_checked(inout self) Result[Bytes, Text]
+        ensures len(self.blk_insts) == old(len(self.blk_insts))
+    {
         encode_fn_buf(self)
     }
 
@@ -360,18 +394,28 @@ pure fn kbc_type_of_mir(ty MirType) Int {
     }
 }
 
-pub pure fn kbc_fits_i32(v Int) Bool {
+pure fn kbc_fits_i32(v Int) Bool {
     v >= -2147483648 && v <= 2147483647
 }
 
-pub pure fn kbc_pack_u16_checked(lo Int, hi Int, ctx Text) Result[Int, Text] {
+pub pure fn kbc_pack_u16_checked(lo Int, hi Int, ctx Text) Result[Int, Text]
+    ensures match result {
+    Ok(v) => v >= 0 && lo >= 0 && lo <= 65535 && hi >= 0 && hi <= 65535
+    Err(_) => lo < 0 || lo > 65535 || hi < 0 || hi > 65535
+}
+{
     if lo < 0 || lo > 65535 || hi < 0 || hi > 65535 {
         return Err("KBC buf fail-closed: 16-bit field overflow in " ++ ctx)
     }
     Ok(kbc_pack_u16_pair(lo, hi))
 }
 
-pub pure fn kbc_push_u16_le_checked(inout buf Bytes, v Int, ctx Text) Result[Bool, Text] {
+pub pure fn kbc_push_u16_le_checked(inout buf Bytes, v Int, ctx Text) Result[Bool, Text]
+    ensures match result {
+    Ok(_) => v >= 0 && v <= 65535 && len(buf) == old(len(buf)) + 2
+    Err(_) => (v < 0 || v > 65535) && len(buf) == old(len(buf))
+}
+{
     if v < 0 || v > 65535 {
         return Err("KBC buf fail-closed: u16 wire value out of range in " ++ ctx)
     }
@@ -380,7 +424,12 @@ pub pure fn kbc_push_u16_le_checked(inout buf Bytes, v Int, ctx Text) Result[Boo
     Ok(true)
 }
 
-pub pure fn kbc_push_u32_le_checked(inout buf Bytes, v Int, ctx Text) Result[Bool, Text] {
+pub pure fn kbc_push_u32_le_checked(inout buf Bytes, v Int, ctx Text) Result[Bool, Text]
+    ensures match result {
+    Ok(_) => v >= -2147483648 && v <= 4294967295 && len(buf) == old(len(buf)) + 4
+    Err(_) => (v < -2147483648 || v > 4294967295) && len(buf) == old(len(buf))
+}
+{
     if v < -2147483648 || v > 4294967295 {
         return Err("KBC buf fail-closed: u32 wire value out of range in " ++ ctx)
     }
@@ -391,7 +440,7 @@ pub pure fn kbc_push_u32_le_checked(inout buf Bytes, v Int, ctx Text) Result[Boo
     Ok(true)
 }
 
-pub pure fn kbc_push_lp_checked(inout buf Bytes, s Text, ctx Text) Result[Bool, Text] {
+pure fn kbc_push_lp_checked(inout buf Bytes, s Text, ctx Text) Result[Bool, Text] {
     let raw = s.to_bytes()
     discard kbc_push_u32_le_checked(buf, len(raw), ctx)?
     buf.append(raw)
@@ -411,7 +460,12 @@ pure fn kbc_push_u64_le(inout buf Bytes, v UInt64) {
     buf.push(((hi >> 24) & 255).as(UInt8))
 }
 
-pub pure fn kbc_map_v_checked(vmap List[Int], v Int, ctx Text) Result[Int, Text] {
+pub pure fn kbc_map_v_checked(vmap List[Int], v Int, ctx Text) Result[Int, Text]
+    ensures match result {
+    Ok(m) => m >= 0 && v >= 0 && v < len(vmap)
+    Err(_) => true
+}
+{
     if v < 0 || v >= len(vmap) {
         return Err("KBC buf fail-closed: virtual value id out of range in " ++ ctx)
     }
@@ -426,7 +480,9 @@ pure fn kbc_map_v(vmap List[Int], v Int) Int {
     if v >= 0 && v < len(vmap) { vmap[v] } else { 0 }
 }
 
-pure fn encode_fn_buf(inout fb KbcFnBuf) Result[Bytes, Text] {
+pure fn encode_fn_buf(inout fb KbcFnBuf) Result[Bytes, Text]
+    ensures len(fb.blk_insts) == old(len(fb.blk_insts))
+{
     if !fb.encode_err.is_empty() {
         return Err(fb.encode_err)
     }
@@ -454,12 +510,31 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Result[Bytes, Text] {
     }
     let nb = len(fb.blk_insts)
     var bi = 0
-    while bi < nb {
+    while bi < nb
+        invariant bi >= 0 && len(fb.blk_insts) == nb
+    {
         if bi < len(fb.blk_sealed) && !fb.blk_sealed[bi] {
-            fb.switch_to(bi)
-            discard fb.emit(K_OP_UNREACH, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)
+            let vid = fb.next_vid.raw()
+            fb.next_vid = KirValId.from(mir_inc(vid))
+            if kbc_fits_i32(vid) && kbc_fits_i32(K_OP_UNREACH) {
+                var bb_insts = fb.blk_insts[bi]
+                bb_insts.push(KbcInst {
+                        vid = vid.as!(Int32)
+                        op = K_OP_UNREACH.as!(Int32)
+                        flags = K_FLAG_NONE.as!(Int32)
+                        ty = K_TY_VOID.as!(Int32)
+                        extra = 0i32
+                        a0 = 0i32
+                        a1 = 0i32
+                        mode = MK_RAW.as!(Int32)
+                })
+                fb.blk_insts[bi] = bb_insts
+                fb.blk_sealed[bi] = true
+            } else if fb.encode_err.is_empty() {
+                fb.encode_err = "KBC buf fail-closed: instruction field overflows Int32"
+            }
         }
-        bi = mir_inc(bi)
+        bi = bi + 1
     }
     if !fb.encode_err.is_empty() {
         return Err(fb.encode_err)
@@ -852,7 +927,7 @@ pure fn kbc_emit_float_binop(inout fb KbcFnBuf, is_f32 Bool, kop Int, v0 Int, v1
 
 impl KbcFnBuf {
     /// Returns address of immortal `.rodata` unit-enum singleton `t` (`0 <= t < 256`, 32-byte stride).
-    pub pure fn emit_unit_enum_addr(inout self, blob_idx Int, tag Int) Int {
+    pure fn emit_unit_enum_addr(inout self, blob_idx Int, tag Int) Int {
         let tbl_p = self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, blob_idx, 0, 0, MK_RAW)
         if tag == 0 {
             return tbl_p
@@ -862,14 +937,14 @@ impl KbcFnBuf {
     }
 
     /// Inline load of `len` (`off 16`) from a 40-byte List or Bytes header.
-    pub pure fn emit_buf_len_inline(inout self, ptr Int) Int {
+    pure fn emit_buf_len_inline(inout self, ptr Int) Int {
         let off16 = self.const_int(K_TY_I64, 16)
         let p_len = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off16, MK_A0_A1_VID)
         self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_len, 0, MK_A0_VID)
     }
 
     /// Inline load of `lst[idx]` (`i64`) from a 40-byte List header.
-    pub pure fn emit_list_get_inline(inout self, ptr Int, idx64 Int) Int {
+    pure fn emit_list_get_inline(inout self, ptr Int, idx64 Int) Int {
         let off32 = self.const_int(K_TY_I64, 32)
         let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off32, MK_A0_A1_VID)
         let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
@@ -880,7 +955,7 @@ impl KbcFnBuf {
     }
 
     /// Inline load of `bytes[idx]` zero-extended to `i64` from a 40-byte Bytes header.
-    pub pure fn emit_bytes_get_inline(inout self, ptr Int, idx64 Int) Int {
+    pure fn emit_bytes_get_inline(inout self, ptr Int, idx64 Int) Int {
         let off32 = self.const_int(K_TY_I64, 32)
         let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, off32, MK_A0_A1_VID)
         let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
@@ -890,14 +965,14 @@ impl KbcFnBuf {
     }
 
     /// Inline load of `text.byte_at(idx)` zero-extended to `i64`.
-    pub pure fn emit_text_byte_at_inline(inout self, ptr Int, idx64 Int) Int {
+    pure fn emit_text_byte_at_inline(inout self, ptr Int, idx64 Int) Int {
         let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr, idx64, MK_A0_A1_VID)
         let b8 = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
         self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
     }
 
     /// Computes element pointer `&lst[idx]` from a 40-byte List header.
-    pub pure fn emit_list_elem_addr(inout self, lp Int, idx64 Int) Int {
+    pure fn emit_list_elem_addr(inout self, lp Int, idx64 Int) Int {
         let off32 = self.const_int(K_TY_I64, 32)
         let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, off32, MK_A0_A1_VID)
         let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
@@ -907,7 +982,7 @@ impl KbcFnBuf {
     }
 }
 
-pub pure fn kbc_map_mty(vmap List[MirType], v Int) MirType {
+pure fn kbc_map_mty(vmap List[MirType], v Int) MirType {
     if v >= 0 && v < len(vmap) { vmap[v] } else { MirType.int64() }
 }
 
@@ -956,7 +1031,7 @@ pure fn kbc_emit_trap_if(inout fb KbcFnBuf, cond_i1 Int) {
 impl KbcFnBuf {
     /// Writes the 32-byte KBC object header `{ rc = rc_init, meta, mask_lo = mlo, w3 }` at `ptr_v`.
     /// Uses `rc_init = 1` for heap RC objects and `rc_init = -1` (immortal sentinel) for stack-allocated PODs.
-    pub pure fn emit_rc_hdr32_val(inout self, ptr_v Int, rc_init Int, meta Int, mlo Int, w3 Int) {
+    pure fn emit_rc_hdr32_val(inout self, ptr_v Int, rc_init Int, meta Int, mlo Int, w3 Int) {
         let rv = self.const_int(K_TY_I64, rc_init)
         let mv = self.const_int(K_TY_I64, meta)
         let lv = self.const_int(K_TY_I64, mlo)
@@ -976,7 +1051,7 @@ impl KbcFnBuf {
     /// Zero-libc word-by-word stack copy of a flat POD record/tuple/enum (`32 + slots * 8` bytes).
     /// Forces `rc = -1` (immortal stack sentinel) in `dst_p`, and for enums guards payload loads on
     /// `(meta & nf_mask) > 0` so 32-byte `.rodata` unit-enum singletons never read past byte 32.
-    pub pure fn emit_copy_pod_words(
+    pure fn emit_copy_pod_words(
         inout self,
         dst_p Int,
         src_p Int,
@@ -1135,7 +1210,7 @@ pure fn kbc_emit_int_cast_checked(
 }
 
 /// Returns `true` for libc heap/I/O/OS symbols and hosted runtime prefixes forbidden in `--no-runtime`.
-pub pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
+pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
     if name.match(
         "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "posix_memalign" | "printf" | "fprintf"
         | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
@@ -1159,7 +1234,7 @@ pub pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
 
 impl MirType {
     /// Returns `true` iff `self` is a machine-register scalar (`Unit`, integer, `Bool`, float, or raw `Ptr`).
-    pub pure fn is_flat_scalar(self) Bool {
+    pure fn is_flat_scalar(self) Bool {
         match self.kind {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
@@ -1171,7 +1246,7 @@ impl MirType {
 }
 
 /// Returns `true` iff every variant in `ed` is unit-only with tag in `[0, 256)` (immortal `.rodata`).
-pub pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
+pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
     let nv = len(ed.variant_tags)
     if nv == 0 || nv != len(ed.has_payload) {
         return false
@@ -1188,7 +1263,7 @@ pub pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
 
 impl MirModule {
     /// Returns `true` iff `ty` is a registered unit-only enum backed by immortal `.rodata`.
-    pub pure fn enum_is_unit_rodata(self, ty MirType) Bool {
+    pure fn enum_is_unit_rodata(self, ty MirType) Bool {
         if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
             return false
         }
@@ -1197,7 +1272,7 @@ impl MirModule {
     }
 
     /// Returns `true` iff type key `key` names a flat scalar, flat nominal `type`, or unit-only `.rodata` enum.
-    pub pure fn type_key_is_flat_scalar(self, key Text) Bool {
+    pure fn type_key_is_flat_scalar(self, key Text) Bool {
         if key.is_empty() {
             return false
         }
@@ -1216,7 +1291,7 @@ impl MirModule {
     }
 
     /// Verifies every `;`-delimited element type key in `elem_keys` is flat scalar and matches `expected_n`.
-    pub pure fn tuple_keys_are_flat_scalar(self, elem_keys Text, expected_n Int) Bool {
+    pure fn tuple_keys_are_flat_scalar(self, elem_keys Text, expected_n Int) Bool {
         if expected_n <= 0 || expected_n > 128 || elem_keys.is_empty() {
             return false
         }
@@ -1240,7 +1315,7 @@ impl MirModule {
     }
 
     /// Returns max payload word count (`0` for unit-only `.rodata`, `1..64` for flat scalar payload enum, `-1` if non-POD).
-    pub pure fn enum_max_payload_slots(self, ty MirType) Int {
+    pure fn enum_max_payload_slots(self, ty MirType) Int {
         if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
             return -1
         }
@@ -1303,7 +1378,7 @@ impl MirModule {
     }
 
     /// Returns stack/SRET payload slot count (`>= 1`) for flat scalar POD composites, or `0` otherwise.
-    pub pure fn pod_slot_count(self, ty MirType) Int {
+    pure fn pod_slot_count(self, ty MirType) Int {
         match ty.kind {
             MirTypeKind.MtRecord => {
                 let ridx = self.find_record(ty.name)
@@ -1344,7 +1419,7 @@ impl MirModule {
     }
 
     /// Returns `true` iff `ty` is a flat scalar, flat scalar POD record/tuple, or flat scalar POD / unit enum.
-    pub pure fn type_is_flat_scalar_pod(self, ty MirType) Bool {
+    pure fn type_is_flat_scalar_pod(self, ty MirType) Bool {
         match ty.kind {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
@@ -1356,7 +1431,7 @@ impl MirModule {
     }
 
     /// Returns hidden SRET slot count (`> 0`) for freestanding functions returning a flat scalar POD composite.
-    pub pure fn fn_pod_sret_slots(self, mf MirFunc, target_c_main Bool) Int {
+    pure fn fn_pod_sret_slots(self, mf MirFunc, target_c_main Bool) Int {
         if mf.is_extern || (target_c_main && mf.name == "main") {
             return 0
         }

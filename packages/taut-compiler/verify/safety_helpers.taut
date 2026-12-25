@@ -45,7 +45,7 @@ impl SafetyChecker {
         var else_env = env.clone_env()
         // Extract gate outcome polarity for `then` vs `else` (`DEF-130`)
         if !in_ghost {
-            self.apply_cond_gate_polarity(arena, en.cond, env, then_env, else_env)
+            self.apply_cond_gate_polarity(arena, en.cond, env, then_env, else_env, 0)
         }
 
         let base_lin_count = len(env.linears)
@@ -239,8 +239,10 @@ impl SafetyChecker {
         cond syntax.ExprId,
         base_env SafetyEnv,
         inout then_env SafetyEnv,
-        inout else_env SafetyEnv
+        inout else_env SafetyEnv,
+        depth Int
     ) {
+        if depth > 16 || !cond.is_some() { return }
         match arena_get_expr(arena, cond) {
             Some(ce) => {
                 // `if !gate(...)` or `if !ok`
@@ -280,8 +282,8 @@ impl SafetyChecker {
                 // `if gate(...) == true / false / N / Enum.Ok` or `if a && b`
                 if ce.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                     if ce.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-                        self.apply_cond_gate_polarity(arena, ce.lhs, base_env, then_env, else_env)
-                        self.apply_cond_gate_polarity(arena, ce.rhs, base_env, then_env, else_env)
+                        self.apply_cond_gate_polarity(arena, ce.lhs, base_env, then_env, else_env, v_inc(depth))
+                        self.apply_cond_gate_polarity(arena, ce.rhs, base_env, then_env, else_env, v_inc(depth))
                         return
                     }
                     if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
@@ -368,7 +370,7 @@ impl SafetyChecker {
     }
 
     pure fn resolve_gate_subject(self, arena syntax.AstArena, eid syntax.ExprId, env SafetyEnv) Text {
-        let direct = self.expr_direct_gate_name(arena, eid)
+        let direct = self.expr_direct_gate_name(arena, eid, 0)
         if !direct.is_empty() {
             return direct
         }
@@ -379,7 +381,8 @@ impl SafetyChecker {
         ""
     }
 
-    pure fn expr_direct_gate_name(self, arena syntax.AstArena, eid syntax.ExprId) Text {
+    pure fn expr_direct_gate_name(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+        if depth > 16 || !eid.is_some() { return "" }
         match arena_get_expr(arena, eid) {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
@@ -389,7 +392,7 @@ impl SafetyChecker {
                     }
                 }
                 if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && (en.text == "is_ok" || en.text == "is_some") {
-                    return self.expr_direct_gate_name(arena, en.lhs)
+                    return self.expr_direct_gate_name(arena, en.lhs, v_inc(depth))
                 }
                 ""
             }
@@ -483,13 +486,14 @@ impl SafetyChecker {
         }
     }
 
-    pure fn expr_root_ident(self, arena syntax.AstArena, eid syntax.ExprId) Text {
+    pure fn expr_root_ident(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+        if depth > 16 || !eid.is_some() { return "" }
         match arena_get_expr(arena, eid) {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     en.text
                 } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-                    self.expr_root_ident(arena, en.lhs)
+                    self.expr_root_ident(arena, en.lhs, v_inc(depth))
                 } else {
                     ""
                 }
@@ -498,8 +502,8 @@ impl SafetyChecker {
         }
     }
 
-    pure fn lookup_ast_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable) SemTypeId {
-        if !tid.is_some() {
+    pure fn lookup_ast_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable, depth Int) SemTypeId {
+        if depth > 16 || !tid.is_some() {
             return SemTypeId.from(0)
         }
         let idx = tid.raw() - 1
@@ -510,7 +514,7 @@ impl SafetyChecker {
         if tn.name.match("List" | "Option" | "Result") {
             let found = types.lookup_named_type(tn.name)
             if found.raw() > 0 { return found }
-            let arg0 = if len(tn.args) > 0 { self.lookup_ast_ty(arena, tn.args[0], types) } else { SemTypeId.from(0) }
+            let arg0 = if len(tn.args) > 0 { self.lookup_ast_ty(arena, tn.args[0], types, v_inc(depth)) } else { SemTypeId.from(0) }
             var i = 0
             while i < len(types.types) {
                 if types.types[i].name == tn.name {
@@ -561,7 +565,9 @@ impl VerifyOptions {
         VerifyOptions { strict_overflow = true, max_z3_per_fn = 0, ptr_width_bits = 64, embed_lens = [] }
     }
 
-    pub pure fn with_max_z3_per_fn(self, limit Int) VerifyOptions {
+    pub pure fn with_max_z3_per_fn(self, limit Int) VerifyOptions
+        ensures result.max_z3_per_fn >= 0
+    {
         VerifyOptions {
             strict_overflow = self.strict_overflow
             max_z3_per_fn = if limit < 0 { 0 } else { limit }
@@ -570,11 +576,21 @@ impl VerifyOptions {
         }
     }
 
-    pub pure fn with_ptr_width_bits(self, bits Int) VerifyOptions {
+    pub pure fn with_ptr_width_bits(self, bits Int) VerifyOptions
+        ensures result.ptr_width_bits == 32 || result.ptr_width_bits == 64
+    {
+        if bits == 32 {
+            return VerifyOptions {
+                strict_overflow = self.strict_overflow
+                max_z3_per_fn = self.max_z3_per_fn
+                ptr_width_bits = 32
+                embed_lens = self.embed_lens
+            }
+        }
         VerifyOptions {
             strict_overflow = self.strict_overflow
             max_z3_per_fn = self.max_z3_per_fn
-            ptr_width_bits = if bits == 32 { 32 } else { 64 }
+            ptr_width_bits = 64
             embed_lens = self.embed_lens
         }
     }
@@ -589,57 +605,24 @@ impl VerifyOptions {
     }
 }
 
-/// Strict fail-closed `@embed("<rel_path>")` relative path safety check (rejects `..`, absolute, `\`, NUL).
-pub pure fn verify_embed_rel_path_safe(raw Text) Bool {
-    let n = raw.len()
-    if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") {
-        return false
-    }
-    if n >= 2 && raw.byte_at(1) == b':' {
-        let c0 = raw.byte_at(0)
-        if (c0 >= b'a' && c0 <= b'z') || (c0 >= b'A' && c0 <= b'Z') {
-            return false
-        }
-    }
-    var seg_start = 0
-    var i = 0
-    while i <= n {
-        let at_end = i == n
-        if !at_end {
-            let b = raw.byte_at(i)
-            if b < 32 || b == 127 {
-                return false
-            }
-        }
-        if at_end || raw.byte_at(i) == b'/' {
-            if i == seg_start {
-                return false
-            }
-            let seg = raw[seg_start..i]
-            if seg == ".." {
-                return false
-            }
-            seg_start = v_inc(i)
-        }
-        i = v_inc(i)
-    }
-    true
-}
-
 impl L0Verifier {
-    pub pure fn with_max_z3_per_fn(inout self, limit Int) {
+    pub pure fn with_max_z3_per_fn(inout self, limit Int)
+        ensures self.max_z3_per_fn >= 0
+    {
         self.max_z3_per_fn = if limit < 0 { 0 } else { limit }
     }
 
-    pub pure fn with_target_ptr_width(inout self, bits Int) {
+    pure fn with_target_ptr_width(inout self, bits Int) {
         self.ptr_width_bits = if bits == 32 { 32 } else { 64 }
     }
 
-    pub pure fn with_embed_lens(inout self, lens List[EmbedLenEntry]) {
+    pub pure fn with_embed_lens(inout self, lens List[EmbedLenEntry])
+        ensures len(self.embed_lens) == len(lens)
+    {
         self.embed_lens = lens
     }
 
-    pub pure fn audit_embed_attrs(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+    pure fn audit_embed_attrs(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
         var i = 0
         while i < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[i]) {
@@ -694,7 +677,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn seed_embed_lens_in_env(self, inout env L0Env) {
+    pure fn seed_embed_lens_in_env(self, inout env L0Env) {
         var i = 0
         while i < len(self.embed_lens) {
             let e = self.embed_lens[i]
@@ -711,7 +694,13 @@ impl VerifyReport {
         self.hir.fn_metrics
     }
 
-    pub pure fn find_fn_metric(self, fn_name Text) Option[FnVerifyMetric] {
+    pub pure fn find_fn_metric(self, fn_name Text) Option[FnVerifyMetric]
+        ensures match result {
+        Some(_) => len(self.hir.fn_metrics) > 0
+        None => true
+    }
+    {
+        if len(self.hir.fn_metrics) == 0 { return None }
         var i = 0
         while i < len(self.hir.fn_metrics) {
             if self.hir.fn_metrics[i].fn_name == fn_name {
@@ -722,10 +711,14 @@ impl VerifyReport {
         None
     }
 
-    pub pure fn total_z3_queries(self) Int {
+    pub pure fn total_z3_queries(self) Int
+        ensures result >= 0
+    {
         var sum = 0
         var i = 0
-        while i < len(self.hir.fn_metrics) {
+        while i < len(self.hir.fn_metrics)
+            invariant i >= 0 && i <= len(self.hir.fn_metrics) && sum >= 0
+        {
             let q = self.hir.fn_metrics[i].l1_z3_queries
             if q > 0 && sum <= VERIFY_I64_MAX - q {
                 sum = sum + q
@@ -735,33 +728,46 @@ impl VerifyReport {
         sum
     }
 
-    pub pure fn max_fn_z3_queries(self) Int {
+    pub pure fn max_fn_z3_queries(self) Int
+        ensures result >= 0
+    {
         var mx = 0
         var i = 0
-        while i < len(self.hir.fn_metrics) {
-            if self.hir.fn_metrics[i].l1_z3_queries > mx {
-                mx = self.hir.fn_metrics[i].l1_z3_queries
+        while i < len(self.hir.fn_metrics)
+            invariant i >= 0 && i <= len(self.hir.fn_metrics) && mx >= 0
+        {
+            let q = self.hir.fn_metrics[i].l1_z3_queries
+            if q > mx {
+                mx = q
             }
             i = v_inc(i)
         }
         mx
     }
 
-    pub pure fn has_budget_exceeded(self) Bool {
-        var i = 0
-        while i < len(self.hir.fn_metrics) {
-            if self.hir.fn_metrics[i].budget_exceeded {
-                return true
+    pub pure fn has_budget_exceeded(self) Bool
+        ensures len(self.hir.fn_metrics) == 0 => !result
+    {
+        if len(self.hir.fn_metrics) == 0 {
+            false
+        } else {
+            var found = false
+            var i = 0
+            while i < len(self.hir.fn_metrics) {
+                if self.hir.fn_metrics[i].budget_exceeded {
+                    found = true
+                    break
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            found
         }
-        false
     }
 }
 
 /// Counts L1/Z3 escalations for a single function: unproved contract clauses (`clauses_unsupported`)
 /// plus non-clause safety obligations (`E0410`/`E0412`/`E0413`) emitted since `diag_start`.
-pub pure fn count_fn_z3_escalations(unsup_clauses Int, diags List[Diag], diag_start Int) Int {
+pure fn count_fn_z3_escalations(unsup_clauses Int, diags List[Diag], diag_start Int) Int {
     var total = if unsup_clauses > 0 { unsup_clauses } else { 0 }
     var i = if diag_start < 0 { 0 } else { diag_start }
     while i < len(diags) {
@@ -776,7 +782,7 @@ pub pure fn count_fn_z3_escalations(unsup_clauses Int, diags List[Diag], diag_st
 
 impl L0Verifier {
     /// Records `FnVerifyMetric` for `qualified_fn` and fails closed with `E0796` if `max_z3_per_fn` is exceeded.
-    pub pure fn record_fn_verify_metric(
+    pure fn record_fn_verify_metric(
         inout self,
         qualified_fn Text,
         fn_proof_start Int,
@@ -885,7 +891,7 @@ impl CowEnv {
         CowEnv { vars = [], diverged = false }
     }
 
-    pub pure fn clone_env(self) CowEnv {
+    pure fn clone_env(self) CowEnv {
         var vs List[CowBinding] = []
         var i = 0
         while i < len(self.vars) {
@@ -895,7 +901,7 @@ impl CowEnv {
         CowEnv { vars = vs, diverged = self.diverged }
     }
 
-    pub pure fn find_idx(self, name Text) Int {
+    pure fn find_idx(self, name Text) Int {
         var i = len(self.vars)
         while i > 0 {
             let idx = v_dec(i)
@@ -907,22 +913,22 @@ impl CowEnv {
         -1
     }
 
-    pub pure fn get_state(self, name Text) CowUniqState {
+    pure fn get_state(self, name Text) CowUniqState {
         let idx = self.find_idx(name)
         if idx >= 0 && idx < len(self.vars) { self.vars[idx].state } else { CowUniqState.CowScalar }
     }
 
-    pub pure fn is_cow_var(self, name Text) Bool {
+    pure fn is_cow_var(self, name Text) Bool {
         let idx = self.find_idx(name)
         idx >= 0 && idx < len(self.vars) && self.vars[idx].is_cow
     }
 
-    pub pure fn bind_var(inout self, name Text, state CowUniqState, is_cow Bool) {
+    pure fn bind_var(inout self, name Text, state CowUniqState, is_cow Bool) {
         if name.is_empty() { return }
         self.vars.push(CowBinding { name = name, state = state, is_cow = is_cow })
     }
 
-    pub pure fn set_var(inout self, name Text, state CowUniqState, is_cow Bool) {
+    pure fn set_var(inout self, name Text, state CowUniqState, is_cow Bool) {
         if name.is_empty() { return }
         let idx = self.find_idx(name)
         if idx >= 0 && idx < len(self.vars) {
@@ -932,7 +938,7 @@ impl CowEnv {
         }
     }
 
-    pub pure fn mark_aliased(inout self, name Text) {
+    pure fn mark_aliased(inout self, name Text) {
         if name.is_empty() { return }
         let idx = self.find_idx(name)
         if idx >= 0 && idx < len(self.vars) && self.vars[idx].is_cow {
@@ -940,7 +946,7 @@ impl CowEnv {
         }
     }
 
-    pub pure fn join(self, other CowEnv, base_count Int) CowEnv {
+    pure fn join(self, other CowEnv, base_count Int) CowEnv {
         if self.diverged && other.diverged {
             var d = self.clone_env()
             d.diverged = true
@@ -977,7 +983,7 @@ impl NoCowChecker {
     }
 
     /// Runs static `@mem.no_cow` uniqueness & cross-function `inout` propagation checks over `prog`.
-    pub pure fn check_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode, hir VerifiedHir) {
+    pure fn check_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode, hir VerifiedHir) {
         self.collect_callees(arena, prog, hir.types)
         var i = 0
         while i < len(prog.decls) {

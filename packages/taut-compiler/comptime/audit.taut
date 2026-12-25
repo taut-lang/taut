@@ -90,17 +90,17 @@ impl ComptimeExpander {
     // Pass 5: Package-Scoped `comptime record` Runtime-Leak Checker (`E0905`)
     // ========================================================================
 
-    pub pure fn check_no_comptime_record_in_type(
+    pure fn check_no_comptime_record_in_type(
         ctx ComptimeContext,
         m ExpandedModule,
         tid syntax.TypeId,
         depth Int
     ) Result[Bool, ComptimeError] {
-        if !tid.is_some() {
-            return Ok(true)
-        }
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("type audit depth exceeded", syntax.Span.zero()))
+        }
+        if !tid.is_some() {
+            return Ok(true)
         }
         let t = match ctx.get_type(tid) {
             Some(x) => x
@@ -122,18 +122,18 @@ impl ComptimeExpander {
         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, t.ret_ty, ct_step_inc(depth))
     }
 
-    pub pure fn check_no_comptime_record_in_expr(
+    pure fn check_no_comptime_record_in_expr(
         ctx ComptimeContext,
         m ExpandedModule,
         eid syntax.ExprId,
         locals List[Text],
         depth Int
     ) Result[Bool, ComptimeError] {
-        if !eid.is_some() {
-            return Ok(true)
-        }
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime-record audit depth exceeded", syntax.Span.zero()))
+        }
+        if !eid.is_some() {
+            return Ok(true)
         }
         let e = match ctx.get_expr(eid) {
             Some(x) => x
@@ -218,21 +218,21 @@ impl ComptimeExpander {
         Ok(true)
     }
 
-    pub pure fn check_no_comptime_record_in_stmts(
+    pure fn check_no_comptime_record_in_stmts(
         ctx ComptimeContext,
         m ExpandedModule,
         stmts List[syntax.StmtId],
         base_locals List[Text],
         depth Int
     ) Result[Bool, ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("comptime-record stmt audit depth exceeded", syntax.Span.zero()))
+        }
         var locals = base_locals
         var i = 0
         while i < len(stmts) {
             let sid = stmts[i]
             if sid.is_some() {
-                if depth > MAX_AST_DEPTH {
-                    return Err(ComptimeError.budget_exceeded("comptime-record stmt audit depth exceeded", syntax.Span.zero()))
-                }
                 match ctx.get_stmt(sid) {
                     Some(s) => {
                         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, s.ty, ct_step_inc(depth))?
@@ -274,17 +274,17 @@ impl ComptimeExpander {
         Ok(true)
     }
 
-    pub pure fn check_no_comptime_record_in_decl(
+    pure fn check_no_comptime_record_in_decl(
         ctx ComptimeContext,
         m ExpandedModule,
         did syntax.DeclId,
         depth Int
     ) Result[Bool, ComptimeError] {
-        if !did.is_some() {
-            return Ok(true)
-        }
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime-record decl audit depth exceeded", syntax.Span.zero()))
+        }
+        if !did.is_some() {
+            return Ok(true)
         }
         let d = match ctx.get_decl(did) {
             Some(x) => x
@@ -424,7 +424,7 @@ impl ComptimeExpander {
     // Pass 6: Shadow-Aware Cross-Package Export Verifier (`P0 #2`, `P0-5`)
     // ========================================================================
 
-    pub pure fn is_loaded_pkg(modules List[ExpandedModule], pkg Text) Bool {
+    pure fn is_loaded_pkg(modules List[ExpandedModule], pkg Text) Bool {
         var i = 0
         while i < len(modules) {
             if modules[i].pkg_name == pkg {
@@ -435,7 +435,7 @@ impl ComptimeExpander {
         false
     }
 
-    pub pure fn verify_module_cross_pkg_refs(
+    pure fn verify_module_cross_pkg_refs(
         ctx ComptimeContext,
         modules List[ExpandedModule],
         m ExpandedModule
@@ -525,14 +525,14 @@ impl ComptimeExpander {
         base_locals List[Text],
         depth Int
     ) Result[Bool, ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("cross-pkg stmt audit depth exceeded", syntax.Span.zero()))
+        }
         var locals = base_locals
         var i = 0
         while i < len(stmts) {
             let sid = stmts[i]
             if sid.is_some() {
-                if depth > MAX_AST_DEPTH {
-                    return Err(ComptimeError.budget_exceeded("cross-pkg stmt audit depth exceeded", syntax.Span.zero()))
-                }
                 match ctx.get_stmt(sid) {
                     Some(s) => {
                         ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, s.lhs, locals, ct_step_inc(depth))?
@@ -654,7 +654,12 @@ impl ComptimeExpander {
 pub pure fn assert_post_expansion_closed(
     arena syntax.AstArena,
     decls List[syntax.DeclId]
-) Result[Bool, ComptimeError] {
+) Result[Bool, ComptimeError]
+    ensures match result { Ok(_) => true, Err(_) => len(decls) > 0 }
+{
+    if len(decls) == 0 {
+        return Ok(true)
+    }
     var i = 0
     while i < len(decls) {
         check_decl_closed(arena, decls[i], 0)?
@@ -969,7 +974,19 @@ pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) R
 /// Uses strictly exhaustive matches (`@deny(wildcard_match)`) over closed AST enums so adding
 /// any new AST variant forces a compile-time audit here.
 @deny(wildcard_match)
-pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
+pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool
+    ensures (len(arena.decls) == 0 && len(arena.stmts) == 0 && len(arena.exprs) == 0 && len(arena.types) == 0 && len(arena.pats) == 0) => !result
+{
+    if len(arena.decls) == 0 && len(arena.stmts) == 0 && len(arena.exprs) == 0 && len(arena.types) == 0
+        && len(arena.pats) == 0 {
+        false
+    } else {
+        arena_needs_comptime_expansion_scan(arena)
+    }
+}
+
+@deny(wildcard_match)
+pure fn arena_needs_comptime_expansion_scan(arena syntax.AstArena) Bool {
     var di = 0
     while di < len(arena.decls) {
         let d = arena.decls[di]

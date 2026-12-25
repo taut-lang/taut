@@ -64,7 +64,7 @@ pub record KbcRtSyms {
 }
 
 impl KbcRtSyms {
-    pub pure fn allocate(base_idx Int) KbcRtSyms {
+    pure fn allocate(base_idx Int) KbcRtSyms {
         let i0 = base_idx
         let i1 = mir_inc(i0)
         let i2 = mir_inc(i1)
@@ -144,7 +144,7 @@ impl KbcRtSyms {
         }
     }
 
-    pub pure fn append_helpers(self, inout fbs List[KbcFnBuf]) {
+    pure fn append_helpers(self, inout fbs List[KbcFnBuf]) {
         fbs.push(KbcFnBuf.new_extern("malloc", [K_TY_I64], [K_TY_PTR]))
         fbs.push(KbcFnBuf.new_extern("realloc", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
         fbs.push(KbcFnBuf.new_extern("memcpy", [K_TY_PTR, K_TY_PTR, K_TY_I64], [K_TY_PTR]))

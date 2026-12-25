@@ -55,7 +55,9 @@ pub enum CowMutMode {
 
 /// Pure soundness predicate matching Lean `MvsCowRefinement`:
 /// in-place mutation is sound ONLY when statically unique (`alias_count == 1`) or CoW-guarded.
-pub pure fn perceus_cow_mutation_safe(alias_count Int, has_cow_guard Bool, mode CowMutMode) Bool {
+pub pure fn perceus_cow_mutation_safe(alias_count Int, has_cow_guard Bool, mode CowMutMode) Bool
+    ensures result => (alias_count == 1 || has_cow_guard)
+{
     match mode {
         CowMutMode.CowUniqueInPlace => alias_count == 1
         CowMutMode.CowGuarded => has_cow_guard
@@ -65,7 +67,7 @@ pub pure fn perceus_cow_mutation_safe(alias_count Int, has_cow_guard Bool, mode 
 
 /// Pure soundness predicate matching Lean `lastUseMove_preserves_refinement`:
 /// a zero-RC last-use ownership transfer is sound ONLY when the source has no later use.
-pub pure fn perceus_move_at_last_use(move_pos Int, eff_last_use Int) Bool
+pure fn perceus_move_at_last_use(move_pos Int, eff_last_use Int) Bool
     ensures result == (move_pos >= eff_last_use)
 {
     move_pos >= eff_last_use
@@ -167,7 +169,7 @@ impl PerceusPlanner {
         self.plan_function_in_module(MirModule.new(""), f)
     }
 
-    pub pure fn plan_function_in_module(self, m MirModule, f MirFunc) RcPlan {
+    pure fn plan_function_in_module(self, m MirModule, f MirFunc) RcPlan {
         let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
         let (view_edges, is_view_val) = PerceusPlanner.collect_view_borrow_edges(m, f, cap)
         var direct_last = List.filled(cap, -1)
@@ -471,7 +473,7 @@ impl PerceusPlanner {
 
     /// Rewrites multi-exit functions with managed locals to route through a single
     /// `%__mir_ret_epilogue` block dropping all managed locals once (`O(exits + locals)`).
-    pub pure fn apply_shared_epilogue(self, inout f MirFunc, plan RcPlan) {
+    pure fn apply_shared_epilogue(self, inout f MirFunc, plan RcPlan) {
         if !plan.has_shared_epilog || f.is_extern {
             return
         }
@@ -561,11 +563,11 @@ impl PerceusPlanner {
     /// Materializes exact Perceus RC (`OpRcInc`, `OpRcDec`, cross-block temp spills, and
     /// `%__mir_ret_epilogue` `OpRcDropLocal`) on `f` with `DEF-134` transitive borrow safety
     /// and Milestone 1 zero-RC `@mem.view` handling.
-    pub pure fn materialize_rc(self, inout f MirFunc) {
+    pure fn materialize_rc(self, inout f MirFunc) {
         self.materialize_rc_in_module(MirModule.new(""), f)
     }
 
-    pub pure fn materialize_rc_in_module(self, m MirModule, inout f MirFunc) {
+    pure fn materialize_rc_in_module(self, m MirModule, inout f MirFunc) {
         if f.is_extern {
             return
         }
@@ -927,10 +929,15 @@ impl PerceusPlanner {
     }
 
     /// Runs Perceus RC planning, fail-closed verification, and exact RC + epilogue materialization across a module.
-    pub pure fn run_module(self, inout m MirModule) Result[List[RcPlan], Text] {
+    pub pure fn run_module(self, inout m MirModule) Result[List[RcPlan], Text]
+        ensures len(m.funcs) == old(len(m.funcs))
+    {
+        let n_funcs = len(m.funcs)
         var plans List[RcPlan] = []
         var fi = 0
-        while fi < len(m.funcs) {
+        while fi < n_funcs && fi < len(m.funcs)
+            invariant fi >= 0 && fi <= n_funcs && len(m.funcs) == n_funcs && len(plans) <= fi
+        {
             var f = m.funcs[fi]
             if !f.is_extern {
                 let plan = self.plan_function_in_module(m, f)
@@ -942,7 +949,7 @@ impl PerceusPlanner {
                 m.funcs[fi] = f
                 plans.push(plan)
             }
-            fi = mir_inc(fi)
+            fi = fi + 1
         }
         match m.validate_ssa() {
             Ok(_) => Ok(plans)
@@ -958,7 +965,16 @@ pub record RcVerifier {
 impl RcVerifier {
     /// Fail-closed static Perceus RC, `DEF-134` borrowed-child UAF, and `D-82` Slice 5
     /// MVS-to-CoW / Last-Use-Move soundness verifier (mirrors `proofs/lean4/MvsCowRefinement.lean`).
-    pub pure fn verify_rc_plan_soundness(f MirFunc, plan RcPlan) Result[Bool, Text] {
+    pub pure fn verify_rc_plan_soundness(f MirFunc, plan RcPlan) Result[Bool, Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => (len(plan.borrow_edges) > 0 || len(plan.rc_decs) > 0 || len(plan.cow_sites) > 0 || len(plan.last_use_moves) > 0)
+    }
+    {
+        if len(plan.borrow_edges) == 0 && len(plan.rc_decs) == 0 && len(plan.cow_sites) == 0
+            && len(plan.last_use_moves) == 0 {
+            return Ok(true)
+        }
         let n = len(plan.effective_last_use)
         // 1. Check DEF-134 invariant: every borrow edge `child -> parent` has `eff[parent] >= eff[child]`
         var ei = 0
@@ -1041,8 +1057,20 @@ impl RcVerifier {
     }
 
     /// Backwards-compatible entry point delegating to full fail-closed `verify_rc_plan_soundness`.
-    pub pure fn verify_rc_plan(f MirFunc, plan RcPlan) Result[Bool, Text] {
-        RcVerifier.verify_rc_plan_soundness(f, plan)
+    pub pure fn verify_rc_plan(f MirFunc, plan RcPlan) Result[Bool, Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => (len(plan.borrow_edges) > 0 || len(plan.rc_decs) > 0 || len(plan.cow_sites) > 0 || len(plan.last_use_moves) > 0)
+    }
+    {
+        if len(plan.borrow_edges) == 0 && len(plan.rc_decs) == 0 && len(plan.cow_sites) == 0
+            && len(plan.last_use_moves) == 0 {
+            return Ok(true)
+        }
+        match RcVerifier.verify_rc_plan_soundness(f, plan) {
+            Ok(_) => { return Ok(true) }
+            Err(e) => { return Err(e) }
+        }
     }
 }
 
@@ -1065,7 +1093,7 @@ impl MirModule {
     /// Sound conservative intra-procedural escape analysis for hosted-mode non-escaping POD stack promotion.
     /// Marks ONLY scalar-only `OpAllocRecord` & payload `OpEnumNew` sites (`0` RC child fields, `0` escapes,
     /// no mutation/CoW, no loop-carried alias) so allocating via `OP_STACK_SLOT` with `rc = -1` is 100% safe.
-    pub pure fn analyze_hosted_stack_promotable(self, mf MirFunc) List[Bool] {
+    pure fn analyze_hosted_stack_promotable(self, mf MirFunc) List[Bool] {
         let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
         var promo = List.filled(cap, false)
         if mf.is_extern || len(mf.blocks) == 0 {

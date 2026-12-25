@@ -5,7 +5,9 @@ import std.text
 
 impl Parser {
     /// Parses a single Taut 0.7 type expression (`Named[Args]`, `Mod.Ty`, `(T1, T2)`, `[T; N]`, `dyn Trait`, `fn(T) U / E`).
-    pub pure fn parse_type_expr(inout self) Result[TypeId, SyntaxError] {
+    pub pure fn parse_type_expr(inout self) Result[TypeId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let start_sp = self.peek().span
         match self.enter_recursion(start_sp) {
             Ok(_) => {}
@@ -16,7 +18,9 @@ impl Parser {
         res
     }
 
-    pure fn parse_type_expr_inner(inout self) Result[TypeId, SyntaxError] {
+    pure fn parse_type_expr_inner(inout self) Result[TypeId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
         // 1. Function type: `fn(T1, T2) [RetTy] [/ Effects]`
         if tok.is_kind(TokKind.KwFn) {
@@ -29,7 +33,9 @@ impl Parser {
             self.skip_newlines()
             var param_tys List[TypeId] = []
             var param_inout List[Bool] = []
-            while !self.at(TokKind.RParen) && !self.at_eof() {
+            while !self.at(TokKind.RParen) && !self.at_eof()
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 // Record optional `inout` modifier in fn type parameters
                 let is_io = self.eat(TokKind.KwInout)
                 match self.parse_type_expr() {
@@ -143,7 +149,9 @@ impl Parser {
             self.paren_depth = step_inc(self.paren_depth)
             self.skip_newlines()
             var elems List[TypeId] = []
-            while !self.at(TokKind.RParen) && !self.at_eof() {
+            while !self.at(TokKind.RParen) && !self.at_eof()
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 match self.parse_type_expr() {
                     Ok(t) => { elems.push(t) }
                     Err(e) => {
@@ -175,7 +183,9 @@ impl Parser {
         self.parse_named_type(false, tok.span)
     }
 
-    pure fn parse_named_type(inout self, is_dyn Bool, start_sp Span) Result[TypeId, SyntaxError] {
+    pure fn parse_named_type(inout self, is_dyn Bool, start_sp Span) Result[TypeId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         // Support `unquote_ident(...)` and `unquote_path(...)` inside quote contexts as a type name
         if (self.at_ident("unquote_ident") || self.at_ident("unquote_path"))
             && self.peek_offset(1).is_kind(TokKind.LParen) {
@@ -210,7 +220,9 @@ impl Parser {
         let b = text.TextBuilder.new()
         b.push(first.text)
         var end_sp = first.span
-        while self.eat(TokKind.Dot) {
+        while self.eat(TokKind.Dot)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             match self.expect_word_segment() {
                 Ok(seg) => {
                     b.push(".")
@@ -253,13 +265,17 @@ impl Parser {
         Ok(self.arena.alloc_type(node))
     }
 
-    pure fn parse_type_arg_list(inout self) Result[(List[TypeId], List[GenericArgNode], Span), SyntaxError] {
+    pure fn parse_type_arg_list(inout self) Result[(List[TypeId], List[GenericArgNode], Span), SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var args List[TypeId] = []
         var gargs List[GenericArgNode] = []
         let open_sp = self.bump().span
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
-        while !self.at(TokKind.RBracket) && !self.at_eof() {
+        while !self.at(TokKind.RBracket) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let item_sp = self.peek().span
             // Comptime type-arg splice: `Target[comptime for tp in tps { unquote_ident(tp) }]`
             if self.at(TokKind.KwComptime) {
@@ -406,11 +422,15 @@ impl Parser {
         Ok((args, gargs, close.span))
     }
 
-    pure fn parse_type_args_block_as_stmt(inout self, start_sp Span) Result[List[StmtId], SyntaxError] {
+    pure fn parse_type_args_block_as_stmt(inout self, start_sp Span) Result[List[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.expect(TokKind.LBrace, "`{`")?
         var ts List[TypeId] = []
         self.skip_newlines()
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
                 continue
             }
@@ -451,7 +471,9 @@ impl Parser {
         Ok([self.arena.alloc_stmt(sn)])
     }
 
-    pure fn parse_comptime_type_args_if(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_type_args_if(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
@@ -494,7 +516,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_comptime_type_args_splice(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_type_args_splice(inout self, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.skip_newlines()
         if self.at(TokKind.KwFor) {
             discard self.bump()
@@ -546,7 +570,9 @@ impl Parser {
         self.parse_comptime_after_kw(start_sp)
     }
 
-    pure fn parse_comptime_type_args_match(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_type_args_match(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
@@ -557,7 +583,9 @@ impl Parser {
         discard self.expect(TokKind.LBrace, "`{`")?
         self.skip_newlines()
         var arms List[MatchArmNode] = []
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
                 continue
             }
@@ -596,20 +624,18 @@ impl Parser {
         Ok(self.arena.alloc_expr(mnode))
     }
 
-    pub pure fn can_start_type(self) Bool {
-        let t = self.peek()
-        if t.is_kind(TokKind.KwFn) || t.is_kind(TokKind.LBracket) || t.is_kind(TokKind.KwDyn)
-            || t.is_kind(TokKind.LParen) {
-            return true
-        }
-        if t.is_kind(TokKind.Ident) {
+    pub pure fn can_start_type(self) Bool
+        ensures len(self.tokens) == 0 => !result
+    {
+        if len(self.tokens) == 0 {
+            false
+        } else {
+            let t = self.peek()
+            let k = t.kind
             let w = t.text
-            if w == "requires" || w == "ensures" || w == "decreases" || w == "invariant" || w == "by" || w == "for" {
-                return false
-            }
-            return true
+            k.match(TokKind.KwFn | TokKind.LBracket | TokKind.KwDyn | TokKind.LParen)
+                || (k == TokKind.Ident && !w.match("requires" | "ensures" | "decreases" | "invariant" | "by" | "for"))
         }
-        false
     }
 
     pure fn is_const_generic_type_name(name Text) Bool {
@@ -631,13 +657,17 @@ impl Parser {
         inout splices_out List[ExprId],
         inout eff_out List[Text],
         inout gparams_out List[GenericParamNode]
-    ) Result[Bool, SyntaxError] {
+    ) Result[Bool, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var saw_star = false
         var saw_variadic = false
         var count_after_star = 0
         var star_sp = Span.zero()
         self.skip_newlines()
-        while !self.at(end_tok) && !self.at_eof() {
+        while !self.at(end_tok) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let entry_sp = self.peek().span
             // Bare `, *,` keyword-only separator in generic parameter lists
             if self.at(TokKind.Star) {
@@ -718,7 +748,9 @@ impl Parser {
                 first_bty = bt0
                 let bb = text.TextBuilder.new()
                 SyntaxFmt.fmt_type(self.arena, bt0, bb, 0)
-                while self.eat(TokKind.Plus) {
+                while self.eat(TokKind.Plus)
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {
                     has_plus_bound = true
                     self.skip_newlines()
                     let btn = self.parse_type_expr()?
@@ -801,7 +833,9 @@ impl Parser {
         Ok(true)
     }
 
-    pure fn parse_type_params_block_as_stmt(inout self, start_sp Span) Result[List[StmtId], SyntaxError] {
+    pure fn parse_type_params_block_as_stmt(inout self, start_sp Span) Result[List[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.expect(TokKind.LBrace, "`{`")?
         var tps List[Text] = []
         var bnds List[Text] = []
@@ -824,7 +858,9 @@ impl Parser {
         Ok([self.arena.alloc_stmt(sn)])
     }
 
-    pure fn parse_comptime_type_params_if(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_type_params_if(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
@@ -867,7 +903,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_comptime_type_params_splice(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_type_params_splice(inout self, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.skip_newlines()
         if self.at(TokKind.KwFor) {
             discard self.bump()
@@ -919,7 +957,9 @@ impl Parser {
         self.parse_comptime_after_kw(start_sp)
     }
 
-    pure fn parse_comptime_type_params_match(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_type_params_match(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
@@ -930,7 +970,9 @@ impl Parser {
         discard self.expect(TokKind.LBrace, "`{`")?
         self.skip_newlines()
         var arms List[MatchArmNode] = []
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
                 continue
             }

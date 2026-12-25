@@ -55,7 +55,7 @@ pub record AlgBinOutcome {
 }
 
 /// Deterministic primality predicate matching `std.prelude.is_prime` (`D-86`).
-pub pure fn alg_is_prime(n Int) Bool {
+pure fn alg_is_prime(n Int) Bool {
     if n < 2 {
         return false
     }
@@ -81,7 +81,7 @@ pub pure fn alg_is_prime(n Int) Bool {
 }
 
 /// Returns `(is_int_scalar, bit_width, is_signed)` for a primitive integer type name.
-pub pure fn alg_int_scalar_info(name Text) (Bool, Int, Bool) {
+pure fn alg_int_scalar_info(name Text) (Bool, Int, Bool) {
     if name == "Int8" { return (true, 8, true) }
     if name == "Int16" { return (true, 16, true) }
     if name == "Int32" { return (true, 32, true) }
@@ -99,7 +99,7 @@ pub pure fn alg_norm_inner_name(name Text) Text {
 }
 
 /// Parses a canonical algebraic type name (`Wrapping[UInt32]`, `Saturating[Int8]`, `ModInt[7]`).
-pub pure fn parse_alg_type_name(name Text) AlgTypeInfo {
+pure fn parse_alg_type_name(name Text) AlgTypeInfo {
     let n = name.len()
     if n < 8 || name.byte_at(v_dec(n)) != b']' {
         return AlgTypeInfo.none()
@@ -157,7 +157,7 @@ pub pure fn parse_alg_type_name(name Text) AlgTypeInfo {
 
 /// Extracts the algebraic suffix from a numeric literal token (`0x811c9dc5wu32` -> `"wu32"`,
 /// `0xDEAD_BEEF_wu32` -> `"wu32"`, `255_su8` -> `"su8"`, `42` -> `""`).
-pub pure fn alg_extract_lit_suffix(raw Text) Text {
+pure fn alg_extract_lit_suffix(raw Text) Text {
     let s = raw.trim()
     let n = s.len()
     if n < 3 {
@@ -187,7 +187,7 @@ pub pure fn alg_extract_lit_suffix(raw Text) Text {
 
 /// Maps an algebraic literal token (`0x811c9dc5wu32`, `255su8`, `128si8`) to its canonical type name
 /// (`"Wrapping[UInt32]"`, `"Saturating[UInt8]"`, `"Saturating[Int8]"`), or `""` if not algebraic.
-pub pure fn alg_suffix_to_canon_type(raw Text) Text {
+pure fn alg_suffix_to_canon_type(raw Text) Text {
     let suf = alg_extract_lit_suffix(raw)
     if suf.is_empty() {
         return ""
@@ -218,12 +218,12 @@ pub pure fn alg_suffix_to_canon_type(raw Text) Text {
 }
 
 /// Returns true iff `raw` is a bare untyped integer literal (no primitive or algebraic suffix).
-pub pure fn alg_is_untyped_int_lit_text(raw Text) Bool {
+pure fn alg_is_untyped_int_lit_text(raw Text) Bool {
     int_lit_suffix_type_head(raw).is_empty() && alg_suffix_to_canon_type(raw).is_empty()
 }
 
 /// Returns true iff `eid` is an untyped integer literal or negated untyped integer literal.
-pub pure fn alg_expr_is_untyped_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn alg_expr_is_untyped_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
@@ -245,7 +245,7 @@ pub pure fn alg_expr_is_untyped_lit(arena syntax.AstArena, eid syntax.ExprId) Bo
 }
 
 /// Parses the non-negative magnitude of an integer literal into `UInt64` with exact overflow check.
-pub pure fn alg_lit_magnitude_u64(raw Text) (Bool, UInt64) {
+pure fn alg_lit_magnitude_u64(raw Text) (Bool, UInt64) {
     let s = raw.trim()
     let n = s.len()
     if n == 0 {
@@ -322,7 +322,7 @@ pub pure fn alg_lit_magnitude_u64(raw Text) (Bool, UInt64) {
 }
 
 /// Fail-closed exact range validator for untyped or explicitly suffixed literals against `AlgTypeInfo`.
-pub pure fn alg_lit_in_range(raw Text, is_neg Bool, info AlgTypeInfo) Bool {
+pure fn alg_lit_in_range(raw Text, is_neg Bool, info AlgTypeInfo) Bool {
     let (ok, mag) = alg_lit_magnitude_u64(raw)
     if !ok {
         return false
@@ -361,7 +361,7 @@ pub pure fn alg_lit_in_range(raw Text, is_neg Bool, info AlgTypeInfo) Bool {
 
 impl AlgTypeInfo {
     /// Exact L0 abstract interval seeded for any value of algebraic type `self`.
-    pub pure fn interval(self) Interval {
+    pure fn interval(self) Interval {
         match self.kind {
             AlgKind.AlgNone => Interval.top()
             AlgKind.AlgModInt => {
@@ -387,7 +387,7 @@ impl AlgTypeInfo {
     }
 
     /// Returns `(has_ref, ref_lo, ref_hi)` for interning `self` in `TypeTable`.
-    pub pure fn ref_bounds(self) (Bool, Int, Int) {
+    pure fn ref_bounds(self) (Bool, Int, Int) {
         let iv = self.interval()
         if !iv.is_top() && !iv.empty {
             (true, iv.lo, iv.hi)
@@ -399,7 +399,7 @@ impl AlgTypeInfo {
 
 impl TypeTable {
     /// Interns a canonical algebraic type (`Wrapping[T]`, `Saturating[T]`, `ModInt[P]`) with exact bounds.
-    pub pure fn intern_alg_type(inout self, info AlgTypeInfo) SemTypeId {
+    pure fn intern_alg_type(inout self, info AlgTypeInfo) SemTypeId {
         if !info.is_some() {
             return self.ty_error()
         }
@@ -428,7 +428,7 @@ impl TypeTable {
     }
 
     /// Interns an algebraic type from its canonical name (`"Wrapping[UInt32]"` etc.).
-    pub pure fn intern_alg_by_name(inout self, canon_name Text) SemTypeId {
+    pure fn intern_alg_by_name(inout self, canon_name Text) SemTypeId {
         let info = parse_alg_type_name(canon_name)
         if !info.is_some() {
             return self.ty_unknown()
@@ -437,7 +437,7 @@ impl TypeTable {
     }
 
     /// Read-only lookup for an already-interned algebraic type matching an AST `TypeNode`.
-    pub pure fn lookup_alg_ast_type(self, arena syntax.AstArena, tn syntax.TypeNode) SemTypeId {
+    pure fn lookup_alg_ast_type(self, arena syntax.AstArena, tn syntax.TypeNode) SemTypeId {
         if !tn.name.match("Wrapping" | "Saturating" | "ModInt") {
             return self.ty_unknown()
         }
@@ -500,7 +500,7 @@ impl TypeTable {
 
 impl Resolver {
     /// Returns decoded `AlgTypeInfo` if `tid` is a `Wrapping[T]`, `Saturating[T]`, or `ModInt[P]`.
-    pub pure fn alg_info_of(self, tid SemTypeId) AlgTypeInfo {
+    pure fn alg_info_of(self, tid SemTypeId) AlgTypeInfo {
         let t = self.types.get(tid)
         if t.kind.tag() != TyKind.TyRecord.tag() {
             return AlgTypeInfo.none()
@@ -510,7 +510,7 @@ impl Resolver {
 
     /// Emits `E0301` when an algebraic type mismatches another type (strict variable non-mixing),
     /// returning `true` if either type is algebraic (so caller skips duplicate `E0205`).
-    pub pure fn emit_alg_mismatch_if_needed(
+    pure fn emit_alg_mismatch_if_needed(
         inout self,
         expected SemTypeId,
         actual SemTypeId,
@@ -533,7 +533,7 @@ impl Resolver {
     }
 
     /// Resolves `Wrapping[T]`, `Saturating[T]`, or `ModInt[P]` type annotations & generic arguments.
-    pub pure fn resolve_alg_type_node(
+    pure fn resolve_alg_type_node(
         inout self,
         arena syntax.AstArena,
         tn syntax.TypeNode,
@@ -639,7 +639,7 @@ impl Resolver {
                     Some(k) => k
                     None => {
                         let b = text.TextBuilder.new()
-                        syntax.SyntaxFmt.fmt_expr(arena, ga.const_expr, b, 0)
+                        b.push(syntax.SyntaxFmt.expr_to_text(arena, ga.const_expr))
                         b.finish().trim()
                     }
                 }
@@ -670,7 +670,7 @@ impl Resolver {
     }
 
     /// Checks an integer literal `ExInt` with D-86 explicit suffixes and Option 2 `FromIntLit` coercion.
-    pub pure fn check_alg_int_lit(inout self, en syntax.ExprNode, expected_ty SemTypeId) SemTypeId {
+    pure fn check_alg_int_lit(inout self, en syntax.ExprNode, expected_ty SemTypeId) SemTypeId {
         let alg_canon = alg_suffix_to_canon_type(en.text)
         if !alg_canon.is_empty() {
             let info = parse_alg_type_name(alg_canon)
@@ -704,7 +704,7 @@ impl Resolver {
     }
 
     /// Checks unary `-` / `~` / `!` on algebraic literals, algebraic values, and general expressions.
-    pub pure fn check_alg_unary(
+    pure fn check_alg_unary(
         inout self,
         arena syntax.AstArena,
         owner Text,
@@ -813,7 +813,7 @@ impl Resolver {
 
     /// Checks binary expressions involving algebraic types & `FromIntLit` contextual propagation,
     /// returning `(handled, res_ty, lt, rt)` so operands are NEVER double-checked.
-    pub pure fn check_alg_binary(
+    pure fn check_alg_binary(
         inout self,
         arena syntax.AstArena,
         owner Text,
@@ -987,7 +987,7 @@ impl Resolver {
 
     /// Resolves static (`Wrapping.new`, `Saturating.new`, `ModInt[7].new`, `ModInt[7].try_from`)
     /// and instance (`.raw`, `.rotate_left`, `.rotate_right`, `.pow`, `.inv`) algebraic method calls.
-    pub pure fn check_alg_method_call(
+    pure fn check_alg_method_call(
         inout self,
         arena syntax.AstArena,
         owner Text,
@@ -1116,7 +1116,7 @@ impl Resolver {
     }
 
     /// Checks instance methods on an already-checked algebraic receiver (`recv_id`).
-    pub pure fn check_alg_instance_method(
+    pure fn check_alg_instance_method(
         inout self,
         eid syntax.ExprId,
         en syntax.ExprNode,
@@ -1206,7 +1206,7 @@ impl Resolver {
     }
 
     /// Checks a `StAssign` statement when LHS is algebraic (supports `FromIntLit` RHS and compound assigns).
-    pub pure fn check_alg_assign_stmt(
+    pure fn check_alg_assign_stmt(
         inout self,
         arena syntax.AstArena,
         owner Text,
@@ -1286,7 +1286,7 @@ impl Resolver {
 
     /// Checks call arguments with expected-type propagation (both `FromIntLit` algebraic params
     /// and instantiated generic params, respecting named-argument reordering).
-    pub pure fn check_alg_call_args(
+    pure fn check_alg_call_args(
         inout self,
         arena syntax.AstArena,
         owner Text,

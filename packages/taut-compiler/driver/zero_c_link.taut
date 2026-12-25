@@ -147,7 +147,7 @@ impl ZeroCRuntimeLinker {
     /// Extracts and normalizes an undefined symbol name from one `nm -u` output line across
     /// BOTH macOS Mach-O (`_taut_*`, `_kova_taut_*`) and Linux ELF64 (`U taut_*`, `U kova_taut_*`,
     /// `w taut_*`, or `<addr> U taut_*`), stripping a single optional leading `_`.
-    pub pure fn normalize_nm_undef_symbol(raw_line Text) Text {
+    pure fn normalize_nm_undef_symbol(raw_line Text) Text {
         let trimmed = raw_line.trim()
         if trimmed.is_empty() || trimmed.ends_with(":") {
             return ""

@@ -5,12 +5,75 @@
 import taut_compiler.syntax
 
 impl ComptimeExpander {
+    /// Target-aware 2-stage multi-module expansion pipeline (`@target` filter -> Stage 1 -> Stage 2 -> derive -> closure).
+    pure fn expand_modules_for_target(
+        sources List[ModuleSource],
+        target ComptimeTarget
+    ) Result[ExpansionResult, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => len(sources) > 0 }
+    {
+        var ctx = ComptimeContext.with_target(target)
+        if len(sources) == 0 {
+            return Ok(ExpansionResult {
+                    arena = ctx.arena
+                    modules = []
+                    exports = ModuleExportTable.new()
+                    origins = []
+            })
+        }
+        var modules List[ExpandedModule] = []
+        var mi = 0
+        while mi < len(sources) {
+            let ms = sources[mi]
+            let parsed = match syntax.Parser.parse_source(ms.src) {
+                Ok(p) => p
+                Err(se) => {
+                    return Err(ComptimeError.parse_err("parse error in `" ++ ms.file_path ++ "`: " ++ se.message, se.span))
+                }
+            }
+            let raw_imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)?
+            let imported = filter_module_target_decls(ctx.arena, raw_imported, target)?
+            discard validate_module_embed_attrs(ctx.arena, imported)?
+            var imps List[ImportBinding] = []
+            var di = 0
+            while di < len(imported) {
+                match ctx.get_decl(imported[di]) {
+                    Some(d) => {
+                        if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                            imps.push(ImportBinding.parse_from_decl(d))
+                        }
+                    }
+                    None => {}
+                }
+                di = ct_step_inc(di)
+            }
+            modules.push(ExpandedModule {
+                    module_id = ModuleId.from(ct_step_inc(mi))
+                    pkg_name = ms.pkg_name
+                    file_path = ms.file_path
+                    imports = imps
+                    attr_scope = []
+                    decls = imported
+                    erased_comptime_decls = []
+                    stage2_generated = 0
+            })
+            mi = ct_step_inc(mi)
+        }
+        match ComptimeExpander.expand_loaded_modules(ctx, modules) {
+            Ok(r) => Ok(r)
+            Err(e) => Err(e)
+        }
+    }
+
     pure fn expand_in_generic_args(
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         gargs List[syntax.GenericArgNode],
         depth Int
     ) Result[List[syntax.GenericArgNode], ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("generic-arg expansion depth exceeded", syntax.Span.zero()))
+        }
         var out List[syntax.GenericArgNode] = []
         var i = 0
         while i < len(gargs) {
@@ -43,11 +106,11 @@ impl ComptimeExpander {
         tid syntax.TypeId,
         depth Int
     ) Result[syntax.TypeId, ComptimeError] {
-        if !tid.is_some() {
-            return Ok(tid)
-        }
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("type expansion depth exceeded", syntax.Span.zero()))
+        }
+        if !tid.is_some() {
+            return Ok(tid)
         }
         let t = match ev.ctx.get_type(tid) {
             Some(x) => x
@@ -80,6 +143,9 @@ impl ComptimeExpander {
         attrs List[syntax.AttrNode],
         depth Int
     ) Result[List[syntax.AttrNode], ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("attribute expansion depth exceeded", syntax.Span.zero()))
+        }
         var out List[syntax.AttrNode] = []
         var ai = 0
         while ai < len(attrs) {
@@ -231,7 +297,7 @@ impl ComptimeExpander {
             return Ok(None)
         }
         var env = CtEnv.new()
-        let flow = ev.eval_expr(eid, env)
+        let flow = ev.eval_expr(eid, env, 0)
         if !flow.is_normal() {
             return Err(flow.err)
         }
@@ -241,7 +307,7 @@ impl ComptimeExpander {
 
     /// Expands macros/comptime inside parameter types, inline `where` refinements (`ParamNode.where_expr`),
     /// and default argument expressions while isolating parameter names + `self` as runtime locals.
-    pub pure fn expand_decl_params(
+    pure fn expand_decl_params(
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         raw_params List[syntax.ParamNode],
@@ -280,7 +346,7 @@ impl ComptimeExpander {
 
     /// Pushes declaration-level generic type parameter binders (stripping any `: Trait` bound)
     /// onto `ev.generic_type_params` and returns the previous snapshot for guaranteed restore.
-    pub pure fn push_decl_generic_params(inout ev ComptimeEvaluator, tps List[Text]) List[Text] {
+    pure fn push_decl_generic_params(inout ev ComptimeEvaluator, tps List[Text]) List[Text] {
         let saved = ev.generic_type_params
         var i = 0
         while i < len(tps) {
@@ -306,7 +372,7 @@ impl ComptimeExpander {
 
     /// Evaluates a `comptime fn` or procedural `macro` body with hygiene state AND (for `comptime fn`)
     /// full defining-module import/attr scope isolation and cleared caller `runtime_locals` (`#19`).
-    pub pure fn eval_macro_stmts_isolated(
+    pure fn eval_macro_stmts_isolated(
         inout ev ComptimeEvaluator,
         is_ct_fn Bool,
         mref IndexedDecl,
@@ -334,7 +400,7 @@ impl ComptimeExpander {
             ev.generic_type_params = []
             ev.in_wrapping = false
         }
-        let bf = ev.eval_stmts(stmts, menv)
+        let bf = ev.eval_stmts(stmts, menv, 0)
         ev.active_macro_hyg_id = prev_hyg
         ev.active_macro_avoid = prev_avoid
         if is_ct_fn {
@@ -351,7 +417,7 @@ impl ComptimeExpander {
 
     /// Evaluates a top-level item-producing `comptime fn` or `macro` body with hygiene state AND
     /// (for `comptime fn`) defining-module scope isolation and cleared caller `runtime_locals` (`#19`).
-    pub pure fn extract_macro_decls_isolated(
+    pure fn extract_macro_decls_isolated(
         inout ev ComptimeEvaluator,
         is_ct_fn Bool,
         mref IndexedDecl,

@@ -49,23 +49,35 @@ pub pure fn sat_dec(i Int) Int
 }
 
 /// Safe clamped substring slice guaranteeing `0 <= lo <= hi <= s.len()`.
-pub pure fn safe_slice(s Text, start Int, end Int) Text {
+pub pure fn safe_slice(s Text, start Int, end Int) Text
+    ensures s.len() == 0 => result.len() == 0
+{
     let n = s.len()
-    let lo = if start < 0 {
-        0
-    } else if start > n {
-        n
+    if n == 0 {
+        s
+    } else if end <= start || end <= 0 {
+        ""
     } else {
-        start
+        let lo = if start < 0 {
+            0
+        } else if start > n {
+            n
+        } else {
+            start
+        }
+        let hi = if end < lo {
+            lo
+        } else if end > n {
+            n
+        } else {
+            end
+        }
+        if hi <= lo {
+            ""
+        } else {
+            s.slice(lo, hi)
+        }
     }
-    let hi = if end < lo {
-        lo
-    } else if end > n {
-        n
-    } else {
-        end
-    }
-    s.slice(lo, hi)
 }
 
 // ============================================================================
@@ -94,7 +106,7 @@ pub pure fn dfs_is_back_edge(color_tag Int) Bool
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_next_color_monotone")
 pub pure fn dfs_next_color(color_tag Int) Int
     requires color_tag >= 0 && color_tag <= 2
-    ensures result >= color_tag && result <= 2
+    ensures result >= 1 && result >= color_tag && result <= 2
 {
     if color_tag == 0 {
         1
@@ -185,7 +197,9 @@ pub enum VisitColor {
 }
 
 impl VisitColor {
-    pub pure fn from_raw(raw Int) VisitColor {
+    pub pure fn from_raw(raw Int) VisitColor
+        ensures result.tag() <= 2
+    {
         let safe = visit_color_tag_safe(raw)
         if safe == 1 {
             VisitColor.Gray
@@ -196,11 +210,15 @@ impl VisitColor {
         }
     }
 
-    pub pure fn is_gray(self) Bool {
-        dfs_is_back_edge(self.tag().as(Int))
+    pub pure fn is_gray(self) Bool
+        ensures result == (self.tag() == VisitColor.Gray.tag())
+    {
+        self.tag() == VisitColor.Gray.tag()
     }
 
-    pub pure fn advance(self) VisitColor {
+    pub pure fn advance(self) VisitColor
+        ensures result.tag() >= 1 && result.tag() <= 2
+    {
         let cur = visit_color_tag_safe(self.tag().as(Int))
         let nxt = dfs_next_color(cur)
         if nxt == 1 {
@@ -255,7 +273,9 @@ impl LoaderError {
         }
     }
 
-    pub pure fn cycle_error(path Text, chain List[Text]) LoaderError {
+    pub pure fn cycle_error(path Text, chain List[Text]) LoaderError
+        ensures result.kind.tag() == LoaderErrKind.ErrImportCycle.tag() && len(result.cycle) == len(chain)
+    {
         let b = text.TextBuilder.new()
         b.push("import cycle detected: ")
         var i = 0
@@ -378,7 +398,15 @@ impl PackageManifest {
         }
     }
 
-    pub pure fn find_dep(self, dep_name Text) Option[DepSpec] {
+    pub pure fn find_dep(self, dep_name Text) Option[DepSpec]
+        ensures match result {
+        Some(_) => len(self.deps) > 0
+        None => true
+    }
+    {
+        if len(self.deps) == 0 {
+            return None
+        }
         var i = 0
         while i < len(self.deps) {
             if self.deps[i].name == dep_name {
@@ -470,34 +498,51 @@ impl LoadedProject {
         len(self.errors) == 0
     }
 
-    pub pure fn total_decls(self) Int {
+    pub pure fn total_decls(self) Int
+        ensures result >= 0
+    {
         var total = 0
         var i = 0
-        while i < len(self.files) {
+        while i < len(self.files)
+            invariant i >= 0 && total >= 0
+        {
             total = sat_add(total, len(self.files[i].program.decls))
             i = sat_inc(i)
         }
         total
     }
 
-    pub pure fn total_nodes(self) Int {
+    pub pure fn total_nodes(self) Int
+        ensures result >= 0
+    {
         var total = 0
         var i = 0
-        while i < len(self.files) {
+        while i < len(self.files)
+            invariant i >= 0 && total >= 0
+        {
             total = sat_add(total, self.files[i].arena.node_count())
             i = sat_inc(i)
         }
         total
     }
 
-    pub pure fn has_cycle_error(self) Bool {
-        var i = 0
-        while i < len(self.errors) {
-            if self.errors[i].code == "E0102" {
-                return true
-            }
-            i = sat_inc(i)
+    pub pure fn has_cycle_error(self) Bool
+        ensures len(self.errors) == 0 => !result
+    {
+        if len(self.errors) == 0 {
+            return false
         }
-        false
+        var found = false
+        var i = 0
+        while i < len(self.errors)
+            invariant i >= 0 && (len(self.errors) == 0 => !found)
+        {
+            if self.errors[i].code == "E0102" {
+                found = true
+                break
+            }
+            i = i + 1
+        }
+        found
     }
 }

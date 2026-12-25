@@ -9,7 +9,7 @@ import taut_compiler.syntax
 impl TypeTable {
     /// Exact exhaustive check returning `true` iff `tid` may represent an IEEE-754 float value
     /// (including `TyFloat`, `TyFloat32`, float-backed `TyDistinct`, or unresolved `TyUnknown`/`TyError`).
-    pub pure fn sem_ty_may_be_float(self, tid SemTypeId, depth Int) Bool {
+    pure fn sem_ty_may_be_float(self, tid SemTypeId, depth Int) Bool {
         if depth > 4 || tid.raw() <= 0 {
             return true
         }
@@ -45,7 +45,7 @@ pub record L0MethodDeclIndex {
 }
 
 impl L0MethodDeclIndex {
-    pub pure fn empty() L0MethodDeclIndex {
+    pure fn empty() L0MethodDeclIndex {
         L0MethodDeclIndex {
             indexed = false
             by_name = StrIndex.new()
@@ -72,7 +72,7 @@ impl L0MethodDeclIndex {
         }
     }
 
-    pub pure fn build(arena syntax.AstArena, pure_bool_decls List[Int]) L0MethodDeclIndex {
+    pure fn build(arena syntax.AstArena, pure_bool_decls List[Int]) L0MethodDeclIndex {
         var out = L0MethodDeclIndex {
             indexed = true
             by_name = StrIndex.with_capacity(len(arena.decls))
@@ -153,7 +153,7 @@ impl L0MethodDeclIndex {
         out
     }
 
-    pub pure fn decl_indices_for_name(self, name Text) List[Int] {
+    pure fn decl_indices_for_name(self, name Text) List[Int] {
         let b = self.by_name.get(name)
         if b >= 0 && b < len(self.buckets) {
             return self.buckets[b]
@@ -161,7 +161,7 @@ impl L0MethodDeclIndex {
         []
     }
 
-    pub pure fn find_const_expr(self, name Text) syntax.ExprId {
+    pure fn find_const_expr(self, name Text) syntax.ExprId {
         let ci = self.const_expr_idx.get(name)
         if ci >= 0 && ci < len(self.const_exprs) {
             return self.const_exprs[ci]
@@ -172,7 +172,7 @@ impl L0MethodDeclIndex {
 
 impl L0Verifier {
     /// Returns `true` iff expression `eid` may evaluate to an IEEE-754 float (fail-closed `true` on unknown HIR type).
-    pub pure fn expr_may_be_float(self, eid syntax.ExprId, types TypeTable) Bool {
+    pure fn expr_may_be_float(self, eid syntax.ExprId, types TypeTable) Bool {
         let raw = eid.raw()
         if raw <= 0 || raw >= len(self.hir_expr_tys) {
             return true
@@ -184,7 +184,7 @@ impl L0Verifier {
         types.sem_ty_may_be_float(tid, 0)
     }
 
-    pub pure fn mark_verified_ensures(inout self, qn Text) {
+    pure fn mark_verified_ensures(inout self, qn Text) {
         if qn.is_empty() || self.has_verified_ensures(qn) {
             return
         }
@@ -196,7 +196,7 @@ impl L0Verifier {
         self.verified_ensures_idx.insert_if_absent(qn, idx)
     }
 
-    pub pure fn has_verified_ensures(self, qn Text) Bool {
+    pure fn has_verified_ensures(self, qn Text) Bool {
         if len(self.verified_ensures_fns) == 0 {
             return false
         }
@@ -206,7 +206,7 @@ impl L0Verifier {
         list_has_text(self.verified_ensures_fns, qn)
     }
 
-    pub pure fn mark_failed_ensures(inout self, qn Text) {
+    pure fn mark_failed_ensures(inout self, qn Text) {
         if qn.is_empty() || self.has_failed_ensures(qn) {
             return
         }
@@ -218,7 +218,7 @@ impl L0Verifier {
         self.failed_ensures_idx.insert_if_absent(qn, idx)
     }
 
-    pub pure fn has_failed_ensures(self, qn Text) Bool {
+    pure fn has_failed_ensures(self, qn Text) Bool {
         if len(self.failed_ensures_fns) == 0 {
             return false
         }
@@ -229,7 +229,7 @@ impl L0Verifier {
     }
 
     /// O(1) indexed lookup for `is_std_import_alias` (falling back to linear scan when unindexed).
-    pub pure fn is_std_import_alias_fast(self, arena syntax.AstArena, alias_name Text) Bool {
+    pure fn is_std_import_alias_fast(self, arena syntax.AstArena, alias_name Text) Bool {
         if alias_name.is_empty() {
             return false
         }
@@ -240,7 +240,7 @@ impl L0Verifier {
     }
 
     /// O(1) indexed lookup for `DkFn` / `DkImpl` method / `DkExtern` declarations matching `fname` or `owner.method`.
-    pub pure fn find_fn_or_extern_decl_fast(self, arena syntax.AstArena, fname Text) Option[syntax.DeclNode] {
+    pure fn find_fn_or_extern_decl_fast(self, arena syntax.AstArena, fname Text) Option[syntax.DeclNode] {
         if !self.method_decl_idx.indexed {
             return L0Verifier.find_fn_or_extern_decl(arena, fname)
         }
@@ -252,7 +252,7 @@ impl L0Verifier {
     }
 
     /// Returns the unique `arena.decls` index of a `DkFn` named `name`, or `-1` if 0 or >1 match.
-    pub pure fn find_unique_fn_decl_idx(self, arena syntax.AstArena, name Text) Int {
+    pure fn find_unique_fn_decl_idx(self, arena syntax.AstArena, name Text) Int {
         var match_cnt = 0
         var matched_idx = -1
         if self.method_decl_idx.indexed {
@@ -283,7 +283,7 @@ impl L0Verifier {
 }
 
 /// O(1) indexed lookup for a non-generic `DkTypeAlias` target type (`None` for generic aliases).
-pub pure fn find_non_generic_type_alias_target(
+pure fn find_non_generic_type_alias_target(
     arena syntax.AstArena,
     types TypeTable,
     name Text
@@ -309,7 +309,7 @@ pub pure fn find_non_generic_type_alias_target(
 }
 
 /// O(1) indexed `resolve_fn_type_param_inouts` using `TypeTable.type_alias_idx` when available.
-pub pure fn resolve_fn_type_param_inouts_indexed(
+pure fn resolve_fn_type_param_inouts_indexed(
     arena syntax.AstArena,
     tid syntax.TypeId,
     types TypeTable,
@@ -340,7 +340,7 @@ pub pure fn resolve_fn_type_param_inouts_indexed(
 }
 
 /// O(1) indexed `bitfield_record_repr_name` using `TypeTable.find_record_decl_idx` when available.
-pub pure fn bitfield_record_repr_name_indexed(arena syntax.AstArena, types TypeTable, rec_name Text) Text {
+pure fn bitfield_record_repr_name_indexed(arena syntax.AstArena, types TypeTable, rec_name Text) Text {
     if rec_name.is_empty() {
         return ""
     }
@@ -464,19 +464,22 @@ pure fn merge_text_list_fast(a List[Text], b List[Text]) List[Text] {
     merge_mutated_vars(a, b)
 }
 
-/// Zero-allocation test: true iff `key` is strictly nested under `target` (`target.*` or `target[...]`).
-pub pure fn env_key_is_strict_under(key Text, target Text) Bool {
+/// Zero-allocation test: true iff `key` is strictly nested under `target` (`target.*` or `target[...]`)
+/// or indexes a container by `target` (`arr[target]`, `arr[target.*]`, `arr[target[...]]`).
+pure fn env_key_is_strict_under(key Text, target Text) Bool {
     let klen = key.len()
     let tlen = target.len()
-    if klen <= tlen {
-        return false
+    if klen > tlen {
+        let ch = key.byte_at(tlen)
+        if (ch == b'.' || ch == b'[') && key.starts_with(target) {
+            return true
+        }
     }
-    let ch = key.byte_at(tlen)
-    (ch == b'.' || ch == b'[') && key.starts_with(target)
+    env_key_depends_on_index(key, target)
 }
 
 /// Zero-allocation test: true iff `key` is strictly dotted under `target` (`target.*`).
-pub pure fn env_key_is_dotted_under(key Text, target Text) Bool {
+pure fn env_key_is_dotted_under(key Text, target Text) Bool {
     let klen = key.len()
     let tlen = target.len()
     if klen <= tlen {
@@ -522,7 +525,7 @@ pure fn eqlen_token_mentions_any_root(tok Text, names List[Text]) Bool {
 }
 
 /// Zero-allocation single-root test for `#eqlen:<k1>:<k2>` witness tokens.
-pub pure fn eqlen_token_mentions_root(tok Text, root Text) Bool {
+pure fn eqlen_token_mentions_root(tok Text, root Text) Bool {
     let (ok, k1, k2) = split_eqlen_token(tok)
     if !ok {
         return false
@@ -533,7 +536,7 @@ pub pure fn eqlen_token_mentions_root(tok Text, root Text) Bool {
 impl L0ConstTable {
     /// Indexes unoverridden nominal `type` names once per program for O(1) `allows_nominal_from_identity`
     /// and O(1) shadowing checks inside `L0Env` invalidation (zero per-env list copying/scanning!).
-    pub pure fn populate_nominal_from(inout self, nominal_names List[Text]) {
+    pure fn populate_nominal_from(inout self, nominal_names List[Text]) {
         self.nominal_from_idx = StrIndex.with_capacity(len(nominal_names))
         var i = 0
         while i < len(nominal_names) {
@@ -546,7 +549,7 @@ impl L0ConstTable {
 
 impl L0Env {
     /// Marks `target` shadowed in `self.ext.shadowed_nominal_from` ONLY if `target` is a known nominal type.
-    pub pure fn record_nominal_shadow_if_needed(inout self, target Text) {
+    pure fn record_nominal_shadow_if_needed(inout self, target Text) {
         if self.consts.nominal_from_loaded && self.consts.nominal_from_idx.get(target) >= 0 {
             if !list_has_text(self.ext.shadowed_nominal_from, target) {
                 self.ext.shadowed_nominal_from.push(target)
@@ -555,7 +558,7 @@ impl L0Env {
     }
 
     /// Core mutation marker with optional `clear_ext` (coalesced inside `commit_block_scope` to avoid double scrubs).
-    pub pure fn mark_mutated_core(inout self, name Text, clear_ext Bool) {
+    pure fn mark_mutated_core(inout self, name Text, clear_ext Bool) {
         if !self.is_mutated(name) {
             self.mutated_vars.push(name)
         }
@@ -604,7 +607,7 @@ impl L0Env {
     }
 
     /// Fast direct check: true iff `self.rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
-    pub pure fn has_direct_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
+    pure fn has_direct_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
         var i = 0
         while i < len(self.rel_le) {
             let r = self.rel_le[i]
@@ -617,7 +620,7 @@ impl L0Env {
     }
 
     /// Fast direct check: true iff `self.ext.local_rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
-    pub pure fn has_local_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
+    pure fn has_local_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
         var i = 0
         while i < len(self.ext.local_rel_le) {
             let r = self.ext.local_rel_le[i]
@@ -630,7 +633,7 @@ impl L0Env {
     }
 
     /// Resets strictly nested lengths under `base` (`base[...]` / `base.*`) while keeping `len(base)` intact.
-    pub pure fn reset_strict_nested_len_under(inout self, base Text) {
+    pure fn reset_strict_nested_len_under(inout self, base Text) {
         var i = 0
         while i < len(self.len_map) {
             let nm = self.len_map[i].name
@@ -643,7 +646,7 @@ impl L0Env {
 
     /// Removes `lt_len`/`le_len`/`eq_len` bounds strictly nested under `base` (`base[...]` / `base.*`)
     /// while leaving `base`'s own length relations intact.
-    pub pure fn clear_strict_nested_len_bounds(inout self, base Text) {
+    pure fn clear_strict_nested_len_bounds(inout self, base Text) {
         if len(self.lt_len) > 0 {
             var n_lt List[SymLenBound] = []
             var i = 0
@@ -685,5 +688,208 @@ impl L0Env {
             self.eq_len = n_eq
         }
         self.ext.clear_for_key(base, false, false, true)
+    }
+}
+
+/// Zero-allocation check: true iff `key` contains a bracketed index referencing `target` (`src[pos]`, `a[s.pos]`).
+pure fn env_key_depends_on_index(key Text, target Text) Bool {
+    let tlen = target.len()
+    let klen = key.len()
+    if tlen == 0 || target.byte_at(0) == b'#' || klen < tlen + 2 {
+        return false
+    }
+    var i = 0
+    while i < klen {
+        if key.byte_at(i) == b'[' {
+            let start = v_inc(i)
+            let end_p = start + tlen
+            if end_p < klen {
+                let term = key.byte_at(end_p)
+                if term.match(b']' | b'.' | b'[') {
+                    var j = 0
+                    var eq = true
+                    while j < tlen && start + j < klen {
+                        if key.byte_at(start + j) != target.byte_at(j) {
+                            eq = false
+                            break
+                        }
+                        j = v_inc(j)
+                    }
+                    if eq {
+                        return true
+                    }
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Sound path-sensitive join for `defer` queues:
+/// - Common prefix entries keep `conditional = a.conditional || b.conditional`.
+/// - Branch-only entries are marked `conditional = true` so they NEVER overwrite sibling paths
+///   while still participating in exit joins and diagnostic verification.
+pure fn merge_defer_entries(a List[DeferEntry], b List[DeferEntry]) List[DeferEntry] {
+    if len(a) == 0 && len(b) == 0 {
+        return []
+    }
+    var out List[DeferEntry] = []
+    var k = 0
+    while k < len(a) && k < len(b) && a[k].stmt.raw() == b[k].stmt.raw() {
+        out.push(DeferEntry { stmt = a[k].stmt, conditional = a[k].conditional || b[k].conditional })
+        k = v_inc(k)
+    }
+    var ai = k
+    while ai < len(a) {
+        let sid = a[ai].stmt
+        var dup = false
+        var oi = 0
+        while oi < len(out) {
+            if out[oi].stmt.raw() == sid.raw() { dup = true }
+            oi = v_inc(oi)
+        }
+        if !dup {
+            out.push(DeferEntry { stmt = sid, conditional = true })
+        }
+        ai = v_inc(ai)
+    }
+    var bi = k
+    while bi < len(b) {
+        let sid = b[bi].stmt
+        var dup = false
+        var oi = 0
+        while oi < len(out) {
+            if out[oi].stmt.raw() == sid.raw() { dup = true }
+            oi = v_inc(oi)
+        }
+        if !dup {
+            out.push(DeferEntry { stmt = sid, conditional = true })
+        }
+        bi = v_inc(bi)
+    }
+    out
+}
+
+pure fn intersect_text_lists(a List[Text], b List[Text]) List[Text] {
+    if len(a) == 0 || len(b) == 0 {
+        return []
+    }
+    var out List[Text] = []
+    var i = 0
+    while i < len(a) {
+        let s = a[i]
+        if list_has_text(b, s) && !list_has_text(out, s) {
+            out.push(s)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+impl L0Verifier {
+    pure fn callee_defers_checks(self, qname Text) Bool {
+        match self.find_private_summary(qname) {
+            Some(ps) => ps.defers_preconds_to_callers()
+            None => false
+        }
+    }
+
+    pure fn is_shadowed_callee(self, name Text, env L0Env) Bool {
+        list_has_text(self.active_all_params, name) || env.has_binding(name)
+    }
+
+    pure fn check_and_seed_let_ag(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        iv Interval,
+        pre_bind_env L0Env,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        // Copy dotted fields on `let b = a` / `var b = a` for MVS value independence and block broken-record laundering.
+        if st.expr.is_some() {
+            self.check_escaped_record_wheres(arena, st.expr, pre_bind_env, types, st.span)
+            match arena_get_expr(arena, st.expr) {
+                Some(ie) => if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text != st.name {
+                    let spfx = ie.text ++ "."
+                    var bi = 0
+                    while bi < len(pre_bind_env.bindings) {
+                        if pre_bind_env.bindings[bi].name.starts_with(spfx) {
+                            env.set(
+                                st.name ++ "." ++ text_tail_from(pre_bind_env.bindings[bi].name, spfx.len()),
+                                pre_bind_env.bindings[bi].iv
+                            )
+                        }
+                        bi = v_inc(bi)
+                    }
+                }
+                None => {}
+            }
+            self.active_bool_implies = []
+            self.seed_let_bool_match_and_callee_facts(arena, st.name, st.expr, pre_bind_env, env, types)
+        }
+        let raw_h = if st.ty.is_some() { self.ast_type_head_name(arena, st.ty) } else { "" }
+        let ann_el = if st.ty.is_some() { self.ast_type_first_arg_name(arena, st.ty) } else { "" }
+        if raw_h.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
+            self.set_active_var_ty(st.name, raw_h)
+            if !ann_el.is_empty() {
+                self.set_active_var_elem(st.name, ann_el)
+            }
+        }
+        self.bind_let_float_facts(arena, st.name, st.ty, st.expr, pre_bind_env, env, types, st.span)
+        if !st.ty.is_some() { return }
+        if raw_h == "List" && st.expr.is_some() {
+            self.check_list_init_ag(arena, st.ty, st.expr, pre_bind_env, types, st.span)
+        }
+        let oblig = ag_oblig_for_ast_type(arena, st.ty, types, self.ptr_width_bits, 0)
+        if oblig.has_any() {
+            let lbl = "binding `" ++ st.name ++ "` type `" ++ oblig.display_name ++ "`"
+            if self.check_ag_value_against_oblig(arena, st.name, st.expr, iv, oblig, pre_bind_env, types, lbl, st.span)
+                && oblig.need_nonzero {
+                env.add_ne_const(st.name, 0)
+            }
+        }
+    }
+
+    pure fn check_return_ag_boundary(
+        inout self,
+        arena syntax.AstArena,
+        fn_name Text,
+        ret_ty_name Text,
+        ret_bounds Interval,
+        actual_iv Interval,
+        ret_eid syntax.ExprId,
+        ret_env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if !ret_bounds.is_top() {
+            self.check_return_refinement(arena, fn_name, ret_ty_name, ret_bounds, actual_iv, ret_eid, ret_env, sp)
+        }
+        let oblig = ag_oblig_for_ast_type(arena, self.active_ret_ast_ty, types, self.ptr_width_bits, 0)
+        if oblig.has_any() {
+            let already_same = !ret_bounds.is_top() && !oblig.need_nonzero && !oblig.where_expr.is_some()
+                && oblig.has_bounds && !oblig.bounds.empty
+                && oblig.bounds.lo == ret_bounds.lo && oblig.bounds.hi == ret_bounds.hi
+            if !already_same {
+                let lbl = "return value of `" ++ fn_name ++ "` (`" ++ oblig.display_name ++ "`)"
+                discard self.check_ag_value_against_oblig(
+                    arena,
+                    "result",
+                    ret_eid,
+                    actual_iv,
+                    oblig,
+                    ret_env,
+                    types,
+                    lbl,
+                    sp
+                )
+            }
+        }
+        if ret_eid.is_some() {
+            self.check_escaped_record_wheres(arena, ret_eid, ret_env, types, sp)
+        }
     }
 }

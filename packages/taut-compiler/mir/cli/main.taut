@@ -32,7 +32,7 @@ impl MirCompilerCli {
     }
 
     /// Exercises all 24 pinned syntax + MIR/Perceus/KBC kernels and end-to-end compilation.
-    pub pure fn run_self_test() Result[Text, Text] {
+    pure fn run_self_test() Result[Text, Text] {
         // Syntax pinned kernels (10)
         if syntax.node_id_is_valid(0) || !syntax.node_id_is_valid(1) {
             return Err("syntax node_id_is_valid failed")
@@ -97,33 +97,62 @@ impl MirCompilerCli {
         let sample = "pub fn fib(n Int) Int { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }\npub fn main() Int { fib(10) }\n"
         var m = match mir.AstLowerer.lower_source("self_test", sample) {
             Ok(mm) => mm
-            Err(e) => { return Err("lower_source failed: " ++ e) }
+            Err(e) => {
+                let em = "lower_source failed: " ++ e
+                if em.len() > 0 {
+                    return Err(em)
+                }
+                return Err("lower_source failed")
+            }
         }
         let planner = mir.PerceusPlanner.new()
         match planner.run_module(m) {
             Ok(_) => {}
-            Err(e) => { return Err("PerceusPlanner failed: " ++ e) }
+            Err(e) => {
+                let em = "PerceusPlanner failed: " ++ e
+                if em.len() > 0 {
+                    return Err(em)
+                }
+                return Err("PerceusPlanner failed")
+            }
         }
         let emitter = mir.KbcEmitter.new()
         let kbc = match emitter.emit_module(m) {
             Ok(b) => b
-            Err(e) => { return Err("KbcEmitter failed: " ++ e) }
-        }
-        match mir.KbcEmitter.validate_header(kbc) {
-            Ok(hdr) => {
-                let b = text.TextBuilder.new()
-                b.push("self-test PASS: 24/24 pinned kernels + MIR SSA + Perceus RC + KBC v1 (")
-                b.push_int(len(kbc))
-                b.push(" bytes, fns=")
-                b.push_int(hdr.fn_count)
-                b.push(")")
-                Ok(b.finish())
+            Err(e) => {
+                let em = "KbcEmitter failed: " ++ e
+                if em.len() > 0 {
+                    return Err(em)
+                }
+                return Err("KbcEmitter failed")
             }
-            Err(e) => Err("header validation failed: " ++ e)
         }
+        let hdr = match mir.KbcEmitter.validate_header(kbc) {
+            Ok(h) => h
+            Err(e) => {
+                let em = "header validation failed: " ++ e
+                if em.len() > 0 {
+                    return Err(em)
+                }
+                return Err("header validation failed")
+            }
+        }
+        let b = text.TextBuilder.new()
+        b.push("self-test PASS: 24/24 pinned kernels + MIR SSA + Perceus RC + KBC v1 (")
+        b.push_int(len(kbc))
+        b.push(" bytes, fns=")
+        b.push_int(hdr.fn_count)
+        b.push(")")
+        let msg = b.finish()
+        if msg.len() > 0 {
+            return Ok(msg)
+        }
+        Err("empty self-test summary")
     }
 
-    pub fn run(self, argv List[Text]) Int {
+    pub fn run(self, argv List[Text]) Int
+        ensures result == 0 || result == 1
+    {
         if len(argv) <= 1 {
             io.println(MirCompilerCli.usage())
             return 0
@@ -133,10 +162,16 @@ impl MirCompilerCli {
         var out_path = ""
         var dump_mir = false
         var dump_rc = false
+        var expect_out = false
         var i = 1
-        while i < len(argv) {
+        while i < len(argv)
+            invariant i >= 1 && i <= len(argv)
+        {
             let a = argv[i]
-            if a == "--help" || a == "-h" {
+            if expect_out {
+                out_path = a
+                expect_out = false
+            } else if a == "--help" || a == "-h" {
                 io.println(MirCompilerCli.usage())
                 return 0
             } else if a == "--self-test" {
@@ -145,15 +180,14 @@ impl MirCompilerCli {
                 dump_mir = true
             } else if a == "--dump-rc" {
                 dump_rc = true
-            } else if a == "-o" && mir.mir_inc(i) < len(argv) {
-                i = mir.mir_inc(i)
-                out_path = argv[i]
+            } else if a == "-o" {
+                expect_out = true
             } else if cmd.is_empty() && a == "compile" {
                 cmd = "compile"
             } else {
                 in_paths.push(a)
             }
-            i = mir.mir_inc(i)
+            i = i + 1
         }
         if cmd == "self-test" {
             match MirCompilerCli.run_self_test() {
@@ -173,7 +207,9 @@ impl MirCompilerCli {
         }
         var sources List[Text] = []
         var pi2 = 0
-        while pi2 < len(in_paths) {
+        while pi2 < len(in_paths)
+            invariant pi2 >= 0 && pi2 <= len(in_paths)
+        {
             let p = in_paths[pi2]
             match fs.read(p) {
                 Ok(s) => { sources.push(s) }
@@ -214,7 +250,9 @@ impl MirCompilerCli {
         }
         if dump_rc {
             var pi = 0
-            while pi < len(plans) {
+            while pi < len(plans)
+                invariant pi >= 0 && pi <= len(plans)
+            {
                 io.println(plans[pi].dump())
                 pi = mir.mir_inc(pi)
             }

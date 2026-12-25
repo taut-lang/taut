@@ -39,7 +39,7 @@ impl Hygienizer {
         }
     }
 
-    pub pure fn new_with_avoid(hyg_id HygieneId, params List[Text], avoid List[Text]) Hygienizer {
+    pure fn new_with_avoid(hyg_id HygieneId, params List[Text], avoid List[Text]) Hygienizer {
         Hygienizer {
             hyg_id = hyg_id
             params = params
@@ -79,9 +79,12 @@ impl Hygienizer {
             return name
         }
         var fresh = "__hyg_" ++ text.from_int(self.hyg_id.raw()) ++ "_" ++ name
-        while self.is_avoided(fresh) {
+        let max_tries = ct_step_inc(len(self.avoid_names))
+        var tries = 0
+        while tries < max_tries && self.is_avoided(fresh) {
             self.salt = ct_step_inc(self.salt)
             fresh = "__hyg_" ++ text.from_int(self.hyg_id.raw()) ++ "_" ++ text.from_int(self.salt) ++ "_" ++ name
+            tries = ct_step_inc(tries)
         }
         self.avoid_names.push(fresh)
         self.renames.push(NameRename { from_name = name, to_name = fresh })
@@ -100,7 +103,7 @@ impl Hygienizer {
 
     /// Collects all identifier & binder names occurring in a module's AST so hygienic renames
     /// NEVER collide with caller-spelled names like `let __hyg_1_z = 7` (P0-4 Case 7).
-    pub pure fn collect_names_decls(arena syntax.AstArena, decls List[syntax.DeclId], inout out List[Text], depth Int) {
+    pure fn collect_names_decls(arena syntax.AstArena, decls List[syntax.DeclId], inout out List[Text], depth Int) {
         if depth > MAX_AST_DEPTH {
             return
         }
@@ -128,7 +131,7 @@ impl Hygienizer {
         }
     }
 
-    pub pure fn collect_names_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout out List[Text], depth Int) {
+    pure fn collect_names_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout out List[Text], depth Int) {
         if depth > MAX_AST_DEPTH {
             return
         }
@@ -152,7 +155,7 @@ impl Hygienizer {
         }
     }
 
-    pub pure fn collect_names_expr(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
+    pure fn collect_names_expr(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -181,7 +184,7 @@ impl Hygienizer {
         }
     }
 
-    pub pure fn hygienize_pat(inout self, inout arena syntax.AstArena, pid syntax.PatId, depth Int) {
+    pure fn hygienize_pat(inout self, inout arena syntax.AstArena, pid syntax.PatId, depth Int) {
         if !pid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -268,7 +271,7 @@ impl Hygienizer {
     /// Hygienizes a macro-generated declaration's contracts (`requires`/`ensures`/`where`), field/variant/param
     /// splices (`comptime_expr`, `pred`, `def_expr`, `attrs`), body, initializer expr, and nested methods
     /// BEFORE caller `unquote(...)` substitution (R5-4, R6-5).
-    pub pure fn hygienize_decl(inout self, inout arena syntax.AstArena, did syntax.DeclId, depth Int) {
+    pure fn hygienize_decl(inout self, inout arena syntax.AstArena, did syntax.DeclId, depth Int) {
         if !did.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -325,7 +328,7 @@ impl Hygienizer {
         }
     }
 
-    pub pure fn hygienize_stmts(inout self, inout arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) {
+    pure fn hygienize_stmts(inout self, inout arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) {
         let saved_len = len(self.renames)
         var i = 0
         while i < len(stmts) {
@@ -335,7 +338,7 @@ impl Hygienizer {
         self.restore_renames(saved_len)
     }
 
-    pub pure fn hygienize_stmt(inout self, inout arena syntax.AstArena, sid syntax.StmtId, depth Int) {
+    pure fn hygienize_stmt(inout self, inout arena syntax.AstArena, sid syntax.StmtId, depth Int) {
         if !sid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -427,7 +430,7 @@ impl Hygienizer {
         }
     }
 
-    pub pure fn hygienize_expr(inout self, inout arena syntax.AstArena, eid syntax.ExprId, depth Int) {
+    pure fn hygienize_expr(inout self, inout arena syntax.AstArena, eid syntax.ExprId, depth Int) {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -615,7 +618,7 @@ impl Hygienizer {
 
     /// Returns true if a macro body uses procedural `quote`/`comptime`/`unquote` constructs
     /// (as opposed to an AST-template hygienic macro like `macro add_double(x) { let tmp = x * 2; tmp + 1 }`).
-    pub pure fn stmts_have_quote_or_comptime(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    pure fn stmts_have_quote_or_comptime(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
         if depth > MAX_AST_DEPTH {
             return false
         }
@@ -639,7 +642,7 @@ impl Hygienizer {
         false
     }
 
-    pub pure fn expr_has_quote_or_comptime(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    pure fn expr_has_quote_or_comptime(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
         if !eid.is_some() || depth > MAX_AST_DEPTH {
             return false
         }
@@ -682,7 +685,7 @@ impl Hygienizer {
     }
 
     /// Substitutes macro parameter identifiers with cloned call-site argument ASTs across statements.
-    pub pure fn subst_params_stmts(
+    pure fn subst_params_stmts(
         inout arena syntax.AstArena,
         stmts List[syntax.StmtId],
         pnames List[Text],
@@ -717,7 +720,7 @@ impl Hygienizer {
     }
 
     /// Substitutes macro parameter identifiers with cloned call-site argument ASTs inside an expression.
-    pub pure fn subst_params_expr(
+    pure fn subst_params_expr(
         inout arena syntax.AstArena,
         eid syntax.ExprId,
         pnames List[Text],

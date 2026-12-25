@@ -92,7 +92,7 @@ impl LinExpr {
         }
     }
 
-    pub pure fn mentions(self, target Text) Bool {
+    pure fn mentions(self, target Text) Bool {
         var i = 0
         while i < len(self.terms) {
             if self.terms[i].name == target {
@@ -105,7 +105,7 @@ impl LinExpr {
 
     /// True iff any term references `target` or a nested path beneath `target` (`target.*` / `target[...]`).
     /// Never matches `"old(...)"` entry-state snapshots when `target` is a live variable/field key.
-    pub pure fn mentions_or_under(self, target Text) Bool {
+    pure fn mentions_or_under(self, target Text) Bool {
         var i = 0
         while i < len(self.terms) {
             if env_key_is_or_under(self.terms[i].name, target) {
@@ -117,7 +117,7 @@ impl LinExpr {
     }
 
     /// True iff any term overlaps bidirectionally with `target` (`a` overlaps `a[0]` and vice versa).
-    pub pure fn mentions_overlapping(self, target Text) Bool {
+    pure fn mentions_overlapping(self, target Text) Bool {
         var i = 0
         while i < len(self.terms) {
             if env_key_overlaps(self.terms[i].name, target) {
@@ -128,7 +128,7 @@ impl LinExpr {
         false
     }
 
-    pub pure fn mentions_any(self, names List[Text]) Bool {
+    pure fn mentions_any(self, names List[Text]) Bool {
         var i = 0
         while i < len(names) {
             if self.mentions(names[i]) {
@@ -139,28 +139,23 @@ impl LinExpr {
         false
     }
 
-    pub pure fn neg(self) Option[LinExpr] {
-        let nc = match v_checked_sub(0, self.const_val) {
-            Some(v) => v
-            None => { return None }
-        }
+    pure fn neg(self) Option[LinExpr] {
+        if self.const_val <= VERIFY_I64_MIN { return None }
+        let nc = wrapping { 0 - self.const_val }
         var ts List[LinTerm] = []
         var i = 0
         while i < len(self.terms) {
             let t = self.terms[i]
-            let ncoeff = match v_checked_sub(0, t.coeff) {
-                Some(v) => v
+            match v_checked_sub(0, t.coeff) {
+                Some(ncoeff) => if ncoeff != 0 { ts.push(LinTerm { name = t.name, coeff = ncoeff }) }
                 None => { return None }
-            }
-            if ncoeff != 0 {
-                ts.push(LinTerm { name = t.name, coeff = ncoeff })
             }
             i = v_inc(i)
         }
         Some(LinExpr { const_val = nc, terms = ts })
     }
 
-    pub pure fn scale(self, factor Int) Option[LinExpr] {
+    pure fn scale(self, factor Int) Option[LinExpr] {
         if factor == 0 {
             return Some(LinExpr.constant(0))
         }
@@ -184,7 +179,7 @@ impl LinExpr {
         Some(LinExpr { const_val = nc, terms = ts })
     }
 
-    pub pure fn add(self, other LinExpr) Option[LinExpr] {
+    pure fn add(self, other LinExpr) Option[LinExpr] {
         let nc = match v_checked_add(self.const_val, other.const_val) {
             Some(v) => v
             None => { return None }
@@ -228,14 +223,14 @@ impl LinExpr {
         Some(LinExpr { const_val = nc, terms = clean })
     }
 
-    pub pure fn sub(self, other LinExpr) Option[LinExpr] {
+    pure fn sub(self, other LinExpr) Option[LinExpr] {
         match other.neg() {
             Some(neg_o) => self.add(neg_o)
             None => None
         }
     }
 
-    pub pure fn equals(self, other LinExpr) Bool {
+    pure fn equals(self, other LinExpr) Bool {
         match self.sub(other) {
             Some(d) => d.const_val == 0 && len(d.terms) == 0
             None => false
@@ -244,7 +239,7 @@ impl LinExpr {
 
     /// Simultaneously substitutes every term whose name matches `from_names[k]` with `to_exprs[k]`.
     /// Fails closed (`None`) if any term is unmapped when `require_all` is true, or on coefficient overflow.
-    pub pure fn subst(
+    pure fn subst(
         self,
         from_names List[Text],
         to_exprs List[LinExpr],
@@ -287,7 +282,7 @@ impl LinExpr {
     }
 
     /// Collects unique `"pfield:..."` symbolic variable names referenced by this expression.
-    pub pure fn collect_pfield_terms(self, inout out List[Text]) {
+    pure fn collect_pfield_terms(self, inout out List[Text]) {
         var i = 0
         while i < len(self.terms) {
             let nm = self.terms[i].name
@@ -299,7 +294,7 @@ impl LinExpr {
     }
 
     /// Recognizes `1*lhs + (-1)*rhs + offset` (in either term order).
-    pub pure fn as_diff_pair(self) Option[DiffPair] {
+    pure fn as_diff_pair(self) Option[DiffPair] {
         if len(self.terms) != 2 {
             return None
         }
@@ -315,7 +310,7 @@ impl LinExpr {
     }
 
     /// Soundly over-approximates this affine expression's interval under `env` (fail-closed to Top on overflow).
-    pub pure fn eval_interval(self, env L0Env) Interval {
+    pure fn eval_interval(self, env L0Env) Interval {
         var acc = Interval.point(self.const_val)
         var i = 0
         while i < len(self.terms) {
@@ -339,7 +334,7 @@ impl LinExpr {
     /// returns `+1` iff `self > 0` for all valuations in `env`, `-1` iff `self < 0` for all valuations
     /// in `env`, and `0` if indeterminate (e.g. `2 * qty` with `qty >= 1` returns `+1` even though
     /// `2 * I64_MAX` overflows 64-bit signed arithmetic).
-    pub pure fn eval_math_sign_cmp(self, env L0Env) Int {
+    pure fn eval_math_sign_cmp(self, env L0Env) Int {
         var all_non_neg = self.const_val >= 0
         var has_strict_pos = self.const_val > 0
         var all_non_pos = self.const_val <= 0
@@ -378,7 +373,7 @@ impl LinExpr {
 // 2. `L0Env` Symbolic Linear, Relational Difference & Unreachability Helpers
 // ============================================================================
 
-pub pure fn merge_mutated_vars(a List[Text], b List[Text]) List[Text] {
+pure fn merge_mutated_vars(a List[Text], b List[Text]) List[Text] {
     var out List[Text] = []
     var i = 0
     while i < len(a) {
@@ -397,7 +392,7 @@ pub pure fn merge_mutated_vars(a List[Text], b List[Text]) List[Text] {
     out
 }
 
-pub pure fn merge_sym_lins(
+pure fn merge_sym_lins(
     a List[SymLinBinding],
     b List[SymLinBinding],
     mutated List[Text]
@@ -424,7 +419,7 @@ pub pure fn merge_sym_lins(
     out
 }
 
-pub pure fn merge_rel_bounds(a L0Env, b L0Env, mutated List[Text]) List[RelDiffBound] {
+pure fn merge_rel_bounds(a L0Env, b L0Env, mutated List[Text]) List[RelDiffBound] {
     if len(a.rel_le) == 0 {
         return []
     }
@@ -447,13 +442,13 @@ pub pure fn merge_rel_bounds(a L0Env, b L0Env, mutated List[Text]) List[RelDiffB
 }
 
 impl L0Env {
-    pub pure fn is_mutated(self, name Text) Bool {
+    pure fn is_mutated(self, name Text) Bool {
         list_has_text(self.mutated_vars, name)
     }
 
     /// True iff `fkey` (e.g. `"s.inner.pos"`), its root `base` (`"s"`), or any dotted ancestor
     /// (`"s.inner"`) has been marked mutated in `self.mutated_vars`.
-    pub pure fn is_path_mutated(self, base Text, fkey Text) Bool {
+    pure fn is_path_mutated(self, base Text, fkey Text) Bool {
         if self.is_mutated(base) || self.is_mutated(fkey) {
             return true
         }
@@ -468,11 +463,11 @@ impl L0Env {
         false
     }
 
-    pub pure fn mark_mutated(inout self, name Text) {
+    pure fn mark_mutated(inout self, name Text) {
         self.mark_mutated_core(name, true)
     }
 
-    pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {
+    pure fn set_sym_lin(inout self, name Text, lin LinExpr) {
         if lin.mentions_or_under(name) || lin.mentions_any(self.mutated_vars) {
             return
         }
@@ -487,7 +482,7 @@ impl L0Env {
         self.sym_lin.push(SymLinBinding { name = name, lin = lin })
     }
 
-    pub pure fn clear_sym_lin(inout self, name Text) {
+    pure fn clear_sym_lin(inout self, name Text) {
         if len(self.sym_lin) == 0 {
             return
         }
@@ -502,7 +497,7 @@ impl L0Env {
         self.sym_lin = kept
     }
 
-    pub pure fn get_sym_lin(self, name Text) Option[LinExpr] {
+    pure fn get_sym_lin(self, name Text) Option[LinExpr] {
         var i = len(self.sym_lin)
         while i > 0 {
             let idx = v_dec(i)
@@ -520,7 +515,7 @@ impl L0Env {
         None
     }
 
-    pub pure fn add_rel_le(inout self, lhs Text, rhs Text, max_diff Int) {
+    pure fn add_rel_le(inout self, lhs Text, rhs Text, max_diff Int) {
         if lhs == rhs {
             if max_diff < 0 {
                 self.unreachable = true
@@ -550,7 +545,7 @@ impl L0Env {
     }
 
     /// Returns tightest known upper bound `c` for `lhs - rhs <= c` (direct, reflexive, 1-hop, or interval).
-    pub pure fn best_diff_le(self, lhs Text, rhs Text) Option[Int] {
+    pure fn best_diff_le(self, lhs Text, rhs Text) Option[Int] {
         if lhs == rhs {
             if list_has_text(self.ext.non_int_vars, key_root_ident(lhs)) {
                 return None
@@ -612,7 +607,7 @@ impl L0Env {
     }
 
     /// True iff `env` proves an empty variable domain or contradictory difference pair `a - b <= c1 /\ b - a <= c2` (`c1 + c2 < 0`).
-    pub pure fn is_unreachable(self) Bool {
+    pure fn is_unreachable(self) Bool {
         if self.unreachable {
             return true
         }
@@ -648,7 +643,7 @@ impl L0Env {
 }
 
 /// Extracts relational difference bounds (`lhs - rhs <= k`) from comparison predicates into `env`.
-pub pure fn refine_rel_from_cmp(
+pure fn refine_rel_from_cmp(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
@@ -787,7 +782,7 @@ pub record FieldPathKey {
 }
 
 /// Extracts `FieldPathKey { root, key }` (`"root.f1.f2"`) for arbitrarily nested dotted field chains (`s.inner.pos`).
-pub pure fn extract_field_path_key(arena syntax.AstArena, eid syntax.ExprId) Option[FieldPathKey] {
+pure fn extract_field_path_key(arena syntax.AstArena, eid syntax.ExprId) Option[FieldPathKey] {
     extract_field_path_key_d(arena, eid, 0)
 }
 
@@ -824,7 +819,7 @@ pure fn extract_field_path_key_d(arena syntax.AstArena, eid syntax.ExprId, depth
 /// Converts a pure affine integer expression into `LinExpr` under `env`.
 /// Exhaustive over `ExprKind` (zero `_ =>`); strictly fails closed (`None`) on `wrapping`,
 /// calls, indexing, nonlinear ops, or mutated opaques.
-pub pure fn expr_to_lin(
+pure fn expr_to_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -904,7 +899,7 @@ pub pure fn expr_to_lin(
             } else if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
                 expr_to_lin(arena, en.args[0], env, ret_lin_opt, allow_result, v_inc(depth))
             } else if en.text == "len" && len(en.args) == 0 {
-                container_len_to_lin(arena, eid, env, depth, allow_result)
+                container_len_to_lin(arena, eid, env, v_inc(depth), allow_result)
             } else { None }
         }
         ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
@@ -947,8 +942,8 @@ pub pure fn expr_to_lin(
                                 Some(we) => {
                                     if we.kind.tag() == syntax.ExprKind.ExBinary.tag()
                                         && we.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub)
-                                        && expr_is_proven_i64_in_env(arena, we.lhs, env, 0)
-                                        && expr_is_proven_i64_in_env(arena, we.rhs, env, 0) {
+                                        && expr_is_proven_i64_in_env(arena, we.lhs, env, v_inc(depth))
+                                        && expr_is_proven_i64_in_env(arena, we.rhs, env, v_inc(depth)) {
                                         let la = expr_to_lin(
                                             arena,
                                             we.lhs,
@@ -994,7 +989,7 @@ pub pure fn expr_to_lin(
             }
             None
         }
-        ExCall => container_len_to_lin(arena, eid, env, depth, allow_result)
+        ExCall => container_len_to_lin(arena, eid, env, v_inc(depth), allow_result)
         ExCast => if en.text.match(".as" | ".as!") && !en.flag && en.ty.is_some()
             && en.ty.raw() > 0 && en.ty.raw() <= len(arena.types)
             && arena.types[en.ty.raw() - 1].name.match("Int" | "Int64") {
@@ -1009,7 +1004,7 @@ pub pure fn expr_to_lin(
 
 /// Sound pure structural AST equality over unmutated identifiers, literals, unary, and binary expressions.
 /// Exhaustive over `ExprKind` (zero `_ =>`); rejects calls, indexing, and `wrapping` fail-closed.
-pub pure fn expr_struct_eq_pure(
+pure fn expr_struct_eq_pure(
     arena syntax.AstArena,
     a_id syntax.ExprId,
     b_id syntax.ExprId,
@@ -1060,7 +1055,7 @@ pub pure fn expr_struct_eq_pure(
 }
 
 /// Returns true iff `stmts` contains any `break` statement.
-pub pure fn stmt_list_has_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmt_list_has_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
     if depth > 96 {
         return true
     }
@@ -1114,7 +1109,7 @@ pure fn expr_has_break(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool
 }
 
 /// Collects variable names declared or mutated inside `stmts` (returns `["*"]` on conservative fallback).
-pub pure fn stmt_list_bound_names(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) List[Text] {
+pure fn stmt_list_bound_names(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) List[Text] {
     if depth > 16 {
         return ["*"]
     }
@@ -1164,7 +1159,7 @@ pub pure fn stmt_list_bound_names(arena syntax.AstArena, stmts List[syntax.StmtI
 }
 
 /// Conservative check: returns true if `eid` references any identifier in `names` (or if `names` has `"*"`).
-pub pure fn expr_mentions_any_name(
+pure fn expr_mentions_any_name(
     arena syntax.AstArena,
     eid syntax.ExprId,
     names List[Text],
@@ -1237,7 +1232,7 @@ pure fn pack_target_bit_width(arena syntax.AstArena, tid syntax.TypeId) Int {
 
 /// Validates and extracts all `(lo, hi, mask, val_eid)` fields from `ExPackBits`,
 /// enforcing `0 <= lo <= hi < target_bits` and strict pairwise disjointness (fail-closed `None`).
-pub pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.ExprId) Option[List[PackField]] {
+pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.ExprId) Option[List[PackField]] {
     let pn = match arena_get_expr(arena, pack_eid) {
         Some(n) => n
         None => { return None }
@@ -1310,7 +1305,7 @@ pub pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.Exp
 }
 
 /// Strips lossless integer/unoverridden-nominal-raw wrappers (`x.as(Int)`, `x.as(Int64)`, `x.raw()`).
-pub pure fn unwrap_int_cast_or_raw(
+pure fn unwrap_int_cast_or_raw(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -1351,7 +1346,7 @@ pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool
 }
 
 /// Recognizes `((result[.as(Int)] >> shift) & mask)` or `(result[.as(Int)] & mask)` (`shift = 0`).
-pub pure fn extract_result_bitfield_slice(
+pure fn extract_result_bitfield_slice(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env

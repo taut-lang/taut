@@ -107,7 +107,7 @@ impl CompanionBuildHelper {
     }
 
     /// Appends pre-object linker flags (`--sysroot`, `--linker`).
-    pub pure fn append_pre_obj_link_flags(
+    pure fn append_pre_obj_link_flags(
         inout cc_args List[Text],
         target Text,
         opts CompileOptions
@@ -126,7 +126,7 @@ impl CompanionBuildHelper {
     }
 
     /// Appends post-object linker search paths (`-L<dir>`) and libraries (`-l<lib>`).
-    pub pure fn append_post_obj_link_flags(inout cc_args List[Text], opts CompileOptions) {
+    pure fn append_post_obj_link_flags(inout cc_args List[Text], opts CompileOptions) {
         var di = 0
         while di < len(opts.link_dirs) {
             cc_args.push("-L" ++ opts.link_dirs[di])
@@ -227,12 +227,18 @@ impl PinManifestAuditor {
         var out List[Text] = []
         let n = line.len()
         var i = 0
-        while i < n {
-            while i < n && line.byte_at(i).match(b' ' | b'\t' | b'\r') {
+        while i < n
+            invariant i >= 0
+        {
+            while i < n && line.byte_at(i).match(b' ' | b'\t' | b'\r')
+                invariant i >= 0
+            {
                 i = d_inc(i)
             }
             let st = i
-            while i < n && !line.byte_at(i).match(b' ' | b'\t' | b'\r') {
+            while i < n && !line.byte_at(i).match(b' ' | b'\t' | b'\r')
+                invariant i >= 0
+            {
                 i = d_inc(i)
             }
             if i > st {
@@ -884,7 +890,7 @@ impl CliMultiPathRunner {
     }
 
     /// Filters discovered `@test` function names by `--filter` (substring or `--exact`).
-    pub pure fn filter_test_names(all_tests List[Text], filter_pat Text, exact Bool) List[Text] {
+    pure fn filter_test_names(all_tests List[Text], filter_pat Text, exact Bool) List[Text] {
         if filter_pat.is_empty() {
             return all_tests
         }

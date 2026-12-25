@@ -349,14 +349,14 @@ impl PosMapper {
     }
 
     /// Converts a `syntax.Span` into an LSP `LspRange` (exact UTF-16 start & end).
-    pub pure fn span_to_range(self, sp syntax.Span) LspRange {
+    pure fn span_to_range(self, sp syntax.Span) LspRange {
         let s_pos = self.offset_to_pos(Utf8Off.from(sp.start.raw()))
         let e_pos = self.offset_to_pos(Utf8Off.from(sp.end.raw()))
         LspRange.new(s_pos, e_pos)
     }
 
     /// Returns the full-document LSP range `(0, 0) .. end_pos`.
-    pub pure fn full_range(self) LspRange {
+    pure fn full_range(self) LspRange {
         let end_pos = self.offset_to_pos(Utf8Off.from(self.source.len()))
         LspRange.new(LspPos.new(0, 0), end_pos)
     }
@@ -533,7 +533,7 @@ impl JsonRpcCodec {
     }
 
     /// Builds a JSON-RPC 2.0 success response object.
-    pub pure fn response_ok(id_val json.JsonValue, result json.JsonValue) Text {
+    pure fn response_ok(id_val json.JsonValue, result json.JsonValue) Text {
         var obj = json.JsonValue.object()
         obj.put("jsonrpc", json.JStr("2.0"))
         obj.put("id", id_val)
@@ -542,7 +542,7 @@ impl JsonRpcCodec {
     }
 
     /// Builds a JSON-RPC 2.0 error response object.
-    pub pure fn response_err(id_val json.JsonValue, code Int, message Text) Text {
+    pure fn response_err(id_val json.JsonValue, code Int, message Text) Text {
         var err_obj = json.JsonValue.object()
         err_obj.put("code", json.JInt(code))
         err_obj.put("message", json.JStr(message))

@@ -230,7 +230,7 @@ impl ViewInterfaceLoader {
     /// Synthesizes strictly body-free interface stub declarations (0% library bodies!)
     /// from verified `ViewInterfaceManifest`s so downstream `Resolver` and `L0Verifier`
     /// check types, `requires`, and `ensures` purely from interface metadata.
-    pub pure fn synthesize_body_free_stubs(ifaces List[tv.ViewInterfaceManifest]) Text {
+    pure fn synthesize_body_free_stubs(ifaces List[tv.ViewInterfaceManifest]) Text {
         let b = text.TextBuilder.new()
         var i = 0
         while i < len(ifaces) {

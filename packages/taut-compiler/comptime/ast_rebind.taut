@@ -23,30 +23,33 @@ impl ConstBoundsInfo {
         }
     }
 
-    pub pure fn merge(self, other ConstBoundsInfo) ConstBoundsInfo {
-        var hmin = self.has_min
-        var minv = self.min_val
-        if other.has_min && (!hmin || other.min_val > minv) {
-            hmin = true
-            minv = other.min_val
+    pub pure fn merge(self, other ConstBoundsInfo) ConstBoundsInfo
+        ensures self.has_min => result.has_min
+        ensures other.has_min => result.has_min
+    {
+        let minv = if other.has_min && (!self.has_min || other.min_val > self.min_val) {
+            other.min_val
+        } else {
+            self.min_val
         }
-        var hmax = self.has_max
-        var maxv = self.max_val
-        if other.has_max && (!hmax || other.max_val < maxv) {
-            hmax = true
-            maxv = other.max_val
+        let hmax = self.has_max || other.has_max
+        let maxv = if other.has_max && (!self.has_max || other.max_val < self.max_val) {
+            other.max_val
+        } else {
+            self.max_val
         }
-        ConstBoundsInfo {
-            has_min = hmin
-            min_val = minv
-            has_max = hmax
-            max_val = maxv
+        if self.has_min {
+            ConstBoundsInfo { has_min = true, min_val = minv, has_max = hmax, max_val = maxv }
+        } else if other.has_min {
+            ConstBoundsInfo { has_min = true, min_val = minv, has_max = hmax, max_val = maxv }
+        } else {
+            ConstBoundsInfo { has_min = false, min_val = minv, has_max = hmax, max_val = maxv }
         }
     }
 }
 
 /// Conjoins two predicate AST expressions with `&&`, deep-cloning both operands into `arena`.
-pub pure fn conjoin_pred_exprs(
+pure fn conjoin_pred_exprs(
     inout arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
@@ -71,7 +74,10 @@ pub pure fn conjoin_pred_exprs(
 }
 
 /// Evaluates a constant integer literal expression (including unary `-N`).
-pure fn ct_eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId) Option[Int] {
+pure fn ct_eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+    if depth > MAX_AST_DEPTH {
+        return None
+    }
     if !eid.is_some() {
         return None
     }
@@ -84,7 +90,7 @@ pure fn ct_eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId) Option[
         return Some(parse_int_lit_text(e.text))
     }
     if e.kind.tag() == syntax.ExprKind.ExUnary.tag() && e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-        match ct_eval_const_int_expr(arena, e.lhs) {
+        match ct_eval_const_int_expr(arena, e.lhs, ct_step_inc(depth)) {
             Some(v) => { return Some(wrapping { 0 - v }) }
             None => { return None }
         }
@@ -106,7 +112,7 @@ pure fn is_self_ident_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
 
 /// Extracts inclusive integer constant lower/upper bounds on `self` directly from a typed predicate AST
 /// (e.g. `self >= 0 && self <= 100`, `self > 0`, `1 <= self && self < 10`, `self == 42`).
-pub pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, depth Int) ConstBoundsInfo {
+pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, depth Int) ConstBoundsInfo {
     if !eid.is_some() || depth > MAX_AST_DEPTH {
         return ConstBoundsInfo.empty()
     }
@@ -126,7 +132,7 @@ pub pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, d
     let lhs_self = is_self_ident_expr(arena, e.lhs)
     let rhs_self = is_self_ident_expr(arena, e.rhs)
     if lhs_self {
-        match ct_eval_const_int_expr(arena, e.rhs) {
+        match ct_eval_const_int_expr(arena, e.rhs, 0) {
             Some(c) => {
                 match e.bin_op {
                     BinGe => { return ConstBoundsInfo { has_min = true, min_val = c, has_max = false, max_val = 0 } }
@@ -147,7 +153,7 @@ pub pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, d
             None => {}
         }
     } else if rhs_self {
-        match ct_eval_const_int_expr(arena, e.lhs) {
+        match ct_eval_const_int_expr(arena, e.lhs, 0) {
             Some(c) => {
                 match e.bin_op {
                     BinLe => { return ConstBoundsInfo { has_min = true, min_val = c, has_max = false, max_val = 0 } }
@@ -172,7 +178,7 @@ pub pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, d
 }
 
 /// Parses a `Text` predicate string and runs typed `extract_const_bounds_ast` (single source of truth).
-pub pure fn extract_const_bounds_text(pred Text) ConstBoundsInfo {
+pure fn extract_const_bounds_text(pred Text) ConstBoundsInfo {
     let trimmed = pred.trim()
     if trimmed.is_empty() {
         return ConstBoundsInfo.empty()
@@ -204,7 +210,9 @@ pub record AstRebinder {
 }
 
 impl AstRebinder {
-    pub pure fn new(avoid List[Text], salt_seed Int) AstRebinder {
+    pub pure fn new(avoid List[Text], salt_seed Int) AstRebinder
+        ensures result.salt >= 0
+    {
         AstRebinder {
             avoid_names = avoid
             renames = []
@@ -236,9 +244,12 @@ impl AstRebinder {
     pure fn alloc_fresh_binder(inout self, name Text) Text {
         self.salt = ct_step_inc(self.salt)
         var cand = "__hyg_rb_" ++ text.from_int(self.salt) ++ "_" ++ name
-        while list_contains_name(self.avoid_names, cand) {
+        let max_tries = ct_step_inc(len(self.avoid_names))
+        var tries = 0
+        while tries < max_tries && list_contains_name(self.avoid_names, cand) {
             self.salt = ct_step_inc(self.salt)
             cand = "__hyg_rb_" ++ text.from_int(self.salt) ++ "_" ++ name
+            tries = ct_step_inc(tries)
         }
         self.avoid_names.push(cand)
         self.renames.push(NameRename { from_name = name, to_name = cand })
@@ -246,7 +257,7 @@ impl AstRebinder {
     }
 
     /// Collects free identifier occurrences inside `eid`, respecting binder shadowing.
-    pub pure fn collect_free_vars_expr(
+    pure fn collect_free_vars_expr(
         arena syntax.AstArena,
         eid syntax.ExprId,
         bound List[Text],
@@ -874,7 +885,7 @@ impl AstRebinder {
 
     /// Public entry point: deep-clones `expr_id` and performs simultaneous capture-avoiding
     /// AST-level variable rebinding (`from_names[i] -> to_exprs[i]`).
-    pub pure fn rebind_expr(
+    pure fn rebind_expr(
         inout arena syntax.AstArena,
         expr_id syntax.ExprId,
         from_names List[Text],

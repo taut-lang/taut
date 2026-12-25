@@ -14,8 +14,33 @@ impl ComptimeEvaluator {
         fn_decl syntax.DeclNode,
         arg_vals List[CtValId],
         sp syntax.Span
-    ) CallOutcome {
-        if self.call_depth >= MAX_CALL_DEPTH {
+    ) CallOutcome
+        ensures len(result.writebacks) <= len(fn_decl.params)
+    {
+        let out = self.invoke_fn_with_writebacks_at(fn_decl, arg_vals, sp, 0)
+        var out_wbs List[CtValId] = []
+        var wi = 0
+        while wi < len(fn_decl.params)
+            invariant wi >= 0 && wi <= len(fn_decl.params) && len(out_wbs) <= wi
+        {
+            if wi < len(out.writebacks) {
+                out_wbs.push(out.writebacks[wi])
+            }
+            wi = ct_step_inc(wi)
+        }
+        CallOutcome { flow = out.flow, writebacks = out_wbs }
+    }
+
+    pure fn invoke_fn_with_writebacks_at(
+        inout self,
+        fn_decl syntax.DeclNode,
+        arg_vals List[CtValId],
+        sp syntax.Span,
+        depth Int
+    ) CallOutcome
+        ensures len(result.writebacks) <= len(fn_decl.params)
+    {
+        if depth > MAX_EVAL_DEPTH || self.call_depth >= MAX_CALL_DEPTH {
             return CallOutcome {
                 flow = CtFlow.fail(ComptimeError.budget_exceeded("comptime call depth exceeded limit", sp))
                 writebacks = []
@@ -29,12 +54,14 @@ impl ComptimeEvaluator {
         var callee_env = CtEnv.new()
         var param_slots List[Int] = []
         var pi = 0
-        while pi < len(fn_decl.params) {
+        while pi < len(fn_decl.params)
+            invariant pi >= 0 && pi <= len(fn_decl.params) && len(param_slots) == pi
+        {
             let pm = fn_decl.params[pi]
             let val = if pi < len(arg_vals) && arg_vals[pi].is_some() {
                 arg_vals[pi]
             } else if pm.has_def {
-                let df = self.eval_expr(pm.def_expr, callee_env)
+                let df = self.eval_expr(pm.def_expr, callee_env, ct_step_inc(depth))
                 if !df.is_normal() {
                     self.rt_shadow_depth = prev_sd
                     self.runtime_locals = prev_rt
@@ -48,11 +75,13 @@ impl ComptimeEvaluator {
             param_slots.push(callee_env.define_slot(pm.name, val))
             pi = ct_step_inc(pi)
         }
-        let body_flow = self.eval_stmts(fn_decl.body, callee_env)
+        let body_flow = self.eval_stmts(fn_decl.body, callee_env, ct_step_inc(depth))
         // Snapshot final bindings from exact parameter slots (immune to inner `var x` shadowing, P0-1)!
         var wbs List[CtValId] = []
         var wi = 0
-        while wi < len(param_slots) {
+        while wi < len(param_slots)
+            invariant wi >= 0 && wi <= len(param_slots) && len(wbs) == wi
+        {
             let final_v = callee_env.get_slot(param_slots[wi]) ?? self.heap.alloc_unit()
             wbs.push(final_v)
             wi = ct_step_inc(wi)
@@ -81,7 +110,8 @@ impl ComptimeEvaluator {
         raw_vals List[CtValId],
         raw_places List[ResolvedPlace],
         sp syntax.Span,
-        inout env CtEnv
+        inout env CtEnv,
+        depth Int
     ) CtFlow {
         let offset = if has_self { 1 } else { 0 }
         // Shared canonical binding engine (`ParamSpec + ArgList -> BindingPlan`):
@@ -148,7 +178,7 @@ impl ComptimeEvaluator {
         }
         self.runtime_locals = []
         self.in_wrapping = false
-        let outcome = self.invoke_fn_with_writebacks(fd, full_args, sp)
+        let outcome = self.invoke_fn_with_writebacks_at(fd, full_args, sp, ct_step_inc(depth))
         self.ctx.active_pkg = prev_pkg
         self.ctx.active_file = prev_file
         self.ctx.active_imports = prev_imps
@@ -173,7 +203,8 @@ impl ComptimeEvaluator {
         inout self,
         fname Text,
         vals List[CtValId],
-        sp syntax.Span
+        sp syntax.Span,
+        depth Int
     ) Result[Option[CtValId], ComptimeError] {
         let argc = len(vals)
         if (fname == "fns_with_attr" || fname == "annotated_fns") && argc == 1 {
@@ -254,7 +285,7 @@ impl ComptimeEvaluator {
         if (fname == "type_info_of" || fname == "type_info") && argc == 1 {
             self.used_whole_program_reflection = true
             let tname = self.heap.get(vals[0]).text_val
-            discard self.ensure_type_splices_expanded(tname, sp)?
+            discard self.ensure_type_splices_expanded(tname, sp, ct_step_inc(depth))?
             let ti = self.ctx.build_type_info_checked(tname, sp)?
             return Ok(Some(self.heap.box_type_info(ti)))
         }
@@ -374,7 +405,7 @@ impl ComptimeEvaluator {
         self.eval_stage1_reflection_builtin(fname, vals, sp)
     }
 
-    pure fn eval_call_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+    pure fn eval_call_expr(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
         let callee = match self.ctx.get_expr(e.lhs) {
             Some(x) => x
             None => { return CtFlow.fail(ComptimeError.eval_err("missing callee in comptime call", e.span)) }
@@ -397,7 +428,7 @@ impl ComptimeEvaluator {
         var arg_places List[ResolvedPlace] = []
         var i = 0
         while i < len(e.args) {
-            let rp = match self.resolve_place(e.args[i], env) {
+            let rp = match self.resolve_place(e.args[i], env, ct_step_inc(depth)) {
                 Ok(p) => p
                 Err(err) => { return CtFlow.fail(err) }
             }
@@ -412,7 +443,7 @@ impl ComptimeEvaluator {
             Ok(None) => {}
         }
         // 2. Reflection & compile_error builtins
-        match self.eval_reflection_builtin(fname, vals, e.span) {
+        match self.eval_reflection_builtin(fname, vals, e.span, ct_step_inc(depth)) {
             Err(err) => { return CtFlow.fail(err) }
             Ok(Some(v)) => { return CtFlow.ok(v) }
             Ok(None) => {}
@@ -433,7 +464,8 @@ impl ComptimeEvaluator {
                             vals,
                             arg_places,
                             e.span,
-                            env
+                            env,
+                            ct_step_inc(depth)
                         )
                     }
                     None => {}
@@ -455,7 +487,7 @@ impl ComptimeEvaluator {
         CtFlow.fail(ComptimeError.eval_err("unknown function `" ++ fname ++ "` in comptime evaluation", e.span))
     }
 
-    pure fn eval_method_call_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+    pure fn eval_method_call_expr(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
         let method = e.text
         // Check static type / module calls FIRST (`TextBuilder.new()`, `Text.from_int(x)`, `JsonValue.object()`, `pkg.fn(...)`)
         // Never treat a `const` (e.g. `MSG.contains(next(i))`) as a static receiver — prevents double arg eval (R2 `double`)!
@@ -530,7 +562,7 @@ impl ComptimeEvaluator {
         if is_static_recv {
             var ai = 0
             while ai < len(e.args) {
-                let rp = match self.resolve_place(e.args[ai], env) {
+                let rp = match self.resolve_place(e.args[ai], env, ct_step_inc(depth)) {
                     Ok(p) => p
                     Err(err) => { return CtFlow.fail(err) }
                 }
@@ -613,7 +645,8 @@ impl ComptimeEvaluator {
                                 vals,
                                 arg_places,
                                 e.span,
-                                env
+                                env,
+                                ct_step_inc(depth)
                             )
                         }
                         None => {}
@@ -668,7 +701,8 @@ impl ComptimeEvaluator {
                                 vals,
                                 arg_places,
                                 e.span,
-                                env
+                                env,
+                                ct_step_inc(depth)
                             )
                         }
                         None => {}
@@ -680,7 +714,7 @@ impl ComptimeEvaluator {
 
         // Instance method call: resolve receiver place ONCE BEFORE arguments (P0-1)!
         // Never re-evaluate arguments if `is_static_recv` already evaluated them (R2 `double`)!
-        let recv_place = match self.resolve_place(e.lhs, env) {
+        let recv_place = match self.resolve_place(e.lhs, env, ct_step_inc(depth)) {
             Ok(p) => p
             Err(err) => { return CtFlow.fail(err) }
         }
@@ -700,7 +734,7 @@ impl ComptimeEvaluator {
                     if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                         ae.text
                     } else {
-                        let af = self.eval_expr(e.args[0], env)
+                        let af = self.eval_expr(e.args[0], env, ct_step_inc(depth))
                         if !af.is_normal() {
                             return af
                         }
@@ -738,7 +772,7 @@ impl ComptimeEvaluator {
         if !pre_eval_done {
             var ai = 0
             while ai < len(e.args) {
-                let rp = match self.resolve_place(e.args[ai], env) {
+                let rp = match self.resolve_place(e.args[ai], env, ct_step_inc(depth)) {
                     Ok(p) => p
                     Err(err) => { return CtFlow.fail(err) }
                 }
@@ -1231,7 +1265,8 @@ impl ComptimeEvaluator {
                                 vals,
                                 arg_places,
                                 e.span,
-                                env
+                                env,
+                                ct_step_inc(depth)
                             )
                         }
                         None => {}

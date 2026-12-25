@@ -11,7 +11,7 @@ import taut_verify_pure
 pub record ReceiptPropertyBuilder {}
 
 impl ReceiptPropertyBuilder {
-    pub pure fn collect_property_endpoints(
+    pure fn collect_property_endpoints(
         rep taut_verify_pure.VerifyReport, mir_ok Bool, lean_ok Bool, skip Bool
     ) List[taut_kernel.PropertyEndpoint] {
         var out List[taut_kernel.PropertyEndpoint] = []
@@ -82,7 +82,7 @@ impl ReceiptPropertyBuilder {
     }
 
     /// Returns the first proved `FunctionalSpec` endpoint matching `qname` (or `bare_name` fallback).
-    pub pure fn fn_best_spec_endpoint(
+    pure fn fn_best_spec_endpoint(
         eps List[taut_kernel.PropertyEndpoint],
         qname Text,
         bare_name Text
@@ -105,7 +105,7 @@ impl ReceiptPropertyBuilder {
     }
 
     /// Returns `true` iff any `Safety` or `Frame` property endpoint for `qname` is unproved.
-    pub pure fn fn_has_unproved_safety_or_frame(eps List[taut_kernel.PropertyEndpoint], qname Text) Bool {
+    pure fn fn_has_unproved_safety_or_frame(eps List[taut_kernel.PropertyEndpoint], qname Text) Bool {
         var i = 0
         while i < len(eps) {
             let ep = eps[i]
@@ -120,7 +120,7 @@ impl ReceiptPropertyBuilder {
     }
 
     /// Aggregates typed per-function verification status directly from `VerifyReport` + `PropertyEndpoint`s.
-    pub pure fn fn_verify_status(
+    pure fn fn_verify_status(
         rep taut_verify_pure.VerifyReport,
         eps List[taut_kernel.PropertyEndpoint],
         qn Text,
@@ -167,11 +167,12 @@ impl ReceiptPropertyBuilder {
             }
             di = d_inc(di)
         }
-        var synth_priv = false; var pi = 0
+        var synth_priv = false; var is_rec_cycle = false; var pi = 0
         while pi < len(rep.hir.private_summaries) {
             let ps = rep.hir.private_summaries[pi]
-            if ps.is_eligible && (ps.qualified_name == qn || (ps.qualified_name.is_empty() && ps.fn_name == bare)) {
-                synth_priv = true
+            if ps.qualified_name == qn || (ps.qualified_name.is_empty() && ps.fn_name == bare) {
+                if ps.is_eligible { synth_priv = true }
+                if ps.is_recursive { is_rec_cycle = true }
             }
             pi = d_inc(pi)
         }
@@ -179,7 +180,7 @@ impl ReceiptPropertyBuilder {
             Some(ef) => ef.total_effects.io
             None => match rep.hir.find_effect(bare) { Some(ef) => ef.total_effects.io, None => false }
         }
-        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io }
+        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io, is_rec_cycle }
     }
 }
 
@@ -193,6 +194,7 @@ pub record FnVerifyStatus {
     pub has_hard_safety_diag Bool
     pub synth_priv           Bool
     pub has_io               Bool
+    pub is_rec_cycle         Bool
 }
 pure fn mk_p(
     rid Text,
@@ -266,7 +268,7 @@ impl ReceiptCoverageStamp {
         }
     }
 
-    pub pure fn from_report(policy CoveragePolicy, cov ProofCoverageReport) ReceiptCoverageStamp {
+    pure fn from_report(policy CoveragePolicy, cov ProofCoverageReport) ReceiptCoverageStamp {
         var pfns List[Text] = []
         var i = 0
         while i < len(cov.entries) {
@@ -299,7 +301,7 @@ impl ReceiptCoverageStamp {
 
     /// Excludes genuinely proved functions (e.g. `TransparentPureDef` or verified Lean pins)
     /// from `unspec_pub_fns` ONLY when `full_coverage_certified == true`.
-    pub pure fn filter_unspec_pub_fns(self, raw_unspec List[Text]) List[Text] {
+    pure fn filter_unspec_pub_fns(self, raw_unspec List[Text]) List[Text] {
         if !self.active || !self.full_coverage_certified {
             return raw_unspec
         }
@@ -361,7 +363,7 @@ impl ReceiptCoverageStamp {
 
     /// Converts a passing `CheckSummary` into a fail-closed `E0791` coverage failure summary
     /// with exact per-function gap diagnostics and structured JSON metadata.
-    pub pure fn fail_summary_for_coverage(
+    pure fn fail_summary_for_coverage(
         base CheckSummary,
         target Text,
         cov ProofCoverageReport,
@@ -442,7 +444,7 @@ impl ReceiptCoverageStamp {
     }
 
     /// Stamps `coverage_mode` and counts into `summary.json_body` when `stamp.active`.
-    pub pure fn attach_to_summary(base CheckSummary, stamp ReceiptCoverageStamp) CheckSummary {
+    pure fn attach_to_summary(base CheckSummary, stamp ReceiptCoverageStamp) CheckSummary {
         if !stamp.active {
             return base
         }

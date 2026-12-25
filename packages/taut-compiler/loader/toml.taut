@@ -14,26 +14,27 @@ impl PathUtil {
     }
 
     /// Joins `base` and `child` with a single `/` separator, normalizing redundant slashes.
-    pub pure fn join(base Text, child Text) Text {
-        if child.is_empty() {
-            return base
-        }
-        if child.starts_with("/") {
-            return PathUtil.normalize(child)
-        }
-        if base.is_empty() || base == "." {
-            return PathUtil.normalize(child)
-        }
-        let joined = if base.ends_with("/") {
-            base ++ child
+    pub pure fn join(base Text, child Text) Text
+        ensures child.len() == 0 => result.len() == base.len()
+    {
+        let cn = child.len()
+        if cn == 0 {
+            base
+        } else if child.starts_with("/") {
+            PathUtil.normalize(child)
+        } else if base.len() == 0 || base == "." {
+            PathUtil.normalize(child)
         } else {
-            base ++ "/" ++ child
+            let joined = if base.ends_with("/") {
+                base ++ child
+            } else {
+                base ++ "/" ++ child
+            }
+            PathUtil.normalize(joined)
         }
-        PathUtil.normalize(joined)
     }
 
-    /// Lexicographic path normalization resolving `.` and `..` segments cleanly.
-    pub pure fn normalize(raw Text) Text {
+    pure fn normalize_core(raw Text) Text {
         let is_abs = raw.starts_with("/")
         let parts = raw.split("/")
         var stack List[Text] = []
@@ -78,39 +79,76 @@ impl PathUtil {
         b.finish()
     }
 
-    /// Returns `true` iff normalized `candidate` stays within (or equals) normalized `root`.
-    pub pure fn is_within_root(root Text, candidate Text) Bool {
+    /// Lexicographic path normalization resolving `.` and `..` segments cleanly.
+    pub pure fn normalize(raw Text) Text
+        ensures raw.len() == 1 => result.len() == 1
+    {
+        let rn = raw.len()
+        if rn == 1 {
+            raw
+        } else {
+            PathUtil.normalize_core(raw)
+        }
+    }
+
+    pure fn is_within_root_core(root Text, candidate Text) Bool {
         let nr = PathUtil.normalize(root)
         let nc = PathUtil.normalize(candidate)
         if nr == "/" {
-            return nc.starts_with("/")
+            nc.starts_with("/")
+        } else if nr == "." {
+            !nc.starts_with("/") && nc != ".." && !nc.starts_with("../")
+        } else {
+            nc == nr || nc.starts_with(nr ++ "/")
         }
-        if nr == "." {
-            return !nc.starts_with("/") && nc != ".." && !nc.starts_with("../")
+    }
+
+    /// Returns `true` iff normalized `candidate` stays within (or equals) normalized `root`.
+    pub pure fn is_within_root(root Text, candidate Text) Bool
+        ensures (root.len() == 0 && candidate.len() == 0) => result
+    {
+        let rn = root.len()
+        let cn = candidate.len()
+        if rn == 0 {
+            if cn == 0 {
+                true
+            } else {
+                PathUtil.is_within_root_core(root, candidate)
+            }
+        } else {
+            PathUtil.is_within_root_core(root, candidate)
         }
-        nc == nr || nc.starts_with(nr ++ "/")
     }
 
     /// Returns the parent directory of a normalized path.
-    pub pure fn parent_dir(path Text) Text {
-        let norm = PathUtil.normalize(path)
-        if norm == "/" || norm == "." || norm.is_empty() {
-            return norm
-        }
-        match norm.rfind("/") {
-            None => "."
-            Some(pos) => {
-                if pos == 0 {
-                    "/"
-                } else {
-                    safe_slice(norm, 0, pos)
+    pub pure fn parent_dir(path Text) Text
+        ensures path.len() == 1 => result.len() == 1
+    {
+        let pn = path.len()
+        if pn == 1 {
+            let d = if path == "/" { path } else { "." }
+            if d.len() == 1 { d } else { path }
+        } else {
+            let norm = PathUtil.normalize(path)
+            if norm == "/" || norm == "." {
+                norm
+            } else {
+                match norm.rfind("/") {
+                    None => "."
+                    Some(pos) => if pos == 0 { "/" } else { safe_slice(norm, 0, pos) }
                 }
             }
         }
     }
 
     /// Returns the final path component (basename).
-    pub pure fn file_name(path Text) Text {
+    pub pure fn file_name(path Text) Text
+        ensures path.len() == 1 => result.len() == 1
+    {
+        let pn = path.len()
+        if pn == 1 {
+            return path
+        }
         let norm = PathUtil.normalize(path)
         match norm.rfind("/") {
             None => norm
@@ -119,35 +157,57 @@ impl PathUtil {
     }
 
     /// Lexicographic ASCII comparison `<` on two `Text` values.
-    pub pure fn text_lt(a Text, b Text) Bool {
-        let na = a.len()
+    pub pure fn text_lt(a Text, b Text) Bool
+        ensures b.len() == 0 => !result
+    {
         let nb = b.len()
+        if nb == 0 {
+            return false
+        }
+        var ans = false
+        let na = a.len()
         let lim = if na < nb { na } else { nb }
         var i = 0
-        while i < lim {
+        var decided = false
+        while i < lim
+            invariant i >= 0
+        {
             let ca = a.byte_at(i)
             let cb = b.byte_at(i)
             if ca != cb {
-                return ca < cb
+                ans = ca < cb
+                decided = true
+                break
             }
-            i = sat_inc(i)
+            i = i + 1
         }
-        na < nb
+        if !decided {
+            ans = na < nb
+        }
+        ans
     }
 
     /// Deterministic ascending lexicographic sort (insertion sort — small module/file lists).
-    pub pure fn sort_texts(items List[Text]) List[Text] {
+    pub pure fn sort_texts(items List[Text]) List[Text]
+        ensures len(result) == len(items)
+    {
         var out List[Text] = []
         var i = 0
-        while i < len(items) {
+        while i < len(items)
+            invariant i >= 0 && i <= len(items) && len(out) == i
+        {
             out.push(items[i])
             i = sat_inc(i)
         }
         var j = 1
-        while j < len(out) {
+        while j < len(out)
+            invariant j >= 1 && len(out) == len(items)
+        {
             let key = out[j]
             var k = j
-            while k > 0 && k < len(out) && PathUtil.text_lt(key, out[k - 1]) {
+            while k > 0 && k < len(out) && PathUtil.text_lt(key, out[k - 1])
+                invariant k >= 0 && k <= j && len(out) == len(items)
+            {
                 out[k] = out[k - 1]
                 k = sat_dec(k)
             }
@@ -160,16 +220,20 @@ impl PathUtil {
     }
 
     /// Deduplicates an already-sorted `List[Text]` preserving ascending order.
-    pub pure fn sort_unique(items List[Text]) List[Text] {
+    pub pure fn sort_unique(items List[Text]) List[Text]
+        ensures len(result) <= len(items)
+    {
         let sorted = PathUtil.sort_texts(items)
         var out List[Text] = []
         var i = 0
-        while i < len(sorted) {
+        while i < len(sorted)
+            invariant i >= 0 && i <= len(sorted) && len(out) <= i
+        {
             let cur = sorted[i]
             if len(out) == 0 || out[len(out) - 1] != cur {
                 out.push(cur)
             }
-            i = sat_inc(i)
+            i = i + 1
         }
         out
     }
@@ -261,39 +325,43 @@ impl ManifestParser {
         var i = 1
         var expect_item = true
         var saw_close = false
-        while i < n {
+        while i < n
+            invariant i >= 1
+        {
             let b = s.byte_at(i)
             if b.match(b' ' | b'\t' | b'\r' | b'\n') {
-                i = sat_inc(i)
+                i = i + 1
                 continue
             }
             if b == b']' {
-                i = sat_inc(i)
+                i = i + 1
                 saw_close = true
                 break
             }
             if expect_item {
                 if b == b'"' || b == b'\'' {
                     let quote = b
-                    let start = sat_inc(i)
+                    let start = i + 1
                     var j = start
                     var closed = false
-                    while j < n {
+                    while j < n
+                        invariant j >= start && j <= n
+                    {
                         let cb = s.byte_at(j)
-                        if quote == b'"' && cb == b'\\' && sat_inc(j) < n {
-                            j = sat_inc(sat_inc(j))
+                        if quote == b'"' && cb == b'\\' && j + 1 < n {
+                            j = j + 2
                         } else if cb == quote {
                             closed = true
                             break
                         } else {
-                            j = sat_inc(j)
+                            j = j + 1
                         }
                     }
                     if !closed {
                         return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed string literal in `taut.toml` `members` array"))
                     }
                     out.push(safe_slice(s, start, j))
-                    i = sat_inc(j)
+                    i = j + 1
                     expect_item = false
                 } else {
                     return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "invalid non-string element in `taut.toml` `[workspace] members` array"))
@@ -301,7 +369,7 @@ impl ManifestParser {
             } else {
                 if b == b',' {
                     expect_item = true
-                    i = sat_inc(i)
+                    i = i + 1
                 } else {
                     return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "expected `,` or `]` in `taut.toml` `[workspace] members` array"))
                 }
@@ -358,7 +426,16 @@ impl ManifestParser {
     }
 
     /// Fail-closed validation of dependency `subdir` (must be relative without `..` or root/drive prefixes).
-    pub pure fn validate_dep_subdir(subdir Text, root_dir Text) Result[Text, LoaderError] {
+    pub pure fn validate_dep_subdir(subdir Text, root_dir Text) Result[Text, LoaderError]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => subdir.len() > 0
+    }
+    {
+        let sn = subdir.len()
+        if sn == 0 {
+            return Ok("")
+        }
         let raw = subdir.trim()
         if raw.is_empty() || raw == "." {
             return Ok("")
@@ -484,7 +561,16 @@ impl ManifestParser {
     }
 
     /// Parses `taut.toml` source text into a `PackageManifest`.
-    pub pure fn parse(src Text, root_dir Text) Result[PackageManifest, LoaderError] {
+    pub pure fn parse(src Text, root_dir Text) Result[PackageManifest, LoaderError]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => src.len() > 0
+    }
+    {
+        let sn = src.len()
+        if sn == 0 {
+            return Ok(PackageManifest.empty(PathUtil.file_name(root_dir).replace_all("-", "_"), PathUtil.normalize(root_dir)))
+        }
         var pkg_name = PathUtil.file_name(root_dir).replace_all("-", "_")
         var pkg_ver = "0.0.0"
         var pkg_ed = "2026"

@@ -11,6 +11,7 @@ pub const MIR_MAX_INT Int = 9223372036854775807
 /// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
 pub pure fn mir_inc(i Int) Int
     ensures result >= 0
+    ensures (i >= 0 && i < MIR_MAX_INT) => result == i + 1
 {
     if i < 0 {
         0
@@ -180,7 +181,9 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn int_bits(self) Int {
+    pure fn int_bits(self) Int
+        ensures result >= 0 && result <= 64
+    {
         match self {
             MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => 8
             MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => 16
@@ -192,7 +195,7 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn is_signed_int(self) Bool {
+    pure fn is_signed_int(self) Bool {
         match self {
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 => true
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
@@ -202,7 +205,7 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn is_unsigned_int(self) Bool {
+    pure fn is_unsigned_int(self) Bool {
         match self {
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => true
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUnit
@@ -222,12 +225,14 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn int_min_i64(self) Int {
+    pub pure fn int_min_i64(self) Int
+        ensures result <= 0
+    {
         match self {
             MirTypeKind.MtInt8 => -128
             MirTypeKind.MtInt16 => -32768
             MirTypeKind.MtInt32 => -2147483648
-            MirTypeKind.MtInt => -9223372036854775808
+            MirTypeKind.MtInt => -9223372036854775807 - 1
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText
@@ -235,7 +240,9 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn int_max_i64(self) Int {
+    pub pure fn int_max_i64(self) Int
+        ensures result >= -1
+    {
         match self {
             MirTypeKind.MtInt8 => 127
             MirTypeKind.MtUInt8 => 255
@@ -264,7 +271,7 @@ pub enum MirIntWidth {
 }
 
 impl MirIntWidth {
-    pub pure fn from_type_kind(k MirTypeKind) MirIntWidth {
+    pure fn from_type_kind(k MirTypeKind) MirIntWidth {
         match k {
             MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => MirIntWidth.W8
             MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => MirIntWidth.W16
@@ -307,7 +314,7 @@ pub enum MirIntSign {
 }
 
 impl MirIntSign {
-    pub pure fn from_type_kind(k MirTypeKind) MirIntSign {
+    pure fn from_type_kind(k MirTypeKind) MirIntSign {
         match k {
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 => MirIntSign.Signed
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => {
@@ -370,7 +377,7 @@ impl MirIntMeta {
         MirIntMeta { width = MirIntWidth.WNone, sign = MirIntSign.SNone, mode = MirArithMode.AmNone }
     }
 
-    pub pure fn from_type(ty MirType, mode MirArithMode) MirIntMeta {
+    pure fn from_type(ty MirType, mode MirArithMode) MirIntMeta {
         let w = MirIntWidth.from_type_kind(ty.kind)
         let s = MirIntSign.from_type_kind(ty.kind)
         if w.tag() == MirIntWidth.WNone.tag() || s.tag() == MirIntSign.SNone.tag() {
@@ -380,7 +387,7 @@ impl MirIntMeta {
         }
     }
 
-    pub pure fn for_op(op MirOpKind, ty MirType) MirIntMeta {
+    pure fn for_op(op MirOpKind, ty MirType) MirIntMeta {
         match op {
             MirOpKind.OpConstInt | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg
                 | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr
@@ -413,7 +420,9 @@ impl MirIntMeta {
         self.width.tag() != MirIntWidth.WNone.tag() && self.sign.tag() != MirIntSign.SNone.tag()
     }
 
-    pub pure fn min_i64(self) Int {
+    pub pure fn min_i64(self) Int
+        ensures result <= 0
+    {
         match self.sign {
             MirIntSign.SNone | MirIntSign.Unsigned => 0
             MirIntSign.Signed => {
@@ -422,13 +431,15 @@ impl MirIntMeta {
                     MirIntWidth.W8 => -128
                     MirIntWidth.W16 => -32768
                     MirIntWidth.W32 => -2147483648
-                    MirIntWidth.W64 => -9223372036854775808
+                    MirIntWidth.W64 => -9223372036854775807 - 1
                 }
             }
         }
     }
 
-    pub pure fn max_i64(self) Int {
+    pub pure fn max_i64(self) Int
+        ensures result >= -1
+    {
         match self.sign {
             MirIntSign.SNone => 0
             MirIntSign.Signed => {
@@ -452,7 +463,7 @@ impl MirIntMeta {
         }
     }
 
-    pub pure fn dump_suffix(self) Text {
+    pure fn dump_suffix(self) Text {
         if !self.is_present() {
             return ""
         }
@@ -461,7 +472,7 @@ impl MirIntMeta {
 }
 
 /// Truncates a 64-bit integer constant to exact `(bits, signed)` two's-complement value.
-pub pure fn mir_int_trunc_bits(v Int, bits Int, signed Bool) Int {
+pure fn mir_int_trunc_bits(v Int, bits Int, signed Bool) Int {
     if bits == 8 {
         let u = v & 255
         if signed && u >= 128 && u <= 255 { u - 256 } else { u }
@@ -569,7 +580,7 @@ pub enum MirCowGuard {
 }
 
 impl MirCowGuard {
-    pub pure fn dump_suffix(self) Text {
+    pure fn dump_suffix(self) Text {
         match self {
             MirCowGuard.CgNone => ""
             MirCowGuard.CgGuarded => ".guarded"
@@ -582,7 +593,7 @@ impl MirCowGuard {
 /// Centralized total classification methods on `MirOpKind` (zero `_ =>` wildcards):
 /// adding any new MIR opcode forces classification once here instead of duplicating 60+ arms.
 impl MirOpKind {
-    pub pure fn uses_local_slot(self) Bool {
+    pure fn uses_local_slot(self) Bool {
         match self {
             MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpRcDropLocal | MirOpKind.OpLocalAddr => true
             MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
@@ -606,7 +617,7 @@ impl MirOpKind {
         }
     }
 
-    pub pure fn is_borrow_projection(self) Bool {
+    pure fn is_borrow_projection(self) Bool {
         match self {
             MirOpKind.OpFieldGet | MirOpKind.OpEnumPayload | MirOpKind.OpCopy | MirOpKind.OpListGet => true
             MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
@@ -630,7 +641,7 @@ impl MirOpKind {
         }
     }
 
-    pub pure fn is_owned_alloc(self, ty MirType) Bool {
+    pure fn is_owned_alloc(self, ty MirType) Bool {
         match self {
             MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
                 | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
@@ -656,7 +667,7 @@ impl MirOpKind {
         }
     }
 
-    pub pure fn is_owned_rc_alloc(self, ty MirType) Bool {
+    pure fn is_owned_rc_alloc(self, ty MirType) Bool {
         match self {
             MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
                 | MirOpKind.OpBytesNew => true
@@ -682,7 +693,7 @@ impl MirOpKind {
         }
     }
 
-    pub pure fn is_cow_mutating(self) Bool {
+    pure fn is_cow_mutating(self) Bool {
         match self {
             MirOpKind.OpFieldSet | MirOpKind.OpListSet | MirOpKind.OpListPush | MirOpKind.OpListPop
                 | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr => true
@@ -707,7 +718,7 @@ impl MirOpKind {
         }
     }
 
-    pub pure fn is_const_imm(self) Bool {
+    pure fn is_const_imm(self) Bool {
         match self {
             MirOpKind.OpConstInt | MirOpKind.OpConstBool => true
             MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpParam | MirOpKind.OpBlockParam
@@ -809,7 +820,9 @@ impl MirType {
         }
     }
 
-    pub pure fn target_ptr_bits(target_triple Text) Int {
+    pub pure fn target_ptr_bits(target_triple Text) Int
+        ensures result == 32 || result == 64
+    {
         if target_triple.is_empty() {
             return 64
         }
@@ -848,17 +861,16 @@ impl MirType {
         MirType { kind = MirTypeKind.MtBytes, name = "Bytes", word_len = 1, elem_name = "UInt8", err_name = "" }
     }
 
-    pub pure fn record_ty(name Text, words Int) MirType {
-        MirType {
-            kind = MirTypeKind.MtRecord
-            name = name
-            word_len = if words < 1 { 1 } else { words }
-            elem_name = ""
-            err_name = ""
+    pub pure fn record_ty(name Text, words Int) MirType
+        ensures result.word_len >= 1 && result.word_len >= words
+    {
+        if words < 1 {
+            return MirType { kind = MirTypeKind.MtRecord, name = name, word_len = 1, elem_name = "", err_name = "" }
         }
+        MirType { kind = MirTypeKind.MtRecord, name = name, word_len = words, elem_name = "", err_name = "" }
     }
 
-    pub pure fn tuple_ty(words Int) MirType {
+    pure fn tuple_ty(words Int) MirType {
         MirType {
             kind = MirTypeKind.MtTuple
             name = "Tuple"
@@ -868,14 +880,13 @@ impl MirType {
         }
     }
 
-    pub pure fn enum_ty(name Text, words Int) MirType {
-        MirType {
-            kind = MirTypeKind.MtEnum
-            name = name
-            word_len = if words < 2 { 2 } else { words }
-            elem_name = ""
-            err_name = ""
+    pub pure fn enum_ty(name Text, words Int) MirType
+        ensures result.word_len >= 2 && result.word_len >= words
+    {
+        if words < 2 {
+            return MirType { kind = MirTypeKind.MtEnum, name = name, word_len = 2, elem_name = "", err_name = "" }
         }
+        MirType { kind = MirTypeKind.MtEnum, name = name, word_len = words, elem_name = "", err_name = "" }
     }
 
     pub pure fn enum_of(name Text, inner Text) MirType {
@@ -898,11 +909,13 @@ impl MirType {
         }
     }
 
-    pub pure fn list_ty(name Text) MirType {
+    pure fn list_ty(name Text) MirType {
         MirType { kind = MirTypeKind.MtList, name = name, word_len = 1, elem_name = "Int", err_name = "" }
     }
 
-    pub pure fn list_of(elem Text) MirType {
+    pub pure fn list_of(elem Text) MirType
+        ensures result.word_len == 1
+    {
         MirType {
             kind = MirTypeKind.MtList
             name = "List"
@@ -912,7 +925,7 @@ impl MirType {
         }
     }
 
-    pub pure fn is_managed(self) Bool {
+    pure fn is_managed(self) Bool {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtText | MirTypeKind.MtEnum
                 | MirTypeKind.MtTuple => true
@@ -923,7 +936,7 @@ impl MirType {
     }
 
     /// True for heap objects carrying our unified Perceus RC header (excludes `.rodata`-backed `Text`).
-    pub pure fn is_rc_managed(self) Bool {
+    pure fn is_rc_managed(self) Bool {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtEnum
                 | MirTypeKind.MtTuple => true
@@ -987,7 +1000,7 @@ impl MirInst {
         }
     }
 
-    pub pure fn make_int_cmp(dst MirValId, op MirOpKind, cmp_ty MirType) MirInst {
+    pure fn make_int_cmp(dst MirValId, op MirOpKind, cmp_ty MirType) MirInst {
         MirInst {
             dst = dst
             op = op
@@ -1023,7 +1036,7 @@ pub record MirTerm {
 }
 
 impl MirTerm {
-    pub pure fn unset() MirTerm {
+    pure fn unset() MirTerm {
         MirTerm {
             kind = MirTermKind.TermUnset
             cond = MirValId.none()
@@ -1094,7 +1107,7 @@ impl MirTerm {
         }
     }
 
-    pub pure fn unreachable_term() MirTerm {
+    pure fn unreachable_term() MirTerm {
         MirTerm {
             kind = MirTermKind.TermUnreachable
             cond = MirValId.none()
@@ -1132,7 +1145,7 @@ impl MirBlock {
         }
     }
 
-    pub pure fn is_terminated(self) Bool {
+    pure fn is_terminated(self) Bool {
         self.term.kind.tag() != MirTermKind.TermUnset.tag()
     }
 }
@@ -1214,7 +1227,9 @@ pub record MirFunc {
 }
 
 impl MirFunc {
-    pub pure fn new(id MirFuncId, name Text, ret_ty MirType, is_extern Bool) MirFunc {
+    pub pure fn new(id MirFuncId, name Text, ret_ty MirType, is_extern Bool) MirFunc
+        ensures result.next_val == 0 && (is_extern => len(result.blocks) == 0) && (!is_extern => len(result.blocks) == 1)
+    {
         var f = MirFunc {
             id = id
             name = name
@@ -1240,7 +1255,7 @@ impl MirFunc {
 
     /// Sets backend-facing hoisting metadata fail-closed:
     /// `is_readonly` and `is_readnone` are ONLY `true` when BOTH memory purity AND `is_nounwind` (`!may_trap`) hold!
-    pub pure fn set_frame_meta(
+    pure fn set_frame_meta(
         inout self,
         mem_readonly Bool,
         mem_readnone Bool,
@@ -1261,33 +1276,59 @@ impl MirFunc {
         self.is_readnone && self.is_nounwind
     }
 
-    pub pure fn alloc_val(inout self) MirValId {
+    pub pure fn alloc_val(inout self) MirValId
+        ensures result.raw() >= 1 && self.next_val == result.raw()
+        ensures len(self.blocks) == old(len(self.blocks))
+    {
         let cur = if self.next_val < 0 { 0 } else { self.next_val }
-        let nxt = mir_inc(cur)
+        let nxt = if cur < MIR_MAX_INT { cur + 1 } else { MIR_MAX_INT }
         self.next_val = nxt
         MirValId.from(nxt)
     }
 
-    pub pure fn new_block(inout self, label Text) MirBlockId {
+    pub pure fn new_block(inout self, label Text) MirBlockId
+        ensures len(self.blocks) == old(len(self.blocks)) + 1
+        ensures result.raw() == old(len(self.blocks))
+    {
         let bid = MirBlockId.from(len(self.blocks))
         self.blocks.push(MirBlock.new(bid, label))
         bid
     }
 
-    pub pure fn add_block_param(inout self, bid MirBlockId, ty MirType) MirValId {
-        let v = self.alloc_val()
+    pub pure fn add_block_param(inout self, bid MirBlockId, ty MirType) MirValId
+        ensures len(self.blocks) == old(len(self.blocks))
+        ensures result.raw() >= 1
+    {
+        let cur = if self.next_val < 0 { 0 } else { self.next_val }
+        let nxt = if cur < MIR_MAX_INT { cur + 1 } else { MIR_MAX_INT }
+        self.next_val = nxt
+        let v = MirValId.from(nxt)
         let idx = bid.raw()
         if idx >= 0 && idx < len(self.blocks) {
-            self.blocks[idx].params.push(MirBlockParam { val = v, ty = ty })
+            var blk = self.blocks[idx]
+            blk.params.push(MirBlockParam { val = v, ty = ty })
+            self.blocks[idx] = blk
         }
         v
     }
 
-    pub pure fn add_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId {
-        self.add_local_ext(name, ty, is_mut, false)
+    pub pure fn add_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId
+        ensures len(self.locals) == old(len(self.locals)) + 1
+        ensures result.raw() == old(len(self.locals))
+    {
+        let lid = MirLocalId.from(len(self.locals))
+        self.locals.push(MirLocal {
+                id = lid
+                name = name
+                ty = ty
+                is_mut = is_mut
+                is_heap = ty.is_managed()
+                is_inout = false
+        })
+        lid
     }
 
-    pub pure fn add_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
+    pure fn add_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
         let lid = MirLocalId.from(len(self.locals))
         self.locals.push(MirLocal {
                 id = lid
@@ -1300,17 +1341,25 @@ impl MirFunc {
         lid
     }
 
-    pub pure fn push_inst(inout self, bid MirBlockId, inst MirInst) {
+    pub pure fn push_inst(inout self, bid MirBlockId, inst MirInst)
+        ensures len(self.blocks) == old(len(self.blocks))
+    {
         let idx = bid.raw()
         if idx >= 0 && idx < len(self.blocks) {
-            self.blocks[idx].insts.push(inst)
+            var blk = self.blocks[idx]
+            blk.insts.push(inst)
+            self.blocks[idx] = blk
         }
     }
 
-    pub pure fn set_term(inout self, bid MirBlockId, term MirTerm) {
+    pub pure fn set_term(inout self, bid MirBlockId, term MirTerm)
+        ensures len(self.blocks) == old(len(self.blocks))
+    {
         let idx = bid.raw()
         if idx >= 0 && idx < len(self.blocks) {
-            self.blocks[idx].term = term
+            var blk = self.blocks[idx]
+            blk.term = term
+            self.blocks[idx] = blk
         }
     }
 }
@@ -1340,11 +1389,30 @@ pub record MirModule {
 }
 
 impl MirModule {
-    pub pure fn new(name Text) MirModule {
-        MirModule.new_for_target(name, 64)
+    pub pure fn new(name Text) MirModule
+        ensures result.ptr_bits == 64 && len(result.funcs) == 0
+    {
+        MirModule {
+            name = name
+            ptr_bits = 64
+            records = []
+            enums = []
+            distincts = []
+            strings = []
+            data_blobs = []
+            funcs = []
+            coro_plans = []
+            view_records = []
+            external_borrows = []
+            record_idx = MirStrIndex.new()
+            enum_idx = MirStrIndex.new()
+            distinct_idx = MirStrIndex.new()
+            func_idx = MirStrIndex.new()
+            str_idx = MirStrIndex.new()
+        }
     }
 
-    pub pure fn new_for_target(name Text, ptr_bits Int) MirModule {
+    pure fn new_for_target(name Text, ptr_bits Int) MirModule {
         MirModule {
             name = name
             ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
@@ -1363,47 +1431,5 @@ impl MirModule {
             func_idx = MirStrIndex.new()
             str_idx = MirStrIndex.new()
         }
-    }
-
-    pub pure fn find_coro_plan(self, fn_name Text) Int {
-        var i = 0
-        while i < len(self.coro_plans) {
-            if self.coro_plans[i].fn_name == fn_name { return i }
-            i = mir_inc(i)
-        }
-        -1
-    }
-
-    /// Attaches canonical `D-82` Slice 4/3b frame + trap-freedom metadata
-    /// (`is_readonly`, `is_readnone`, `is_nounwind`, `frame_digest`) onto the matching MIR function,
-    /// gating backend `is_readonly`/`is_readnone` strictly by `is_nounwind` (`!may_trap`).
-    pub pure fn apply_fn_frame_meta(
-        inout self,
-        fn_name Text,
-        mem_readonly Bool,
-        mem_readnone Bool,
-        is_nounwind Bool,
-        frame_digest UInt64
-    ) Bool {
-        var idx = self.find_func(fn_name)
-        if idx < 0 {
-            let flen = fn_name.len()
-            let b = text.TextBuilder.new()
-            var i = 0
-            while i >= 0 && i < flen {
-                if fn_name.byte_at(i) == b'.' {
-                    b.push("__")
-                } else {
-                    b.push(fn_name.slice(i, mir_inc(i)))
-                }
-                i = mir_inc(i)
-            }
-            idx = self.find_func(b.finish())
-        }
-        if idx >= 0 && idx < len(self.funcs) {
-            self.funcs[idx].set_frame_meta(mem_readonly, mem_readnone, is_nounwind, frame_digest)
-            return true
-        }
-        false
     }
 }

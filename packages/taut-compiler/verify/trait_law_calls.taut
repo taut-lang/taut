@@ -10,7 +10,7 @@ impl L0Verifier {
     /// Resolves & enforces a trait method call on a generic type param receiver (`[S BoundedSource]`)
     /// or `dyn Trait` receiver: checks trait `requires` and propagates trait `ensures` (both scalar
     /// interval AND relational `result <= arg` / `result >= arg` bounds via `last_call_rels`!).
-    pub pure fn check_generic_trait_method_call(
+    pure fn check_generic_trait_method_call(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -311,7 +311,7 @@ impl L0Verifier {
     }
 
     /// Instantiates `last_call_rels` from `call_eid` onto `target_var` (`"$result"` or local binding name).
-    pub pure fn apply_last_call_rels_to_target(
+    pure fn apply_last_call_rels_to_target(
         self,
         call_eid syntax.ExprId,
         target_var Text,
@@ -342,7 +342,7 @@ impl L0Verifier {
 
     /// Verifies `ensures result == true` / `result == false` / `result != true` / `result != false`
     /// by checking the returned boolean expression `ret_eid` directly in L0!
-    pub pure fn verify_bool_result_eq_lit(
+    pure fn verify_bool_result_eq_lit(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -397,7 +397,7 @@ impl L0Verifier {
 
     /// Checks whether `eid` may evaluate to a non-reflexive value (IEEE-754 Float without `NonNaN`,
     /// generic type parameter lacking `@verify.law` reflexivity, or non-reflexive Float record field).
-    pub pure fn expr_may_be_non_reflexive(
+    pure fn expr_may_be_non_reflexive(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -575,7 +575,7 @@ impl L0Verifier {
     /// Returns `true` iff verified 2-arg comparator `fs` has an `ensures` clause
     /// `(result == 0) == (len(p0) == len(p1) && forall k in 0..len(p0) { p0[k] == p1[k] })`
     /// (or `(result == 0) == (p0 == p1)`) and the call passes two structurally identical reflexive arguments.
-    pub pure fn callee_zero_iff_reflexive_eq(
+    pure fn callee_zero_iff_reflexive_eq(
         self,
         arena syntax.AstArena,
         callee_name Text,
@@ -642,7 +642,7 @@ impl L0Verifier {
     }
 
     /// Verifies `x.eq(x)` reflexivity via `expr_may_be_non_reflexive` (backed by `TraitLawRegistry.TlEqRefl`).
-    pub pure fn verify_trait_eq_method_refl(
+    pure fn verify_trait_eq_method_refl(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -741,7 +741,7 @@ pure fn map_trait_ensures_key(
 }
 
 /// Checks if `cid` is `(result == 0) == (len(p0) == len(p1) && forall k in 0..len(p0) { p0[k] == p1[k] })`.
-pub pure fn expr_is_zero_iff_seq_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) Bool {
+pure fn expr_is_zero_iff_seq_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) Bool {
     let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
         return false
@@ -834,7 +834,7 @@ pub pure fn expr_is_zero_iff_seq_eq(arena syntax.AstArena, cid syntax.ExprId, p0
 }
 
 /// Checks if `cid` is `(result == 0) == (p0 == p1)`.
-pub pure fn expr_is_zero_iff_direct_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) Bool {
+pure fn expr_is_zero_iff_direct_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) Bool {
     let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
         return false
@@ -850,7 +850,7 @@ pub pure fn expr_is_zero_iff_direct_eq(arena syntax.AstArena, cid syntax.ExprId,
 }
 
 /// Returns `true` iff `md` is a thin trait-to-inherent forwarder (`fn m(self, other) { self.m(other) }`).
-pub pure fn is_self_forwarding_method(arena syntax.AstArena, md syntax.DeclNode) Bool {
+pure fn is_self_forwarding_method(arena syntax.AstArena, md syntax.DeclNode) Bool {
     let be = trait_law_body_expr(arena, md.body)
     if !be.is_some() || len(md.params) < 1 || md.params[0].name != "self" {
         return false
@@ -878,7 +878,7 @@ pub pure fn is_self_forwarding_method(arena syntax.AstArena, md syntax.DeclNode)
 }
 
 /// Returns `true` iff `md` body is `self.cmp(other) == 0`.
-pub pure fn eq_method_delegates_to_cmp_zero(arena syntax.AstArena, md syntax.DeclNode) Bool {
+pure fn eq_method_delegates_to_cmp_zero(arena syntax.AstArena, md syntax.DeclNode) Bool {
     if len(md.params) != 2 { return false }
     let be = trait_law_body_expr(arena, md.body)
     if !be.is_some() { return false }
@@ -886,7 +886,7 @@ pub pure fn eq_method_delegates_to_cmp_zero(arena syntax.AstArena, md syntax.Dec
 }
 
 /// Returns `true` iff `e` evaluates exclusively to non-zero integer literals (e.g. `-1`, `1`, `if c { -1 } else { 1 }`).
-pub pure fn expr_is_nonzero_int_lit_branch(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_is_nonzero_int_lit_branch(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
     if depth > 8 || !eid.is_some() { return false }
     match eval_const_int_expr(arena, eid, 0) {
         Some(c) => { return c != 0 }
@@ -913,7 +913,7 @@ pub pure fn expr_is_nonzero_int_lit_branch(arena syntax.AstArena, eid syntax.Exp
 /// Soundly verifies that `(cmp_md(x, y) == 0) == (cmp_md(y, x) == 0)` for structured comparator methods
 /// (e.g., `BigInt.cmp` using early symmetric `return 0`, `self.f != other.f => nonzero`, and
 /// `nonzero_sign * verified_symmetric_zero_iff_fn(self.field, other.field)`).
-pub pure fn cmp_zero_is_symmetric(
+pure fn cmp_zero_is_symmetric(
     arena syntax.AstArena,
     cmp_md syntax.DeclNode,
     types TypeTable,
@@ -1061,7 +1061,7 @@ pure fn lookup_pred_expr(nm Text, names List[Text], exprs List[syntax.ExprId]) s
 impl L0Env {
     /// Copies all float finiteness, NonNaN, explicit-finite, format, and bound facts rooted at
     /// `prefix` into `out` under `self.*` and bare field names for record `where` verification.
-    pub pure fn copy_record_where_floats(self, prefix Text, rec_fields List[Text], inout out L0Env) {
+    pure fn copy_record_where_floats(self, prefix Text, rec_fields List[Text], inout out L0Env) {
         let dot_pfx = prefix ++ "."
         let pfx_len = prefix.len()
         var fi = 0
@@ -1166,7 +1166,7 @@ impl L0Env {
 impl L0Verifier {
     /// Bounded BFS checking whether calling `start_owner.start_method` can reach
     /// `(target_owner, target_method)` via direct or mutual method/function recursion.
-    pub pure fn method_can_reach_target(
+    pure fn method_can_reach_target(
         self,
         arena syntax.AstArena,
         start_owner Text,
@@ -1278,7 +1278,7 @@ impl L0Verifier {
     }
 
     /// Full fail-closed contract & argument-binding check for module-qualified calls (`mod_a.fn(...)`).
-    pub pure fn eval_mod_qual_fn_call(
+    pure fn eval_mod_qual_fn_call(
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,

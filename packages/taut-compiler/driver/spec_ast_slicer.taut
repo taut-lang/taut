@@ -52,12 +52,14 @@ impl SpecAstSlicer {
         (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
     }
 
-    pub pure fn text_has_ident(hay Text, ident Text) Bool {
+    pure fn text_has_ident(hay Text, ident Text) Bool {
         let m = ident.len()
         let n = hay.len()
         if m == 0 || m > n { return false }
         var pos = 0
-        while pos + m <= n {
+        while pos + m <= n
+            invariant pos >= 0
+        {
             let rem = hay[pos..n]
             match rem.find(ident) {
                 None => { return false }
@@ -73,13 +75,23 @@ impl SpecAstSlicer {
         false
     }
 
-    pub pure fn list_has_text(xs List[Text], s Text) Bool {
-        var i = 0
-        while i < len(xs) {
-            if xs[i] == s { return true }
-            i = d_inc(i)
+    pub pure fn list_has_text(xs List[Text], s Text) Bool
+        ensures len(xs) == 0 => !result
+    {
+        if len(xs) == 0 {
+            false
+        } else {
+            var found = false
+            var i = 0
+            while i < len(xs) {
+                if xs[i] == s {
+                    found = true
+                    break
+                }
+                i = d_inc(i)
+            }
+            found
         }
-        false
     }
 
     pure fn count_lines_before(src Text, byte_off Int) Int {
@@ -118,7 +130,9 @@ impl SpecAstSlicer {
         }
         if b == b'"' || b == b'\'' {
             var p = d_inc(pos)
-            while p < limit {
+            while p < limit
+                invariant p >= 0
+            {
                 let c = src.byte_at(p)
                 if c == b'\\' {
                     p = d_inc(d_inc(p))
@@ -139,7 +153,9 @@ impl SpecAstSlicer {
         }
         var depth = 0
         var i = open_pos
-        while i < limit {
+        while i < limit
+            invariant i >= 0
+        {
             let skipped = SpecAstSlicer.skip_comment_or_str(src, i, limit)
             if skipped > i {
                 i = skipped
@@ -217,7 +233,7 @@ impl SpecAstSlicer {
 
     /// Locates the exact `{ ... }` body byte span of `fn_name` directly from `syntax.Parser` AST spans.
     /// Never fooled by `fn <name>` inside comments/strings or `{` inside contract expressions!
-    pub pure fn slice_fn_body_parsed(src Text, parsed syntax.ParseOutput, fn_name Text) Option[AstFnBodySlice] {
+    pure fn slice_fn_body_parsed(src Text, parsed syntax.ParseOutput, fn_name Text) Option[AstFnBodySlice] {
         let d = SpecAstSlicer.find_fn_decl_parsed(parsed, fn_name) ?? return None
         let d_start = d.span.start.raw()
         let d_end = d.span.end.raw()
@@ -255,8 +271,10 @@ impl SpecAstSlicer {
             }
         } else { d_end }
         var body_open = -1
-        var p = search_from
-        while p < stmt0_lim {
+        var p = if search_from < 0 { 0 } else { search_from }
+        while p < stmt0_lim
+            invariant p >= 0
+        {
             let sk = SpecAstSlicer.skip_comment_or_str(src, p, stmt0_lim)
             if sk > p {
                 p = sk
@@ -333,7 +351,7 @@ impl SpecAstSlicer {
         while ci < len(d.clauses) {
             let cid = d.clauses[ci]
             let tb = text.TextBuilder.new()
-            syntax.SyntaxFmt.fmt_expr(parsed.arena, cid, tb, 0)
+            tb.push(syntax.SyntaxFmt.expr_to_text(parsed.arena, cid))
             let ctxt = tb.finish().trim()
             match tv.classify_fn_clause(src, parsed.arena, cid) {
                 tv.FnClauseKind.FnRequires => reqs.push(ctxt)
@@ -371,7 +389,7 @@ impl SpecAstSlicer {
         })
     }
 
-    pub pure fn slice_fn_body(src Text, fn_name Text) Option[AstFnBodySlice] {
+    pure fn slice_fn_body(src Text, fn_name Text) Option[AstFnBodySlice] {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(_) => { return None }
@@ -381,7 +399,7 @@ impl SpecAstSlicer {
 
     /// Unified Stage-1 single-function AST scoper: retains ONLY `fn_name`, its transitively
     /// referenced helper functions, imports, and type/record/const declarations.
-    pub pure fn extract_scoped_source(src Text, fn_name Text) Text {
+    pure fn extract_scoped_source(src Text, fn_name Text) Text {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(_) => { return src }
@@ -534,11 +552,15 @@ impl SpecAstSlicer {
         var i = 0
         var pdepth = 0
         var bdepth = 0
-        while i < n {
+        while i < n
+            invariant i >= 0
+        {
             let c = ln.byte_at(i)
             if c == b'"' {
                 i = d_inc(i)
-                while i < n && ln.byte_at(i) != b'"' {
+                while i < n && ln.byte_at(i) != b'"'
+                    invariant i >= 0
+                {
                     if ln.byte_at(i) == b'\\' { i = d_inc(i) }
                     i = d_inc(i)
                 }
@@ -762,7 +784,7 @@ impl SpecAstSlicer {
     }
 
     /// Unified AST-span mutant generator used by BOTH `PccMutationAuditor` and `ThreeSurfaceReceiptEmitter`.
-    pub pure fn generate_ast_mutants(src Text, fn_name Text) List[AstMutant] {
+    pure fn generate_ast_mutants(src Text, fn_name Text) List[AstMutant] {
         var out List[AstMutant] = []
         let sl = SpecAstSlicer.slice_fn_body(src, fn_name) ?? return out
         if sl.has_ret && !sl.ret_is_list {
@@ -919,7 +941,7 @@ impl SpecAstSlicer {
     /// requirement (e.g., `element_multiset_preservation` or `length_preserved`) while
     /// keeping the exact signature & contracts intact — proving whether the formal spec
     /// actually blocks degenerate bypasses!
-    pub pure fn generate_spec_bypass_probes(src Text, fn_name Text) List[AstMutant] {
+    pure fn generate_spec_bypass_probes(src Text, fn_name Text) List[AstMutant] {
         var out List[AstMutant] = []
         let sl = SpecAstSlicer.slice_fn_body(src, fn_name) ?? return out
         // Case 0: Value-returning `List[Int]` function (`fn sort(xs List[Int]) List[Int]`)

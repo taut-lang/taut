@@ -7,7 +7,7 @@
 import std.text
 import taut_compiler.syntax
 
-pub pure fn normalize_lean_ws(s Text) Text {
+pure fn normalize_lean_ws(s Text) Text {
     let n = s.len()
     let b = text.TextBuilder.new()
     var in_ws = false
@@ -32,7 +32,10 @@ pub pure fn normalize_lean_ws(s Text) Text {
 
 /// Canonicalizes a Lean term string so both AST-emitted text and token-joined text normalize
 /// to identical bytes (`( f x ) . a` == `(f x).a`, `( x + ( 1 : Int ) )` == `(x + (1 : Int))`).
-pub pure fn canon_lean_term_str(s Text) Text {
+pub pure fn canon_lean_term_str(s Text) Text
+    ensures s.len() == 0 => result.len() == 0
+{
+    if s.len() == 0 { return s }
     let norm = normalize_lean_ws(s)
     let n = norm.len()
     let b = text.TextBuilder.new()
@@ -55,7 +58,7 @@ pub pure fn canon_lean_term_str(s Text) Text {
     b.finish()
 }
 
-pub pure fn lean_json_escape(s Text) Text {
+pure fn lean_json_escape(s Text) Text {
     let n = s.len()
     let b = text.TextBuilder.new()
     var i = 0
@@ -82,7 +85,7 @@ pub pure fn lean_farkas_var_name(raw Text) Text {
 
 /// Extracts real `(lhs, rhs)` projection equalities from a frame preservation theorem block
 /// (`(apply_fn pre ...).f = pre.f` or `let post := apply_fn pre ...; post.f1 = pre.f1 ∧ ...`).
-pub pure fn extract_frame_prop_equalities(blk Text) Result[List[(Text, Text)], Text] {
+pure fn extract_frame_prop_equalities(blk Text) Result[List[(Text, Text)], Text] {
     let lines = blk.lines()
     let goal_b = text.TextBuilder.new()
     var has_goal_piece = false
@@ -181,7 +184,10 @@ pure fn split_lean_top_space_args(s Text) List[Text] {
 
 /// Canonical injective encoder from Lean 4 term syntax to `taut-kernel` `EufChecker` term syntax
 /// (`f(a1, ..., an)` / `proj.field(t)` / `add(a, b)`), shared by export & semantic audit!
-pub pure fn lean_term_to_euf_term(raw Text, depth Int) Text {
+pub pure fn lean_term_to_euf_term(raw Text, depth Int) Text
+    ensures raw.len() == 0 => result.len() == 0
+{
+    if raw.len() == 0 { return raw }
     let s = strip_outer_parens_lean(canon_lean_term_str(raw))
     if depth > 16 || s.is_empty() {
         return s
@@ -265,7 +271,7 @@ pub pure fn lean_term_to_euf_term(raw Text, depth Int) Text {
 
 /// Real `EqualSubst` + `EufUnsat` kernel certificate step JSON for a frame preservation theorem (`by rfl`),
 /// binding directly to the theorem's actual `(lhs, rhs)` projection equalities (NEVER synthetic names).
-pub pure fn build_frame_kernel_steps_json(thm_name Text, blk Text) Result[Text, Text] {
+pure fn build_frame_kernel_steps_json(thm_name Text, blk Text) Result[Text, Text] {
     let eqs = extract_frame_prop_equalities(blk)?
     let b = text.TextBuilder.new()
     b.push("[")
@@ -332,7 +338,7 @@ pure fn canonicalize_farkas_row(r LeanFarkasRow) LeanFarkasRow {
             let prev = j - 1
             if mapped[prev].name > cur.name {
                 mapped[j] = mapped[prev]
-                j = prev
+                j = j - 1
             } else {
                 break
             }
@@ -633,8 +639,9 @@ pure fn find_top_level_op_lean(s Text, op Text) Option[Int] {
         return None
     }
     var depth = 0
+    let lim = v_inc(n - m)
     var i = 0
-    while i <= n - m {
+    while i < lim {
         let ch = s.byte_at(i)
         if ch == b'(' {
             depth = v_inc(depth)
@@ -860,7 +867,15 @@ pub pure fn encode_lean_bool_obligation_cnf(
     req_leans List[Text],
     body_lean Text,
     ens_lean Text
-) Result[LeanBoolCnf, Text] {
+) Result[LeanBoolCnf, Text]
+    ensures match result {
+    Ok(_) => body_lean.len() > 0 && ens_lean.len() > 0
+    Err(_) => true
+}
+{
+    if body_lean.len() == 0 || ens_lean.len() == 0 {
+        return Err("FAIL-CLOSED: empty Lean expression for CNF encoding")
+    }
     var st = LeanCnfState {
         var_names = ["result"]
         primary_vars = []
@@ -875,13 +890,13 @@ pub pure fn encode_lean_bool_obligation_cnf(
         ri = v_inc(ri)
     }
     let lb = cnf_encode_lean_bool_expr(st, body_lean, 0)?
-    // `result ↔ body`: `(-result ∨ body) ∧ (result ∨ -body)`
+    let le = cnf_encode_lean_bool_expr(st, ens_lean, 0)?
+    // `result ↔ body`: `(-result ∨ body) ∧ (result ∨ -body)` and negated postcondition `¬ensures`
     st.clauses.push([-1, lb])
     st.clauses.push([1, 0 - lb])
-    let le = cnf_encode_lean_bool_expr(st, ens_lean, 0)?
-    // Negated postcondition: `¬ensures`
     st.clauses.push([0 - le])
-    Ok(LeanBoolCnf { clauses = st.clauses, primary_vars = st.primary_vars })
+    let out_cnf = LeanBoolCnf { clauses = st.clauses, primary_vars = st.primary_vars }
+    Ok(out_cnf)
 }
 
 pure fn rup_int_list_has(xs List[Int], v Int) Bool {
@@ -1017,7 +1032,7 @@ pure fn cnf_int_matrix_to_json(rows List[List[Int]]) Text {
 /// Builds real verifier-produced mathematical `taut-kernel` proof steps (`FarkasUnsat` /
 /// `EqualSubst` / `EufUnsat` / `ResolutionUnsat`) for an exported pure scalar/bool contract.
 /// Fails closed (`Err`) if no genuine obligation-bound mathematical certificate can be synthesized!
-pub pure fn build_contract_kernel_steps_json(
+pure fn build_contract_kernel_steps_json(
     arena syntax.AstArena,
     fn_name Text,
     ret_lean_ty Text,

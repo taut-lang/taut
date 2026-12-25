@@ -12,9 +12,10 @@ pub const MAX_EVAL_STEPS Int = 200000
 pub const MAX_CALL_DEPTH Int = 64
 pub const MAX_MACRO_DEPTH Int = 32
 pub const MAX_AST_DEPTH Int = 256
+pub const MAX_EVAL_DEPTH Int = 1024
 
 /// Returns the root package segment of a dotted package path (`"foo.bar.baz"` -> `"foo"`).
-pub pure fn pkg_root_name(pkg Text) Text {
+pure fn pkg_root_name(pkg Text) Text {
     match pkg.find(".") {
         Some(dot) => pkg[0..dot]
         None => pkg
@@ -34,7 +35,7 @@ pub pure fn arena_type_to_str(arena syntax.AstArena, tid syntax.TypeId) Text {
     b.finish()
 }
 
-pub pure fn arena_write_type_str(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
+pure fn arena_write_type_str(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
     if !tid.is_some() || depth > 32 {
         return
     }
@@ -77,7 +78,7 @@ pub pure fn arena_write_type_str(arena syntax.AstArena, tid syntax.TypeId, b tex
                 arena_write_type_str(arena, t.args[0], b, ct_step_inc(depth))
             }
             b.push("; ")
-            syntax.SyntaxFmt.fmt_expr(arena, t.arr_len, b, 0)
+            b.push(syntax.SyntaxFmt.expr_to_text(arena, t.arr_len))
             b.push("]")
         }
         TyFn => {
@@ -321,7 +322,7 @@ pure fn is_ascii_ident_cont(b Int) Bool {
 
 /// Validates that `name` is strictly a single non-keyword Taut identifier (`[A-Za-z_][A-Za-z0-9_]*`).
 /// Rejects empty strings, whitespace, dots, punctuation, AST injection payloads, and all 35 hard keywords.
-pub pure fn validate_ident_strict(name Text, sp syntax.Span) Result[Text, ComptimeError] {
+pure fn validate_ident_strict(name Text, sp syntax.Span) Result[Text, ComptimeError] {
     let n = name.len()
     if n == 0 {
         return Err(ComptimeError.invalid_ident("`unquote_ident(...)` cannot produce an empty identifier", sp))
@@ -344,7 +345,7 @@ pub pure fn validate_ident_strict(name Text, sp syntax.Span) Result[Text, Compti
 
 /// Validates a qualified dotted path (`pkg.Sub.MyArgs`) produced by `unquote_path(...)`
 /// in expression or type position. Every dot-separated segment MUST pass `validate_ident_strict`.
-pub pure fn validate_path_strict(path Text, sp syntax.Span) Result[List[Text], ComptimeError] {
+pure fn validate_path_strict(path Text, sp syntax.Span) Result[List[Text], ComptimeError] {
     let n = path.len()
     if n == 0 {
         return Err(ComptimeError.invalid_path("`unquote_path(...)` cannot produce an empty path", sp))
@@ -377,7 +378,7 @@ pub pure fn validate_path_strict(path Text, sp syntax.Span) Result[List[Text], C
 /// Validates a type-position `unquote_path(...)` string (either a strict qualified path
 /// `pkg.MyType` OR a clean parameterized type path `Option[pkg.MyType]` with zero trailing tokens
 /// and zero injection tokens).
-pub pure fn validate_type_path_strict(raw Text, sp syntax.Span) Result[syntax.ParseOutput, ComptimeError] {
+pure fn validate_type_path_strict(raw Text, sp syntax.Span) Result[syntax.ParseOutput, ComptimeError] {
     let trimmed = raw.trim()
     if trimmed.is_empty() {
         return Err(ComptimeError.invalid_path("`unquote_path(...)` in type position cannot be empty", sp))
@@ -477,7 +478,7 @@ impl AttrInfo {
         }
     }
 
-    pub pure fn named_arg(self, key Text) Text {
+    pure fn named_arg(self, key Text) Text {
         var i = 0
         while i < len(self.named_keys) && i < len(self.named_vals) {
             if self.named_keys[i] == key {
@@ -604,7 +605,12 @@ impl TypeInfo {
         attr_list_named_arg(self.attrs, attr_name, key)
     }
 
-    pub pure fn field_by_name(self, fname Text) Option[FieldInfo] {
+    pub pure fn field_by_name(self, fname Text) Option[FieldInfo]
+        ensures match result { Some(_) => len(self.fields) > 0, None => true }
+    {
+        if len(self.fields) == 0 {
+            return None
+        }
         var i = 0
         while i < len(self.fields) {
             if self.fields[i].name == fname {
@@ -615,10 +621,16 @@ impl TypeInfo {
         None
     }
 
-    pub pure fn offset_of(self, fname Text) Option[Int] {
-        match self.field_by_name(fname) {
-            Some(f) => Some(f.byte_offset)
-            None => None
+    pub pure fn offset_of(self, fname Text) Option[Int]
+        ensures match result { Some(_) => len(self.fields) > 0, None => true }
+    {
+        if len(self.fields) == 0 {
+            None
+        } else {
+            match self.field_by_name(fname) {
+                Some(f) => Some(f.byte_offset)
+                None => None
+            }
         }
     }
 }
@@ -656,14 +668,20 @@ impl FnInfo {
         attr_list_named_arg(self.attrs, attr_name, key)
     }
 
-    pub pure fn non_self_params(self) List[ParamInfo] {
+    pub pure fn non_self_params(self) List[ParamInfo]
+        ensures len(result) <= len(self.params)
+    {
         var out List[ParamInfo] = []
         var i = 0
-        while i < len(self.params) {
-            if !self.params[i].is_self_param() {
-                out.push(self.params[i])
+        while i < len(self.params)
+            invariant i >= 0 && i <= len(self.params) && len(out) <= i
+        {
+            let p = self.params[i]
+            let is_non_self = p.name != "self"
+            if is_non_self {
+                out.push(p)
             }
-            i = ct_step_inc(i)
+            i = i + 1
         }
         out
     }
@@ -683,7 +701,7 @@ pub record AliasInfo {
 }
 
 impl AttrInfo {
-    pub pure fn matches_name(self, target Text) Bool {
+    pure fn matches_name(self, target Text) Bool {
         if target.contains(".") {
             // Canonical/qualified attribute identity MUST match exact defining module (P0-5, Case 20)!
             return self.name == target
@@ -698,7 +716,7 @@ impl AttrInfo {
     }
 }
 
-pub pure fn attr_list_has(attrs List[AttrInfo], target Text) Bool {
+pure fn attr_list_has(attrs List[AttrInfo], target Text) Bool {
     var i = 0
     while i < len(attrs) {
         if attrs[i].matches_name(target) {
@@ -709,7 +727,7 @@ pub pure fn attr_list_has(attrs List[AttrInfo], target Text) Bool {
     false
 }
 
-pub pure fn attr_list_arg(attrs List[AttrInfo], target Text) Text {
+pure fn attr_list_arg(attrs List[AttrInfo], target Text) Text {
     var i = 0
     while i < len(attrs) {
         if attrs[i].matches_name(target) {
@@ -720,7 +738,7 @@ pub pure fn attr_list_arg(attrs List[AttrInfo], target Text) Text {
     ""
 }
 
-pub pure fn attr_list_named_arg(attrs List[AttrInfo], target Text, key Text) Text {
+pure fn attr_list_named_arg(attrs List[AttrInfo], target Text, key Text) Text {
     var i = 0
     while i < len(attrs) {
         if attrs[i].matches_name(target) {
@@ -743,54 +761,62 @@ pub record ImportBinding {
     pub is_glob         Bool
 }
 
+pure fn parse_import_alias(pkg Text, target_name Text) Text {
+    if !target_name.is_empty() {
+        return target_name
+    }
+    match pkg.rfind(".") {
+        Some(dot) => {
+            let after = ct_step_inc(dot)
+            if after <= pkg.len() { pkg[after..pkg.len()] } else { pkg }
+        }
+        None => pkg
+    }
+}
+
 impl ImportBinding {
-    pub pure fn parse_from_decl(d syntax.DeclNode) ImportBinding {
+    pub pure fn parse_from_decl(d syntax.DeclNode) ImportBinding
+        ensures result.is_glob => len(result.selective_names) == 0
+    {
         let raw = d.name
-        var pkg = raw
-        var sel List[Text] = []
-        var is_glob = false
         if raw.ends_with(".*") {
-            is_glob = true
-            pkg = raw[0..(raw.len() - 2)]
-        } else {
-            match raw.find(".{") {
-                Some(brace_idx) => {
-                    pkg = raw[0..brace_idx]
-                    let end_idx = if raw.ends_with("}") { raw.len() - 1 } else { raw.len() }
-                    let inner_start = ct_step_inc(ct_step_inc(brace_idx))
-                    if inner_start <= end_idx {
-                        let inner = raw[inner_start..end_idx]
-                        let parts = inner.split(",")
-                        var pi = 0
-                        while pi < len(parts) {
-                            let item = parts[pi].trim()
-                            if !item.is_empty() {
-                                sel.push(item)
-                            }
-                            pi = ct_step_inc(pi)
-                        }
-                    }
-                }
-                None => {}
+            let pkg = raw[0..(raw.len() - 2)]
+            return ImportBinding {
+                raw_path = raw
+                pkg_path = pkg
+                alias_name = parse_import_alias(pkg, d.target_name)
+                selective_names = []
+                is_glob = true
             }
         }
-        let alias_nm = if !d.target_name.is_empty() {
-            d.target_name
-        } else {
-            match pkg.rfind(".") {
-                Some(dot) => {
-                    let after = ct_step_inc(dot)
-                    if after <= pkg.len() { pkg[after..pkg.len()] } else { pkg }
+        var pkg = raw
+        var sel List[Text] = []
+        match raw.find(".{") {
+            Some(brace_idx) => {
+                pkg = raw[0..brace_idx]
+                let end_idx = if raw.ends_with("}") { raw.len() - 1 } else { raw.len() }
+                let inner_start = ct_step_inc(ct_step_inc(brace_idx))
+                if inner_start <= end_idx {
+                    let inner = raw[inner_start..end_idx]
+                    let parts = inner.split(",")
+                    var pi = 0
+                    while pi < len(parts) {
+                        let item = parts[pi].trim()
+                        if !item.is_empty() {
+                            sel.push(item)
+                        }
+                        pi = ct_step_inc(pi)
+                    }
                 }
-                None => pkg
             }
+            None => {}
         }
         ImportBinding {
             raw_path = raw
             pkg_path = pkg
-            alias_name = alias_nm
+            alias_name = parse_import_alias(pkg, d.target_name)
             selective_names = sel
-            is_glob = is_glob
+            is_glob = false
         }
     }
 }
@@ -879,8 +905,9 @@ impl ModuleExportTable {
         }
         let mask = wrapping { self.idx_cap - 1 }
         var slot = ct_hash_text(symbol_name) & mask
+        let cap = self.idx_cap
         var probes = 0
-        while probes < self.idx_cap && slot >= 0 && slot < len(self.idx_vals) && slot < len(self.idx_keys) {
+        while probes < cap && slot >= 0 && slot < len(self.idx_vals) && slot < len(self.idx_keys) {
             let v = self.idx_vals[slot]
             if v == -1 {
                 return -1
@@ -900,8 +927,9 @@ impl ModuleExportTable {
         }
         let mask = wrapping { self.idx_cap - 1 }
         var slot = ct_hash_text(symbol_name) & mask
+        let cap = self.idx_cap
         var probes = 0
-        while probes < self.idx_cap && slot >= 0 && slot < len(self.idx_vals) && slot < len(self.idx_keys) {
+        while probes < cap && slot >= 0 && slot < len(self.idx_vals) && slot < len(self.idx_keys) {
             let cur = self.idx_vals[slot]
             if cur == -1 {
                 self.idx_keys[slot] = symbol_name
@@ -926,7 +954,9 @@ impl ModuleExportTable {
         vis syntax.VisKind,
         is_stage2 Bool,
         origin_file Text
-    ) {
+    )
+        ensures len(self.entries) >= old(len(self.entries))
+    {
         if symbol_name.is_empty() {
             return
         }
@@ -982,7 +1012,12 @@ impl ModuleExportTable {
         self.insert_sym_bucket(symbol_name, nb)
     }
 
-    pub pure fn lookup(self, pkg_name Text, symbol_name Text) Option[ExportEntry] {
+    pub pure fn lookup(self, pkg_name Text, symbol_name Text) Option[ExportEntry]
+        ensures match result { Some(_) => len(self.entries) > 0, None => true }
+    {
+        if len(self.entries) == 0 {
+            return None
+        }
         let bidx = self.find_sym_bucket(symbol_name)
         if bidx < 0 || bidx >= len(self.sym_buckets) {
             return None
@@ -1009,7 +1044,15 @@ impl ModuleExportTable {
         target_pkg Text,
         symbol_name Text,
         sp syntax.Span
-    ) Result[ExportEntry, ComptimeError] {
+    ) Result[ExportEntry, ComptimeError]
+        ensures match result { Ok(_) => len(self.entries) > 0, Err(_) => true }
+    {
+        if len(self.entries) == 0 {
+            return Err(ComptimeError.unresolved_macro(
+                    "unresolved symbol `" ++ target_pkg ++ "." ++ symbol_name ++ "`",
+                    sp
+            ))
+        }
         match self.lookup(target_pkg, symbol_name) {
             None => Err(ComptimeError.unresolved_macro(
                     "unresolved symbol `" ++ target_pkg ++ "." ++ symbol_name ++ "`",
@@ -1040,13 +1083,21 @@ impl ModuleExportTable {
         }
     }
 
-    pub pure fn exports_for_pkg(self, pkg_name Text) List[ExportEntry] {
+    pub pure fn exports_for_pkg(self, pkg_name Text) List[ExportEntry]
+        ensures len(result) <= len(self.entries)
+    {
         var out List[ExportEntry] = []
         var i = 0
-        while i < len(self.entries) {
+        while i < len(self.entries)
+            invariant i >= 0 && i <= len(self.entries) && len(out) <= i
+        {
             let e = self.entries[i]
-            if (e.pkg_name == pkg_name || e.pkg_name.ends_with("." ++ pkg_name))
-                && e.vis.tag() == syntax.VisKind.VisPub.tag() {
+            let matches_pkg = e.pkg_name == pkg_name || e.pkg_name.ends_with("." ++ pkg_name)
+            let is_pub = match e.vis {
+                VisPub => true
+                VisPubPkg | VisPrivate => false
+            }
+            if matches_pkg && is_pub {
                 out.push(e)
             }
             i = ct_step_inc(i)

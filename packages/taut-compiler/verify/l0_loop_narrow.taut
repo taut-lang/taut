@@ -37,7 +37,8 @@ impl L0Verifier {
             }
         }
         var ri = 0
-        while ri < len(body_env.rel_le) {
+        let n_rl = len(body_env.rel_le)
+        while ri < n_rl && ri < len(body_env.rel_le) {
             let rb = body_env.rel_le[ri]
             let r_iv = body_env.get(rb.rhs)
             if !r_iv.empty && r_iv.hi < VERIFY_I64_MAX {
@@ -53,8 +54,8 @@ impl L0Verifier {
             }
             ri = v_inc(ri)
         }
-        var lri = 0
-        while lri < len(body_env.ext.local_rel_le) {
+        var lri = 0; let n_lrl = len(body_env.ext.local_rel_le)
+        while lri < n_lrl && lri < len(body_env.ext.local_rel_le) {
             let rb = body_env.ext.local_rel_le[lri]
             let r_iv = body_env.get(rb.rhs)
             if !r_iv.empty && r_iv.hi < VERIFY_I64_MAX {
@@ -208,7 +209,8 @@ impl L0Verifier {
         var trial = loop_env.clone_env()
         var tightened = false
         var bi = 0
-        while bi < len(trial.bindings) {
+        let n_b = len(trial.bindings)
+        while bi < n_b && bi < len(trial.bindings) {
             let nm = trial.bindings[bi].name
             let old_iv = trial.bindings[bi].iv
             let c_iv = cand.get(nm)
@@ -623,13 +625,18 @@ pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId],
 
 /// Helper: returns `true` iff `eid` is syntactically `<param> - 1` (not in wrapping mode).
 pure fn expr_is_param_minus_one(arena syntax.AstArena, eid syntax.ExprId, param Text) Bool {
+    expr_is_param_minus_one_d(arena, eid, param, 0)
+}
+
+pure fn expr_is_param_minus_one_d(arena syntax.AstArena, eid syntax.ExprId, param Text, depth Int) Bool {
+    if depth > 16 || !eid.is_some() { return false }
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(st) => {
                         if st.kind.tag() == syntax.StmtKind.StExpr.tag() && st.expr.is_some() {
-                            return expr_is_param_minus_one(arena, st.expr, param)
+                            return expr_is_param_minus_one_d(arena, st.expr, param, v_inc(depth))
                         }
                     }
                     None => {}
@@ -1263,7 +1270,7 @@ impl L0Verifier {
         (true, has_ret_iv, ret_post_iv)
     }
 
-    pub pure fn eval_expr_parity(
+    pure fn eval_expr_parity(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,

@@ -5,7 +5,9 @@
 import std.text
 
 impl Parser {
-    pub pure fn parse_primary(inout self) Result[ExprId, SyntaxError] {
+    pub pure fn parse_primary(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
         let sp = tok.span
         if tok.is_kind(TokKind.IntLit) || tok.is_kind(TokKind.FloatLit)
@@ -49,7 +51,9 @@ impl Parser {
         Err(SyntaxError.new("E0021", "expected expression, found `" ++ tok.text ++ "`", sp))
     }
 
-    pure fn parse_primary_literal(inout self, tok Token) Result[ExprId, SyntaxError] {
+    pure fn parse_primary_literal(inout self, tok Token) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var sp = tok.span
         if tok.is_kind(TokKind.IntLit) || tok.is_kind(TokKind.FloatLit) {
             discard self.bump()
@@ -86,7 +90,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(ExprNode.make(nid, kind, tok.text, sp)))
     }
 
-    pure fn parse_primary_paren(inout self, sp Span) Result[ExprId, SyntaxError] {
+    pure fn parse_primary_paren(inout self, sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         self.paren_depth = step_inc(self.paren_depth)
         let prev_nsl = self.no_struct_lit
@@ -110,7 +116,9 @@ impl Parser {
         if self.eat(TokKind.Comma) {
             var elems List[ExprId] = [first]
             self.skip_newlines()
-            while !self.at(TokKind.RParen) && !self.at_eof() {
+            while !self.at(TokKind.RParen) && !self.at_eof()
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 match self.parse_expr() {
                     Ok(e) => { elems.push(e) }
                     Err(e) => {
@@ -149,7 +157,9 @@ impl Parser {
         }
     }
 
-    pure fn parse_primary_list(inout self, sp Span) Result[ExprId, SyntaxError] {
+    pure fn parse_primary_list(inout self, sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         discard self.bump()
         self.paren_depth = step_inc(self.paren_depth)
         let prev_nsl = self.no_struct_lit
@@ -198,7 +208,9 @@ impl Parser {
             return Ok(self.arena.alloc_expr(node))
         }
         var elems List[ExprId] = [first]
-        while self.eat(TokKind.Comma) {
+        while self.eat(TokKind.Comma)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             self.skip_newlines()
             if self.at(TokKind.RBracket) {
                 break
@@ -229,7 +241,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_primary_ctrl_or_block(inout self, tok Token) Result[ExprId, SyntaxError] {
+    pure fn parse_primary_ctrl_or_block(inout self, tok Token) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let sp = tok.span
         if tok.is_kind(TokKind.KwUnsafe) {
             discard self.bump()
@@ -288,7 +302,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExIdent, dot_name, sp.merge(vtok.span))))
     }
 
-    pure fn parse_primary_ident(inout self, tok Token) Result[ExprId, SyntaxError] {
+    pure fn parse_primary_ident(inout self, tok Token) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let sp = tok.span
         if tok.text == "wrapping" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
             discard self.bump()
@@ -344,7 +360,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExIdent, rec_name, sp)))
     }
 
-    pure fn parse_lambda(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+    pure fn parse_lambda(inout self, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var param_names List[Text] = []
         var param_types List[TypeId] = []
         let pb = text.TextBuilder.new()
@@ -354,7 +372,9 @@ impl Parser {
         } else {
             discard self.expect(TokKind.Pipe, "`|`")?
             self.skip_newlines()
-            while !self.at(TokKind.Pipe) && !self.at_eof() {
+            while !self.at(TokKind.Pipe) && !self.at_eof()
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
                 if !first_p {
                     pb.push("\n")
                 }
@@ -405,7 +425,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_if_head(inout self) Result[(Span, PatId, ExprId, List[StmtId]), SyntaxError] {
+    pure fn parse_if_head(inout self) Result[(Span, PatId, ExprId, List[StmtId]), SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
@@ -422,7 +444,9 @@ impl Parser {
         Ok((kw.span, pat, cond, then_stmts))
     }
 
-    pure fn parse_if_expr(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_if_expr(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         // Fast path for single `if` / `if ... else { ... }` (zero extra List allocations),
         // falling back to an iterative chain for `else if` so long chains stay O(1) stack depth.
         let (sp0, pat0, cond0, then0) = self.parse_if_head()?
@@ -465,13 +489,17 @@ impl Parser {
         pat0 PatId,
         cond0 ExprId,
         then0 List[StmtId]
-    ) Result[ExprId, SyntaxError] {
+    ) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         var spans List[Span] = [sp0]
         var pats List[PatId] = [pat0]
         var conds List[ExprId] = [cond0]
         var thens List[List[StmtId]] = [then0]
         var final_else = ExprId.none()
-        while self.at(TokKind.KwIf) {
+        while self.at(TokKind.KwIf)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let (sp, pat, cond, then_stmts) = self.parse_if_head()?
             spans.push(sp)
             pats.push(pat)
@@ -499,7 +527,9 @@ impl Parser {
         }
         var acc = final_else
         var idx = len(conds) - 1
-        while idx >= 0 && idx < len(spans) && idx < len(pats) && idx < len(conds) && idx < len(thens) {
+        while idx >= 0 && idx < len(spans) && idx < len(pats) && idx < len(conds) && idx < len(thens)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExIf, "if", spans[idx])
             node.pat = pats[idx]
@@ -512,7 +542,9 @@ impl Parser {
         Ok(acc)
     }
 
-    pure fn parse_match_expr(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_match_expr(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
@@ -526,14 +558,18 @@ impl Parser {
         self.parse_match_arms_after_lbrace(scrut, kw.span)
     }
 
-    pub pure fn parse_match_arms_after_lbrace(inout self, scrut ExprId, start_sp Span) Result[ExprId, SyntaxError] {
+    pub pure fn parse_match_arms_after_lbrace(inout self, scrut ExprId, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         match self.expect(TokKind.LBrace, "`{`") {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
         self.skip_newlines()
         var arms List[MatchArmNode] = []
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
                 continue
             }
@@ -655,7 +691,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_match_arm_block_or_stmts(inout self, start_sp Span) Result[List[StmtId], SyntaxError] {
+    pure fn parse_match_arm_block_or_stmts(inout self, start_sp Span) Result[List[StmtId], SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.skip_newlines()
         if !self.at(TokKind.LBrace) {
             return self.parse_block_stmts()
@@ -682,7 +720,9 @@ impl Parser {
         Ok([self.arena.alloc_stmt(sn)])
     }
 
-    pure fn parse_comptime_match_arms_if(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_match_arms_if(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var pat = PatId.none()
         if self.eat(TokKind.KwLet) {
@@ -725,7 +765,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_comptime_match_arms_match(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_match_arms_match(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
@@ -736,7 +778,9 @@ impl Parser {
         discard self.expect(TokKind.LBrace, "`{`")?
         self.skip_newlines()
         var arms List[MatchArmNode] = []
-        while !self.at(TokKind.RBrace) && !self.at_eof() {
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
                 continue
             }
@@ -775,7 +819,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(mnode))
     }
 
-    pure fn parse_comptime_match_arm_splice(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+    pure fn parse_comptime_match_arm_splice(inout self, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.skip_newlines()
         if self.at(TokKind.KwFor) {
             discard self.bump()
@@ -827,7 +873,9 @@ impl Parser {
         self.parse_comptime_after_kw(start_sp)
     }
 
-    pub pure fn parse_comptime_after_kw(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+    pub pure fn parse_comptime_after_kw(inout self, start_sp Span) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         self.skip_newlines()
         if self.at(TokKind.LBrace) {
             let body = match self.parse_block_stmts() {
@@ -876,7 +924,9 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_pack_bits_expr(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_pack_bits_expr(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         match self.expect(TokKind.LBracket, "`[`") {
             Ok(_) => {}
@@ -897,7 +947,9 @@ impl Parser {
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
         var args List[ExprId] = []
-        while !self.at(TokKind.RParen) && !self.at_eof() {
+        while !self.at(TokKind.RParen) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             // `hi..lo: expr` or `bit: expr`
             match self.parse_expr() {
                 Ok(e) => { args.push(e) }
@@ -948,7 +1000,9 @@ impl Parser {
         false
     }
 
-    pure fn parse_quote_expr(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_quote_expr(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         var mode = "expr"
         if self.at(TokKind.Ident) {
@@ -962,7 +1016,9 @@ impl Parser {
         let b = text.TextBuilder.new()
         var depth = 1
         var end_sp = kw.span
-        while !self.at_eof() && depth > 0 {
+        while !self.at_eof() && depth > 0
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let t = self.bump()
             end_sp = t.span
             if t.is_kind(TokKind.LBrace) {
@@ -1027,14 +1083,18 @@ impl Parser {
             || n2.is_kind(TokKind.LBracket)
     }
 
-    pure fn parse_quantifier_expr(inout self) Result[ExprId, SyntaxError] {
+    pure fn parse_quantifier_expr(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let kw = self.bump()
         let is_forall = kw.text == "forall"
         // Parse one or more binders: `x in lo..hi` or `x Type`
         var binders List[ExprId] = []
         var binder_names List[Text] = []
         var binder_types List[TypeId] = []
-        while !self.at_eof() {
+        while !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             let var_tok = self.expect_ident()?
             if self.eat(TokKind.KwIn) {
                 let prev_nsl = self.no_struct_lit
@@ -1072,7 +1132,9 @@ impl Parser {
         // `binders` / `binder_names` (`"@<path>"`) so macros, hygiene, depth & E0905 audits traverse them (R3 `trigger`)!
         let trig_start = self.peek().span.start.raw()
         var trig_end = trig_start
-        while self.at(TokKind.At) {
+        while self.at(TokKind.At)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
             match self.parse_attr() {
                 Ok(at) => {
                     let prev_i = step_dec(self.pos.raw())
@@ -1086,7 +1148,9 @@ impl Parser {
                         binder_types.push(TypeId.none())
                     } else {
                         var tai = 0
-                        while tai < len(at.args) {
+                        while tai < len(at.args)
+                            invariant len(self.tokens) == old(len(self.tokens))
+                        {
                             binder_names.push("@" ++ at.path)
                             binders.push(at.args[tai])
                             binder_types.push(TypeId.none())

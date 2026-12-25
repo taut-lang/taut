@@ -82,7 +82,7 @@ impl EmbedAssetResolver {
     }
 
     /// Merges `extra` into `dst`, deduplicating identical entries and rejecting conflicting redefinitions.
-    pub pure fn merge_unique(
+    pure fn merge_unique(
         inout dst List[mir.MirEmbedBlob],
         extra List[mir.MirEmbedBlob]
     ) Result[Bool, Text] {
@@ -113,7 +113,7 @@ impl EmbedAssetResolver {
     }
 
     /// Converts loaded `@embed` blobs into exact L0 verifier `EmbedLenEntry` bounds metadata.
-    pub pure fn to_verify_lens(blobs List[mir.MirEmbedBlob]) List[taut_verify_pure.EmbedLenEntry] {
+    pure fn to_verify_lens(blobs List[mir.MirEmbedBlob]) List[taut_verify_pure.EmbedLenEntry] {
         var out List[taut_verify_pure.EmbedLenEntry] = []
         var i = 0
         while i < len(blobs) {

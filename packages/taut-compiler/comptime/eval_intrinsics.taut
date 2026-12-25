@@ -134,13 +134,17 @@ pub pure fn scalar_clz64(x Int) Int
     count
 }
 
-pub pure fn scalar_bswap16(x Int) Int {
+pub pure fn scalar_bswap16(x Int) Int
+    ensures result >= 0 && result <= 65535
+{
     let b0 = x & 255
     let b1 = (x >> 8) & 255
     (b0 << 8) | b1
 }
 
-pub pure fn scalar_bswap32(x Int) Int {
+pub pure fn scalar_bswap32(x Int) Int
+    ensures result >= 0 && result <= 4294967295
+{
     let b0 = x & 255
     let b1 = (x >> 8) & 255
     let b2 = (x >> 16) & 255
@@ -148,7 +152,12 @@ pub pure fn scalar_bswap32(x Int) Int {
     (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
 }
 
-pub pure fn scalar_bswap64(x Int) Int {
+pub pure fn scalar_bswap64(x Int) Int
+    ensures x == 0 => result == 0
+{
+    if x == 0 {
+        return 0
+    }
     wrapping {
         let b0 = x & 255
         let b1 = (x >> 8) & 255
@@ -162,7 +171,7 @@ pub pure fn scalar_bswap64(x Int) Int {
     }
 }
 
-pub pure fn scalar_rotl64(x Int, n Int) Int {
+pure fn scalar_rotl64(x Int, n Int) Int {
     let s = n & 63
     if s == 0 {
         return x
@@ -174,7 +183,7 @@ pub pure fn scalar_rotl64(x Int, n Int) Int {
     res.wrapping_as(Int)
 }
 
-pub pure fn scalar_rotr64(x Int, n Int) Int {
+pure fn scalar_rotr64(x Int, n Int) Int {
     let s = n & 63
     if s == 0 {
         return x
@@ -187,7 +196,12 @@ pub pure fn scalar_rotr64(x Int, n Int) Int {
 }
 
 /// Parses an integer literal (decimal, `0x`, `0b`, `0o`, `_`, optional integer type suffix).
-pub pure fn parse_int_lit_text(raw Text) Int {
+pub pure fn parse_int_lit_text(raw Text) Int
+    ensures raw.len() == 0 => result == 0
+{
+    if raw.len() == 0 {
+        return 0
+    }
     let s = raw.trim()
     let n = s.len()
     if n == 0 {
@@ -247,7 +261,7 @@ pub pure fn parse_int_lit_text(raw Text) Int {
 }
 
 /// Parses a float literal (stripping optional `f32`/`f64` suffix and underscores).
-pub pure fn parse_float_lit_text(raw Text) Float {
+pure fn parse_float_lit_text(raw Text) Float {
     let s = raw.trim()
     let tb = text.TextBuilder.new()
     var i = 0
@@ -269,7 +283,7 @@ pub pure fn parse_float_lit_text(raw Text) Float {
     Float.parse_lossy(clean)
 }
 
-pub pure fn json_escape_scalar(s Text) Text {
+pure fn json_escape_scalar(s Text) Text {
     let tb = text.TextBuilder.new()
     let n = s.len()
     var i = 0
@@ -300,17 +314,21 @@ pub pure fn json_escape_scalar(s Text) Text {
     tb.finish()
 }
 
-pub pure fn text_to_byte_list(s Text) List[Int] {
+pub pure fn text_to_byte_list(s Text) List[Int]
+    ensures len(result) == s.len()
+{
     var out List[Int] = []
     var i = 0
-    while i < s.len() {
+    while i < s.len()
+        invariant i >= 0 && i <= s.len() && len(out) == i
+    {
         out.push(s.byte_at(i) & 255)
         i = ct_step_inc(i)
     }
     out
 }
 
-pub pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
+pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
     let n = len(bs)
     let lo = if start < 0 { 0 } else if start > n { n } else { start }
     let hi = if end < lo { lo } else if end > n { n } else { end }
@@ -327,18 +345,20 @@ pub pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
 }
 
 /// Exact IEEE-754 `Float32` rounding for `Float32x4` / `Float32x8` scalar SIMD parity (P0-2).
-pub pure fn scalar_f32_round(v Float) Float {
+pure fn scalar_f32_round(v Float) Float {
     v.as!(Float32).as(Float)
 }
 
 /// Exact signed 32-bit two's-complement wrap for `Int32x4` scalar SIMD parity (P0-2).
-pub pure fn scalar_wrap_i32(x Int) Int {
+pub pure fn scalar_wrap_i32(x Int) Int
+    ensures result >= -2147483648 && result <= 2147483647
+{
     let u = x & 4294967295
     if u >= 2147483648 { u - 4294967296 } else { u }
 }
 
 /// Returns true iff an integer literal token carries an unsigned suffix (`u8`..`u64`, `usize`).
-pub pure fn int_lit_is_unsigned(raw Text) Bool {
+pure fn int_lit_is_unsigned(raw Text) Bool {
     let s = raw.trim()
     s.ends_with("u8") || s.ends_with("u16") || s.ends_with("u32") || s.ends_with("u64")
         || s.ends_with("usize") || s.ends_with("U8") || s.ends_with("U16") || s.ends_with("U32")
@@ -346,13 +366,15 @@ pub pure fn int_lit_is_unsigned(raw Text) Bool {
 }
 
 /// Returns true iff an integer literal token carries a pointer-width suffix (`usize`/`isize`, R5-2).
-pub pure fn int_lit_is_ptr_width(raw Text) Bool {
+pure fn int_lit_is_ptr_width(raw Text) Bool {
     let s = raw.trim()
     s.ends_with("usize") || s.ends_with("USize") || s.ends_with("isize") || s.ends_with("ISize")
 }
 
 /// Returns the bit width of a suffixed integer literal (`8`/`16`/`32`/`64`).
-pub pure fn int_lit_bit_width(raw Text) Int {
+pub pure fn int_lit_bit_width(raw Text) Int
+    ensures result == 8 || result == 16 || result == 32 || result == 64
+{
     let s = raw.trim()
     if s.ends_with("u8") || s.ends_with("i8") || s.ends_with("U8") || s.ends_with("I8") {
         8
@@ -366,7 +388,12 @@ pub pure fn int_lit_bit_width(raw Text) Int {
 }
 
 /// Returns true iff an integer literal token is the exact magnitude `9223372036854775808`.
-pub pure fn is_min_i64_literal_text(raw Text) Bool {
+pub pure fn is_min_i64_literal_text(raw Text) Bool
+    ensures raw.len() == 0 => !result
+{
+    if raw.len() == 0 {
+        return false
+    }
     let s = raw.trim()
     let tb = text.TextBuilder.new()
     var i = 0
@@ -388,10 +415,19 @@ pub pure fn is_min_i64_literal_text(raw Text) Bool {
 }
 
 /// Deterministic comptime primality check (`D-86`).
-pub pure fn comptime_is_prime(n Int) Bool {
+pub pure fn comptime_is_prime(n Int) Bool
+    ensures n < 2 => !result
+{
     if n < 2 {
-        return false
+        false
+    } else {
+        comptime_is_prime_ge2(n)
     }
+}
+
+pure fn comptime_is_prime_ge2(n Int) Bool
+    requires n >= 2
+{
     if n == 2 || n == 3 {
         return true
     }
@@ -480,7 +516,7 @@ pure fn scalar_int_binop_lanes(a List[Int], b List[Int], op Int, is_i32 Bool) Li
 /// Evaluates pure scalar & SIMD intrinsics in the Pure-Taut comptime evaluator (`P0 #3`).
 /// Returns `Ok(Some(val))` when handled, `Ok(None)` if not a low-level intrinsic, or `Err(e)` on error.
 impl CtHeap {
-    pub pure fn eval_scalar_intrinsic(
+    pure fn eval_scalar_intrinsic(
         inout self,
         fname Text,
         args List[CtValId],

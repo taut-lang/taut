@@ -1,6 +1,7 @@
 // packages/taut-compiler/loader/graph.taut
 // Multi-file / multi-package filesystem project loader (`ProjectLoader`).
 
+import std.os.env
 import std.os.fs
 import std.text
 import taut_compiler.syntax
@@ -15,7 +16,13 @@ impl ProjectLoader {
     }
 
     /// Checks if `base/rel` exists as a directory with `.taut` files or as `<base/rel>.taut`.
-    fn probe_module_path(base Text, rel Text, origin DepOrigin) ResolvedTarget {
+    fn probe_module_path(base Text, rel Text, origin DepOrigin) ResolvedTarget
+        ensures base.len() == 0 => !result.found
+    {
+        let bn = base.len()
+        if bn == 0 {
+            return ResolvedTarget.missing()
+        }
         let target = if rel.is_empty() {
             PathUtil.normalize(base)
         } else {
@@ -68,7 +75,13 @@ impl ProjectLoader {
         std_root Text,
         current_dir Text,
         module_key Text
-    ) ResolvedTarget {
+    ) ResolvedTarget
+        ensures module_key.len() == 0 => !result.found
+    {
+        let mkn = module_key.len()
+        if mkn == 0 {
+            return ResolvedTarget.missing()
+        }
         // 1. Relative string path import (e.g. "./foo.taut" or "../bar")
         if module_key.starts_with("./") || module_key.starts_with("../") || module_key.ends_with(".taut") {
             let cand = PathUtil.join(current_dir, module_key)
@@ -171,8 +184,13 @@ impl ProjectLoader {
     }
 
     /// Lists `.taut` source files directly inside `dir` in deterministic sorted order.
-    fn list_module_taut_files(dir Text, include_tests Bool) List[Text] {
+    fn list_module_taut_files(dir Text, include_tests Bool) List[Text]
+        ensures dir.len() == 0 => len(result) == 0
+    {
         var found List[Text] = []
+        if dir.len() == 0 {
+            return found
+        }
         if fs.is_file(dir) {
             if dir.ends_with(".taut") {
                 found.push(PathUtil.normalize(dir))
@@ -209,8 +227,11 @@ impl ProjectLoader {
         inout out_dirs List[Text],
         inout errors List[LoaderError],
         depth Int
-    ) {
-        if !fs.is_dir(cur_dir) {
+    )
+        ensures cur_dir.len() == 0 => len(out_keys) == old(len(out_keys))
+    {
+        let cn = cur_dir.len()
+        if cn == 0 || !fs.is_dir(cur_dir) {
             return
         }
         let ents = PathUtil.sort_texts(fs.read_dir(cur_dir))
@@ -311,9 +332,17 @@ impl ProjectLoader {
     /// Fail-closed expansion of `[workspace] members = [...]` entries (supporting trailing `/*` globs):
     /// rejects empty/invalid paths, path traversal escaping `ws_root`, missing explicit member dirs,
     /// and unmatched globs!
-    pub fn expand_workspace_member_dirs(ws_root Text, members List[Text]) Result[List[Text], LoaderError] {
+    pub fn expand_workspace_member_dirs(ws_root Text, members List[Text]) Result[List[Text], LoaderError]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => len(members) > 0
+    }
+    {
         let norm_ws = PathUtil.normalize(ws_root)
         var dirs List[Text] = []
+        if len(members) == 0 {
+            return Ok(dirs)
+        }
         var i = 0
         while i < len(members) {
             let m = members[i].trim()
@@ -422,14 +451,18 @@ impl ProjectLoader {
         norm_root Text,
         manifest PackageManifest,
         inout errors List[LoaderError]
-    ) List[PackageManifest] {
+    ) List[PackageManifest]
+        ensures len(errors) >= old(len(errors))
+    {
         var ws_root = norm_root
         var ws_members = manifest.members
         if len(ws_members) == 0 {
             var cur = PathUtil.parent_dir(norm_root)
             var step = 0
             var search_done = false
-            while step < 64 && !cur.is_empty() && cur != "." {
+            while step < 64 && !cur.is_empty() && cur != "."
+                invariant step >= 0 && len(errors) >= old(len(errors))
+            {
                 let toml_p = PathUtil.join(cur, "taut.toml")
                 if fs.is_file(toml_p) {
                     match ManifestParser.load_dir(cur) {
@@ -483,7 +516,9 @@ impl ProjectLoader {
             }
         }
         var i = 0
-        while i < len(mdirs) {
+        while i < len(mdirs)
+            invariant i >= 0 && len(errors) >= old(len(errors))
+        {
             match ManifestParser.load_dir(mdirs[i]) {
                 Ok(mm) => { out.push(mm) }
                 Err(e) => { errors.push(e) }
@@ -501,7 +536,13 @@ impl ProjectLoader {
         std_root Text,
         current_dir Text,
         module_key Text
-    ) ResolvedTarget {
+    ) ResolvedTarget
+        ensures module_key.len() == 0 => !result.found
+    {
+        let mkn = module_key.len()
+        if mkn == 0 {
+            return ResolvedTarget.missing()
+        }
         let r_mod = ProjectLoader.resolve_module(mod_manifest, std_root, current_dir, module_key)
         if r_mod.found {
             return r_mod
@@ -542,7 +583,9 @@ impl ProjectLoader {
         root_manifest PackageManifest,
         ws_manifests List[PackageManifest],
         inout errors List[LoaderError]
-    ) PackageManifest {
+    ) PackageManifest
+        ensures len(errors) >= old(len(errors))
+    {
         let norm_d = PathUtil.normalize(dir)
         var best = root_manifest
         var best_len = if norm_d == root_manifest.root_dir || norm_d.starts_with(root_manifest.root_dir ++ "/") {
@@ -563,7 +606,9 @@ impl ProjectLoader {
         var cur = norm_d
         var step = 0
         var stopped = false
-        while step < 32 && !cur.is_empty() && cur != "." {
+        while step < 32 && !cur.is_empty() && cur != "."
+            invariant step >= 0 && len(errors) >= old(len(errors))
+        {
             if cur.len() <= best_len {
                 stopped = true
                 break
@@ -610,7 +655,9 @@ impl ProjectLoader {
         root_manifest PackageManifest,
         ws_manifests List[PackageManifest],
         inout errors List[LoaderError]
-    ) List[PackageManifest] {
+    ) List[PackageManifest]
+        ensures len(errors) >= old(len(errors)) && len(result) <= 256
+    {
         var visited_dirs List[Text] = []
         var visited_names List[Text] = []
         var visited_manifests List[PackageManifest] = []
@@ -622,7 +669,12 @@ impl ProjectLoader {
             wi = sat_inc(wi)
         }
         var head = 0
-        while head < len(queue) && len(visited_dirs) < 256 {
+        while head < len(queue) && len(visited_dirs) < 256 && len(visited_manifests) < 256
+            invariant head >= 0
+            invariant len(visited_dirs) <= 256
+            invariant len(visited_manifests) <= 256
+            invariant len(errors) >= old(len(errors))
+        {
             let cur = queue[head]
             head = sat_inc(head)
             let cur_dir = PathUtil.normalize(cur.root_dir)
@@ -641,7 +693,9 @@ impl ProjectLoader {
             let cur_name = if cur.name.is_empty() { PathUtil.file_name(cur_dir) } else { cur.name }
             var edge_dirs List[Text] = []
             var di = 0
-            while di < len(cur.deps) {
+            while di < len(cur.deps)
+                invariant di >= 0 && len(errors) >= old(len(errors))
+            {
                 let dep = cur.deps[di]
                 match DepResolver.resolve_dep_root(cur_dir, dep) {
                     Ok(dep_dir) => {
@@ -704,11 +758,17 @@ impl ProjectLoader {
         // Return external dependency manifests (excluding root itself)
         var out List[PackageManifest] = []
         var oi = 0
-        while oi < len(visited_manifests) {
+        while oi < len(visited_manifests)
+            invariant oi >= 0
+            invariant oi <= len(visited_manifests)
+            invariant len(visited_manifests) <= 256
+            invariant len(out) <= oi
+            invariant len(out) <= 256
+        {
             if visited_manifests[oi].root_dir != root_manifest.root_dir {
                 out.push(visited_manifests[oi])
             }
-            oi = sat_inc(oi)
+            oi = oi + 1
         }
         out
     }
@@ -719,10 +779,12 @@ impl ProjectLoader {
     ///   - Rejects unresolved required imports, missing/cyclic dependencies, conflicting module keys, and budget exhaustion fail-closed
     ///   - Parses every `.taut` file via `taut_compiler.syntax`
     ///   - Computes deterministic topological compile order with fail-closed `E0102` cycle detection
-    pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject {
+    pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject
+        ensures len(result.modules) <= 512
+    {
         let norm_in = PathUtil.normalize(root_dir)
         let norm_root = if fs.is_file(norm_in) { PathUtil.parent_dir(norm_in) } else { norm_in }
-        let abs_norm_root = ManifestParser.to_abs_dir(norm_root)
+        let abs_norm_root = ManifestParser.resolve_abs_dir(norm_root, env.Env.cwd())
         var errors List[LoaderError] = []
         var root_manifest_ok = true
         var seed_rel_key = ""
@@ -750,7 +812,7 @@ impl ProjectLoader {
                 }
             }
         }
-        let std_root = StdDiscovery.find_std_root(manifest.root_dir, std_override)
+        let std_root = StdDiscovery.find_std_root(manifest.root_dir, std_override) ?? ""
         if !root_manifest_ok {
             return LoadedProject {
                 manifest = manifest
@@ -842,7 +904,9 @@ impl ProjectLoader {
         }
 
         var head = 0
-        while head < len(queue_keys) && head < len(queue_dirs) && head < len(queue_origins) && len(modules) < 512 {
+        while head < len(queue_keys) && head < len(queue_dirs) && head < len(queue_origins) && len(modules) < 512
+            invariant head >= 0 && len(modules) <= 512
+        {
             var mkey = queue_keys[head]
             let mdir = PathUtil.normalize(queue_dirs[head])
             let morigin = queue_origins[head]
@@ -991,21 +1055,42 @@ impl ProjectLoader {
         let sorted = TopoSorter.sort(topo_nodes)
         var topo_order List[ModId] = []
         if sorted.ok {
-            var oi = 0
-            while oi < len(sorted.order)
-                invariant oi >= 0
+            var ranked_modules List[LoadedModule] = []
+            var mi2 = 0
+            while mi2 < len(modules)
+                invariant mi2 >= 0 && mi2 <= len(modules) && len(ranked_modules) == mi2 && len(modules) <= 512
+                && len(ranked_modules) <= 512
             {
-                let idx = ProjectLoader.find_module_by_key(modules, sorted.order[oi])
-                if idx >= 0 && idx < len(modules) {
-                    modules[idx].topo_rank = TopoRank.from(oi)
-                    topo_order.push(modules[idx].mod_id)
+                var lm = modules[mi2]
+                var ri = 0
+                while ri < len(sorted.order) {
+                    if sorted.order[ri] == lm.key {
+                        lm.topo_rank = TopoRank.from(ri)
+                        break
+                    }
+                    ri = ri + 1
                 }
-                oi = sat_inc(oi)
+                ranked_modules.push(lm)
+                mi2 = mi2 + 1
             }
-        } else {
-            errors.push(LoaderError.cycle_error(norm_root, sorted.cycle))
+            var oi = 0
+            while oi < len(sorted.order) {
+                let idx = ProjectLoader.find_module_by_key(ranked_modules, sorted.order[oi])
+                if idx >= 0 && idx < len(ranked_modules) {
+                    topo_order.push(ranked_modules[idx].mod_id)
+                }
+                oi = oi + 1
+            }
+            return LoadedProject {
+                manifest = manifest
+                std_root = std_root
+                modules = ranked_modules
+                files = files
+                topo_order = topo_order
+                errors = errors
+            }
         }
-
+        errors.push(LoaderError.cycle_error(norm_root, sorted.cycle))
         LoadedProject {
             manifest = manifest
             std_root = std_root

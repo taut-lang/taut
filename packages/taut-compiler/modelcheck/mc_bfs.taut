@@ -114,7 +114,7 @@ impl McGraph {
     }
 
     /// Reconstructs the shortest list of edges from `Init` (`StateId(0)`) to `target`.
-    pub pure fn stem_edges_to(self, target StateId) List[EdgeId] {
+    pure fn stem_edges_to(self, target StateId) List[EdgeId] {
         var rev List[EdgeId] = []
         var cur = target
         var guard = 0
@@ -274,7 +274,7 @@ impl McRuntime {
     }
 
     /// Builds an `McRuntime` with virtual `std.collections` + real imported dependency modules + user module indexed.
-    pub pure fn from_parsed_with_deps(
+    pure fn from_parsed_with_deps(
         source_path Text,
         parsed syntax.ParseOutput,
         deps List[ct.ModuleSource]
@@ -368,7 +368,7 @@ impl McRuntime {
         })
     }
 
-    pub pure fn resolve_callable(
+    pure fn resolve_callable(
         self,
         raw_name Text,
         owner_type Text,
@@ -495,12 +495,12 @@ impl McRuntime {
         }
     }
 
-    pub pure fn call_val(inout self, cb McCallable, arg_vals List[McValId]) Result[McValId, Text] {
+    pure fn call_val(inout self, cb McCallable, arg_vals List[McValId]) Result[McValId, Text] {
         let ct_res = self.invoke_raw(cb, arg_vals)?
         self.vals.import_ct_val(self.eval.heap, ct_res, 0)
     }
 
-    pub pure fn call_bool(inout self, cb McCallable, arg_vals List[McValId]) Result[Bool, Text] {
+    pure fn call_bool(inout self, cb McCallable, arg_vals List[McValId]) Result[Bool, Text] {
         let ct_res = self.invoke_raw(cb, arg_vals)?
         let n = self.eval.heap.get(ct_res)
         if n.kind.tag() != ct.CtValKind.CvBool.tag() {
@@ -509,7 +509,7 @@ impl McRuntime {
         Ok(n.bool_val)
     }
 
-    pub pure fn call_events(inout self, cb McCallable, state_val McValId) Result[List[McValId], Text] {
+    pure fn call_events(inout self, cb McCallable, state_val McValId) Result[List[McValId], Text] {
         let argc = len(cb.decl.params)
         let args = if argc == 0 {
             []
@@ -533,7 +533,7 @@ impl McRuntime {
     }
 
     /// Evaluates `step(state, ev)` returning `Ok(Some(next_state))` if accepted, `Ok(None)` if rejected.
-    pub pure fn call_step(
+    pure fn call_step(
         inout self,
         cb McCallable,
         state_val McValId,
@@ -554,7 +554,7 @@ impl McRuntime {
         Ok(Some(direct))
     }
 
-    pub pure fn eval_predicate_across_states(
+    pure fn eval_predicate_across_states(
         inout self,
         pred_name Text,
         protocol Text,
@@ -616,7 +616,7 @@ impl McRuntime {
 
     /// Runs explicit-state BFS exploration, safety & transition invariants, `deadlock_free`,
     /// `max_states`/`max_depth` fail-closed guards, and `witnesses` reachability checks.
-    pub pure fn explore_bfs(inout self, spec McSpec) McExploreOutput {
+    pure fn explore_bfs(inout self, spec McSpec) McExploreOutput {
         var graph = McGraph.new()
         let init_cb = match self.resolve_callable(spec.init_fn, spec.protocol, false) {
             Ok(c) => c

@@ -9,7 +9,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Returns true iff `eid` is an unconditionally diverging core call (`panic(...)`, `unreachable(...)`).
-pub pure fn is_diverging_call_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn is_diverging_call_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
     if !eid.is_some() {
         return false
     }
@@ -37,7 +37,7 @@ pub pure fn is_diverging_call_expr(arena syntax.AstArena, eid syntax.ExprId) Boo
 
 impl Ty {
     /// True iff `self` is a `@ffi.repr(...)` unit enum with statically known integer discriminants.
-    pub pure fn is_repr_unit_enum(self, types TypeTable) Bool {
+    pure fn is_repr_unit_enum(self, types TypeTable) Bool {
         if self.kind.tag() != TyKind.TyEnum.tag() {
             return false
         }
@@ -49,7 +49,7 @@ impl Ty {
 }
 
 /// True iff `ename` names a `@ffi.repr(...)` unit enum with statically known integer discriminants.
-pub pure fn is_repr_unit_enum_name(ename Text, types TypeTable) Bool {
+pure fn is_repr_unit_enum_name(ename Text, types TypeTable) Bool {
     if ename.is_empty() {
         return false
     }
@@ -97,7 +97,7 @@ pure fn decl_repr_unit_enum_discrs(arena syntax.AstArena, d syntax.DeclNode) Lis
 
 /// Resolves `(enum_name, discriminant)` for a `@ffi.repr(...)` unit enum variant by name.
 /// When `ename` is non-empty, restricts search to that enum; when empty, requires a unique owner.
-pub pure fn lookup_repr_enum_variant_discr_by_name(
+pure fn lookup_repr_enum_variant_discr_by_name(
     arena syntax.AstArena,
     ename Text,
     vname Text
@@ -137,56 +137,18 @@ pub pure fn lookup_repr_enum_variant_discr_by_name(
 
 /// Resolves `(enum_name, discriminant)` when `eid` denotes a `@ffi.repr(...)` unit enum variant
 /// (`Enum.Variant`, `mod.Enum.Variant`, unshadowed `Variant`, or `.tag()` / lossless `.as(Int)` thereof).
-pub pure fn resolve_repr_enum_variant_discr(
+pure fn resolve_repr_enum_variant_discr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env
 ) Option[(Text, Int)] {
-    if !eid.is_some() {
-        return None
-    }
-    let en = match arena_get_expr(arena, eid) {
-        Some(n) => n
-        None => { return None }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
-        return resolve_repr_enum_variant_discr(arena, en.lhs, env)
-    }
-    if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text.match(".as" | ".as!") && !en.flag {
-        let tidx = en.ty.raw() - 1
-        if tidx >= 0 && tidx < len(arena.types)
-            && arena.types[tidx].name.match("Int" | "Int64" | "UInt64" | "Int32" | "UInt32" | "Int16" | "UInt16" |
-            "UInt8") {
-            return resolve_repr_enum_variant_discr(arena, en.lhs, env)
-        }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-        match arena_get_expr(arena, en.lhs) {
-            Some(ln) => {
-                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    if !env.has_binding_name(ln.text) {
-                        return if env.repr_enums.indexed { env.repr_enums.lookup(ln.text, en.text) } else { lookup_repr_enum_variant_discr_by_name(arena, ln.text, en.text) }
-                    }
-                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
-                    return if env.repr_enums.indexed { env.repr_enums.lookup(ln.text, en.text) } else { lookup_repr_enum_variant_discr_by_name(arena, ln.text, en.text) }
-                }
-            }
-            None => {}
-        }
-        return None
-    }
-    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-        if !env.has_binding_name(en.text) && !env.has_const_name(en.text) {
-            return if env.repr_enums.indexed { env.repr_enums.lookup("", en.text) } else { lookup_repr_enum_variant_discr_by_name(arena, "", en.text) }
-        }
-    }
-    None
+    resolve_repr_enum_variant_discr_d(arena, eid, env, 0)
 }
 
 /// Tightens `env`'s interval for `var_name` (of `@ffi.repr` unit enum `ename`) using all valid
 /// variant discriminants minus excluded constants in `env.ne_consts`.
 /// Marks `env.unreachable = true` if zero valid variants remain.
-pub pure fn tighten_enum_interval_ne(
+pure fn tighten_enum_interval_ne(
     arena syntax.AstArena,
     var_name Text,
     ename Text,
@@ -222,7 +184,7 @@ pub pure fn tighten_enum_interval_ne(
 
 /// Refines `env` from a `@ffi.repr(...)` unit-enum equality/disequality (`c == E.V`, `E.V != c`).
 /// Returns `true` when `lhs op rhs` matched a repr-enum comparison and was refined.
-pub pure fn refine_repr_enum_cmp(
+pure fn refine_repr_enum_cmp(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
@@ -357,12 +319,13 @@ pure fn int_list_has(xs List[Int], v Int) Bool {
 }
 
 /// Evaluates `.tag()` or lossless `.as(Int)` constant integer expressions in `env`.
-pub pure fn eval_enum_tag_const_in_env(
+pure fn eval_enum_tag_const_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
     depth Int
 ) Option[Int] {
+    if depth > 16 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
         match resolve_repr_enum_variant_discr(arena, eid, env) {
@@ -380,7 +343,7 @@ pub pure fn eval_enum_tag_const_in_env(
 }
 
 /// Extracts `arr` from `old(len(arr))` / `old(arr.len())`.
-pub pure fn extract_old_len_target(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+pure fn extract_old_len_target(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
     match arena_get_expr(arena, eid) {
         Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExOld.tag() && len(rn.args) == 1 {
             extract_len_target_name(arena, rn.args[0])
@@ -390,7 +353,7 @@ pub pure fn extract_old_len_target(arena syntax.AstArena, eid syntax.ExprId) Opt
 }
 
 /// Extracts `arr` from `old(len(arr)) + 1` or `1 + old(len(arr))`.
-pub pure fn extract_old_len_plus_one_target(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+pure fn extract_old_len_plus_one_target(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
     match arena_get_expr(arena, eid) {
         Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
@@ -407,7 +370,7 @@ pub pure fn extract_old_len_plus_one_target(arena syntax.AstArena, eid syntax.Ex
 }
 
 /// True iff `eid` is `result` or `result.raw()`.
-pub pure fn expr_is_result_or_result_raw(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_result_or_result_raw(arena syntax.AstArena, eid syntax.ExprId) Bool {
     if expr_is_ident_named(arena, eid, "result") { return true }
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw"
@@ -419,9 +382,10 @@ pub pure fn expr_is_result_or_result_raw(arena syntax.AstArena, eid syntax.ExprI
 /// Atomically snapshots pre-push `eq_len` vars, invalidates `arr_key`'s prior length facts
 /// (including any prior `#len:<arr_key>` in `local_rel_le`), and records exact `+1` delta iff
 /// `arr_key` still matched `#old_len:<arr_key>` right before this push.
-pub pure fn record_push_old_len_delta(arr_key Text, inout env L0Env) {
+pure fn record_push_old_len_delta(arr_key Text, inout env L0Env) {
     let old_k = "#old_len:" ++ arr_key
     let was_eq_old = env.has_eq_len(old_k, arr_key)
+    let was_le_old = was_eq_old || env.has_le_len(old_k, arr_key)
     var eq_vars List[Text] = []
     if was_eq_old {
         var ei = 0
@@ -433,6 +397,7 @@ pub pure fn record_push_old_len_delta(arr_key Text, inout env L0Env) {
         }
     }
     env.invalidate_arr_eq_len(arr_key)
+    if was_le_old { env.add_le_len(old_k, arr_key) }
     if !was_eq_old { return }
     var vi = 0
     while vi < len(eq_vars) {
@@ -442,16 +407,17 @@ pub pure fn record_push_old_len_delta(arr_key Text, inout env L0Env) {
     }
     env.add_local_rel_le("#len:" ++ arr_key, old_k, 1)
     env.add_local_rel_le(old_k, "#len:" ++ arr_key, -1)
-    env.add_le_len(old_k, arr_key)
 }
 
 /// Refines `len(a) == len(b)` (sharing `#eqlen:` witness) and detects `len(a) != len(b)` contradiction.
-pub pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag UInt8, inout env L0Env) Bool {
+pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag UInt8, inout env L0Env) Bool {
     if op_tag == syntax.BinOpKind.BinEq.tag() {
         if a1 != a2 {
             let tok = if a1 < a2 { "#eqlen:" ++ a1 ++ ":" ++ a2 } else { "#eqlen:" ++ a2 ++ ":" ++ a1 }
             env.add_eq_len(tok, a1)
             env.add_eq_len(tok, a2)
+            env.add_local_rel_le("#len:" ++ a1, "#len:" ++ a2, 0)
+            env.add_local_rel_le("#len:" ++ a2, "#len:" ++ a1, 0)
             let both = env.get_len(a1).intersect(env.get_len(a2))
             env.set_len(a1, both)
             env.set_len(a2, both)
@@ -474,7 +440,7 @@ pub pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag UInt8, inout env L0En
 }
 
 /// Scans past up to 4 leading pure non-recursive `StLet` bindings to locate an entry depth-guard `if`.
-pub pure fn find_rec_depth_guard_if(a syntax.AstArena, d syntax.DeclNode) Option[syntax.ExprNode] {
+pure fn find_rec_depth_guard_if(a syntax.AstArena, d syntax.DeclNode) Option[syntax.ExprNode] {
     var i = 0
     while i < len(d.body) && i < 5 {
         let st = match arena_get_stmt(a, d.body[i]) { Some(v) => v, None => { return None } }
@@ -498,7 +464,7 @@ pub pure fn find_rec_depth_guard_if(a syntax.AstArena, d syntax.DeclNode) Option
 
 /// Checks `len(p) == old(len(p))`, `len(p) >= old(len(p))`, `len(p) == old(len(p)) + 1`,
 /// or `result[.raw()] == old(len(p))` frame relations.
-pub pure fn verify_old_len_rel(
+pure fn verify_old_len_rel(
     arena syntax.AstArena,
     en syntax.ExprNode,
     polarity Bool,
@@ -561,7 +527,7 @@ pub pure fn verify_old_len_rel(
 }
 
 /// Refines `env` when assuming `len(arr) >= old(len(arr))` or `len(arr) == old(len(arr))` (e.g. loop invariant).
-pub pure fn refine_old_len_cond(
+pure fn refine_old_len_cond(
     arena syntax.AstArena,
     cn syntax.ExprNode,
     op_tag UInt8,
@@ -588,7 +554,7 @@ pub pure fn refine_old_len_cond(
 }
 
 /// Seeds N-tuple pattern bindings from a callee's AST return type `Option[(T0, T1, ...)]` / `Result[(T0, T1, ...), E]`.
-pub pure fn resolve_call_opt_tuple_elem_types(
+pure fn resolve_call_opt_tuple_elem_types(
     arena syntax.AstArena,
     scrut_eid syntax.ExprId,
     types TypeTable
@@ -653,7 +619,7 @@ impl L0Env {
     /// Sound monotone-increment relation preservation: when `v` increases by `+1` without overflow,
     /// any prior difference bound `lhs - v <= diff` (`lhs != v`) remains valid (tightens by `-1`)
     /// and `v - rhs <= diff` loosens by `+1` when representable.
-    pub pure fn preserve_rel_le_on_unit_inc(inout self, pre_env L0Env, var_name Text) {
+    pure fn preserve_rel_le_on_unit_inc(inout self, pre_env L0Env, var_name Text) {
         self.preserve_rel_list_on_unit_inc(pre_env.rel_le, var_name)
         self.preserve_rel_list_on_unit_inc(pre_env.ext.local_rel_le, var_name)
     }
@@ -661,7 +627,7 @@ impl L0Env {
 
 /// Narrows `arm_env` (matched variant or `PatOr` variant set) and `rem_env` (excluded variants
 /// for later arms) when matching a `@ffi.repr(...)` unit enum scrutinee in `match`.
-pub pure fn narrow_match_repr_enum_arm(
+pure fn narrow_match_repr_enum_arm(
     arena syntax.AstArena,
     scrut_eid syntax.ExprId,
     pat_id syntax.PatId,
@@ -720,7 +686,7 @@ pub pure fn narrow_match_repr_enum_arm(
 
 impl L0Verifier {
     /// Soundly admits a 0-arg pure non-`inout` method call on a pure receiver (e.g. `ProofEndpoint.Mir.rank()`).
-    pub pure fn expr_is_pure_zero_arg_method(
+    pure fn expr_is_pure_zero_arg_method(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -811,7 +777,7 @@ impl L0Verifier {
 
     /// Evaluates `ExTry` (`expr?`) in L0, propagating payload type intervals, direct `Some(v)`/`Ok(v)`
     /// intervals, and unreachability on literal `None`/`Err(...)`.
-    pub pure fn eval_try_expr_l0(
+    pure fn eval_try_expr_l0(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -876,7 +842,7 @@ impl L0Verifier {
     }
 
     /// Narrows `env` along the surviving fallthrough path of `let <Pat> = <expr> else { <div_block> }`.
-    pub pure fn narrow_let_else_pat(
+    pure fn narrow_let_else_pat(
         inout self,
         arena syntax.AstArena,
         pat_id syntax.PatId,
@@ -1132,7 +1098,7 @@ impl L0Verifier {
 
     /// Soundly tightens a verified method call's return interval (and records `last_call_lin`
     /// when a pure method verifies `ensures result == <affine expr>`) using its verified `ensures`.
-    pub pure fn refine_method_call_ret_iv_and_lin(
+    pure fn refine_method_call_ret_iv_and_lin(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1141,7 +1107,7 @@ impl L0Verifier {
         mi MethodInfo,
         recv_iv Interval,
         arg_ivs List[Interval],
-        env L0Env,
+        inout env L0Env,
         types TypeTable
     ) Interval {
         let rty = types.get(mi.ret_ty)
@@ -1185,6 +1151,9 @@ impl L0Verifier {
         if !helper_decl_requires_satisfied(arena, md, snames, sexprs, env) {
             return ret_iv
         }
+        if mi.is_inout_self {
+            self.apply_verified_inout_method_ensures(arena, en, mi, md, env)
+        }
         var req_env = env.empty_preserving_raw_flags()
         let ret_is_int = rty.is_int_scalar() || rty.is_repr_unit_enum(types)
         req_env.set("result", ret_iv)
@@ -1196,7 +1165,7 @@ impl L0Verifier {
             rty.kind.is_float_scalar()
         )
         let off = if mi.has_self { 1 } else { 0 }
-        if mi.has_self {
+        if mi.has_self && !mi.is_inout_self {
             let s_is_int = is_repr_unit_enum_name(owner_tn, types) || is_scalar_int_type_head(owner_tn, types)
             req_env.set("self", recv_iv)
             req_env.record_var_type_tags(
@@ -1211,15 +1180,18 @@ impl L0Verifier {
         while spi < len(arg_ivs) {
             let pidx = wrapping { off + spi }
             if pidx >= 0 && pidx < len(mi.param_names) && pidx < len(mi.param_tys) {
-                let pty = types.get(mi.param_tys[pidx])
-                req_env.set(mi.param_names[pidx], arg_ivs[spi])
-                req_env.record_var_type_tags(
-                    mi.param_names[pidx],
-                    pty.is_int_scalar() || pty.is_repr_unit_enum(types),
-                    pty.kind.match(TyKind.TyInt | TyKind.TyInt64),
-                    false,
-                    pty.kind.is_float_scalar()
-                )
+                let p_is_inout = pidx < len(md.params) && md.params[pidx].is_inout
+                if !p_is_inout {
+                    let pty = types.get(mi.param_tys[pidx])
+                    req_env.set(mi.param_names[pidx], arg_ivs[spi])
+                    req_env.record_var_type_tags(
+                        mi.param_names[pidx],
+                        pty.is_int_scalar() || pty.is_repr_unit_enum(types),
+                        pty.kind.match(TyKind.TyInt | TyKind.TyInt64),
+                        false,
+                        pty.kind.is_float_scalar()
+                    )
+                }
             }
             spi = v_inc(spi)
         }
@@ -1258,7 +1230,7 @@ impl L0Verifier {
             } else {
                 self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
             }
-            if is_ens {
+            if is_ens && !expr_contains_old_node(arena, cid, 0) {
                 refine_env_from_cond(arena, cid, true, req_env, 0)
                 let cur_r = req_env.get("result")
                 if !cur_r.empty {
@@ -1346,7 +1318,7 @@ impl L0Verifier {
     /// Checks direct 2-variable relational inequalities using flow-sensitive `local_rel_le`
     /// (for mutated locals like `while p < n invariant p >= pos { p = p + 1 }`) strictly on
     /// proven integer domains, never aliasing mutated value parameters in `ensures`.
-    pub pure fn check_direct_local_rel_pred(
+    pure fn check_direct_local_rel_pred(
         self,
         arena syntax.AstArena,
         lhs_eid syntax.ExprId,
@@ -1381,7 +1353,7 @@ impl L0Verifier {
 }
 
 /// Extracts inner `T` name from an AST type `Option[T]` or `Result[T, E]`.
-pub pure fn ast_wrapped_elem_name(arena syntax.AstArena, tid syntax.TypeId) Text {
+pure fn ast_wrapped_elem_name(arena syntax.AstArena, tid syntax.TypeId) Text {
     if !tid.is_some() { return "" }
     let idx = tid.raw() - 1
     if idx < 0 || idx >= len(arena.types) { return "" }
@@ -1395,7 +1367,7 @@ pub pure fn ast_wrapped_elem_name(arena syntax.AstArena, tid syntax.TypeId) Text
 }
 
 /// Matches exact `-1` decrement step on `ctr`: `ctr - 1` or unshadowed verified `pos_dec_fns` call `f(ctr)`.
-pub pure fn match_unit_dec_with_pos_dec(
+pure fn match_unit_dec_with_pos_dec(
     a syntax.AstArena,
     eid syntax.ExprId,
     ctr Text,
@@ -1419,7 +1391,7 @@ pub pure fn match_unit_dec_with_pos_dec(
 }
 
 impl L0Verifier {
-    pub pure fn seed_param_ag_where(
+    pure fn seed_param_ag_where(
         self,
         arena syntax.AstArena,
         pname Text,

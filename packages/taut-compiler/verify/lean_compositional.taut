@@ -32,7 +32,7 @@ pub record LeanExporter {}
 impl LeanExporter {
     /// Returns `true` iff `prog` contains at least one non-ghost/non-proof function with `ensures`
     /// clauses and an `inout` record parameter that can be exported via compositional private-helper proofs.
-    pub pure fn has_compositional_contract_callers(
+    pure fn has_compositional_contract_callers(
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         summaries List[PrivateFnSummary],
@@ -83,6 +83,26 @@ impl LeanExporter {
         prog syntax.ProgramNode,
         hir VerifiedHir,
         src Text
+    ) Result[LeanExportBundle, Text]
+        ensures match result {
+        Ok(_) => len(prog.decls) > 0
+        Err(_) => true
+    }
+    {
+        if len(prog.decls) == 0 {
+            return Err("compositional Lean export refused: empty program")
+        }
+        match LeanExporter.emit_compositional_lean_bundle_impl(arena, prog, hir, src) {
+            Ok(b) => Ok(b)
+            Err(e) => Err(e)
+        }
+    }
+
+    pure fn emit_compositional_lean_bundle_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        hir VerifiedHir,
+        src Text
     ) Result[LeanExportBundle, Text] {
         var obl_specs List[CompOblSpec] = []
         let spec_lean = emit_compositional_lean_core(
@@ -99,7 +119,10 @@ impl LeanExporter {
         var frame_cnt = 0
         var contract_cnt = 0
         var oi = 0
-        while oi < len(obl_specs) {
+        while oi < len(obl_specs)
+            invariant oi >= 0 && oi <= len(obl_specs) && frame_cnt >= 0 && contract_cnt >= 0
+            && len(obls) == oi && frame_cnt + contract_cnt == oi
+        {
             let os = obl_specs[oi]
             let blk = extract_single_lean_theorem_block(spec_lean, os.thm_name)
             let prop_norm = extract_lean_theorem_prop_from_block(blk, os.thm_name)
@@ -121,12 +144,13 @@ impl LeanExporter {
             }
             oi = v_inc(oi)
         }
-        Ok(LeanExportBundle {
-                spec_lean = spec_lean
-                obligations = obls
-                frame_theorem_count = frame_cnt
-                contract_theorem_count = contract_cnt
-        })
+        let bundle = LeanExportBundle {
+            spec_lean = spec_lean
+            obligations = obls
+            frame_theorem_count = frame_cnt
+            contract_theorem_count = contract_cnt
+        }
+        Ok(bundle)
     }
 
     /// Fail-closed compositional Lean 4.36.0 exporter (`D-82` Slice 4c):
@@ -145,7 +169,15 @@ impl LeanExporter {
         frames List[FnFrameSummary],
         summaries List[PrivateFnSummary],
         src Text
-    ) Result[Text, Text] {
+    ) Result[Text, Text]
+        ensures match result {
+        Ok(_) => len(prog.decls) > 0
+        Err(_) => true
+    }
+    {
+        if len(prog.decls) == 0 {
+            return Err("compositional Lean export refused: empty program")
+        }
         var res = Resolver.new()
         let hir = res.resolve_program(arena, prog)
         if len(res.diagnostics) > 0 {
@@ -164,7 +196,10 @@ impl LeanExporter {
             return Err("compositional Lean export refused (fail-closed): " ++ reason)
         }
         var obl_specs List[CompOblSpec] = []
-        emit_compositional_lean_core(arena, prog, hir.types, frames, summaries, src, obl_specs)
+        match emit_compositional_lean_core(arena, prog, hir.types, frames, summaries, src, obl_specs) {
+            Ok(out) => Ok(out)
+            Err(e) => Err(e)
+        }
     }
 
     /// Backwards-compatible wrapper returning the emitted Lean 4 source on success or `""` on failure.
@@ -174,7 +209,13 @@ impl LeanExporter {
         frames List[FnFrameSummary],
         summaries List[PrivateFnSummary],
         src Text
-    ) Text {
+    ) Text
+        ensures len(prog.decls) == 0 && src.len() == 0 => result.len() == 0
+    {
+        if len(prog.decls) == 0 {
+            if src.len() == 0 { return src }
+            return ""
+        }
         match LeanExporter.emit_compositional_lean_checked(arena, prog, frames, summaries, src) {
             Ok(out) => out
             Err(_) => ""

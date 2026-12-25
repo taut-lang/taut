@@ -48,7 +48,7 @@ impl CachePolicyContext {
         }
     }
 
-    pub pure fn from_opts(opts CompileOptions, solver_mode Text, dep_digest Text) CachePolicyContext {
+    pure fn from_opts(opts CompileOptions, solver_mode Text, dep_digest Text) CachePolicyContext {
         let std_d = if opts.std_override.is_empty() {
             "default"
         } else {
@@ -71,19 +71,26 @@ impl CachePolicyContext {
         }
     }
 
-    pub pure fn with_target_key(self, tk Text) CachePolicyContext {
+    pure fn with_target_key(self, tk Text) CachePolicyContext {
         var out = self
         out.target_key = tk
         out
     }
 
     pub pure fn with_solver(self, mode Text) CachePolicyContext {
-        var out = self
-        out.solver_mode = mode
-        out
+        CachePolicyContext {
+            compiler_version = self.compiler_version
+            solver_mode = mode
+            strict_overflow = self.strict_overflow
+            strict_coverage = self.strict_coverage
+            coverage_policy = self.coverage_policy
+            std_digest = self.std_digest
+            dep_digest = self.dep_digest
+            target_key = self.target_key
+        }
     }
 
-    pub pure fn with_dep_digest(self, dd Text) CachePolicyContext {
+    pure fn with_dep_digest(self, dd Text) CachePolicyContext {
         var out = self
         out.dep_digest = dd
         out
@@ -315,7 +322,7 @@ impl MutationAuditCache {
         MutationAuditCache.cache_key_with_policy(fn_name, scoped_src, self.policy)
     }
 
-    pub pure fn key_for_solver(self, fn_name Text, solver_tag Text, scoped_src Text) Text {
+    pure fn key_for_solver(self, fn_name Text, solver_tag Text, scoped_src Text) Text {
         let p = self.policy.with_solver(self.policy.solver_mode ++ ":" ++ solver_tag)
         MutationAuditCache.cache_key_with_policy(fn_name, scoped_src, p)
     }
@@ -394,7 +401,7 @@ impl MutationAuditCache {
 
     /// Strictly fail-closed disk cache deserializer: rejects wrong schema, key/policy/dep mismatch,
     /// missing required fields, unknown verdicts, count inconsistencies, OR tampered `entry_sha256`.
-    pub pure fn report_from_json_verified(
+    pure fn report_from_json_verified(
         raw Text,
         expected_key Text,
         expected_policy_sha Text,
@@ -592,7 +599,7 @@ impl ProofCheckCache {
         crypto.crypto_sha256_hex(b.finish())
     }
 
-    pub pure fn parse_verified(
+    pure fn parse_verified(
         raw Text,
         expected_key Text,
         expected_policy_sha Text,

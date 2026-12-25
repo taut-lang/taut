@@ -627,7 +627,7 @@ impl BorrowViewChecker {
                 while ai < len(en.arms) {
                     let arm = en.arms[ai]
                     var arm_ctx = ctx.clone_ctx()
-                    self.bind_match_pat_views(arena, arm.pat, sv, sty, sorg, arm_ctx)
+                    self.bind_match_pat_views(arena, arm.pat, sv, sty, sorg, arm_ctx, 0)
                     if arm.guard.is_some() {
                         discard self.eval_expr_view(
                             arena,
@@ -678,9 +678,10 @@ impl BorrowViewChecker {
         scrut_is_view Bool,
         scrut_ty Text,
         scrut_origin OriginState,
-        inout ctx ViewFlowCtx
+        inout ctx ViewFlowCtx,
+        depth Int
     ) {
-        if !pid.is_some() || !scrut_is_view {
+        if depth > 32 || !pid.is_some() || !scrut_is_view {
             return
         }
         let pn = match arena_get_pat(arena, pid) {
@@ -694,20 +695,36 @@ impl BorrowViewChecker {
             syntax.PatKind.PatVariant => {
                 let inner_ty = BorrowViewChecker.unwrap_wrapper_view_ty_name(scrut_ty)
                 if (pn.name == "Ok" || pn.name == "Some") && len(pn.sub_pats) >= 1 {
-                    self.bind_match_pat_views(arena, pn.sub_pats[0], true, inner_ty, scrut_origin, ctx)
+                    self.bind_match_pat_views(arena, pn.sub_pats[0], true, inner_ty, scrut_origin, ctx, v_inc(depth))
                 }
             }
             syntax.PatKind.PatTuple => {
                 var i = 0
                 while i < len(pn.sub_pats) {
-                    self.bind_match_pat_views(arena, pn.sub_pats[i], scrut_is_view, scrut_ty, scrut_origin, ctx)
+                    self.bind_match_pat_views(
+                        arena,
+                        pn.sub_pats[i],
+                        scrut_is_view,
+                        scrut_ty,
+                        scrut_origin,
+                        ctx,
+                        v_inc(depth)
+                    )
                     i = v_inc(i)
                 }
             }
             syntax.PatKind.PatRecord => {
                 var i = 0
                 while i < len(pn.sub_pats) {
-                    self.bind_match_pat_views(arena, pn.sub_pats[i], scrut_is_view, scrut_ty, scrut_origin, ctx)
+                    self.bind_match_pat_views(
+                        arena,
+                        pn.sub_pats[i],
+                        scrut_is_view,
+                        scrut_ty,
+                        scrut_origin,
+                        ctx,
+                        v_inc(depth)
+                    )
                     i = v_inc(i)
                 }
             }
@@ -1162,7 +1179,7 @@ impl BorrowViewChecker {
         depth Int
     ) (Bool, Text, OriginState) {
         let n = len(stmts)
-        if n == 0 {
+        if depth > 16 || n == 0 {
             return (false, "", OriginState.static_or_empty())
         }
         // Precompute exact backward `live_after[i]` for every statement `0..n`
@@ -1173,7 +1190,7 @@ impl BorrowViewChecker {
             let idx = v_dec(bi)
             live_afters[idx] = cur_live
             cur_live = self.live_before_stmt(arena, stmts[idx], cur_live, 0)
-            bi = idx
+            bi = v_dec(bi)
         }
 
         var last_res = (false, "", OriginState.static_or_empty())
@@ -1311,7 +1328,7 @@ impl BorrowViewChecker {
     }
 
     /// Checks a single function or method body for all Milestone 1 `@mem.view` / `@mem.borrows` rules.
-    pub pure fn check_fn_body_views(inout self, arena syntax.AstArena, d syntax.DeclNode, owner_type Text) {
+    pure fn check_fn_body_views(inout self, arena syntax.AstArena, d syntax.DeclNode, owner_type Text) {
         if len(d.body) == 0 {
             return
         }

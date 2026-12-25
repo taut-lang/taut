@@ -18,6 +18,7 @@ pub record AstEffectSummary {
     pub has_call_effect   Bool
     pub has_unknown_node  Bool
     pub target_var        Text
+    pub owner_ty          Text
     pub target_non_dec    Bool
     pub target_non_unit   Bool
     pub target_dec_count  Int
@@ -37,13 +38,14 @@ impl AstEffectSummary {
             has_call_effect = false
             has_unknown_node = false
             target_var = target_var
+            owner_ty = ""
             target_non_dec = false
             target_non_unit = false
             target_dec_count = 0
         }
     }
 
-    pub pure fn may_mutate(self, name Text) Bool {
+    pure fn may_mutate(self, name Text) Bool {
         list_has_text(self.writes, name) || list_has_text(self.call_arg_roots, name)
     }
 }
@@ -58,7 +60,7 @@ pure fn method_is_known_container_mutator(name Text) Bool {
 }
 
 /// Exhaustive statement-list effect & control-flow walker (all 16 `StmtKind` variants, 0 `_ =>`).
-pub pure fn walk_stmts_effects(
+pure fn walk_stmts_effects(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     shadowed List[Text],
@@ -320,7 +322,7 @@ pure fn walk_stmts_effects_fast(
 }
 
 /// Exhaustive expression effect & control-flow walker (all 42 `ExprKind` variants, 0 `_ =>`).
-pub pure fn walk_expr_effects(
+pure fn walk_expr_effects(
     arena syntax.AstArena,
     eid syntax.ExprId,
     shadowed List[Text],
@@ -718,7 +720,9 @@ pure fn walk_expr_effects_fast(
                 }
                 None => ""
             }
-            let is_builtin_ctor = callee_nm.match("Some" | "Ok" | "Err")
+            let is_builtin_ctor = !callee_nm.is_empty()
+                && ((callee_nm.byte_at(0) >= b'A' && callee_nm.byte_at(0) <= b'Z')
+                || callee_nm.match("Some" | "Ok" | "Err"))
                 && !sorted_text_contains(has_inout, callee_nm)
             if (callee_nm != "len" || len(en.args) != 1) && !is_builtin_ctor {
                 if !call_is_known_non_inout(callee_nm, non_inout, has_inout, frames, false) {
@@ -831,9 +835,14 @@ pure fn walk_expr_effects_fast(
                     }
                 }
             }
+            // Uppercase enum variant constructors (`json.JStr(xs[i])`, `Mod.Some(...)`) never take `inout` params.
+            let is_enum_ctor_m = !en.text.is_empty()
+                && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z'
+                && !sorted_text_contains(has_inout, en.text)
             // ALWAYS run argument-frame analysis (even on known container mutator names like
             // `helper.clear(inout out)`) and resolve receiver offset `0` (static) vs `1` (`self`)!
-            if is_known_mut || !call_is_known_non_inout(en.text, non_inout, has_inout, frames, true) {
+            if !is_enum_ctor_m
+                && (is_known_mut || !call_is_known_non_inout(en.text, non_inout, has_inout, frames, true)) {
                 acc.has_call_effect = true
                 var found_m = false
                 var self_may_io = false
@@ -872,16 +881,29 @@ pure fn walk_expr_effects_fast(
                     var arg_may_io = !found_m
                     if found_m {
                         let anm = if ci < len(en.arg_names) { en.arg_names[ci] } else { "" }
+                        let want_self_qn = if r == "self" && !acc.owner_ty.is_empty() {
+                            acc.owner_ty ++ "." ++ en.text
+                        } else { "" }
+                        var compat_cnt = 0
                         var mi = 0
                         while mi < len(matched_fidxs) {
                             let fj = matched_fidxs[mi]
                             if fj >= 0 && fj < len(frames.frames) {
+                                if !want_self_qn.is_empty() && frames.frames[fj].fn_name != want_self_qn {
+                                    mi = v_inc(mi)
+                                    continue
+                                }
                                 let fps = frames.frames[fj].params
                                 let param_off = if len(fps) > 0 && fps[0].param_name == "self" { 1 } else { 0 }
+                                let non_self_n = if param_off == 1 { len(fps) - 1 } else { len(fps) }
                                 if anm.is_empty() {
-                                    let pidx = if param_off == 1 { v_inc(ci) } else { ci }
-                                    if pidx >= len(fps) || fps[pidx].is_inout { arg_may_io = true }
+                                    if len(en.args) <= non_self_n {
+                                        compat_cnt = v_inc(compat_cnt)
+                                        let pidx = if param_off == 1 { v_inc(ci) } else { ci }
+                                        if pidx >= len(fps) || fps[pidx].is_inout { arg_may_io = true }
+                                    }
                                 } else {
+                                    compat_cnt = v_inc(compat_cnt)
                                     var matched_p = false
                                     var pk = 0
                                     while pk < len(fps) {
@@ -897,6 +919,7 @@ pure fn walk_expr_effects_fast(
                             }
                             mi = v_inc(mi)
                         }
+                        if compat_cnt == 0 { arg_may_io = true }
                     } else if is_known_mut {
                         // Builtin container mutators (`push`/`set`/etc.) take values by value unless
                         // shadowed by a user method; if no frame summary exists AND `en.text` is a
@@ -966,7 +989,7 @@ pure fn walk_expr_effects_fast(
     }
 }
 
-pub pure fn summarize_stmts_effects_indexed(
+pure fn summarize_stmts_effects_indexed(
     arena syntax.AstArena, stmts List[syntax.StmtId], fidx L0FrameIndex, non_inout List[Text], has_inout List[Text]
 ) AstEffectSummary {
     var acc = AstEffectSummary.new("")
@@ -974,7 +997,7 @@ pub pure fn summarize_stmts_effects_indexed(
     acc
 }
 
-pub pure fn summarize_expr_effects_indexed(
+pure fn summarize_expr_effects_indexed(
     arena syntax.AstArena, eid syntax.ExprId, fidx L0FrameIndex, non_inout List[Text], has_inout List[Text]
 ) AstEffectSummary {
     var acc = AstEffectSummary.new("")
@@ -982,32 +1005,32 @@ pub pure fn summarize_expr_effects_indexed(
     acc
 }
 
-pub pure fn summarize_stmts_effects_with_tables(
+pure fn summarize_stmts_effects_with_tables(
     arena syntax.AstArena, stmts List[syntax.StmtId], frames List[FnFrameSummary], non_inout List[Text], has_inout List[Text]
 ) AstEffectSummary {
     summarize_stmts_effects_indexed(arena, stmts, L0FrameIndex.from_raw(frames), non_inout, has_inout)
 }
 
-pub pure fn summarize_expr_effects_with_tables(
+pure fn summarize_expr_effects_with_tables(
     arena syntax.AstArena, eid syntax.ExprId, frames List[FnFrameSummary], non_inout List[Text], has_inout List[Text]
 ) AstEffectSummary {
     summarize_expr_effects_indexed(arena, eid, L0FrameIndex.from_raw(frames), non_inout, has_inout)
 }
 
-pub pure fn summarize_stmts_effects(
+pure fn summarize_stmts_effects(
     arena syntax.AstArena, stmts List[syntax.StmtId], frames List[FnFrameSummary]
 ) AstEffectSummary {
     summarize_stmts_effects_indexed(arena, stmts, L0FrameIndex.from_raw(frames), [], [])
 }
 
-pub pure fn summarize_expr_effects(
+pure fn summarize_expr_effects(
     arena syntax.AstArena, eid syntax.ExprId, frames List[FnFrameSummary]
 ) AstEffectSummary {
     summarize_expr_effects_indexed(arena, eid, L0FrameIndex.from_raw(frames), [], [])
 }
 
 /// Summarizes effects of all pending `defer` entries in `defers` (for stale-return-expr checks).
-pub pure fn summarize_defer_effects_indexed(
+pure fn summarize_defer_effects_indexed(
     arena syntax.AstArena, defers List[DeferEntry], fidx L0FrameIndex
 ) AstEffectSummary {
     var acc = AstEffectSummary.new("")
@@ -1025,7 +1048,7 @@ pub pure fn summarize_defer_effects_indexed(
     acc
 }
 
-pub pure fn summarize_defer_effects(
+pure fn summarize_defer_effects(
     arena syntax.AstArena, defers List[DeferEntry], frames List[FnFrameSummary]
 ) AstEffectSummary {
     summarize_defer_effects_indexed(arena, defers, L0FrameIndex.from_raw(frames))
@@ -1052,7 +1075,7 @@ pure fn scope_expr_place_key(arena syntax.AstArena, eid syntax.ExprId, depth Int
 }
 
 /// Collects exact dotted outer write paths mutated inside `stmts` BEFORE any local `let`/`var` shadows them.
-pub pure fn collect_outer_write_paths_stmts(
+pure fn collect_outer_write_paths_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     shadowed List[Text],
@@ -1064,7 +1087,7 @@ pub pure fn collect_outer_write_paths_stmts(
 }
 
 /// Collects outer variable names mutated inside `stmts` BEFORE any local `let`/`var` shadows them.
-pub pure fn collect_outer_writes_stmts(
+pure fn collect_outer_writes_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     shadowed List[Text],
@@ -1075,7 +1098,7 @@ pub pure fn collect_outer_writes_stmts(
     acc.writes
 }
 
-pub pure fn collect_outer_writes_expr(
+pure fn collect_outer_writes_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     shadowed List[Text],
@@ -1089,7 +1112,7 @@ pub pure fn collect_outer_writes_expr(
 /// Sound check via shared exhaustive walker: returns `true` iff `stmts` ONLY decrements `v`
 /// (`v -= c` / `v = v - c` with `c >= 1`; if `exact_unit == true`, requires exact `c == 1`)
 /// and NEVER overwrites `v` via `else`, `match`, `wrapping`, `unsafe`, `defer`, or `inout` calls.
-pub pure fn stmts_only_dec_var_indexed(
+pure fn stmts_only_dec_var_indexed(
     arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit Bool, in_wrapping Bool, fidx L0FrameIndex
 ) Bool {
     var acc = AstEffectSummary.new(v)
@@ -1099,14 +1122,14 @@ pub pure fn stmts_only_dec_var_indexed(
     true
 }
 
-pub pure fn stmts_only_dec_var_checked(
+pure fn stmts_only_dec_var_checked(
     arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit Bool, in_wrapping Bool, frames List[FnFrameSummary]
 ) Bool {
     stmts_only_dec_var_indexed(arena, stmts, v, exact_unit, in_wrapping, L0FrameIndex.from_raw(frames))
 }
 
 /// Sound outer-break check via shared exhaustive walker (handles nested loops & labeled breaks).
-pub pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
     var acc = AstEffectSummary.new("")
     walk_stmts_effects(arena, stmts, [], 0, false, [], acc, depth)
     acc.has_unlabeled_brk || acc.has_labeled_brk || acc.has_unknown_node
@@ -1254,11 +1277,11 @@ pub enum Parity {
 }
 
 impl Parity {
-    pub pure fn from_const(c Int) Parity {
+    pure fn from_const(c Int) Parity {
         if (c & 1) == 0 { Parity.Even } else { Parity.Odd }
     }
 
-    pub pure fn add(self, other Parity) Parity {
+    pure fn add(self, other Parity) Parity {
         match self {
             Parity.Unknown => Parity.Unknown
             Parity.Even => other
@@ -1285,17 +1308,17 @@ impl Parity {
         }
     }
 
-    pub pure fn neg(self) Parity {
-        self
-    }
+    pub pure fn neg(self) Parity
+        ensures result.tag() == self.tag()
+    { self }
 
-    pub pure fn join(self, other Parity) Parity {
-        if self.tag() == other.tag() { self } else { Parity.Unknown }
-    }
+    pub pure fn join(self, other Parity) Parity
+        ensures self.tag() == other.tag() => result.tag() == self.tag()
+    { if self.tag() == other.tag() { self } else { Parity.Unknown } }
 }
 
 impl L0Env {
-    pub pure fn clear_parity(inout self, name Text) {
+    pure fn clear_parity(inout self, name Text) {
         if name.is_empty() || len(self.ext.mod_zero_facts) == 0 { return }
         var kept List[ModZeroFact] = []
         var i = 0
@@ -1309,7 +1332,7 @@ impl L0Env {
         self.ext.mod_zero_facts = kept
     }
 
-    pub pure fn record_parity(inout self, name Text, p Parity) {
+    pure fn record_parity(inout self, name Text, p Parity) {
         if name.is_empty() { return }
         match p {
             Parity.Unknown => {}
@@ -1327,7 +1350,7 @@ impl L0Env {
         }
     }
 
-    pub pure fn get_parity(self, name Text) Parity {
+    pure fn get_parity(self, name Text) Parity {
         if name.is_empty() { return Parity.Unknown }
         let iv = self.get(name)
         if iv.is_point() { return Parity.from_const(iv.lo) }
@@ -1363,7 +1386,7 @@ pure fn match_mod2_target(arena syntax.AstArena, eid syntax.ExprId, target Text)
     }
 }
 
-pub pure fn extract_parity_from_where(arena syntax.AstArena, eid syntax.ExprId, target Text, depth Int) Parity {
+pure fn extract_parity_from_where(arena syntax.AstArena, eid syntax.ExprId, target Text, depth Int) Parity {
     if depth > 8 || !eid.is_some() { return Parity.Unknown }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return Parity.Unknown } }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
@@ -1397,40 +1420,5 @@ pub pure fn extract_parity_from_where(arena syntax.AstArena, eid syntax.ExprId, 
             if c == 0 { Parity.Odd } else { Parity.Unknown }
         }
         None => Parity.Unknown
-    }
-}
-
-pub pure fn refine_env_parity_from_cond(arena syntax.AstArena, cn syntax.ExprNode, op_tag UInt8, inout env L0Env) {
-    if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() { return }
-    var mod_eid = syntax.ExprId.none()
-    var c_opt Option[Int] = None
-    match arena_get_expr(arena, cn.lhs) {
-        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
-            && ln.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
-            mod_eid = cn.lhs
-            c_opt = eval_const_int_in_env(arena, cn.rhs, env, 0)
-        }
-        None => {}
-    }
-    if !mod_eid.is_some() {
-        match arena_get_expr(arena, cn.rhs) {
-            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                && rn.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
-                mod_eid = cn.rhs
-                c_opt = eval_const_int_in_env(arena, cn.lhs, env, 0)
-            }
-            None => {}
-        }
-    }
-    let c = match c_opt { Some(v) => v, None => { return } }
-    let mn = match arena_get_expr(arena, mod_eid) { Some(n) => n, None => { return } }
-    let k = match eval_const_int_in_env(arena, mn.rhs, env, 0) { Some(v) => v, None => { return } }
-    if k != 2 && k != -2 { return }
-    let xk = match extract_ident_or_raw_in_env(arena, mn.lhs, env) { Some(s) => s, None => { return } }
-    if op_tag == syntax.BinOpKind.BinEq.tag() {
-        if c == 0 { env.record_parity(xk, Parity.Even) }
-        else if c == 1 || c == -1 { env.record_parity(xk, Parity.Odd) }
-    } else if c == 0 {
-        env.record_parity(xk, Parity.Odd)
     }
 }

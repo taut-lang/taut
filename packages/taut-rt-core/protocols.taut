@@ -231,7 +231,9 @@ pub pure fn mpmc_evs(s ChanState) List[ChanEv] {
     [SendItem, RecvItem, CloseChan]
 }
 
-pub pure fn inv_chan_bounds_and_conservation(s ChanState) Bool {
+pub pure fn inv_chan_bounds_and_conservation(s ChanState) Bool
+    ensures result == (0 <= s.len && s.len <= s.cap && (s.sent - s.recvd == s.len))
+{
     0 <= s.len && s.len <= s.cap && (s.sent - s.recvd == s.len)
 }
 
@@ -246,9 +248,14 @@ impl StateMachine for ChanState {
     type Event = ChanEv
     type Rejection = ChanRej
 
-    pub pure fn step(self, ev ChanEv) Result[ChanState, ChanRej] {
+    pub pure fn step(self, ev ChanEv) Result[ChanState, ChanRej]
+        ensures match result {
+        Ok(ns) => ns.len >= 0 && ns.len <= ns.cap && ns.sent >= 0 && ns.recvd >= 0
+        Err(_) => true
+    }
+    {
         match ev {
-            SendItem => if self.sent < 4
+            SendItem => if self.sent < 4 && self.len < self.cap
                 && taut_rt_core_chan_can_send(if self.closed { 1 } else { 0 }, self.cap, self.len) == 1 {
                 Ok(ChanState { ..self, len = self.len + 1, sent = self.sent + 1 })
             } else {
@@ -327,7 +334,12 @@ impl StateMachine for WeakState {
     type Event = WeakEv
     type Rejection = WeakRej
 
-    pub pure fn step(self, ev WeakEv) Result[WeakState, WeakRej] {
+    pub pure fn step(self, ev WeakEv) Result[WeakState, WeakRej]
+        ensures match result {
+        Ok(ns) => ns.strong_rc >= 0 && ns.strong_rc <= 3 && ns.weak_count >= 0 && ns.weak_count <= 3
+        Err(_) => true
+    }
+    {
         match ev {
             CreateWeak => if self.alive && !self.cb_allocated && !self.cb_freed && self.weak_count < 3 {
                 Ok(WeakState { ..self, weak_count = self.weak_count + 1, cb_allocated = true })
@@ -425,7 +437,12 @@ impl StateMachine for FipState {
     type Event = FipEv
     type Rejection = FipRej
 
-    pub pure fn step(self, ev FipEv) Result[FipState, FipRej] {
+    pub pure fn step(self, ev FipEv) Result[FipState, FipRej]
+        ensures match result {
+        Ok(ns) => ns.rc >= 0 && ns.rc <= 3 && ns.cap == 4
+        Err(_) => true
+    }
+    {
         match ev {
             ShareHandle => if !self.freed && self.rc > 0 && self.rc < 3 {
                 Ok(FipState { ..self, rc = self.rc + 1 })

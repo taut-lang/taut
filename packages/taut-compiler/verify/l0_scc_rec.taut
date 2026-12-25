@@ -1,0 +1,1424 @@
+// packages/taut-compiler/verify/l0_scc_rec.taut
+// Mutually-Recursive Depth-Bounded SCC Termination (`L0BoundedRecSCC+Farkas`),
+// transitive `L0Env` length-bound propagation, `match`-guard mutation audit, and
+// method-call edge tracking for `FnSummaryAnalyzer` (zero closed-enum `_ =>`, `H22`).
+
+import std.collections
+import std.text
+import taut_compiler.syntax
+
+impl L0Env {
+    /// Transitive relational `idx_var < len(arr_var)` propagation:
+    /// `idx_var < hi && hi <= len(arr)` or `idx_var <= hi && hi < len(arr)` or `idx_var < hi && hi == len(arr)`.
+    pure fn proves_lt_len_trans(self, idx_var Text, arr_var Text) Bool {
+        var ei = 0
+        while ei < len(self.le_len) {
+            if self.le_len[ei].arr_var == arr_var {
+                match self.best_local_or_rel_le(idx_var, self.le_len[ei].idx_var) {
+                    Some(d) => if d <= -1 { return true }
+                    None => {}
+                }
+            }
+            ei = v_inc(ei)
+        }
+        var ti = 0
+        while ti < len(self.lt_len) {
+            if self.lt_len[ti].arr_var == arr_var {
+                match self.best_local_or_rel_le(idx_var, self.lt_len[ti].idx_var) {
+                    Some(d) => if d <= 0 { return true }
+                    None => {}
+                }
+            }
+            ti = v_inc(ti)
+        }
+        var qi = 0
+        while qi < len(self.eq_len) {
+            if self.eq_len[qi].arr_var == arr_var && !self.eq_len[qi].idx_var.starts_with("#") {
+                match self.best_local_or_rel_le(idx_var, self.eq_len[qi].idx_var) {
+                    Some(d) => if d <= -1 { return true }
+                    None => {}
+                }
+            }
+            qi = v_inc(qi)
+        }
+        false
+    }
+
+    /// Transitive relational `idx_var <= len(arr_var)` propagation.
+    pure fn proves_le_len_trans(self, idx_var Text, arr_var Text) Bool {
+        var ei = 0
+        while ei < len(self.le_len) {
+            if self.le_len[ei].arr_var == arr_var {
+                match self.best_local_or_rel_le(idx_var, self.le_len[ei].idx_var) {
+                    Some(d) => if d <= 0 { return true }
+                    None => {}
+                }
+            }
+            ei = v_inc(ei)
+        }
+        var ti = 0
+        while ti < len(self.lt_len) {
+            if self.lt_len[ti].arr_var == arr_var {
+                match self.best_local_or_rel_le(idx_var, self.lt_len[ti].idx_var) {
+                    Some(d) => if d <= 0 { return true }
+                    None => {}
+                }
+            }
+            ti = v_inc(ti)
+        }
+        false
+    }
+
+    /// Checks whether any recorded `lin_le_facts` entry is contradicted by current `self` intervals / `rel_le`.
+    pure fn check_lin_le_facts_sat(inout self) {
+        var i = 0
+        while i < len(self.ext.lin_le_facts) {
+            if self.ext.lin_le_facts[i].lin.is_unsat_in_env(self) {
+                self.unreachable = true
+                return
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+/// Extracts `(var_key, const_offset)` from `v`, `v + k`, or `v - k` even when `v` is loop-mutated.
+pure fn extract_var_plus_const(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[(Text, Int)] {
+    match extract_ident_or_raw_in_env(arena, eid, env) {
+        Some(v) => { return Some((v, 0)) }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+        match extract_ident_or_raw_in_env(arena, en.lhs, env) {
+            Some(v) => match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                Some(k) => { return Some((v, k)) }
+                None => {}
+            }
+            None => {}
+        }
+        match extract_ident_or_raw_in_env(arena, en.rhs, env) {
+            Some(v) => match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                Some(k) => { return Some((v, k)) }
+                None => {}
+            }
+            None => {}
+        }
+    } else if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+        match extract_ident_or_raw_in_env(arena, en.lhs, env) {
+            Some(v) => match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                Some(k) => match v_checked_sub(0, k) {
+                    Some(nk) => { return Some((v, nk)) }
+                    None => {}
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Refines `L0Env` on offset upward guards `idx + k < len(arr)` (`k >= 0`), `idx + k <= len(arr)` (`k >= 1`),
+/// `idx + k < lim`, or `idx + k <= lim` (plus reversed `>` / `>=` forms), working cleanly even on loop-mutated `idx`.
+pure fn refine_offset_add_lt_len(
+    arena syntax.AstArena,
+    lhs_e syntax.ExprId,
+    rhs_e syntax.ExprId,
+    op_tag UInt8,
+    inout env L0Env
+) Bool {
+    let is_rev = op_tag == syntax.BinOpKind.BinGt.tag() || op_tag == syntax.BinOpKind.BinGe.tag()
+    let strict = op_tag == syntax.BinOpKind.BinLt.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
+    let incl = op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinGe.tag()
+    if !strict && !incl { return false }
+    let add_e = if is_rev { rhs_e } else { lhs_e }
+    let lim_e = if is_rev { lhs_e } else { rhs_e }
+    let (v, k) = match extract_var_plus_const(arena, add_e, env) {
+        Some(p) => p
+        None => { return false }
+    }
+    if k <= 0 { return false }
+    let need_k = if strict { match v_checked_add(k, 1) { Some(v1) => v1, None => { return false } } } else { k }
+    if need_k <= 0 { return false }
+    match extract_len_target_name(arena, lim_e) {
+        Some(aname) => {
+            env.add_lt_len(v, aname)
+            let l_iv = env.get_len(aname)
+            let cap = if l_iv.hi < VERIFY_I64_MAX { l_iv.hi } else { VERIFY_I64_MAX }
+            match v_checked_sub(cap, need_k) {
+                Some(hi) => { env.set(v, env.get(v).refine_le(hi)) }
+                None => {}
+            }
+            match LinExpr.var_term(v).sub(LinExpr.var_term("#len:" ++ aname)) {
+                Some(d) => match d.add(LinExpr.constant(need_k)) {
+                    Some(f) => { env.add_lin_le_fact(f) }
+                    None => {}
+                }
+                None => {}
+            }
+            return true
+        }
+        None => {}
+    }
+    match extract_ident_or_raw_in_env(arena, lim_e, env) {
+        Some(lim_v) => {
+            if lim_v != v {
+                match v_checked_sub(0, need_k) {
+                    Some(md) => {
+                        env.add_rel_le(v, lim_v, md)
+                        env.add_local_rel_le(v, lim_v, md)
+                    }
+                    None => {}
+                }
+                let l_iv = env.get(lim_v)
+                let cap = if !l_iv.empty && l_iv.hi < VERIFY_I64_MAX { l_iv.hi } else { VERIFY_I64_MAX }
+                match v_checked_sub(cap, need_k) {
+                    Some(hi) => { env.set(v, env.get(v).refine_le(hi)) }
+                    None => {}
+                }
+                var arrs List[Text] = []
+                var ei = 0
+                while ei < len(env.le_len) {
+                    if env.le_len[ei].idx_var == lim_v { arrs.push(env.le_len[ei].arr_var) }
+                    ei = v_inc(ei)
+                }
+                var ai = 0
+                while ai < len(arrs) {
+                    env.add_lt_len(v, arrs[ai])
+                    ai = v_inc(ai)
+                }
+                return true
+            }
+        }
+        None => {}
+    }
+    false
+}
+
+/// Proves linear index expression `idx_eid < len(arr_name)` via `lin_le_facts` and transitive
+/// `le_len`/`lt_len`/`eq_len` bounds (e.g. `pos + k < hi && hi <= len(src) => pos + j < len(src)`).
+pure fn env_proves_idx_lt_len_lin(
+    arena syntax.AstArena,
+    idx_eid syntax.ExprId,
+    arr_name Text,
+    env L0Env
+) Bool {
+    let idx_lin = match expr_to_lin(arena, idx_eid, env, None, false, 0) {
+        Some(l) => l
+        None => match extract_var_plus_const(arena, idx_eid, env) {
+            Some((v, k)) => match LinExpr.var_term(v).add(LinExpr.constant(k)) {
+                Some(l2) => l2
+                None => { return false }
+            }
+            None => { return false }
+        }
+    }
+    let idx_p1 = match idx_lin.add(LinExpr.constant(1)) {
+        Some(l) => l
+        None => { return false }
+    }
+    match idx_p1.sub(LinExpr.var_term("#len:" ++ arr_name)) {
+        Some(d) => if env.proves_lin_le_via_facts(d) { return true }
+        None => {}
+    }
+    match extract_var_plus_const(arena, idx_eid, env) {
+        Some((v, k)) => {
+            var ei2 = 0
+            while ei2 < len(env.le_len) {
+                if env.le_len[ei2].arr_var == arr_name && !env.le_len[ei2].idx_var.starts_with("#") {
+                    match env.best_local_or_rel_le(v, env.le_len[ei2].idx_var) {
+                        Some(d) => match v_checked_add(d, k) {
+                            Some(s) => if s <= -1 { return true }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+                ei2 = v_inc(ei2)
+            }
+            var ti2 = 0
+            while ti2 < len(env.lt_len) {
+                if env.lt_len[ti2].arr_var == arr_name && !env.lt_len[ti2].idx_var.starts_with("#") {
+                    match env.best_local_or_rel_le(v, env.lt_len[ti2].idx_var) {
+                        Some(d) => match v_checked_add(d, k) {
+                            Some(s) => if s <= 0 { return true }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+                ti2 = v_inc(ti2)
+            }
+        }
+        None => {}
+    }
+    var ei = 0
+    while ei < len(env.le_len) {
+        if env.le_len[ei].arr_var == arr_name && !env.le_len[ei].idx_var.starts_with("#") {
+            let hi = LinExpr.var_term(env.le_len[ei].idx_var)
+            if idx_p1.le_in_env(hi, env) { return true }
+            match idx_p1.sub(hi) {
+                Some(d) => if env.proves_lin_le_via_facts(d) { return true }
+                None => {}
+            }
+        }
+        ei = v_inc(ei)
+    }
+    var ti = 0
+    while ti < len(env.lt_len) {
+        if env.lt_len[ti].arr_var == arr_name && !env.lt_len[ti].idx_var.starts_with("#") {
+            let hi = LinExpr.var_term(env.lt_len[ti].idx_var)
+            if idx_lin.le_in_env(hi, env) { return true }
+            match idx_lin.sub(hi) {
+                Some(d) => if env.proves_lin_le_via_facts(d) { return true }
+                None => {}
+            }
+        }
+        ti = v_inc(ti)
+    }
+    false
+}
+
+/// Records `self.method(...)` and `Type.method(...)` call-graph edges in `FnSummaryAnalyzer`
+/// so mutual recursion cycles across `impl` methods are detected fail-closed (`is_recursive = true`).
+pure fn record_method_call_edge_in_summary(
+    arena syntax.AstArena,
+    caller Text,
+    en syntax.ExprNode,
+    inout edges List[FnCallEdge],
+    inout usage UsageCounts
+) {
+    if caller.is_empty() {
+        return
+    }
+    match arena_get_expr(arena, en.lhs) {
+        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            if rn.text == "self" {
+                match caller.find(".") {
+                    Some(dp) => if dp > 0 {
+                        let qtarget = caller[0..dp] ++ "." ++ en.text
+                        usage.inc_call(qtarget)
+                        edges.push(FnCallEdge { caller = caller, callee = qtarget })
+                    }
+                    None => {}
+                }
+            } else {
+                let qtarget = rn.text ++ "." ++ en.text
+                if usage.find_idx(qtarget) >= 0 {
+                    usage.inc_call(qtarget)
+                    edges.push(FnCallEdge { caller = caller, callee = qtarget })
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+/// Conservatively checks whether a `match` guard expression may mutate live bindings
+/// (e.g. `7 if reset(x)`): exhaustive over `ExprKind` (zero `_ =>`).
+pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if !eid.is_some() {
+        return false
+    }
+    if depth > 16 {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if len(en.stmts) > 0 || len(en.arms) > 0 {
+                return true
+            }
+            match en.kind {
+                syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExBlock
+                    | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExUnsafe
+                    | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExAwait | syntax.ExprKind.ExTry => true
+                syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                    | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                    | syntax.ExprKind.ExIdent | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+                syntax.ExprKind.ExFStr | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary
+                    | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                    | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                    | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTuple
+                    | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                    | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExWrapping
+                    | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                    | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                    if en.lhs.is_some() && guard_expr_may_mutate(arena, en.lhs, v_inc(depth)) {
+                        return true
+                    }
+                    if en.rhs.is_some() && guard_expr_may_mutate(arena, en.rhs, v_inc(depth)) {
+                        return true
+                    }
+                    if en.cond.is_some() && guard_expr_may_mutate(arena, en.cond, v_inc(depth)) {
+                        return true
+                    }
+                    var i = 0
+                    while i < len(en.args) {
+                        if guard_expr_may_mutate(arena, en.args[i], v_inc(depth)) {
+                            return true
+                        }
+                        i = v_inc(i)
+                    }
+                    false
+                }
+            }
+        }
+        None => true
+    }
+}
+
+// ============================================================================
+// Mutually-Recursive Depth-Bounded SCC Termination (`L0BoundedRecSCC+Farkas`)
+// ============================================================================
+
+record RecNodeMeta {
+    decl_id        syntax.DeclId
+    qn             Text
+    owner_ty       Text
+    has_peek_guard Bool
+}
+
+record RecGuardDetail {
+    depth_param      Text
+    depth_slot       Int
+    depth_bound      Int
+    guard_field      Text
+    guard_param      Text
+    guard_param_slot Int
+    has_guard        Bool
+    ok               Bool
+}
+
+pure fn rec_collect_callees_expr(
+    a syntax.AstArena,
+    eid syntax.ExprId,
+    caller_owner Text,
+    name_map collections.Map[Text, Int],
+    inout out List[Int],
+    d Int
+) {
+    if d > 40 || !eid.is_some() { return }
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return } }
+    let nd = v_inc(d)
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(a, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                match name_map.get(cn.text) {
+                    Some(tidx) => if !list_has_int(out, tidx) { out.push(tidx) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        let recv_nm = match arena_get_expr(a, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
+            None => ""
+        }
+        let target_qn = if recv_nm == "self" && !caller_owner.is_empty() {
+            caller_owner ++ "." ++ en.text
+        } else if !recv_nm.is_empty() {
+            recv_nm ++ "." ++ en.text
+        } else { "" }
+        if !target_qn.is_empty() {
+            match name_map.get(target_qn) {
+                Some(tidx) => if !list_has_int(out, tidx) { out.push(tidx) }
+                None => {}
+            }
+        }
+    }
+    rec_collect_callees_expr(a, en.lhs, caller_owner, name_map, out, nd)
+    rec_collect_callees_expr(a, en.rhs, caller_owner, name_map, out, nd)
+    rec_collect_callees_expr(a, en.cond, caller_owner, name_map, out, nd)
+    rec_collect_callees_stmts(a, en.stmts, caller_owner, name_map, out, nd)
+    var ai = 0
+    while ai < len(en.args) {
+        rec_collect_callees_expr(a, en.args[ai], caller_owner, name_map, out, nd)
+        ai = v_inc(ai)
+    }
+    var mi = 0
+    while mi < len(en.arms) {
+        rec_collect_callees_expr(a, en.arms[mi].guard, caller_owner, name_map, out, nd)
+        rec_collect_callees_expr(a, en.arms[mi].body, caller_owner, name_map, out, nd)
+        mi = v_inc(mi)
+    }
+}
+
+pure fn rec_collect_callees_stmts(
+    a syntax.AstArena,
+    stmts List[syntax.StmtId],
+    caller_owner Text,
+    name_map collections.Map[Text, Int],
+    inout out List[Int],
+    d Int
+) {
+    if d > 40 || len(stmts) == 0 { return }
+    let nd = v_inc(d)
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(a, stmts[i]) {
+            Some(st) => {
+                rec_collect_callees_expr(a, st.lhs, caller_owner, name_map, out, nd)
+                rec_collect_callees_expr(a, st.expr, caller_owner, name_map, out, nd)
+                rec_collect_callees_stmts(a, st.body, caller_owner, name_map, out, nd)
+                rec_collect_callees_stmts(a, st.else_body, caller_owner, name_map, out, nd)
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn list_has_int(xs List[Int], v Int) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == v { return true }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Checks if `arg_eid` passes a strictly incremented depth (`p + 1`, `unit_inc(p)`, or immutable `let nd = unit_inc(p)`).
+pure fn rec_arg_is_depth_inc(
+    a syntax.AstArena,
+    arg_eid syntax.ExprId,
+    pnm Text,
+    depth_aliases List[Text],
+    uinc List[Text]
+) Bool {
+    if match_verified_unit_inc_call(a, arg_eid, pnm, [], uinc) {
+        return true
+    }
+    var i = 0
+    while i < len(depth_aliases) {
+        if expr_is_ident_named(a, arg_eid, depth_aliases[i]) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Verifies every call inside `eid` targeting ANY member of `scc_members` passes either
+/// strictly incremented depth (`+1`, recorded in `all_dsts` + `strict_hits`) or unchanged depth
+/// (`0`, recorded in `zero_dsts` + `all_dsts`), failing closed on any other argument or depth > 40.
+pure fn rec_scc_check_expr(
+    a syntax.AstArena,
+    eid syntax.ExprId,
+    caller_owner Text,
+    pnm Text,
+    caller_gparam Text,
+    depth_aliases List[Text],
+    name_map collections.Map[Text, Int],
+    scc_members List[Int],
+    scc_details List[RecGuardDetail],
+    nodes List[RecNodeMeta],
+    uinc List[Text],
+    d Int,
+    inout strict_hits Int,
+    inout zero_dsts List[Int],
+    inout all_dsts List[Int]
+) Bool {
+    if !eid.is_some() { return true }
+    if d > 40 { return false }
+    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
+    let nd = v_inc(d)
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(a, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                match name_map.get(cn.text) {
+                    Some(tidx) => {
+                        let sidx = list_index_of_int(scc_members, tidx)
+                        if sidx >= 0 && sidx < len(scc_details) {
+                            let td = scc_details[sidx]
+                            let dslot = td.depth_slot
+                            if dslot < 0 || dslot >= len(en.args) {
+                                return false
+                            }
+                            if !td.guard_param.is_empty() {
+                                let gpslot = td.guard_param_slot
+                                if caller_gparam.is_empty() || gpslot < 0 || gpslot >= len(en.args) {
+                                    return false
+                                }
+                                if !expr_is_ident_named(a, en.args[gpslot], caller_gparam) {
+                                    return false
+                                }
+                            }
+                            let arg = en.args[dslot]
+                            if !list_has_int(all_dsts, sidx) { all_dsts.push(sidx) }
+                            if rec_arg_is_depth_inc(a, arg, pnm, depth_aliases, uinc) {
+                                strict_hits = v_inc(strict_hits)
+                            } else if expr_is_ident_named(a, arg, pnm) {
+                                if !list_has_int(zero_dsts, sidx) { zero_dsts.push(sidx) }
+                            } else {
+                                return false
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        let recv_nm = match arena_get_expr(a, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
+            None => ""
+        }
+        let target_qn = if recv_nm == "self" && !caller_owner.is_empty() {
+            caller_owner ++ "." ++ en.text
+        } else if !recv_nm.is_empty() {
+            recv_nm ++ "." ++ en.text
+        } else { "" }
+        if !target_qn.is_empty() {
+            match name_map.get(target_qn) {
+                Some(tidx) => {
+                    let ti Int = tidx
+                    let sidx = list_index_of_int(scc_members, ti)
+                    if sidx >= 0 && sidx < len(scc_details) && ti >= 0 && ti < len(nodes) {
+                        let td = scc_details[sidx]
+                        let is_inst = match arena_get_decl(a, nodes[ti].decl_id) {
+                            Some(tdecl) => len(tdecl.params) > 0 && tdecl.params[0].name == "self"
+                            None => false
+                        }
+                        if td.depth_slot < 0 { return false }
+                        let arg_i = if is_inst && recv_nm == "self" { td.depth_slot - 1 } else { td.depth_slot }
+                        if arg_i < 0 || arg_i >= len(en.args) {
+                            return false
+                        }
+                        if !td.guard_param.is_empty() {
+                            if td.guard_param_slot < 0 { return false }
+                            let gp_i = if is_inst
+                                && recv_nm == "self" { td.guard_param_slot - 1 } else { td.guard_param_slot }
+                            if caller_gparam.is_empty() || gp_i < 0 || gp_i >= len(en.args) {
+                                return false
+                            }
+                            if !expr_is_ident_named(a, en.args[gp_i], caller_gparam) {
+                                return false
+                            }
+                        }
+                        let arg = en.args[arg_i]
+                        if !list_has_int(all_dsts, sidx) { all_dsts.push(sidx) }
+                        if rec_arg_is_depth_inc(a, arg, pnm, depth_aliases, uinc) {
+                            strict_hits = v_inc(strict_hits)
+                        } else if expr_is_ident_named(a, arg, pnm) {
+                            if !list_has_int(zero_dsts, sidx) { zero_dsts.push(sidx) }
+                        } else {
+                            return false
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    if !rec_scc_check_expr(a, en.lhs, caller_owner, pnm, caller_gparam, depth_aliases, name_map, scc_members, scc_details, nodes, uinc, nd, strict_hits, zero_dsts, all_dsts)
+        || !rec_scc_check_expr(
+        a,
+        en.rhs,
+        caller_owner,
+        pnm,
+        caller_gparam,
+        depth_aliases,
+        name_map,
+        scc_members,
+        scc_details,
+        nodes,
+        uinc,
+        nd,
+        strict_hits,
+        zero_dsts,
+        all_dsts
+    )
+        || !rec_scc_check_expr(
+        a,
+        en.cond,
+        caller_owner,
+        pnm,
+        caller_gparam,
+        depth_aliases,
+        name_map,
+        scc_members,
+        scc_details,
+        nodes,
+        uinc,
+        nd,
+        strict_hits,
+        zero_dsts,
+        all_dsts
+    )
+        || !rec_scc_check_stmts(
+        a,
+        en.stmts,
+        caller_owner,
+        pnm,
+        caller_gparam,
+        depth_aliases,
+        name_map,
+        scc_members,
+        scc_details,
+        nodes,
+        uinc,
+        nd,
+        strict_hits,
+        zero_dsts,
+        all_dsts
+    ) {
+        return false
+    }
+    var ai = 0
+    while ai < len(en.args) {
+        if !rec_scc_check_expr(a, en.args[ai], caller_owner, pnm, caller_gparam, depth_aliases, name_map, scc_members, scc_details, nodes, uinc, nd, strict_hits, zero_dsts, all_dsts) {
+            return false
+        }
+        ai = v_inc(ai)
+    }
+    var mi = 0
+    while mi < len(en.arms) {
+        if !rec_scc_check_expr(a, en.arms[mi].guard, caller_owner, pnm, caller_gparam, depth_aliases, name_map, scc_members, scc_details, nodes, uinc, nd, strict_hits, zero_dsts, all_dsts)
+            || !rec_scc_check_expr(
+            a,
+            en.arms[mi].body,
+            caller_owner,
+            pnm,
+            caller_gparam,
+            depth_aliases,
+            name_map,
+            scc_members,
+            scc_details,
+            nodes,
+            uinc,
+            nd,
+            strict_hits,
+            zero_dsts,
+            all_dsts
+        ) {
+            return false
+        }
+        mi = v_inc(mi)
+    }
+    true
+}
+
+pure fn rec_scc_check_stmts(
+    a syntax.AstArena,
+    stmts List[syntax.StmtId],
+    caller_owner Text,
+    pnm Text,
+    caller_gparam Text,
+    depth_aliases List[Text],
+    name_map collections.Map[Text, Int],
+    scc_members List[Int],
+    scc_details List[RecGuardDetail],
+    nodes List[RecNodeMeta],
+    uinc List[Text],
+    d Int,
+    inout strict_hits Int,
+    inout zero_dsts List[Int],
+    inout all_dsts List[Int]
+) Bool {
+    if len(stmts) == 0 { return true }
+    if d > 40 { return false }
+    let nd = v_inc(d)
+    var aliases = depth_aliases
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
+        if st.kind.tag() == syntax.StmtKind.StLet.tag() && !st.name.is_empty() && st.name != pnm {
+            if match_verified_unit_inc_call(a, st.expr, pnm, [], uinc) && !list_has_text(aliases, st.name) {
+                aliases.push(st.name)
+            }
+        }
+        if !rec_scc_check_expr(a, st.lhs, caller_owner, pnm, caller_gparam, aliases, name_map, scc_members, scc_details, nodes, uinc, nd, strict_hits, zero_dsts, all_dsts)
+            || !rec_scc_check_expr(
+            a,
+            st.expr,
+            caller_owner,
+            pnm,
+            caller_gparam,
+            aliases,
+            name_map,
+            scc_members,
+            scc_details,
+            nodes,
+            uinc,
+            nd,
+            strict_hits,
+            zero_dsts,
+            all_dsts
+        )
+            || !rec_scc_check_stmts(
+            a,
+            st.body,
+            caller_owner,
+            pnm,
+            caller_gparam,
+            aliases,
+            name_map,
+            scc_members,
+            scc_details,
+            nodes,
+            uinc,
+            nd,
+            strict_hits,
+            zero_dsts,
+            all_dsts
+        )
+            || !rec_scc_check_stmts(
+            a,
+            st.else_body,
+            caller_owner,
+            pnm,
+            caller_gparam,
+            aliases,
+            name_map,
+            scc_members,
+            scc_details,
+            nodes,
+            uinc,
+            nd,
+            strict_hits,
+            zero_dsts,
+            all_dsts
+        ) {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn list_index_of_int(xs List[Int], v Int) Int {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == v { return i }
+        i = v_inc(i)
+    }
+    -1
+}
+
+/// Scans up to the first 5 straight-line prefix statements (pure non-recursive `let`s and
+/// diverging early-return `if ... { return ... }` guards) to see if any guard bounds a depth param.
+pure fn decl_peek_has_rec_guard(a syntax.AstArena, d syntax.DeclNode, consts L0ConstTable) Bool {
+    if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
+        || len(d.body) == 0 || len(d.params) == 0 {
+        return false
+    }
+    var pnames List[Text] = []
+    var pj = 0
+    while pj < len(d.params) {
+        pnames.push(d.params[pj].name)
+        pj = v_inc(pj)
+    }
+    var i = 0
+    while i < len(d.body) && i < 6 {
+        let st = match arena_get_stmt(a, d.body[i]) { Some(v) => v, None => { return false } }
+        if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+            match arena_get_expr(a, st.expr) {
+                Some(ife) => if ife.kind.tag() == syntax.ExprKind.ExIf.tag() && !ife.rhs.is_some()
+                    && stmt_list_diverges_all_paths(a, ife.stmts, 0) {
+                    var pi = 0
+                    while pi < len(d.params) {
+                        let pn = d.params[pi].name
+                        if !d.params[pi].is_inout
+                            && (extract_rec_depth_guard(a, ife.cond, pn, consts, pnames, 0).is_some()
+                            || extract_rec_self_field_guard(a, ife.cond, pn, 0).is_some()
+                            || extract_rec_param_guard(a, ife.cond, pn, pnames, 0).is_some()) {
+                            return true
+                        }
+                        pi = v_inc(pi)
+                    }
+                    i = v_inc(i)
+                    continue
+                }
+                None => {}
+            }
+            return false
+        }
+        if st.kind.tag() != syntax.StmtKind.StLet.tag() || expr_mentions_ident(a, st.expr, d.name, 0) {
+            return false
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+impl L0Verifier {
+    /// Soundly certifies termination (`decreases (K_max + 1) - depth`) for direct AND mutually-recursive
+    /// pure function SCCs in O(V + E) using `Map` callee lookup + forward/reverse BFS, where EVERY
+    /// member guards entry with `if depth > K_f || ... { return ... }` and EVERY intra-SCC call edge
+    /// passes strictly incremented `depth` (`depth + 1` / `unit_inc(depth)` / `let nd = unit_inc(depth)`).
+    pure fn analyze_scc_bounded_recursion(inout self, a syntax.AstArena, prog syntax.ProgramNode) {
+        var nodes List[RecNodeMeta] = []
+        var name_map collections.Map[Text, Int] = collections.Map.new()
+        var guarded_idxs List[Int] = []
+        var di = 0
+        while di < len(prog.decls) {
+            let did = prog.decls[di]
+            match arena_get_decl(a, did) {
+                Some(d) => match d.kind {
+                    syntax.DeclKind.DkFn => if !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "test")
+                        && len(d.body) > 0 {
+                        let idx = len(nodes)
+                        let has_g = decl_peek_has_rec_guard(a, d, self.const_table)
+                        nodes.push(RecNodeMeta { decl_id = did, qn = d.name, owner_ty = "", has_peek_guard = has_g })
+                        name_map.set(d.name, idx)
+                        if has_g { guarded_idxs.push(idx) }
+                    }
+                    syntax.DeclKind.DkImpl => {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            let mdid = d.methods[mi]
+                            match arena_get_decl(a, mdid) {
+                                Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                    && !md.is_ghost && !md.is_proof && !attrs_has(md.attrs, "test") && len(md.body) > 0 {
+                                    let qn = if !d.name.is_empty() { d.name ++ "." ++ md.name } else { md.name }
+                                    let idx = len(nodes)
+                                    let has_g = decl_peek_has_rec_guard(a, md, self.const_table)
+                                        || decl_peek_has_field_rec_guard(a, md, d.name, self.const_table)
+                                    nodes.push(RecNodeMeta { decl_id = mdid, qn, owner_ty = d.name, has_peek_guard = has_g })
+                                    name_map.set(qn, idx)
+                                    if has_g { guarded_idxs.push(idx) }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                    syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                        | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                        | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                        | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                        | syntax.DeclKind.DkMacroCall => {}
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        let n = len(nodes)
+        if n == 0 || len(guarded_idxs) == 0 { return }
+        var adj List[List[Int]] = []
+        var rev_adj List[List[Int]] = []
+        var init_i = 0
+        while init_i < n {
+            adj.push([])
+            rev_adj.push([])
+            init_i = v_inc(init_i)
+        }
+        var ni = 0
+        while ni < n {
+            match arena_get_decl(a, nodes[ni].decl_id) {
+                Some(d) => {
+                    var outs List[Int] = []
+                    rec_collect_callees_stmts(a, d.body, nodes[ni].owner_ty, name_map, outs, 0)
+                    adj[ni] = outs
+                    var oi = 0
+                    while oi < len(outs) {
+                        let dst = outs[oi]
+                        if dst >= 0 && dst < len(rev_adj) {
+                            rev_adj[dst].push(ni)
+                        }
+                        oi = v_inc(oi)
+                    }
+                }
+                None => {}
+            }
+            ni = v_inc(ni)
+        }
+        var scc_done = List.filled(n, false)
+        var gi = 0
+        while gi < len(guarded_idxs) {
+            let u = guarded_idxs[gi]
+            if u < 0 || u >= len(scc_done) || u >= len(adj) || scc_done[u] {
+                gi = v_inc(gi)
+                continue
+            }
+            // Forward BFS from `u` (strictly >= 1 edge so self-cycles and mutual cycles set `fwd[u] = true`).
+            var fwd = List.filled(n, false)
+            var q List[Int] = []
+            var k0 = 0
+            while k0 < len(adj[u]) {
+                let nxt = adj[u][k0]
+                if nxt >= 0 && nxt < len(fwd) && !fwd[nxt] {
+                    fwd[nxt] = true
+                    q.push(nxt)
+                }
+                k0 = v_inc(k0)
+            }
+            var qh = 0
+            let max_q = v_inc(n)
+            while qh < len(q) && qh < max_q {
+                let cur = q[qh]
+                qh = v_inc(qh)
+                if cur >= 0 && cur < len(adj) {
+                    var ki = 0
+                    while ki < len(adj[cur]) {
+                        let nxt = adj[cur][ki]
+                        if nxt >= 0 && nxt < len(fwd) && !fwd[nxt] {
+                            fwd[nxt] = true
+                            q.push(nxt)
+                        }
+                        ki = v_inc(ki)
+                    }
+                }
+            }
+            if u >= len(fwd) || !fwd[u] {
+                scc_done[u] = true
+                gi = v_inc(gi)
+                continue
+            }
+            // Reverse BFS from `u` restricted to `fwd` yields the exact SCC of `u` in O(V + E)!
+            var bwd = List.filled(n, false)
+            if u < len(bwd) { bwd[u] = true }
+            var scc List[Int] = [u]
+            var bh = 0
+            while bh < len(scc) && bh < max_q {
+                let cur = scc[bh]
+                bh = v_inc(bh)
+                if cur >= 0 && cur < len(rev_adj) {
+                    var ri = 0
+                    while ri < len(rev_adj[cur]) {
+                        let prev = rev_adj[cur][ri]
+                        if prev >= 0 && prev < len(fwd) && prev < len(bwd) && fwd[prev] && !bwd[prev] {
+                            bwd[prev] = true
+                            scc.push(prev)
+                        }
+                        ri = v_inc(ri)
+                    }
+                }
+            }
+            var si = 0
+            while si < len(scc) {
+                let m = scc[si]
+                if m >= 0 && m < len(scc_done) { scc_done[m] = true }
+                si = v_inc(si)
+            }
+            // Lazily verify Cut-Set Weighted-Cycle SCC termination (`thm_scc_cutset_weighted_cycle_terminates`):
+            //   1. Every SCC member is pure, non-unsafe, non-opaque, with an immutable depth param.
+            //   2. Every intra-SCC call edge has weight `+1` or `0` (zero negative/arbitrary edges).
+            //   3. Zero `0`-weight cycles AND zero cycles avoiding the guarded cut-set!
+            //   4. Any `self.<field>` guard bound is immutable across EVERY member of the SCC.
+            var scc_details List[RecGuardDetail] = []
+            var guard_fields List[Text] = []
+            var has_param_guard = false
+            var all_ok = true
+            var k_max = 0
+            var guarded_cnt = 0
+            si = 0
+            while si < len(scc) {
+                let m = scc[si]
+                if m < 0 || m >= len(nodes) {
+                    all_ok = false
+                    break
+                }
+                let det = match arena_get_decl(a, nodes[m].decl_id) {
+                    Some(md) => self.build_rec_guard_detail(a, md, nodes[m].owner_ty, name_map, scc)
+                    None => RecGuardDetail {
+                        depth_param = "", depth_slot = -1, depth_bound = 0, guard_field = "",
+                        guard_param = "", guard_param_slot = -1, has_guard = false, ok = false
+                    }
+                }
+                if !det.ok {
+                    all_ok = false
+                    break
+                }
+                if det.has_guard {
+                    guarded_cnt = v_inc(guarded_cnt)
+                    if det.depth_bound > k_max { k_max = det.depth_bound }
+                    if !det.guard_field.is_empty() && !list_has_text(guard_fields, det.guard_field) {
+                        guard_fields.push(det.guard_field)
+                    }
+                    if !det.guard_param.is_empty() { has_param_guard = true }
+                }
+                scc_details.push(det)
+                si = v_inc(si)
+            }
+            if all_ok && guarded_cnt == 0 {
+                all_ok = false
+            }
+            if all_ok && has_param_guard {
+                si = 0
+                while si < len(scc_details) {
+                    if scc_details[si].has_guard && scc_details[si].guard_param.is_empty() {
+                        all_ok = false
+                        break
+                    }
+                    si = v_inc(si)
+                }
+            }
+            // Verify every `self.<field>` upper bound is immutable across ALL members of this SCC.
+            if all_ok && len(guard_fields) > 0 {
+                si = 0
+                while si < len(scc) && all_ok {
+                    let m = scc[si]
+                    if m < 0 || m >= len(nodes) {
+                        all_ok = false
+                        break
+                    }
+                    match arena_get_decl(a, nodes[m].decl_id) {
+                        Some(md) => {
+                            var gfi = 0
+                            while gfi < len(guard_fields) {
+                                if stmts_may_mutate_self_field(a, md.body, guard_fields[gfi], 0) {
+                                    all_ok = false
+                                    break
+                                }
+                                gfi = v_inc(gfi)
+                            }
+                        }
+                        None => { all_ok = false }
+                    }
+                    si = v_inc(si)
+                }
+            }
+            var total_strict_hits = 0
+            var zero_edges List[List[Int]] = []
+            var unguarded_edges List[List[Int]] = []
+            if all_ok {
+                si = 0
+                while si < len(scc) && si < len(scc_details) {
+                    let m = scc[si]
+                    if m < 0 || m >= len(nodes) {
+                        all_ok = false
+                        break
+                    }
+                    let det = scc_details[si]
+                    var z_dsts List[Int] = []
+                    var a_dsts List[Int] = []
+                    let body_ok = match arena_get_decl(a, nodes[m].decl_id) {
+                        Some(md) => {
+                            var sh = 0
+                            let ok = rec_scc_check_stmts(
+                                a, md.body, nodes[m].owner_ty, det.depth_param, det.guard_param, [], name_map, scc, scc_details, nodes,
+                                self.unit_inc_fns, 0, sh, z_dsts, a_dsts
+                            )
+                            total_strict_hits = total_strict_hits + sh
+                            ok
+                        }
+                        None => false
+                    }
+                    if !body_ok {
+                        all_ok = false
+                        break
+                    }
+                    zero_edges.push(z_dsts)
+                    var ug_dsts List[Int] = []
+                    if !det.has_guard {
+                        var di2 = 0
+                        while di2 < len(a_dsts) {
+                            let dst = a_dsts[di2]
+                            if dst >= 0 && dst < len(scc_details) && !scc_details[dst].has_guard {
+                                ug_dsts.push(dst)
+                            }
+                            di2 = v_inc(di2)
+                        }
+                    }
+                    unguarded_edges.push(ug_dsts)
+                    si = v_inc(si)
+                }
+            }
+            if all_ok && total_strict_hits > 0
+                && scc_subgraph_is_dag(len(scc), zero_edges)
+                && scc_subgraph_is_dag(len(scc), unguarded_edges) {
+                si = 0
+                while si < len(scc) && si < len(scc_details) {
+                    let m = scc[si]
+                    if m < 0 || m >= len(nodes) {
+                        si = v_inc(si)
+                        continue
+                    }
+                    match arena_get_decl(a, nodes[m].decl_id) {
+                        Some(md) => {
+                            let bnd_lbl = if !scc_details[si].guard_field.is_empty() {
+                                "self." ++ scc_details[si].guard_field
+                            } else if !scc_details[si].guard_param.is_empty() {
+                                scc_details[si].guard_param
+                            } else { text.from_int(k_max) }
+                            self.add_proof(
+                                ProofTier.TierKernelFarkas,
+                                "auto-bounded recursion `" ++ nodes[m].qn ++ "` (`decreases " ++ bnd_lbl ++ " - " ++ scc_details[si].depth_param ++ "`)",
+                                md.span
+                            )
+                        }
+                        None => {}
+                    }
+                    si = v_inc(si)
+                }
+            } else {
+                discard self.try_certify_scc_field_counter(a, prog, nodes, name_map, adj, scc)
+            }
+            gi = v_inc(gi)
+        }
+    }
+
+    pure fn build_rec_guard_detail(
+        self,
+        a syntax.AstArena,
+        d syntax.DeclNode,
+        owner_ty Text,
+        name_map collections.Map[Text, Int],
+        scc_members List[Int]
+    ) RecGuardDetail {
+        let empty = RecGuardDetail {
+            depth_param = "", depth_slot = -1, depth_bound = 0, guard_field = "",
+            guard_param = "", guard_param_slot = -1, has_guard = false, ok = false
+        }
+        if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
+            || len(d.body) == 0 || len(d.params) == 0 {
+            return empty
+        }
+        var beff = AstEffectSummary.new("")
+        beff.owner_ty = owner_ty
+        walk_stmts_effects_fast(
+            a,
+            d.body,
+            [],
+            0,
+            false,
+            self.frame_index,
+            self.non_inout_fns,
+            self.has_inout_fns,
+            beff,
+            0
+        )
+        if beff.has_unknown_node { return empty }
+        var pnames List[Text] = []
+        var pj = 0
+        while pj < len(d.params) {
+            pnames.push(d.params[pj].name)
+            pj = v_inc(pj)
+        }
+        // Scan up to 6 straight-line prefix statements (non-SCC pure `let`s and diverging early-return `if`s)
+        // so `if !id.is_some() { return ... }; if depth > max_depth { return ... }` is recognized soundly!
+        var si = 0
+        while si < len(d.body) && si < 6 {
+            let st = match arena_get_stmt(a, d.body[si]) { Some(v) => v, None => { break } }
+            if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                match arena_get_expr(a, st.expr) {
+                    Some(ife) => if ife.kind.tag() == syntax.ExprKind.ExIf.tag() && !ife.rhs.is_some()
+                        && stmt_list_diverges_all_paths(a, ife.stmts, 0) {
+                        var pi = 0
+                        while pi < len(d.params) {
+                            let p = d.params[pi]
+                            if !p.is_inout && !beff.may_mutate(p.name) {
+                                match extract_rec_depth_guard(a, ife.cond, p.name, self.const_table, pnames, 0) {
+                                    Some(k) => {
+                                        return RecGuardDetail {
+                                            depth_param = p.name, depth_slot = pi, depth_bound = k,
+                                            guard_field = "", guard_param = "", guard_param_slot = -1, has_guard = true, ok = true
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                match extract_rec_self_field_guard(a, ife.cond, p.name, 0) {
+                                    Some(gf) => {
+                                        return RecGuardDetail {
+                                            depth_param = p.name, depth_slot = pi, depth_bound = 0,
+                                            guard_field = gf, guard_param = "", guard_param_slot = -1, has_guard = true, ok = true
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                match extract_rec_param_guard(a, ife.cond, p.name, pnames, 0) {
+                                    Some(gp) => {
+                                        var gslot = -1
+                                        var gpi = 0
+                                        while gpi < len(d.params) {
+                                            if d.params[gpi].name == gp && !d.params[gpi].is_inout
+                                                && !beff.may_mutate(gp) {
+                                                gslot = gpi
+                                                break
+                                            }
+                                            gpi = v_inc(gpi)
+                                        }
+                                        if gslot >= 0 {
+                                            return RecGuardDetail {
+                                                depth_param = p.name, depth_slot = pi, depth_bound = 0,
+                                                guard_field = "", guard_param = gp, guard_param_slot = gslot, has_guard = true, ok = true
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            pi = v_inc(pi)
+                        }
+                        if scc_stmt_calls_any(a, st, owner_ty, name_map, scc_members) {
+                            break
+                        }
+                        si = v_inc(si)
+                        continue
+                    }
+                    None => {}
+                }
+                break
+            }
+            if st.kind.tag() != syntax.StmtKind.StLet.tag()
+                || scc_stmt_calls_any(a, st, owner_ty, name_map, scc_members) {
+                break
+            }
+            si = v_inc(si)
+        }
+        // Unguarded relay member inside a cut-set guarded SCC: bind its unmutated depth (+ optional max_depth) param.
+        var g_nm = ""
+        var g_sl = -1
+        var gi2 = 0
+        while gi2 < len(d.params) {
+            let gp = d.params[gi2]
+            if !gp.is_inout && !beff.may_mutate(gp.name) && gp.name.match("max_depth" | "limit" | "max_d") {
+                g_nm = gp.name
+                g_sl = gi2
+                break
+            }
+            gi2 = v_inc(gi2)
+        }
+        // Unguarded relay member inside a cut-set guarded SCC: prefer explicit `depth`/`rec_depth`/`lvl`
+        // over single-letter `d` (which may name `d DeclNode`!), and require `Int` parameter type when annotated.
+        var ri = 0
+        var fallback_d = -1
+        while ri < len(d.params) {
+            let p = d.params[ri]
+            let tidx = p.ty.raw() - 1
+            let ty_ok = !p.ty.is_some() || tidx < 0 || tidx >= len(a.types)
+                || a.types[tidx].name.is_empty() || a.types[tidx].name.match("Int" | "Int64")
+            if ty_ok && !p.is_inout && !beff.may_mutate(p.name) {
+                if p.name.match("depth" | "rec_depth" | "lvl") {
+                    return RecGuardDetail {
+                        depth_param = p.name, depth_slot = ri, depth_bound = 0,
+                        guard_field = "", guard_param = g_nm, guard_param_slot = g_sl, has_guard = false, ok = true
+                    }
+                }
+                if p.name == "d" && fallback_d < 0 {
+                    fallback_d = ri
+                }
+            }
+            ri = v_inc(ri)
+        }
+        if fallback_d >= 0 {
+            return RecGuardDetail {
+                depth_param = "d", depth_slot = fallback_d, depth_bound = 0,
+                guard_field = "", guard_param = g_nm, guard_param_slot = g_sl, has_guard = false, ok = true
+            }
+        }
+        empty
+    }
+}
+
+impl LinExpr {
+    /// Checks whether a linear fact `self <= 0` is strictly unsatisfiable under `env` via either
+    /// interval evaluation (`self.lo > 0`) or 1-pair relational difference substitution (`v - u <= d => c*(u - v) >= -c*d`).
+    pure fn is_unsat_in_env(self, env L0Env) Bool {
+        let iv = self.eval_interval(env)
+        if !iv.empty && iv.lo > 0 {
+            return true
+        }
+        let nt = len(self.terms)
+        if nt < 2 || nt > 6 {
+            return false
+        }
+        var i = 0
+        while i < nt {
+            let ti = self.terms[i]
+            if ti.coeff > 0 {
+                var j = 0
+                while j < nt {
+                    let tj = self.terms[j]
+                    if j != i && tj.coeff == -ti.coeff {
+                        match env.best_local_or_rel_le(tj.name, ti.name) {
+                            Some(d) => match v_checked_mul(ti.coeff, d) {
+                                Some(cd) => match v_checked_sub(0, cd) {
+                                    Some(pair_lo) => {
+                                        var rem_terms List[LinTerm] = []
+                                        var k = 0
+                                        while k < nt {
+                                            if k != i && k != j {
+                                                rem_terms.push(self.terms[k])
+                                            }
+                                            k = v_inc(k)
+                                        }
+                                        let rem_iv = (LinExpr { terms = rem_terms, const_val = self.const_val }).eval_interval(env)
+                                        if !rem_iv.empty && rem_iv.lo > VERIFY_I64_MIN {
+                                            match v_checked_add(pair_lo, rem_iv.lo) {
+                                                Some(tot_lo) => if tot_lo > 0 { return true }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                    j = v_inc(j)
+                }
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Sound exact integer narrowing for a 1-term `c * x + k <= 0` linear fact (`x <= floor(-k/c)` or `x >= ceil(k/-c)`),
+    /// followed by a satisfiability check across `self` and existing `env.ext.lin_le_facts`.
+    pure fn narrow_single_term_fact(self, inout env L0Env) {
+        if self.is_unsat_in_env(env) {
+            env.unreachable = true
+            return
+        }
+        if len(self.terms) == 1 {
+            let t = self.terms[0]
+            if !list_has_text(env.ext.non_int_vars, t.name) {
+                let cur = env.get(t.name)
+                if t.coeff > 0 {
+                    match v_checked_sub(0, self.const_val) {
+                        Some(neg_k) => {
+                            let q = safe_i64_div(neg_k, t.coeff)
+                            let ub_opt = match v_checked_mul(q, t.coeff) {
+                                Some(qp) => if qp > neg_k { v_checked_sub(q, 1) } else { Some(q) }
+                                None => None
+                            }
+                            match ub_opt {
+                                Some(ub) => {
+                                    let nxt = cur.refine_le(ub)
+                                    env.set(t.name, nxt)
+                                    if nxt.empty {
+                                        env.unreachable = true
+                                        return
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                } else if t.coeff < 0 && t.coeff > VERIFY_I64_MIN {
+                    let p = -t.coeff
+                    let q = safe_i64_div(self.const_val, p)
+                    let lb_opt = match v_checked_mul(q, p) {
+                        Some(qp) => if qp < self.const_val { v_checked_add(q, 1) } else { Some(q) }
+                        None => None
+                    }
+                    match lb_opt {
+                        Some(lb) => {
+                            let nxt = cur.refine_ge(lb)
+                            env.set(t.name, nxt)
+                            if nxt.empty {
+                                env.unreachable = true
+                                return
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                env.check_lin_le_facts_sat()
+            }
+        }
+    }
+}

@@ -1245,6 +1245,52 @@ def check_arch_dag_policy(errors: list[str]) -> None:
             _dfs(node)
 
 
+def check_selfhost_fixture_completeness(errors: list[str]) -> None:
+    """H25: Every non-test production module in compiler core packages MUST be imported by
+    `compiler_selfhost_main.taut` (modulo explicit host/kernel allowlist) and match `driver_selfhost_test.taut`."""
+    fixture = ROOT / "packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut"
+    test_file = ROOT / "packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut"
+    if not fixture.is_file():
+        errors.append("[H25:selfhost-fixture-sync] missing compiler_selfhost_main.taut")
+        return
+    sf_src = fixture.read_text(encoding="utf-8")
+    rel_imps = re.findall(r'^import\s+"\.\./\.\./([^"]+)"', sf_src, flags=re.MULTILINE)
+    imp_set = set(rel_imps)
+    all_imps = re.findall(r'^import\s+', sf_src, flags=re.MULTILINE)
+    # Audited non-pure / host-fs / taut-kernel-bridged modules intentionally excluded from pure Stage-2 fixture
+    allow_excluded = {
+        "verify/main.taut",
+        "verify/l0_bridge.taut",
+        "verify/borrow_view_iface.taut",
+        "loader/graph.taut",
+        "loader/manifest.taut",
+    }
+    comp_root = ROOT / "packages/taut-compiler"
+    for pkg in ("syntax", "comptime", "mir", "verify", "loader"):
+        pkg_dir = comp_root / pkg
+        for p in sorted(pkg_dir.glob("*.taut")):
+            if p.name.endswith("_test.taut"):
+                continue
+            rel = f"{pkg}/{p.name}"
+            if rel not in imp_set and rel not in allow_excluded:
+                errors.append(
+                    f"[H25:selfhost-fixture-sync] production module `packages/taut-compiler/{rel}` is missing "
+                    f"from `compiler_selfhost_main.taut` (add `import \"../../{rel}\"` and update `driver_selfhost_test.taut`)"
+                )
+    for rel in sorted(imp_set):
+        if not (comp_root / rel).is_file():
+            errors.append(
+                f"[H25:selfhost-fixture-sync] `compiler_selfhost_main.taut` imports missing file `packages/taut-compiler/{rel}`"
+            )
+    if test_file.is_file():
+        m = re.search(r"assert\s+len\(comp_imps\)\s*==\s*(\d+)", test_file.read_text(encoding="utf-8"))
+        if m and int(m.group(1)) != len(all_imps):
+            errors.append(
+                f"[H25:selfhost-fixture-sync] `driver_selfhost_test.taut` asserts len(comp_imps)=={m.group(1)} "
+                f"but `compiler_selfhost_main.taut` has {len(all_imps)} top-level imports"
+            )
+
+
 def check_skills_single_source(errors: list[str]) -> None:
     """Enforce Single-Source-of-Truth sync between `skills/*/SKILL.md` and `skill_data.taut`."""
     script_dir = str(ROOT / "scripts")
@@ -1283,6 +1329,7 @@ def main() -> int:
     check_compiler_enum_exhaustiveness(errors)
     check_zero_rust_pure_taut_repo(errors)
     check_arch_dag_policy(errors)
+    check_selfhost_fixture_completeness(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -1299,7 +1346,8 @@ def main() -> int:
         "H19 wait-free Perceus drop lookup hot-path, H20 Pure-Taut Zero-C Perceus bridge, "
         "H21 0 undeclared stdlib ghost @-attributes, H22 3-tier closed compiler enum exhaustiveness in verify/ & mir/, "
         "H23 zero-Rust Pure-Taut repo invariant [0 crates/, 0 Cargo.toml/lock, 0 *.rs], "
-        "H24 declarative arch_dag.txt 1-way module layering DAG [0 upward leaks, 0 import cycles])"
+        "H24 declarative arch_dag.txt 1-way module layering DAG [0 upward leaks, 0 import cycles], "
+        "H25 compiler_selfhost_main.taut production module completeness sync)"
     )
     return 0
 

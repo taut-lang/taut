@@ -27,7 +27,7 @@ pub record CallBindingEntry {
 }
 
 impl CallBindingEntry {
-    pub pure fn from_plan(
+    pure fn from_plan(
         eid syntax.ExprId,
         callee_name Text,
         owner_type Text,
@@ -64,7 +64,7 @@ impl CallBindingEntry {
 
 impl VerifiedHir {
     /// Records a verified `CallBindingEntry` into `VerifiedHir` (fail-closed on `ExprId(0)` / `DUMMY`).
-    pub pure fn record_call_binding(inout self, entry CallBindingEntry) {
+    pure fn record_call_binding(inout self, entry CallBindingEntry) {
         if !entry.expr_id.is_some() {
             return
         }
@@ -72,7 +72,7 @@ impl VerifiedHir {
     }
 
     /// Looks up the verified `CallBindingEntry` for `eid` (fail-closed on `ExprId(0)` / `DUMMY`).
-    pub pure fn find_call_binding(self, eid syntax.ExprId) Option[CallBindingEntry] {
+    pure fn find_call_binding(self, eid syntax.ExprId) Option[CallBindingEntry] {
         if !eid.is_some() {
             return None
         }
@@ -90,7 +90,7 @@ impl VerifiedHir {
 
 /// Builds `List[syntax.ParamSpec]` for a function/method declaration (using full `DeclNode.params`
 /// when `decl_id` is available, or falling back to `param_names` for synthetic/derived methods).
-pub pure fn build_callee_param_specs(
+pure fn build_callee_param_specs(
     arena syntax.AstArena,
     decl_id syntax.DeclId,
     param_names List[Text],
@@ -124,7 +124,7 @@ pub pure fn build_callee_param_specs(
 
 /// Binds call arguments via the canonical shared `syntax.CallParamBinder` engine, honoring
 /// `, *,` keyword-only params, variadic packs, named arguments, and omitted defaults.
-pub pure fn bind_callee_call_args(
+pure fn bind_callee_call_args(
     arena syntax.AstArena,
     decl_id syntax.DeclId,
     param_names List[Text],
@@ -141,7 +141,7 @@ impl Resolver {
     /// Checks declaration-site default expressions in strict declaration order (Rule 3):
     ///   - Rejects self-circular (`y = y`) and forward-referencing (`a = b, b = 1`) defaults (`E0201`).
     ///   - Type-checks each default expression in scope of ONLY preceding parameters `0..pi-1` (`E0205`).
-    pub pure fn check_fn_param_defaults_scope(
+    pure fn check_fn_param_defaults_scope(
         inout self,
         arena syntax.AstArena,
         owner Text,
@@ -222,7 +222,7 @@ impl L0Verifier {
     ///   - Rejects circular / forward-parameter references (`E0201`).
     ///   - Proves `p.def_expr` satisfies `Positive[T]`, `NonNegative[T]`, `NonZero[T]`,
     ///     `Finite[F]`, `UnitInterval[F]`, nominal `type ... where`, and inline `where` (`E0411`).
-    pub pure fn check_param_default_decl_site(
+    pure fn check_param_default_decl_site(
         inout self,
         arena syntax.AstArena,
         d syntax.DeclNode,
@@ -376,7 +376,7 @@ impl L0Verifier {
     }
 
     /// Seeds an inline `param Type where pred` constraint into `env` for subsequent defaults & body.
-    pub pure fn seed_param_inline_where(
+    pure fn seed_param_inline_where(
         self,
         arena syntax.AstArena,
         p syntax.ParamNode,
@@ -397,7 +397,7 @@ impl L0Verifier {
     }
 
     /// Verifies declaration-site defaults on bodyless (`extern` / signature) declarations (Rule 3).
-    pub pure fn verify_bodyless_fn_param_defaults(
+    pure fn verify_bodyless_fn_param_defaults(
         inout self,
         arena syntax.AstArena,
         d syntax.DeclNode,
@@ -443,7 +443,7 @@ impl L0Verifier {
     /// Canonical L0 call-argument binder (shared by `ExCall` and `ExMethodCall`):
     /// uses `bind_callee_call_args`, evaluates omitted defaults in strict declaration order inside
     /// callee scope (`Rule 3`), and returns `false` on any bind error (emitting fail-closed `E0411`).
-    pub pure fn bind_call_args_l0(
+    pure fn bind_call_args_l0(
         inout self,
         arena syntax.AstArena,
         callee_label Text,
@@ -507,7 +507,7 @@ impl L0Verifier {
 
     /// Evaluates omitted default expressions for a callee call site in strict declaration order
     /// inside a callee-scoped `L0Env` so callee `requires` and refinement checks see actual defaults.
-    pub pure fn eval_omitted_call_defaults_l0(
+    pure fn eval_omitted_call_defaults_l0(
         inout self,
         arena syntax.AstArena,
         decl_id syntax.DeclId,
@@ -571,7 +571,7 @@ impl L0Verifier {
 
     /// Path-sensitive verifier for type `where` predicates (`alias KernelPow2Align = Int where ...`),
     /// propagating `self_var`-keyed assumed disjunctions cleanly across `if`/`else` branches.
-    pub pure fn verify_ag_where_on_expr(
+    pure fn verify_ag_where_on_expr_inner(
         inout self,
         arena syntax.AstArena,
         where_expr syntax.ExprId,
@@ -719,7 +719,7 @@ impl RemFactState {
         len(self.facts) > 0
     }
 
-    pub pure fn set_fact(inout self, var_name Text, base_lin LinExpr, modulus Int) {
+    pure fn set_fact(inout self, var_name Text, base_lin LinExpr, modulus Int) {
         if var_name.is_empty() || modulus <= 0 {
             return
         }
@@ -736,7 +736,7 @@ impl RemFactState {
         }
     }
 
-    pub pure fn clear_for_key(inout self, target Text, reset_own Bool, reset_nested Bool) {
+    pure fn clear_for_key(inout self, target Text, reset_own Bool, reset_nested Bool) {
         if len(self.facts) == 0 {
             return
         }
@@ -756,7 +756,7 @@ impl RemFactState {
         self.facts = kept
     }
 
-    pub pure fn join(self, other RemFactState, mutated List[Text]) RemFactState {
+    pure fn join(self, other RemFactState, mutated List[Text]) RemFactState {
         if len(self.facts) == 0 || len(other.facts) == 0 {
             return RemFactState.new()
         }
@@ -783,7 +783,7 @@ impl RemFactState {
 }
 
 /// Records `RemFact(name, base_lin, k)` when binding `let r = base % k` (`k > 0`, non-wrapping).
-pub pure fn seed_rem_binding(arena syntax.AstArena, name Text, in_e syntax.ExprNode, inout env L0Env) {
+pure fn seed_rem_binding(arena syntax.AstArena, name Text, in_e syntax.ExprNode, inout env L0Env) {
     if in_e.kind.tag() != syntax.ExprKind.ExBinary.tag()
         || in_e.bin_op.tag() != syntax.BinOpKind.BinRem.tag() {
         return
@@ -805,7 +805,7 @@ pub pure fn seed_rem_binding(arena syntax.AstArena, name Text, in_e syntax.ExprN
 ///   - `RemFact(r, base_lin, k)` where `k % mod_d == 0` and either:
 ///       * `target_lin - (base_lin - r)` is a constant multiple of `mod_d` (e.g. `x + (k - r)`, `x - r`), OR
 ///       * `env.get(r) == [0, 0]` and `target_lin - base_lin` is a constant multiple of `mod_d`.
-pub pure fn verify_rem_divisible_expr(
+pure fn verify_rem_divisible_expr(
     arena syntax.AstArena,
     target_eid syntax.ExprId,
     mod_d Int,
@@ -889,7 +889,7 @@ pub pure fn verify_rem_divisible_expr(
 impl L0Env {
     /// Records an assumed `self`-parameterized disjunction bound to `target_var` (e.g. `self == 4 || self == 8`),
     /// tracking `target_var` in `vars` so `clear_for_key(target_var)` atomically invalidates it on mutation.
-    pub pure fn add_assumed_disj_self_var(inout self, arena syntax.AstArena, eid syntax.ExprId, target_var Text) {
+    pure fn add_assumed_disj_self_var(inout self, arena syntax.AstArena, eid syntax.ExprId, target_var Text) {
         if !eid.is_some() || target_var.is_empty() || len(self.ext.assumed_disjs) >= 12 {
             return
         }
@@ -928,7 +928,7 @@ impl L0Env {
 /// Soundly seeds a `self`-parameterized `where` predicate (`0 <= self && self <= 64`,
 /// `self == 4 || self == 8`, `1 <= self && self <= 16 && (self == 1 || ... || self == 16)`)
 /// onto `target_var` in `env`, joining intervals across disjunctions and recording `AssumedDisj`.
-pub pure fn seed_self_where_into_env(
+pure fn seed_self_where_into_env(
     arena syntax.AstArena,
     pred_eid syntax.ExprId,
     target_var Text,
@@ -1045,7 +1045,7 @@ pub pure fn seed_self_where_into_env(
 
 /// Checks every inline/alias parameter `where` predicate (`self` bound to concrete param value)
 /// during concrete counterexample search so invalid inputs outside `where` are never reported.
-pub pure fn check_param_wheres_conc(
+pure fn check_param_wheres_conc(
     arena syntax.AstArena,
     param_wheres List[(Text, syntax.ExprId)],
     vals List[ConcBinding]
@@ -1075,7 +1075,7 @@ pub pure fn check_param_wheres_conc(
 }
 
 /// Structural AST equality for guardless pure `ExMatch` expressions (including `.match(A | B | C)`).
-pub pure fn match_struct_eq_pure(
+pure fn match_struct_eq_pure(
     arena syntax.AstArena,
     a syntax.ExprNode,
     b syntax.ExprNode,
@@ -1134,7 +1134,7 @@ pure fn pat_struct_eq_pure(arena syntax.AstArena, pa syntax.PatId, pb syntax.Pat
 }
 
 /// Checks if two AST type nodes name the same simple scalar/named type (for `ExCast` structural equality).
-pub pure fn ast_cast_type_eq(arena syntax.AstArena, ta syntax.TypeId, tb syntax.TypeId) Bool {
+pure fn ast_cast_type_eq(arena syntax.AstArena, ta syntax.TypeId, tb syntax.TypeId) Bool {
     if !ta.is_some() || !tb.is_some() {
         return false
     }
@@ -1151,7 +1151,7 @@ pub pure fn ast_cast_type_eq(arena syntax.AstArena, ta syntax.TypeId, tb syntax.
 
 impl LinExpr {
     /// Sound linear multiplication when either factor is a constant or a proven single-point interval in `env`.
-    pub pure fn mul_in_env(self, other LinExpr, env L0Env) Option[LinExpr] {
+    pure fn mul_in_env(self, other LinExpr, env L0Env) Option[LinExpr] {
         if self.is_const() { return other.scale(self.const_val) }
         if other.is_const() { return self.scale(other.const_val) }
         let a_iv = self.eval_interval(env)
@@ -1162,7 +1162,7 @@ impl LinExpr {
     }
 
     /// Proves scaled 2-term `rel_le`: `c * x - c * y + k <= 0` (`c > 0`) from `x - y <= d` when `c * d + k <= 0`.
-    pub pure fn proves_scaled_rel_le_in_env(self, env L0Env) Bool {
+    pure fn proves_scaled_rel_le_in_env(self, env L0Env) Bool {
         if len(self.terms) == 2 && self.terms[0].coeff + self.terms[1].coeff == 0 && self.terms[0].coeff != 0 {
             let t0 = self.terms[0]
             let t1 = self.terms[1]
@@ -1187,7 +1187,7 @@ impl LinExpr {
 
     /// Records a general multi-term or scaled affine comparison into `env.ext.lin_le_facts`
     /// and detects `BinNe` contradictions against known linear equalities.
-    pub pure fn refine_general_cmp(self, op_tag UInt8, inout env L0Env) {
+    pure fn refine_general_cmp(self, op_tag UInt8, inout env L0Env) {
         if op_tag == syntax.BinOpKind.BinLe.tag() {
             env.add_lin_le_fact(self)
         } else if op_tag == syntax.BinOpKind.BinLt.tag() {
@@ -1209,7 +1209,7 @@ impl LinExpr {
 }
 
 /// Structural AST equality for deterministic pure calls (`Some`/`Ok`/`Err` or `pure fn` with zero `inout` params).
-pub pure fn call_struct_eq_pure(
+pure fn call_struct_eq_pure(
     arena syntax.AstArena,
     a syntax.ExprNode,
     b syntax.ExprNode,
@@ -1268,7 +1268,7 @@ pure fn arena_fn_is_pure_no_inout(arena syntax.AstArena, cname Text) Bool {
 }
 
 /// True iff `rhs` is `lhs % k` for a positive constant `k > 0` (`x - (x % k) >= 0` when `x >= 0`).
-pub pure fn sub_is_same_var_pos_rem(
+pure fn sub_is_same_var_pos_rem(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
@@ -1287,7 +1287,7 @@ pub pure fn sub_is_same_var_pos_rem(
 }
 
 /// For `e = x - (x % k)` with `x >= 0, k > 0`: `x - (k - 1) <= e <= x`.
-pub pure fn extract_sub_rem_bounds(
+pure fn extract_sub_rem_bounds(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
@@ -1312,7 +1312,7 @@ pub pure fn extract_sub_rem_bounds(
 
 /// For `e = (numer / k) * mul_c` with `numer >= 0, k > 0, mul_c >= k`:
 /// `(numer / k) * mul_c >= (numer / k) * k >= numer - (k - 1)`, and `<= numer * mul_c`.
-pub pure fn extract_scaled_div_mul_bounds(
+pure fn extract_scaled_div_mul_bounds(
     arena syntax.AstArena,
     q_eid syntax.ExprId,
     mul_c Int,

@@ -13,7 +13,7 @@ import std.text
 import taut_compiler.syntax
 
 impl MirModule {
-    pub pure fn register_view_record(inout self, rec_name Text) {
+    pure fn register_view_record(inout self, rec_name Text) {
         if rec_name.is_empty() {
             return
         }
@@ -27,7 +27,7 @@ impl MirModule {
         self.view_records.push(rec_name)
     }
 
-    pub pure fn register_external_borrow(inout self, fn_name Text, param_idx Int) {
+    pure fn register_external_borrow(inout self, fn_name Text, param_idx Int) {
         if fn_name.is_empty() || param_idx < 0 {
             return
         }
@@ -43,7 +43,7 @@ impl MirModule {
     }
 
     /// True iff `rec_name` is a `@mem.view` record (explicit `@mem.view` or builtin `Span`/`MutSpan`/`SpanCursor`).
-    pub pure fn is_view_record_name(self, rec_name Text) Bool {
+    pure fn is_view_record_name(self, rec_name Text) Bool {
         if rec_name.is_empty() {
             return false
         }
@@ -71,15 +71,18 @@ impl MirModule {
     }
 
     /// True iff `ty` is a zero-RC `@mem.view` record type.
-    pub pure fn is_view_type(self, ty MirType) Bool {
+    pub pure fn is_view_type(self, ty MirType) Bool
+        ensures !result || ty.kind.tag() == MirTypeKind.MtRecord.tag()
+    {
         if ty.kind.tag() == MirTypeKind.MtRecord.tag() {
-            return self.is_view_record_name(ty.name)
+            self.is_view_record_name(ty.name)
+        } else {
+            false
         }
-        false
     }
 
     /// Resolves `@mem.borrows(param)` argument index (`>= 0`, or `-1` if non-borrowing) for `fn_name`.
-    pub pure fn find_borrow_arg_idx(self, fn_name Text) Int {
+    pure fn find_borrow_arg_idx(self, fn_name Text) Int {
         let fidx = self.find_func(fn_name)
         if fidx >= 0 && fidx < len(self.funcs) {
             if self.funcs[fidx].borrows_param_idx >= 0 {
@@ -106,7 +109,7 @@ impl MirModule {
 
 impl AstLowerer {
     /// Checks if `DkRecord` declaration `d` is a `@mem.view` record.
-    pub pure fn record_is_view_decl(d syntax.DeclNode) Bool {
+    pure fn record_is_view_decl(d syntax.DeclNode) Bool {
         if AstLowerer.attrs_contain(d.attrs, "mem.view") || AstLowerer.attrs_contain(d.attrs, "view") {
             return true
         }
@@ -117,7 +120,7 @@ impl AstLowerer {
     }
 
     /// Extracts single-origin `@mem.borrows(param)` / `@borrows(param)` parameter index (`-1` if none).
-    pub pure fn extract_borrows_param_idx(self, d syntax.DeclNode) Int {
+    pure fn extract_borrows_param_idx(self, d syntax.DeclNode) Int {
         var ai = 0
         while ai < len(d.attrs) {
             let at = d.attrs[ai]
@@ -151,7 +154,12 @@ impl AstLowerer {
         src Text,
         view_records List[Text],
         ext_borrows List[MirExternalBorrow]
-    ) Result[MirModule, Text] {
+    ) Result[MirModule, Text]
+        ensures match result {
+        Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
         var m = AstLowerer.lower_source(mod_name, src)?
         var vi = 0
         while vi < len(view_records) {
@@ -183,7 +191,11 @@ impl AstLowerer {
             }
             fi = mir_inc(fi)
         }
-        Ok(m)
+        if m.ptr_bits == 32 || m.ptr_bits == 64 {
+            Ok(m)
+        } else {
+            Err("invalid MIR pointer width")
+        }
     }
 }
 
@@ -209,7 +221,7 @@ impl PerceusPlanner {
     ///   (4) `Option`/`Result` `OpEnumNew` & `OpEnumPayload`,
     ///   (5) CFG `TermJump`/`TermBranch` block-arg merges (`arg -> target.param`),
     /// and returns `(edges, is_view_val)` where `is_view_val[v]` marks zero-RC view values!
-    pub pure fn collect_view_borrow_edges(
+    pure fn collect_view_borrow_edges(
         m MirModule,
         f MirFunc,
         cap Int

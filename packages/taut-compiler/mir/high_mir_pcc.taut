@@ -1015,8 +1015,12 @@ impl HighMirPccExporter {
     pure fn run_export(inout self) Result[HighMirPccBundle, PccExportError] {
         let body_b = text.TextBuilder.new()
         let eval_b = text.TextBuilder.new()
+        let nfuncs = len(self.module.funcs)
         var fi = 0
-        while fi < len(self.module.funcs) {
+        while fi < nfuncs {
+            if fi >= len(self.module.funcs) {
+                break
+            }
             let f = self.module.funcs[fi]
             if f.is_extern || len(f.blocks) == 0 || f.name == "main" || f.name.starts_with("Text__") {
                 fi = mir_inc(fi)

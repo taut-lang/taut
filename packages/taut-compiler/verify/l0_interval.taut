@@ -136,7 +136,9 @@ pub record IvOpResult {
 }
 
 impl Interval {
-    pub pure fn top() Interval {
+    pub pure fn top() Interval
+        ensures !result.empty
+    {
         Interval { lo = VERIFY_I64_MIN, hi = VERIFY_I64_MAX, empty = false }
     }
 
@@ -144,7 +146,9 @@ impl Interval {
         Interval { lo = 1, hi = 0, empty = true }
     }
 
-    pub pure fn point(v Int) Interval {
+    pub pure fn point(v Int) Interval
+        ensures !result.empty && result.lo == v && result.hi == v
+    {
         Interval { lo = v, hi = v, empty = false }
     }
 
@@ -380,17 +384,12 @@ impl Interval {
         if s_lo < 0 || s_hi < 0 || s_lo >= 63 || s_hi >= 63 {
             return IvOpResult { iv = Interval.top(), overflow_ok = false }
         }
-        if self.lo >= 0 && s_hi <= 30 && s_lo <= 30 && self.hi <= 1073741823 {
-            let mult = 1 << s_hi
-            let mlo = 1 << s_lo
-            let rlo = v_checked_mul(self.lo, mlo)
-            let rhi = v_checked_mul(self.hi, mult)
-            match rlo {
-                Some(lo) => match rhi {
-                    Some(hi) => { return IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true } }
-                    None => {}
-                }
-                None => {}
+        if self.lo >= 0 && s_hi <= 62 && s_lo <= 62 {
+            let max_safe = VERIFY_I64_MAX >> s_hi
+            if self.hi <= max_safe {
+                let lo = self.lo << s_lo
+                let hi = self.hi << s_hi
+                return IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true }
             }
         }
         IvOpResult { iv = Interval.top(), overflow_ok = false }

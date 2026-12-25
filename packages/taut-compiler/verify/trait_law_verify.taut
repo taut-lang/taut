@@ -53,7 +53,7 @@ pure fn clone_stmt_list_subst(
 }
 
 /// Clones `eid` into `arena` renaming free identifiers in `from_names -> to_names` (capture-avoiding).
-pub pure fn clone_expr_subst(
+pure fn clone_expr_subst(
     inout arena syntax.AstArena,
     eid syntax.ExprId,
     from_names List[Text],
@@ -190,7 +190,7 @@ pub pure fn clone_expr_subst(
 }
 
 /// Clones `sid` into `arena` renaming free identifiers `from_names -> to_names` (0 `_ =>` wildcards).
-pub pure fn clone_stmt_subst(
+pure fn clone_stmt_subst(
     inout arena syntax.AstArena,
     sid syntax.StmtId,
     from_names List[Text],
@@ -566,16 +566,16 @@ pure fn decl_clause_is_kind(src Text, slen Int, arena syntax.AstArena, d syntax.
 // ============================================================================
 
 impl L0Verifier {
-    pub pure fn with_trait_laws(inout self, reg TraitLawRegistry) {
+    pure fn with_trait_laws(inout self, reg TraitLawRegistry) {
         self.trait_state.registry = reg
     }
 
-    pub pure fn with_sig_verified_impls(inout self, impls List[SigImplWitnessKey]) {
+    pure fn with_sig_verified_impls(inout self, impls List[SigImplWitnessKey]) {
         self.trait_state.sig_verified_impls = impls
     }
 
     /// Classifies `d.clauses[ci]` preferring parser-populated `d.clause_kinds[ci]` (works on cloned AST nodes!).
-    pub pure fn classify_decl_clause(self, arena syntax.AstArena, d syntax.DeclNode, ci Int) FnClauseKind {
+    pure fn classify_decl_clause(self, arena syntax.AstArena, d syntax.DeclNode, ci Int) FnClauseKind {
         if ci >= 0 && ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
             let kw = d.clause_kinds[ci]
             if kw == "requires" { return FnClauseKind.FnRequires }
@@ -593,7 +593,7 @@ impl L0Verifier {
     ///   (A) ALL trait method `requires`/`ensures` contracts across `Trait`'s transitive supertrait closure,
     ///   (B) ALL `@verify.law` obligations across `Trait`'s transitive supertrait closure.
     /// Fails closed on any missing/violated contract or law!
-    pub pure fn verify_trait_impl_obligations(
+    pure fn verify_trait_impl_obligations(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,

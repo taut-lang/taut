@@ -1342,3 +1342,59 @@ pub fn use_con[C Console](con C, b UInt8) Bool {
     let r_n4 = PureVerifier.check_source(neg_impl, false)
     testing.assert_true(!r_n4.ok && r_n4.has_code(DiagCode.E0701), "DEF-241 NEG 4: leaky impl Console MUST fail E0701")
 }
+
+@test
+fn test_wave6_user_span_record_vs_builtin_span_effects() {
+    // POS: unparameterized user `record Span` with pure `impl Span { fn merge(...) }` resolves to its
+    // real summary (zero false `io = true` / `EffectMask.all()` from `std.mem.Span[T]` name collision!)
+    let pos_span = """
+pub record Span { pub lo Int, pub hi Int }
+impl Span {
+    pub pure fn merge(self, other Span) Span {
+        Span {
+            lo = if self.lo < other.lo { self.lo } else { other.lo }
+            hi = if self.hi > other.hi { self.hi } else { other.hi }
+        }
+    }
+}
+@mem.no_heap
+pub pure fn combine(a Span, b Span) Span {
+    a.merge(b)
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_span, false)
+    testing.assert_true(r_pos.ok, "Wave 6 POS: user `Span.merge` must not trigger false E0701 or IO")
+    match r_pos.hir.find_effect("combine") {
+        Some(ef) => {
+            testing.assert_true(!ef.total_effects.io, "Wave 6 POS: `combine` calling user `Span.merge` must have io=false")
+        }
+        None => { testing.assert_true(false, "Wave 6 POS: expected effect summary for combine") }
+    }
+
+    // NEG 1: user `record Span` whose `impl Span` method allocates heap MUST still fail `@mem.no_heap` (`E0701`)!
+    let neg_span_heap = """
+pub record Span { pub lo Int }
+impl Span {
+    pub fn leaky(self) Int {
+        let xs = [self.lo]
+        len(xs)
+    }
+}
+@mem.no_heap
+pub fn bad_caller(a Span) Int {
+    a.leaky()
+}
+"""
+    let r_neg1 = PureVerifier.check_source(neg_span_heap, false)
+    testing.assert_true(!r_neg1.ok && r_neg1.has_code(DiagCode.E0701), "Wave 6 NEG 1: leaky user `Span.leaky` MUST fail closed with E0701")
+
+    // NEG 2: parameterized `Span[UInt8]` calling unknown method MUST still fail closed (`E0701`)!
+    let neg_builtin_span = """
+@mem.no_heap
+pub fn bad_builtin_span(s Span[UInt8]) Int {
+    s.unknown_effectful_op()
+}
+"""
+    let r_neg2 = PureVerifier.check_source(neg_builtin_span, false)
+    testing.assert_true(!r_neg2.ok && r_neg2.has_code(DiagCode.E0701), "Wave 6 NEG 2: generic `Span[UInt8]` unknown method MUST fail closed with E0701")
+}

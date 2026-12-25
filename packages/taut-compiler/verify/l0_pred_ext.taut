@@ -11,7 +11,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Checks if `eid` mentions `"result"` or `old(...)` anywhere (0 `_ =>`).
-pub pure fn expr_mentions_result_or_old(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_mentions_result_or_old(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
     if depth > 16 || !eid.is_some() {
         return depth > 16
     }
@@ -100,7 +100,7 @@ pure fn extract_array_elem_key(arena syntax.AstArena, eid syntax.ExprId, env L0E
 }
 
 /// Flattens a disjunction tree (`a || b || c`) into leaf branch expressions (capped at 8 branches).
-pub pure fn collect_disj_branches(
+pure fn collect_disj_branches(
     arena syntax.AstArena,
     eid syntax.ExprId,
     polarity Bool,
@@ -135,7 +135,7 @@ pub pure fn collect_disj_branches(
 /// Handles `&&`, `||` (joining branch intervals + recording `AssumedDisj`), `!`, bool idents,
 /// pure Bool helper calls (`bv_valid_width(bits)`, `bv_shift_range_valid(...)`, `euf_congruence_arity_ok(...)`),
 /// `a <= (C - u) / d` division upper-bound extraction, and `a[i] < b[i]` / `a[i] == b[i]` element facts.
-pub pure fn refine_env_from_cond_subst(
+pure fn refine_env_from_cond_subst(
     arena syntax.AstArena,
     cond_id syntax.ExprId,
     polarity Bool,
@@ -617,7 +617,7 @@ pure fn l_alias_key(arr Text, idx Text) Text {
 
 impl L0Env {
     /// Looks up if local variable `name` was bound via `let av = a[i]` (stored in `sym_lin` as `1 * #elem:a[i]`).
-    pub pure fn lookup_elem_alias(self, name Text) Option[(Text, Text)] {
+    pure fn lookup_elem_alias(self, name Text) Option[(Text, Text)] {
         match self.get_sym_lin(name) {
             Some(lin) => match lin.single_term() {
                 Some(t) => {
@@ -774,7 +774,7 @@ pure fn refine_cmp_pair_subst(
                         if cur.is_point() && cur.lo == c { env.unreachable = true }
                         else if c == 0 { env.set_len(a1, cur.refine_ge(1)) }
                     }
-                    if env.get_len(a1).empty { env.unreachable = true }
+                    propagate_len_const_to_eq_vars(a1, op_tag, c, env)
                     return
                 }
                 None => {}
@@ -856,7 +856,7 @@ pure fn refine_cmp_pair_subst(
 }
 
 impl L0Verifier {
-    pub pure fn expr_mentions_mutated_param(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+    pure fn expr_mentions_mutated_param(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) {
             return true
@@ -1018,7 +1018,7 @@ impl L0Verifier {
     }
 
     /// Sound natural-deduction ∨-elimination: delegates directly to unified `verify_goal_via_assumed_disj`.
-    pub pure fn verify_via_assumed_disj_split(
+    pure fn verify_via_assumed_disj_split(
         inout self,
         arena syntax.AstArena,
         pred_eid syntax.ExprId,
@@ -1035,7 +1035,7 @@ impl L0Verifier {
         )
     }
 
-    pub pure fn verify_subst_pred_expr(
+    pure fn verify_subst_pred_expr_inner(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1228,15 +1228,15 @@ impl L0Env {
     /// Tightens variable intervals across stored `rel_le` difference bounds (`a - b <= d`):
     ///   - `b <= U` => `a <= U + d`
     ///   - `a >= L` => `b >= L - d`
-    pub pure fn propagate_rel_le_bounds(inout self) {
+    pure fn propagate_rel_le_bounds(inout self) {
         if self.is_unreachable() || len(self.rel_le) == 0 {
             return
         }
         var pass = 0
         while pass < 2 {
             var changed = false
-            var i = 0
-            while i < len(self.rel_le) {
+            var i = 0; let n_rl = len(self.rel_le)
+            while i < n_rl && i < len(self.rel_le) {
                 let r = self.rel_le[i]
                 let aiv = self.get(r.lhs)
                 let biv = self.get(r.rhs)
@@ -1282,12 +1282,12 @@ impl L0Env {
     }
 
     /// Tightens every variable `v` with a `sym_lin` binding `v == lin` using `lin.eval_interval(self)`.
-    pub pure fn propagate_sym_lin_intervals(inout self) {
+    pure fn propagate_sym_lin_intervals(inout self) {
         var pass = 0
         while pass < 3 {
             var changed = false
-            var i = 0
-            while i < len(self.sym_lin) {
+            var i = 0; let n_sl = len(self.sym_lin)
+            while i < n_sl && i < len(self.sym_lin) {
                 let sb = self.sym_lin[i]
                 let ev = sb.lin.eval_interval(self)
                 if !ev.empty {
@@ -1310,14 +1310,14 @@ impl L0Env {
     }
 }
 
-pub pure fn expr_is_ident_named(arena syntax.AstArena, eid syntax.ExprId, name Text) Bool {
+pure fn expr_is_ident_named(arena syntax.AstArena, eid syntax.ExprId, name Text) Bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == name
         None => false
     }
 }
 
-pub pure fn unwrap_single_stmt_block_expr(arena syntax.AstArena, eid syntax.ExprId) syntax.ExprId {
+pure fn unwrap_single_stmt_block_expr(arena syntax.AstArena, eid syntax.ExprId) syntax.ExprId {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
@@ -1336,7 +1336,7 @@ pub pure fn unwrap_single_stmt_block_expr(arena syntax.AstArena, eid syntax.Expr
     eid
 }
 
-pub pure fn unwrap_nominal_from_expr(arena syntax.AstArena, eid syntax.ExprId, env L0Env) syntax.ExprId {
+pure fn unwrap_nominal_from_expr(arena syntax.AstArena, eid syntax.ExprId, env L0Env) syntax.ExprId {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
@@ -1422,7 +1422,7 @@ impl L0Verifier {
     /// over-approximates `env ∧ ant`, refuting `cons` under `env ∧ ant` is ONLY a sound refutation
     /// of `ant => cons` when `ant` itself is proved true on EVERY state in `env`! Otherwise downgrade
     /// `Refuted` to `Unsupported` (still fail-closed `E0411`, zero false-positive `E0414`).
-    pub pure fn finalize_implication_refutation(
+    pure fn finalize_implication_refutation(
         inout self,
         arena syntax.AstArena,
         res AtomicCheckRes,

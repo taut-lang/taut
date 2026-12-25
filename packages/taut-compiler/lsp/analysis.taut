@@ -25,14 +25,14 @@ pub record OpenDoc {
 }
 
 impl OpenDoc {
-    pub pure fn uri_to_path(uri Text) Text {
+    pure fn uri_to_path(uri Text) Text {
         match uri.strip_prefix("file://") {
             Some(p) => loader.PathUtil.normalize(p)
             None => uri
         }
     }
 
-    pub pure fn path_to_uri(path Text) Text {
+    pure fn path_to_uri(path Text) Text {
         if path.starts_with("file://") {
             path
         } else if path.starts_with("/") {
@@ -74,7 +74,7 @@ impl DocAnalyzer {
     }
 
     /// Extracts `(qualifier, ident)` at UTF-8 byte offset `off` (e.g. `foo.bar` -> `("foo", "bar")`).
-    pub pure fn symbol_at_offset(src Text, off Int) (Text, Text) {
+    pure fn symbol_at_offset(src Text, off Int) (Text, Text) {
         let n = src.len()
         if n == 0 {
             return ("", "")
@@ -141,7 +141,7 @@ impl DocAnalyzer {
             return ""
         }
         let b = text.TextBuilder.new()
-        syntax.SyntaxFmt.fmt_expr(arena, eid, b, 0)
+        b.push(syntax.SyntaxFmt.expr_to_text(arena, eid))
         b.finish()
     }
 
@@ -169,7 +169,7 @@ impl DocAnalyzer {
 
     /// Formats a function or method signature preserving generic params, `, *,`, `ParamNode.where_expr`,
     /// return type, and effects (shared by `hover` and `signatureHelp`).
-    pub pure fn format_fn_signature(arena syntax.AstArena, d syntax.DeclNode, owner_type Text) Text {
+    pure fn format_fn_signature(arena syntax.AstArena, d syntax.DeclNode, owner_type Text) Text {
         let b = text.TextBuilder.new()
         b.push("fn ")
         if !owner_type.is_empty() {
@@ -177,7 +177,7 @@ impl DocAnalyzer {
             b.push(".")
         }
         b.push(d.name)
-        syntax.SyntaxFmt.fmt_generic_params(arena, d, b)
+        b.push(syntax.SyntaxFmt.generic_params_to_text(arena, d))
         b.push("(")
         var emitted_star = false
         var saw_var = false
@@ -213,7 +213,7 @@ impl DocAnalyzer {
     }
 
     /// Formats a rich hover signature + attribute badges (`@linear`, `@verify.lean`, `where`, `requires`/`ensures`).
-    pub pure fn format_hover_markdown(arena syntax.AstArena, d syntax.DeclNode, owner_type Text) Text {
+    pure fn format_hover_markdown(arena syntax.AstArena, d syntax.DeclNode, owner_type Text) Text {
         let b = text.TextBuilder.new()
         b.push("```taut\n")
         // Attributes
@@ -334,7 +334,7 @@ impl DocAnalyzer {
     }
 
     /// Emits LSP `publishDiagnostics` diagnostics array for syntax errors + import cycle errors.
-    pub pure fn diagnostics_json(doc OpenDoc) json.JsonValue {
+    pure fn diagnostics_json(doc OpenDoc) json.JsonValue {
         var arr = json.JsonValue.array()
         var i = 0
         while i < len(doc.parsed.errors) {
@@ -364,7 +364,7 @@ impl DocAnalyzer {
     }
 
     /// Emits hierarchical LSP `DocumentSymbol[]` for all declarations and impl/trait methods.
-    pub pure fn document_symbols_json(doc OpenDoc) json.JsonValue {
+    pure fn document_symbols_json(doc OpenDoc) json.JsonValue {
         let arena = doc.parsed.arena
         let prog = doc.parsed.program
         var arr = json.JsonValue.array()
@@ -518,7 +518,7 @@ impl DocAnalyzer {
     }
 
     /// Handles `textDocument/hover` at `pos`.
-    pub pure fn hover_json(
+    pure fn hover_json(
         doc OpenDoc,
         pos LspPos,
         open_docs List[OpenDoc],
@@ -541,7 +541,7 @@ impl DocAnalyzer {
     }
 
     /// Handles `textDocument/definition` at `pos`.
-    pub pure fn definition_json(
+    pure fn definition_json(
         doc OpenDoc,
         pos LspPos,
         open_docs List[OpenDoc],
@@ -632,7 +632,7 @@ impl DocAnalyzer {
 
     /// Handles `textDocument/signatureHelp` at `pos`, preserving `ParamNode.where_expr` in both
     /// the signature label and each `ParameterInformation.label`.
-    pub pure fn signature_help_json(
+    pure fn signature_help_json(
         doc OpenDoc,
         pos LspPos,
         open_docs List[OpenDoc],
@@ -696,7 +696,7 @@ impl DocAnalyzer {
                     StProof => {
                         let pb = text.TextBuilder.new()
                         if len(s.body) > 0 {
-                            syntax.SyntaxFmt.fmt_stmts_inline(arena, s.body, pb, 0)
+                            pb.push(syntax.SyntaxFmt.stmts_to_text(arena, s.body))
                         } else {
                             pb.push(s.name.trim())
                         }
@@ -737,7 +737,7 @@ impl DocAnalyzer {
     }
 
     /// Handles `textDocument/formatting` by delegating to `syntax.SyntaxFmt.format_program`.
-    pub pure fn formatting_json(doc OpenDoc) json.JsonValue {
+    pure fn formatting_json(doc OpenDoc) json.JsonValue {
         if !doc.parsed.is_ok() {
             return json.JsonValue.array()
         }
@@ -785,7 +785,7 @@ impl DocAnalyzer {
     }
 
     /// Handles `taut/proofGoals` returning structured proof/contract/@verify.lean summary at cursor.
-    pub pure fn proof_goals_json(doc OpenDoc, pos LspPos) json.JsonValue {
+    pure fn proof_goals_json(doc OpenDoc, pos LspPos) json.JsonValue {
         let off = doc.mapper.pos_to_offset(pos)
         let arena = doc.parsed.arena
         match DocAnalyzer.find_enclosing_decl(arena, doc.parsed.program, off.raw()) {

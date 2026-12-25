@@ -3,10 +3,8 @@
 // L0 abstract environment (`L0Env`), branch condition refinement, constant folding,
 // and sound zero-Z3 concrete counterexample probe (`E0414`).
 
-import taut_kernel as tk
 import std.math.bigint as bi
-import std.text
-import taut_compiler.syntax
+import taut_kernel as tk
 
 // ============================================================================
 // 1. Direct `packages/taut-kernel/` Proof Certificate Bridge
@@ -19,7 +17,7 @@ pub record KernelProofBridge {
 impl KernelProofBridge {
     /// Certifies `x <= limit` from `x <= x_hi` via an independent `taut-kernel` Farkas UNSAT certificate.
     /// Encodes `(x <= x_hi) /\ (-x <= -(limit + 1))` with weights `[1, 1]` -> `0 <= x_hi - limit - 1 < 0`.
-    pub pure fn certify_upper_farkas(var_name Text, x_hi Int, limit Int) Bool {
+    pure fn certify_upper_farkas(var_name Text, x_hi Int, limit Int) Bool {
         if x_hi > limit || limit == VERIFY_I64_MAX || x_hi == VERIFY_I64_MIN {
             return false
         }
@@ -36,7 +34,7 @@ impl KernelProofBridge {
 
     /// Certifies `x >= min_val` from `x >= x_lo` via an independent `taut-kernel` Farkas UNSAT certificate.
     /// Encodes `(-x <= -x_lo) /\ (x <= min_val - 1)` with weights `[1, 1]` -> `0 <= min_val - 1 - x_lo < 0`.
-    pub pure fn certify_lower_farkas(var_name Text, x_lo Int, min_val Int) Bool {
+    pure fn certify_lower_farkas(var_name Text, x_lo Int, min_val Int) Bool {
         if x_lo < min_val || min_val == VERIFY_I64_MIN || x_lo == VERIFY_I64_MIN {
             return false
         }
@@ -52,7 +50,7 @@ impl KernelProofBridge {
     }
 
     /// Certifies `[x_lo, x_hi] <= [req_lo, req_hi]` using `taut-kernel` FarkasChecker.
-    pub pure fn certify_range_farkas(var_name Text, x_lo Int, x_hi Int, req_lo Int, req_hi Int) Bool {
+    pure fn certify_range_farkas(var_name Text, x_lo Int, x_hi Int, req_lo Int, req_hi Int) Bool {
         if !iv_subset(x_lo, x_hi, req_lo, req_hi) {
             return false
         }
@@ -63,7 +61,7 @@ impl KernelProofBridge {
 
     /// Certifies relational `idx < len(arr)` via multi-variable `taut-kernel` Farkas UNSAT certificate:
     /// `(idx - arr_len <= -1) /\ (-idx + arr_len <= 0)` with weights `[1, 1]` -> `0 <= -1 < 0`.
-    pub pure fn certify_relational_lt_farkas(idx_var Text, arr_len_var Text) Bool {
+    pure fn certify_relational_lt_farkas(idx_var Text, arr_len_var Text) Bool {
         let r0 = tk.FarkasRow.new([tk.FarkasTerm.named(idx_var, 1), tk.FarkasTerm.named(arr_len_var, -1)], -1)
         let r1 = tk.FarkasRow.new([tk.FarkasTerm.named(idx_var, -1), tk.FarkasTerm.named(arr_len_var, 1)], 0)
         let cert = tk.FarkasCert.new([r0, r1], [1, 1])
@@ -71,7 +69,7 @@ impl KernelProofBridge {
     }
 
     /// Certifies 64-bit signed arithmetic non-overflow via `taut-kernel` `BvBoundsChecker`.
-    pub pure fn certify_bv_no_overflow(op L0BvOp, a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
+    pure fn certify_bv_no_overflow(op L0BvOp, a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
         if a_lo > a_hi || b_lo > b_hi {
             return false
         }
@@ -87,7 +85,7 @@ impl KernelProofBridge {
     /// Certifies relational `lhs - rhs <= req_max_diff` from `lhs - rhs <= actual_max_diff`
     /// via an independent multi-variable `taut-kernel` Farkas UNSAT certificate:
     /// `(lhs - rhs <= actual_max_diff) /\ (-lhs + rhs <= -(req_max_diff + 1))` with weights `[1, 1]`.
-    pub pure fn certify_diff_farkas(
+    pure fn certify_diff_farkas(
         lhs_var Text,
         rhs_var Text,
         actual_max_diff Int,
@@ -111,7 +109,7 @@ impl KernelProofBridge {
     }
 
     /// Certifies divisor `d != 0` via `taut-kernel` `BvBoundsChecker` with `forbid = [0, 0]`.
-    pub pure fn certify_bv_nonzero_divisor(d_lo Int, d_hi Int) Bool {
+    pure fn certify_bv_nonzero_divisor(d_lo Int, d_hi Int) Bool {
         if !iv_div_nonzero(d_lo, d_hi) {
             return false
         }

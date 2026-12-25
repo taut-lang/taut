@@ -363,7 +363,9 @@ pure fn extract_fstr_interpolation_spans(raw Text) List[Text] {
         i = 2
         end_lim = n - 1
     }
-    while i < end_lim {
+    while i < end_lim
+        invariant i >= 0
+    {
         let ch = raw.byte_at(i)
         if ch == b'\\' && d_inc(i) < end_lim {
             i = d_add(i, 2)
@@ -668,7 +670,9 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
     var prev_at = false
     var prev_decl_intro = false
     var ti = 0
-    while ti < len(toks) {
+    while ti < len(toks)
+        invariant ti >= 0
+    {
         let tok = toks[ti]
         let tstart = tok.span.start.raw()
         if ws_is_trivia_tok(tok) {
@@ -819,7 +823,9 @@ pub pure fn strip_module_qualifier_tokens(src Text, qual Text) Result[Text, Text
     var cuts List[ByteCut] = []
     var prev_dot = false
     var ti = 0
-    while ti < len(toks) {
+    while ti < len(toks)
+        invariant ti >= 0
+    {
         let tok = toks[ti]
         if ws_is_trivia_tok(tok) {
             ti = d_inc(ti)

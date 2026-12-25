@@ -21,7 +21,7 @@ pub record CHeaderEmitter {}
 
 impl CHeaderEmitter {
     /// Extracts the C export symbol name from `@ffi.export` or `@ffi.export("custom")`, if present.
-    pub pure fn extract_export_name(
+    pure fn extract_export_name(
         arena syntax.AstArena,
         attrs List[syntax.AttrNode],
         fn_name Text
@@ -47,7 +47,7 @@ impl CHeaderEmitter {
     }
 
     /// Collects `(taut_name, c_export_name)` pairs for every non-ghost `@ffi.export` function.
-    pub pure fn collect_ffi_export_renames(
+    pure fn collect_ffi_export_renames(
         arena syntax.AstArena,
         prog syntax.ProgramNode
     ) List[FfiExportRename] {
@@ -75,7 +75,7 @@ impl CHeaderEmitter {
     }
 
     /// Collects deduplicated exported C symbol names for `--lib shared` symbol isolation (`D-19`).
-    pub pure fn collect_ffi_export_symbols(
+    pure fn collect_ffi_export_symbols(
         arena syntax.AstArena,
         prog syntax.ProgramNode
     ) List[Text] {
@@ -359,7 +359,7 @@ impl CHeaderEmitter {
 
     /// Generates a complete, deterministic C99 `.h` header for all `@ffi.repr(C)`/`@ffi.packed`/`@ffi.align`
     /// records, `union`s, `@ffi.repr(<Int>)` unit enums, and `@ffi.export` functions in `prog`.
-    pub pure fn emit_header(arena syntax.AstArena, prog syntax.ProgramNode) Text {
+    pure fn emit_header(arena syntax.AstArena, prog syntax.ProgramNode) Text {
         var aliases List[HeaderAliasEntry] = []
         var i = 0
         while i < len(prog.decls) {

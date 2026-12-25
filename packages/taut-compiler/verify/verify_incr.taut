@@ -6,6 +6,14 @@
 import std.text
 import taut_compiler.syntax
 
+pure fn sat_add_pos(cur Int, delta Int) Int {
+    if delta > 0 && cur <= VERIFY_I64_MAX - delta {
+        cur + delta
+    } else {
+        cur
+    }
+}
+
 /// Restorable per-function verification proof summary for sound fine-grained cache hits.
 pub record CachedFnProofSeed {
     pub fn_name                 Text
@@ -24,7 +32,7 @@ pub record CachedFnProofSeed {
 }
 
 impl CachedFnProofSeed {
-    pub pure fn tier_from_tag(tag Int) ProofTier {
+    pure fn tier_from_tag(tag Int) ProofTier {
         if tag == ProofTier.TierKernelFarkas.tag().as(Int) {
             ProofTier.TierKernelFarkas
         } else if tag == ProofTier.TierKernelBvBounds.tag().as(Int) {
@@ -44,7 +52,7 @@ pub record IncrVerifySession {
 
 impl L0Verifier {
     /// Initializes all program-level lookup tables & summaries identically to `verify_program`.
-    pub pure fn init_program_state(
+    pure fn init_program_state(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -89,7 +97,8 @@ impl L0Verifier {
         self.frame_index = L0FrameIndex.build(self.frame_summaries)
         self.priv_sum_idx = StrIndex.with_capacity(len(self.private_summaries))
         var psi = 0
-        while psi < len(self.private_summaries) {
+        let n_ps = len(self.private_summaries)
+        while psi < n_ps && psi < len(self.private_summaries) {
             self.priv_sum_idx.insert_if_absent(self.private_summaries[psi].qualified_name, psi)
             psi = v_inc(psi)
         }
@@ -143,14 +152,16 @@ impl L0Verifier {
         self.const_table.populate_nominal_from(self.nominal_from_cache)
         self.method_decl_idx = L0MethodDeclIndex.build(arena, self.pure_bool_fns)
         self.verified_ensures_idx = StrIndex.with_capacity(if len(self.verified_ensures_fns) > 64 { len(self.verified_ensures_fns) } else { 64 })
+        let n_ve = len(self.verified_ensures_fns)
         var vei = 0
-        while vei < len(self.verified_ensures_fns) {
+        while vei < n_ve && vei < len(self.verified_ensures_fns) {
             self.verified_ensures_idx.insert_if_absent(self.verified_ensures_fns[vei], vei)
             vei = v_inc(vei)
         }
         self.failed_ensures_idx = StrIndex.with_capacity(if len(self.failed_ensures_fns) > 32 { len(self.failed_ensures_fns) } else { 32 })
+        let n_fe = len(self.failed_ensures_fns)
         var fei = 0
-        while fei < len(self.failed_ensures_fns) {
+        while fei < n_fe && fei < len(self.failed_ensures_fns) {
             self.failed_ensures_idx.insert_if_absent(self.failed_ensures_fns[fei], fei)
             fei = v_inc(fei)
         }
@@ -168,7 +179,12 @@ impl L0Verifier {
         d syntax.DeclNode,
         types_idx TypeTable,
         has_ensures Bool
-    ) Option[CachedFnProofSeed] {
+    ) Option[CachedFnProofSeed]
+        ensures match result {
+        Some(s) => s.l0_proved >= 0
+        None => true
+    }
+    {
         let p_start = len(self.proofs)
         let c_start = len(self.clause_outcomes)
         let d_start = len(self.diagnostics)
@@ -264,20 +280,26 @@ impl L0Verifier {
         inout self,
         d syntax.DeclNode,
         seed CachedFnProofSeed
-    ) {
+    )
+        ensures len(self.fn_metrics) > 0 && len(self.fn_may_trap) > 0 && len(self.fn_safety_summaries) > 0
+    {
         let qn = seed.fn_name
-        if seed.l0_proved > 0 && self.l0_proofs <= VERIFY_I64_MAX - seed.l0_proved {
-            self.l0_proofs = self.l0_proofs + seed.l0_proved
+        let exceeded = self.max_z3_per_fn > 0 && seed.l1_z3_queries > self.max_z3_per_fn
+        if exceeded {
+            self.diagnostics.push(
+                Diag.new(
+                    DiagCode.E0796,
+                    "VerifiabilityBudgetExceeded: function `" ++ qn ++ "` required "
+                    ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                    ++ text.from_int(self.max_z3_per_fn),
+                    "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
+                    d.span
+                )
+            )
         }
-        if seed.farkas_certified > 0 && self.farkas_certified <= VERIFY_I64_MAX - seed.farkas_certified {
-            self.farkas_certified = self.farkas_certified + seed.farkas_certified
-        }
-        if seed.bv_certified > 0 && self.bv_certified <= VERIFY_I64_MAX - seed.bv_certified {
-            self.bv_certified = self.bv_certified + seed.bv_certified
-        }
-        if seed.clauses_proved > 0 && self.clauses_proved <= VERIFY_I64_MAX - seed.clauses_proved {
-            self.clauses_proved = self.clauses_proved + seed.clauses_proved
-        }
+        self.farkas_certified = sat_add_pos(self.farkas_certified, seed.farkas_certified)
+        self.bv_certified = sat_add_pos(self.bv_certified, seed.bv_certified)
+        self.clauses_proved = sat_add_pos(self.clauses_proved, seed.clauses_proved)
         self.fn_may_trap.push(FnTrapInfo { fn_name = qn, may_trap = seed.may_trap })
         self.fn_safety_summaries.push(FnSafetySummary {
                 fn_name = qn
@@ -286,7 +308,6 @@ impl L0Verifier {
                 has_diag = false
                 has_safety_diag = false
         })
-        let exceeded = self.max_z3_per_fn > 0 && seed.l1_z3_queries > self.max_z3_per_fn
         self.fn_metrics.push(FnVerifyMetric {
                 fn_name = qn
                 l0_proved = seed.l0_proved
@@ -294,16 +315,6 @@ impl L0Verifier {
                 max_z3_per_fn = self.max_z3_per_fn
                 budget_exceeded = exceeded
         })
-        if exceeded {
-            self.add_diag(
-                DiagCode.E0796,
-                "VerifiabilityBudgetExceeded: function `" ++ qn ++ "` required "
-                ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
-                ++ text.from_int(self.max_z3_per_fn),
-                "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
-                d.span
-            )
-        }
         if seed.ensures_verified {
             self.mark_verified_ensures(qn)
         }
@@ -340,14 +351,19 @@ impl L0Verifier {
             })
             ci = v_inc(ci)
         }
+        if seed.l0_proved > 0 && self.l0_proofs <= VERIFY_I64_MAX - seed.l0_proved {
+            self.l0_proofs = self.l0_proofs + seed.l0_proved
+        }
     }
 
-    pub pure fn finish_program_incremental(
+    pure fn finish_program_incremental(
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         types_idx TypeTable
     ) {
+        self.retry_failed_forward_ensures(arena, prog, types_idx)
+        self.analyze_scc_bounded_recursion(arena, prog)
         self.verify_trait_impl_obligations(arena, prog, types_idx)
     }
 
@@ -399,10 +415,12 @@ impl L0Verifier {
             }
             self.mark_shadowed_if_inout(env, st.name)
             env.set(st.name, iv)
+            record_assign_bool_facts(arena, st.name, st.expr, pre_bind_env, env, false)
             self.apply_last_call_rels_to_target(st.expr, st.name, env)
             self.seed_binding_lengths(arena, st.name, st.expr, env)
             self.seed_nonneg_add_rels(arena, st.name, st.expr, env, types)
             self.seed_record_lit_fields(arena, st.name, st.expr, pre_bind_env, env, types, 0)
+            self.seed_callee_ensures_to_var(arena, st.name, st.expr, pre_bind_env, env, types)
             let ann_id = if st.ty.is_some() {
                 let tid_full = types.lookup_ast_type(arena, st.ty, 0)
                 if tid_full.raw() > 0 { tid_full } else { self.resolve_param_ty(arena, st.ty, types) }
@@ -435,8 +453,15 @@ impl L0Verifier {
                             else if ie.kind.tag() == syntax.ExprKind.ExStr.tag() { "Text" }
                             else if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                 let src_ty = self.lookup_active_var_ty(ie.text)
+                                if src_ty == "TextBuilder" || src_ty.ends_with(".TextBuilder") {
+                                    env.set_len(ie.text, Interval.alloc_len())
+                                    env.set_len(st.name, Interval.alloc_len())
+                                    env.set_len("$tb_finish:" ++ ie.text, Interval.alloc_len())
+                                    env.set_len("$tb_finish:" ++ st.name, Interval.alloc_len())
+                                }
                                 if !src_ty.is_empty() { src_ty } else { "Any" }
                             }
+                            else if expr_is_text_builder_ctor(arena, st.expr) { "TextBuilder" }
                             else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
                                 && ie.text == "from" && len(ie.args) == 1
                                 && env.allows_nominal_from_identity(arena, ie.lhs) {
@@ -683,5 +708,40 @@ impl L0Verifier {
         } else if st.pat.is_some() {
             self.narrow_let_else_pat(arena, st.pat, st.expr, pre_bind_env, env, types)
         }
+    }
+}
+
+pure fn refine_env_parity_from_cond(arena syntax.AstArena, cn syntax.ExprNode, op_tag UInt8, inout env L0Env) {
+    if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() { return }
+    var mod_eid = syntax.ExprId.none()
+    var c_opt Option[Int] = None
+    match arena_get_expr(arena, cn.lhs) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && ln.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+            mod_eid = cn.lhs
+            c_opt = eval_const_int_in_env(arena, cn.rhs, env, 0)
+        }
+        None => {}
+    }
+    if !mod_eid.is_some() {
+        match arena_get_expr(arena, cn.rhs) {
+            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && rn.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+                mod_eid = cn.rhs
+                c_opt = eval_const_int_in_env(arena, cn.lhs, env, 0)
+            }
+            None => {}
+        }
+    }
+    let c = match c_opt { Some(v) => v, None => { return } }
+    let mn = match arena_get_expr(arena, mod_eid) { Some(n) => n, None => { return } }
+    let k = match eval_const_int_in_env(arena, mn.rhs, env, 0) { Some(v) => v, None => { return } }
+    if k != 2 && k != -2 { return }
+    let xk = match extract_ident_or_raw_in_env(arena, mn.lhs, env) { Some(s) => s, None => { return } }
+    if op_tag == syntax.BinOpKind.BinEq.tag() {
+        if c == 0 { env.record_parity(xk, Parity.Even) }
+        else if c == 1 || c == -1 { env.record_parity(xk, Parity.Odd) }
+    } else if c == 0 {
+        env.record_parity(xk, Parity.Odd)
     }
 }

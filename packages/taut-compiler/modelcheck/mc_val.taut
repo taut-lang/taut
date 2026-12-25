@@ -242,7 +242,7 @@ impl Set {
 """
 
 /// Deterministic lexicographical `<` comparison on ASCII/UTF-8 bytes of two `Text` strings.
-pub pure fn text_lex_lt(a Text, b Text) Bool {
+pure fn text_lex_lt(a Text, b Text) Bool {
     let la = a.len()
     let lb = b.len()
     let n = if la < lb { la } else { lb }
@@ -259,7 +259,7 @@ pub pure fn text_lex_lt(a Text, b Text) Bool {
 }
 
 /// Returns a permutation of indices `[0..len(keys)-1]` sorted ascending by `keys[idx]`.
-pub pure fn sorted_text_indices(keys List[Text]) List[Int] {
+pure fn sorted_text_indices(keys List[Text]) List[Int] {
     let n = len(keys)
     var order List[Int] = []
     var i = 0
@@ -358,7 +358,7 @@ impl McValArena {
 
     /// Deep-copies a `CtValId` out of `ct.CtHeap` into `self` so `CtHeap` can be reset between steps.
     @deny(wildcard_match)
-    pub pure fn import_ct_val(inout self, heap ct.CtHeap, id ct.CtValId, depth Int) Result[McValId, Text] {
+    pure fn import_ct_val(inout self, heap ct.CtHeap, id ct.CtValId, depth Int) Result[McValId, Text] {
         if depth > 64 {
             return Err("state/event value nesting depth exceeded 64")
         }
@@ -453,7 +453,7 @@ impl McValArena {
 
     /// Hydrates a stored `McValId` into a fresh `ct.CtHeap` for callback evaluation.
     @deny(wildcard_match)
-    pub pure fn export_to_ct_heap(self, id McValId, inout heap ct.CtHeap, depth Int) ct.CtValId {
+    pure fn export_to_ct_heap(self, id McValId, inout heap ct.CtHeap, depth Int) ct.CtValId {
         if depth > 64 {
             return heap.alloc_unit()
         }
@@ -800,7 +800,7 @@ impl McValArena {
     }
 
     /// Extracts the variant / action name of an event value (`Commit(1)` -> `"Commit"`).
-    pub pure fn event_variant_name(self, id McValId) Text {
+    pure fn event_variant_name(self, id McValId) Text {
         let n = self.get(id)
         if n.kind.tag() == McValKind.MvEnum.tag() {
             return n.variant_name

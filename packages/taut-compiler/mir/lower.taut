@@ -36,7 +36,9 @@ pub enum MirProvedFlag {
 }
 
 impl MirProvedFlag {
-    pub pure fn bit(self) Int {
+    pub pure fn bit(self) Int
+        ensures result >= 0 && result <= 255
+    {
         self.tag().as(Int)
     }
 }
@@ -52,7 +54,9 @@ pub enum MirCallHintKind {
 }
 
 impl MirCallHintKind {
-    pub pure fn code(self) Int {
+    pub pure fn code(self) Int
+        ensures result >= 0 && result <= 255
+    {
         self.tag().as(Int)
     }
 }
@@ -122,8 +126,20 @@ impl AstLowerer {
         mod_name Text,
         arena syntax.AstArena,
         prog syntax.ProgramNode
-    ) Result[MirModule, Text] {
-        AstLowerer.lower_program_with_config(mod_name, arena, prog, MirLowerConfig.default())
+    ) Result[MirModule, Text]
+        ensures match result {
+        Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        let m = AstLowerer.lower_program_with_config(mod_name, arena, prog, MirLowerConfig.default())?
+        if m.ptr_bits == 32 {
+            return Ok(m)
+        }
+        if m.ptr_bits == 64 {
+            return Ok(m)
+        }
+        Err("invalid MIR ptr_bits")
     }
 
     pub pure fn lower_program_with_config(
@@ -131,7 +147,12 @@ impl AstLowerer {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         cfg MirLowerConfig
-    ) Result[MirModule, Text] {
+    ) Result[MirModule, Text]
+        ensures match result {
+        Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
         let pbits = if cfg.ptr_bits == 32 { 32 } else { 64 }
         let n_exprs = len(arena.exprs)
         let dense_n = mir_inc(n_exprs)
@@ -219,27 +240,62 @@ impl AstLowerer {
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
         discard lo.lower_registered_std_shims(std_shim_opt)?
         discard lo.lower_decls(prog.decls)?
-        lo.finalize_module_ssa(cfg.prune_roots)
-    }
-
-    pub pure fn lower_source(mod_name Text, src Text) Result[MirModule, Text] {
-        AstLowerer.lower_source_for_target(mod_name, src, 64)
-    }
-
-    pub pure fn lower_source_for_target(mod_name Text, src Text, ptr_bits Int) Result[MirModule, Text] {
-        match syntax.Parser.parse_source(src) {
-            Err(e) => Err(e.format(mod_name ++ ".taut"))
-            Ok(out) => AstLowerer.lower_program_with_config(
-                mod_name,
-                out.arena,
-                out.program,
-                MirLowerConfig.for_target(ptr_bits)
-            )
+        let m = lo.finalize_module_ssa(cfg.prune_roots)?
+        if m.ptr_bits == 32 {
+            return Ok(m)
         }
+        if m.ptr_bits == 64 {
+            return Ok(m)
+        }
+        Err("invalid MIR ptr_bits")
+    }
+
+    pub pure fn lower_source(mod_name Text, src Text) Result[MirModule, Text]
+        ensures match result {
+        Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        let m = AstLowerer.lower_source_for_target(mod_name, src, 64)?
+        if m.ptr_bits == 32 {
+            return Ok(m)
+        }
+        if m.ptr_bits == 64 {
+            return Ok(m)
+        }
+        Err("invalid MIR ptr_bits")
+    }
+
+    pub pure fn lower_source_for_target(mod_name Text, src Text, ptr_bits Int) Result[MirModule, Text]
+        ensures match result {
+        Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        let out = match syntax.Parser.parse_source(src) {
+            Err(e) => { return Err(e.format(mod_name ++ ".taut")) }
+            Ok(p) => p
+        }
+        let m = match AstLowerer.lower_program_with_config(
+            mod_name,
+            out.arena,
+            out.program,
+            MirLowerConfig.for_target(ptr_bits)
+        ) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        if m.ptr_bits == 32 {
+            return Ok(m)
+        }
+        if m.ptr_bits == 64 {
+            return Ok(m)
+        }
+        Err("invalid MIR ptr_bits")
     }
 
     /// Returns an optional `VerifiedHir` expression type hint for `eid` (`MtUnit` when unset, disabled, or `ExprId(0)`).
-    pub pure fn hint_expr_type(self, eid syntax.ExprId) MirType {
+    pure fn hint_expr_type(self, eid syntax.ExprId) MirType {
         let raw = eid.raw()
         if self.has_hir && raw > 0 && raw < len(self.expr_hints) {
             self.expr_hints[raw]
@@ -249,7 +305,7 @@ impl AstLowerer {
     }
 
     /// Extracts the type suffix from an integer literal (`255u8` -> `"u8"`, `127` -> `""`).
-    pub pure fn split_int_literal_suffix(raw Text) (Text, Text) {
+    pure fn split_int_literal_suffix(raw Text) (Text, Text) {
         let n = raw.len()
         if n == 0 {
             return ("", "")
@@ -284,7 +340,7 @@ impl AstLowerer {
 
     /// Resolves exact `MirType` for an integer literal (honoring explicit suffix, `ptr_bits`, and `VerifiedHir` hint).
     /// Fails closed on unsupported integer width suffixes (e.g. `1i128`, `1u128`).
-    pub pure fn int_literal_type(self, raw Text, eid syntax.ExprId) Result[MirType, Text] {
+    pure fn int_literal_type(self, raw Text, eid syntax.ExprId) Result[MirType, Text] {
         let (_, suf) = AstLowerer.split_int_literal_suffix(raw)
         if suf.is_empty() {
             let hint = self.hint_expr_type(eid)
@@ -309,7 +365,7 @@ impl AstLowerer {
 
     /// Parses a decimal/hex/binary/octal integer literal into exact 64-bit two's-complement bits
     /// (supporting full `0u64..=18446744073709551615u64` and `-9223372036854775808` without silent clamping).
-    pub pure fn parse_int_literal_bits(raw Text) Result[Int, Text] {
+    pure fn parse_int_literal_bits(raw Text) Result[Int, Text] {
         let (digits_part, _) = AstLowerer.split_int_literal_suffix(raw)
         let n = digits_part.len()
         if n == 0 {
@@ -388,14 +444,17 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn parse_int_literal(raw Text) Int {
+    pure fn parse_int_literal(raw Text) Int {
         match AstLowerer.parse_int_literal_bits(raw) {
             Ok(v) => v
             Err(_) => 0
         }
     }
 
-    pub pure fn resolve_type_name(self, tname Text) MirType {
+    pure fn resolve_type_name(self, tname Text, depth Int) MirType {
+        if depth > 32 {
+            return MirType.int64()
+        }
         if tname == "Int" || tname == "Int64" {
             return MirType.int64()
         }
@@ -458,16 +517,16 @@ impl AstLowerer {
         }
         if tname.starts_with("Result[") && tname.ends_with("]") && tname.len() > 8 {
             let inner = tname[7..tname.len() - 1]
-            var depth = 0
+            var br_depth = 0
             var split = -1
             var ri = 0
             while ri < inner.len() {
                 let ch = inner.byte_at(ri)
                 if ch == b'[' {
-                    depth = mir_inc(depth)
-                } else if ch == b']' && depth > 0 {
-                    depth = depth - 1
-                } else if ch == b',' && depth == 0 {
+                    br_depth = mir_inc(br_depth)
+                } else if ch == b']' && br_depth > 0 {
+                    br_depth = br_depth - 1
+                } else if ch == b',' && br_depth == 0 {
                     split = ri
                     break
                 }
@@ -482,16 +541,16 @@ impl AstLowerer {
         }
         if tname.starts_with("Tuple[") && tname.ends_with("]") && tname.len() > 7 {
             let inner = tname[6..tname.len() - 1]
-            var depth = 0
+            var br_depth = 0
             var count = 1
             var ti = 0
             while ti < inner.len() {
                 let ch = inner.byte_at(ti)
                 if ch == b'[' {
-                    depth = mir_inc(depth)
-                } else if ch == b']' && depth > 0 {
-                    depth = depth - 1
-                } else if ch == b';' && depth == 0 {
+                    br_depth = mir_inc(br_depth)
+                } else if ch == b']' && br_depth > 0 {
+                    br_depth = br_depth - 1
+                } else if ch == b';' && br_depth == 0 {
                     count = mir_inc(count)
                 }
                 ti = mir_inc(ti)
@@ -536,12 +595,12 @@ impl AstLowerer {
             di = mir_inc(di)
         }
         if last_dot >= 0 && mir_inc(last_dot) < tname.len() {
-            return self.resolve_type_name(tname[mir_inc(last_dot)..tname.len()])
+            return self.resolve_type_name(tname[mir_inc(last_dot)..tname.len()], mir_inc(depth))
         }
         if tname.contains("[") {
             let base_nm = mir_strip_generic_args(tname)
             if base_nm != tname {
-                return self.resolve_type_name(base_nm)
+                return self.resolve_type_name(base_nm, mir_inc(depth))
             }
         }
         MirType.int64()
@@ -563,7 +622,7 @@ impl AstLowerer {
         t.name
     }
 
-    pub pure fn tuple_elem_type(self, tty MirType, idx Int) MirType {
+    pure fn tuple_elem_type(self, tty MirType, idx Int) MirType {
         if idx < 0 || tty.elem_name.is_empty() {
             return MirType.int64()
         }
@@ -588,7 +647,7 @@ impl AstLowerer {
             if is_sep {
                 if cur == idx {
                     if i > start {
-                        return self.resolve_type_name(s[start..i])
+                        return self.resolve_type_name(s[start..i], 0)
                     }
                     return MirType.int64()
                 }
@@ -600,7 +659,10 @@ impl AstLowerer {
         MirType.int64()
     }
 
-    pub pure fn resolve_type_id(self, tid syntax.TypeId) MirType {
+    pure fn resolve_type_id(self, tid syntax.TypeId, depth Int) MirType {
+        if depth > 64 {
+            return MirType.unit()
+        }
         if !tid.is_some() {
             return MirType.unit()
         }
@@ -610,7 +672,7 @@ impl AstLowerer {
         }
         let tn = self.arena.types[idx]
         if tn.name == "Self" && !self.self_type.is_empty() {
-            return self.resolve_type_name(self.self_type)
+            return self.resolve_type_name(self.self_type, 0)
         }
         if tn.kind.tag() == syntax.TypeKind.TyTuple.tag() {
             let b = text.TextBuilder.new()
@@ -619,7 +681,7 @@ impl AstLowerer {
                 if ti > 0 {
                     b.push(";")
                 }
-                let et = self.resolve_type_id(tn.args[ti])
+                let et = self.resolve_type_id(tn.args[ti], mir_inc(depth))
                 b.push(AstLowerer.mir_type_key(et))
                 ti = mir_inc(ti)
             }
@@ -628,27 +690,27 @@ impl AstLowerer {
             return tty
         }
         if (tn.name == "List" || tn.name == "Option" || tn.name == "Result") && len(tn.args) > 0 {
-            let inner = self.resolve_type_id(tn.args[0])
+            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
             let inner_key = AstLowerer.mir_type_key(inner)
             if tn.name == "List" {
                 return MirType.list_of(inner_key)
             }
             if tn.name == "Result" {
-                let err_ty = if len(tn.args) > 1 { self.resolve_type_id(tn.args[1]) } else { MirType.unit() }
+                let err_ty = if len(tn.args) > 1 { self.resolve_type_id(tn.args[1], mir_inc(depth)) } else { MirType.unit() }
                 let err_nm = if len(tn.args) > 1 { AstLowerer.mir_type_key(err_ty) } else { "" }
                 return MirType.result_of(inner_key, err_nm)
             }
             return MirType.enum_of(tn.name, inner_key)
         }
         if (tn.name == "Map" || tn.name.ends_with(".Map")) && len(tn.args) == 2 {
-            return self.resolve_map_type_node(tn)
+            return self.resolve_map_type_node(tn, depth)
         }
-        match self.try_resolve_ptr_or_span_type_node(tn) { Some(pt) => { return pt }, None => {} }
-        match self.try_resolve_alg_type_node(tn) { Some(at) => { return at }, None => {} }
-        self.resolve_type_name(tn.name)
+        match self.try_resolve_ptr_or_span_type_node(tn, depth) { Some(pt) => { return pt }, None => {} }
+        match self.try_resolve_alg_type_node(tn, depth) { Some(at) => { return at }, None => {} }
+        self.resolve_type_name(tn.name, 0)
     }
 
-    pub pure fn split_top_level_key(s Text, sep Int) List[Text] {
+    pure fn split_top_level_key(s Text, sep Int) List[Text] {
         var parts List[Text] = []
         var depth = 0
         var start = 0
@@ -676,74 +738,12 @@ impl AstLowerer {
     }
 
     pub pure fn merge_type_keys(ka Text, kb Text, depth Int) Text {
-        if ka.is_empty() {
-            return kb
-        }
-        if kb.is_empty() || ka == kb {
-            return ka
-        }
-        if depth <= 0 {
-            return ""
-        }
-        if ka.starts_with("Option[") && ka.ends_with("]") && kb.starts_with("Option[") && kb.ends_with("]")
-            && ka.len() > 8 && kb.len() > 8 {
-            let m = AstLowerer.merge_type_keys(ka[7..ka.len() - 1], kb[7..kb.len() - 1], depth - 1)
-            if m.is_empty() {
-                return ""
-            }
-            return "Option[" ++ m ++ "]"
-        }
-        if ka.starts_with("List[") && ka.ends_with("]") && kb.starts_with("List[") && kb.ends_with("]")
-            && ka.len() > 6 && kb.len() > 6 {
-            let m = AstLowerer.merge_type_keys(ka[5..ka.len() - 1], kb[5..kb.len() - 1], depth - 1)
-            if m.is_empty() {
-                return ""
-            }
-            return "List[" ++ m ++ "]"
-        }
-        if ka.starts_with("Result[") && ka.ends_with("]") && kb.starts_with("Result[") && kb.ends_with("]")
-            && ka.len() > 8 && kb.len() > 8 {
-            let pa = AstLowerer.split_top_level_key(ka[7..ka.len() - 1], b',')
-            let pb = AstLowerer.split_top_level_key(kb[7..kb.len() - 1], b',')
-            let ok_a = if len(pa) > 0 { pa[0] } else { "" }
-            let er_a = if len(pa) > 1 { pa[1] } else { "" }
-            let ok_b = if len(pb) > 0 { pb[0] } else { "" }
-            let er_b = if len(pb) > 1 { pb[1] } else { "" }
-            let mok = AstLowerer.merge_type_keys(ok_a, ok_b, depth - 1)
-            let mer = AstLowerer.merge_type_keys(er_a, er_b, depth - 1)
-            if (!ok_a.is_empty() && !ok_b.is_empty() && mok.is_empty())
-                || (!er_a.is_empty() && !er_b.is_empty() && mer.is_empty()) {
-                return ""
-            }
-            return "Result[" ++ mok ++ "," ++ mer ++ "]"
-        }
-        if ka.starts_with("Tuple[") && ka.ends_with("]") && kb.starts_with("Tuple[") && kb.ends_with("]")
-            && ka.len() > 7 && kb.len() > 7 {
-            let pa = AstLowerer.split_top_level_key(ka[6..ka.len() - 1], b';')
-            let pb = AstLowerer.split_top_level_key(kb[6..kb.len() - 1], b';')
-            if len(pa) == len(pb) {
-                let tb = text.TextBuilder.new()
-                tb.push("Tuple[")
-                var ti = 0
-                while ti < len(pa) {
-                    if ti > 0 {
-                        tb.push(";")
-                    }
-                    let mt = AstLowerer.merge_type_keys(pa[ti], pb[ti], depth - 1)
-                    if !pa[ti].is_empty() && !pb[ti].is_empty() && mt.is_empty() {
-                        return ""
-                    }
-                    tb.push(mt)
-                    ti = mir_inc(ti)
-                }
-                tb.push("]")
-                return tb.finish()
-            }
-        }
-        if ka != "Int" { ka } else { kb }
+        let b = text.TextBuilder.new()
+        b.push(AstLowerer.merge_type_keys_rec(ka, kb, 0, depth))
+        b.finish()
     }
 
-    pub pure fn merge_mir_types(a MirType, b MirType) MirType {
+    pure fn merge_mir_types(a MirType, b MirType) MirType {
         if a.kind.tag() == b.kind.tag() && a.name == b.name {
             let elem = AstLowerer.merge_type_keys(a.elem_name, b.elem_name, 64)
             let err = AstLowerer.merge_type_keys(a.err_name, b.err_name, 64)
@@ -766,7 +766,7 @@ impl AstLowerer {
         a
     }
 
-    pub pure fn val_type(self, vid MirValId) MirType {
+    pure fn val_type(self, vid MirValId) MirType {
         let idx = vid.raw()
         if idx >= 0 && idx < len(self.val_tys) {
             self.val_tys[idx]
@@ -775,7 +775,7 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn fresh_val(inout self, ty MirType) MirValId {
+    pure fn fresh_val(inout self, ty MirType) MirValId {
         let vid = self.cur_fn.alloc_val()
         while len(self.val_tys) <= vid.raw() {
             self.val_tys.push(MirType.int64())
@@ -784,13 +784,13 @@ impl AstLowerer {
         vid
     }
 
-    pub pure fn fresh_block(inout self, prefix Text) MirBlockId {
+    pure fn fresh_block(inout self, prefix Text) MirBlockId {
         let tag = self.next_blk
         self.next_blk = mir_inc(self.next_blk)
         self.cur_fn.new_block(prefix ++ "_" ++ text.from_int(tag))
     }
 
-    pub pure fn cur_block_terminated(self) Bool {
+    pure fn cur_block_terminated(self) Bool {
         let idx = self.cur_bb.raw()
         if idx >= 0 && idx < len(self.cur_fn.blocks) {
             self.cur_fn.blocks[idx].is_terminated()
@@ -799,23 +799,23 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn emit_inst(inout self, inst MirInst) {
+    pure fn emit_inst(inout self, inst MirInst) {
         if !self.cur_block_terminated() {
             self.cur_fn.push_inst(self.cur_bb, inst)
         }
     }
 
-    pub pure fn emit_term(inout self, term MirTerm) {
+    pure fn emit_term(inout self, term MirTerm) {
         if !self.cur_block_terminated() {
             self.cur_fn.set_term(self.cur_bb, term)
         }
     }
 
-    pub pure fn emit_const_int(inout self, v Int) MirValId {
+    pure fn emit_const_int(inout self, v Int) MirValId {
         self.emit_const_int_typed(v, MirType.int64())
     }
 
-    pub pure fn emit_const_int_typed(inout self, v Int, ty MirType) MirValId {
+    pure fn emit_const_int_typed(inout self, v Int, ty MirType) MirValId {
         let bits = ty.kind.int_bits()
         let norm_v = if bits > 0 && bits < 64 {
             mir_int_trunc_bits(v, bits, ty.kind.is_signed_int())
@@ -829,7 +829,7 @@ impl AstLowerer {
         dst
     }
 
-    pub pure fn coerce_mir_int(inout self, vid MirValId, target_ty MirType) MirValId {
+    pure fn coerce_mir_int(inout self, vid MirValId, target_ty MirType) MirValId {
         let cur_ty = self.val_type(vid)
         if cur_ty.kind.tag() == target_ty.kind.tag() && cur_ty.name == target_ty.name {
             return vid
@@ -844,7 +844,7 @@ impl AstLowerer {
         dst
     }
 
-    pub pure fn emit_const_bool(inout self, b Bool) MirValId {
+    pure fn emit_const_bool(inout self, b Bool) MirValId {
         let dst = self.fresh_val(MirType.bool_ty())
         var ins = MirInst.make(dst, MirOpKind.OpConstBool, MirType.bool_ty())
         ins.imm_int = if b { 1 } else { 0 }
@@ -852,49 +852,21 @@ impl AstLowerer {
         dst
     }
 
-    pub pure fn emit_const_unit(inout self) MirValId {
+    pure fn emit_const_unit(inout self) MirValId {
         let dst = self.fresh_val(MirType.unit())
         let ins = MirInst.make(dst, MirOpKind.OpConstUnit, MirType.unit())
         self.emit_inst(ins)
         dst
     }
 
-    pub pure fn bind_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId {
+    pure fn bind_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId {
         self.bind_local_ext(name, ty, is_mut, false)
     }
 
-    pub pure fn bind_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
+    pure fn bind_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
         let lid = self.cur_fn.add_local_ext(name, ty, is_mut, is_inout)
         self.scope_env.push(LocalScopeEntry { name = name, lid = lid })
         lid
-    }
-
-    pub pure fn restore_scope(inout self, mark Int) {
-        while len(self.scope_env) > mark {
-            discard self.scope_env.pop()
-        }
-    }
-
-    pub pure fn find_local(self, name Text) Int {
-        var i = len(self.scope_env) - 1
-        while i >= 0 {
-            if self.scope_env[i].name == name {
-                return self.scope_env[i].lid.raw()
-            }
-            i = i - 1
-        }
-        -1
-    }
-
-    pub pure fn find_const(self, name Text) Int {
-        var i = 0
-        while i < len(self.consts) {
-            if self.consts[i].name == name {
-                return i
-            }
-            i = mir_inc(i)
-        }
-        -1
     }
 
     /// Pass 1: Register `@distinct` aliases, records, enums, constants, externs, functions, and impl methods.
@@ -973,7 +945,7 @@ impl AstLowerer {
                             while fi < len(d.fields) {
                                 if !d.fields[fi].is_ghost {
                                     fnames.push(d.fields[fi].name)
-                                    ftys.push(self.resolve_type_id(d.fields[fi].ty))
+                                    ftys.push(self.resolve_type_id(d.fields[fi].ty, 0))
                                 }
                                 fi = mir_inc(fi)
                             }
@@ -1014,7 +986,7 @@ impl AstLowerer {
                                 vtags.push(tag_val)
                                 vpay.push(len(v.payload) > 0)
                                 if len(v.payload) == 1 {
-                                    vptys.push(self.resolve_type_id(v.payload[0]))
+                                    vptys.push(self.resolve_type_id(v.payload[0], 0))
                                 } else if len(v.payload) > 1 {
                                     let tb = text.TextBuilder.new()
                                     var pti = 0
@@ -1022,7 +994,7 @@ impl AstLowerer {
                                         if pti > 0 {
                                             tb.push(";")
                                         }
-                                        tb.push(AstLowerer.mir_type_key(self.resolve_type_id(v.payload[pti])))
+                                        tb.push(AstLowerer.mir_type_key(self.resolve_type_id(v.payload[pti], 0)))
                                         pti = mir_inc(pti)
                                     }
                                     vptys.push(MirType {
@@ -1182,7 +1154,7 @@ impl AstLowerer {
         discard self.validate_type_id_supported(d.ret_ty)?
         let fid = MirFuncId.from(len(self.module.funcs))
         self.self_type = owner_ty
-        let rty = self.resolve_type_id(d.ret_ty)
+        let rty = self.resolve_type_id(d.ret_ty, 0)
         var f = MirFunc.new(fid, full_name, rty, is_extern)
         f.section_name = mir_extract_link_section_attr(self.arena, d.attrs)
         f.borrows_param_idx = self.extract_borrows_param_idx(d)
@@ -1191,9 +1163,9 @@ impl AstLowerer {
             let p = d.params[pi]
             discard self.validate_type_id_supported(p.ty)?
             let raw_pty = if p.name == "self" && !owner_ty.is_empty() {
-                self.resolve_type_name(owner_ty)
+                self.resolve_type_name(owner_ty, 0)
             } else {
-                self.resolve_type_id(p.ty)
+                self.resolve_type_id(p.ty, 0)
             }
             let pty = if p.is_var && raw_pty.kind.tag() != MirTypeKind.MtList.tag() {
                 MirType.list_of(AstLowerer.mir_type_key(raw_pty))
@@ -1316,9 +1288,10 @@ impl AstLowerer {
         self.next_blk = 1
         self.val_tys = [MirType.unit()]
         // Seed param value types & bind each parameter to a local slot in bb0
+        let fparams = self.cur_fn.params
         var pi = 0
-        while pi < len(self.cur_fn.params) {
-            let pm = self.cur_fn.params[pi]
+        while pi < len(fparams) {
+            let pm = fparams[pi]
             while len(self.val_tys) <= pm.val.raw() {
                 self.val_tys.push(MirType.int64())
             }
@@ -1333,10 +1306,7 @@ impl AstLowerer {
             pi = mir_inc(pi)
         }
         self.record_fn_entry_prov(d)
-        let tail_val = match self.lower_block_stmts_val(d.body) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
+        let tail_val = self.lower_block_stmts_val(d.body, 0)?
         if !self.cur_block_terminated() {
             if self.cur_fn.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
                 self.emit_term(MirTerm.ret(MirValId.none()))
@@ -1359,7 +1329,7 @@ impl AstLowerer {
         Ok(true)
     }
 
-    pub pure fn record_field_index(self, rec_name Text, field_name Text) Int {
+    pure fn record_field_index(self, rec_name Text, field_name Text) Int {
         let ridx = self.module.find_record(rec_name)
         if ridx < 0 || ridx >= len(self.module.records) {
             return -1
@@ -1375,7 +1345,7 @@ impl AstLowerer {
         -1
     }
 
-    pub pure fn record_field_type(self, rec_name Text, fidx Int) MirType {
+    pure fn record_field_type(self, rec_name Text, fidx Int) MirType {
         let ridx = self.module.find_record(rec_name)
         if ridx >= 0 && ridx < len(self.module.records) && fidx >= 0
             && fidx < len(self.module.records[ridx].field_tys) {
@@ -1386,7 +1356,9 @@ impl AstLowerer {
     }
 
     /// Resolves `(enum_idx, variant_idx)` from qualified `pkg.Enum.Var` / `Enum.Var` or unqualified `Var`.
-    pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (Int, Int) {
+    pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (Int, Int)
+        ensures result.0 >= -1 && result.1 >= -1
+    {
         // Split `var_name` on `.` so `E.V` and `pkg.E.V` extract `(enum_part, variant_part)`
         var last_dot = -1
         var prev_dot = -1
@@ -1428,11 +1400,15 @@ impl AstLowerer {
         }
         let eff_hint = if !h_short.is_empty() { h_short } else { e_from_var }
         var ei = 0
-        while ei < len(self.module.enums) {
+        while ei < len(self.module.enums)
+            invariant ei >= 0
+        {
             let ed = self.module.enums[ei]
             if eff_hint.is_empty() || ed.name == eff_hint {
                 var vi = 0
-                while vi < len(ed.variant_names) {
+                while vi < len(ed.variant_names)
+                    invariant vi >= 0
+                {
                     if ed.variant_names[vi] == v_only {
                         return (ei, vi)
                     }

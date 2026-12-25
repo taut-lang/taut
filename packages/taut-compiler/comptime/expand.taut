@@ -31,7 +31,12 @@ pub record ExpansionResult {
 }
 
 impl ExpansionResult {
-    pub pure fn get_module(self, pkg_name Text) Option[ExpandedModule] {
+    pub pure fn get_module(self, pkg_name Text) Option[ExpandedModule]
+        ensures match result { Some(_) => len(self.modules) > 0, None => true }
+    {
+        if len(self.modules) == 0 {
+            return None
+        }
         var i = 0
         while i < len(self.modules) {
             if self.modules[i].pkg_name == pkg_name {
@@ -52,7 +57,9 @@ impl ExpansionResult {
         self.exports.resolve_from_caller(caller_pkg, target_pkg, symbol, sp)
     }
 
-    pub pure fn primary_decls(self) List[syntax.DeclId] {
+    pub pure fn primary_decls(self) List[syntax.DeclId]
+        ensures len(self.modules) == 0 => len(result) == 0
+    {
         if len(self.modules) > 0 {
             self.modules[0].decls
         } else {
@@ -70,66 +77,43 @@ impl ComptimeExpander {
         ComptimeExpander { strict_closure = true }
     }
 
-    pub pure fn expand_source(src Text) Result[ExpansionResult, ComptimeError] {
-        ComptimeExpander.expand_modules([ModuleSource.new("main", "main.taut", src)])
+    pub pure fn expand_source(src Text) Result[ExpansionResult, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 {
+            return Ok(ExpansionResult {
+                    arena = syntax.AstArena.new()
+                    modules = []
+                    exports = ModuleExportTable.new()
+                    origins = []
+            })
+        }
+        match ComptimeExpander.expand_modules([ModuleSource.new("main", "main.taut", src)]) {
+            Ok(r) => Ok(r)
+            Err(e) => Err(e)
+        }
     }
 
     /// Full 2-stage multi-module comptime, hygienic macro, and `@derive_impl` expansion pipeline.
-    pub pure fn expand_modules(sources List[ModuleSource]) Result[ExpansionResult, ComptimeError] {
-        ComptimeExpander.expand_modules_for_target(sources, ComptimeTarget.host_default())
-    }
-
-    /// Target-aware 2-stage multi-module expansion pipeline (`@target` filter -> Stage 1 -> Stage 2 -> derive -> closure).
-    pub pure fn expand_modules_for_target(
-        sources List[ModuleSource],
-        target ComptimeTarget
-    ) Result[ExpansionResult, ComptimeError] {
-        var ctx = ComptimeContext.with_target(target)
-        var modules List[ExpandedModule] = []
-
-        // Parse & import every module into the shared AstArena, applying `@target`/`@cfg` filtering (`D-03`, `D-35`)
-        var mi = 0
-        while mi < len(sources) {
-            let ms = sources[mi]
-            let parsed = match syntax.Parser.parse_source(ms.src) {
-                Ok(p) => p
-                Err(se) => {
-                    return Err(ComptimeError.parse_err("parse error in `" ++ ms.file_path ++ "`: " ++ se.message, se.span))
-                }
-            }
-            let raw_imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)?
-            let imported = filter_module_target_decls(ctx.arena, raw_imported, target)?
-            discard validate_module_embed_attrs(ctx.arena, imported)?
-            var imps List[ImportBinding] = []
-            var di = 0
-            while di < len(imported) {
-                match ctx.get_decl(imported[di]) {
-                    Some(d) => {
-                        if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
-                            imps.push(ImportBinding.parse_from_decl(d))
-                        }
-                    }
-                    None => {}
-                }
-                di = ct_step_inc(di)
-            }
-            modules.push(ExpandedModule {
-                    module_id = ModuleId.from(ct_step_inc(mi))
-                    pkg_name = ms.pkg_name
-                    file_path = ms.file_path
-                    imports = imps
-                    attr_scope = []
-                    decls = imported
-                    erased_comptime_decls = []
-                    stage2_generated = 0
+    pub pure fn expand_modules(sources List[ModuleSource]) Result[ExpansionResult, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => len(sources) > 0 }
+    {
+        if len(sources) == 0 {
+            return Ok(ExpansionResult {
+                    arena = syntax.AstArena.new()
+                    modules = []
+                    exports = ModuleExportTable.new()
+                    origins = []
             })
-            mi = ct_step_inc(mi)
         }
-        ComptimeExpander.expand_loaded_modules(ctx, modules)
+        match ComptimeExpander.expand_modules_for_target(sources, ComptimeTarget.host_default()) {
+            Ok(r) => Ok(r)
+            Err(e) => Err(e)
+        }
     }
 
     /// Runs the full 2-stage comptime/macro/derive expansion pipeline on pre-loaded `ctx` and `modules`.
-    pub pure fn expand_loaded_modules(
+    pure fn expand_loaded_modules(
         inout ctx ComptimeContext,
         inout modules List[ExpandedModule]
     ) Result[ExpansionResult, ComptimeError] {
@@ -163,9 +147,10 @@ impl ComptimeExpander {
             ctx.active_attr_scope = cur_mod.attr_scope
             var next_decls List[syntax.DeclId] = []
             var stage1_imps List[syntax.DeclId] = []
+            let cdecls = cur_mod.decls
             var di = 0
-            while di < len(cur_mod.decls) {
-                let did = cur_mod.decls[di]
+            while di < len(cdecls) {
+                let did = cdecls[di]
                 match ctx.get_decl(did) {
                     Some(d) => {
                         if d.kind.tag() == syntax.DeclKind.DkComptime.tag() && d.expr.is_some() {
@@ -291,9 +276,10 @@ impl ComptimeExpander {
                 ctx.active_attr_scope = cur_mod2.attr_scope
                 var next_decls List[syntax.DeclId] = []
                 var stage2_imps List[syntax.DeclId] = []
+                let cdecls2 = cur_mod2.decls
                 var di = 0
-                while di < len(cur_mod2.decls) {
-                    let did = cur_mod2.decls[di]
+                while di < len(cdecls2) {
+                    let did = cdecls2[di]
                     match ctx.get_decl(did) {
                         Some(d) => {
                             if d.kind.tag() == syntax.DeclKind.DkComptime.tag() && d.expr.is_some() {
@@ -422,9 +408,10 @@ impl ComptimeExpander {
                 ctx.active_attr_scope = cur_mod3.attr_scope
                 var derived_decls List[syntax.DeclId] = []
                 var derived_imps List[syntax.DeclId] = []
+                let cdecls3 = cur_mod3.decls
                 var di = 0
-                while di < len(cur_mod3.decls) {
-                    let did = cur_mod3.decls[di]
+                while di < len(cdecls3) {
+                    let did = cdecls3[di]
                     match ctx.get_decl(did) {
                         Some(d) => {
                             if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
@@ -518,10 +505,12 @@ impl ComptimeExpander {
         // ====================================================================
         var m5 = 0
         while m5 < len(modules) {
+            var cur_mod5 = modules[m5]
             var kept List[syntax.DeclId] = []
+            let cdecls5 = cur_mod5.decls
             var di = 0
-            while di < len(modules[m5].decls) {
-                let did = modules[m5].decls[di]
+            while di < len(cdecls5) {
+                let did = cdecls5[di]
                 match ctx.get_decl(did) {
                     Some(d) => {
                         let is_erased = d.kind.tag() == syntax.DeclKind.DkMacro.tag()
@@ -530,9 +519,9 @@ impl ComptimeExpander {
                             || (d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.is_comptime)
                             || (d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.is_comptime)
                             || (d.kind.tag() == syntax.DeclKind.DkImpl.tag()
-                            && ctx.is_comptime_record_exact(modules[m5].pkg_name, d.name))
+                            && ctx.is_comptime_record_exact(cur_mod5.pkg_name, d.name))
                         if is_erased {
-                            modules[m5].erased_comptime_decls.push(did)
+                            cur_mod5.erased_comptime_decls.push(did)
                         } else {
                             // Erase nested `comptime fn` methods inside ordinary `impl` blocks (P0-6 Case 30)!
                             if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && len(d.methods) > 0 {
@@ -543,7 +532,7 @@ impl ComptimeExpander {
                                     match ctx.get_decl(mdid) {
                                         Some(md) => {
                                             if md.is_comptime {
-                                                modules[m5].erased_comptime_decls.push(mdid)
+                                                cur_mod5.erased_comptime_decls.push(mdid)
                                             } else {
                                                 kept_m.push(mdid)
                                             }
@@ -566,7 +555,8 @@ impl ComptimeExpander {
                 }
                 di = ct_step_inc(di)
             }
-            modules[m5].decls = kept
+            cur_mod5.decls = kept
+            modules[m5] = cur_mod5
             m5 = ct_step_inc(m5)
         }
 
@@ -731,7 +721,7 @@ impl ComptimeExpander {
                 || pty.match("Text" | "Int" | "Bool" | "Float")
             let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
-                let af = ev.eval_expr(cloned_arg, arg_env)
+                let af = ev.eval_expr(cloned_arg, arg_env, 0)
                 if af.is_normal() {
                     af.val
                 } else if mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime {
@@ -810,8 +800,12 @@ impl ComptimeExpander {
     pure fn expand_expr_macro_call(
         inout ev ComptimeEvaluator,
         m ExpandedModule,
-        mc syntax.ExprNode
+        mc syntax.ExprNode,
+        depth Int
     ) Result[syntax.ExprId, ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("expression macro expansion depth exceeded", mc.span))
+        }
         if ev.macro_depth >= MAX_MACRO_DEPTH {
             return Err(ComptimeError.budget_exceeded("macro recursion limit exceeded", mc.span))
         }
@@ -850,7 +844,7 @@ impl ComptimeExpander {
                 || pty.match("Text" | "Int" | "Bool" | "Float")
             let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
-                let af = ev.eval_expr(cloned_arg, arg_env)
+                let af = ev.eval_expr(cloned_arg, arg_env, 0)
                 if af.is_normal() {
                     af.val
                 } else if mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime {
@@ -941,7 +935,7 @@ impl ComptimeExpander {
             }
         }
         // Recursively expand any nested macro calls while `macro_depth` stays incremented!
-        let rec_res = ComptimeExpander.expand_in_expr(ev, m, res_eid, 0)
+        let rec_res = ComptimeExpander.expand_in_expr(ev, m, res_eid, ct_step_inc(depth))
         ev.macro_depth = ct_step_dec(ev.macro_depth)
         let final_eid = rec_res?
         discard AstCloner.check_expr_depth(ev.ctx.arena, final_eid, 0, MAX_AST_DEPTH)?
@@ -960,18 +954,18 @@ impl ComptimeExpander {
         did syntax.DeclId,
         depth Int
     ) Result[Bool, ComptimeError] {
-        if !did.is_some() {
-            return Ok(true)
-        }
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("declaration expansion depth exceeded", syntax.Span.zero()))
+        }
+        if !did.is_some() {
+            return Ok(true)
         }
         let d = match ev.ctx.get_decl(did) {
             Some(x) => x
             None => { return Ok(true) }
         }
         let saved_gtp = ComptimeExpander.push_decl_generic_params(ev, d.type_params)
-        let res = ComptimeExpander.expand_in_decl_body(ev, m, did, d, depth)
+        let res = ComptimeExpander.expand_in_decl_body(ev, m, did, d, ct_step_inc(depth))
         ev.generic_type_params = saved_gtp
         res
     }
@@ -983,6 +977,9 @@ impl ComptimeExpander {
         d syntax.DeclNode,
         depth Int
     ) Result[Bool, ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("declaration body expansion depth exceeded", d.span))
+        }
         var env = CtEnv.new()
         let (ntps, ntbnds) = ev.instantiate_type_params(
             d.type_params,
@@ -1210,18 +1207,18 @@ impl ComptimeExpander {
         eid syntax.ExprId,
         depth Int
     ) Result[syntax.ExprId, ComptimeError] {
-        if !eid.is_some() {
-            return Ok(eid)
-        }
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("expression expansion depth exceeded", syntax.Span.zero()))
+        }
+        if !eid.is_some() {
+            return Ok(eid)
         }
         let e = match ev.ctx.get_expr(eid) {
             Some(x) => x
             None => { return Ok(eid) }
         }
         if e.kind.tag() == syntax.ExprKind.ExMacroCall.tag() {
-            return ComptimeExpander.expand_expr_macro_call(ev, m, e)
+            return ComptimeExpander.expand_expr_macro_call(ev, m, e, ct_step_inc(depth))
         }
         if e.kind.tag() == syntax.ExprKind.ExComptime.tag() || e.kind.tag() == syntax.ExprKind.ExUnquote.tag()
             || e.kind.tag() == syntax.ExprKind.ExQuote.tag() {

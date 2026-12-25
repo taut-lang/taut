@@ -633,7 +633,7 @@ impl ModelChecker {
     }
 
     /// Parses and exhaustively model-checks all `@verify.model_check(...)` specs in `src`, tagging `source_path`.
-    pub pure fn check_source_named(source_path Text, src Text) McReport {
+    pure fn check_source_named(source_path Text, src Text) McReport {
         ModelChecker.check_source_with_deps(source_path, src, [])
     }
 

@@ -405,7 +405,8 @@ impl FrameAnalyzer {
         self.summaries[fn_idx].reads_global = true
         self.summaries[fn_idx].writes_global = true
         var pi = 0
-        while pi < len(self.summaries[fn_idx].params) {
+        let n_p = len(self.summaries[fn_idx].params)
+        while pi < n_p && pi < len(self.summaries[fn_idx].params) {
             discard self.summaries[fn_idx].params[pi].reads.set_all()
             if self.summaries[fn_idx].params[pi].is_inout {
                 discard self.summaries[fn_idx].params[pi].writes.set_all()
@@ -957,7 +958,8 @@ impl FrameAnalyzer {
                 fi = v_inc(fi)
             }
             var ei = 0
-            while ei < len(self.param_edges) && ei < len(pe_cidx) {
+            let n_pe = len(self.param_edges)
+            while ei < n_pe && ei < len(self.param_edges) && ei < len(pe_cidx) {
                 let cidx = pe_cidx[ei]
                 if cidx >= 0 && cidx < n_fns && dirty_prev[cidx] {
                     let pe = self.param_edges[ei]
@@ -1031,12 +1033,12 @@ impl FrameAnalyzer {
             iter = v_inc(iter)
         }
         if !converged {
-            var si = 0
-            while si < len(self.summaries) {
+            var si = 0; let n_s = len(self.summaries)
+            while si < n_s && si < len(self.summaries) {
                 self.summaries[si].reads_global = true
                 self.summaries[si].writes_global = true
-                var pi = 0
-                while pi < len(self.summaries[si].params) {
+                var pi = 0; let n_sp = len(self.summaries[si].params)
+                while pi < n_sp && pi < len(self.summaries[si].params) {
                     discard self.summaries[si].params[pi].reads.set_all()
                     if self.summaries[si].params[pi].is_inout {
                         discard self.summaries[si].params[pi].writes.set_all()
@@ -1047,19 +1049,23 @@ impl FrameAnalyzer {
                 si = v_inc(si)
             }
         }
-        var si = 0
-        while si < len(self.summaries) && si < len(self.fns) {
+        var si = 0; let n_s2 = len(self.summaries)
+        while si < n_s2 && si < len(self.summaries) && si < len(self.fns) {
             self.summaries[si].finalize(self.fns[si].param_tys)
             si = v_inc(si)
         }
     }
 
     /// Computes canonical interprocedural `Reads/Writes` frame summaries for every function & impl method.
-    pub pure fn compute_program_frames(arena syntax.AstArena, prog syntax.ProgramNode) List[FnFrameSummary] {
+    pub pure fn compute_program_frames(arena syntax.AstArena, prog syntax.ProgramNode) List[FnFrameSummary]
+        ensures len(prog.decls) == 0 => len(result) == 0
+    {
+        if len(prog.decls) == 0 { return [] }
         var fa = FrameAnalyzer.new()
         fa.index_program(arena, prog)
         var i = 0
-        while i < len(fa.fns) {
+        let n_fns = len(fa.fns)
+        while i < n_fns && i < len(fa.fns) {
             let meta = fa.fns[i]
             if !meta.is_opaque && !meta.is_extern && meta.has_body {
                 fa.walk_stmts(arena, i, meta.body, meta.param_names, [], 0)
@@ -1070,7 +1076,13 @@ impl FrameAnalyzer {
         fa.summaries
     }
 
-    pub pure fn find_summary(frames List[FnFrameSummary], fn_name Text) Option[FnFrameSummary] {
+    pub pure fn find_summary(frames List[FnFrameSummary], fn_name Text) Option[FnFrameSummary]
+        ensures match result {
+        Some(_) => len(frames) > 0
+        None => true
+    }
+    {
+        if len(frames) == 0 { return None }
         var i = 0
         while i < len(frames) {
             if frames[i].fn_name == fn_name {
@@ -1102,7 +1114,7 @@ impl FrameAnalyzer {
     }
 
     /// Consumer 2 (JSON Receipt): Formats all function frame summaries with canonical FNV-64 digests.
-    pub pure fn format_frames_json(frames List[FnFrameSummary]) Text {
+    pure fn format_frames_json(frames List[FnFrameSummary]) Text {
         let b = text.TextBuilder.new()
         b.push("[")
         var i = 0

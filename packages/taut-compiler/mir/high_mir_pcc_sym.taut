@@ -7,7 +7,38 @@ import taut_compiler.syntax
 impl HighMirPccExporter {
     /// Parses `src`, lowers to Pre-RC `High-MIR` via `AstLowerer` (with 4-table provenance &
     /// `MirLoopSpec` attached, BEFORE `PerceusPlanner`), and exports a Proof-Carrying Core bundle!
-    pub pure fn export_source(mod_name Text, src Text) Result[HighMirPccBundle, PccExportError] {
+    pub pure fn export_source(mod_name Text, src Text) Result[HighMirPccBundle, PccExportError]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => src.len() > 0
+    }
+    {
+        if src.len() == 0 {
+            var empty_exp = HighMirPccExporter {
+                module = MirModule.new(mod_name)
+                arena = syntax.AstArena.new()
+                prog = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+                src = ""
+                exported_fns = []
+                theorems = []
+                has_tdiv = false
+                has_narrow = false
+                has_list_ret = false
+            }
+            let b = text.TextBuilder.new()
+            empty_exp.emit_preamble_lean(b)
+            let eb = text.TextBuilder.new()
+            empty_exp.emit_preamble_lean(eb)
+            return Ok(HighMirPccBundle {
+                    lean_source = b.finish()
+                    eval_lean_source = eb.finish()
+                    theorems = []
+                    functions = []
+                    mir_module = empty_exp.module
+                    has_tdiv = false
+                    has_narrow = false
+            })
+        }
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(pe) => {
@@ -40,7 +71,8 @@ impl HighMirPccExporter {
                 })
             }
         }
-        HighMirPccExporter.export_pre_rc_module(m, parsed.arena, parsed.program, src)
+        let bundle = HighMirPccExporter.export_pre_rc_module(m, parsed.arena, parsed.program, src)?
+        Ok(bundle)
     }
 
     /// Exports an already-lowered Pre-RC `MirModule` into a standalone Lean 4 PCC bundle.
@@ -50,7 +82,12 @@ impl HighMirPccExporter {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         src Text
-    ) Result[HighMirPccBundle, PccExportError] {
+    ) Result[HighMirPccBundle, PccExportError]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => len(m.funcs) > 0
+    }
+    {
         var exp = HighMirPccExporter {
             module = m
             arena = arena
@@ -62,7 +99,23 @@ impl HighMirPccExporter {
             has_narrow = false
             has_list_ret = false
         }
-        exp.run_export()
+        if len(m.funcs) == 0 {
+            let b = text.TextBuilder.new()
+            exp.emit_preamble_lean(b)
+            let eb = text.TextBuilder.new()
+            exp.emit_preamble_lean(eb)
+            return Ok(HighMirPccBundle {
+                    lean_source = b.finish()
+                    eval_lean_source = eb.finish()
+                    theorems = []
+                    functions = []
+                    mir_module = exp.module
+                    has_tdiv = false
+                    has_narrow = false
+            })
+        }
+        let bundle = exp.run_export()?
+        Ok(bundle)
     }
 
     pure fn find_exported(self, mir_name Text) Option[PccFnExport] {

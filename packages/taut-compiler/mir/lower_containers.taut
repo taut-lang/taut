@@ -11,7 +11,12 @@ import taut_compiler.syntax
 
 impl AstLowerer {
     /// Compiles multiple `.taut` module sources into a single unified, SSA-verified `MirModule`.
-    pub pure fn lower_modules(mod_name Text, sources List[Text]) Result[MirModule, Text] {
+    pub pure fn lower_modules(mod_name Text, sources List[Text]) Result[MirModule, Text]
+        ensures match result {
+        Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
         let b = text.TextBuilder.new()
         var i = 0
         while i < len(sources) {
@@ -21,11 +26,18 @@ impl AstLowerer {
             b.push(sources[i])
             i = mir_inc(i)
         }
-        AstLowerer.lower_source(mod_name, b.finish())
+        let m = AstLowerer.lower_source(mod_name, b.finish())?
+        if m.ptr_bits == 32 {
+            return Ok(m)
+        }
+        if m.ptr_bits == 64 {
+            return Ok(m)
+        }
+        Err("invalid MIR ptr_bits")
     }
 
     /// Pre-registers built-in `Option` (`None=0, Some=1`) and `Result` (`Ok=0, Err=1`) enums.
-    pub pure fn register_builtin_enums(inout self) {
+    pure fn register_builtin_enums(inout self) {
         if self.module.find_enum("Option") < 0 {
             self.module.enums.push(MirEnumDef {
                     name = "Option"
@@ -71,11 +83,11 @@ impl AstLowerer {
     /// Lazily lowers Pure-Taut `impl Text` stdlib helper methods on demand so multi-module
     /// self-hosted programs (`loader/toml`, `loader/topo`, `driver`, etc.) compile standalone
     /// without bloating small programs that do not call them.
-    pub pure fn maybe_lower_builtin_text_helpers(inout self) Result[Bool, Text] {
+    pure fn maybe_lower_builtin_text_helpers(inout self) Result[Bool, Text] {
         self.maybe_lower_builtin_text_helpers_force(false)
     }
 
-    pub pure fn maybe_lower_builtin_text_helpers_force(inout self, force Bool) Result[Bool, Text] {
+    pure fn maybe_lower_builtin_text_helpers_force(inout self, force Bool) Result[Bool, Text] {
         if !force && !self.needs_builtin_text_helpers() {
             return Ok(false)
         }
@@ -110,7 +122,7 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn attrs_contain(attrs List[syntax.AttrNode], path Text) Bool {
+    pure fn attrs_contain(attrs List[syntax.AttrNode], path Text) Bool {
         var i = 0
         while i < len(attrs) {
             if attrs[i].path == path {
@@ -214,8 +226,8 @@ impl AstLowerer {
     }
 
     /// Registers a `type Name = Base [where ...]` (including `@distinct` nominal types with 0-byte erasure).
-    pub pure fn register_type_alias(inout self, d syntax.DeclNode) {
-        let base_ty = self.resolve_type_id(d.ret_ty)
+    pure fn register_type_alias(inout self, d syntax.DeclNode) {
+        let base_ty = self.resolve_type_id(d.ret_ty, 0)
         let erased_w = distinct_erase_word_size(if base_ty.word_len < 0 { 0 } else { base_ty.word_len })
         var has_lo = false
         var lo = 0
@@ -244,7 +256,7 @@ impl AstLowerer {
     }
 
     /// Lowers list literals `[e0, e1, ...]`, honoring `VerifiedHir` element type when present.
-    pub pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+    pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
         var elems List[MirValId] = []
         let hty = self.hint_expr_type(eid)
         var elem_name = if self.has_hir && hty.kind.tag() == MirTypeKind.MtList.tag() && !hty.elem_name.is_empty() {
@@ -254,7 +266,7 @@ impl AstLowerer {
         }
         var i = 0
         while i < len(e.args) {
-            match self.lower_expr(e.args[i]) {
+            match self.lower_expr(e.args[i], mir_inc(depth)) {
                 Ok(v) => {
                     if i == 0 {
                         let vt = self.val_type(v)
@@ -279,11 +291,8 @@ impl AstLowerer {
 
     /// Lowers `xs[idx]` (and `s[lo..hi]` / `s[lo..=hi]` range slices) for `List[T]`, `Bytes`, and `Text`,
     /// attaching `VerifiedHir` proven-in-bounds metadata (`MirProvedFlag.MpfBounds`) fail-closed.
-    pub pure fn lower_index_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
-        let base = match self.lower_expr(e.lhs) {
-            Ok(v) => v
-            Err(err) => { return Err(err) }
-        }
+    pure fn lower_index_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+        let base = self.lower_expr(e.lhs, mir_inc(depth))?
         let bty = self.val_type(base)
         // Check range slice `s[lo..hi]` / `s[lo..=hi]` parsed as `ExIndex(_, ExRange)`
         if e.rhs.is_some() && bty.kind.tag() == MirTypeKind.MtText.tag() {
@@ -292,18 +301,12 @@ impl AstLowerer {
                 let rn = self.arena.exprs[ridx]
                 if rn.kind.tag() == syntax.ExprKind.ExRange.tag() {
                     let lo_v = if rn.lhs.is_some() {
-                        match self.lower_expr(rn.lhs) {
-                            Ok(v) => v
-                            Err(err) => { return Err(err) }
-                        }
+                        self.lower_expr(rn.lhs, mir_inc(depth))?
                     } else {
                         self.emit_const_int(0)
                     }
                     var hi_v = if rn.rhs.is_some() {
-                        match self.lower_expr(rn.rhs) {
-                            Ok(v) => v
-                            Err(err) => { return Err(err) }
-                        }
+                        self.lower_expr(rn.rhs, mir_inc(depth))?
                     } else {
                         self.lower_len_builtin(base)
                     }
@@ -326,10 +329,7 @@ impl AstLowerer {
                 }
             }
         }
-        let idx = match self.lower_expr(e.rhs) {
-            Ok(v) => v
-            Err(err) => { return Err(err) }
-        }
+        let idx = self.lower_expr(e.rhs, mir_inc(depth))?
         match self.try_lower_span_index(eid, base, idx)? { Some(v) => { return Ok(v) }, None => {} }
         if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
             let dst = self.fresh_val(MirType.uint8())
@@ -350,7 +350,7 @@ impl AstLowerer {
             return Ok(dst)
         }
         let ety = if !bty.elem_name.is_empty() {
-            self.resolve_type_name(bty.elem_name)
+            self.resolve_type_name(bty.elem_name, 0)
         } else {
             MirType.int64()
         }
@@ -364,17 +364,11 @@ impl AstLowerer {
     }
 
     /// Lowers open-start `s[..hi]` / `s[..=hi]` / `s[..]` slices on `Text`.
-    pub pure fn lower_slice_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
-        let base = match self.lower_expr(e.lhs) {
-            Ok(v) => v
-            Err(err) => { return Err(err) }
-        }
+    pure fn lower_slice_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+        let base = self.lower_expr(e.lhs, mir_inc(depth))?
         let lo_v = self.emit_const_int(0)
         var hi_v = if e.rhs.is_some() {
-            match self.lower_expr(e.rhs) {
-                Ok(v) => v
-                Err(err) => { return Err(err) }
-            }
+            self.lower_expr(e.rhs, mir_inc(depth))?
         } else {
             self.lower_len_builtin(base)
         }
@@ -397,14 +391,11 @@ impl AstLowerer {
     }
 
     /// Lowers `opt ?? fallback` null-coalescing on `Option[T]`.
-    pub pure fn lower_coalesce_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
-        let lhs = match self.lower_expr(e.lhs) {
-            Ok(v) => v
-            Err(err) => { return Err(err) }
-        }
+    pure fn lower_coalesce_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+        let lhs = self.lower_expr(e.lhs, mir_inc(depth))?
         let sty = self.val_type(lhs)
         let pay_ty = if !sty.elem_name.is_empty() {
-            self.resolve_type_name(sty.elem_name)
+            self.resolve_type_name(sty.elem_name, 0)
         } else {
             MirType.int64()
         }
@@ -433,10 +424,7 @@ impl AstLowerer {
         let some_end = self.cur_bb
 
         self.cur_bb = none_bb
-        let rv = match self.lower_expr(e.rhs) {
-            Ok(v) => v
-            Err(err) => { return Err(err) }
-        }
+        let rv = self.lower_expr(e.rhs, mir_inc(depth))?
         let none_live = !self.cur_block_terminated()
         let none_end = self.cur_bb
 
@@ -462,7 +450,7 @@ impl AstLowerer {
     }
 
     /// Lowers free-function `len(xs)` for `List`, `Bytes`, and `Text`.
-    pub pure fn lower_len_builtin(inout self, av MirValId) MirValId {
+    pure fn lower_len_builtin(inout self, av MirValId) MirValId {
         let aty = self.val_type(av)
         let op = match aty.kind {
             MirTypeKind.MtBytes => MirOpKind.OpBytesLen
@@ -481,7 +469,7 @@ impl AstLowerer {
 
     /// Handles built-in static constructors (`List.new`, `Bytes.new`, `@distinct T.from`/`try_from`, `@ffi.repr E.from_tag`).
     /// Returns `Ok(MirValId.none())` when the static call is not a built-in so regular dispatch proceeds.
-    pub pure fn try_lower_builtin_static(
+    pure fn try_lower_builtin_static(
         inout self,
         type_name Text,
         method_name Text,
@@ -772,7 +760,7 @@ impl AstLowerer {
 
     /// Handles built-in instance methods (`List`/`Bytes`/`Text`, `@distinct .raw()`, `@ffi.repr .tag()`, `wrapping_*`).
     /// Returns `Ok(MirValId.none())` when the method should dispatch to a user `impl` method.
-    pub pure fn try_lower_builtin_method(
+    pure fn try_lower_builtin_method(
         inout self,
         recv MirValId,
         method_name Text,
@@ -876,7 +864,7 @@ impl AstLowerer {
                 return Ok(self.emit_const_unit())
             }
             if method_name == "pop" && len(arg_vals) == 0 {
-                let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name) } else { MirType.int64() }
+                let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
                 let dst = self.fresh_val(ety)
                 var ins = MirInst.make_guarded(dst, MirOpKind.OpListPop, ety, cow_guard)
                 ins.a0 = recv
@@ -1293,7 +1281,7 @@ impl AstLowerer {
         Ok(MirValId.none())
     }
 
-    pub pure fn attrs_has_derive(self, attrs List[syntax.AttrNode], derive_name Text) Bool {
+    pure fn attrs_has_derive(self, attrs List[syntax.AttrNode], derive_name Text) Bool {
         var i = 0
         while i < len(attrs) {
             if attrs[i].path == "derive" {
@@ -1317,7 +1305,7 @@ impl AstLowerer {
         false
     }
 
-    pub pure fn emit_const_binding(inout self, cb ConstBinding) MirValId {
+    pure fn emit_const_binding(inout self, cb ConstBinding) MirValId {
         if cb.is_embed_blob {
             return self.emit_embed_span_value(cb)
         }
@@ -1333,7 +1321,7 @@ impl AstLowerer {
         self.emit_const_int_typed(cb.val, cb.ty)
     }
 
-    pub pure fn emit_const_str(inout self, s Text) MirValId {
+    pure fn emit_const_str(inout self, s Text) MirValId {
         let sidx = self.module.intern_string(s)
         let dst = self.fresh_val(MirType.text_ty())
         var ins = MirInst.make(dst, MirOpKind.OpConstStr, MirType.text_ty())
@@ -1344,7 +1332,7 @@ impl AstLowerer {
     }
 
     /// Synthesizes `Enum__name(self Enum) Text` for `@derive(EnumName)` / `@derive(Name)` enums.
-    pub pure fn emit_enum_name_fn(inout self, ed MirEnumDef) {
+    pure fn emit_enum_name_fn(inout self, ed MirEnumDef) {
         let full_name = ed.name ++ "__name"
         let fidx = self.module.find_func(full_name)
         if fidx < 0 || fidx >= len(self.module.funcs) {

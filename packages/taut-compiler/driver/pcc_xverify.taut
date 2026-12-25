@@ -75,7 +75,10 @@ impl PccMutationAuditor {
 
     /// Generates single-point mutants strictly inside `fn_name`'s body (never touching contracts!)
     /// by delegating to the unified AST-span slicer (`SpecAstSlicer.generate_ast_mutants`).
-    pub pure fn generate_mutants(src Text, fn_name Text) List[(Text, Text, Text)] {
+    pub pure fn generate_mutants(src Text, fn_name Text) List[(Text, Text, Text)]
+        ensures src.len() == 0 => len(result) == 0
+    {
+        if src.len() == 0 { return [] }
         let ast_muts = SpecAstSlicer.generate_ast_mutants(src, fn_name)
         var out List[(Text, Text, Text)] = []
         var i = 0
@@ -87,10 +90,14 @@ impl PccMutationAuditor {
         out
     }
 
-    pub pure fn count_ifs(s Text) Int {
+    pub pure fn count_ifs(s Text) Int
+        ensures result >= 0
+    {
         var c = 0
         var i = 0
-        while i + 3 <= s.len() {
+        while i + 3 <= s.len()
+            invariant c >= 0 && i >= 0
+        {
             if s[i..i + 3] == "if " {
                 c = d_inc(c)
             }
@@ -953,7 +960,7 @@ impl PccCexTestSynth {
 
     /// Type-aware `@test` synthesizer using `MirVar -> SrcVar` source variable projection,
     /// suffixed narrow integer literals (`200u8`), and original source variable names in the call.
-    pub pure fn synthesize_cex_test_typed(
+    pure fn synthesize_cex_test_typed(
         prov mir.MirHighProvenance,
         fn_name Text,
         param_tys List[mir.MirType],

@@ -114,7 +114,7 @@ pure fn unpack_cmp_zero_pair_expr(arena syntax.AstArena, eid syntax.ExprId) Opti
 
 impl L0Verifier {
     /// Returns `true` iff `eid` statically has generic type parameter `tp_name` (including trait methods returning `Self`).
-    pub pure fn expr_has_tparam_ty(
+    pure fn expr_has_tparam_ty(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -367,7 +367,7 @@ impl L0Verifier {
     }
 
     /// Runs `verify_ensures_on_branch_stmts` with `cond` pushed onto `assumed_preds` for the then-branch.
-    pub pure fn verify_ensures_with_cond_assumed(
+    pure fn verify_ensures_with_cond_assumed(
         inout self,
         arena syntax.AstArena,
         ecid syntax.ExprId,
@@ -386,7 +386,7 @@ impl L0Verifier {
 
     /// Universal caller-side `@verify.law` checker: matches ANY `@verify.law` declared on ANY trait
     /// (or transitive supertrait) of any active generic type parameter `T` — ZERO hardcoded trait names!
-    pub pure fn verify_via_trait_laws(
+    pure fn verify_via_trait_laws(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -413,7 +413,8 @@ impl L0Verifier {
             }
         }
         var tpi = 0
-        while tpi < len(self.active_tparam_names) && tpi < len(self.active_tparam_bounds) {
+        let n_tp = len(self.active_tparam_names)
+        while tpi < n_tp && tpi < len(self.active_tparam_names) && tpi < len(self.active_tparam_bounds) {
             let tp_nm = self.active_tparam_names[tpi]
             let tp_bounds = self.active_tparam_bounds[tpi]
             let laws = self.trait_state.registry.collect_effective_laws_for_bounds(tp_bounds)

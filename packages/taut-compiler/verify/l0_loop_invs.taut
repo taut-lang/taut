@@ -9,7 +9,7 @@ import taut_compiler.syntax
 /// Verifies from AST body (ZERO name trust, unshadowed, non-opaque, pure) that `call_eid`
 /// Precomputes names of all unique, non-opaque pure 1-arg functions whose AST body is proved
 /// to compute `p0 + 1` for every `0 <= p0 < VERIFY_MAX_CONTAINER_LEN` (0 function-name trust!).
-pub pure fn precompute_verified_unit_inc_fns(arena syntax.AstArena) List[Text] {
+pure fn precompute_verified_unit_inc_fns(arena syntax.AstArena) List[Text] {
     var name_cnt = StrIndex.with_capacity(len(arena.decls))
     var cand_idxs List[Int] = []
     var di = 0
@@ -359,7 +359,7 @@ impl L0Verifier {
     /// Soundly applies Hoare-logic loop invariants (`st.invariants`), countdown `lt_len` preservation,
     /// and `D-20` counting-loop `len(arr) == ctr` invariants onto `loop_env` (and returns any
     /// counting-loop `(arr, limit_key)` pairs proved to hold at normal loop exit!).
-    pub pure fn apply_while_invariants_and_counting(
+    pure fn apply_while_invariants_and_counting(
         inout self,
         arena syntax.AstArena,
         st syntax.StmtNode,
@@ -484,59 +484,13 @@ impl L0Verifier {
             ii = v_inc(ii)
         }
 
-        // 3. `D-20` counting-loop push-length synthesis:
-        //    `var xs = []` (len == 0), `var i = 0`, `while i < limit { ... xs.push(...); i += 1 | step_inc(i) }`
-        //    proves `eq_len(i, xs)` inside loop AND `eq_len(limit, xs)` at normal loop exit!
-        var exit_eqs List[(Text, Text)] = []
-        match arena_get_expr(arena, st.expr) {
-            Some(ce) => {
-                if ce.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                    && ce.bin_op.tag() == syntax.BinOpKind.BinLt.tag() {
-                    match extract_ident_or_raw_in_env(arena, ce.lhs, entry_env) {
-                        Some(ctr) => {
-                            let ctr_eiv = entry_env.get(ctr)
-                            if ctr_eiv.is_point() && ctr_eiv.lo == 0 {
-                                match extract_ident_or_raw_in_env(arena, ce.rhs, entry_env) {
-                                    Some(lim_key) => {
-                                        let lim_iv = entry_env.get(lim_key)
-                                        if !lim_iv.empty && lim_iv.lo >= 0
-                                            && !list_has_text(body_writes, key_root_ident(lim_key))
-                                            && !body_eff.may_mutate(key_root_ident(lim_key)) {
-                                            var wi = 0
-                                            while wi < len(body_writes) {
-                                                let cand_arr = body_writes[wi]
-                                                if cand_arr != ctr {
-                                                    let alen_e = entry_env.get_len(cand_arr)
-                                                    if alen_e.is_point() && alen_e.lo == 0 {
-                                                        let (ok_c, pcnt, icnt) = analyze_counting_loop_body(
-                                                            arena, st.body, ctr, cand_arr, self.active_var_names, self.unit_inc_fns, self.frame_index, self.non_inout_fns, self.has_inout_fns
-                                                        )
-                                                        if ok_c && pcnt == 1 && icnt == 1 {
-                                                            loop_env.add_eq_len(ctr, cand_arr)
-                                                            exit_eqs.push((lim_key, cand_arr))
-                                                        }
-                                                    }
-                                                }
-                                                wi = v_inc(wi)
-                                            }
-                                        }
-                                    }
-                                    None => {}
-                                }
-                            }
-                        }
-                        None => {}
-                    }
-                }
-            }
-            None => {}
-        }
-        exit_eqs
+        // 3. `D-20` + `D-20b` counting-loop & bounded-filter-push length synthesis
+        self.synthesize_counting_and_filter_push_loops(arena, st, entry_env, loop_env, body_writes, body_eff)
     }
 
     /// Checks whether a public `inout self` method explicitly declares `ensures self.<field>.len() == old(self.<field>.len())`
     /// (verified in its own body!), returning the list of preserved field names.
-    pub pure fn collect_ensured_preserved_len_fields(
+    pure fn collect_ensured_preserved_len_fields(
         self,
         arena syntax.AstArena,
         owner_tn Text,
@@ -602,7 +556,7 @@ impl L0Verifier {
 
     /// Collects fields `f` guaranteed by a verified callee's `ensures self.<f>.len() == old(self.<f>.len()) + 1`
     /// (with zero unsatisfied `requires`), paired with whether `ensures result.raw() == old(self.<f>.len())` also holds.
-    pub pure fn collect_ensured_inc_len_fields(
+    pure fn collect_ensured_inc_len_fields(
         self,
         arena syntax.AstArena,
         owner_tn Text,
@@ -675,7 +629,7 @@ impl L0Verifier {
     /// Applies an `inout self` method frame while preserving ONLY container field lengths explicitly
     /// guaranteed by the callee's verified `ensures self.<field>.len() == old(self.<field>.len())`
     /// or `ensures self.<field>.len() == old(self.<field>.len()) + 1`!
-    pub pure fn apply_method_self_frame_with_ensured_lens(
+    pure fn apply_method_self_frame_with_ensured_lens(
         self,
         arena syntax.AstArena,
         call_eid syntax.ExprId,
@@ -691,7 +645,11 @@ impl L0Verifier {
             self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
             return
         }
-        let pres = if is_public { self.collect_ensured_preserved_len_fields(arena, owner_tn, method_name, types) } else { [] }
+        let pres = if is_public || pf.writes.is_all || pf.pub_boundary_writes.is_all {
+            self.collect_ensured_preserved_len_fields(arena, owner_tn, method_name, types)
+        } else {
+            []
+        }
         let incs = self.collect_ensured_inc_len_fields(arena, owner_tn, method_name, types)
         if len(pres) == 0 && len(incs) == 0 {
             self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
@@ -801,7 +759,7 @@ impl L0Verifier {
     }
 
     /// Seeds unoverridden nominal `type` names into `env.ext.nominal_from_types` on function entry.
-    pub pure fn seed_nominal_from_types(self, types TypeTable, inout env L0Env) {
+    pure fn seed_nominal_from_types(self, types TypeTable, inout env L0Env) {
         var i = 0
         while i < len(types.distincts) {
             let tn = types.distincts[i].name
@@ -813,8 +771,8 @@ impl L0Verifier {
         }
     }
 
-    /// Applies proved counting-loop `eq_len(limit, arr)` facts at normal (break-free) loop exit.
-    pub pure fn apply_counting_exit_eqs(inout post_env L0Env, count_eqs List[(Text, Text)], has_ast_brk Bool) {
+    /// Applies proved counting-loop & bounded-filter-push length facts at normal (break-free) loop exit.
+    pure fn apply_counting_exit_eqs(inout post_env L0Env, count_eqs List[(Text, Text)], has_ast_brk Bool) {
         if has_ast_brk {
             return
         }
@@ -822,11 +780,30 @@ impl L0Verifier {
         while i < len(count_eqs) {
             let lim_k = count_eqs[i].0
             let arr_k = count_eqs[i].1
-            post_env.add_eq_len(lim_k, arr_k)
-            let both = post_env.get(lim_k).intersect(post_env.get_len(arr_k))
-            if !both.empty {
-                post_env.set(lim_k, both)
-                post_env.set_len(arr_k, both)
+            if lim_k.starts_with("#len_eq:") && lim_k.len() > 8 {
+                let src_a = lim_k[8..lim_k.len()]
+                discard refine_len_eq_ne_pair(arr_k, src_a, syntax.BinOpKind.BinEq.tag(), post_env)
+            } else if lim_k.starts_with("#len_le:") && lim_k.len() > 8 {
+                let src_a = lim_k[8..lim_k.len()]
+                post_env.add_local_rel_le("#len:" ++ arr_k, "#len:" ++ src_a, 0)
+                let sl = post_env.get_len(src_a)
+                if !sl.empty && sl.hi < MAX_ALLOC_LEN {
+                    post_env.set_len(arr_k, post_env.get_len(arr_k).refine_le(sl.hi))
+                }
+            } else if lim_k.starts_with("#var_le:") && lim_k.len() > 8 {
+                let lv_name = lim_k[8..lim_k.len()]
+                post_env.add_local_rel_le("#len:" ++ arr_k, lv_name, 0)
+                let lv = post_env.get(lv_name)
+                if !lv.empty && lv.hi < MAX_ALLOC_LEN {
+                    post_env.set_len(arr_k, post_env.get_len(arr_k).refine_le(lv.hi))
+                }
+            } else {
+                post_env.add_eq_len(lim_k, arr_k)
+                let both = post_env.get(lim_k).intersect(post_env.get_len(arr_k))
+                if !both.empty {
+                    post_env.set(lim_k, both)
+                    post_env.set_len(arr_k, both)
+                }
             }
             i = v_inc(i)
         }
@@ -834,7 +811,7 @@ impl L0Verifier {
 
     /// Re-assumes verified record `where` invariants on every `inout` record argument of a method call
     /// (both instance methods and static methods like `DepIndVerifier.build_recursor(kernel, ...)`).
-    pub pure fn mark_method_call_inout_wheres(
+    pure fn mark_method_call_inout_wheres(
         self,
         arena syntax.AstArena,
         owner_tn Text,
@@ -889,7 +866,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn mark_callee_where_preserved(
+    pure fn mark_callee_where_preserved(
         self,
         arena syntax.AstArena,
         types TypeTable,
@@ -919,7 +896,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn invalidate_single_arg(self, arena syntax.AstArena, arg_eid syntax.ExprId, inout env L0Env) {
+    pure fn invalidate_single_arg(self, arena syntax.AstArena, arg_eid syntax.ExprId, inout env L0Env) {
         match expr_arr_key_in_env(arena, arg_eid, env) {
             Some(key) => {
                 if key == key_root_ident(key) {
@@ -937,7 +914,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn invalidate_all_call_args(self, arena syntax.AstArena, args List[syntax.ExprId], inout env L0Env) {
+    pure fn invalidate_all_call_args(self, arena syntax.AstArena, args List[syntax.ExprId], inout env L0Env) {
         var i = 0
         while i < len(args) {
             self.invalidate_single_arg(arena, args[i], env)
@@ -947,7 +924,7 @@ impl L0Verifier {
 
     /// Soundly propagates `rel_le`, `sym_lin`, and `lt_len`/`le_len` through `let x = if C { E1 } else { E2 }`
     /// (dead-branch elimination + 2-branch relational intersection across nested `if`/`else if`/`else`).
-    pub pure fn seed_if_binding_rels(
+    pure fn seed_if_binding_rels(
         self,
         arena syntax.AstArena,
         name Text,
@@ -970,7 +947,8 @@ impl L0Verifier {
                         env.add_rel_le(name, src_v, 0)
                         env.add_rel_le(src_v, name, 0)
                         var li = 0
-                        while li < len(env.lt_len) {
+                        let n_lt = len(env.lt_len)
+                        while li < n_lt && li < len(env.lt_len) {
                             if env.lt_len[li].idx_var == src_v {
                                 let av = env.lt_len[li].arr_var
                                 env.add_lt_len(name, av)
@@ -978,7 +956,8 @@ impl L0Verifier {
                             li = v_inc(li)
                         }
                         var lj = 0
-                        while lj < len(env.le_len) {
+                        let n_le = len(env.le_len)
+                        while lj < n_le && lj < len(env.le_len) {
                             if env.le_len[lj].idx_var == src_v {
                                 let av = env.le_len[lj].arr_var
                                 env.add_le_len(name, av)
@@ -1042,7 +1021,7 @@ impl L0Verifier {
     ///   - For checked or proved-non-overflowing `wrapping { a + b }`, `b >= 0` implies `a <= dst`
     ///     and `a >= 0` implies `b <= dst` (handles `hdr_bytes + count * elem_bytes`, `decl.num_params + num_indices`,
     ///     and `let idx = wrapping { i + j }`!).
-    pub pure fn seed_nonneg_add_rels(
+    pure fn seed_nonneg_add_rels(
         inout self,
         arena syntax.AstArena,
         name Text,
@@ -1129,7 +1108,7 @@ impl L0Verifier {
     /// Checks symbolic `sym_len_lin` & `eq_len` + `local_rel_le` bounds (`0 <= idx < len(arr)`):
     ///   1. `idx_lin + 1 <= len_lin` via `sym_len_lin` (handles `res = list_filled(la + lb, 0); idx = i + j`)
     ///   2. `idx <= lim - 1` via `best_local_or_rel_le` where `eq_len(lim, arr)` holds (handles `rargs[rpi]`)!
-    pub pure fn index_proved_via_sym_len_lin(
+    pure fn index_proved_via_sym_len_lin(
         self,
         arena syntax.AstArena,
         idx_eid syntax.ExprId,
@@ -1285,7 +1264,7 @@ impl AgTypeOblig {
     pub pure fn has_any(self) Bool { self.has_bounds || self.need_nonzero || self.where_expr.is_some() }
 }
 
-pub pure fn ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] {
+pure fn ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] {
     if head == "Int8" { return Some(Interval.range(-128, 127)) }
     if head == "UInt8" || head == "Byte" { return Some(Interval.range(0, 255)) }
     if head == "Int16" { return Some(Interval.range(-32768, 32767)) }
@@ -1315,7 +1294,7 @@ pure fn ag_apply_refinement_head(head Text, base AgTypeOblig) AgTypeOblig {
     out
 }
 
-pub pure fn ag_oblig_for_ast_type(
+pure fn ag_oblig_for_ast_type(
     arena syntax.AstArena,
     tid syntax.TypeId,
     types TypeTable,
@@ -1335,7 +1314,7 @@ pub pure fn ag_oblig_for_ast_type(
     ag_oblig_for_name_elem(arena, tn.name, "", types, ptr_bits, depth)
 }
 
-pub pure fn ag_oblig_for_name_elem(
+pure fn ag_oblig_for_name_elem(
     arena syntax.AstArena,
     head Text,
     elem Text,
@@ -1384,7 +1363,7 @@ pub pure fn ag_oblig_for_name_elem(
     AgTypeOblig.none()
 }
 
-pub pure fn expr_is_nonneg_u64_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_nonneg_u64_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExInt.tag() && !en.text.starts_with("-")
             && (en.text.ends_with("u64") || en.text.ends_with("usize"))
@@ -1392,7 +1371,7 @@ pub pure fn expr_is_nonneg_u64_lit(arena syntax.AstArena, eid syntax.ExprId) Boo
     }
 }
 
-pub pure fn ag_expr_collect_callees(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
+pure fn ag_expr_collect_callees(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
     if depth > 14 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
     if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
@@ -1423,7 +1402,7 @@ pub pure fn ag_expr_collect_callees(arena syntax.AstArena, eid syntax.ExprId, in
     }
 }
 
-pub pure fn ag_stmts_collect_callees(
+pure fn ag_stmts_collect_callees(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     inout out List[Text],

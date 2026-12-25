@@ -80,7 +80,15 @@ pub record HighMirPccBundle {
 }
 
 impl HighMirPccBundle {
-    pub pure fn find_theorem(self, thm_name Text) Option[PccTheoremMeta] {
+    pub pure fn find_theorem(self, thm_name Text) Option[PccTheoremMeta]
+        ensures match result {
+        Some(_) => len(self.theorems) > 0
+        None => true
+    }
+    {
+        if len(self.theorems) == 0 {
+            return None
+        }
         var i = 0
         while i < len(self.theorems) {
             if self.theorems[i].thm_name == thm_name {
@@ -91,7 +99,15 @@ impl HighMirPccBundle {
         None
     }
 
-    pub pure fn find_fn_export(self, fn_name Text) Option[PccFnExport] {
+    pub pure fn find_fn_export(self, fn_name Text) Option[PccFnExport]
+        ensures match result {
+        Some(_) => len(self.functions) > 0
+        None => true
+    }
+    {
+        if len(self.functions) == 0 {
+            return None
+        }
         var i = 0
         while i < len(self.functions) {
             if self.functions[i].fn_name == fn_name {
@@ -315,19 +331,17 @@ pure fn pcc_classify_clause_kw(src Text, arena syntax.AstArena, cid syntax.ExprI
     }
     var p = st
     while p > 0 {
-        let prev = p - 1
-        let ch = src.byte_at(prev)
+        let ch = src.byte_at(p - 1)
         if ch.match(b' ' | b'\t' | b'\n' | b'\r' | b'(') {
-            p = prev
+            p = p - 1
         } else {
             break
         }
     }
     let word_end = p
     while p > 0 {
-        let prev = p - 1
-        if pcc_is_ascii_ident_byte(src.byte_at(prev)) {
-            p = prev
+        if pcc_is_ascii_ident_byte(src.byte_at(p - 1)) {
+            p = p - 1
         } else {
             break
         }

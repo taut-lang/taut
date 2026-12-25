@@ -16,7 +16,8 @@ impl ComptimeEvaluator {
         inout self,
         raw_bound Text,
         inout env CtEnv,
-        sp syntax.Span
+        sp syntax.Span,
+        depth Int
     ) Result[Text, ComptimeError] {
         if raw_bound.is_empty() || (!raw_bound.contains("unquote_ident(") && !raw_bound.contains("unquote_path(")) {
             return Ok(raw_bound)
@@ -41,7 +42,7 @@ impl ComptimeEvaluator {
             if len(imported) == 1 {
                 match self.ctx.get_decl(imported[0]) {
                     Some(ad) => {
-                        let inst_tid = self.instantiate_type(ad.ret_ty, env, 0)?
+                        let inst_tid = self.instantiate_type(ad.ret_ty, env, ct_step_inc(depth))?
                         b.push(self.ctx.type_to_str(inst_tid))
                     }
                     None => { b.push(seg) }
@@ -99,7 +100,7 @@ impl ComptimeEvaluator {
 
     /// Instantiates generic declaration parameters (`impl[comptime for tp in info.type_params { unquote_ident(tp) Eq }]`),
     /// returning `(expanded_type_params, expanded_type_param_bounds)`.
-    pub pure fn instantiate_type_params(
+    pure fn instantiate_type_params(
         inout self,
         tps List[Text],
         bounds List[Text],
@@ -129,11 +130,11 @@ impl ComptimeEvaluator {
                                     continue
                                 }
                             }
-                            let items = self.eval_iter_list(fs.expr, env, fs.span)?
+                            let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
                             var k = 0
                             while k < len(items) {
                                 env.push_scope()
-                                self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k])
+                                self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k], ct_step_inc(depth))
                                 let (itps, ibnds) = self.extract_type_params_from_stmts(fs.body, env, ct_step_inc(depth))?
                                 env.pop_scope()
                                 var ti = 0
@@ -158,8 +159,8 @@ impl ComptimeEvaluator {
                     None => {}
                 }
             } else {
-                let resolved_tp = self.resolve_unquote_name(tp, env, sp)?
-                let resolved_bnd = self.resolve_bound_text(bnd, env, sp)?
+                let resolved_tp = self.resolve_unquote_name(tp, env, sp, ct_step_inc(depth))?
+                let resolved_bnd = self.resolve_bound_text(bnd, env, sp, ct_step_inc(depth))?
                 out_tps.push(resolved_tp)
                 out_bnds.push(resolved_bnd)
             }
@@ -208,12 +209,15 @@ impl ComptimeEvaluator {
     }
 
     /// Instantiates generic type arguments (`Target[comptime for tp in info.type_params { unquote_ident(tp) }]`).
-    pub pure fn instantiate_type_args_list(
+    pure fn instantiate_type_args_list(
         inout self,
         args List[syntax.TypeId],
         inout env CtEnv,
         depth Int
     ) Result[List[syntax.TypeId], ComptimeError] {
+        if depth > MAX_EVAL_DEPTH {
+            return Err(ComptimeError.budget_exceeded("quote type-arg instantiation depth exceeded", syntax.Span.zero()))
+        }
         var out List[syntax.TypeId] = []
         var i = 0
         while i < len(args) {
@@ -231,11 +235,11 @@ impl ComptimeEvaluator {
                                             continue
                                         }
                                     }
-                                    let items = self.eval_iter_list(fs.expr, env, fs.span)?
+                                    let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
                                     var k = 0
                                     while k < len(items) {
                                         env.push_scope()
-                                        self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k])
+                                        self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k], ct_step_inc(depth))
                                         let sub = self.extract_type_args_from_stmts(fs.body, env, ct_step_inc(depth))?
                                         env.pop_scope()
                                         var si = 0
@@ -271,7 +275,7 @@ impl ComptimeEvaluator {
 
     /// Instantiates structured `GenericArgNode` lists (expanding `GaComptimeSplice` and instantiating
     /// both `ty` and `const_expr` in sync with `instantiate_type_args_list`).
-    pub pure fn instantiate_generic_args_list(
+    pure fn instantiate_generic_args_list(
         inout self,
         gargs List[syntax.GenericArgNode],
         inout env CtEnv,
@@ -287,11 +291,11 @@ impl ComptimeEvaluator {
                         if ce.text == "comptime_for_type_args" && len(ce.stmts) == 1 {
                             match self.ctx.get_stmt(ce.stmts[0]) {
                                 Some(fs) => {
-                                    let items = self.eval_iter_list(fs.expr, env, fs.span)?
+                                    let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
                                     var k = 0
                                     while k < len(items) {
                                         env.push_scope()
-                                        self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k])
+                                        self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k], ct_step_inc(depth))
                                         let sub = self.extract_type_args_from_stmts(fs.body, env, ct_step_inc(depth))?
                                         env.pop_scope()
                                         var si = 0
@@ -355,7 +359,7 @@ impl ComptimeEvaluator {
     /// Expands the body of a `comptime for`/`comptime if`/`comptime match` inside `match { ... }`,
     /// supporting BOTH direct match-arm syntax (`__match_arms_splice` with nested `comptime` arms!)
     /// AND procedural statement blocks evaluating to `CvQuoteMatchArms` (`quote match_arms { ... }`).
-    pub pure fn expand_match_arm_splice_stmts(
+    pure fn expand_match_arm_splice_stmts(
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
@@ -385,7 +389,7 @@ impl ComptimeEvaluator {
                 None => {}
             }
         }
-        let bf = self.eval_stmts(stmts, env)
+        let bf = self.eval_stmts(stmts, env, ct_step_inc(depth))
         if !bf.is_normal() {
             return Err(bf.err)
         }
@@ -426,8 +430,13 @@ impl ComptimeEvaluator {
         }
         var alias_cand = leaf
         var collides = self.alias_collides_in_target(alias_cand)
+        let max_salt = ct_step_inc(
+            ct_step_inc(len(self.active_macro_avoid))
+            + ct_step_inc(len(self.quote_target_imports))
+            + len(self.quote_injected_imports)
+        )
         var salt = 0
-        while collides {
+        while collides && salt < max_salt {
             salt = ct_step_inc(salt)
             alias_cand = "__hyg_imp_" ++ leaf ++ "_" ++ text.from_int(salt)
             collides = self.alias_collides_in_target(alias_cand)
@@ -501,7 +510,7 @@ impl ComptimeEvaluator {
     /// Rewrites definition-site package aliases and bare `pub` references inside a cross-package
     /// `quote items` template BEFORE `unquote(...)` instantiation, ensuring zero collision with
     /// call-site import aliases and zero leakage into call-site types!
-    pub pure fn rewrite_def_site_imports_in_decl(
+    pure fn rewrite_def_site_imports_in_decl(
         inout self,
         did syntax.DeclId,
         depth Int
@@ -838,15 +847,15 @@ impl ComptimeEvaluator {
 
     /// Instantiates a single declaration (expanding generic headers `[comptime for ...]`,
     /// `trait_ty`, `ret_ty`, params, fields, variants, contracts, methods, body, and attrs).
-    pub pure fn instantiate_single_decl(
+    pure fn instantiate_single_decl(
         inout self,
         did syntax.DeclId,
         d syntax.DeclNode,
         inout env CtEnv,
         depth Int
     ) Result[syntax.DeclId, ComptimeError] {
-        var nname = self.resolve_unquote_name(d.name, env, d.span)?
-        var ntgt = self.resolve_unquote_name(d.target_name, env, d.span)?
+        var nname = self.resolve_unquote_name(d.name, env, d.span, ct_step_inc(depth))?
+        var ntgt = self.resolve_unquote_name(d.target_name, env, d.span, ct_step_inc(depth))?
         let (ntps, ntbnds) = self.instantiate_type_params(
             d.type_params,
             d.type_param_bounds,
@@ -1001,7 +1010,7 @@ impl ComptimeEvaluator {
             var gpi = 0
             while gpi < len(d.generic_params) {
                 let gp = d.generic_params[gpi]
-                let gname = self.resolve_unquote_name(gp.name, env, gp.span)?
+                let gname = self.resolve_unquote_name(gp.name, env, gp.span, ct_step_inc(depth))?
                 let gcty = if gp.const_ty.is_some() {
                     self.instantiate_type(gp.const_ty, env, ct_step_inc(depth))?
                 } else {
@@ -1066,7 +1075,7 @@ pub record TopMacroExpandOut {
 }
 
 /// Concatenates `prefix` ahead of `body` without mutating either slice during iteration.
-pub pure fn prepend_decls(prefix List[syntax.DeclId], body List[syntax.DeclId]) List[syntax.DeclId] {
+pure fn prepend_decls(prefix List[syntax.DeclId], body List[syntax.DeclId]) List[syntax.DeclId] {
     if len(prefix) == 0 {
         return body
     }
@@ -1089,7 +1098,7 @@ impl ComptimeContext {
     /// introduced hygienically by `quote items`, records them in `target_mod.imports`, and appends
     /// the new `DkImport` declaration IDs into `out_imp_decls` (without mutating `target_mod.decls`
     /// mid-iteration!).
-    pub pure fn apply_injected_quote_imports(
+    pure fn apply_injected_quote_imports(
         inout self,
         inout target_mod ExpandedModule,
         injected List[ImportBinding],
@@ -1154,7 +1163,7 @@ impl ComptimeContext {
     ///   2. Fresh `HygieneId` + caller-module `avoid_names` (preventing macro-local capture!),
     ///   3. Active file scope switched to the `@derive_impl`'s defining module (so private helpers & imports resolve!),
     ///   4. Definition-site import hygiene for cross-package `quote items`.
-    pub pure fn invoke_derive_impl_hygienic(
+    pure fn invoke_derive_impl_hygienic(
         inout self,
         inout target_mod ExpandedModule,
         inout out_imp_decls List[syntax.DeclId],

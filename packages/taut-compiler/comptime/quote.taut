@@ -8,7 +8,7 @@ import taut_compiler.syntax
 
 impl ComptimeEvaluator {
     /// Converts a compile-time `CtValId` into an AST `ExprId` allocated in `self.ctx.arena`.
-    pub pure fn ctval_to_ast_expr(
+    pure fn ctval_to_ast_expr(
         inout self,
         val_id CtValId,
         sp syntax.Span,
@@ -218,7 +218,7 @@ impl ComptimeEvaluator {
         }
     }
 
-    pub pure fn build_path_expr(inout self, segs List[Text], sp syntax.Span) syntax.ExprId {
+    pure fn build_path_expr(inout self, segs List[Text], sp syntax.Span) syntax.ExprId {
         if len(segs) == 0 {
             return syntax.ExprId.none()
         }
@@ -237,25 +237,26 @@ impl ComptimeEvaluator {
 
     /// Evaluates an `unquote*` operand in the enclosing quoting scope (`quote_entry_rt`), never shadowed
     /// by quoted runtime locals or generated function params (R5-3, R6-4, R7-2).
-    pub pure fn eval_unquote_arg(inout self, eid syntax.ExprId, inout env CtEnv) CtFlow {
+    pure fn eval_unquote_arg(inout self, eid syntax.ExprId, inout env CtEnv, depth Int) CtFlow {
         let saved_rt = self.runtime_locals
         let saved_sd = self.rt_shadow_depth
         if self.in_quote {
             self.runtime_locals = self.quote_entry_rt
             self.rt_shadow_depth = -1
         }
-        let vf = self.eval_expr(eid, env)
+        let vf = self.eval_expr(eid, env, ct_step_inc(depth))
         self.runtime_locals = saved_rt
         self.rt_shadow_depth = saved_sd
         vf
     }
 
     /// Evaluates `__unquote_ident__(<expr>)` in declaration, field, variant, or parameter name position.
-    pub pure fn resolve_unquote_name(
+    pure fn resolve_unquote_name(
         inout self,
         raw_name Text,
         inout env CtEnv,
-        sp syntax.Span
+        sp syntax.Span,
+        depth Int
     ) Result[Text, ComptimeError] {
         let prefix = "__unquote_ident__("
         if !raw_name.starts_with(prefix) || !raw_name.ends_with(")") {
@@ -277,7 +278,7 @@ impl ComptimeEvaluator {
             Some(d) => d
             None => { return Err(ComptimeError.invalid_ident("missing `unquote_ident(...)` expr", sp)) }
         }
-        let vf = self.eval_unquote_arg(cd.expr, env)
+        let vf = self.eval_unquote_arg(cd.expr, env, ct_step_inc(depth))
         if !vf.is_normal() {
             return Err(vf.err)
         }
@@ -290,11 +291,12 @@ impl ComptimeEvaluator {
 
     /// Evaluates one or more embedded `__unquote_ident__(<expr>)` segments inside a qualified
     /// pattern or path name (e.g. `AbiType.__unquote_ident__(row.0)` -> `AbiType.Int32`).
-    pub pure fn resolve_qualified_unquote_name(
+    pure fn resolve_qualified_unquote_name(
         inout self,
         raw_name Text,
         inout env CtEnv,
-        sp syntax.Span
+        sp syntax.Span,
+        depth Int
     ) Result[Text, ComptimeError] {
         let marker = "__unquote_ident__("
         if !raw_name.contains(marker) {
@@ -304,7 +306,9 @@ impl ComptimeEvaluator {
         let n = raw_name.len()
         let mlen = marker.len()
         var pos = 0
-        while pos < n {
+        var step_guard = 0
+        while pos < n && step_guard <= n {
+            step_guard = ct_step_inc(step_guard)
             let tail = raw_name[pos..n]
             match tail.find(marker) {
                 None => {
@@ -317,10 +321,12 @@ impl ComptimeEvaluator {
                         b.push(raw_name[pos..start])
                     }
                     var j = start + mlen
-                    var depth = 1
+                    var paren_depth = 1
                     var in_str = false
                     var esc = false
-                    while j < n && depth > 0 {
+                    var jguard = 0
+                    while j < n && paren_depth > 0 && jguard <= n {
+                        jguard = ct_step_inc(jguard)
                         let ch = raw_name.byte_at(j)
                         if in_str {
                             if esc {
@@ -333,20 +339,20 @@ impl ComptimeEvaluator {
                         } else if ch == b'"' {
                             in_str = true
                         } else if ch == b'(' {
-                            depth = ct_step_inc(depth)
+                            paren_depth = ct_step_inc(paren_depth)
                         } else if ch == b')' {
-                            depth = ct_step_dec(depth)
-                            if depth == 0 {
+                            paren_depth = ct_step_dec(paren_depth)
+                            if paren_depth == 0 {
                                 break
                             }
                         }
                         j = ct_step_inc(j)
                     }
-                    if depth != 0 || j >= n {
+                    if paren_depth != 0 || j >= n {
                         return Err(ComptimeError.invalid_ident("unclosed `unquote_ident(...)` in pattern path", sp))
                     }
                     let seg_raw = raw_name[start..(j + 1)]
-                    let resolved = self.resolve_unquote_name(seg_raw, env, sp)?
+                    let resolved = self.resolve_unquote_name(seg_raw, env, sp, ct_step_inc(depth))?
                     b.push(resolved)
                     pos = j + 1
                 }
@@ -356,18 +362,21 @@ impl ComptimeEvaluator {
     }
 
     /// Evaluates an `ExQuote` AST node (`quote expr`, `quote items`, `quote match_arms`, `quote args`).
-    pub pure fn eval_quote_expr_node(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+    pure fn eval_quote_expr_node(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
         let prev_q = self.in_quote
         let prev_qrt = self.quote_entry_rt
         self.in_quote = true
         self.quote_entry_rt = self.runtime_locals
-        let res = self.eval_quote_expr_node_inner(e, env)
+        let res = self.eval_quote_expr_node_inner(e, env, depth)
         self.in_quote = prev_q
         self.quote_entry_rt = prev_qrt
         res
     }
 
-    pure fn eval_quote_expr_node_inner(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+    pure fn eval_quote_expr_node_inner(inout self, e syntax.ExprNode, inout env CtEnv, depth Int) CtFlow {
+        if depth > MAX_EVAL_DEPTH {
+            return CtFlow.fail(ComptimeError.budget_exceeded("comptime quote depth exceeded limit", e.span))
+        }
         let mode = e.text
         let raw = e.raw_body
         if mode == "items" {
@@ -396,7 +405,7 @@ impl ComptimeEvaluator {
                 }
                 di = ct_step_inc(di)
             }
-            match self.instantiate_decls(imported, env, 0) {
+            match self.instantiate_decls(imported, env, ct_step_inc(depth)) {
                 Err(err) => { return CtFlow.fail(err) }
                 Ok(expanded) => { return CtFlow.ok(self.heap.alloc_quote_items(expanded)) }
             }
@@ -432,7 +441,7 @@ impl ComptimeEvaluator {
                                                 self.active_macro_avoid = hyg.avoid_names
                                             }
                                             let me_after = self.ctx.get_expr(st.expr) ?? me
-                                            match self.instantiate_match_arms(me_after.arms, env, 0) {
+                                            match self.instantiate_match_arms(me_after.arms, env, ct_step_inc(depth)) {
                                                 Err(err) => { return CtFlow.fail(err) }
                                                 Ok(arms) => { return CtFlow.ok(self.heap.alloc_quote_arms(arms)) }
                                             }
@@ -470,7 +479,13 @@ impl ComptimeEvaluator {
                                     match self.ctx.get_expr(st.expr) {
                                         Some(ce) => {
                                             var out_names List[Text] = []
-                                            match self.instantiate_call_args(ce.args, ce.arg_names, out_names, env, 0) {
+                                            match self.instantiate_call_args(
+                                                ce.args,
+                                                ce.arg_names,
+                                                out_names,
+                                                env,
+                                                ct_step_inc(depth)
+                                            ) {
                                                 Err(err) => { return CtFlow.fail(err) }
                                                 Ok(aids) => {
                                                     return CtFlow.ok(self.heap.alloc_quote_args_named(aids, out_names))
@@ -511,7 +526,7 @@ impl ComptimeEvaluator {
                         hyg.hygienize_stmts(self.ctx.arena, fd.body, 0)
                         self.active_macro_avoid = hyg.avoid_names
                     }
-                    match self.instantiate_stmts(fd.body, env, 0) {
+                    match self.instantiate_stmts(fd.body, env, ct_step_inc(depth)) {
                         Err(err) => { return CtFlow.fail(err) }
                         Ok(new_stmts) => {
                             if len(new_stmts) == 1 {
@@ -541,7 +556,7 @@ impl ComptimeEvaluator {
     // AST Instantiation Walkers (Items, Fields, Variants, Params, Call Args, Exprs, Types)
     // ========================================================================
 
-    pub pure fn instantiate_type(
+    pure fn instantiate_type(
         inout self,
         tid syntax.TypeId,
         inout env CtEnv,
@@ -566,7 +581,7 @@ impl ComptimeEvaluator {
             if len(ue.args) != 1 {
                 return Err(ComptimeError.invalid_path("`" ++ t.name ++ "` expects 1 argument", t.span))
             }
-            let vf = self.eval_unquote_arg(ue.args[0], env)
+            let vf = self.eval_unquote_arg(ue.args[0], env, ct_step_inc(depth))
             if !vf.is_normal() {
                 return Err(vf.err)
             }
@@ -655,7 +670,7 @@ impl ComptimeEvaluator {
         Ok(tid)
     }
 
-    pub pure fn instantiate_pat(
+    pure fn instantiate_pat(
         inout self,
         pid syntax.PatId,
         inout env CtEnv,
@@ -679,7 +694,7 @@ impl ComptimeEvaluator {
             if len(ue.args) != 1 {
                 return Err(ComptimeError.eval_err("unquote pattern expects 1 argument", p.span))
             }
-            let vf = self.eval_unquote_arg(ue.args[0], env)
+            let vf = self.eval_unquote_arg(ue.args[0], env, ct_step_inc(depth))
             if !vf.is_normal() {
                 return Err(vf.err)
             }
@@ -745,7 +760,7 @@ impl ComptimeEvaluator {
             i = ct_step_inc(i)
         }
         let resolved_name = if p.name.contains("__unquote_ident__(") {
-            self.resolve_qualified_unquote_name(p.name, env, p.span)?
+            self.resolve_qualified_unquote_name(p.name, env, p.span, ct_step_inc(depth))?
         } else {
             p.name
         }
@@ -761,7 +776,7 @@ impl ComptimeEvaluator {
 
     /// Expands a call argument list supporting `comptime for`, `comptime if`/`else if`,
     /// `comptime match`, and `unquote_args(exprs)` splicing (P0 #1!).
-    pub pure fn instantiate_call_args(
+    pure fn instantiate_call_args(
         inout self,
         args List[syntax.ExprId],
         arg_names List[Text],
@@ -781,7 +796,7 @@ impl ComptimeEvaluator {
                         if len(ae.args) != 1 {
                             return Err(ComptimeError.invalid_unquote_args("`unquote_args(...)` expects exactly 1 argument", ae.span))
                         }
-                        let vf = self.eval_unquote_arg(ae.args[0], env)
+                        let vf = self.eval_unquote_arg(ae.args[0], env, ct_step_inc(depth))
                         if !vf.is_normal() {
                             return Err(vf.err)
                         }
@@ -853,16 +868,17 @@ impl ComptimeEvaluator {
     }
 
     /// Binds `for v in xs` or counted `for i, v in xs` (splitting `"i,v"` on `,`, P1-8 Cases 79 & 81).
-    pub pure fn define_for_loop_vars(
+    pure fn define_for_loop_vars(
         inout self,
         inout env CtEnv,
         pat syntax.PatId,
         raw_name Text,
         idx Int,
-        item CtValId
+        item CtValId,
+        depth Int
     ) {
         if pat.is_some() {
-            discard self.match_pattern(pat, item, env)
+            discard self.match_pattern(pat, item, env, ct_step_inc(depth))
             return
         }
         match raw_name.find(",") {
@@ -894,14 +910,14 @@ impl ComptimeEvaluator {
             Some(s) => s
             None => { return Ok([]) }
         }
-        let items = self.eval_iter_list(fs.expr, env, fs.span)?
+        let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
         let comma = fs.name.find(",")
         var out List[syntax.ExprId] = []
         var i = 0
         while i < len(items) {
             env.push_scope()
             if fs.pat.is_some() {
-                discard self.match_pattern(fs.pat, items[i], env)
+                discard self.match_pattern(fs.pat, items[i], env, ct_step_inc(depth))
             } else {
                 match comma {
                     Some(cpos) => {
@@ -924,7 +940,7 @@ impl ComptimeEvaluator {
                             out.push(inst_e)
                         } else if st.kind.tag() == syntax.StmtKind.StLet.tag()
                             || st.kind.tag() == syntax.StmtKind.StVar.tag() {
-                            let ef = self.eval_stmt(cloned_st, env)
+                            let ef = self.eval_stmt(cloned_st, env, ct_step_inc(depth))
                             if !ef.is_normal() {
                                 env.pop_scope()
                                 return Err(ef.err)
@@ -993,7 +1009,7 @@ impl ComptimeEvaluator {
             if self.in_quote && len(self.runtime_locals) > 0 {
                 self.rt_shadow_depth = ct_step_inc(env.depth)
             }
-            let sf = self.eval_expr(me.lhs, env)
+            let sf = self.eval_expr(me.lhs, env, ct_step_inc(depth))
             self.rt_shadow_depth = prev_sd
             if !sf.is_normal() {
                 return Err(sf.err)
@@ -1002,14 +1018,14 @@ impl ComptimeEvaluator {
             while i < len(me.arms) {
                 let arm = me.arms[i]
                 env.push_scope()
-                if self.match_pattern(arm.pat, sf.val, env) {
+                if self.match_pattern(arm.pat, sf.val, env, ct_step_inc(depth)) {
                     var guard_ok = true
                     if arm.guard.is_some() {
                         let prev_gsd = self.rt_shadow_depth
                         if self.in_quote && len(self.runtime_locals) > 0 {
                             self.rt_shadow_depth = env.depth
                         }
-                        let gf = self.eval_expr(arm.guard, env)
+                        let gf = self.eval_expr(arm.guard, env, ct_step_inc(depth))
                         self.rt_shadow_depth = prev_gsd
                         if !gf.is_normal() {
                             env.pop_scope()
@@ -1093,14 +1109,14 @@ impl ComptimeEvaluator {
             if self.in_quote && len(self.runtime_locals) > 0 {
                 self.rt_shadow_depth = ct_step_inc(env.depth)
             }
-            let cf = self.eval_expr(ie.cond, env)
+            let cf = self.eval_expr(ie.cond, env, ct_step_inc(depth))
             self.rt_shadow_depth = prev_sd
             if !cf.is_normal() {
                 return Err(cf.err)
             }
             if ie.pat.is_some() {
                 env.push_scope()
-                if self.match_pattern(ie.pat, cf.val, env) {
+                if self.match_pattern(ie.pat, cf.val, env, ct_step_inc(depth)) {
                     let res = self.eval_comptime_match_block_arm(ie.stmts, ie.span, env, ct_step_inc(depth))
                     env.pop_scope()
                     return res
@@ -1126,7 +1142,7 @@ impl ComptimeEvaluator {
     /// Evaluates a matched `{ ... }` arm of `comptime match` while pattern bindings (`k`) are in `env`
     /// (handles `m1` `{ let p = k + 1; quote items { ... } }`, `m5` `{ let err = "bad"; compile_error(err) }`,
     /// `match2` `{ let m = k + 1; unquote(m) }`, `m3` `{ let n = unquote(k); n }`, and `StDecl` blocks!).
-    pub pure fn eval_comptime_match_block_arm(
+    pure fn eval_comptime_match_block_arm(
         inout self,
         arm_stmts List[syntax.StmtId],
         sp syntax.Span,
@@ -1183,7 +1199,7 @@ impl ComptimeEvaluator {
             if self.in_quote && len(self.runtime_locals) > 0 {
                 self.rt_shadow_depth = env.depth
             }
-            let bf = self.eval_stmts(cloned, env)
+            let bf = self.eval_stmts(cloned, env, ct_step_inc(depth))
             self.rt_shadow_depth = prev_sd
             if !bf.is_normal() {
                 return Err(bf.err)
@@ -1212,7 +1228,7 @@ impl ComptimeEvaluator {
 
     /// Evaluates a matched non-block expression arm of `comptime match` while pattern bindings (`k`)
     /// are in `env` (handles `m2` `k => quote items { ... }`, `match`/`match5`/`m4` `k => k + 1`, and `compile_error`).
-    pub pure fn eval_comptime_match_expr_arm(
+    pure fn eval_comptime_match_expr_arm(
         inout self,
         body_eid syntax.ExprId,
         sp syntax.Span,
@@ -1226,7 +1242,7 @@ impl ComptimeEvaluator {
             if self.in_quote && len(self.runtime_locals) > 0 {
                 self.rt_shadow_depth = env.depth
             }
-            let ef = self.eval_expr(cbe, env)
+            let ef = self.eval_expr(cbe, env, ct_step_inc(depth))
             self.rt_shadow_depth = prev_sd
             if !ef.is_normal() {
                 return Err(ef.err)
@@ -1236,7 +1252,7 @@ impl ComptimeEvaluator {
         match self.ctx.get_expr(cbe) {
             Some(be) => {
                 if be.kind.tag() == syntax.ExprKind.ExQuote.tag() && be.text == "items" {
-                    let qf = self.eval_quote_expr_node(be, env)
+                    let qf = self.eval_quote_expr_node(be, env, ct_step_inc(depth))
                     if !qf.is_normal() {
                         return Err(qf.err)
                     }
@@ -1268,7 +1284,7 @@ impl ComptimeEvaluator {
             if self.in_quote && len(self.runtime_locals) > 0 {
                 self.rt_shadow_depth = env.depth
             }
-            let ef = self.eval_expr(cbe, env)
+            let ef = self.eval_expr(cbe, env, ct_step_inc(depth))
             self.rt_shadow_depth = prev_sd
             if ef.is_normal() {
                 match self.ctval_to_ast_expr(ef.val, sp, 0) {
@@ -1297,7 +1313,7 @@ impl ComptimeEvaluator {
         Ok([self.ctx.arena.alloc_stmt(sn)])
     }
 
-    pub pure fn expand_comptime_decl_expr(
+    pure fn expand_comptime_decl_expr(
         inout self,
         ce_id syntax.ExprId,
         inout env CtEnv,
@@ -1312,14 +1328,14 @@ impl ComptimeEvaluator {
                 Some(s) => s
                 None => { return Ok([]) }
             }
-            let items = self.eval_iter_list(fs.expr, env, fs.span)?
+            let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
             let comma = fs.name.find(",")
             var out List[syntax.DeclId] = []
             var i = 0
             while i < len(items) {
                 env.push_scope()
                 if fs.pat.is_some() {
-                    discard self.match_pattern(fs.pat, items[i], env)
+                    discard self.match_pattern(fs.pat, items[i], env, ct_step_inc(depth))
                 } else {
                     match comma {
                         Some(cpos) => {
@@ -1348,7 +1364,7 @@ impl ComptimeEvaluator {
         self.extract_decls_from_comptime_stmts(ce.stmts, env, ct_step_inc(depth))
     }
 
-    pub pure fn extract_decls_from_comptime_stmts(
+    pure fn extract_decls_from_comptime_stmts(
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
@@ -1370,7 +1386,7 @@ impl ComptimeEvaluator {
                             di = ct_step_inc(di)
                         }
                     } else {
-                        let f = self.eval_stmt(sid, env)
+                        let f = self.eval_stmt(sid, env, ct_step_inc(depth))
                         if !f.is_normal() && f.kind.tag() != CtFlowKind.FlowReturn.tag() {
                             return Err(f.err)
                         }

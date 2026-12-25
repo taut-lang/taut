@@ -43,7 +43,7 @@ pub record KbcOsSyms {
 }
 
 impl MirModule {
-    pub pure fn uses_os_abi(self) Bool {
+    pure fn uses_os_abi(self) Bool {
         var i = 0
         while i < len(self.funcs) {
             if self.funcs[i].is_extern && self.funcs[i].name.starts_with("__mir_os_") {
@@ -56,7 +56,7 @@ impl MirModule {
 }
 
 impl KbcOsSyms {
-    pub pure fn allocate(base_idx Int, blob_base Int, target_triple Text) KbcOsSyms {
+    pure fn allocate(base_idx Int, blob_base Int, target_triple Text) KbcOsSyms {
         let i0 = base_idx
         let i1 = mir_inc(i0)
         let i2 = mir_inc(i1)
@@ -124,7 +124,7 @@ impl KbcOsSyms {
         }
     }
 
-    pub pure fn append_helpers(self, rt KbcRtSyms, inout fbs List[KbcFnBuf]) {
+    pure fn append_helpers(self, rt KbcRtSyms, inout fbs List[KbcFnBuf]) {
         fbs.push(KbcFnBuf.new_extern("write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
         fbs.push(KbcFnBuf.new_extern("read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
         fbs.push(KbcFnBuf.new_extern("fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]))
@@ -153,7 +153,7 @@ impl KbcOsSyms {
 }
 
 /// Appends the `.kbc` v1 `KBC_FLAG_EXT_META` trailer for `total_nf` functions and `total_blobs` data blobs.
-pub pure fn kbc_append_ext_meta_trailer(inout kbc Bytes, total_nf Int, total_blobs Int) Result[Bool, Text] {
+pure fn kbc_append_ext_meta_trailer(inout kbc Bytes, total_nf Int, total_blobs Int) Result[Bool, Text] {
     discard kbc_push_u32_le_checked(kbc, 0, "ext meta hdr")?
     var fi = 0
     while fi < total_nf {
@@ -174,7 +174,7 @@ pub pure fn kbc_append_ext_meta_trailer(inout kbc Bytes, total_nf Int, total_blo
 
 /// Appends the `.rodata` immortal unit-enum singleton table (`__mir_unit_enums`, 256 * 32 = 8192 bytes).
 /// Each 32-byte entry `t` has `{ rc = -1 (immortal), meta = KBC_OBJ_META_ENUM | 0, mask_lo = 0, tag = t }`.
-pub pure fn kbc_append_unit_enum_blob(inout kbc Bytes) Result[Bool, Text] {
+pure fn kbc_append_unit_enum_blob(inout kbc Bytes) Result[Bool, Text] {
     discard kbc_push_lp_checked(kbc, "__mir_unit_enums", "kbc unit enums sym")?
     discard kbc_push_u32_le_checked(kbc, 8, "kbc unit enums align")?
     discard kbc_push_u32_le_checked(kbc, 8192, "kbc unit enums len")?
@@ -222,7 +222,7 @@ pub pure fn kbc_append_unit_enum_blob(inout kbc Bytes) Result[Bool, Text] {
 }
 
 /// Fast `TextBuilder.push(str)` using `strlen` + single capacity growth + `memcpy`.
-pub pure fn kbc_build_tb_push_str_fast(strlen_idx Int, realloc_idx Int, memcpy_idx Int) KbcFnBuf {
+pure fn kbc_build_tb_push_str_fast(strlen_idx Int, realloc_idx Int, memcpy_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_tb_push_str", [K_TY_PTR, K_TY_PTR], [])
     let v_tb = 0
     let v_str = 1
@@ -283,7 +283,7 @@ pub pure fn kbc_build_tb_push_str_fast(strlen_idx Int, realloc_idx Int, memcpy_i
 }
 
 /// Appends the 5 OS data blobs (`@__mir_cli_args` in mutable `.data` + 4 tiny `.rodata` strings).
-pub pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
+pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
     // Blob 0: mutable `.data` (`DataKind.Data = 1`, align 8 -> `(1 << 16) | 8 = 65544`), 16 zero bytes
     discard kbc_push_lp_checked(kbc, "__mir_cli_args", "kbc os cli_args sym")?
     discard kbc_push_u32_le_checked(kbc, 65544, "kbc os cli_args kind_align")?
@@ -311,7 +311,7 @@ pub pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
 
 impl KbcFnBuf {
     /// Emits the entry-block store of C `main(argc: i32, argv: ptr)` into `@__mir_cli_args`.
-    pub pure fn emit_main_cli_args_store(inout self, os_rt KbcOsSyms) {
+    pure fn emit_main_cli_args_store(inout self, os_rt KbcOsSyms) {
         let p_cli = self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.cli_args_blob, 0, 0, MK_RAW)
         let argc64 = self.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
         discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cli, argc64, MK_A0_A1_VID)
@@ -323,7 +323,7 @@ impl KbcFnBuf {
 }
 
 /// Dispatches any `__mir_os_*` extern function to its self-contained POSIX `.kbc` implementation.
-pub pure fn kbc_emit_os_helper(name Text, rt KbcRtSyms, os_rt KbcOsSyms) Result[KbcFnBuf, Text] {
+pure fn kbc_emit_os_helper(name Text, rt KbcRtSyms, os_rt KbcOsSyms) Result[KbcFnBuf, Text] {
     if name == "__mir_os_write_fd" { return Ok(build_os_write_fd(rt.strlen_idx, os_rt.write_idx)) }
     if name == "__mir_os_read_fd" { return Ok(build_os_read_fd(rt.malloc_idx, os_rt.read_idx)) }
     if name == "__mir_os_argc" { return Ok(build_os_argc(os_rt.cli_args_blob)) }
@@ -1056,7 +1056,7 @@ pure fn build_os_now_ns(gettimeofday_idx Int) KbcFnBuf {
 
 /// Zero-spill leaf fast path for `__mir_rc_dec(p)`: handles `null`, immortal `rc <= 0`, and `rc > 1` inline,
 /// tail-calling `__mir_rc_dec_cold(p)` ONLY on the rare `rc == 1` recursive drop/free path.
-pub pure fn kbc_build_rc_dec_fast(rc_dec_cold_idx Int) KbcFnBuf {
+pure fn kbc_build_rc_dec_fast(rc_dec_cold_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_rc_dec", [K_TY_PTR], [])
     let v_p = 0
     let bb_chk = fb.alloc_bb()

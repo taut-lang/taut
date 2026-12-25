@@ -24,18 +24,22 @@ enum LeanContainerKind { LcNone = 0, LcSeq = 1, LcMap = 2 }
 record LeanCviewCtx { c_name Text, c_lean Text, c_kind LeanContainerKind, post_app Text }
 
 pure fn cv_ty(a syntax.AstArena, tid syntax.TypeId) (LeanContainerKind, Text) {
-    if !tid.is_some() { return (LeanContainerKind.LcNone, "") }
+    cv_ty_d(a, tid, 0)
+}
+
+pure fn cv_ty_d(a syntax.AstArena, tid syntax.TypeId, depth Int) (LeanContainerKind, Text) {
+    if depth > 16 || !tid.is_some() { return (LeanContainerKind.LcNone, "") }
     let idx = tid.raw() - 1
     if idx < 0 || idx >= len(a.types) { return (LeanContainerKind.LcNone, "") }
     let tn = a.types[idx]
     if tn.name == "List" && len(tn.args) == 1 {
-        let (ek, et) = cv_ty(a, tn.args[0])
+        let (ek, et) = cv_ty_d(a, tn.args[0], v_inc(depth))
         return if ek.tag() == 0
             && !et.is_empty() { (LeanContainerKind.LcSeq, "List " ++ et) } else { (LeanContainerKind.LcNone, "") }
     }
     if tn.name == "Bytes" { return (LeanContainerKind.LcSeq, "TautBytes") }
     if tn.name == "Map" && len(tn.args) == 2 {
-        let (kk, kt) = cv_ty(a, tn.args[0]); let (vk, vt) = cv_ty(a, tn.args[1])
+        let (kk, kt) = cv_ty_d(a, tn.args[0], v_inc(depth)); let (vk, vt) = cv_ty_d(a, tn.args[1], v_inc(depth))
         return if kk.tag() == 0 && vk.tag() == 0 && !kt.is_empty()
             && !vt.is_empty() { (LeanContainerKind.LcMap, "TautMap " ++ kt ++ " " ++ vt) } else { (LeanContainerKind.LcNone, "") }
     }
@@ -185,13 +189,21 @@ pure fn cv_hyps(
 
 impl LeanExporter {
     /// Exports verified container contracts into standalone 0-`sorry` Lean 4.36.0 theorems (fail-closed).
-    pub pure fn emit_container_view_lean_checked(src Text, rep VerifyReport) Result[Text, Text] {
+    pub pure fn emit_container_view_lean_checked(src Text, rep VerifyReport) Result[Text, Text]
+        ensures match result {
+        Ok(_) => rep.ok
+        Err(_) => true
+    }
+    {
         if !rep.ok || !rep.all_clauses_proved() { return Err("FAIL-CLOSED: failing source") }
         let p = match syntax.Parser.parse_source(src) { Ok(v) => v, Err(pe) => { return Err("parse error: " ++ pe.message) } }
-        LeanExporter.emit_container_view_lean_from_parsed(p.arena, p.program, src)
+        match LeanExporter.emit_container_view_lean_from_parsed(p.arena, p.program, src) {
+            Ok(out) => Ok(out)
+            Err(e) => Err(e)
+        }
     }
 
-    pub pure fn emit_container_view_lean_from_parsed(
+    pure fn emit_container_view_lean_from_parsed(
         a syntax.AstArena,
         prog syntax.ProgramNode,
         src Text

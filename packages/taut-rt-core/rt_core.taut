@@ -235,6 +235,7 @@ pub pure fn taut_rt_core_sysmon_action(
 pub pure fn taut_rt_core_pack_wait_hint(tag Int, payload Int) Int
     requires 0 <= tag && tag <= 127
     requires 0 <= payload && payload <= 72057594037927935
+    ensures result >= 0
     ensures (result >> 56) == tag
     ensures (result & 72057594037927935) == payload
 {
@@ -329,7 +330,12 @@ impl StateMachine for PmState {
     type Event = PmEv
     type Rejection = PmRej
 
-    pub pure fn step(self, ev PmEv) Result[PmState, PmRej] {
+    pub pure fn step(self, ev PmEv) Result[PmState, PmRej]
+        ensures match result {
+        Ok(ns) => ns.status >= 0 && ns.status <= 4
+        Err(_) => true
+    }
+    {
         match ev {
             MOldEnterUser => if self.status == 1 && self.m_old_ring {
                 Ok(PmState { ..self, status = 2, m_old_ring = false })

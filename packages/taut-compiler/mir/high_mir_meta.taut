@@ -25,7 +25,7 @@ impl MirSrcSpan {
         MirSrcSpan { line = 1, col = 1, start = 0, end = 0 }
     }
 
-    pub pure fn from_span(sp syntax.Span) MirSrcSpan {
+    pure fn from_span(sp syntax.Span) MirSrcSpan {
         MirSrcSpan {
             line = if sp.line < 1 { 1 } else { sp.line }
             col = if sp.col < 1 { 1 } else { sp.col }
@@ -58,7 +58,7 @@ pub enum VcOriginKind {
 }
 
 impl VcOriginKind {
-    pub pure fn human_title(self) Text {
+    pure fn human_title(self) Text {
         match self {
             VcOriginKind.VcBounds => "array/list bounds check"
             VcOriginKind.VcOverflow => "integer overflow / range check"
@@ -90,7 +90,9 @@ impl VcOrigin {
         col Int,
         node_id syntax.NodeId,
         label Text
-    ) VcOrigin {
+    ) VcOrigin
+        ensures result.line >= 1 && result.col >= 1
+    {
         VcOrigin {
             kind = kind
             index = index
@@ -189,7 +191,7 @@ pub record BranchOrigin {
 }
 
 impl BranchOrigin {
-    pub pure fn format_step(self) Text {
+    pure fn format_step(self) Text {
         let b = text.TextBuilder.new()
         b.push("line ")
         b.push_int(self.line)
@@ -243,7 +245,7 @@ impl MirHighProvenance {
         }
     }
 
-    pub pure fn find_inst_origin(self, val MirValId) Option[MirInstOrigin] {
+    pure fn find_inst_origin(self, val MirValId) Option[MirInstOrigin] {
         var i = len(self.inst_origins) - 1
         while i >= 0 && i < len(self.inst_origins) {
             if self.inst_origins[i].inst_val.raw() == val.raw() {
@@ -254,7 +256,12 @@ impl MirHighProvenance {
         None
     }
 
-    pub pure fn resolve_src_var(self, val MirValId) Option[MirVarMapping] {
+    pub pure fn resolve_src_var(self, val MirValId) Option[MirVarMapping]
+        ensures match result {
+        Some(_) => len(self.var_map) > 0
+        None => true
+    }
+    {
         var i = len(self.var_map) - 1
         while i >= 0 && i < len(self.var_map) {
             if self.var_map[i].mir_val.raw() == val.raw() {
@@ -265,7 +272,7 @@ impl MirHighProvenance {
         None
     }
 
-    pub pure fn find_branch_origin(self, from_bb MirBlockId, to_bb MirBlockId) Option[BranchOrigin] {
+    pure fn find_branch_origin(self, from_bb MirBlockId, to_bb MirBlockId) Option[BranchOrigin] {
         var i = 0
         while i < len(self.branch_origins) {
             let bo = self.branch_origins[i]
@@ -277,7 +284,7 @@ impl MirHighProvenance {
         None
     }
 
-    pub pure fn find_loop_spec(self, cond_bb MirBlockId) Option[MirLoopSpec] {
+    pure fn find_loop_spec(self, cond_bb MirBlockId) Option[MirLoopSpec] {
         var i = 0
         while i < len(self.loop_specs) {
             if self.loop_specs[i].cond_bb.raw() == cond_bb.raw() {
@@ -288,7 +295,7 @@ impl MirHighProvenance {
         None
     }
 
-    pub pure fn find_vc_origin(self, kind VcOriginKind, index Int) Option[VcOrigin] {
+    pure fn find_vc_origin(self, kind VcOriginKind, index Int) Option[VcOrigin] {
         var i = 0
         while i < len(self.vc_origins) {
             let vc = self.vc_origins[i]
@@ -312,6 +319,20 @@ impl MirHighProvenance {
         raw_kernel_msg Text
     ) Text {
         let b = text.TextBuilder.new()
+        self.fmt_source_failure_into(fn_name, vc, branch_trace, model_pairs, verbose, raw_kernel_msg, b)
+        b.finish()
+    }
+
+    pure fn fmt_source_failure_into(
+        self,
+        fn_name Text,
+        vc VcOrigin,
+        branch_trace List[BranchOrigin],
+        model_pairs List[(Text, Text)],
+        verbose Bool,
+        raw_kernel_msg Text,
+        b text.TextBuilder
+    ) {
         b.push("error[PCC]: `")
         b.push(fn_name)
         b.push("` (line ")
@@ -350,13 +371,14 @@ impl MirHighProvenance {
             b.push("\n  [kernel detail]: ")
             b.push(raw_kernel_msg)
         }
-        b.finish()
     }
 }
 
 impl MirFunc {
     /// Checks fail-closed that `self` is genuinely Pre-RC `High-MIR` (zero `OpRcInc`/`OpRcDec`/`OpRcDropLocal`).
-    pub pure fn is_strict_pre_rc(self) Bool {
+    pub pure fn is_strict_pre_rc(self) Bool
+        ensures result => self.prov.is_pre_rc
+    {
         if !self.prov.is_pre_rc {
             return false
         }
@@ -379,7 +401,7 @@ impl MirFunc {
 
 impl AstLowerer {
     /// Produces a short source-level expression summary for `BranchOrigin` / `VcOrigin` labels.
-    pub pure fn prov_short_expr_label(self, eid syntax.ExprId) Text {
+    pure fn prov_short_expr_label(self, eid syntax.ExprId) Text {
         if !eid.is_some() {
             return ""
         }
@@ -391,8 +413,8 @@ impl AstLowerer {
         match e.kind {
             syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExBool => e.text
             syntax.ExprKind.ExBinary => {
-                let ls = self.prov_short_atom(e.lhs)
-                let rs = self.prov_short_atom(e.rhs)
+                let ls = self.prov_short_atom(e.lhs, 0)
+                let rs = self.prov_short_atom(e.rhs, 0)
                 let op_s = match e.bin_op {
                     syntax.BinOpKind.BinAdd => "+"
                     syntax.BinOpKind.BinSub => "-"
@@ -419,13 +441,13 @@ impl AstLowerer {
                 ls ++ " " ++ op_s ++ " " ++ rs
             }
             syntax.ExprKind.ExUnary => match e.un_op {
-                syntax.UnOpKind.UnNot => "!" ++ self.prov_short_atom(e.lhs)
-                syntax.UnOpKind.UnNeg => "-" ++ self.prov_short_atom(e.lhs)
-                syntax.UnOpKind.UnBitNot => "~" ++ self.prov_short_atom(e.lhs)
-                syntax.UnOpKind.UnAwait => self.prov_short_atom(e.lhs) ++ ".await"
+                syntax.UnOpKind.UnNot => "!" ++ self.prov_short_atom(e.lhs, 0)
+                syntax.UnOpKind.UnNeg => "-" ++ self.prov_short_atom(e.lhs, 0)
+                syntax.UnOpKind.UnBitNot => "~" ++ self.prov_short_atom(e.lhs, 0)
+                syntax.UnOpKind.UnAwait => self.prov_short_atom(e.lhs, 0) ++ ".await"
             }
-            syntax.ExprKind.ExField => self.prov_short_atom(e.lhs) ++ "." ++ e.text
-            syntax.ExprKind.ExIndex => self.prov_short_atom(e.lhs) ++ "[" ++ self.prov_short_atom(e.rhs) ++ "]"
+            syntax.ExprKind.ExField => self.prov_short_atom(e.lhs, 0) ++ "." ++ e.text
+            syntax.ExprKind.ExIndex => self.prov_short_atom(e.lhs, 0) ++ "[" ++ self.prov_short_atom(e.rhs, 0) ++ "]"
             syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
                 | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
                 | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
@@ -441,7 +463,10 @@ impl AstLowerer {
         }
     }
 
-    pure fn prov_short_atom(self, eid syntax.ExprId) Text {
+    pure fn prov_short_atom(self, eid syntax.ExprId, depth Int) Text {
+        if depth > 32 {
+            return "..."
+        }
         if !eid.is_some() {
             return "_"
         }
@@ -453,19 +478,20 @@ impl AstLowerer {
         if e.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExBool) {
             e.text
         } else if e.kind.tag() == syntax.ExprKind.ExField.tag() {
-            self.prov_short_atom(e.lhs) ++ "." ++ e.text
+            self.prov_short_atom(e.lhs, mir_inc(depth)) ++ "." ++ e.text
         } else {
             "..."
         }
     }
 
     /// Populates declaration span, parameter `MirVarMapping` (`SvParam` / `SvOldParam`), and `VcFrame` seeds.
-    pub pure fn record_fn_entry_prov(inout self, d syntax.DeclNode) {
+    pure fn record_fn_entry_prov(inout self, d syntax.DeclNode) {
         self.cur_fn.prov.decl_node_id = d.id
         self.cur_fn.prov.decl_span = MirSrcSpan.from_span(d.span)
+        let fparams = self.cur_fn.params
         var pi = 0
-        while pi < len(self.cur_fn.params) {
-            let pm = self.cur_fn.params[pi]
+        while pi < len(fparams) {
+            let pm = fparams[pi]
             self.cur_fn.prov.var_map.push(MirVarMapping {
                     mir_val = pm.val
                     src_name = pm.name
@@ -487,7 +513,7 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn record_inst_origin(inout self, val MirValId, nid syntax.NodeId, sp syntax.Span) {
+    pure fn record_inst_origin(inout self, val MirValId, nid syntax.NodeId, sp syntax.Span) {
         if !val.is_some() {
             return
         }
@@ -499,7 +525,7 @@ impl AstLowerer {
         })
     }
 
-    pub pure fn record_var_binding(inout self, val MirValId, src_name Text, role SrcVarRole, line Int) {
+    pure fn record_var_binding(inout self, val MirValId, src_name Text, role SrcVarRole, line Int) {
         if !val.is_some() || src_name.is_empty() {
             return
         }
@@ -511,7 +537,7 @@ impl AstLowerer {
         })
     }
 
-    pub pure fn record_branch_pair(
+    pure fn record_branch_pair(
         inout self,
         from_bb MirBlockId,
         cond_val MirValId,
@@ -544,7 +570,7 @@ impl AstLowerer {
         })
     }
 
-    pub pure fn record_loop_spec(
+    pure fn record_loop_spec(
         inout self,
         cond_bb MirBlockId,
         body_bb MirBlockId,
@@ -583,7 +609,7 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn record_arith_vc(inout self, eid syntax.ExprId, ins MirInst, sp syntax.Span, nid syntax.NodeId) {
+    pure fn record_arith_vc(inout self, eid syntax.ExprId, ins MirInst, sp syntax.Span, nid syntax.NodeId) {
         let lbl = self.prov_short_expr_label(eid)
         if ins.op.match(MirOpKind.OpDiv | MirOpKind.OpRem) {
             self.cur_fn.prov.vc_origins.push(
@@ -596,7 +622,7 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn record_bounds_vc(inout self, eid syntax.ExprId, sp syntax.Span, nid syntax.NodeId) {
+    pure fn record_bounds_vc(inout self, eid syntax.ExprId, sp syntax.Span, nid syntax.NodeId) {
         let lbl = self.prov_short_expr_label(eid)
         self.cur_fn.prov.vc_origins.push(
             VcOrigin.make(VcOriginKind.VcBounds, eid.raw(), sp.line, sp.col, nid, lbl)
@@ -631,11 +657,22 @@ impl MirStrIndex {
         MirStrIndex { keys = [], vals = [], cap = 0, count = 0, indexed_len = 0 }
     }
 
-    pub pure fn with_capacity(min_entries Int) MirStrIndex {
+    pub pure fn with_capacity(min_entries Int) MirStrIndex
+        ensures result.cap >= 16 && result.count == 0
+    {
         var c = 16
         let target = wrapping { min_entries * 2 }
-        while c < target && c < 1048576 {
-            c = wrapping { c * 2 }
+        var step = 0
+        while c < target && c < 1048576 && step < 20
+            invariant c >= 16 && step >= 0 && step <= 20
+        {
+            let doubled = wrapping { c * 2 }
+            if doubled > c {
+                c = doubled
+            } else {
+                break
+            }
+            step = mir_inc(step)
         }
         MirStrIndex {
             keys = List.filled(c, "")
@@ -677,14 +714,17 @@ impl MirStrIndex {
         }
     }
 
-    pub pure fn get(self, key Text) Int {
+    pure fn get(self, key Text) Int
+        ensures result >= -1
+    {
         if self.cap <= 0 || self.count <= 0 {
             return -1
         }
-        let mask = wrapping { self.cap - 1 }
+        let lim = self.cap
+        let mask = wrapping { lim - 1 }
         var slot = mir_fnv1a_text(key) & mask
         var probes = 0
-        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+        while probes < lim && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
             let v = self.vals[slot]
             if v < 0 {
                 return -1
@@ -698,7 +738,7 @@ impl MirStrIndex {
         -1
     }
 
-    pub pure fn insert_if_absent(inout self, key Text, val Int) {
+    pure fn insert_if_absent(inout self, key Text, val Int) {
         if val < 0 {
             return
         }
@@ -706,10 +746,11 @@ impl MirStrIndex {
         if self.cap <= 0 || wrapping { (self.count + 1) * 2 } >= self.cap {
             self.grow()
         }
-        let mask = wrapping { self.cap - 1 }
+        let lim = self.cap
+        let mask = wrapping { lim - 1 }
         var slot = mir_fnv1a_text(key) & mask
         var probes = 0
-        while probes < self.cap && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
+        while probes < lim && slot >= 0 && slot < len(self.vals) && slot < len(self.keys) {
             let cur = self.vals[slot]
             if cur < 0 {
                 self.keys[slot] = key
@@ -728,54 +769,79 @@ impl MirStrIndex {
 
 impl MirModule {
     /// Rebuilds O(1) symbol lookup indexes after Pass 1 / coroutine registration.
-    pub pure fn rebuild_indexes(inout self) {
-        self.record_idx = MirStrIndex.with_capacity(len(self.records))
+    pub pure fn rebuild_indexes(inout self)
+        ensures len(self.records) == old(len(self.records))
+        ensures len(self.enums) == old(len(self.enums))
+        ensures len(self.distincts) == old(len(self.distincts))
+        ensures len(self.funcs) == old(len(self.funcs))
+        ensures len(self.strings) == old(len(self.strings))
+    {
+        let nrec = len(self.records)
+        self.record_idx = MirStrIndex.with_capacity(nrec)
         var ri = 0
-        while ri < len(self.records) {
-            self.record_idx.insert_if_absent(self.records[ri].name, ri)
+        while ri < nrec {
+            if ri < len(self.records) {
+                self.record_idx.insert_if_absent(self.records[ri].name, ri)
+            }
             ri = mir_inc(ri)
         }
-        self.enum_idx = MirStrIndex.with_capacity(len(self.enums))
+        let nenum = len(self.enums)
+        self.enum_idx = MirStrIndex.with_capacity(nenum)
         var ei = 0
-        while ei < len(self.enums) {
-            self.enum_idx.insert_if_absent(self.enums[ei].name, ei)
+        while ei < nenum {
+            if ei < len(self.enums) {
+                self.enum_idx.insert_if_absent(self.enums[ei].name, ei)
+            }
             ei = mir_inc(ei)
         }
-        self.distinct_idx = MirStrIndex.with_capacity(len(self.distincts))
+        let ndist = len(self.distincts)
+        self.distinct_idx = MirStrIndex.with_capacity(ndist)
         var di = 0
-        while di < len(self.distincts) {
-            self.distinct_idx.insert_if_absent(self.distincts[di].name, di)
+        while di < ndist {
+            if di < len(self.distincts) {
+                self.distinct_idx.insert_if_absent(self.distincts[di].name, di)
+            }
             di = mir_inc(di)
         }
-        self.func_idx = MirStrIndex.with_capacity(len(self.funcs))
+        let nfn = len(self.funcs)
+        self.func_idx = MirStrIndex.with_capacity(nfn)
         var fi = 0
-        while fi < len(self.funcs) {
-            self.func_idx.insert_if_absent(self.funcs[fi].name, fi)
+        while fi < nfn {
+            if fi < len(self.funcs) {
+                self.func_idx.insert_if_absent(self.funcs[fi].name, fi)
+            }
             fi = mir_inc(fi)
         }
-        self.str_idx = MirStrIndex.with_capacity(len(self.strings))
+        let nstr = len(self.strings)
+        self.str_idx = MirStrIndex.with_capacity(nstr)
         var si = 0
-        while si < len(self.strings) {
-            self.str_idx.insert_if_absent(self.strings[si], si)
+        while si < nstr {
+            if si < len(self.strings) {
+                self.str_idx.insert_if_absent(self.strings[si], si)
+            }
             si = mir_inc(si)
         }
     }
 
-    pub pure fn find_distinct(self, name Text) Int {
+    pub pure fn find_distinct(self, name Text) Int
+        ensures result >= -1
+    {
         if self.distinct_idx.indexed_len == len(self.distincts) {
             return self.distinct_idx.get(name)
         }
         let hit = self.distinct_idx.get(name)
         if hit >= 0 { return hit }
         var i = if self.distinct_idx.indexed_len > 0 { self.distinct_idx.indexed_len } else { 0 }
-        while i < len(self.distincts) {
+        while i < len(self.distincts)
+            invariant i >= 0
+        {
             if self.distincts[i].name == name { return i }
             i = mir_inc(i)
         }
         -1
     }
 
-    pub pure fn intern_string(inout self, s Text) Int {
+    pure fn intern_string(inout self, s Text) Int {
         if self.str_idx.indexed_len == len(self.strings) {
             let hit = self.str_idx.get(s)
             if hit >= 0 { return hit }
@@ -794,42 +860,54 @@ impl MirModule {
         idx
     }
 
-    pub pure fn find_record(self, name Text) Int {
+    pub pure fn find_record(self, name Text) Int
+        ensures result >= -1
+    {
         if self.record_idx.indexed_len == len(self.records) {
             return self.record_idx.get(name)
         }
         let hit = self.record_idx.get(name)
         if hit >= 0 { return hit }
         var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
-        while i < len(self.records) {
+        while i < len(self.records)
+            invariant i >= 0
+        {
             if self.records[i].name == name { return i }
             i = mir_inc(i)
         }
         -1
     }
 
-    pub pure fn find_enum(self, name Text) Int {
+    pub pure fn find_enum(self, name Text) Int
+        ensures result >= -1
+    {
         if self.enum_idx.indexed_len == len(self.enums) {
             return self.enum_idx.get(name)
         }
         let hit = self.enum_idx.get(name)
         if hit >= 0 { return hit }
         var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
-        while i < len(self.enums) {
+        while i < len(self.enums)
+            invariant i >= 0
+        {
             if self.enums[i].name == name { return i }
             i = mir_inc(i)
         }
         -1
     }
 
-    pub pure fn find_func(self, name Text) Int {
+    pub pure fn find_func(self, name Text) Int
+        ensures result >= -1
+    {
         if self.func_idx.indexed_len == len(self.funcs) {
             return self.func_idx.get(name)
         }
         let hit = self.func_idx.get(name)
         if hit >= 0 { return hit }
         var i = if self.func_idx.indexed_len > 0 { self.func_idx.indexed_len } else { 0 }
-        while i < len(self.funcs) {
+        while i < len(self.funcs)
+            invariant i >= 0
+        {
             if self.funcs[i].name == name { return i }
             i = mir_inc(i)
         }

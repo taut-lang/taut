@@ -75,7 +75,7 @@ pub record PccMutateFast {}
 
 impl PccMutateFast {
     /// Stage 1: Extracts a minimal single-function source slice via unified `SpecAstSlicer`.
-    pub pure fn extract_scoped_source(src Text, fn_name Text) Text {
+    pure fn extract_scoped_source(src Text, fn_name Text) Text {
         SpecAstSlicer.extract_scoped_source(src, fn_name)
     }
 
@@ -841,7 +841,7 @@ impl PccMutateFast {
     /// Stage 1b: Microsecond concrete contract falsification on a candidate mutant `MirModule`.
     /// Soundness: if ANY concrete input satisfying `requires` traps or violates `ensures`,
     /// the mutant is mathematically guaranteed `MutKilled` (0 `taut-lean` subprocesses needed!).
-    pub pure fn falsify_mutant_contract(
+    pure fn falsify_mutant_contract(
         mut_mod mir.MirModule,
         fn_name Text,
         arena syntax.AstArena,
@@ -1002,7 +1002,7 @@ impl PccMutateFast {
     /// Stage 2: Microsecond concrete boundary equivalence pre-filter (`orig(x) != mut(x)`).
     /// Immediately classifies non-equivalent survivors with a concrete witness `(input, orig, mut)`
     /// and SKIPS spawning `taut-lean`!
-    pub pure fn find_distinguishing_witness(
+    pure fn find_distinguishing_witness(
         orig_mod mir.MirModule,
         mut_mod mir.MirModule,
         fn_name Text,

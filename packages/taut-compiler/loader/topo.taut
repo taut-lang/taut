@@ -23,11 +23,15 @@ pub record TopoResult {
 }
 
 impl TopoResult {
-    pub pure fn success(order List[Text]) TopoResult {
+    pub pure fn success(order List[Text]) TopoResult
+        ensures result.ok && len(result.cycle) == 0
+    {
         TopoResult { ok = true, order = order, cycle = [] }
     }
 
-    pub pure fn cyclic(cycle List[Text]) TopoResult {
+    pub pure fn cyclic(cycle List[Text]) TopoResult
+        ensures !result.ok && len(result.order) == 0
+    {
         TopoResult { ok = false, order = [], cycle = cycle }
     }
 }
@@ -136,7 +140,9 @@ impl TopoSorter {
     /// Deterministically sorts `nodes` so every dependency precedes its dependents.
     /// Emits exact cycle chain on any directed cycle (fail-closed `E0102`) and verifies
     /// `toposort_edge_respects_order` on every edge of the output.
-    pub pure fn sort(nodes List[TopoNode]) TopoResult {
+    pub pure fn sort(nodes List[TopoNode]) TopoResult
+        ensures (result.ok => len(result.cycle) == 0) && (!result.ok => len(result.order) == 0)
+    {
         var raw_keys List[Text] = []
         var i = 0
         while i < len(nodes) {
@@ -227,7 +233,9 @@ impl ResolvedTarget {
         ResolvedTarget { found = false, path = "", is_dir = false, origin = DepOrigin.OriginLocal }
     }
 
-    pub pure fn ok(path Text, is_dir Bool, origin DepOrigin) ResolvedTarget {
+    pub pure fn ok(path Text, is_dir Bool, origin DepOrigin) ResolvedTarget
+        ensures result.found && result.is_dir == is_dir
+    {
         ResolvedTarget { found = true, path = PathUtil.normalize(path), is_dir = is_dir, origin = origin }
     }
 }
@@ -243,23 +251,34 @@ impl ImportNormalizer {
 
     /// Normalizes a raw `DeclKind.DkImport` path (stripping `.*` and `.{A, B}` suffixes)
     /// into its canonical module key.
-    pub pure fn canonical_module_key(raw Text) Text {
-        var cleaned = raw.trim()
-        match cleaned.find(".{") {
-            Some(pos) => { cleaned = safe_slice(cleaned, 0, pos) }
-            None => {}
+    pub pure fn canonical_module_key(raw Text) Text
+        ensures raw.len() == 0 => result.len() == 0
+    {
+        let rn = raw.len()
+        if rn == 0 {
+            raw
+        } else {
+            var cleaned = raw.trim()
+            match cleaned.find(".{") {
+                Some(pos) => { cleaned = safe_slice(cleaned, 0, pos) }
+                None => {}
+            }
+            if cleaned.ends_with(".*") && cleaned.len() >= 2 {
+                cleaned = safe_slice(cleaned, 0, cleaned.len() - 2)
+            }
+            cleaned
         }
-        if cleaned.ends_with(".*") && cleaned.len() >= 2 {
-            cleaned = safe_slice(cleaned, 0, cleaned.len() - 2)
-        }
-        cleaned
     }
 
     /// Extracts all `ImportRef` items from a parsed `ProgramNode`.
-    pub pure fn extract_imports(arena syntax.AstArena, prog syntax.ProgramNode) List[ImportRef] {
+    pub pure fn extract_imports(arena syntax.AstArena, prog syntax.ProgramNode) List[ImportRef]
+        ensures len(result) <= len(prog.decls)
+    {
         var out List[ImportRef] = []
         var i = 0
-        while i < len(prog.decls) {
+        while i < len(prog.decls)
+            invariant i >= 0 && i <= len(prog.decls) && len(out) <= i
+        {
             let did = prog.decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
@@ -273,7 +292,7 @@ impl ImportNormalizer {
                     }
                 }
             }
-            i = sat_inc(i)
+            i = i + 1
         }
         out
     }

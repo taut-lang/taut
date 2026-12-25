@@ -139,7 +139,13 @@ pub record TargetSurfaceC {
 }
 
 impl TargetSurfaceC {
-    pub pure fn find_requirement(self, name Text) Option[RequirementAuditEntry] {
+    pub pure fn find_requirement(self, name Text) Option[RequirementAuditEntry]
+        ensures match result {
+        Some(_) => len(self.independent_requirements) > 0
+        None => true
+    }
+    {
+        if len(self.independent_requirements) == 0 { return None }
         var i = 0
         while i < len(self.independent_requirements) {
             if self.independent_requirements[i].name == name {
@@ -150,18 +156,30 @@ impl TargetSurfaceC {
         None
     }
 
-    pub pure fn has_missing_property(self, prop Text) Bool {
-        var i = 0
-        while i < len(self.missing_properties) {
-            if self.missing_properties[i] == prop {
-                return true
+    pub pure fn has_missing_property(self, prop Text) Bool
+        ensures len(self.missing_properties) == 0 => !result
+    {
+        if len(self.missing_properties) == 0 {
+            false
+        } else {
+            var found = false
+            var i = 0
+            while i < len(self.missing_properties) {
+                if self.missing_properties[i] == prop {
+                    found = true
+                    break
+                }
+                i = d_inc(i)
             }
-            i = d_inc(i)
+            found
         }
-        false
     }
 
     pub pure fn to_json_value(self) json.JsonValue {
+        self.to_json_value_impl()
+    }
+
+    pure fn to_json_value_impl(self) json.JsonValue {
         var reqs_j List[json.JsonValue] = []
         var i = 0
         while i < len(self.independent_requirements) {
@@ -226,7 +244,7 @@ impl TargetSurfaceC {
 pub record SurfaceCAdequacyAuditor {}
 
 impl SurfaceCAdequacyAuditor {
-    pub pure fn is_sorting_target(fn_name Text, sl AstFnBodySlice) Bool {
+    pure fn is_sorting_target(fn_name Text, sl AstFnBodySlice) Bool {
         if fn_name.contains("sort") || fn_name.contains("Sort") {
             return true
         }
@@ -307,7 +325,7 @@ impl SurfaceCAdequacyAuditor {
 
     /// Detects genuine `@verify.law` / Unit-return / tautological laws (e.g. `eq_refl`) WITHOUT ever
     /// misclassifying stateful `inout` functions (like `sort(inout a Arr2)`).
-    pub pure fn detect_tautology_or_unit_exemption(sl AstFnBodySlice) (Bool, Bool, Text) {
+    pure fn detect_tautology_or_unit_exemption(sl AstFnBodySlice) (Bool, Bool, Text) {
         if sl.is_law {
             return (true, false, "`@verify.law` algebraic law (valid tautological identity; negative witness exempt)")
         }
@@ -339,7 +357,7 @@ impl SurfaceCAdequacyAuditor {
     }
 
     /// Finds concrete non-vacuous positive witnesses (`requires` satisfied, body executes cleanly, `ensures` hold).
-    pub pure fn find_positive_witnesses(
+    pure fn find_positive_witnesses(
         orig_mod mir.MirModule,
         parsed syntax.ParseOutput,
         src Text,

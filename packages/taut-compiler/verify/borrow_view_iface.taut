@@ -8,11 +8,6 @@ import std.text
 
 pub const VIEW_IFACE_FORMAT Text = "taut-view-iface-v1"
 
-pure fn view_sha256_hex_text(s Text) Text {
-    let digest = crypto.crypto_sha256_bytes(s.to_bytes())
-    crypto.crypto_bytes_to_hex(digest)
-}
-
 pure fn json_str_list(xs List[Text]) json.JsonValue {
     var out List[json.JsonValue] = []
     var i = 0
@@ -158,97 +153,7 @@ impl ViewInterfaceManifest {
         enums List[ViewEnumIface],
         fns List[ViewFnIface]
     ) Text {
-        let b = text.TextBuilder.new()
-        b.push(format)
-        b.push("|")
-        b.push(module_name)
-        b.push("|")
-        b.push(artifact_sha256)
-        b.push("|R:")
-        var ri = 0
-        while ri < len(records) {
-            let r = records[ri]
-            b.push(r.name)
-            b.push(if r.is_view { ":1:" } else { ":0:" })
-            b.push(if r.has_owned_fields { "1:" } else { "0:" })
-            var vi = 0
-            while vi < len(r.view_fields) {
-                if vi > 0 { b.push(",") }
-                b.push(r.view_fields[vi])
-                vi = v_inc(vi)
-            }
-            b.push("|FT:")
-            var fi_r = 0
-            while fi_r < len(r.field_names) {
-                if fi_r > 0 { b.push(",") }
-                b.push(r.field_names[fi_r])
-                b.push(":")
-                if fi_r < len(r.field_tys) { b.push(r.field_tys[fi_r]) }
-                fi_r = v_inc(fi_r)
-            }
-            b.push(";")
-            ri = v_inc(ri)
-        }
-        b.push("|E:")
-        var eui = 0
-        while eui < len(enums) {
-            let eu = enums[eui]
-            b.push(eu.name)
-            b.push(":")
-            var evi = 0
-            while evi < len(eu.variants) {
-                if evi > 0 { b.push(",") }
-                b.push(eu.variants[evi])
-                evi = v_inc(evi)
-            }
-            b.push(";")
-            eui = v_inc(eui)
-        }
-        b.push("|F:")
-        var fi = 0
-        while fi < len(fns) {
-            let f = fns[fi]
-            b.push(f.owner_type)
-            b.push(".")
-            b.push(f.name)
-            b.push("|")
-            b.push(f.ret_ty)
-            b.push(if f.ret_is_view { "|1|" } else { "|0|" })
-            b.push(f.origin_kind.label())
-            b.push("|")
-            b.push(f.borrows_param)
-            b.push("|")
-            b.push_int(f.borrows_param_idx)
-            b.push("|P:")
-            var pi = 0
-            while pi < len(f.param_names) {
-                if pi > 0 { b.push(",") }
-                b.push(f.param_names[pi])
-                b.push(":")
-                if pi < len(f.param_tys) { b.push(f.param_tys[pi]) }
-                b.push(":")
-                if pi < len(f.param_is_view) && f.param_is_view[pi] { b.push("V") } else { b.push("O") }
-                if pi < len(f.param_is_inout) && f.param_is_inout[pi] { b.push("M") } else { b.push("R") }
-                pi = v_inc(pi)
-            }
-            b.push("|REQ:")
-            var qi = 0
-            while qi < len(f.requires_clauses) {
-                if qi > 0 { b.push("&&") }
-                b.push(f.requires_clauses[qi])
-                qi = v_inc(qi)
-            }
-            b.push("|ENS:")
-            var ei = 0
-            while ei < len(f.ensures_clauses) {
-                if ei > 0 { b.push("&&") }
-                b.push(f.ensures_clauses[ei])
-                ei = v_inc(ei)
-            }
-            b.push(";")
-            fi = v_inc(fi)
-        }
-        view_sha256_hex_text(b.finish())
+        view_iface_compute_payload_sha256_impl(format, module_name, artifact_sha256, records, enums, fns)
     }
 
     pub pure fn seal(
@@ -258,7 +163,12 @@ impl ViewInterfaceManifest {
         enums List[ViewEnumIface],
         fns List[ViewFnIface],
         sig_text Text
-    ) ViewInterfaceManifest {
+    ) ViewInterfaceManifest
+        ensures result.hash_verified
+        && len(result.records) == len(records)
+        && len(result.enums) == len(enums)
+        && len(result.fns) == len(fns)
+    {
         let digest = ViewInterfaceManifest.compute_payload_sha256(
             VIEW_IFACE_FORMAT,
             module_name,
@@ -343,7 +253,12 @@ impl ViewInterfaceManifest {
 
     /// Parses and cryptographically verifies a serialized `ViewInterfaceManifest` fail-closed.
     /// If `expected_artifact_sha256` is non-empty, ALSO enforces exact library artifact freshness!
-    pub pure fn parse_and_verify(raw_json Text, expected_artifact_sha256 Text) Result[ViewInterfaceManifest, Text] {
+    pub pure fn parse_and_verify(raw_json Text, expected_artifact_sha256 Text) Result[ViewInterfaceManifest, Text]
+        ensures match result {
+        Ok(m) => m.hash_verified
+        Err(_) => true
+    }
+    {
         let raw_root = match json.JsonValue.parse(raw_json) {
             Ok(v) => v
             Err(e) => { return Err("malformed view interface JSON: " ++ e) }
@@ -463,4 +378,89 @@ impl ViewInterfaceManifest {
                 hash_verified = true
         })
     }
+}
+
+pure fn view_iface_compute_payload_sha256_impl(
+    format Text,
+    module_name Text,
+    artifact_sha256 Text,
+    records List[ViewRecordIface],
+    enums List[ViewEnumIface],
+    fns List[ViewFnIface]
+) Text {
+    let b = text.TextBuilder.new()
+    b.push(format); b.push("|"); b.push(module_name); b.push("|"); b.push(artifact_sha256); b.push("|R:")
+    var ri = 0
+    while ri < len(records) {
+        let r = records[ri]
+        b.push(r.name)
+        b.push(if r.is_view { ":1:" } else { ":0:" })
+        b.push(if r.has_owned_fields { "1:" } else { "0:" })
+        var vi = 0
+        while vi < len(r.view_fields) {
+            if vi > 0 { b.push(",") }
+            b.push(r.view_fields[vi])
+            vi = v_inc(vi)
+        }
+        b.push("|FT:")
+        var fi_r = 0
+        while fi_r < len(r.field_names) {
+            if fi_r > 0 { b.push(",") }
+            b.push(r.field_names[fi_r]); b.push(":")
+            if fi_r < len(r.field_tys) { b.push(r.field_tys[fi_r]) }
+            fi_r = v_inc(fi_r)
+        }
+        b.push(";")
+        ri = v_inc(ri)
+    }
+    b.push("|E:")
+    var eui = 0
+    while eui < len(enums) {
+        let eu = enums[eui]
+        b.push(eu.name); b.push(":")
+        var evi = 0
+        while evi < len(eu.variants) {
+            if evi > 0 { b.push(",") }
+            b.push(eu.variants[evi])
+            evi = v_inc(evi)
+        }
+        b.push(";")
+        eui = v_inc(eui)
+    }
+    b.push("|F:")
+    var fi = 0
+    while fi < len(fns) {
+        let f = fns[fi]
+        b.push(f.owner_type); b.push("."); b.push(f.name); b.push("|"); b.push(f.ret_ty)
+        b.push(if f.ret_is_view { "|1|" } else { "|0|" })
+        b.push(f.origin_kind.label()); b.push("|"); b.push(f.borrows_param); b.push("|")
+        b.push_int(f.borrows_param_idx); b.push("|P:")
+        var pi = 0
+        while pi < len(f.param_names) {
+            if pi > 0 { b.push(",") }
+            b.push(f.param_names[pi]); b.push(":")
+            if pi < len(f.param_tys) { b.push(f.param_tys[pi]) }
+            b.push(":")
+            if pi < len(f.param_is_view) && f.param_is_view[pi] { b.push("V") } else { b.push("O") }
+            if pi < len(f.param_is_inout) && f.param_is_inout[pi] { b.push("M") } else { b.push("R") }
+            pi = v_inc(pi)
+        }
+        b.push("|REQ:")
+        var qi = 0
+        while qi < len(f.requires_clauses) {
+            if qi > 0 { b.push("&&") }
+            b.push(f.requires_clauses[qi])
+            qi = v_inc(qi)
+        }
+        b.push("|ENS:")
+        var ei = 0
+        while ei < len(f.ensures_clauses) {
+            if ei > 0 { b.push("&&") }
+            b.push(f.ensures_clauses[ei])
+            ei = v_inc(ei)
+        }
+        b.push(";")
+        fi = v_inc(fi)
+    }
+    crypto.crypto_sha256_hex(b.finish())
 }

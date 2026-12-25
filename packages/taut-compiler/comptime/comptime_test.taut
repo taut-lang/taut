@@ -1004,7 +1004,7 @@ pub pure fn sum_upto(n Int) Int {
     var fb = text.TextBuilder.new()
     var ci = 0
     while ci < len(cloned_decls) {
-        ExpandFmt.fmt_decl(dst, cloned_decls[ci], [], ExpandFormatOptions.clean(), fb, 0, 0)
+        fb.push(ExpandFmt.decl_to_text(dst, cloned_decls[ci], [], ExpandFormatOptions.clean()))
         ci = ct_step_inc(ci)
     }
     let formatted = fb.finish()

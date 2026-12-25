@@ -8,7 +8,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Extracts `forall k in lo..hi { a[k] == b[k] }` structure if `eid` matches that exact bounded quantifier form.
-pub pure fn extract_forall_arr_eq(
+pure fn extract_forall_arr_eq(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env
@@ -98,7 +98,7 @@ pure fn expr_to_lin_or_len(arena syntax.AstArena, eid syntax.ExprId, env L0Env) 
 
 impl LinExpr {
     /// Checks if `self <= b_lin` holds under `env` (using constant difference, interval evaluation, or `rel_le`).
-    pub pure fn le_in_env(self, b_lin LinExpr, env L0Env) Bool {
+    pure fn le_in_env(self, b_lin LinExpr, env L0Env) Bool {
         match self.sub(b_lin) {
             Some(diff) => {
                 if diff.is_const() {
@@ -190,7 +190,7 @@ impl LinExpr {
 
     /// Checks multi-variable `LinLeFact`s and star-sum difference bounds (`sum_i c_i*(x_i - y) + k <= 0`)!
     /// Proves `off + width <= blen` from `off <= blen - width` AND `(start + k - n) < n` from `start < n && k < n`.
-    pub pure fn verify_le_sum_or_fact(self, op_tag UInt8, env L0Env) Option[AtomicCheckRes] {
+    pure fn verify_le_sum_or_fact(self, op_tag UInt8, env L0Env) Option[AtomicCheckRes] {
         let norm_opt = if op_tag == syntax.BinOpKind.BinLe.tag() {
             Some(self)
         } else if op_tag == syntax.BinOpKind.BinLt.tag() {
@@ -283,7 +283,7 @@ impl LinExpr {
 }
 
 /// Precomputes indices of all unique, non-opaque, single-expression pure `Bool` functions in `arena.decls`.
-pub pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
+pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
     var cand_idxs List[Int] = []
     var name_cnt = StrIndex.with_capacity(len(arena.decls))
     var di = 0
@@ -327,7 +327,7 @@ pub pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
 
 /// Substituted pure-predicate target lookup: resolves a unique, unshadowed, non-opaque,
 /// single-expression pure function returning Bool (returns `None` fail-closed otherwise).
-pub pure fn find_pure_bool_helper_decl(
+pure fn find_pure_bool_helper_decl(
     arena syntax.AstArena,
     fn_name Text,
     active_vars List[Text],
@@ -393,7 +393,7 @@ impl L0Verifier {
     ///   - `x <= ((x + (d - 1)) / d) * d <= x + (d - 1)`
     ///   - `v % d == 0` when `env.has_mod_zero(v, d)` or `v` is `(q * d)`
     ///   - `a * d + u <= C` when `DivUbFact(a, d, C - u)` holds in `env`!
-    pub pure fn verify_div_mod_alignment_pred(
+    pure fn verify_div_mod_alignment_pred(
         inout self,
         arena syntax.AstArena,
         lhs_eid syntax.ExprId,
@@ -458,6 +458,10 @@ impl L0Verifier {
             }
         }
         // Case 2: `result * d <= x` where `ret_eid` is `x / d` (`x >= 0, d > 0`)!
+        match verify_div_fact_exact_eq(arena, lhs_eid, rhs_eid, op_tag, env, ret_eid, allow_result) {
+            Some(df_res) => { return Some(df_res) }
+            None => {}
+        }
         if allow_result && ret_eid.is_some()
             && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinGe.tag()) {
             let mul_eid = if op_tag == syntax.BinOpKind.BinLe.tag() { lhs_eid } else { rhs_eid }
@@ -757,7 +761,7 @@ impl L0Verifier {
 
     /// Sound verifier for pure Bool predicate calls in `requires`/`ensures` (e.g. `requires bv_valid_width(bits)`),
     /// bounded `forall` quantifiers, and biconditionals `(A) == (B)` + `len(p) == old(len(p))`.
-    pub pure fn verify_bool_bicond_or_pred_call(
+    pure fn verify_bool_bicond_or_pred_call(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1105,7 +1109,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn taint_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
+    pure fn taint_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
         let bit = L0Verifier.proved_kind_bit(kind)
         if !eid.is_some() || bit == 0 {
             return
@@ -1116,7 +1120,9 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn record_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
+    pub pure fn record_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind)
+        ensures len(self.proved_bits) == old(len(self.proved_bits))
+    {
         let bit = L0Verifier.proved_kind_bit(kind)
         if !eid.is_some() || bit == 0 {
             return
@@ -1133,7 +1139,7 @@ impl L0Verifier {
     }
 
     /// Returns deduplicated, strictly clean `ProvedSiteEntry` list in O(N) (rejecting `ExprId(0)` and all tainted sites).
-    pub pure fn clean_proved_sites(self) List[ProvedSiteEntry] {
+    pure fn clean_proved_sites(self) List[ProvedSiteEntry] {
         var out List[ProvedSiteEntry] = []
         var r = 1
         while r < len(self.proved_bits) && r < len(self.tainted_bits) {
@@ -1202,7 +1208,7 @@ impl L0Verifier {
         ty_kind_exact_int_head(t.kind)
     }
 
-    pub pure fn classify_and_record_binop_proof(
+    pure fn classify_and_record_binop_proof(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1266,7 +1272,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn classify_and_record_unary_neg_proof(
+    pure fn classify_and_record_unary_neg_proof(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1295,7 +1301,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn classify_and_record_cast_proof(
+    pure fn classify_and_record_cast_proof(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1329,11 +1335,11 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn record_index_bounds_proof(inout self, eid syntax.ExprId, proved Bool) {
+    pure fn record_index_bounds_proof(inout self, eid syntax.ExprId, proved Bool) {
         if eid.is_some() { self.record_or_taint(eid, ProvedSiteKind.PsBoundsSafe, proved) }
     }
 
-    pub pure fn eval_callee_ensures_ret(
+    pure fn eval_callee_ensures_ret(
         self,
         arena syntax.AstArena,
         callee_name Text,

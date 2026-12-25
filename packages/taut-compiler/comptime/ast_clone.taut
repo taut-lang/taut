@@ -497,12 +497,17 @@ impl AstCloner {
     // Fail-Closed Public Cloning Entry Points (`E0907` on any depth overflow!)
     // ========================================================================
 
-    pub pure fn clone_expr(
+    pure fn clone_expr(
         src syntax.AstArena,
         inout dst syntax.AstArena,
         eid syntax.ExprId,
         depth Int
-    ) Result[syntax.ExprId, ComptimeError] {
+    ) Result[syntax.ExprId, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => eid.raw() > 0 }
+    {
+        if eid.raw() == 0 {
+            return Ok(syntax.ExprId.none())
+        }
         discard AstCloner.check_expr_depth(src, eid, depth, MAX_AST_DEPTH)?
         var cloner = AstCloner.new()
         let out = cloner.clone_expr_m(src, dst, eid, depth)
@@ -512,12 +517,17 @@ impl AstCloner {
         Ok(out)
     }
 
-    pub pure fn clone_stmt(
+    pure fn clone_stmt(
         src syntax.AstArena,
         inout dst syntax.AstArena,
         sid syntax.StmtId,
         depth Int
-    ) Result[syntax.StmtId, ComptimeError] {
+    ) Result[syntax.StmtId, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => sid.raw() > 0 }
+    {
+        if sid.raw() == 0 {
+            return Ok(syntax.StmtId.none())
+        }
         discard AstCloner.check_stmt_depth(src, sid, depth, MAX_AST_DEPTH)?
         var cloner = AstCloner.new()
         let out = cloner.clone_stmt_m(src, dst, sid, depth)
@@ -532,7 +542,12 @@ impl AstCloner {
         inout dst syntax.AstArena,
         did syntax.DeclId,
         depth Int
-    ) Result[syntax.DeclId, ComptimeError] {
+    ) Result[syntax.DeclId, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => did.raw() > 0 }
+    {
+        if did.raw() == 0 {
+            return Ok(syntax.DeclId.none())
+        }
         discard AstCloner.check_decl_depth(src, did, depth, MAX_AST_DEPTH)?
         var cloner = AstCloner.new()
         let out = cloner.clone_decl_m(src, dst, did, depth)
@@ -546,7 +561,12 @@ impl AstCloner {
         src syntax.AstArena,
         prog syntax.ProgramNode,
         inout dst syntax.AstArena
-    ) Result[List[syntax.DeclId], ComptimeError] {
+    ) Result[List[syntax.DeclId], ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => len(prog.decls) > 0 }
+    {
+        if len(prog.decls) == 0 {
+            return Ok([])
+        }
         discard AstCloner.check_program_depth(src, prog.decls, MAX_AST_DEPTH)?
         var cloner = AstCloner.new()
         var out List[syntax.DeclId] = []
@@ -567,7 +587,12 @@ impl AstCloner {
         arena syntax.AstArena,
         decls List[syntax.DeclId],
         max_depth Int
-    ) Result[Bool, ComptimeError] {
+    ) Result[Bool, ComptimeError]
+        ensures match result { Ok(_) => true, Err(_) => len(decls) > 0 }
+    {
+        if len(decls) == 0 {
+            return Ok(true)
+        }
         var i = 0
         while i < len(decls) {
             AstCloner.check_decl_depth(arena, decls[i], 0, max_depth)?
@@ -576,7 +601,7 @@ impl AstCloner {
         Ok(true)
     }
 
-    pub pure fn check_decl_depth(
+    pure fn check_decl_depth(
         arena syntax.AstArena,
         did syntax.DeclId,
         depth Int,
@@ -746,7 +771,7 @@ impl AstCloner {
         Ok(true)
     }
 
-    pub pure fn check_stmt_depth(
+    pure fn check_stmt_depth(
         arena syntax.AstArena,
         sid syntax.StmtId,
         depth Int,
@@ -789,7 +814,7 @@ impl AstCloner {
         Ok(true)
     }
 
-    pub pure fn check_expr_depth(
+    pure fn check_expr_depth(
         arena syntax.AstArena,
         eid syntax.ExprId,
         depth Int,

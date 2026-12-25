@@ -144,7 +144,7 @@ impl LeanStaticAuditor {
     }
 
     /// Rejects path traversal, empty names, leading `/`, or Windows backslashes in manifest file refs.
-    pub pure fn is_safe_rel_filename(name Text) Bool {
+    pure fn is_safe_rel_filename(name Text) Bool {
         if name.is_empty() || name.starts_with("/") || name.contains("..")
             || name.contains("/") || name.contains("\\") {
             return false
@@ -358,7 +358,7 @@ impl LeanStaticAuditor {
     }
 
     /// Audits an already-tokenized Lean 4 stream for forbidden constructs.
-    pub pure fn scan_forbidden_tokens(toks List[LeanLexTok]) Option[Text] {
+    pure fn scan_forbidden_tokens(toks List[LeanLexTok]) Option[Text] {
         var i = 0
         while i < len(toks) {
             if toks[i].is_ident && is_forbidden_lean_token(toks[i].text) {
@@ -450,7 +450,7 @@ impl LeanStaticAuditor {
     }
 
     /// Collects all top-level `theorem` / `lemma` names declared in a Lean 4 token stream.
-    pub pure fn collect_declared_theorem_names(toks List[LeanLexTok]) List[Text] {
+    pure fn collect_declared_theorem_names(toks List[LeanLexTok]) List[Text] {
         var out List[Text] = []
         var depth = 0
         var i = 0
@@ -475,7 +475,7 @@ impl LeanStaticAuditor {
 
     /// Verifies that `toks` declares the EXACT set of theorem names `expected`
     /// (zero missing, zero surplus, zero duplicate declarations).
-    pub pure fn verify_exact_declared_theorems(
+    pure fn verify_exact_declared_theorems(
         toks List[LeanLexTok],
         expected List[Text],
         file_label Text
@@ -898,7 +898,7 @@ impl LeanStaticAuditor {
     /// Classifies an audited 0-sorry external Lean pin as `ExternalLeanExact` (binds `TautSpecDefs`
     /// and proves an exact biconditional / direct non-specialized characterization of `fn_name`)
     /// vs `ExternalLeanWeakened` (one-way implication, specialized constant-arg lemma, or standalone helper).
-    pub pure fn classify_external_lean_strength(
+    pure fn classify_external_lean_strength(
         toks List[LeanLexTok],
         prop_text Text,
         fn_name Text,

@@ -478,7 +478,7 @@ pure fn check_all_requires_conc(
 /// Sound concrete counterexample search for 1- or 2-parameter integer functions.
 /// ONLY reports a witness when EVERY `requires` clause evaluates concretely to `true`,
 /// the body evaluates cleanly to `res`, and the `ensures` clause evaluates concretely to `false`!
-pub pure fn probe_contract_counterexample(
+pure fn probe_contract_counterexample(
     arena syntax.AstArena,
     body List[syntax.StmtId],
     ens_eid syntax.ExprId,
@@ -566,7 +566,7 @@ pub pure fn probe_contract_counterexample(
 }
 
 /// True iff `stmts` contains any control-flow branch/loop/assert guard that could narrow path feasibility.
-pub pure fn stmt_list_has_control_guard(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmt_list_has_control_guard(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
     if depth > 16 {
         return true
     }
@@ -629,7 +629,7 @@ pure fn expr_has_control_guard(arena syntax.AstArena, eid syntax.ExprId, depth I
 }
 
 /// Strips optional `"old(" ... ")"` wrapper from a `LinTerm` symbol name (`"old(s.sku)"` -> `"s.sku"`).
-pub pure fn strip_old_wrapper(sym Text) Text {
+pure fn strip_old_wrapper(sym Text) Text {
     let n = sym.len()
     if n > 5 && sym.starts_with("old(") && sym.byte_at(n - 1) == b')' {
         return sym.slice(4, n - 1)
@@ -639,7 +639,7 @@ pub pure fn strip_old_wrapper(sym Text) Text {
 
 /// True iff `eid` mentions either the exact field/var `target_key` (e.g. `"s.sku"`) or its whole root
 /// identifier outside a distinct sibling field projection (`s.available` does NOT mention `"s.sku"`).
-pub pure fn expr_mentions_place_or_root(
+pure fn expr_mentions_place_or_root(
     arena syntax.AstArena,
     eid syntax.ExprId,
     target_key Text,
@@ -693,7 +693,7 @@ pub pure fn expr_mentions_place_or_root(
 // ============================================================================
 
 impl L0Env {
-    pub pure fn has_subfield_mutation(self, pfx Text) Bool {
+    pure fn has_subfield_mutation(self, pfx Text) Bool {
         let dot = pfx ++ "."
         var i = 0
         while i < len(self.mutated_vars) {
@@ -705,7 +705,7 @@ impl L0Env {
 }
 
 impl LinExpr {
-    pub pure fn with_prefixed_terms(self, pfx Text) LinExpr {
+    pure fn with_prefixed_terms(self, pfx Text) LinExpr {
         var out List[LinTerm] = []
         var i = 0
         while i < len(self.terms) {
@@ -717,7 +717,7 @@ impl LinExpr {
 }
 
 impl L0Verifier {
-    pub pure fn check_ag_value_against_oblig(
+    pure fn check_ag_value_against_oblig(
         inout self,
         arena syntax.AstArena,
         var_name Text,
@@ -816,7 +816,7 @@ impl L0Verifier {
         ok
     }
 
-    pub pure fn check_assign_ovf(
+    pure fn check_assign_ovf(
         inout self,
         arena syntax.AstArena,
         lhs syntax.ExprId,
@@ -854,7 +854,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_ident_assign_ag(
+    pure fn check_ident_assign_ag(
         inout self,
         arena syntax.AstArena,
         vname Text,
@@ -902,7 +902,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_escaped_record_wheres(
+    pure fn check_escaped_record_wheres(
         inout self,
         arena syntax.AstArena,
         val_eid syntax.ExprId,
@@ -942,7 +942,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_call_params_ag(
+    pure fn check_call_params_ag(
         inout self,
         arena syntax.AstArena,
         callee_name Text,
@@ -992,7 +992,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_nominal_from_ag(
+    pure fn check_nominal_from_ag(
         inout self,
         arena syntax.AstArena,
         from_tname Text,
@@ -1011,7 +1011,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_list_elem_ag(
+    pure fn check_list_elem_ag(
         inout self,
         arena syntax.AstArena,
         list_eid syntax.ExprId,
@@ -1040,7 +1040,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn check_list_init_ag(
+    pure fn check_list_init_ag(
         inout self,
         arena syntax.AstArena,
         list_tid syntax.TypeId,
@@ -1086,7 +1086,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn propagate_match_arm_narrow_facts(
+    pure fn propagate_match_arm_narrow_facts(
         self,
         arena syntax.AstArena,
         scrut_eid syntax.ExprId,
@@ -1143,7 +1143,8 @@ impl L0Verifier {
             arm_env.set_bool_fact(dk, bv)
             arm_env.set(dk, Interval.point(if bv { 1 } else { 0 }))
             var si = 0
-            while si < len(arm_env.sym_lin) {
+            let n_sl = len(arm_env.sym_lin)
+            while si < n_sl && si < len(arm_env.sym_lin) {
                 let sname = arm_env.sym_lin[si].name
                 let slin = arm_env.sym_lin[si].lin
                 match slin.single_term() {
@@ -1159,7 +1160,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn seed_let_bool_match_and_callee_facts(
+    pure fn seed_let_bool_match_and_callee_facts(
         inout self,
         arena syntax.AstArena,
         vname Text,
@@ -1275,7 +1276,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn apply_active_bool_implies(self, arena syntax.AstArena, inout env L0Env) {
+    pure fn apply_active_bool_implies(self, arena syntax.AstArena, inout env L0Env) {
         var i = 0
         while i < len(self.active_bool_implies) {
             let (bn, peid) = self.active_bool_implies[i]
@@ -1285,12 +1286,14 @@ impl L0Verifier {
             i = v_inc(i)
         }
         var bfi = 0
-        while bfi < len(env.ext.bool_facts) {
+        let n_bf = len(env.ext.bool_facts)
+        while bfi < n_bf && bfi < len(env.ext.bool_facts) {
             let bf = env.ext.bool_facts[bfi]
             if bf.val {
                 env.set(bf.name, Interval.point(1))
                 var ri = 0
-                while ri < len(env.rel_le) {
+                let n_rl = len(env.rel_le)
+                while ri < n_rl && ri < len(env.rel_le) {
                     let r = env.rel_le[ri]
                     if r.lhs == bf.name && r.max_diff <= 0 {
                         let next_iv = env.get(r.rhs).refine_ge(1)
@@ -1303,7 +1306,7 @@ impl L0Verifier {
         }
     }
 
-    pub pure fn verify_const_mod_and_parity_pred(
+    pure fn verify_const_mod_and_parity_pred(
         self,
         arena syntax.AstArena,
         lhs_eid syntax.ExprId,

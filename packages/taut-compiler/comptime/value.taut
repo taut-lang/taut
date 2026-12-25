@@ -108,7 +108,11 @@ impl CtHeap {
         }
     }
 
-    pub pure fn alloc_node(inout self, n CtValNode) CtValId {
+    pub pure fn alloc_node(inout self, n CtValNode) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() == len(self.nodes)
+        ensures result.raw() >= 1
+    {
         self.nodes.push(n)
         CtValId.from(len(self.nodes))
     }
@@ -125,18 +129,27 @@ impl CtHeap {
         }
     }
 
-    pub pure fn alloc_unit(inout self) CtValId {
+    pub pure fn alloc_unit(inout self) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         self.alloc_node(CtValNode.empty(CtValKind.CvUnit))
     }
 
-    pub pure fn alloc_int(inout self, v Int) CtValId {
+    pub pure fn alloc_int(inout self, v Int) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvInt)
         n.int_val = v
         n.int_bits = 64
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_uint(inout self, v Int) CtValId {
+    pub pure fn alloc_uint(inout self, v Int) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvInt)
         n.int_val = v
         n.int_bits = 64
@@ -144,7 +157,10 @@ impl CtHeap {
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_int_bits(inout self, v Int, bits Int, is_uns Bool) CtValId {
+    pub pure fn alloc_int_bits(inout self, v Int, bits Int, is_uns Bool) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvInt)
         n.int_val = v
         n.int_bits = if bits > 0 { bits } else { 64 }
@@ -153,7 +169,10 @@ impl CtHeap {
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_int_typed(inout self, v Int, bits Int, is_uns Bool, is_ptr Bool) CtValId {
+    pub pure fn alloc_int_typed(inout self, v Int, bits Int, is_uns Bool, is_ptr Bool) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvInt)
         n.int_val = v
         n.int_bits = if bits > 0 { bits } else { 64 }
@@ -162,51 +181,75 @@ impl CtHeap {
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_float(inout self, v Float) CtValId {
+    pub pure fn alloc_float(inout self, v Float) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvFloat)
         n.float_val = v
         n.is_f32 = false
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_f32(inout self, v Float) CtValId {
+    pub pure fn alloc_f32(inout self, v Float) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvFloat)
         n.float_val = scalar_f32_round(v)
         n.is_f32 = true
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_bool(inout self, v Bool) CtValId {
+    pub pure fn alloc_bool(inout self, v Bool) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvBool)
         n.bool_val = v
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_text(inout self, s Text) CtValId {
+    pub pure fn alloc_text(inout self, s Text) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvText)
         n.text_val = s
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_bytes(inout self, bs List[Int]) CtValId {
+    pub pure fn alloc_bytes(inout self, bs List[Int]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvBytes)
         n.bytes_val = bs
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_list(inout self, elems List[CtValId]) CtValId {
+    pub pure fn alloc_list(inout self, elems List[CtValId]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvList)
         n.items = elems
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_tuple(inout self, elems List[CtValId]) CtValId {
+    pub pure fn alloc_tuple(inout self, elems List[CtValId]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvTuple)
         n.items = elems
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_record(inout self, tname Text, fnames List[Text], fvals List[CtValId]) CtValId {
+    pub pure fn alloc_record(inout self, tname Text, fnames List[Text], fvals List[CtValId]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvRecord)
         n.type_name = tname
         n.field_names = fnames
@@ -220,7 +263,10 @@ impl CtHeap {
         tname Text,
         fnames List[Text],
         fvals List[CtValId]
-    ) CtValId {
+    ) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvRecord)
         n.pkg_name = pkg
         n.type_name = tname
@@ -229,7 +275,10 @@ impl CtHeap {
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_enum(inout self, ename Text, vname Text, payload List[CtValId]) CtValId {
+    pub pure fn alloc_enum(inout self, ename Text, vname Text, payload List[CtValId]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvEnum)
         n.type_name = ename
         n.variant_name = vname
@@ -243,7 +292,10 @@ impl CtHeap {
         ename Text,
         vname Text,
         payload List[CtValId]
-    ) CtValId {
+    ) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvEnum)
         n.pkg_name = pkg
         n.type_name = ename
@@ -252,63 +304,93 @@ impl CtHeap {
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_type(inout self, tname Text, tid syntax.TypeId) CtValId {
+    pub pure fn alloc_type(inout self, tname Text, tid syntax.TypeId) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvType)
         n.type_name = tname
         n.type_id = tid
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_quote_expr(inout self, eid syntax.ExprId) CtValId {
+    pub pure fn alloc_quote_expr(inout self, eid syntax.ExprId) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvQuoteExpr)
         n.ast_expr = eid
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_quote_items(inout self, dids List[syntax.DeclId]) CtValId {
+    pub pure fn alloc_quote_items(inout self, dids List[syntax.DeclId]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvQuoteItems)
         n.ast_decls = dids
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_quote_arms(inout self, arms List[syntax.MatchArmNode]) CtValId {
+    pub pure fn alloc_quote_arms(inout self, arms List[syntax.MatchArmNode]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvQuoteMatchArms)
         n.ast_arms = arms
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_quote_args(inout self, eids List[syntax.ExprId]) CtValId {
+    pub pure fn alloc_quote_args(inout self, eids List[syntax.ExprId]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvQuoteArgs)
         n.ast_exprs = eids
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_quote_args_named(inout self, eids List[syntax.ExprId], names List[Text]) CtValId {
+    pub pure fn alloc_quote_args_named(inout self, eids List[syntax.ExprId], names List[Text]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvQuoteArgs)
         n.ast_exprs = eids
         n.ast_arg_names = names
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_quote_fields(inout self, fs List[syntax.FieldNode]) CtValId {
+    pub pure fn alloc_quote_fields(inout self, fs List[syntax.FieldNode]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvQuoteFields)
         n.ast_fields = fs
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_quote_variants(inout self, vs List[syntax.VariantNode]) CtValId {
+    pub pure fn alloc_quote_variants(inout self, vs List[syntax.VariantNode]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(CtValKind.CvQuoteVariants)
         n.ast_variants = vs
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_simd_float(inout self, kind CtValKind, lanes List[Float]) CtValId {
+    pub pure fn alloc_simd_float(inout self, kind CtValKind, lanes List[Float]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(kind)
         n.float_lanes = lanes
         self.alloc_node(n)
     }
 
-    pub pure fn alloc_simd_int(inout self, kind CtValKind, lanes List[Int]) CtValId {
+    pub pure fn alloc_simd_int(inout self, kind CtValKind, lanes List[Int]) CtValId
+        ensures len(self.nodes) == old(len(self.nodes)) + 1
+        ensures result.raw() >= 1
+    {
         var n = CtValNode.empty(kind)
         n.int_lanes = lanes
         self.alloc_node(n)
@@ -316,13 +398,20 @@ impl CtHeap {
 
     // ---- Stateful TextBuilder / buf_* comptime buffer pool ----
 
-    pub pure fn ct_buf_alloc(inout self) BufId {
+    pub pure fn ct_buf_alloc(inout self) BufId
+        ensures len(self.bufs) == old(len(self.bufs)) + 1
+        ensures result.raw() == len(self.bufs)
+        ensures result.raw() >= 1
+    {
         let empty List[Int] = []
         self.bufs.push(empty)
         BufId.from(len(self.bufs))
     }
 
-    pub pure fn ct_buf_push_text(inout self, h BufId, s Text) Int {
+    pub pure fn ct_buf_push_text(inout self, h BufId, s Text) Int
+        ensures result >= 0
+        ensures len(self.bufs) == old(len(self.bufs))
+    {
         if !h.is_valid() {
             return 0
         }
@@ -341,7 +430,10 @@ impl CtHeap {
         n
     }
 
-    pub pure fn ct_buf_push_byte(inout self, h BufId, byte_val Int) Int {
+    pub pure fn ct_buf_push_byte(inout self, h BufId, byte_val Int) Int
+        ensures result >= 0
+        ensures len(self.bufs) == old(len(self.bufs))
+    {
         if !h.is_valid() {
             return 0
         }
@@ -356,7 +448,9 @@ impl CtHeap {
         n
     }
 
-    pub pure fn ct_buf_len(self, h BufId) Int {
+    pub pure fn ct_buf_len(self, h BufId) Int
+        ensures result >= 0
+    {
         if !h.is_valid() {
             return 0
         }
@@ -367,7 +461,9 @@ impl CtHeap {
         len(self.bufs[idx])
     }
 
-    pub pure fn ct_buf_finish(inout self, h BufId) Text {
+    pub pure fn ct_buf_finish(inout self, h BufId) Text
+        ensures len(self.bufs) == old(len(self.bufs))
+    {
         if !h.is_valid() {
             return ""
         }
@@ -390,7 +486,9 @@ impl CtHeap {
         tb.finish()
     }
 
-    pub pure fn make_text_builder_val(inout self) CtValId {
+    pub pure fn make_text_builder_val(inout self) CtValId
+        ensures result.raw() >= 1
+    {
         let h = self.ct_buf_alloc()
         let hv = self.alloc_int(h.raw())
         self.alloc_record("TextBuilder", ["handle"], [hv])
@@ -398,7 +496,12 @@ impl CtHeap {
 
     // ---- Field & Element Access / MVS Copy-on-Write Update ----
 
-    pub pure fn record_get_field(self, id CtValId, fname Text) Option[CtValId] {
+    pub pure fn record_get_field(self, id CtValId, fname Text) Option[CtValId]
+        ensures match result { Some(_) => len(self.nodes) > 0, None => true }
+    {
+        if len(self.nodes) == 0 {
+            return None
+        }
         let n = self.get(id)
         if n.kind.tag() != CtValKind.CvRecord.tag() {
             return None
@@ -413,7 +516,9 @@ impl CtHeap {
         None
     }
 
-    pub pure fn record_set_field(inout self, id CtValId, fname Text, val CtValId) CtValId {
+    pub pure fn record_set_field(inout self, id CtValId, fname Text, val CtValId) CtValId
+        ensures id.raw() >= 1 => result.raw() >= 1
+    {
         let n = self.get(id)
         if n.kind.tag() != CtValKind.CvRecord.tag() {
             return id
@@ -437,7 +542,9 @@ impl CtHeap {
         self.alloc_record_in_pkg(n.pkg_name, n.type_name, fnames, fvals)
     }
 
-    pub pure fn list_set_elem(inout self, id CtValId, idx Int, val CtValId) CtValId {
+    pub pure fn list_set_elem(inout self, id CtValId, idx Int, val CtValId) CtValId
+        ensures id.raw() >= 1 => result.raw() >= 1
+    {
         let n = self.get(id)
         if n.kind.tag() == CtValKind.CvBytes.tag() {
             if idx < 0 || idx >= len(n.bytes_val) {
@@ -467,7 +574,7 @@ impl CtHeap {
         self.alloc_list(elems)
     }
 
-    pub pure fn deep_eq(self, a CtValId, b CtValId, depth Int) Bool {
+    pure fn deep_eq_depth(self, a CtValId, b CtValId, depth Int) Bool {
         if depth > 32 {
             return false
         }
@@ -502,7 +609,7 @@ impl CtHeap {
                 }
                 var i = 0
                 while i < len(na.items) {
-                    if !self.deep_eq(na.items[i], nb.items[i], ct_step_inc(depth)) {
+                    if !self.deep_eq_depth(na.items[i], nb.items[i], ct_step_inc(depth)) {
                         return false
                     }
                     i = ct_step_inc(i)
@@ -520,7 +627,7 @@ impl CtHeap {
                     match self.record_get_field(b, fk) {
                         None => { return false }
                         Some(bv) => {
-                            if !self.deep_eq(na.items[i], bv, ct_step_inc(depth)) {
+                            if !self.deep_eq_depth(na.items[i], bv, ct_step_inc(depth)) {
                                 return false
                             }
                         }
@@ -538,7 +645,7 @@ impl CtHeap {
                 }
                 var i = 0
                 while i < len(na.items) {
-                    if !self.deep_eq(na.items[i], nb.items[i], ct_step_inc(depth)) {
+                    if !self.deep_eq_depth(na.items[i], nb.items[i], ct_step_inc(depth)) {
                         return false
                     }
                     i = ct_step_inc(i)
@@ -575,7 +682,11 @@ impl CtHeap {
         }
     }
 
-    pub pure fn to_display(self, id CtValId, depth Int) Text {
+    pub pure fn deep_eq(self, a CtValId, b CtValId, depth Int) Bool {
+        self.deep_eq_depth(a, b, depth)
+    }
+
+    pure fn to_display_depth(self, id CtValId, depth Int) Text {
         if depth > 16 {
             return "..."
         }
@@ -602,7 +713,7 @@ impl CtHeap {
                     if i > 0 {
                         tb.push(", ")
                     }
-                    tb.push(self.to_display(n.items[i], ct_step_inc(depth)))
+                    tb.push(self.to_display_depth(n.items[i], ct_step_inc(depth)))
                     i = ct_step_inc(i)
                 }
                 tb.push("]")
@@ -616,7 +727,7 @@ impl CtHeap {
                     if i > 0 {
                         tb.push(", ")
                     }
-                    tb.push(self.to_display(n.items[i], ct_step_inc(depth)))
+                    tb.push(self.to_display_depth(n.items[i], ct_step_inc(depth)))
                     i = ct_step_inc(i)
                 }
                 tb.push(")")
@@ -629,9 +740,15 @@ impl CtHeap {
         }
     }
 
+    pub pure fn to_display(self, id CtValId, depth Int) Text {
+        self.to_display_depth(id, depth)
+    }
+
     // ---- Strongly Typed Reflection Boxing into `CtHeap` (P2 #7 + P1 #4) ----
 
-    pub pure fn box_text_list(inout self, xs List[Text]) CtValId {
+    pub pure fn box_text_list(inout self, xs List[Text]) CtValId
+        ensures result.raw() >= 1
+    {
         var ids List[CtValId] = []
         var i = 0
         while i < len(xs) {
@@ -641,7 +758,9 @@ impl CtHeap {
         self.alloc_list(ids)
     }
 
-    pub pure fn box_span_info(inout self, sp SpanInfo) CtValId {
+    pub pure fn box_span_info(inout self, sp SpanInfo) CtValId
+        ensures result.raw() >= 1
+    {
         let v0 = self.alloc_int(sp.file_id)
         let v1 = self.alloc_int(sp.line)
         let v2 = self.alloc_int(sp.col)
@@ -650,7 +769,9 @@ impl CtHeap {
         self.alloc_record("SpanInfo", ["file_id", "line", "col", "start", "end"], [v0, v1, v2, v3, v4])
     }
 
-    pub pure fn box_attr_info(inout self, a AttrInfo) CtValId {
+    pub pure fn box_attr_info(inout self, a AttrInfo) CtValId
+        ensures result.raw() >= 1
+    {
         let v_name = self.alloc_text(a.name)
         let v_disp = self.alloc_text(a.display_name)
         let v_arg = self.alloc_text(a.arg)
@@ -666,7 +787,9 @@ impl CtHeap {
         )
     }
 
-    pub pure fn box_attr_list(inout self, attrs List[AttrInfo]) CtValId {
+    pub pure fn box_attr_list(inout self, attrs List[AttrInfo]) CtValId
+        ensures result.raw() >= 1
+    {
         var entries List[CtValId] = []
         var i = 0
         while i < len(attrs) {
@@ -676,7 +799,9 @@ impl CtHeap {
         self.alloc_list(entries)
     }
 
-    pub pure fn box_attr_names(inout self, attrs List[AttrInfo]) CtValId {
+    pub pure fn box_attr_names(inout self, attrs List[AttrInfo]) CtValId
+        ensures result.raw() >= 1
+    {
         var names List[CtValId] = []
         var i = 0
         while i < len(attrs) {
@@ -686,7 +811,9 @@ impl CtHeap {
         self.alloc_list(names)
     }
 
-    pub pure fn box_param_info(inout self, p ParamInfo) CtValId {
+    pub pure fn box_param_info(inout self, p ParamInfo) CtValId
+        ensures result.raw() >= 1
+    {
         let v_name = self.alloc_text(p.name)
         let v_ty = self.alloc_text(p.ty)
         let v_bty = self.alloc_text(p.base_ty)
@@ -703,7 +830,9 @@ impl CtHeap {
         )
     }
 
-    pub pure fn box_opt_expr(inout self, eid syntax.ExprId) CtValId {
+    pub pure fn box_opt_expr(inout self, eid syntax.ExprId) CtValId
+        ensures result.raw() >= 1
+    {
         if eid.is_some() {
             let q = self.alloc_quote_expr(eid)
             self.alloc_enum("Option", "Some", [q])
@@ -712,7 +841,9 @@ impl CtHeap {
         }
     }
 
-    pub pure fn box_expr_list(inout self, eids List[syntax.ExprId]) CtValId {
+    pub pure fn box_expr_list(inout self, eids List[syntax.ExprId]) CtValId
+        ensures result.raw() >= 1
+    {
         var ids List[CtValId] = []
         var i = 0
         while i < len(eids) {
@@ -722,7 +853,9 @@ impl CtHeap {
         self.alloc_list(ids)
     }
 
-    pub pure fn box_field_info(inout self, f FieldInfo) CtValId {
+    pub pure fn box_field_info(inout self, f FieldInfo) CtValId
+        ensures result.raw() >= 1
+    {
         let v_name = self.alloc_text(f.name)
         let v_ty = self.alloc_text(f.ty)
         let v_bty = self.alloc_text(f.base_ty)
@@ -767,7 +900,9 @@ impl CtHeap {
         )
     }
 
-    pub pure fn box_variant_info(inout self, v VariantInfo) CtValId {
+    pub pure fn box_variant_info(inout self, v VariantInfo) CtValId
+        ensures result.raw() >= 1
+    {
         let v_name = self.alloc_text(v.name)
         let v_idx = self.alloc_int(v.index)
         let v_disc = self.alloc_int(v.discriminant)
@@ -804,7 +939,9 @@ impl CtHeap {
         )
     }
 
-    pub pure fn box_type_info(inout self, ti TypeInfo) CtValId {
+    pub pure fn box_type_info(inout self, ti TypeInfo) CtValId
+        ensures result.raw() >= 1
+    {
         var f_ids List[CtValId] = []
         var fi = 0
         while fi < len(ti.fields) {
@@ -853,7 +990,9 @@ impl CtHeap {
         )
     }
 
-    pub pure fn box_fn_info(inout self, fi FnInfo, matched_attr Option[AttrInfo]) CtValId {
+    pub pure fn box_fn_info(inout self, fi FnInfo, matched_attr Option[AttrInfo]) CtValId
+        ensures result.raw() >= 1
+    {
         var pnames List[Text] = []
         var ptypes List[Text] = []
         var pinfos List[CtValId] = []
@@ -913,7 +1052,9 @@ impl CtHeap {
         )
     }
 
-    pub pure fn box_alias_info(inout self, ai AliasInfo) CtValId {
+    pub pure fn box_alias_info(inout self, ai AliasInfo) CtValId
+        ensures result.raw() >= 1
+    {
         let v0 = self.alloc_bool(ai.exists)
         let v1 = self.alloc_text(ai.name)
         let v2 = self.alloc_text(ai.base_ty)
@@ -952,11 +1093,16 @@ impl CtEnv {
         CtEnv { bindings = [], depth = 0 }
     }
 
-    pub pure fn push_scope(inout self) {
+    pub pure fn push_scope(inout self)
+        ensures self.depth >= 0
+        ensures len(self.bindings) == old(len(self.bindings))
+    {
         self.depth = ct_step_inc(self.depth)
     }
 
-    pub pure fn pop_scope(inout self) {
+    pub pure fn pop_scope(inout self)
+        ensures self.depth >= 0
+    {
         let target = self.depth
         var kept List[CtBinding] = []
         var i = 0
@@ -970,22 +1116,34 @@ impl CtEnv {
         self.depth = ct_step_dec(self.depth)
     }
 
-    pub pure fn define(inout self, name Text, val CtValId) {
+    pub pure fn define(inout self, name Text, val CtValId)
+        ensures len(self.bindings) == old(len(self.bindings)) + 1
+    {
         // Always push a fresh binding slot so same-scope shadowing (`var x = ...` shadowing
         // an `inout x` parameter) NEVER mutates the shadowed parameter's binding slot (P0-1)!
         self.bindings.push(CtBinding { name = name, val = val, depth = self.depth })
     }
 
-    pub pure fn define_slot(inout self, name Text, val CtValId) Int {
+    pub pure fn define_slot(inout self, name Text, val CtValId) Int
+        ensures len(self.bindings) == old(len(self.bindings)) + 1
+        ensures result == old(len(self.bindings))
+    {
         let slot = len(self.bindings)
         self.bindings.push(CtBinding { name = name, val = val, depth = self.depth })
         slot
     }
 
-    pub pure fn lookup(self, name Text) Option[CtValId] {
+    pub pure fn lookup(self, name Text) Option[CtValId]
+        ensures match result { Some(_) => len(self.bindings) > 0, None => true }
+    {
+        if len(self.bindings) == 0 {
+            return None
+        }
         var i = len(self.bindings)
-        while i > 0 {
-            i = ct_step_dec(i)
+        while i > 0
+            invariant i >= 0 && i <= len(self.bindings)
+        {
+            i = i - 1
             if self.bindings[i].name == name {
                 return Some(self.bindings[i].val)
             }
@@ -993,10 +1151,17 @@ impl CtEnv {
         None
     }
 
-    pub pure fn lookup_slot(self, name Text) Option[Int] {
+    pub pure fn lookup_slot(self, name Text) Option[Int]
+        ensures match result { Some(idx) => idx >= 0 && idx < len(self.bindings), None => true }
+    {
+        if len(self.bindings) == 0 {
+            return None
+        }
         var i = len(self.bindings)
-        while i > 0 {
-            i = ct_step_dec(i)
+        while i > 0
+            invariant i >= 0 && i <= len(self.bindings)
+        {
+            i = i - 1
             if self.bindings[i].name == name {
                 return Some(i)
             }
@@ -1004,7 +1169,9 @@ impl CtEnv {
         None
     }
 
-    pub pure fn get_slot(self, slot Int) Option[CtValId] {
+    pub pure fn get_slot(self, slot Int) Option[CtValId]
+        ensures match result { Some(_) => slot >= 0 && slot < len(self.bindings), None => true }
+    {
         if slot >= 0 && slot < len(self.bindings) {
             Some(self.bindings[slot].val)
         } else {
@@ -1012,7 +1179,9 @@ impl CtEnv {
         }
     }
 
-    pub pure fn set_slot(inout self, slot Int, val CtValId) Bool {
+    pub pure fn set_slot(inout self, slot Int, val CtValId) Bool
+        ensures len(self.bindings) == old(len(self.bindings))
+    {
         if slot >= 0 && slot < len(self.bindings) {
             let b = self.bindings[slot]
             self.bindings[slot] = CtBinding { name = b.name, val = val, depth = b.depth }
@@ -1024,7 +1193,9 @@ impl CtEnv {
 
     /// Updates the innermost visible binding for `name` across scopes (critical for `self = Variant(...)`
     /// inside `match` arms and `inout` writebacks).
-    pub pure fn assign(inout self, name Text, val CtValId) Bool {
+    pub pure fn assign(inout self, name Text, val CtValId) Bool
+        ensures len(self.bindings) == old(len(self.bindings))
+    {
         var i = len(self.bindings)
         while i > 0 {
             i = ct_step_dec(i)
@@ -1038,7 +1209,12 @@ impl CtEnv {
     }
 
     /// Returns the lexical scope depth of the innermost binding for `name`, or `-1` if unbound (R7-2).
-    pub pure fn binding_depth(self, name Text) Int {
+    pub pure fn binding_depth(self, name Text) Int
+        ensures len(self.bindings) == 0 => result == -1
+    {
+        if len(self.bindings) == 0 {
+            return -1
+        }
         var i = len(self.bindings)
         while i > 0 {
             i = ct_step_dec(i)

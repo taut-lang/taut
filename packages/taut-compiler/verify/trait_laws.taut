@@ -24,7 +24,7 @@ pub enum TraitLawKind {
 
 /// Lean-4-pinned decision kernel: an impl witness is valid iff the trait DAG is acyclic,
 /// all inherited method contracts hold, and every inherited `@verify.law` obligation is proved.
-pub pure fn trait_law_witness_valid(
+pure fn trait_law_witness_valid(
     has_cycle Bool,
     contracts_ok Bool,
     laws_proved Int,
@@ -35,7 +35,7 @@ pub pure fn trait_law_witness_valid(
 
 /// Lean-4-pinned decision kernel: cross-module `.taut.sig` witness gate fails closed on
 /// missing interface, tampered SHA-256 hash, unverified impl witness, or trait cycle.
-pub pure fn trait_sig_witness_gate_ok(
+pure fn trait_sig_witness_gate_ok(
     sig_present Bool,
     hash_ok Bool,
     witness_verified Bool,
@@ -45,7 +45,7 @@ pub pure fn trait_sig_witness_gate_ok(
 }
 
 /// Lean-4-pinned decision kernel: behavioral subtyping gate for `impl Trait for Type`.
-pub pure fn trait_impl_subtyping_ok(
+pure fn trait_impl_subtyping_ok(
     req_contravariant Bool,
     ens_covariant Bool,
     all_laws_proved Bool
@@ -155,7 +155,7 @@ impl L0TraitState {
         }
     }
 
-    pub pure fn has_sig_verified_impl(self, trait_name Text, target_type Text) Bool {
+    pure fn has_sig_verified_impl(self, trait_name Text, target_type Text) Bool {
         var i = 0
         while i < len(self.sig_verified_impls) {
             let w = self.sig_verified_impls[i]
@@ -188,7 +188,7 @@ pure fn normalize_trait_ref_name(raw Text) Text {
 }
 
 /// Splits a structured bound text (`"Key"`, `"Eq + Hash"`, `"std.prelude.Eq + Ord"`) into clean trait names.
-pub pure fn split_trait_bound_names(bounds Text) List[Text] {
+pure fn split_trait_bound_names(bounds Text) List[Text] {
     var out List[Text] = []
     let n = bounds.len()
     if n <= 0 {
@@ -229,7 +229,7 @@ pub pure fn split_trait_bound_names(bounds Text) List[Text] {
 
 /// Reads structured generic bound text for type param `tp` directly from `DeclNode.generic_params` / `type_param_bounds`
 /// (ZERO source-text rescanning!).
-pub pure fn extract_decl_tparam_bound(d syntax.DeclNode, tp Text) Text {
+pure fn extract_decl_tparam_bound(d syntax.DeclNode, tp Text) Text {
     if tp.is_empty() {
         return ""
     }
@@ -389,7 +389,7 @@ pure fn expr_is_cmp_le_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b 
 
 /// Decomposes an implication expression `A => B`, `!(A) || B`, `B || !(A)`, or `(!A1 || !A2) || B`
 /// into `(antecedent_list, consequent)`.
-pub pure fn split_law_implication(
+pure fn split_law_implication(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout ants List[syntax.ExprId]
@@ -453,7 +453,7 @@ pub pure fn split_law_implication(
     }
 }
 
-pub pure fn collect_and_conjuncts(
+pure fn collect_and_conjuncts(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out List[syntax.ExprId],
@@ -477,7 +477,7 @@ pub pure fn collect_and_conjuncts(
 }
 
 /// Classifies a `@verify.law` method strictly from its structured AST proposition (ZERO trait-name dependence!).
-pub pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) TraitLawKind {
+pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) TraitLawKind {
     var req_eids List[syntax.ExprId] = []
     var prop_eids List[syntax.ExprId] = []
     let body_e = trait_law_body_expr(arena, md.body)
@@ -750,7 +750,7 @@ impl TraitLawRegistry {
 
     /// Builds the complete `TraitLawRegistry` from `prog`, computing transitive supertrait closures
     /// and emitting fail-closed `E0207` diagnostics on any cyclic supertrait inheritance.
-    pub pure fn build(arena syntax.AstArena, prog syntax.ProgramNode, types TypeTable) TraitLawRegistry {
+    pure fn build(arena syntax.AstArena, prog syntax.ProgramNode, types TypeTable) TraitLawRegistry {
         var reg = TraitLawRegistry.new()
         reg.seed_prelude_traits()
         var di = 0
@@ -912,7 +912,8 @@ impl TraitLawRegistry {
 
     pure fn compute_closures_and_check_cycles(inout self) {
         var i = 0
-        while i < len(self.traits) {
+        let n_tr = len(self.traits)
+        while i < n_tr && i < len(self.traits) {
             var updated = self.traits[i]
             var stack List[Text] = []
             var closure List[Text] = []
@@ -969,7 +970,7 @@ impl TraitLawRegistry {
     }
 
     /// Expands a list of direct trait bound names through the cycle-checked transitive supertrait DAG.
-    pub pure fn expand_bounds_list(self, direct List[Text]) List[Text] {
+    pure fn expand_bounds_list(self, direct List[Text]) List[Text] {
         var out List[Text] = []
         var i = 0
         while i < len(direct) {
@@ -1000,7 +1001,7 @@ impl TraitLawRegistry {
     }
 
     /// Expands a structured bound string (`"Key"` / `"Key + BoundedSource"`) through the supertrait DAG.
-    pub pure fn expand_bounds_text(self, bounds Text) Text {
+    pure fn expand_bounds_text(self, bounds Text) Text {
         let direct = split_trait_bound_names(bounds)
         if len(direct) == 0 {
             return ""
@@ -1018,7 +1019,7 @@ impl TraitLawRegistry {
 
     /// Queries whether ANY trait in the transitive closure of `bounds` carries a verified `@verify.law` of `kind`.
     /// ZERO hardcoded trait-name whitelist!
-    pub pure fn bounds_have_law_kind(self, bounds Text, kind TraitLawKind) Bool {
+    pure fn bounds_have_law_kind(self, bounds Text, kind TraitLawKind) Bool {
         let direct = split_trait_bound_names(bounds)
         var i = 0
         while i < len(direct) {
@@ -1043,7 +1044,7 @@ impl TraitLawRegistry {
 
     /// Collects all deduplicated `@verify.law` declarations across the acyclic transitive supertrait closure of `bounds`.
     /// ZERO hardcoded trait-name whitelist!
-    pub pure fn collect_effective_laws_for_bounds(self, bounds Text) List[TraitLawDecl] {
+    pure fn collect_effective_laws_for_bounds(self, bounds Text) List[TraitLawDecl] {
         var out List[TraitLawDecl] = []
         let direct = split_trait_bound_names(bounds)
         var i = 0
@@ -1079,7 +1080,7 @@ impl TraitLawRegistry {
 
     /// Resolves a trait method (signature + `requires`/`ensures` contracts) across the transitive
     /// supertrait closure of `bounds`.
-    pub pure fn find_method_for_bounds(self, bounds Text, mname Text) Option[TraitMethodSpec] {
+    pure fn find_method_for_bounds(self, bounds Text, mname Text) Option[TraitMethodSpec] {
         if bounds.is_empty() || mname.is_empty() {
             return None
         }
@@ -1106,7 +1107,7 @@ impl TraitLawRegistry {
     }
 
     /// Collects all non-law methods declared on `trait_name` and all of its transitive supertraits.
-    pub pure fn collect_methods_for_trait(self, trait_name Text) List[TraitMethodSpec] {
+    pure fn collect_methods_for_trait(self, trait_name Text) List[TraitMethodSpec] {
         var out List[TraitMethodSpec] = []
         match self.find_trait(trait_name) {
             Some(t) => {
@@ -1136,7 +1137,7 @@ impl TraitLawRegistry {
         out
     }
 
-    pub pure fn record_impl_witness(inout self, w VerifiedImplWitness) {
+    pure fn record_impl_witness(inout self, w VerifiedImplWitness) {
         var i = 0
         while i < len(self.impl_witnesses) {
             if self.impl_witnesses[i].trait_name == w.trait_name
@@ -1149,7 +1150,7 @@ impl TraitLawRegistry {
         self.impl_witnesses.push(w)
     }
 
-    pub pure fn has_verified_impl(self, trait_name Text, target_type Text) Bool {
+    pure fn has_verified_impl(self, trait_name Text, target_type Text) Bool {
         let tn = normalize_trait_ref_name(trait_name)
         var i = 0
         while i < len(self.impl_witnesses) {

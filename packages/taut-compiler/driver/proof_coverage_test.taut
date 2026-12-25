@@ -73,10 +73,10 @@ fn test_prb_2_negative_controls_fail_closed_buckets_and_cli_flags() {
 pub pure fn pub_arith_no_ensures(x Int) Int requires x >= 0 && x <= 100 { x + 1 }
 pub pure fn pub_branch_no_ensures(x Int) Int { if x < 0 { 0 } else { x } }
 pub fn pub_mut_no_ensures(inout x Int) { x = 1 }
-pure fn priv_loop_no_inv(n Int) Int requires n >= 0 && n <= 100 { var k = n; while k > 0 { k = k - 1 }; k }
+pure fn priv_loop_no_inv(n Int) Int requires n >= 0 && n <= 100 { var k = n; while k > 0 { if k > 1 { k = k - 1 } }; k }
 pub pure fn loop_missing_inv(n Int) Int requires n >= 0 && n <= 100 ensures result >= 0 {
     var k = n
-    while k > 0 { k = k - 1 }
+    while k > 0 { if k > 1 { k = k - 1 } }
     k
 }
 pub pure fn refuted_ensures(x Int) Int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 2 }
@@ -513,7 +513,7 @@ pub pure fn unverified_loop(n Int) Int
 {
     var k = n
     while k > 0 {
-        k = k - 1
+        if k > 1 { k = k - 1 }
     }
     k
 }
@@ -654,7 +654,7 @@ pub fn main() Int {
     let sneaky_loop_main = loader.PathUtil.join(tmp, "sneaky_loop_main.taut")
     assert fs.write(
         sneaky_loop_main,
-        "pub pure fn id_ok(x Int) Int ensures result == x { x }\npub fn main() Int { var k = 10; while k > 0 { k = k - 1 }; id_ok(k) }\n"
+        "pub pure fn id_ok(x Int) Int ensures result == x { x }\npub fn main() Int { var k = 10; while k > 0 { if k > 1 { k = k - 1 } }; id_ok(k) }\n"
     ).is_ok()
     assert TautcDriver.run_argv(["check", sneaky_loop_main]) == 1
     assert TautcDriver.run_argv(["build", sneaky_loop_main, "-o", neg_bin_fail]) == 1
@@ -932,4 +932,205 @@ pub pure fn no_pin_unsup_neg(x Int) Int
     assert cov.entries[4].fn_name == "no_pin_unsup_neg"
         && cov.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
         && cov.entries[4].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+}
+
+@test
+fn test_phase2_private_inout_scc_and_strict_inc_coverage_controls() {
+    let root = cov_test_repo_root()
+    let src = """
+// POS 0: private pure MVS `inout` helper (0 diag, acyclic) -> AutoProvedByKernel
+pure fn priv_bump_inout(inout xs List[Int], v Int) {
+    xs.push(v)
+}
+
+// POS 1: private pure `inout` helper with strict-inc counted loop -> AutoProvedByKernel
+pure fn priv_zero_even(inout xs List[Int]) {
+    var i = 0
+    while i < len(xs) {
+        xs[i] = 0
+        i = i + 2
+    }
+}
+
+// POS 2 & 3: private pure mutually-recursive depth-bounded SCC -> AutoProvedByKernel
+pure fn scc_even_ok(n Int, depth Int) Int {
+    if depth > 16 || n <= 0 { return 1 }
+    scc_odd_ok(n - 1, depth + 1)
+}
+pure fn scc_odd_ok(n Int, depth Int) Int {
+    if depth > 16 || n <= 0 { return 0 }
+    scc_even_ok(n - 1, depth + 1)
+}
+
+// NEG 4: `pub pure fn` with `inout` and NO `ensures` MUST stay `NeedsProofOrSpec`!
+pub pure fn pub_inout_no_ensures_neg(inout xs List[Int], v Int) {
+    xs.push(v)
+}
+
+// NEG 5: private `inout` with conditionally-stalling non-terminating loop MUST stay `NeedsProofOrSpec`!
+pure fn priv_inout_unproved_loop_neg(inout x Int, n Int) requires n >= 0 && n <= 100 {
+    var k = n
+    while k > 0 {
+        x = k
+        if k > 1 { k = k - 1 }
+    }
+}
+
+// POS 10: private `inout` with strictly decreasing countdown loop (`k = k - 1`) -> AutoProvedByKernel!
+pure fn priv_inout_countdown_ok(inout x Int, n Int) requires n >= 0 && n <= 100 {
+    var k = n
+    while k > 0 {
+        x = k
+        k = k - 1
+    }
+}
+
+// NEG 6 & 7: private mutually-recursive 0-weight cycle MUST stay `NeedsProofOrSpec`!
+pure fn scc_bad_a_neg(n Int, depth Int) Int {
+    if depth > 16 || n <= 0 { return 1 }
+    scc_bad_b_neg(n - 1, depth)
+}
+pure fn scc_bad_b_neg(n Int, depth Int) Int {
+    if n <= 0 { return 0 }
+    scc_bad_a_neg(n - 1, depth)
+}
+
+// NEG 8: private `inout` with OOB diagnostic MUST stay `NeedsProofOrSpec`!
+pure fn priv_inout_oob_neg(inout xs List[Int], idx Int) requires idx >= 0 {
+    xs[idx] = 1
+}
+
+// NEG 9: impure private `inout` performing I/O MUST stay `NeedsProofOrSpec`!
+fn priv_impure_inout_neg(inout x Int) {
+    println("side effect")
+    x = 7
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("phase2_cov.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov.total_fns == 11 && cov.auto_proved == 5 && cov.needs_proof == 6) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].fn_name == "priv_bump_inout"
+        && cov.entries[0].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[1].fn_name == "priv_zero_even"
+        && cov.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[2].fn_name == "scc_even_ok"
+        && cov.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[3].fn_name == "scc_odd_ok"
+        && cov.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[4].fn_name == "pub_inout_no_ensures_neg"
+        && cov.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[5].fn_name == "priv_inout_unproved_loop_neg"
+        && cov.entries[5].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[5].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+    assert cov.entries[6].fn_name == "priv_inout_countdown_ok"
+        && cov.entries[6].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[7].fn_name == "scc_bad_a_neg"
+        && cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[8].fn_name == "scc_bad_b_neg"
+        && cov.entries[8].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[9].fn_name == "priv_inout_oob_neg"
+        && cov.entries[9].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[9].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov.entries[10].fn_name == "priv_impure_inout_neg"
+        && cov.entries[10].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+}
+
+@test
+fn test_wave5_checked_index_and_proved_delegate_transparency() {
+    let root = cov_test_repo_root()
+    let src = """
+pub record Store {
+    pub items List[Int]
+    pub pos Int
+}
+
+impl Store {
+    pub pure fn fallback(self) Int
+        ensures result == -1
+    {
+        -1
+    }
+
+    // POS 1: total bounds-checked element accessor with proved fallback -> TransparentPureDef
+    pub pure fn get_at(self, idx Int) Int {
+        if idx >= 0 && idx < len(self.items) {
+            self.items[idx]
+        } else {
+            self.fallback()
+        }
+    }
+
+    // POS 2: total bounds-checked Option accessor -> TransparentPureDef
+    pub pure fn get_opt(self, idx Int) Option[Int] {
+        if idx >= 0 && idx < len(self.items) {
+            Some(self.items[idx])
+        } else {
+            None
+        }
+    }
+
+    // POS 3: pure delegate to already-proved pure method -> TransparentPureDef
+    pub pure fn current(self) Int {
+        self.get_at(self.pos)
+    }
+
+    // NEG 1: unproved helper (arbitrary arith without ensures) -> NeedsProofOrSpec
+    pub pure fn unproved_helper(self, x Int) Int {
+        x + 1
+    }
+
+    // NEG 2: off-by-one bounds check (`idx <= len(self.items)`) -> UnprovedObligation (fail-closed!)
+    pub pure fn bad_oob(self, idx Int) Int {
+        if idx >= 0 && idx <= len(self.items) {
+            self.items[idx]
+        } else {
+            self.fallback()
+        }
+    }
+
+    // NEG 3: delegate to UNPROVED method -> MissingEnsures (fail-closed!)
+    pub pure fn bad_delegate(self, x Int) Int {
+        self.unproved_helper(x)
+    }
+
+    // NEG 4: bounds-checked accessor calling UNPROVED fallback -> MissingEnsures (fail-closed!)
+    pub pure fn bad_fallback(self, idx Int) Int {
+        if idx >= 0 && idx < len(self.items) {
+            self.items[idx]
+        } else {
+            self.unproved_helper(idx)
+        }
+    }
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("wave5_cov.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov.total_fns == 8 && cov.auto_proved == 4 && cov.needs_proof == 4) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[5].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[5].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[6].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
+    assert cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov.entries[7].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
 }

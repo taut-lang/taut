@@ -270,13 +270,22 @@ impl KbcPkgMerger {
 
     /// Merges 1 or more valid `.kbc` v1 package units into ONE unified `.kbc` v1 binary.
     /// Deterministic & fail-closed: rejects duplicate user symbols, conflicting blobs, or index overflow.
-    pub pure fn merge_units(mod_name Text, units List[Bytes]) Result[Bytes, Text] {
+    pub pure fn merge_units(mod_name Text, units List[Bytes]) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => len(units) > 0
+        Err(_) => true
+    }
+    {
         if len(units) == 0 {
             return Err("KBC merge fail-closed: empty unit list")
         }
         if len(units) == 1 {
             discard KbcEmitter.validate_header(units[0])?
-            return Ok(units[0])
+            let u0 = units[0]
+            if len(u0) >= 20 {
+                return Ok(u0)
+            }
+            return Err("KBC merge fail-closed: truncated single unit")
         }
 
         // 1. Parse every unit header, function table, and data blob table
@@ -525,7 +534,13 @@ impl KbcPkgMerger {
             ubi = mir_inc(ubi)
         }
         discard kbc_append_ext_meta_trailer(out, len(ufns), len(ublobs))?
-        discard KbcEmitter.validate_header(out)?
-        Ok(out)
+        match KbcEmitter.validate_header(out) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        if len(out) >= 20 {
+            return Ok(out)
+        }
+        Err("KBC merge fail-closed: truncated merged KBC output")
     }
 }

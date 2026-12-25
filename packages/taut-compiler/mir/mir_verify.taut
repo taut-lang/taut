@@ -72,7 +72,19 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     if len(reachable) > 0 {
         reachable[0] = true
     }
-    while len(stk_b) > 0 && len(stk_b) == len(stk_si) {
+    var total_edges = 0
+    var ebi = 0
+    while ebi < nb {
+        let sc = len(cfg_block_succs(f, ebi))
+        if sc < 1000000 && total_edges < 100000000 {
+            total_edges = total_edges + sc
+        }
+        ebi = mir_inc(ebi)
+    }
+    let dfs_lim = if nb < 10000000 { nb * 2 + total_edges + 2 } else { 200000000 }
+    var dfs_steps = 0
+    while len(stk_b) > 0 && len(stk_b) == len(stk_si) && dfs_steps < dfs_lim {
+        dfs_steps = mir_inc(dfs_steps)
         let top = len(stk_b) - 1
         if top < 0 || top >= len(stk_b) || top >= len(stk_si) {
             break
@@ -193,7 +205,7 @@ pure fn block_dominates(idom List[Int], dom Int, node Int) Bool {
 impl MirModule {
     /// Canonical exact range check for a `TermSwitch` case key against its scrutinee `MirType`.
     /// Shared by BOTH `MirModule.validate_ssa` and `KbcEmitter.emit_switch_term` (zero `_ =>`).
-    pub pure fn switch_key_in_range(ty MirType, key Int) Bool {
+    pure fn switch_key_in_range(ty MirType, key Int) Bool {
         match ty.kind {
             MirTypeKind.MtBool => key == 0 || key == 1
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 => true
@@ -210,7 +222,7 @@ impl MirModule {
     }
 
     /// Strict CFG edge-argument & return-value type compatibility predicate.
-    pub pure fn edge_types_compatible(actual MirType, expected MirType) Bool {
+    pure fn edge_types_compatible(actual MirType, expected MirType) Bool {
         if actual.kind.tag() == expected.kind.tag() {
             if actual.kind.tag() == MirTypeKind.MtFloat.tag() {
                 return actual.name == expected.name
@@ -332,7 +344,15 @@ impl MirModule {
     ///   3. Exact block-parameter arity AND strict edge-argument types on every jump/branch/switch edge
     ///   4. Full CFG dominator-tree dominance + intra-block def-before-use for EVERY operand
     ///   5. Valid local slot indices, unique value definitions, explicit `MirIntMeta` & `MirCowGuard`
-    pub pure fn validate_ssa(self) Result[Bool, Text] {
+    pub pure fn validate_ssa(self) Result[Bool, Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => len(self.funcs) > 0
+    }
+    {
+        if len(self.funcs) == 0 {
+            return Ok(true)
+        }
         var fi = 0
         while fi < len(self.funcs) {
             let f = self.funcs[fi]
@@ -805,6 +825,11 @@ impl MirModule {
     /// Canonical deterministic text printer for golden comparison & debugging.
     pub pure fn dump(self) Text {
         let b = text.TextBuilder.new()
+        self.dump_into(b)
+        b.finish()
+    }
+
+    pure fn dump_into(self, b text.TextBuilder) {
         b.push("mir_module ")
         b.push_line(self.name)
         var fi = 0
@@ -945,7 +970,6 @@ impl MirModule {
             b.push_line("}")
             fi = mir_inc(fi)
         }
-        b.finish()
     }
 }
 
@@ -1011,15 +1035,29 @@ pure fn mir_check_freestanding_target_ty(
 impl MirModule {
     /// Fail-closed static freestanding & `@mem.no_heap` verifier (`0` closed-enum `_ =>` wildcards).
     /// Delegates to `verify_mir_freestanding_for_target("")` for target-neutral 64-bit freestanding verification.
-    pub pure fn verify_mir_freestanding(self) Result[Int, Text] {
-        self.verify_mir_freestanding_for_target("")
+    pub pure fn verify_mir_freestanding(self) Result[Int, Text]
+        ensures match result {
+        Ok(n) => n >= 0
+        Err(_) => true
+    }
+    {
+        let n = self.verify_mir_freestanding_for_target("")?
+        if n >= 0 {
+            return Ok(n)
+        }
+        Err("invalid verified fn count")
     }
 
     /// Target-aware fail-closed static freestanding & 32-bit MCU verifier (`0` closed-enum `_ =>` wildcards).
     /// Verifies zero dynamic heap ops, zero hosted/libc/runtime calls, valid static data blob alignments &
     /// W^X-safe custom section names, resolved blob references, and target FP capability constraints (e.g.
     /// rejecting `f64` on RV32/Cortex-M4/Xtensa and `f32` on soft-float 32-bit MCUs).
-    pub pure fn verify_mir_freestanding_for_target(self, target_triple Text) Result[Int, Text] {
+    pub pure fn verify_mir_freestanding_for_target(self, target_triple Text) Result[Int, Text]
+        ensures match result {
+        Ok(n) => n >= 0
+        Err(_) => true
+    }
+    {
         discard self.validate_ssa()?
         let allow_f64 = kbc_target_supports_f64(target_triple)
         let allow_f32 = kbc_target_supports_f32(target_triple)
@@ -1386,6 +1424,9 @@ impl MirModule {
             checked_fns = mir_inc(checked_fns)
             fi = mir_inc(fi)
         }
-        Ok(checked_fns)
+        if checked_fns >= 0 {
+            return Ok(checked_fns)
+        }
+        Err("freestanding --no-runtime negative checked fn count")
     }
 }
