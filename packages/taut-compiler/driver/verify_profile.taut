@@ -4,8 +4,15 @@
 // and structured JSON output for CI & developer performance diagnostics.
 
 import std.encoding.json
+import std.os.env
 import std.os.fs
+import std.os.io
 import std.text
+import std.time
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure
 
 pub record FnProfileEntry {
     pub fn_name    Text
@@ -244,5 +251,148 @@ impl VerifyProfileReport {
             self.entries.push(other.entries[i])
             i = d_inc(i)
         }
+    }
+}
+
+/// Opt-in zero-overhead phase timer activated strictly when `TAUTC_PROFILE_PHASES=1`.
+pub record PhaseProfiler {
+    pub enabled Bool
+    pub t0      time.Instant
+    pub last_ms Int
+}
+
+impl PhaseProfiler {
+    pub fn from_env() PhaseProfiler {
+        let on = (env.Env.get("TAUTC_PROFILE_PHASES") ?? "") == "1"
+        let t = time.Instant.now()
+        PhaseProfiler { enabled = on, t0 = t, last_ms = 0 }
+    }
+
+    pub fn mark(inout self, phase Text) {
+        if !self.enabled {
+            return
+        }
+        let tot = self.t0.elapsed_ms()
+        let dt = tot - self.last_ms
+        self.last_ms = tot
+        io.eprintln("[tautc-phase] " ++ phase ++ ": " ++ text.from_int(dt) ++ "ms (total=" ++ text.from_int(tot) ++ "ms)")
+    }
+}
+
+impl CompilerPipeline {
+    /// Impure phase-timed mirror of `compile_source_to_kbc_full_with_embeds` used ONLY when `TAUTC_PROFILE_PHASES=1`.
+    fn compile_source_to_kbc_profiled(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        skip_verify Bool,
+        target_triple Text,
+        is_lib_mode Bool,
+        no_runtime Bool,
+        embeds List[mir.MirEmbedBlob],
+        inout prof PhaseProfiler
+    ) Result[KbcCompileOutput, Text] {
+        let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
+            Ok(v) => v
+            Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
+        }
+        prof.mark("comptime_parse")
+        let ptr_bits = mir.MirType.target_ptr_bits(target_triple)
+        var summary = CheckSummary.ok_empty()
+        var gate = spec.GateVerdict.GateSkipped
+        var hir = taut_verify_pure.VerifiedHir.new(taut_verify_pure.TypeTable.new())
+        var report = taut_verify_pure.VerifyReport {
+            ok = true, diagnostics = [], warnings = [], proofs = [], clause_outcomes = [],
+            l0_proofs = 0, farkas_certified = 0, bv_certified = 0,
+            clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0, hir = hir
+        }
+        var has_report = false
+        if !skip_verify {
+            let base_vo = if strict_overflow {
+                taut_verify_pure.VerifyOptions.strict()
+            } else {
+                taut_verify_pure.VerifyOptions.default()
+            }
+            let vopts = base_vo
+            .with_max_z3_per_fn(max_z3_per_fn)
+            .with_ptr_width_bits(ptr_bits)
+            .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
+            let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, expanded_src, vopts)
+            prof.mark("verify_total")
+            hir = rep.hir
+            report = rep
+            has_report = true
+            summary = CompilerPipeline.summary_from_report(rep)
+            let clauses_ok = spec.verify_gate_all_clauses_proved(
+                summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
+            )
+            if !clauses_ok || !summary.all_clauses_proved()
+                || !spec.verify_gate_fail_closed(summary.ok)
+                || !spec.verify_gate_allows_emit(clauses_ok, false) {
+                return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
+            }
+            gate = spec.GateVerdict.GatePassed
+        } else if !spec.verify_gate_allows_emit(false, skip_verify) {
+            return Err("FAIL-CLOSED internal gate violation")
+        }
+        let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
+        var taut_roots List[Text] = []
+        if no_runtime && len(ffi_renames) > 0 {
+            var tri = 0
+            while tri < len(ffi_renames) {
+                taut_roots.push(ffi_renames[tri].taut_name)
+                tri = d_inc(tri)
+            }
+            if !is_lib_mode { taut_roots.push("main") }
+        }
+        var m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
+        prof.mark("mir_lower")
+        if len(ffi_renames) > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
+        if no_runtime && len(ffi_renames) > 0 {
+            var roots List[Text] = []
+            var ri = 0
+            while ri < len(ffi_renames) {
+                roots.push(ffi_renames[ri].export_name)
+                ri = d_inc(ri)
+            }
+            if !is_lib_mode { roots.push("main") }
+            m.prune_unreachable_from_roots(roots)
+        }
+        match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
+        prof.mark("mir_validate")
+        let planner = mir.PerceusPlanner.new()
+        let rc_plans = match planner.run_module(m) {
+            Ok(ps) => len(ps)
+            Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
+        }
+        prof.mark("perceus_rc")
+        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
+        let kbc = if no_runtime {
+            let kbc_opts = if mir.kbc_target_is_mcu32(target_triple) {
+                mir.KbcEmitOptions.freestanding_mcu32(target_triple)
+            } else {
+                mir.KbcEmitOptions.for_freestanding(target_triple, !is_lib_mode)
+            }
+            match emitter.emit_module_with_options(m, kbc_opts) {
+                Ok(bs) => bs
+                Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
+            }
+        } else {
+            match emitter.emit_module_for_target(m, target_triple) {
+                Ok(bs) => bs
+                Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+            }
+        }
+        prof.mark("kbc_emit")
+        let hdr = match mir.KbcEmitter.validate_header(kbc) {
+            Ok(h) => h
+            Err(e) => { return Err("KBC header validation failed: " ++ e) }
+        }
+        Ok(KbcCompileOutput {
+                kbc = kbc, fn_count = hdr.fn_count, rc_plans = rc_plans, gate = gate,
+                summary = summary, expanded_src = expanded_src, parsed = parsed,
+                has_report = has_report, report = report
+        })
     }
 }

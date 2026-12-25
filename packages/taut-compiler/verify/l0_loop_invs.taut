@@ -10,17 +10,17 @@ import taut_compiler.syntax
 /// Precomputes names of all unique, non-opaque pure 1-arg functions whose AST body is proved
 /// to compute `p0 + 1` for every `0 <= p0 < VERIFY_MAX_CONTAINER_LEN` (0 function-name trust!).
 pub pure fn precompute_verified_unit_inc_fns(arena syntax.AstArena) List[Text] {
-    var seen List[Text] = []
-    var dup List[Text] = []
+    var name_cnt = StrIndex.with_capacity(len(arena.decls))
     var cand_idxs List[Int] = []
     var di = 0
     while di < len(arena.decls) {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
-            if list_has_text(seen, d.name) {
-                if !list_has_text(dup, d.name) { dup.push(d.name) }
+            let prev = name_cnt.get(d.name)
+            if prev >= 0 {
+                name_cnt.put(d.name, 2)
             } else {
-                seen.push(d.name)
+                name_cnt.put(d.name, 1)
                 if d.is_pure && !d.is_unsafe && !attrs_has(d.attrs, "verify.opaque")
                     && len(d.params) == 1 && len(d.body) == 1 {
                     cand_idxs.push(di)
@@ -35,7 +35,7 @@ pub pure fn precompute_verified_unit_inc_fns(arena syntax.AstArena) List[Text] {
         let idx = cand_idxs[ci]
         if idx >= 0 && idx < len(arena.decls) {
             let pd = arena.decls[idx]
-            if !list_has_text(dup, pd.name) && decl_is_verified_unit_inc(arena, pd) {
+            if name_cnt.get(pd.name) == 1 && decl_is_verified_unit_inc(arena, pd) {
                 out.push(pd.name)
             }
         }
@@ -545,7 +545,7 @@ impl L0Verifier {
     ) List[Text] {
         var out List[Text] = []
         let qname = owner_tn ++ "." ++ method_name
-        if list_has_text(self.failed_ensures_fns, qname) {
+        if self.has_failed_ensures(qname) {
             return out
         }
         match types.find_method(owner_tn, method_name) {
@@ -611,7 +611,7 @@ impl L0Verifier {
     ) List[(Text, Bool)] {
         var out List[(Text, Bool)] = []
         let qname = owner_tn ++ "." ++ method_name
-        if !list_has_text(self.verified_ensures_fns, qname) || list_has_text(self.failed_ensures_fns, qname) {
+        if !self.has_verified_ensures(qname) || self.has_failed_ensures(qname) {
             return out
         }
         match types.find_method(owner_tn, method_name) {

@@ -535,13 +535,16 @@ pure fn find_enclosing_decl_span(arena syntax.AstArena, prog syntax.ProgramNode,
 
 /// Validates a single f-string interpolation expression via real `syntax.Lexer` tokens:
 /// rejects inlined module qualifier access AND bare foreign private symbol references!
-pure fn check_fstr_interp_tokens(
+pure fn check_fstr_interp_tokens_indexed(
     cur_mod Text,
     fpath Text,
     interp_src Text,
     qts List[QualTarget],
-    all_syms List[ModSymEntry],
-    local_binds List[Text]
+    sym_tbl WsSymTable,
+    inout dlocals WsDeclLocalsIndex,
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    tstart Int
 ) Result[Bool, Text] {
     let itoks = match syntax.Lexer.tokenize(interp_src) {
         Ok(ts) => ts
@@ -571,14 +574,12 @@ pure fn check_fstr_interp_tokens(
                     )
                 }
             }
-            if !ws_text_list_has(local_binds, t.text) {
-                let fpriv = ws_find_foreign_private_mod(all_syms, cur_mod, t.text)
-                if !fpriv.is_empty() {
-                    return Err(
-                        "error[E0104]: f-string interpolation in `" ++ fpath
-                        ++ "` references private symbol `" ++ t.text ++ "` from `" ++ fpriv ++ "`"
-                    )
-                }
+            let fpriv = sym_tbl.find_foreign_private_mod(cur_mod, t.text)
+            if !fpriv.is_empty() && !dlocals.has_local_at(arena, prog, tstart, t.text) {
+                return Err(
+                    "error[E0104]: f-string interpolation in `" ++ fpath
+                    ++ "` references private symbol `" ++ t.text ++ "` from `" ++ fpriv ++ "`"
+                )
             }
         }
         prev_dot = t.is_kind(syntax.TokKind.Dot)
@@ -594,20 +595,19 @@ pure fn check_fstr_interp_tokens(
 ///   - Fails closed on shadowed qualifiers, local/parameter capture of rewritten `qual.EXPORT`,
 ///     bare unqualified references to another package's private (`!pub`) symbols, unresolved or
 ///     private qualified cross-package symbols, and lexed `{...}` f-string qualifier interpolations!
-pure fn rewrite_inlined_file_ast_aware(
+pure fn rewrite_inlined_file_ast_aware_indexed(
     cur_mod Text,
     lf loader.LoadedFile,
     qts List[QualTarget],
-    all_syms List[ModSymEntry],
-    priv_renames List[PrivRename],
+    sym_tbl WsSymTable,
     strip_main Bool
 ) Result[Text, Text] {
     // 1. Reject local/top-level shadowing of any inlined module qualifier in this file
     if len(qts) > 0 {
-        let bound = collect_file_bound_names(lf.arena)
+        let bound_idx = collect_file_bound_names_index(lf.arena)
         var qi = 0
         while qi < len(qts) {
-            if ws_text_list_has(bound, qts[qi].qual) {
+            if bound_idx.get(qts[qi].qual) >= 0 {
                 return Err(
                     "error[E0104]: inlined module qualifier `" ++ qts[qi].qual
                     ++ "` is shadowed by a binding in `" ++ lf.path ++ "`"
@@ -618,7 +618,7 @@ pure fn rewrite_inlined_file_ast_aware(
     }
 
     // 2. Collect exact byte spans of every top-level `DkImport` (and non-entry `fn main`) declaration
-    var cuts List[WsByteEdit] = []
+    var init_cuts List[WsByteEdit] = []
     var di = 0
     while di < len(lf.program.decls) {
         let did = lf.program.decls[di].raw()
@@ -630,34 +630,17 @@ pure fn rewrite_inlined_file_ast_aware(
                 let s = d.span.start.raw()
                 let e = d.span.end.raw()
                 if s >= 0 && e > s && e <= lf.source.len() {
-                    cuts.push(WsByteEdit { start = s, end = e, repl = "" })
+                    init_cuts.push(WsByteEdit { start = s, end = e, repl = "" })
                 }
             }
         }
         di = d_inc(di)
     }
 
-    // Check if any foreign module private symbols or cur_mod private renames exist
-    var has_foreign_private = false
-    var fsi = 0
-    while fsi < len(all_syms) {
-        if all_syms[fsi].mod_key != cur_mod && !all_syms[fsi].is_pub {
-            has_foreign_private = true
-            break
-        }
-        fsi = d_inc(fsi)
-    }
-    var has_cur_rename = false
-    var ri = 0
-    while ri < len(priv_renames) {
-        if priv_renames[ri].mod_key == cur_mod {
-            has_cur_rename = true
-            break
-        }
-        ri = d_inc(ri)
-    }
+    let has_foreign_private = sym_tbl.has_foreign_private_candidates(cur_mod)
+    let has_cur_rename = sym_tbl.has_rename_for_mod(cur_mod)
     if len(qts) == 0 && !has_foreign_private && !has_cur_rename {
-        return Ok(ws_apply_byte_edits(lf.source, cuts))
+        return Ok(ws_apply_byte_edits(lf.source, init_cuts))
     }
 
     // 3. Tokenize with the real `syntax.Lexer` (immune to strings, multiline `"""..."""`, comments!)
@@ -666,6 +649,21 @@ pure fn rewrite_inlined_file_ast_aware(
         Err(se) => { return Err("error[" ++ se.code ++ "] " ++ lf.path ++ ": " ++ se.message) }
     }
 
+    let sorted_init_cuts = ws_sort_byte_edits(init_cuts)
+    var cuts = sorted_init_cuts
+    var cut_cur = 0
+    let n_init_cuts = len(sorted_init_cuts)
+    var qt_idx = taut_verify_pure.StrIndex.new()
+    if len(qts) > 0 {
+        qt_idx = taut_verify_pure.StrIndex.with_capacity(len(qts))
+        var qti = 0
+        while qti < len(qts) {
+            qt_idx.insert_if_absent(qts[qti].qual, qti)
+            qti = d_inc(qti)
+        }
+    }
+    var dlocals = WsDeclLocalsIndex.empty()
+
     var prev_non_trivia_dot = false
     var prev_at = false
     var prev_decl_intro = false
@@ -673,25 +671,34 @@ pure fn rewrite_inlined_file_ast_aware(
     while ti < len(toks) {
         let tok = toks[ti]
         let tstart = tok.span.start.raw()
-        if ws_is_trivia_tok(tok) || ws_pos_in_edits(cuts, tstart) {
+        if ws_is_trivia_tok(tok) {
+            ti = d_inc(ti)
+            continue
+        }
+        while cut_cur < n_init_cuts && sorted_init_cuts[cut_cur].end <= tstart {
+            cut_cur = d_inc(cut_cur)
+        }
+        if cut_cur < n_init_cuts && tstart >= sorted_init_cuts[cut_cur].start
+            && tstart < sorted_init_cuts[cut_cur].end {
             ti = d_inc(ti)
             continue
         }
         if tok.is_kind(syntax.TokKind.FStrLit) {
             let interps = extract_fstr_interpolation_spans(tok.text)
             if len(interps) > 0 {
-                let (ds, de) = find_enclosing_decl_span(lf.arena, lf.program, tstart)
-                let locals = if ds >= 0 { collect_decl_local_bindings(lf.arena, ds, de) } else { [] }
                 var ii = 0
                 while ii < len(interps) {
-                    discard check_fstr_interp_tokens(cur_mod, lf.path, interps[ii], qts, all_syms, locals)?
+                    discard check_fstr_interp_tokens_indexed(
+                        cur_mod, lf.path, interps[ii], qts, sym_tbl, dlocals, lf.arena, lf.program, tstart
+                    )?
                     ii = d_inc(ii)
                 }
             }
         }
         if !prev_non_trivia_dot && !prev_at && tok.is_kind(syntax.TokKind.Ident) {
-            let target_mod = ws_find_qual_target(qts, tok.text)
-            if !target_mod.is_empty() {
+            let qslot = if len(qts) > 0 { qt_idx.get(tok.text) } else { -1 }
+            if qslot >= 0 && qslot < len(qts) {
+                let target_mod = qts[qslot].target_mod
                 var dot_i = d_inc(ti)
                 while dot_i < len(toks) && ws_is_trivia_tok(toks[dot_i]) {
                     dot_i = d_inc(dot_i)
@@ -703,34 +710,30 @@ pure fn rewrite_inlined_file_ast_aware(
                     }
                     if mem_i < len(toks) && toks[mem_i].is_kind(syntax.TokKind.Ident) {
                         let mem_name = toks[mem_i].text
-                        let sym_idx = ws_find_sym_in_mod(all_syms, target_mod, mem_name)
-                        if sym_idx < 0 || sym_idx >= len(all_syms) {
+                        let sym_idx = sym_tbl.find_sym_in_mod(target_mod, mem_name)
+                        if sym_idx < 0 || sym_idx >= len(sym_tbl.syms) {
                             return Err(
                                 "error[E0104]: unresolved cross-package symbol `"
                                 ++ tok.text ++ "." ++ mem_name ++ "` in `" ++ target_mod
                                 ++ "` (referenced from `" ++ lf.path ++ "`)"
                             )
                         }
-                        if target_mod != cur_mod && !all_syms[sym_idx].is_pub {
+                        if target_mod != cur_mod && !sym_tbl.syms[sym_idx].is_pub {
                             return Err(
                                 "error[E0104]: cross-package access `"
                                 ++ tok.text ++ "." ++ mem_name ++ "` references private symbol in `"
                                 ++ target_mod ++ "` (from `" ++ lf.path ++ "`)"
                             )
                         }
-                        let target_renamed = ws_find_priv_rename(priv_renames, target_mod, mem_name)
+                        let target_renamed = sym_tbl.find_priv_rename(target_mod, mem_name)
                         let eff_mem = if target_renamed.is_empty() { mem_name } else { target_renamed }
                         // Reject parameter/local variable capture of the rewritten `mem_name` identifier!
-                        let (ds, de) = find_enclosing_decl_span(lf.arena, lf.program, tstart)
-                        if ds >= 0 {
-                            let locals = collect_decl_local_bindings(lf.arena, ds, de)
-                            if ws_text_list_has(locals, eff_mem) {
-                                return Err(
-                                    "error[E0104]: rewriting `" ++ tok.text ++ "." ++ mem_name
-                                    ++ "` would be captured by local binding `" ++ eff_mem
-                                    ++ "` in `" ++ lf.path ++ "`"
-                                )
-                            }
+                        if dlocals.has_local_at(lf.arena, lf.program, tstart, eff_mem) {
+                            return Err(
+                                "error[E0104]: rewriting `" ++ tok.text ++ "." ++ mem_name
+                                ++ "` would be captured by local binding `" ++ eff_mem
+                                ++ "` in `" ++ lf.path ++ "`"
+                            )
                         }
                         if target_renamed.is_empty() {
                             cuts.push(WsByteEdit { start = tstart, end = toks[dot_i].span.end.raw(), repl = "" })
@@ -746,16 +749,14 @@ pure fn rewrite_inlined_file_ast_aware(
             }
             // Alpha-rename colliding module-private top-level symbols inside their owning module
             if has_cur_rename {
-                let new_priv = ws_find_priv_rename(priv_renames, cur_mod, tok.text)
+                let new_priv = sym_tbl.find_priv_rename(cur_mod, tok.text)
                 if !new_priv.is_empty() {
                     var nxt_r = d_inc(ti)
                     while nxt_r < len(toks) && ws_is_trivia_tok(toks[nxt_r]) { nxt_r = d_inc(nxt_r) }
                     let is_label = !prev_decl_intro && nxt_r < len(toks) && toks[nxt_r].is_kind(syntax.TokKind.Eq)
                     if !is_label {
-                        let (ds, de) = find_enclosing_decl_span(lf.arena, lf.program, tstart)
-                        let locals = if !prev_decl_intro
-                            && ds >= 0 { collect_decl_local_bindings(lf.arena, ds, de) } else { [] }
-                        if prev_decl_intro || !ws_text_list_has(locals, tok.text) {
+                        let captured = !prev_decl_intro && dlocals.has_local_at(lf.arena, lf.program, tstart, tok.text)
+                        if !captured {
                             cuts.push(WsByteEdit { start = tstart, end = tok.span.end.raw(), repl = new_priv })
                             prev_non_trivia_dot = false
                             prev_decl_intro = false
@@ -767,7 +768,7 @@ pure fn rewrite_inlined_file_ast_aware(
             }
             // Reject bare unqualified references to another package's private (`!pub`) symbols!
             if has_foreign_private && !prev_decl_intro {
-                let fpriv_mod = ws_find_foreign_private_mod(all_syms, cur_mod, tok.text)
+                let fpriv_mod = sym_tbl.find_foreign_private_mod(cur_mod, tok.text)
                 if !fpriv_mod.is_empty() {
                     // Skip struct-literal / named-arg labels (`name = ...`) and record field declarations
                     var nxt_i = d_inc(ti)
@@ -776,10 +777,8 @@ pure fn rewrite_inlined_file_ast_aware(
                     }
                     let is_label_assign = nxt_i < len(toks) && toks[nxt_i].is_kind(syntax.TokKind.Eq)
                     if !is_label_assign {
-                        let (ds, de) = find_enclosing_decl_span(lf.arena, lf.program, tstart)
-                        let locals = if ds >= 0 { collect_decl_local_bindings(lf.arena, ds, de) } else { [] }
-                        let is_own_sym = ws_find_sym_in_mod(all_syms, cur_mod, tok.text) >= 0
-                        if !is_own_sym && !ws_text_list_has(locals, tok.text) {
+                        let is_own_sym = sym_tbl.find_sym_in_mod(cur_mod, tok.text) >= 0
+                        if !is_own_sym && !dlocals.has_local_at(lf.arena, lf.program, tstart, tok.text) {
                             return Err(
                                 "error[E0104]: bare reference `" ++ tok.text
                                 ++ "` accesses private symbol in `" ++ fpriv_mod
@@ -901,6 +900,16 @@ impl CompilerPipeline {
         include_tests Bool
     ) Result[BundledPackage, Text] {
         let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
+        CompilerPipeline.bundle_from_loaded_project(proj, pkg_dir, entry_file)
+    }
+
+    /// Bundles an already-loaded `loader.LoadedProject` into canonical flattened source (reused by
+    /// `PkgKbcCache` fallback so `ProjectLoader.load_project` never runs twice on the same build).
+    pub fn bundle_from_loaded_project(
+        proj loader.LoadedProject,
+        pkg_dir Text,
+        entry_file Text
+    ) Result[BundledPackage, Text] {
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
             var ei = 0
@@ -913,12 +922,11 @@ impl CompilerPipeline {
         }
 
         let entry_mod_key = proj.manifest.name.replace_all("-", "_")
-        // 1. Collect modules & files to inline in topological order + build cross-package symbol table
+        // 1. Collect modules & files to inline in topological order + build O(1) cross-package symbol table
         var inlined_mod_keys List[Text] = []
         var ordered_file_ids List[Int] = []
         var ordered_file_mods List[Text] = []
-        var all_syms List[ModSymEntry] = []
-        var priv_renames List[PrivRename] = []
+        var sym_tbl = WsSymTable.new()
         var all_embeds List[mir.MirEmbedBlob] = []
         var oi = 0
         while oi < len(proj.topo_order) {
@@ -935,14 +943,7 @@ impl CompilerPipeline {
                             let lf = proj.files[fid]
                             let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
                             discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
-                            collect_file_top_level_syms(
-                                entry_mod_key,
-                                lm.key,
-                                lf.arena,
-                                lf.program,
-                                all_syms,
-                                priv_renames
-                            )?
+                            sym_tbl.collect_file_top_level_syms(entry_mod_key, lm.key, lf.arena, lf.program)?
                             ordered_file_ids.push(fid)
                             ordered_file_mods.push(lm.key)
                         }
@@ -981,7 +982,7 @@ impl CompilerPipeline {
                                 eff_mk,
                                 ordered_file_mods[fi],
                                 imp.raw_path,
-                                all_syms
+                                sym_tbl.syms
                             )?
                         } else if !imp.raw_path.contains(".*") {
                             let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
@@ -1036,12 +1037,11 @@ impl CompilerPipeline {
                 let fmod = ordered_file_mods[fi]
                 let strip_main = fmod != entry_mod_key
                     || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
-                let rewritten = rewrite_inlined_file_ast_aware(
+                let rewritten = rewrite_inlined_file_ast_aware_indexed(
                     fmod,
                     lf,
                     file_qual_targets[fi],
-                    all_syms,
-                    priv_renames,
+                    sym_tbl,
                     strip_main
                 )?
                 b.push(rewritten)

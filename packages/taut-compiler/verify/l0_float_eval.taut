@@ -660,6 +660,9 @@ impl L0Verifier {
         depth Int
     ) FloatValFact {
         if depth > 14 || !eid.is_some() { return FloatValFact.unknown(target_fmt) }
+        if !target_fmt.is_some() && !self.expr_may_be_float(eid, types) {
+            return FloatValFact.unknown(FloatFmt.FmtNone)
+        }
         let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return FloatValFact.unknown(target_fmt) } }
         match en.kind {
             syntax.ExprKind.ExFloat => {
@@ -717,13 +720,20 @@ impl L0Verifier {
                     if vo.active { vfmt = vo.fmt }
                 }
                 if !vfmt.is_some() && env.has_const_name(nm) {
-                    var ci = 0
-                    while ci < len(arena.decls) {
-                        let cd = arena.decls[ci]
-                        if cd.kind.tag() == syntax.DeclKind.DkConst.tag() && cd.name == nm && cd.expr.is_some() {
-                            return self.eval_float_expr(arena, cd.expr, env, types, target_fmt, v_inc(depth))
+                    if self.method_decl_idx.indexed {
+                        let ceid = self.method_decl_idx.find_const_expr(nm)
+                        if ceid.is_some() {
+                            return self.eval_float_expr(arena, ceid, env, types, target_fmt, v_inc(depth))
                         }
-                        ci = v_inc(ci)
+                    } else {
+                        var ci = 0
+                        while ci < len(arena.decls) {
+                            let cd = arena.decls[ci]
+                            if cd.kind.tag() == syntax.DeclKind.DkConst.tag() && cd.name == nm && cd.expr.is_some() {
+                                return self.eval_float_expr(arena, cd.expr, env, types, target_fmt, v_inc(depth))
+                            }
+                            ci = v_inc(ci)
+                        }
                     }
                 }
                 var iv = env.ext.floats.get_bound(nm)
@@ -821,41 +831,41 @@ impl L0Verifier {
                 }
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
                 if !owner_tn.is_empty() {
-                    let qm = owner_tn ++ "." ++ en.text
-                    if !list_has_text(self.failed_ensures_fns, qm)
-                        && !self.method_can_reach_target(
-                        arena,
-                        owner_tn,
-                        en.text,
-                        self.active_self_ty,
-                        self.active_fn_name
-                    ) {
-                        match types.find_method(owner_tn, en.text) {
-                            Some(mi) => match arena_get_decl(arena, mi.decl_id) {
-                                Some(md) => {
-                                    let ro = float_ag_oblig_for_ast_type(arena, md.ret_ty, types, 0)
-                                    if ro.active && !ro.literal_only { return FloatValFact.from_oblig(ro) }
-                                    if ro.active { return self.callee_ensures_float_fact(arena, md, ro.fmt) }
+                    match types.find_method(owner_tn, en.text) {
+                        Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+                            Some(md) => {
+                                let ro = float_ag_oblig_for_ast_type(arena, md.ret_ty, types, 0)
+                                if ro.active {
+                                    let qm = owner_tn ++ "." ++ en.text
+                                    if !self.has_failed_ensures(qm)
+                                        && !self.method_can_reach_target(
+                                        arena,
+                                        owner_tn,
+                                        en.text,
+                                        self.active_self_ty,
+                                        self.active_fn_name
+                                    ) {
+                                        if !ro.literal_only { return FloatValFact.from_oblig(ro) }
+                                        return self.callee_ensures_float_fact(arena, md, ro.fmt)
+                                    }
                                 }
-                                None => {}
                             }
                             None => {}
                         }
+                        None => {}
                     }
                 }
                 match types.find_fn(en.text) {
-                    Some(fs) => {
-                        if !list_has_text(self.failed_ensures_fns, en.text)
-                            && !self.fn_can_reach_target(arena, en.text, self.active_fn_name) {
-                            match arena_get_decl(arena, fs.decl_id) {
-                                Some(fd) => {
-                                    let ro = float_ag_oblig_for_ast_type(arena, fd.ret_ty, types, 0)
-                                    if ro.active && !ro.literal_only { return FloatValFact.from_oblig(ro) }
-                                    if ro.active { return self.callee_ensures_float_fact(arena, fd, ro.fmt) }
-                                }
-                                None => {}
+                    Some(fs) => match arena_get_decl(arena, fs.decl_id) {
+                        Some(fd) => {
+                            let ro = float_ag_oblig_for_ast_type(arena, fd.ret_ty, types, 0)
+                            if ro.active && !self.has_failed_ensures(en.text)
+                                && !self.fn_can_reach_target(arena, en.text, self.active_fn_name) {
+                                if !ro.literal_only { return FloatValFact.from_oblig(ro) }
+                                return self.callee_ensures_float_fact(arena, fd, ro.fmt)
                             }
                         }
+                        None => {}
                     }
                     None => {}
                 }
@@ -876,22 +886,16 @@ impl L0Verifier {
                 }
                 if !cname.is_empty() && !self.is_shadowed_callee(cname, env) {
                     match types.find_fn(cname) {
-                        Some(fs) => {
-                            if !list_has_text(self.failed_ensures_fns, cname)
-                                && !self.fn_can_reach_target(arena, cname, self.active_fn_name) {
-                                match arena_get_decl(arena, fs.decl_id) {
-                                    Some(fd) => {
-                                        let ro = float_ag_oblig_for_ast_type(arena, fd.ret_ty, types, 0)
-                                        if ro.active && !ro.literal_only {
-                                            return FloatValFact.from_oblig(ro)
-                                        }
-                                        if ro.active {
-                                            return self.callee_ensures_float_fact(arena, fd, ro.fmt)
-                                        }
-                                    }
-                                    None => {}
+                        Some(fs) => match arena_get_decl(arena, fs.decl_id) {
+                            Some(fd) => {
+                                let ro = float_ag_oblig_for_ast_type(arena, fd.ret_ty, types, 0)
+                                if ro.active && !self.has_failed_ensures(cname)
+                                    && !self.fn_can_reach_target(arena, cname, self.active_fn_name) {
+                                    if !ro.literal_only { return FloatValFact.from_oblig(ro) }
+                                    return self.callee_ensures_float_fact(arena, fd, ro.fmt)
                                 }
                             }
+                            None => {}
                         }
                         None => {}
                     }

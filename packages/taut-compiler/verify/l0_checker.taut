@@ -22,6 +22,9 @@ pub record L0Verifier {
     pub frame_index         L0FrameIndex
     pub priv_sum_idx        StrIndex
     pub fn_decl_idx         StrIndex
+    pub method_decl_idx     L0MethodDeclIndex
+    pub verified_ensures_idx StrIndex
+    pub failed_ensures_idx   StrIndex
     pub has_user_raw_ov     Bool
     pub nominal_from_cache  List[Text]
     pub nominal_raw_idx     StrIndex
@@ -117,6 +120,9 @@ impl L0Verifier {
             frame_index = L0FrameIndex.empty()
             priv_sum_idx = StrIndex.new()
             fn_decl_idx = StrIndex.new()
+            method_decl_idx = L0MethodDeclIndex.empty()
+            verified_ensures_idx = StrIndex.new()
+            failed_ensures_idx = StrIndex.new()
             has_user_raw_ov = false
             nominal_from_cache = []
             nominal_raw_idx = StrIndex.new()
@@ -572,7 +578,9 @@ impl L0Verifier {
         let fn_unsup_start = self.clauses_unsupported
         var env = L0Env.new()
         env.has_user_raw_override = self.has_user_raw_ov
-        env.ext.nominal_from_types = self.nominal_from_cache
+        if !self.const_table.nominal_from_loaded {
+            env.ext.nominal_from_types = self.nominal_from_cache
+        }
         env.ext.pure_bool_seeded = true
         env.ext.pure_bool_decls = self.pure_bool_fns
         env.ext.non_inout_fns = self.non_inout_fns
@@ -656,7 +664,7 @@ impl L0Verifier {
                 env.add_nominal_raw_var(p.name)
             }
             if p.ty.is_some() {
-                let p_fn_inouts = resolve_fn_type_param_inouts(arena, p.ty, 0)
+                let p_fn_inouts = resolve_fn_type_param_inouts_indexed(arena, p.ty, types, 0)
                 if len(p_fn_inouts) > 0 {
                     self.active_fn_inouts.push(FnParamInoutEntry { name = p.name, inouts = p_fn_inouts })
                 }
@@ -987,13 +995,11 @@ impl L0Verifier {
             )
             self.record_fn_verify_metric(qualified_fn, fn_proof_start, fn_diag_start, fn_unsup_start, d.span)
             if len(ens_clauses) > 0 && len(self.diagnostics) == fn_diag_start
-                && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start
-                && !list_has_text(self.verified_ensures_fns, qualified_fn) {
-                self.verified_ensures_fns.push(qualified_fn)
-            } else if (len(self.diagnostics) > fn_diag_start
-                || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
-                && !list_has_text(self.failed_ensures_fns, qualified_fn) {
-                self.failed_ensures_fns.push(qualified_fn)
+                && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start {
+                self.mark_verified_ensures(qualified_fn)
+            } else if len(self.diagnostics) > fn_diag_start
+                || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start {
+                self.mark_failed_ensures(qualified_fn)
             }
         }
 

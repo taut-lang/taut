@@ -755,7 +755,7 @@ impl Resolver {
             }
         }
         if en.text == "raw" && len(en.args) == 0 && recv_t.kind.tag() == TyKind.TyRecord.tag() {
-            let bf_repr = bitfield_record_repr_name(arena, recv_t.name)
+            let bf_repr = bitfield_record_repr_name_indexed(arena, self.types, recv_t.name)
             if !bf_repr.is_empty() {
                 return self.types.lookup_named_type(bf_repr)
             }

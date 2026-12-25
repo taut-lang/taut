@@ -440,6 +440,18 @@ impl ComptimeExpander {
         modules List[ExpandedModule],
         m ExpandedModule
     ) Result[Bool, ComptimeError] {
+        var has_loaded_imp = false
+        var hi = 0
+        while hi < len(m.imports) {
+            if ComptimeExpander.is_loaded_pkg(modules, m.imports[hi].pkg_path) {
+                has_loaded_imp = true
+                break
+            }
+            hi = ct_step_inc(hi)
+        }
+        if !has_loaded_imp {
+            return Ok(true)
+        }
         var di = 0
         while di < len(m.decls) {
             ComptimeExpander.verify_cross_pkg_in_decl(ctx, modules, m, m.decls[di], 0)?

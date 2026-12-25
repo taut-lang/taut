@@ -76,9 +76,10 @@ pub record L0EnvExt {
     pub sym_len_lin        List[SymLinBinding]
     pub range_eq_facts     List[RangeEqFact]
     pub elem_eq_facts      List[ElemRelFact]
-    pub elem_ne_witnesses  List[ElemRelFact]
-    pub nominal_from_types List[Text]
-    pub lin_le_facts       List[LinLeFact]
+    pub elem_ne_witnesses     List[ElemRelFact]
+    pub nominal_from_types    List[Text]
+    pub shadowed_nominal_from List[Text]
+    pub lin_le_facts          List[LinLeFact]
     pub local_rel_le       List[RelDiffBound]
     pub local_sym_lin      List[SymLinBinding]
     pub int_scalar_vars    List[Text]
@@ -168,94 +169,11 @@ pub pure fn collect_expr_var_deps(
     }
 }
 
-pure fn text_list_hits_key(vars List[Text], target Text) Bool {
-    var i = 0
-    while i < len(vars) {
-        if env_key_overlaps(vars[i], target) {
-            return true
-        }
-        i = v_inc(i)
-    }
-    false
-}
-
-pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
-    if a.has_unknown || b.has_unknown || a.expr.raw() != b.expr.raw() || a.polarity != b.polarity
-        || a.self_var != b.self_var {
-        return false
-    }
-    if len(a.subst_names) != len(b.subst_names) || len(a.subst_exprs) != len(b.subst_exprs)
-        || len(a.vars) != len(b.vars) {
-        return false
-    }
-    var i = 0
-    while i < len(a.subst_names) {
-        if a.subst_names[i] != b.subst_names[i] { return false }
-        i = v_inc(i)
-    }
-    var j = 0
-    while j < len(a.subst_exprs) {
-        if a.subst_exprs[j].raw() != b.subst_exprs[j].raw() { return false }
-        j = v_inc(j)
-    }
-    var k = 0
-    while k < len(a.vars) {
-        if a.vars[k] != b.vars[k] { return false }
-        k = v_inc(k)
-    }
-    true
-}
-
-pure fn text_list_hits_any(vars List[Text], targets List[Text]) Bool {
-    var i = 0
-    while i < len(targets) {
-        if text_list_hits_key(vars, targets[i]) {
-            return true
-        }
-        i = v_inc(i)
-    }
-    false
-}
-
 pure fn lin_eq_exact(a LinExpr, b LinExpr) Bool {
     match a.sub(b) {
         Some(d) => d.is_const() && d.const_val == 0
         None => false
     }
-}
-
-pure fn text_lists_eq_fast(a List[Text], b List[Text]) Bool {
-    if len(a) != len(b) {
-        return false
-    }
-    var i = 0
-    while i < len(a) {
-        if a[i] != b[i] {
-            return false
-        }
-        i = v_inc(i)
-    }
-    true
-}
-
-pure fn join_text_list_fast(a List[Text], b List[Text]) List[Text] {
-    if len(a) == 0 || len(b) == 0 {
-        return []
-    }
-    if text_lists_eq_fast(a, b) {
-        return a
-    }
-    intersect_text_lists(a, b)
-}
-
-pure fn merge_text_list_fast(a List[Text], b List[Text]) List[Text] {
-    if len(a) == 0 {
-        return b
-    }
-    if len(b) == 0 || text_lists_eq_fast(a, b) {
-        return a
-    }
-    merge_mutated_vars(a, b)
 }
 
 impl L0EnvExt {
@@ -271,6 +189,7 @@ impl L0EnvExt {
             elem_eq_facts = []
             elem_ne_witnesses = []
             nominal_from_types = []
+            shadowed_nominal_from = []
             lin_le_facts = []
             local_rel_le = []
             local_sym_lin = []
@@ -315,15 +234,13 @@ impl L0EnvExt {
         reset_own_len Bool,
         reset_nested Bool
     ) {
-        if !self.has_any_facts() && !reset_own_binding && !list_has_text(self.nominal_from_types, target) {
+        if !self.has_any_facts() && !reset_own_binding && len(self.nominal_from_types) == 0 {
             return
         }
         self.views.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
         self.span_snaps.clear_for_key(target, reset_own_binding, reset_nested)
         self.floats.clear_for_key(target, reset_own_binding, reset_nested)
         self.rems.clear_for_key(target, reset_own_binding, reset_nested)
-        let dot_pfx = target ++ "."
-        let brk_pfx = target ++ "["
         if len(self.assumed_disjs) > 0 {
             var k_ads List[AssumedDisj] = []
             var i = 0
@@ -354,7 +271,7 @@ impl L0EnvExt {
             while i < len(self.div_facts) {
                 let df = self.div_facts[i]
                 let hit = (reset_own_binding && df.var_name == target)
-                    || (reset_nested && (df.var_name.starts_with(dot_pfx) || df.var_name.starts_with(brk_pfx)))
+                    || (reset_nested && env_key_is_strict_under(df.var_name, target))
                     || env_key_is_or_under(target, df.var_name)
                     || df.numer_lin.mentions_overlapping(target)
                 if !hit { k_dfs.push(df) }
@@ -368,7 +285,7 @@ impl L0EnvExt {
             while i < len(self.mod_zero_facts) {
                 let mz = self.mod_zero_facts[i]
                 let hit = (reset_own_binding && mz.var_name == target)
-                    || (reset_nested && (mz.var_name.starts_with(dot_pfx) || mz.var_name.starts_with(brk_pfx)))
+                    || (reset_nested && env_key_is_strict_under(mz.var_name, target))
                     || env_key_is_or_under(target, mz.var_name)
                 if !hit { k_mzs.push(mz) }
                 i = v_inc(i)
@@ -393,7 +310,7 @@ impl L0EnvExt {
             while i < len(self.sym_len_lin) {
                 let b = self.sym_len_lin[i]
                 let hit = (reset_own_len && b.name == target)
-                    || (reset_nested && (b.name.starts_with(dot_pfx) || b.name.starts_with(brk_pfx)))
+                    || (reset_nested && env_key_is_strict_under(b.name, target))
                     || b.lin.mentions_overlapping(target)
                 if !hit { k_sll.push(b) }
                 i = v_inc(i)
@@ -471,7 +388,7 @@ impl L0EnvExt {
             }
             self.elem_ne_witnesses = k_ene
         }
-        if list_has_text(self.nominal_from_types, target) {
+        if len(self.nominal_from_types) > 0 && list_has_text(self.nominal_from_types, target) {
             var k_nfts List[Text] = []
             var i = 0
             while i < len(self.nominal_from_types) {
@@ -487,6 +404,7 @@ impl L0EnvExt {
     /// Sound conservative intersection across two joined control-flow branches.
     pub pure fn join(self, other L0EnvExt, mutated List[Text]) L0EnvExt {
         let joined_nfts = join_text_list_fast(self.nominal_from_types, other.nominal_from_types)
+        let joined_sh_nfts = merge_text_list_fast(self.shadowed_nominal_from, other.shadowed_nominal_from)
         let pb_seeded = self.pure_bool_seeded || other.pure_bool_seeded
         let pb_decls = if self.pure_bool_seeded { self.pure_bool_decls } else { other.pure_bool_decls }
         let ni_fns = if self.pure_bool_seeded { self.non_inout_fns } else { other.non_inout_fns }
@@ -502,6 +420,7 @@ impl L0EnvExt {
         if !self.has_any_facts() || !other.has_any_facts() {
             var out = L0EnvExt.new()
             out.nominal_from_types = joined_nfts
+            out.shadowed_nominal_from = joined_sh_nfts
             out.int_scalar_vars = j_ints
             out.i64_vars = j_i64s
             out.int_elem_arrs = j_iarrs
@@ -518,201 +437,213 @@ impl L0EnvExt {
         }
         var ads List[AssumedDisj] = []
         var i = 0
-        while i < len(self.assumed_disjs) {
-            let ad = self.assumed_disjs[i]
-            if !ad.has_unknown && !text_list_hits_any(ad.vars, mutated) {
-                var j = 0
-                while j < len(other.assumed_disjs) {
-                    if assumed_disj_eq(other.assumed_disjs[j], ad) {
-                        ads.push(ad)
-                        break
+        if len(other.assumed_disjs) > 0 {
+            while i < len(self.assumed_disjs) {
+                let ad = self.assumed_disjs[i]
+                if !ad.has_unknown && !text_list_hits_any(ad.vars, mutated) {
+                    var j = 0
+                    while j < len(other.assumed_disjs) {
+                        if assumed_disj_eq(other.assumed_disjs[j], ad) {
+                            ads.push(ad)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var bfs List[BoolVarFact] = []
-        i = 0
-        while i < len(self.bool_facts) {
-            let bf = self.bool_facts[i]
-            if !text_list_hits_key(mutated, bf.name) {
-                var j = 0
-                while j < len(other.bool_facts) {
-                    if other.bool_facts[j].name == bf.name && other.bool_facts[j].val == bf.val {
-                        bfs.push(bf)
-                        break
+        if len(other.bool_facts) > 0 {
+            i = 0
+            while i < len(self.bool_facts) {
+                let bf = self.bool_facts[i]
+                if !text_list_hits_key(mutated, bf.name) {
+                    var j = 0
+                    while j < len(other.bool_facts) {
+                        if other.bool_facts[j].name == bf.name && other.bool_facts[j].val == bf.val {
+                            bfs.push(bf)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var dfs List[DivFact] = []
-        i = 0
-        while i < len(self.div_facts) {
-            let df = self.div_facts[i]
-            if !text_list_hits_key(mutated, df.var_name) && !df.numer_lin.mentions_any_root(mutated) {
-                var j = 0
-                while j < len(other.div_facts) {
-                    if other.div_facts[j].var_name == df.var_name
-                        && other.div_facts[j].divisor == df.divisor
-                        && lin_eq_exact(other.div_facts[j].numer_lin, df.numer_lin) {
-                        dfs.push(df)
-                        break
+        if len(other.div_facts) > 0 {
+            i = 0
+            while i < len(self.div_facts) {
+                let df = self.div_facts[i]
+                if !text_list_hits_key(mutated, df.var_name) && !df.numer_lin.mentions_any_root(mutated) {
+                    var j = 0
+                    while j < len(other.div_facts) {
+                        if other.div_facts[j].var_name == df.var_name
+                            && other.div_facts[j].divisor == df.divisor
+                            && lin_eq_exact(other.div_facts[j].numer_lin, df.numer_lin) {
+                            dfs.push(df)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var mzs List[ModZeroFact] = []
-        i = 0
-        while i < len(self.mod_zero_facts) {
-            let mz = self.mod_zero_facts[i]
-            if !text_list_hits_key(mutated, mz.var_name) {
-                var j = 0
-                while j < len(other.mod_zero_facts) {
-                    if other.mod_zero_facts[j].var_name == mz.var_name
-                        && other.mod_zero_facts[j].modulus == mz.modulus {
-                        mzs.push(mz)
-                        break
+        if len(other.mod_zero_facts) > 0 {
+            i = 0
+            while i < len(self.mod_zero_facts) {
+                let mz = self.mod_zero_facts[i]
+                if !text_list_hits_key(mutated, mz.var_name) {
+                    var j = 0
+                    while j < len(other.mod_zero_facts) {
+                        if other.mod_zero_facts[j].var_name == mz.var_name
+                            && other.mod_zero_facts[j].modulus == mz.modulus {
+                            mzs.push(mz)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var dubs List[DivUbFact] = []
-        i = 0
-        while i < len(self.div_ub_facts) {
-            let dub = self.div_ub_facts[i]
-            if !text_list_hits_key(mutated, dub.lhs_var) && !dub.numer_lin.mentions_any_root(mutated) {
-                var j = 0
-                while j < len(other.div_ub_facts) {
-                    if other.div_ub_facts[j].lhs_var == dub.lhs_var
-                        && other.div_ub_facts[j].divisor == dub.divisor
-                        && lin_eq_exact(other.div_ub_facts[j].numer_lin, dub.numer_lin) {
-                        dubs.push(dub)
-                        break
+        if len(other.div_ub_facts) > 0 {
+            i = 0
+            while i < len(self.div_ub_facts) {
+                let dub = self.div_ub_facts[i]
+                if !text_list_hits_key(mutated, dub.lhs_var) && !dub.numer_lin.mentions_any_root(mutated) {
+                    var j = 0
+                    while j < len(other.div_ub_facts) {
+                        if other.div_ub_facts[j].lhs_var == dub.lhs_var
+                            && other.div_ub_facts[j].divisor == dub.divisor
+                            && lin_eq_exact(other.div_ub_facts[j].numer_lin, dub.numer_lin) {
+                            dubs.push(dub)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var sll List[SymLinBinding] = []
-        i = 0
-        while i < len(self.sym_len_lin) {
-            let b = self.sym_len_lin[i]
-            if !b.lin.mentions_any_root(mutated) {
-                var j = 0
-                while j < len(other.sym_len_lin) {
-                    if other.sym_len_lin[j].name == b.name && lin_eq_exact(other.sym_len_lin[j].lin, b.lin) {
-                        sll.push(b)
-                        break
+        if len(other.sym_len_lin) > 0 {
+            i = 0
+            while i < len(self.sym_len_lin) {
+                let b = self.sym_len_lin[i]
+                if !b.lin.mentions_any_root(mutated) {
+                    var j = 0
+                    while j < len(other.sym_len_lin) {
+                        if other.sym_len_lin[j].name == b.name && lin_eq_exact(other.sym_len_lin[j].lin, b.lin) {
+                            sll.push(b)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var reqs List[RangeEqFact] = []
-        i = 0
-        while i < len(self.range_eq_facts) {
-            let rq = self.range_eq_facts[i]
-            if !text_list_hits_key(mutated, rq.arr_a) && !text_list_hits_key(mutated, rq.arr_b)
-                && !rq.lo_lin.mentions_any_root(mutated) && !rq.hi_lin.mentions_any_root(mutated) {
-                var j = 0
-                while j < len(other.range_eq_facts) {
-                    let oq = other.range_eq_facts[j]
-                    if oq.arr_a == rq.arr_a && oq.arr_b == rq.arr_b
-                        && lin_eq_exact(oq.lo_lin, rq.lo_lin) && lin_eq_exact(oq.hi_lin, rq.hi_lin) {
-                        reqs.push(rq)
-                        break
+        if len(other.range_eq_facts) > 0 {
+            i = 0
+            while i < len(self.range_eq_facts) {
+                let rq = self.range_eq_facts[i]
+                if !text_list_hits_key(mutated, rq.arr_a) && !text_list_hits_key(mutated, rq.arr_b)
+                    && !rq.lo_lin.mentions_any_root(mutated) && !rq.hi_lin.mentions_any_root(mutated) {
+                    var j = 0
+                    while j < len(other.range_eq_facts) {
+                        let oq = other.range_eq_facts[j]
+                        if oq.arr_a == rq.arr_a && oq.arr_b == rq.arr_b
+                            && lin_eq_exact(oq.lo_lin, rq.lo_lin) && lin_eq_exact(oq.hi_lin, rq.hi_lin) {
+                            reqs.push(rq)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var eeqs List[ElemRelFact] = []
-        i = 0
-        while i < len(self.elem_eq_facts) {
-            let ef = self.elem_eq_facts[i]
-            if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
-                && !text_list_hits_key(mutated, ef.idx_var) {
-                var j = 0
-                while j < len(other.elem_eq_facts) {
-                    let of = other.elem_eq_facts[j]
-                    if of.arr_a == ef.arr_a && of.arr_b == ef.arr_b && of.idx_var == ef.idx_var {
-                        eeqs.push(ef)
-                        break
+        if len(other.elem_eq_facts) > 0 {
+            i = 0
+            while i < len(self.elem_eq_facts) {
+                let ef = self.elem_eq_facts[i]
+                if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
+                    && !text_list_hits_key(mutated, ef.idx_var) {
+                    var j = 0
+                    while j < len(other.elem_eq_facts) {
+                        let of = other.elem_eq_facts[j]
+                        if of.arr_a == ef.arr_a && of.arr_b == ef.arr_b && of.idx_var == ef.idx_var {
+                            eeqs.push(ef)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var enes List[ElemRelFact] = []
-        i = 0
-        while i < len(self.elem_ne_witnesses) {
-            let ef = self.elem_ne_witnesses[i]
-            if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
-                && !text_list_hits_key(mutated, ef.idx_var) {
-                var j = 0
-                while j < len(other.elem_ne_witnesses) {
-                    let of = other.elem_ne_witnesses[j]
-                    if of.arr_a == ef.arr_a && of.arr_b == ef.arr_b && of.idx_var == ef.idx_var {
-                        enes.push(ef)
-                        break
+        if len(other.elem_ne_witnesses) > 0 {
+            i = 0
+            while i < len(self.elem_ne_witnesses) {
+                let ef = self.elem_ne_witnesses[i]
+                if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
+                    && !text_list_hits_key(mutated, ef.idx_var) {
+                    var j = 0
+                    while j < len(other.elem_ne_witnesses) {
+                        let of = other.elem_ne_witnesses[j]
+                        if of.arr_a == ef.arr_a && of.arr_b == ef.arr_b && of.idx_var == ef.idx_var {
+                            enes.push(ef)
+                            break
+                        }
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
         }
-
         var llfs List[LinLeFact] = []
-        i = 0
-        while i < len(self.lin_le_facts) {
-            let lf = self.lin_le_facts[i]
-            if !lf.lin.mentions_any_root(mutated) {
+        if len(other.lin_le_facts) > 0 {
+            i = 0
+            while i < len(self.lin_le_facts) {
+                let lf = self.lin_le_facts[i]
+                if !lf.lin.mentions_any_root(mutated) {
+                    var j = 0
+                    while j < len(other.lin_le_facts) {
+                        if lin_eq_exact(other.lin_le_facts[j].lin, lf.lin) {
+                            llfs.push(lf)
+                            break
+                        }
+                        j = v_inc(j)
+                    }
+                }
+                i = v_inc(i)
+            }
+        }
+        var lrls List[RelDiffBound] = []
+        if len(other.local_rel_le) > 0 {
+            i = 0
+            while i < len(self.local_rel_le) {
+                let r = self.local_rel_le[i]
                 var j = 0
-                while j < len(other.lin_le_facts) {
-                    if lin_eq_exact(other.lin_le_facts[j].lin, lf.lin) {
-                        llfs.push(lf)
+                while j < len(other.local_rel_le) {
+                    let or = other.local_rel_le[j]
+                    if or.lhs == r.lhs && or.rhs == r.rhs {
+                        let md = if r.max_diff > or.max_diff { r.max_diff } else { or.max_diff }
+                        lrls.push(RelDiffBound { lhs = r.lhs, rhs = r.rhs, max_diff = md })
                         break
                     }
                     j = v_inc(j)
                 }
+                i = v_inc(i)
             }
-            i = v_inc(i)
-        }
-
-        var lrls List[RelDiffBound] = []
-        i = 0
-        while i < len(self.local_rel_le) {
-            let r = self.local_rel_le[i]
-            var j = 0
-            while j < len(other.local_rel_le) {
-                let or = other.local_rel_le[j]
-                if or.lhs == r.lhs && or.rhs == r.rhs {
-                    let md = if r.max_diff > or.max_diff { r.max_diff } else { or.max_diff }
-                    lrls.push(RelDiffBound { lhs = r.lhs, rhs = r.rhs, max_diff = md })
-                    break
-                }
-                j = v_inc(j)
-            }
-            i = v_inc(i)
         }
 
         var lsl = merge_sym_lins(self.local_sym_lin, other.local_sym_lin, mutated)
@@ -728,6 +659,7 @@ impl L0EnvExt {
             elem_eq_facts = eeqs
             elem_ne_witnesses = enes
             nominal_from_types = joined_nfts
+            shadowed_nominal_from = joined_sh_nfts
             lin_le_facts = llfs
             local_rel_le = lrls
             local_sym_lin = lsl
@@ -1222,9 +1154,15 @@ impl L0Env {
 
     pub pure fn allows_nominal_from_identity(self, arena syntax.AstArena, lhs syntax.ExprId) Bool {
         match arena_get_expr(arena, lhs) {
-            Some(tn) => tn.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                && !self.has_binding_name(tn.text)
-                && list_has_text(self.ext.nominal_from_types, tn.text)
+            Some(tn) => {
+                if tn.kind.tag() != syntax.ExprKind.ExIdent.tag() || self.has_binding_name(tn.text) {
+                    return false
+                }
+                if self.consts.nominal_from_loaded && self.consts.nominal_from_idx.get(tn.text) >= 0 {
+                    return !list_has_text(self.ext.shadowed_nominal_from, tn.text)
+                }
+                list_has_text(self.ext.nominal_from_types, tn.text)
+            }
             None => false
         }
     }

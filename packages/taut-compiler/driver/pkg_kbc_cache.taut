@@ -556,15 +556,69 @@ impl PkgKbcCache {
         }))
     }
 
+    /// Fast pre-rewrite AST eligibility check on an already-parsed non-entry dependency file.
+    /// Avoids rewriting & re-parsing ineligible multi-package dependencies (`generics`/`traits`/`comptime`).
+    pure fn file_arena_is_pkg_kbc_eligible(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+        if ct.arena_needs_comptime_expansion(arena) {
+            return false
+        }
+        var di = 0
+        while di < len(prog.decls) {
+            match tv.arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if PkgKbcCache.attrs_has_any_path(d.attrs, "codegen.link_section")
+                        || PkgKbcCache.attrs_has_any_path(d.attrs, "ffi.export")
+                        || d.is_async || d.is_comptime {
+                        return false
+                    }
+                    let dk = d.kind.tag()
+                    if dk == syntax.DeclKind.DkMacro.tag() || dk == syntax.DeclKind.DkComptime.tag()
+                        || dk == syntax.DeclKind.DkMacroCall.tag() || dk == syntax.DeclKind.DkTrait.tag() {
+                        return false
+                    }
+                    if dk == syntax.DeclKind.DkRecord.tag() || dk == syntax.DeclKind.DkEnum.tag()
+                        || dk == syntax.DeclKind.DkUnion.tag() || dk == syntax.DeclKind.DkTypeAlias.tag()
+                        || dk == syntax.DeclKind.DkConst.tag() || dk == syntax.DeclKind.DkStaticVar.tag()
+                        || dk == syntax.DeclKind.DkExtern.tag() {
+                        if len(d.type_params) > 0 { return false }
+                    } else if dk == syntax.DeclKind.DkFn.tag() {
+                        if !d.is_ghost && !d.is_proof && len(d.type_params) > 0 { return false }
+                    } else if dk == syntax.DeclKind.DkImpl.tag() {
+                        if len(d.type_params) > 0 || !d.target_name.is_empty() { return false }
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match tv.arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                        && !md.is_ghost && !md.is_proof
+                                        && (len(md.type_params) > 0 || md.is_async) {
+                                        return false
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        true
+    }
+
     /// Prepares per-module AST/token-rewritten sources for a multi-package project while preserving
     /// exact `D-26` symbol visibility, alpha-renaming, and topological ordering.
-    fn prepare_multi_pkg_sources(
+    /// When ineligible for per-package `.kbc` caching (and `extra_entry_tail` is empty), reuses the
+    /// already-loaded `proj` to produce the monolithic `BundledPackage` directly (ZERO double loading!).
+    fn prepare_multi_pkg_sources_or_bundle(
         pkg_dir Text,
         entry_file Text,
         std_override Text,
         include_tests Bool,
         extra_entry_tail Text
-    ) Result[Option[(Text, List[PreparedPkgSource], Text, List[mir.MirEmbedBlob], List[FnModuleBinding])], Text] {
+    ) Result[(Option[(Text, List[PreparedPkgSource], Text, List[mir.MirEmbedBlob], List[FnModuleBinding])], Option[BundledPackage]), Text] {
         let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
@@ -579,18 +633,20 @@ impl PkgKbcCache {
         let entry_mod_key = proj.manifest.name.replace_all("-", "_")
         var inlined_mod_keys List[Text] = []
         var mod_indices List[Int] = []
-        var all_syms List[ModSymEntry] = []
-        var priv_renames List[PrivRename] = []
+        var sym_tbl = WsSymTable.new()
         var all_embeds List[mir.MirEmbedBlob] = []
+        var eligible = true
         var oi = 0
         while oi < len(proj.topo_order) {
             let mid = proj.topo_order[oi].raw()
             if mid >= 0 && mid < len(proj.modules) {
                 let lm = proj.modules[mid]
                 if should_inline_std_module(lm.key) {
-                    return Ok(None)
+                    eligible = false
+                    break
                 }
                 if lm.origin.tag() != loader.DepOrigin.OriginStd.tag() {
+                    let is_dep = lm.key != entry_mod_key
                     inlined_mod_keys.push(lm.key)
                     mod_indices.push(mid)
                     var fi = 0
@@ -598,21 +654,30 @@ impl PkgKbcCache {
                         let fid = lm.file_ids[fi].raw()
                         if fid >= 0 && fid < len(proj.files) {
                             let lf = proj.files[fid]
+                            if is_dep && !PkgKbcCache.file_arena_is_pkg_kbc_eligible(lf.arena, lf.program) {
+                                eligible = false
+                                break
+                            }
                             let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
                             discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
-                            collect_file_top_level_syms(
-                                entry_mod_key, lm.key, lf.arena, lf.program, all_syms, priv_renames
-                            )?
+                            sym_tbl.collect_file_top_level_syms(entry_mod_key, lm.key, lf.arena, lf.program)?
                         }
                         fi = d_inc(fi)
+                    }
+                    if !eligible {
+                        break
                     }
                 }
             }
             oi = d_inc(oi)
         }
-        // Per-package caching activates whenever there are >= 2 local/workspace packages!
-        if len(mod_indices) < 2 {
-            return Ok(None)
+        // Per-package caching activates whenever eligible AND there are >= 2 local/workspace packages!
+        if !eligible || len(mod_indices) < 2 {
+            if extra_entry_tail.is_empty() {
+                let bp = CompilerPipeline.bundle_from_loaded_project(proj, pkg_dir, entry_file)?
+                return Ok((None, Some(bp)))
+            }
+            return Ok((None, None))
         }
 
         let norm_entry_file = if entry_file.is_empty() { "" } else { loader.PathUtil.normalize(entry_file) }
@@ -652,7 +717,13 @@ impl PkgKbcCache {
                         } else { "" }
                         if !eff_mk.is_empty() {
                             if imp.raw_path.contains("{") {
-                                discard ws_validate_selective_import(lf.path, eff_mk, lm.key, imp.raw_path, all_syms)?
+                                discard ws_validate_selective_import(
+                                    lf.path,
+                                    eff_mk,
+                                    lm.key,
+                                    imp.raw_path,
+                                    sym_tbl.syms
+                                )?
                             } else if !imp.raw_path.contains(".*") {
                                 let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
                                 if !q.is_empty() {
@@ -679,8 +750,8 @@ impl PkgKbcCache {
                     let strip_main = !is_entry
                         || (!extra_entry_tail.is_empty())
                         || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
-                    let rewritten = rewrite_inlined_file_ast_aware(
-                        lm.key, lf, qts, all_syms, priv_renames, strip_main
+                    let rewritten = rewrite_inlined_file_ast_aware_indexed(
+                        lm.key, lf, qts, sym_tbl, strip_main
                     )?
                     mb.push(rewritten)
                     mb.push_line("")
@@ -713,7 +784,7 @@ impl PkgKbcCache {
             full_b.push_line(pkgs[mi].rewritten_src)
             mi = d_inc(mi)
         }
-        Ok(Some((entry_mod_key, pkgs, full_b.finish(), all_embeds, fn_mods)))
+        Ok((Some((entry_mod_key, pkgs, full_b.finish(), all_embeds, fn_mods)), None))
     }
 
     /// Attempts incremental per-package `.kbc` compilation + wire-level merge for a multi-package
@@ -726,8 +797,23 @@ impl PkgKbcCache {
         include_tests Bool,
         extra_entry_tail Text
     ) Result[Option[IncrementalKbcResult], Text] {
+        let (inc_opt, _) = PkgKbcCache.try_compile_incremental_kbc_or_bundle(
+            in_path, target, opts, include_tests, extra_entry_tail
+        )?
+        Ok(inc_opt)
+    }
+
+    /// Same as `try_compile_incremental_kbc`, additionally returning an already-bundled `BundledPackage`
+    /// on ineligible multi-package builds so `prepare_kbc_stage` avoids loading & bundling twice!
+    pub fn try_compile_incremental_kbc_or_bundle(
+        in_path Text,
+        target Text,
+        opts CompileOptions,
+        include_tests Bool,
+        extra_entry_tail Text
+    ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text] {
         if opts.no_runtime || opts.lib_kind.is_lib() || opts.no_cache {
-            return Ok(None)
+            return Ok((None, None))
         }
         let norm_p = loader.PathUtil.normalize(in_path)
         let (pkg_dir, entry_file) = if fs.is_dir(norm_p) {
@@ -735,16 +821,16 @@ impl PkgKbcCache {
         } else {
             let pdir = loader.PathUtil.parent_dir(norm_p)
             if !fs.is_file(loader.PathUtil.join(pdir, "taut.toml")) {
-                return Ok(None)
+                return Ok((None, None))
             }
             (pdir, norm_p)
         }
-        let prep_opt = PkgKbcCache.prepare_multi_pkg_sources(
+        let (prep_opt, fallback_bp) = PkgKbcCache.prepare_multi_pkg_sources_or_bundle(
             pkg_dir, entry_file, opts.std_override, include_tests, extra_entry_tail
         )?
         let (mod_name, pkgs, full_raw_src, all_embeds, fn_mods) = match prep_opt {
             Some(v) => v
-            None => { return Ok(None) }
+            None => { return Ok((None, fallback_bp)) }
         }
 
         // Fast-fail eligibility pre-check BEFORE full-program expansion/verification so ineligible
@@ -753,7 +839,7 @@ impl PkgKbcCache {
         while chk_i < len(pkgs) {
             if !pkgs[chk_i].is_entry {
                 if !PkgKbcCache.extract_pkg_iface_stub(pkgs[chk_i].rewritten_src).eligible {
-                    return Ok(None)
+                    return Ok((None, None))
                 }
             }
             chk_i = d_inc(chk_i)
@@ -853,7 +939,7 @@ impl PkgKbcCache {
                 target, ptr_bits, false, opts.strict_overflow, kbc_cache_dir
             )?
             match uo_opt {
-                None => { return Ok(None) }
+                None => { return Ok((None, None)) }
                 Some(uo) => {
                     unit_kbcs.push(uo.kbc)
                     total_rc_plans = d_add(total_rc_plans, uo.rc_plans)
@@ -884,21 +970,21 @@ impl PkgKbcCache {
         // 3. Deterministic wire-level merge of all cached + newly lowered `.kbc` units
         let merged_kbc = match mir.KbcPkgMerger.merge_units(mod_name, unit_kbcs) {
             Ok(bs) => bs
-            Err(_) => { return Ok(None) }
+            Err(_) => { return Ok((None, None)) }
         }
         let hdr = mir.KbcEmitter.validate_header(merged_kbc)?
-        Ok(Some(IncrementalKbcResult {
-                    kbc = merged_kbc
-                    fn_count = hdr.fn_count
-                    rc_plans = total_rc_plans
-                    gate = gate
-                    summary = summary
-                    expanded_src = expanded_src
-                    parsed = parsed
-                    has_report = has_report
-                    report = report
-                    cache_stats = stats
-        }))
+        Ok((Some(IncrementalKbcResult {
+                        kbc = merged_kbc
+                        fn_count = hdr.fn_count
+                        rc_plans = total_rc_plans
+                        gate = gate
+                        summary = summary
+                        expanded_src = expanded_src
+                        parsed = parsed
+                        has_report = has_report
+                        report = report
+                        cache_stats = stats
+                }), None))
     }
 
     pure fn build_test_main_only(tests List[Text], filtered_out Int) Text {

@@ -1,0 +1,689 @@
+// packages/taut-compiler/verify/l0_perf_index.taut
+// Precomputed O(1) lookup tables and exact non-float type pruning for `L0Verifier`.
+// Preserves 100% exact verification & reachability semantics while eliminating O(N^2)/O(N^3)
+// `arena.decls` rescans and non-float exponential re-evaluation on large programs.
+
+import std.text
+import taut_compiler.syntax
+
+impl TypeTable {
+    /// Exact exhaustive check returning `true` iff `tid` may represent an IEEE-754 float value
+    /// (including `TyFloat`, `TyFloat32`, float-backed `TyDistinct`, or unresolved `TyUnknown`/`TyError`).
+    pub pure fn sem_ty_may_be_float(self, tid SemTypeId, depth Int) Bool {
+        if depth > 4 || tid.raw() <= 0 {
+            return true
+        }
+        let t = self.get(tid)
+        match t.kind {
+            TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyUnknown | TyKind.TyError => true
+            TyKind.TyDistinct => match self.find_distinct(t.name) {
+                Some(di) => self.sem_ty_may_be_float(di.base_ty, v_inc(depth))
+                None => true
+            }
+            TyKind.TyUnit | TyKind.TyBool | TyKind.TyInt | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyInt32
+                | TyKind.TyInt64 | TyKind.TyUInt8 | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64
+                | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+                | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyFn | TyKind.TyTuple => false
+        }
+    }
+}
+
+/// Program-wide O(1) index over `arena.decls` built once in `L0Verifier.init_program_state`:
+///   - `by_name` -> `buckets`: maps short fn/method name to all matching `arena.decls` indices
+///   - `std_import_aliases`: cached `std.*` import alias names for O(1) `is_std_import_alias`
+///   - `const_expr_idx` -> `const_exprs`: O(1) `const` initializer `ExprId` lookup
+///   - `pure_bool_idx`: O(1) lookup for precomputed unique pure-`Bool` helper declarations
+pub record L0MethodDeclIndex {
+    pub indexed            Bool
+    pub by_name            StrIndex
+    pub buckets            List[List[Int]]
+    pub by_qual            StrIndex
+    pub std_import_aliases List[Text]
+    pub const_expr_idx     StrIndex
+    pub const_exprs        List[syntax.ExprId]
+    pub pure_bool_idx      StrIndex
+}
+
+impl L0MethodDeclIndex {
+    pub pure fn empty() L0MethodDeclIndex {
+        L0MethodDeclIndex {
+            indexed = false
+            by_name = StrIndex.new()
+            buckets = []
+            by_qual = StrIndex.new()
+            std_import_aliases = []
+            const_expr_idx = StrIndex.new()
+            const_exprs = []
+            pure_bool_idx = StrIndex.new()
+        }
+    }
+
+    pure fn add_decl_entry(inout self, name Text, decl_idx Int) {
+        if name.is_empty() || decl_idx < 0 {
+            return
+        }
+        let b = self.by_name.get(name)
+        if b >= 0 && b < len(self.buckets) {
+            self.buckets[b].push(decl_idx)
+        } else {
+            let nb = len(self.buckets)
+            self.buckets.push([decl_idx])
+            self.by_name.insert_if_absent(name, nb)
+        }
+    }
+
+    pub pure fn build(arena syntax.AstArena, pure_bool_decls List[Int]) L0MethodDeclIndex {
+        var out = L0MethodDeclIndex {
+            indexed = true
+            by_name = StrIndex.with_capacity(len(arena.decls))
+            buckets = []
+            by_qual = StrIndex.with_capacity(len(arena.decls))
+            std_import_aliases = []
+            const_expr_idx = StrIndex.with_capacity(64)
+            const_exprs = []
+            pure_bool_idx = StrIndex.with_capacity(len(pure_bool_decls))
+        }
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            let dk = d.kind.tag()
+            if dk == syntax.DeclKind.DkFn.tag() {
+                out.add_decl_entry(d.name, di)
+                if !d.name.is_empty() {
+                    out.by_qual.insert_if_absent(d.name, di)
+                }
+            } else if dk == syntax.DeclKind.DkExtern.tag() {
+                var emi = 0
+                while emi < len(d.methods) {
+                    let mid = d.methods[emi].raw() - 1
+                    if mid >= 0 && mid < len(arena.decls) {
+                        let md = arena.decls[mid]
+                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.name.is_empty() {
+                            out.by_qual.insert_if_absent(md.name, mid)
+                        }
+                    }
+                    emi = v_inc(emi)
+                }
+            } else if dk == syntax.DeclKind.DkImpl.tag() {
+                var mi = 0
+                while mi < len(d.methods) {
+                    let mid = d.methods[mi].raw() - 1
+                    if mid >= 0 && mid < len(arena.decls) {
+                        let md = arena.decls[mid]
+                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                            out.add_decl_entry(md.name, mid)
+                            if !d.name.is_empty() && !md.name.is_empty() {
+                                out.by_qual.insert_if_absent(d.name ++ "." ++ md.name, mid)
+                            }
+                        }
+                    }
+                    mi = v_inc(mi)
+                }
+            } else if dk == syntax.DeclKind.DkConst.tag() {
+                if !d.name.is_empty() && d.expr.is_some() && out.const_expr_idx.get(d.name) < 0 {
+                    let ci = len(out.const_exprs)
+                    out.const_exprs.push(d.expr)
+                    out.const_expr_idx.insert_if_absent(d.name, ci)
+                }
+            } else if dk == syntax.DeclKind.DkImport.tag() && d.name.starts_with("std.") {
+                let eff = if !d.target_name.is_empty() {
+                    d.target_name
+                } else {
+                    match d.name.rfind(".") {
+                        Some(dot) => if dot >= 0 && v_inc(dot) < d.name.len() {
+                            text_tail_from(d.name, v_inc(dot))
+                        } else { d.name }
+                        None => d.name
+                    }
+                }
+                if !eff.is_empty() && !list_has_text(out.std_import_aliases, eff) {
+                    out.std_import_aliases.push(eff)
+                }
+            }
+            di = v_inc(di)
+        }
+        var pi = 0
+        while pi < len(pure_bool_decls) {
+            let pidx = pure_bool_decls[pi]
+            if pidx >= 0 && pidx < len(arena.decls) {
+                out.pure_bool_idx.insert_if_absent(arena.decls[pidx].name, pidx)
+            }
+            pi = v_inc(pi)
+        }
+        out
+    }
+
+    pub pure fn decl_indices_for_name(self, name Text) List[Int] {
+        let b = self.by_name.get(name)
+        if b >= 0 && b < len(self.buckets) {
+            return self.buckets[b]
+        }
+        []
+    }
+
+    pub pure fn find_const_expr(self, name Text) syntax.ExprId {
+        let ci = self.const_expr_idx.get(name)
+        if ci >= 0 && ci < len(self.const_exprs) {
+            return self.const_exprs[ci]
+        }
+        syntax.ExprId.none()
+    }
+}
+
+impl L0Verifier {
+    /// Returns `true` iff expression `eid` may evaluate to an IEEE-754 float (fail-closed `true` on unknown HIR type).
+    pub pure fn expr_may_be_float(self, eid syntax.ExprId, types TypeTable) Bool {
+        let raw = eid.raw()
+        if raw <= 0 || raw >= len(self.hir_expr_tys) {
+            return true
+        }
+        let tid = self.hir_expr_tys[raw]
+        if tid.raw() <= 0 {
+            return true
+        }
+        types.sem_ty_may_be_float(tid, 0)
+    }
+
+    pub pure fn mark_verified_ensures(inout self, qn Text) {
+        if qn.is_empty() || self.has_verified_ensures(qn) {
+            return
+        }
+        let idx = len(self.verified_ensures_fns)
+        self.verified_ensures_fns.push(qn)
+        if self.verified_ensures_idx.cap <= 0 {
+            self.verified_ensures_idx = StrIndex.with_capacity(64)
+        }
+        self.verified_ensures_idx.insert_if_absent(qn, idx)
+    }
+
+    pub pure fn has_verified_ensures(self, qn Text) Bool {
+        if len(self.verified_ensures_fns) == 0 {
+            return false
+        }
+        if self.verified_ensures_idx.indexed_len == len(self.verified_ensures_fns) {
+            return self.verified_ensures_idx.get(qn) >= 0
+        }
+        list_has_text(self.verified_ensures_fns, qn)
+    }
+
+    pub pure fn mark_failed_ensures(inout self, qn Text) {
+        if qn.is_empty() || self.has_failed_ensures(qn) {
+            return
+        }
+        let idx = len(self.failed_ensures_fns)
+        self.failed_ensures_fns.push(qn)
+        if self.failed_ensures_idx.cap <= 0 {
+            self.failed_ensures_idx = StrIndex.with_capacity(32)
+        }
+        self.failed_ensures_idx.insert_if_absent(qn, idx)
+    }
+
+    pub pure fn has_failed_ensures(self, qn Text) Bool {
+        if len(self.failed_ensures_fns) == 0 {
+            return false
+        }
+        if self.failed_ensures_idx.indexed_len == len(self.failed_ensures_fns) {
+            return self.failed_ensures_idx.get(qn) >= 0
+        }
+        list_has_text(self.failed_ensures_fns, qn)
+    }
+
+    /// O(1) indexed lookup for `is_std_import_alias` (falling back to linear scan when unindexed).
+    pub pure fn is_std_import_alias_fast(self, arena syntax.AstArena, alias_name Text) Bool {
+        if alias_name.is_empty() {
+            return false
+        }
+        if self.method_decl_idx.indexed {
+            return list_has_text(self.method_decl_idx.std_import_aliases, alias_name)
+        }
+        L0Verifier.is_std_import_alias(arena, alias_name)
+    }
+
+    /// O(1) indexed lookup for `DkFn` / `DkImpl` method / `DkExtern` declarations matching `fname` or `owner.method`.
+    pub pure fn find_fn_or_extern_decl_fast(self, arena syntax.AstArena, fname Text) Option[syntax.DeclNode] {
+        if !self.method_decl_idx.indexed {
+            return L0Verifier.find_fn_or_extern_decl(arena, fname)
+        }
+        let hit = self.method_decl_idx.by_qual.get(fname)
+        if hit >= 0 && hit < len(arena.decls) {
+            return Some(arena.decls[hit])
+        }
+        None
+    }
+
+    /// Returns the unique `arena.decls` index of a `DkFn` named `name`, or `-1` if 0 or >1 match.
+    pub pure fn find_unique_fn_decl_idx(self, arena syntax.AstArena, name Text) Int {
+        var match_cnt = 0
+        var matched_idx = -1
+        if self.method_decl_idx.indexed {
+            let idxs = self.method_decl_idx.decl_indices_for_name(name)
+            var ii = 0
+            while ii < len(idxs) {
+                let idx = idxs[ii]
+                if idx >= 0 && idx < len(arena.decls)
+                    && arena.decls[idx].kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    match_cnt = v_inc(match_cnt)
+                    matched_idx = idx
+                }
+                ii = v_inc(ii)
+            }
+        } else {
+            var di = 0
+            while di < len(arena.decls) {
+                let pd = arena.decls[di]
+                if pd.kind.tag() == syntax.DeclKind.DkFn.tag() && pd.name == name {
+                    match_cnt = v_inc(match_cnt)
+                    matched_idx = di
+                }
+                di = v_inc(di)
+            }
+        }
+        if match_cnt == 1 { matched_idx } else { -1 }
+    }
+}
+
+/// O(1) indexed lookup for a non-generic `DkTypeAlias` target type (`None` for generic aliases).
+pub pure fn find_non_generic_type_alias_target(
+    arena syntax.AstArena,
+    types TypeTable,
+    name Text
+) syntax.TypeId {
+    if types.alias_indexed {
+        if types.find_generic_decl(name).is_some() {
+            return syntax.TypeId.none()
+        }
+        return types.find_type_alias_target(name)
+    }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == name && d.ret_ty.is_some() {
+            if len(d.type_params) > 0 {
+                return syntax.TypeId.none()
+            }
+            return d.ret_ty
+        }
+        di = v_inc(di)
+    }
+    syntax.TypeId.none()
+}
+
+/// O(1) indexed `resolve_fn_type_param_inouts` using `TypeTable.type_alias_idx` when available.
+pub pure fn resolve_fn_type_param_inouts_indexed(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    types TypeTable,
+    depth Int
+) List[Bool] {
+    if depth > 8 || !tid.is_some() {
+        return []
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return []
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyFn.tag() {
+        return tn.param_inout
+    }
+    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+        if types.alias_indexed {
+            let target_ty = types.find_type_alias_target(tn.name)
+            if target_ty.is_some() {
+                return resolve_fn_type_param_inouts_indexed(arena, target_ty, types, v_inc(depth))
+            }
+            return []
+        }
+        return resolve_fn_type_param_inouts(arena, tid, depth)
+    }
+    []
+}
+
+/// O(1) indexed `bitfield_record_repr_name` using `TypeTable.find_record_decl_idx` when available.
+pub pure fn bitfield_record_repr_name_indexed(arena syntax.AstArena, types TypeTable, rec_name Text) Text {
+    if rec_name.is_empty() {
+        return ""
+    }
+    if types.rec_arena_indexed {
+        let di = types.find_record_decl_idx(rec_name)
+        if di < 0 || di >= len(arena.decls) {
+            return ""
+        }
+        let d = arena.decls[di]
+        var has_bit = false
+        var fi = 0
+        while fi < len(d.fields) {
+            if d.fields[fi].bit_w > 0 {
+                has_bit = true
+                break
+            }
+            fi = v_inc(fi)
+        }
+        if !has_bit { return "" }
+        var ai = 0
+        while ai < len(d.attrs) {
+            let a = d.attrs[ai]
+            if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && len(a.args) > 0 {
+                match arena_get_expr(arena, a.args[0]) {
+                    Some(en) => {
+                        let tn = en.text.trim()
+                        if tn.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64") {
+                            return tn
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ai = v_inc(ai)
+        }
+        return ""
+    }
+    bitfield_record_repr_name(arena, rec_name)
+}
+
+pure fn text_list_hits_key(vars List[Text], target Text) Bool {
+    var i = 0
+    while i < len(vars) {
+        if env_key_overlaps(vars[i], target) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
+    if a.has_unknown || b.has_unknown || a.expr.raw() != b.expr.raw() || a.polarity != b.polarity
+        || a.self_var != b.self_var {
+        return false
+    }
+    if len(a.subst_names) != len(b.subst_names) || len(a.subst_exprs) != len(b.subst_exprs)
+        || len(a.vars) != len(b.vars) {
+        return false
+    }
+    var i = 0
+    while i < len(a.subst_names) {
+        if a.subst_names[i] != b.subst_names[i] { return false }
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < len(a.subst_exprs) {
+        if a.subst_exprs[j].raw() != b.subst_exprs[j].raw() { return false }
+        j = v_inc(j)
+    }
+    var k = 0
+    while k < len(a.vars) {
+        if a.vars[k] != b.vars[k] { return false }
+        k = v_inc(k)
+    }
+    true
+}
+
+pure fn text_list_hits_any(vars List[Text], targets List[Text]) Bool {
+    var i = 0
+    while i < len(targets) {
+        if text_list_hits_key(vars, targets[i]) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn text_lists_eq_fast(a List[Text], b List[Text]) Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn join_text_list_fast(a List[Text], b List[Text]) List[Text] {
+    if len(a) == 0 || len(b) == 0 {
+        return []
+    }
+    if text_lists_eq_fast(a, b) {
+        return a
+    }
+    intersect_text_lists(a, b)
+}
+
+pure fn merge_text_list_fast(a List[Text], b List[Text]) List[Text] {
+    if len(a) == 0 {
+        return b
+    }
+    if len(b) == 0 || text_lists_eq_fast(a, b) {
+        return a
+    }
+    merge_mutated_vars(a, b)
+}
+
+/// Zero-allocation test: true iff `key` is strictly nested under `target` (`target.*` or `target[...]`).
+pub pure fn env_key_is_strict_under(key Text, target Text) Bool {
+    let klen = key.len()
+    let tlen = target.len()
+    if klen <= tlen {
+        return false
+    }
+    let ch = key.byte_at(tlen)
+    (ch == b'.' || ch == b'[') && key.starts_with(target)
+}
+
+/// Zero-allocation test: true iff `key` is strictly dotted under `target` (`target.*`).
+pub pure fn env_key_is_dotted_under(key Text, target Text) Bool {
+    let klen = key.len()
+    let tlen = target.len()
+    if klen <= tlen {
+        return false
+    }
+    key.byte_at(tlen) == b'.' && key.starts_with(target)
+}
+
+/// Splits a synthetic `#eqlen:<k1>:<k2>` witness token into `(k1, k2)`.
+pure fn split_eqlen_token(tok Text) (Bool, Text, Text) {
+    if !tok.starts_with("#eqlen:") || tok.len() <= 7 {
+        return (false, "", "")
+    }
+    let rest = text_tail_from(tok, 7)
+    var i = 0
+    while i < rest.len() {
+        if rest.byte_at(i) == b':' {
+            let k1 = if i > 0 { rest[0..i] } else { "" }
+            let k2 = if v_inc(i) < rest.len() { rest[v_inc(i)..rest.len()] } else { "" }
+            return (true, k1, k2)
+        }
+        i = v_inc(i)
+    }
+    (false, "", "")
+}
+
+pure fn eqlen_token_mentions_or_under(tok Text, target Text) Bool {
+    let (ok, k1, k2) = split_eqlen_token(tok)
+    if !ok { return false }
+    env_key_is_or_under(k1, target) || env_key_is_or_under(k2, target)
+}
+
+pure fn eqlen_token_mentions_strict_under(tok Text, base Text) Bool {
+    let (ok, k1, k2) = split_eqlen_token(tok)
+    if !ok { return false }
+    env_key_is_strict_under(k1, base) || env_key_is_strict_under(k2, base)
+}
+
+pure fn eqlen_token_mentions_any_root(tok Text, names List[Text]) Bool {
+    let (ok, k1, k2) = split_eqlen_token(tok)
+    if !ok { return false }
+    list_has_text(names, key_root_ident(k1)) || list_has_text(names, key_root_ident(k2))
+}
+
+/// Zero-allocation single-root test for `#eqlen:<k1>:<k2>` witness tokens.
+pub pure fn eqlen_token_mentions_root(tok Text, root Text) Bool {
+    let (ok, k1, k2) = split_eqlen_token(tok)
+    if !ok {
+        return false
+    }
+    key_root_ident(k1) == root || key_root_ident(k2) == root
+}
+
+impl L0ConstTable {
+    /// Indexes unoverridden nominal `type` names once per program for O(1) `allows_nominal_from_identity`
+    /// and O(1) shadowing checks inside `L0Env` invalidation (zero per-env list copying/scanning!).
+    pub pure fn populate_nominal_from(inout self, nominal_names List[Text]) {
+        self.nominal_from_idx = StrIndex.with_capacity(len(nominal_names))
+        var i = 0
+        while i < len(nominal_names) {
+            self.nominal_from_idx.insert_if_absent(nominal_names[i], i)
+            i = v_inc(i)
+        }
+        self.nominal_from_loaded = true
+    }
+}
+
+impl L0Env {
+    /// Marks `target` shadowed in `self.ext.shadowed_nominal_from` ONLY if `target` is a known nominal type.
+    pub pure fn record_nominal_shadow_if_needed(inout self, target Text) {
+        if self.consts.nominal_from_loaded && self.consts.nominal_from_idx.get(target) >= 0 {
+            if !list_has_text(self.ext.shadowed_nominal_from, target) {
+                self.ext.shadowed_nominal_from.push(target)
+            }
+        }
+    }
+
+    /// Core mutation marker with optional `clear_ext` (coalesced inside `commit_block_scope` to avoid double scrubs).
+    pub pure fn mark_mutated_core(inout self, name Text, clear_ext Bool) {
+        if !self.is_mutated(name) {
+            self.mutated_vars.push(name)
+        }
+        self.remove_finite(name)
+        if len(self.sym_lin) > 0 {
+            var kept_sym List[SymLinBinding] = []
+            var i = 0
+            while i < len(self.sym_lin) {
+                let b = self.sym_lin[i]
+                if !env_key_is_or_under(b.name, name) && !b.lin.mentions_or_under(name) {
+                    kept_sym.push(b)
+                }
+                i = v_inc(i)
+            }
+            self.sym_lin = kept_sym
+        }
+        if len(self.rel_le) > 0 {
+            var kept_rel List[RelDiffBound] = []
+            var j = 0
+            while j < len(self.rel_le) {
+                let r = self.rel_le[j]
+                if !env_key_is_or_under(r.lhs, name) && !env_key_is_or_under(r.rhs, name) {
+                    kept_rel.push(r)
+                }
+                j = v_inc(j)
+            }
+            self.rel_le = kept_rel
+        }
+        if len(self.ne_consts) > 0 {
+            var kept_ne List[VarNeConst] = []
+            var k = 0
+            while k < len(self.ne_consts) {
+                let nc = self.ne_consts[k]
+                if !env_key_is_or_under(nc.name, name) {
+                    kept_ne.push(nc)
+                }
+                k = v_inc(k)
+            }
+            self.ne_consts = kept_ne
+        }
+        self.clear_where_preserved_for(name)
+        self.record_nominal_shadow_if_needed(name)
+        if clear_ext {
+            self.ext.clear_for_key(name, true, false, true)
+        }
+    }
+
+    /// Fast direct check: true iff `self.rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
+    pub pure fn has_direct_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
+        var i = 0
+        while i < len(self.rel_le) {
+            let r = self.rel_le[i]
+            if r.lhs == lhs && r.rhs == rhs && r.max_diff <= max_diff {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Fast direct check: true iff `self.ext.local_rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
+    pub pure fn has_local_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
+        var i = 0
+        while i < len(self.ext.local_rel_le) {
+            let r = self.ext.local_rel_le[i]
+            if r.lhs == lhs && r.rhs == rhs && r.max_diff <= max_diff {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Resets strictly nested lengths under `base` (`base[...]` / `base.*`) while keeping `len(base)` intact.
+    pub pure fn reset_strict_nested_len_under(inout self, base Text) {
+        var i = 0
+        while i < len(self.len_map) {
+            let nm = self.len_map[i].name
+            if env_key_is_strict_under(nm, base) {
+                self.len_map[i] = EnvBinding { name = nm, iv = Interval.alloc_len() }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Removes `lt_len`/`le_len`/`eq_len` bounds strictly nested under `base` (`base[...]` / `base.*`)
+    /// while leaving `base`'s own length relations intact.
+    pub pure fn clear_strict_nested_len_bounds(inout self, base Text) {
+        if len(self.lt_len) > 0 {
+            var n_lt List[SymLenBound] = []
+            var i = 0
+            while i < len(self.lt_len) {
+                let iv = self.lt_len[i].idx_var
+                let av = self.lt_len[i].arr_var
+                if !env_key_is_strict_under(iv, base) && !env_key_is_strict_under(av, base) {
+                    n_lt.push(self.lt_len[i])
+                }
+                i = v_inc(i)
+            }
+            self.lt_len = n_lt
+        }
+        if len(self.le_len) > 0 {
+            var n_le List[SymLenBound] = []
+            var j = 0
+            while j < len(self.le_len) {
+                let iv = self.le_len[j].idx_var
+                let av = self.le_len[j].arr_var
+                if !env_key_is_strict_under(iv, base) && !env_key_is_strict_under(av, base) {
+                    n_le.push(self.le_len[j])
+                }
+                j = v_inc(j)
+            }
+            self.le_len = n_le
+        }
+        if len(self.eq_len) > 0 {
+            var n_eq List[SymLenBound] = []
+            var k = 0
+            while k < len(self.eq_len) {
+                let iv = self.eq_len[k].idx_var
+                let av = self.eq_len[k].arr_var
+                if !env_key_is_strict_under(iv, base) && !env_key_is_strict_under(av, base)
+                    && !eqlen_token_mentions_strict_under(iv, base) {
+                    n_eq.push(self.eq_len[k])
+                }
+                k = v_inc(k)
+            }
+            self.eq_len = n_eq
+        }
+        self.ext.clear_for_key(base, false, false, true)
+    }
+}

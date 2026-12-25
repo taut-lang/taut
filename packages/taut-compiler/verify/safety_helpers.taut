@@ -508,18 +508,13 @@ impl SafetyChecker {
         }
         let tn = arena.types[idx]
         if tn.name.match("List" | "Option" | "Result") {
-            // Check already-interned or match primitive/record inside TypeTable
             let found = types.lookup_named_type(tn.name)
             if found.raw() > 0 { return found }
-            // Look for matching compound type in types.types
+            let arg0 = if len(tn.args) > 0 { self.lookup_ast_ty(arena, tn.args[0], types) } else { SemTypeId.from(0) }
             var i = 0
             while i < len(types.types) {
                 if types.types[i].name == tn.name {
-                    if len(tn.args) == 0 {
-                        return types.types[i].id
-                    }
-                    let arg0 = self.lookup_ast_ty(arena, tn.args[0], types)
-                    if types.types[i].elem.raw() == arg0.raw() {
+                    if len(tn.args) == 0 || types.types[i].elem.raw() == arg0.raw() {
                         return types.types[i].id
                     }
                 }

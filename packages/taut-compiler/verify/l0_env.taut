@@ -69,21 +69,30 @@ pub pure fn env_key_is_or_under(key Text, target Text) Bool {
 
 /// True iff `a` and `b` overlap in either direction (`a` is/under `b` OR `b` is/under `a`).
 pub pure fn env_key_overlaps(a Text, b Text) Bool {
-    if a.starts_with("#call:") && !b.starts_with("#") {
-        let r = match b.find(".") { Some(p) => b[0..p], None => b }
-        return a.contains("|" ++ r ++ "|") || a.contains("|" ++ r ++ ".")
+    let a_hash = a.len() > 0 && a.byte_at(0) == b'#'
+    let b_hash = b.len() > 0 && b.byte_at(0) == b'#'
+    if !a_hash && !b_hash {
+        return env_key_is_or_under(a, b) || env_key_is_or_under(b, a)
     }
-    if b.starts_with("#call:") && !a.starts_with("#") {
-        let r = match a.find(".") { Some(p) => a[0..p], None => a }
-        return b.contains("|" ++ r ++ "|") || b.contains("|" ++ r ++ ".")
+    if a_hash && !b_hash {
+        if a.starts_with("#call:") {
+            let r = match b.find(".") { Some(p) => b[0..p], None => b }
+            return a.contains("|" ++ r ++ "|") || a.contains("|" ++ r ++ ".")
+        }
+        if a.starts_with("#len:") && a.len() > 5 {
+            let inner = a[5..a.len()]
+            return env_key_is_or_under(inner, b) || env_key_is_or_under(b, inner)
+        }
     }
-    if a.starts_with("#len:") && !b.starts_with("#") && a.len() > 5 {
-        let inner = a[5..a.len()]
-        return env_key_is_or_under(inner, b) || env_key_is_or_under(b, inner)
-    }
-    if b.starts_with("#len:") && !a.starts_with("#") && b.len() > 5 {
-        let inner = b[5..b.len()]
-        return env_key_is_or_under(inner, a) || env_key_is_or_under(a, inner)
+    if b_hash && !a_hash {
+        if b.starts_with("#call:") {
+            let r = match a.find(".") { Some(p) => a[0..p], None => a }
+            return b.contains("|" ++ r ++ "|") || b.contains("|" ++ r ++ ".")
+        }
+        if b.starts_with("#len:") && b.len() > 5 {
+            let inner = b[5..b.len()]
+            return env_key_is_or_under(inner, a) || env_key_is_or_under(a, inner)
+        }
     }
     env_key_is_or_under(a, b) || env_key_is_or_under(b, a)
 }
@@ -134,6 +143,9 @@ impl L0Env {
     }
 
     pub pure fn clear_where_preserved_for(inout self, target Text) {
+        if len(self.where_preserved) == 0 {
+            return
+        }
         var kept List[Text] = []
         var i = 0
         while i < len(self.where_preserved) {
@@ -153,7 +165,7 @@ impl L0Env {
     }
 
     pub pure fn remove_nominal_raw_var(inout self, name Text) {
-        if name.is_empty() {
+        if name.is_empty() || len(self.nominal_raw_vars) == 0 {
             return
         }
         var kept List[Text] = []
@@ -365,6 +377,9 @@ impl L0Env {
     }
 
     pub pure fn remove_finite(inout self, name Text) {
+        if len(self.finite_vars) == 0 {
+            return
+        }
         var kept List[Text] = []
         var i = 0
         while i < len(self.finite_vars) {
@@ -443,117 +458,136 @@ impl L0Env {
         reset_own_len Bool,
         reset_nested Bool
     ) {
-        let dot_pfx = target ++ "."
-        let brk_pfx = target ++ "["
-        var bi = 0
-        while bi < len(self.bindings) {
-            let nm = self.bindings[bi].name
-            let is_own = nm == target
-            let is_sub = nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)
-            if (reset_own_binding && is_own) || (reset_nested && is_sub) {
-                self.bindings[bi] = EnvBinding { name = nm, iv = Interval.top() }
+        if reset_own_binding || reset_nested {
+            var bi = 0
+            while bi < len(self.bindings) {
+                let nm = self.bindings[bi].name
+                let hit = (reset_own_binding && nm == target)
+                    || (reset_nested && env_key_is_strict_under(nm, target))
+                if hit && !self.bindings[bi].iv.is_top() {
+                    self.bindings[bi] = EnvBinding { name = nm, iv = Interval.top() }
+                }
+                bi = v_inc(bi)
             }
-            bi = v_inc(bi)
         }
-        var li = 0
-        while li < len(self.len_map) {
-            let nm = self.len_map[li].name
-            let is_own = nm == target
-            let is_sub = nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)
-            if (reset_own_len && is_own) || (reset_nested && is_sub) {
-                self.len_map[li] = EnvBinding { name = nm, iv = Interval.alloc_len() }
+        if reset_own_len || reset_nested {
+            var li = 0
+            while li < len(self.len_map) {
+                let nm = self.len_map[li].name
+                let hit = (reset_own_len && nm == target)
+                    || (reset_nested && env_key_is_strict_under(nm, target))
+                if hit {
+                    let al = Interval.alloc_len()
+                    let cur = self.len_map[li].iv
+                    if cur.lo != al.lo || cur.hi != al.hi || cur.empty != al.empty {
+                        self.len_map[li] = EnvBinding { name = nm, iv = al }
+                    }
+                }
+                li = v_inc(li)
             }
-            li = v_inc(li)
         }
-        var n_lt List[SymLenBound] = []
-        var i = 0
-        while i < len(self.lt_len) {
-            let iv = self.lt_len[i].idx_var
-            let av = self.lt_len[i].arr_var
-            let own_hit = reset_own_len && (iv == target || av == target)
-            let sub_hit = reset_nested
-                && (iv.starts_with(dot_pfx) || iv.starts_with(brk_pfx)
-                || av.starts_with(dot_pfx) || av.starts_with(brk_pfx))
-            if !own_hit && !sub_hit {
-                n_lt.push(self.lt_len[i])
+        if len(self.lt_len) > 0 && (reset_own_len || reset_nested) {
+            var n_lt List[SymLenBound] = []
+            var i = 0
+            while i < len(self.lt_len) {
+                let iv = self.lt_len[i].idx_var
+                let av = self.lt_len[i].arr_var
+                let own_hit = reset_own_len && (iv == target || av == target)
+                let sub_hit = reset_nested
+                    && (env_key_is_strict_under(iv, target) || env_key_is_strict_under(av, target))
+                if !own_hit && !sub_hit {
+                    n_lt.push(self.lt_len[i])
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            self.lt_len = n_lt
         }
-        self.lt_len = n_lt
-        var n_le List[SymLenBound] = []
-        var j = 0
-        while j < len(self.le_len) {
-            let iv = self.le_len[j].idx_var
-            let av = self.le_len[j].arr_var
-            let own_hit = reset_own_len && (iv == target || av == target)
-            let sub_hit = reset_nested
-                && (iv.starts_with(dot_pfx) || iv.starts_with(brk_pfx)
-                || av.starts_with(dot_pfx) || av.starts_with(brk_pfx))
-            if !own_hit && !sub_hit {
-                n_le.push(self.le_len[j])
+        if len(self.le_len) > 0 && (reset_own_len || reset_nested) {
+            var n_le List[SymLenBound] = []
+            var j = 0
+            while j < len(self.le_len) {
+                let iv = self.le_len[j].idx_var
+                let av = self.le_len[j].arr_var
+                let own_hit = reset_own_len && (iv == target || av == target)
+                let sub_hit = reset_nested
+                    && (env_key_is_strict_under(iv, target) || env_key_is_strict_under(av, target))
+                if !own_hit && !sub_hit {
+                    n_le.push(self.le_len[j])
+                }
+                j = v_inc(j)
             }
-            j = v_inc(j)
+            self.le_len = n_le
         }
-        self.le_len = n_le
-        var n_eq List[SymLenBound] = []
-        var k = 0
-        while k < len(self.eq_len) {
-            let iv = self.eq_len[k].idx_var
-            let av = self.eq_len[k].arr_var
-            let own_hit = reset_own_len && (iv == target || av == target || eqlen_token_mentions_or_under(iv, target))
-            let sub_hit = reset_nested
-                && (iv.starts_with(dot_pfx) || iv.starts_with(brk_pfx)
-                || av.starts_with(dot_pfx) || av.starts_with(brk_pfx)
-                || eqlen_token_mentions_strict_under(iv, target))
-            if !own_hit && !sub_hit {
-                n_eq.push(self.eq_len[k])
+        if len(self.eq_len) > 0 && (reset_own_len || reset_nested) {
+            var n_eq List[SymLenBound] = []
+            var k = 0
+            while k < len(self.eq_len) {
+                let iv = self.eq_len[k].idx_var
+                let av = self.eq_len[k].arr_var
+                let own_hit = reset_own_len
+                    && (iv == target || av == target || eqlen_token_mentions_or_under(iv, target))
+                let sub_hit = reset_nested
+                    && (env_key_is_strict_under(iv, target) || env_key_is_strict_under(av, target)
+                    || eqlen_token_mentions_strict_under(iv, target))
+                if !own_hit && !sub_hit {
+                    n_eq.push(self.eq_len[k])
+                }
+                k = v_inc(k)
             }
-            k = v_inc(k)
+            self.eq_len = n_eq
         }
-        self.eq_len = n_eq
-        var kept_sym List[SymLinBinding] = []
-        var si = 0
-        while si < len(self.sym_lin) {
-            let b = self.sym_lin[si]
-            let hit = (reset_own_binding && b.name == target)
-                || (reset_nested && (b.name.starts_with(dot_pfx) || b.name.starts_with(brk_pfx)))
-                || b.lin.mentions_or_under(target)
-            if !hit {
-                kept_sym.push(b)
+        if len(self.sym_lin) > 0 {
+            var kept_sym List[SymLinBinding] = []
+            var si = 0
+            while si < len(self.sym_lin) {
+                let b = self.sym_lin[si]
+                let hit = (reset_own_binding && b.name == target)
+                    || (reset_nested && env_key_is_strict_under(b.name, target))
+                    || b.lin.mentions_or_under(target)
+                if !hit {
+                    kept_sym.push(b)
+                }
+                si = v_inc(si)
             }
-            si = v_inc(si)
+            self.sym_lin = kept_sym
         }
-        self.sym_lin = kept_sym
-        var kept_rel List[RelDiffBound] = []
-        var ri = 0
-        while ri < len(self.rel_le) {
-            let r = self.rel_le[ri]
-            if !env_key_is_or_under(r.lhs, target) && !env_key_is_or_under(r.rhs, target) {
-                kept_rel.push(r)
+        if len(self.rel_le) > 0 {
+            var kept_rel List[RelDiffBound] = []
+            var ri = 0
+            while ri < len(self.rel_le) {
+                let r = self.rel_le[ri]
+                if !env_key_is_or_under(r.lhs, target) && !env_key_is_or_under(r.rhs, target) {
+                    kept_rel.push(r)
+                }
+                ri = v_inc(ri)
             }
-            ri = v_inc(ri)
+            self.rel_le = kept_rel
         }
-        self.rel_le = kept_rel
-        var kept_ne List[VarNeConst] = []
-        var ni = 0
-        while ni < len(self.ne_consts) {
-            let nc = self.ne_consts[ni]
-            if !env_key_is_or_under(nc.name, target) {
-                kept_ne.push(nc)
+        if len(self.ne_consts) > 0 {
+            var kept_ne List[VarNeConst] = []
+            var ni = 0
+            while ni < len(self.ne_consts) {
+                let nc = self.ne_consts[ni]
+                if !env_key_is_or_under(nc.name, target) {
+                    kept_ne.push(nc)
+                }
+                ni = v_inc(ni)
             }
-            ni = v_inc(ni)
+            self.ne_consts = kept_ne
         }
-        self.ne_consts = kept_ne
-        var kept_fin List[Text] = []
-        var fi = 0
-        while fi < len(self.finite_vars) {
-            if !env_key_is_or_under(self.finite_vars[fi], target) {
-                kept_fin.push(self.finite_vars[fi])
+        if len(self.finite_vars) > 0 {
+            var kept_fin List[Text] = []
+            var fi = 0
+            while fi < len(self.finite_vars) {
+                if !env_key_is_or_under(self.finite_vars[fi], target) {
+                    kept_fin.push(self.finite_vars[fi])
+                }
+                fi = v_inc(fi)
             }
-            fi = v_inc(fi)
+            self.finite_vars = kept_fin
         }
-        self.finite_vars = kept_fin
         self.clear_where_preserved_for(target)
+        self.record_nominal_shadow_if_needed(target)
         self.ext.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
     }
 
@@ -561,13 +595,16 @@ impl L0Env {
     /// atomically scrubs ALL fact tables (`bindings`, `len_map`, `lt_len`, `le_len`, `eq_len`,
     /// `sym_lin`, `rel_le`, `ne_consts`, `finite_vars`, and `ext`) for `name` and all nested paths.
     pub pure fn invalidate_var(inout self, name Text) {
-        self.mark_mutated(name)
+        self.mark_mutated_core(name, false)
         self.clear_facts_for_key(name, true, true, true)
         self.set(name, Interval.top())
         self.set_len(name, Interval.alloc_len())
     }
 
     pub pure fn clear_ne_consts(inout self, name Text) {
+        if len(self.ne_consts) == 0 {
+            return
+        }
         var kept List[VarNeConst] = []
         var i = 0
         while i < len(self.ne_consts) {
@@ -631,6 +668,9 @@ impl L0Env {
     }
 
     pure fn merge_ne_consts(self, other L0Env, mutated List[Text]) List[VarNeConst] {
+        if len(self.ne_consts) == 0 && len(other.ne_consts) == 0 {
+            return []
+        }
         var out List[VarNeConst] = []
         var i = 0
         while i < len(self.ne_consts) {
@@ -772,16 +812,18 @@ impl L0Env {
     }
 
     pub pure fn invalidate_arr_eq_len(inout self, arr_var Text) {
-        var n_eq List[SymLenBound] = []
-        var i = 0
-        while i < len(self.eq_len) {
-            if !env_key_is_or_under(self.eq_len[i].arr_var, arr_var)
-                && !eqlen_token_mentions_or_under(self.eq_len[i].idx_var, arr_var) {
-                n_eq.push(self.eq_len[i])
+        if len(self.eq_len) > 0 {
+            var n_eq List[SymLenBound] = []
+            var i = 0
+            while i < len(self.eq_len) {
+                if !env_key_is_or_under(self.eq_len[i].arr_var, arr_var)
+                    && !eqlen_token_mentions_or_under(self.eq_len[i].idx_var, arr_var) {
+                    n_eq.push(self.eq_len[i])
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            self.eq_len = n_eq
         }
-        self.eq_len = n_eq
         self.ext.clear_for_key(arr_var, false, true, false)
     }
 
@@ -832,49 +874,58 @@ impl L0Env {
     }
 
     pub pure fn clear_var_len_bounds(inout self, name Text) {
-        var n_lt List[SymLenBound] = []
-        var i = 0
-        while i < len(self.lt_len) {
-            let iv = self.lt_len[i].idx_var
-            let av = self.lt_len[i].arr_var
-            if !env_key_is_or_under(iv, name) && key_root_ident(iv) != name
-                && !env_key_is_or_under(av, name) && key_root_ident(av) != name {
-                n_lt.push(self.lt_len[i])
+        if len(self.lt_len) > 0 {
+            var n_lt List[SymLenBound] = []
+            var i = 0
+            while i < len(self.lt_len) {
+                let iv = self.lt_len[i].idx_var
+                let av = self.lt_len[i].arr_var
+                if !env_key_is_or_under(iv, name) && key_root_ident(iv) != name
+                    && !env_key_is_or_under(av, name) && key_root_ident(av) != name {
+                    n_lt.push(self.lt_len[i])
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            self.lt_len = n_lt
         }
-        self.lt_len = n_lt
-        var n_le List[SymLenBound] = []
-        var j = 0
-        while j < len(self.le_len) {
-            let iv = self.le_len[j].idx_var
-            let av = self.le_len[j].arr_var
-            if !env_key_is_or_under(iv, name) && key_root_ident(iv) != name
-                && !env_key_is_or_under(av, name) && key_root_ident(av) != name {
-                n_le.push(self.le_len[j])
+        if len(self.le_len) > 0 {
+            var n_le List[SymLenBound] = []
+            var j = 0
+            while j < len(self.le_len) {
+                let iv = self.le_len[j].idx_var
+                let av = self.le_len[j].arr_var
+                if !env_key_is_or_under(iv, name) && key_root_ident(iv) != name
+                    && !env_key_is_or_under(av, name) && key_root_ident(av) != name {
+                    n_le.push(self.le_len[j])
+                }
+                j = v_inc(j)
             }
-            j = v_inc(j)
+            self.le_len = n_le
         }
-        self.le_len = n_le
-        var n_eq List[SymLenBound] = []
-        var k = 0
-        while k < len(self.eq_len) {
-            let iv = self.eq_len[k].idx_var
-            let av = self.eq_len[k].arr_var
-            if !env_key_is_or_under(iv, name) && key_root_ident(iv) != name
-                && !env_key_is_or_under(av, name) && key_root_ident(av) != name
-                && !eqlen_token_mentions_or_under(iv, name)
-                && !eqlen_token_mentions_any_root(iv, [name]) {
-                n_eq.push(self.eq_len[k])
+        if len(self.eq_len) > 0 {
+            var n_eq List[SymLenBound] = []
+            var k = 0
+            while k < len(self.eq_len) {
+                let iv = self.eq_len[k].idx_var
+                let av = self.eq_len[k].arr_var
+                if !env_key_is_or_under(iv, name) && key_root_ident(iv) != name
+                    && !env_key_is_or_under(av, name) && key_root_ident(av) != name
+                    && !eqlen_token_mentions_or_under(iv, name)
+                    && !eqlen_token_mentions_root(iv, name) {
+                    n_eq.push(self.eq_len[k])
+                }
+                k = v_inc(k)
             }
-            k = v_inc(k)
+            self.eq_len = n_eq
         }
-        self.eq_len = n_eq
         self.ext.clear_for_key(name, false, true, true)
     }
 
     /// Drops all `eq_len` relations involving `idx_var` (used by monotone +/- step updates).
     pure fn clear_eq_len_for_idx(inout self, idx_var Text) {
+        if len(self.eq_len) == 0 {
+            return
+        }
         var kept_eq List[SymLenBound] = []
         var k = 0
         while k < len(self.eq_len) {
@@ -930,35 +981,37 @@ impl L0Env {
     /// Invalidates all symbolic bounds referencing `arr_var` (or any nested field/element under it)
     /// when its length may shrink (e.g. `pop`/`clear`) or when the owning container is overwritten.
     pub pure fn invalidate_arr_len_bounds(inout self, arr_var Text) {
-        var n_lt List[SymLenBound] = []
-        var i = 0
-        while i < len(self.lt_len) {
-            if !env_key_is_or_under(self.lt_len[i].arr_var, arr_var) {
-                n_lt.push(self.lt_len[i])
+        if len(self.lt_len) > 0 {
+            var n_lt List[SymLenBound] = []
+            var i = 0
+            while i < len(self.lt_len) {
+                if !env_key_is_or_under(self.lt_len[i].arr_var, arr_var) {
+                    n_lt.push(self.lt_len[i])
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            self.lt_len = n_lt
         }
-        self.lt_len = n_lt
-        var n_le List[SymLenBound] = []
-        var j = 0
-        while j < len(self.le_len) {
-            if !env_key_is_or_under(self.le_len[j].arr_var, arr_var) {
-                n_le.push(self.le_len[j])
+        if len(self.le_len) > 0 {
+            var n_le List[SymLenBound] = []
+            var j = 0
+            while j < len(self.le_len) {
+                if !env_key_is_or_under(self.le_len[j].arr_var, arr_var) {
+                    n_le.push(self.le_len[j])
+                }
+                j = v_inc(j)
             }
-            j = v_inc(j)
+            self.le_len = n_le
         }
-        self.le_len = n_le
         self.invalidate_arr_eq_len(arr_var)
     }
 
     /// Invalidates any tracked dotted field scalar bounds rooted at `root` (e.g. when `root` is reassigned).
     pub pure fn invalidate_dotted_under(inout self, root Text) {
-        let dot_pfx = root ++ "."
-        let brk_pfx = root ++ "["
         var i = 0
         while i < len(self.bindings) {
             let nm = self.bindings[i].name
-            if nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx) {
+            if env_key_is_strict_under(nm, root) && !self.bindings[i].iv.is_top() {
                 self.bindings[i] = EnvBinding { name = nm, iv = Interval.top() }
             }
             i = v_inc(i)
@@ -966,7 +1019,7 @@ impl L0Env {
         var j = 0
         while j < len(self.len_map) {
             let nm = self.len_map[j].name
-            if nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx) {
+            if env_key_is_strict_under(nm, root) {
                 self.len_map[j] = EnvBinding { name = nm, iv = Interval.alloc_len() }
             }
             j = v_inc(j)
@@ -977,7 +1030,7 @@ impl L0Env {
             var fi = 0
             while fi < len(self.finite_vars) {
                 let nm = self.finite_vars[fi]
-                if !nm.starts_with(dot_pfx) && !nm.starts_with(brk_pfx) {
+                if !env_key_is_strict_under(nm, root) {
                     kept.push(nm)
                 }
                 fi = v_inc(fi)
@@ -1111,66 +1164,13 @@ impl L0Env {
         false
     }
 
-    /// Resets strictly nested lengths under `base` (`base[...]` / `base.*`) while keeping `len(base)` intact.
-    pub pure fn reset_strict_nested_len_under(inout self, base Text) {
-        let br = base ++ "["
-        let dot = base ++ "."
-        var i = 0
-        while i < len(self.len_map) {
-            let nm = self.len_map[i].name
-            if nm.starts_with(br) || nm.starts_with(dot) {
-                self.len_map[i] = EnvBinding { name = nm, iv = Interval.alloc_len() }
-            }
-            i = v_inc(i)
-        }
-    }
-
-    /// Removes `lt_len`/`le_len`/`eq_len` bounds strictly nested under `base` (`base[...]` / `base.*`)
-    /// while leaving `base`'s own length relations intact.
-    pub pure fn clear_strict_nested_len_bounds(inout self, base Text) {
-        let br = base ++ "["
-        let dot = base ++ "."
-        var n_lt List[SymLenBound] = []
-        var i = 0
-        while i < len(self.lt_len) {
-            let iv = self.lt_len[i].idx_var
-            let av = self.lt_len[i].arr_var
-            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot) {
-                n_lt.push(self.lt_len[i])
-            }
-            i = v_inc(i)
-        }
-        self.lt_len = n_lt
-        var n_le List[SymLenBound] = []
-        var j = 0
-        while j < len(self.le_len) {
-            let iv = self.le_len[j].idx_var
-            let av = self.le_len[j].arr_var
-            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot) {
-                n_le.push(self.le_len[j])
-            }
-            j = v_inc(j)
-        }
-        self.le_len = n_le
-        var n_eq List[SymLenBound] = []
-        var k = 0
-        while k < len(self.eq_len) {
-            let iv = self.eq_len[k].idx_var
-            let av = self.eq_len[k].arr_var
-            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot)
-                && !eqlen_token_mentions_strict_under(iv, base) {
-                n_eq.push(self.eq_len[k])
-            }
-            k = v_inc(k)
-        }
-        self.eq_len = n_eq
-        self.ext.clear_for_key(base, false, false, true)
-    }
-
     pure fn merge_sym_bounds(self, other L0Env, strict_lt Bool) List[SymLenBound] {
-        var out List[SymLenBound] = []
         let src_a = if strict_lt { self.lt_len } else { self.le_len }
         let src_b = if strict_lt { other.lt_len } else { other.le_len }
+        if len(src_a) == 0 && len(src_b) == 0 {
+            return []
+        }
+        var out List[SymLenBound] = []
         var k = 0
         while k < len(src_a) {
             let b = src_a[k]
@@ -1197,6 +1197,9 @@ impl L0Env {
     }
 
     pub pure fn merge_where_preserved(self, other L0Env) List[Text] {
+        if len(self.where_preserved) == 0 && len(other.where_preserved) == 0 {
+            return []
+        }
         var out List[Text] = []
         var pass = 0
         while pass < 2 {
@@ -1227,39 +1230,62 @@ impl L0Env {
             return self.clone_env()
         }
         var out = self.clone_env()
+        let o_blen = len(other.bindings)
         var i = 0
         while i < len(out.bindings) {
-            let nm = out.bindings[i].name
-            out.bindings[i] = EnvBinding { name = nm, iv = out.bindings[i].iv.join(other.get(nm)) }
+            let cur = out.bindings[i]
+            let oiv = if i < o_blen && other.bindings[i].name == cur.name {
+                other.bindings[i].iv
+            } else {
+                other.get(cur.name)
+            }
+            let jiv = cur.iv.join(oiv)
+            if jiv.lo != cur.iv.lo || jiv.hi != cur.iv.hi || jiv.empty != cur.iv.empty {
+                out.bindings[i] = EnvBinding { name = cur.name, iv = jiv }
+            }
             i = v_inc(i)
         }
+        let o_llen = len(other.len_map)
+        let o_no_eq = len(other.eq_len) == 0
         var j = 0
         while j < len(out.len_map) {
-            let nm = out.len_map[j].name
-            out.len_map[j] = EnvBinding { name = nm, iv = out.len_map[j].iv.join(other.get_len(nm)) }
+            let cur = out.len_map[j]
+            let oiv = if o_no_eq && j < o_llen && other.len_map[j].name == cur.name {
+                other.len_map[j].iv.intersect(Interval.alloc_len())
+            } else {
+                other.get_len(cur.name)
+            }
+            let jiv = cur.iv.join(oiv)
+            if jiv.lo != cur.iv.lo || jiv.hi != cur.iv.hi || jiv.empty != cur.iv.empty {
+                out.len_map[j] = EnvBinding { name = cur.name, iv = jiv }
+            }
             j = v_inc(j)
         }
         out.lt_len = self.merge_sym_bounds(other, true)
         out.le_len = self.merge_sym_bounds(other, false)
-        var n_eq List[SymLenBound] = []
-        var eqi = 0
-        while eqi < len(self.eq_len) {
-            let eb = self.eq_len[eqi]
-            if other.has_eq_len(eb.idx_var, eb.arr_var) {
-                n_eq.push(eb)
+        if len(self.eq_len) > 0 && len(other.eq_len) > 0 {
+            var n_eq List[SymLenBound] = []
+            var eqi = 0
+            while eqi < len(self.eq_len) {
+                let eb = self.eq_len[eqi]
+                if other.has_eq_len(eb.idx_var, eb.arr_var) {
+                    n_eq.push(eb)
+                }
+                eqi = v_inc(eqi)
             }
-            eqi = v_inc(eqi)
+            out.eq_len = n_eq
+        } else {
+            out.eq_len = []
         }
-        out.eq_len = n_eq
-        out.mutated_vars = merge_mutated_vars(self.mutated_vars, other.mutated_vars)
-        out.shadowed_inout = merge_mutated_vars(self.shadowed_inout, other.shadowed_inout)
-        out.finite_vars = intersect_text_lists(self.finite_vars, other.finite_vars)
+        out.mutated_vars = merge_text_list_fast(self.mutated_vars, other.mutated_vars)
+        out.shadowed_inout = merge_text_list_fast(self.shadowed_inout, other.shadowed_inout)
+        out.finite_vars = join_text_list_fast(self.finite_vars, other.finite_vars)
         out.sym_lin = merge_sym_lins(self.sym_lin, other.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, other, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(other, out.mutated_vars)
         out.defers = merge_defer_entries(self.defers, other.defers)
         out.has_user_raw_override = self.has_user_raw_override || other.has_user_raw_override
-        out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, other.nominal_raw_vars)
+        out.nominal_raw_vars = join_text_list_fast(self.nominal_raw_vars, other.nominal_raw_vars)
         out.where_preserved = self.merge_where_preserved(other)
         out.ext = self.ext.join(other.ext, out.mutated_vars)
         out.unreachable = false
@@ -1268,42 +1294,62 @@ impl L0Env {
 
     pub pure fn widen(self, next L0Env) L0Env {
         var out = self.clone_env()
+        let n_blen = len(next.bindings)
         var i = 0
         while i < len(out.bindings) {
-            let nm = out.bindings[i].name
-            out.bindings[i] = EnvBinding { name = nm, iv = out.bindings[i].iv.widen(next.get(nm)) }
+            let cur = out.bindings[i]
+            let niv = if i < n_blen && next.bindings[i].name == cur.name {
+                next.bindings[i].iv
+            } else {
+                next.get(cur.name)
+            }
+            let wiv = cur.iv.widen(niv)
+            if wiv.lo != cur.iv.lo || wiv.hi != cur.iv.hi || wiv.empty != cur.iv.empty {
+                out.bindings[i] = EnvBinding { name = cur.name, iv = wiv }
+            }
             i = v_inc(i)
         }
+        let n_llen = len(next.len_map)
+        let n_no_eq = len(next.eq_len) == 0
         var j = 0
         while j < len(out.len_map) {
-            let nm = out.len_map[j].name
-            out.len_map[j] = EnvBinding {
-                name = nm
-                iv = out.len_map[j].iv.widen(next.get_len(nm)).intersect(Interval.alloc_len())
+            let cur = out.len_map[j]
+            let niv = if n_no_eq && j < n_llen && next.len_map[j].name == cur.name {
+                next.len_map[j].iv.intersect(Interval.alloc_len())
+            } else {
+                next.get_len(cur.name)
+            }
+            let wiv = cur.iv.widen(niv).intersect(Interval.alloc_len())
+            if wiv.lo != cur.iv.lo || wiv.hi != cur.iv.hi || wiv.empty != cur.iv.empty {
+                out.len_map[j] = EnvBinding { name = cur.name, iv = wiv }
             }
             j = v_inc(j)
         }
         out.lt_len = self.merge_sym_bounds(next, true)
         out.le_len = self.merge_sym_bounds(next, false)
-        var n_eq List[SymLenBound] = []
-        var eqi = 0
-        while eqi < len(self.eq_len) {
-            let eb = self.eq_len[eqi]
-            if next.has_eq_len(eb.idx_var, eb.arr_var) {
-                n_eq.push(eb)
+        if len(self.eq_len) > 0 && len(next.eq_len) > 0 {
+            var n_eq List[SymLenBound] = []
+            var eqi = 0
+            while eqi < len(self.eq_len) {
+                let eb = self.eq_len[eqi]
+                if next.has_eq_len(eb.idx_var, eb.arr_var) {
+                    n_eq.push(eb)
+                }
+                eqi = v_inc(eqi)
             }
-            eqi = v_inc(eqi)
+            out.eq_len = n_eq
+        } else {
+            out.eq_len = []
         }
-        out.eq_len = n_eq
-        out.mutated_vars = merge_mutated_vars(self.mutated_vars, next.mutated_vars)
-        out.shadowed_inout = merge_mutated_vars(self.shadowed_inout, next.shadowed_inout)
-        out.finite_vars = intersect_text_lists(self.finite_vars, next.finite_vars)
+        out.mutated_vars = merge_text_list_fast(self.mutated_vars, next.mutated_vars)
+        out.shadowed_inout = merge_text_list_fast(self.shadowed_inout, next.shadowed_inout)
+        out.finite_vars = join_text_list_fast(self.finite_vars, next.finite_vars)
         out.sym_lin = merge_sym_lins(self.sym_lin, next.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, next, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(next, out.mutated_vars)
         out.defers = merge_defer_entries(self.defers, next.defers)
         out.has_user_raw_override = self.has_user_raw_override || next.has_user_raw_override
-        out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, next.nominal_raw_vars)
+        out.nominal_raw_vars = join_text_list_fast(self.nominal_raw_vars, next.nominal_raw_vars)
         out.where_preserved = self.merge_where_preserved(next)
         out.ext = self.ext.join(next.ext, out.mutated_vars)
         out.ext.floats = self.ext.floats.widen(next.ext.floats, out.mutated_vars)
@@ -1317,6 +1363,9 @@ impl L0Env {
 /// - Branch-only entries are marked `conditional = true` so they NEVER overwrite sibling paths
 ///   while still participating in exit joins and diagnostic verification.
 pub pure fn merge_defer_entries(a List[DeferEntry], b List[DeferEntry]) List[DeferEntry] {
+    if len(a) == 0 && len(b) == 0 {
+        return []
+    }
     var out List[DeferEntry] = []
     var k = 0
     while k < len(a) && k < len(b) && a[k].stmt.raw() == b[k].stmt.raw() {
@@ -1355,6 +1404,9 @@ pub pure fn merge_defer_entries(a List[DeferEntry], b List[DeferEntry]) List[Def
 }
 
 pure fn intersect_text_lists(a List[Text], b List[Text]) List[Text] {
+    if len(a) == 0 || len(b) == 0 {
+        return []
+    }
     var out List[Text] = []
     var i = 0
     while i < len(a) {

@@ -602,31 +602,32 @@ pub pure fn resolve_call_opt_tuple_elem_types(
         }
     } else { "" }
     if fname.is_empty() { return out }
-    var di = 0
-    while di < len(arena.decls) {
-        let d = arena.decls[di]
-        if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fname && d.ret_ty.is_some() {
-            let rt_idx = d.ret_ty.raw() - 1
-            if rt_idx >= 0 && rt_idx < len(arena.types) {
-                let rt = arena.types[rt_idx]
-                if rt.name.match("Option" | "Result") && len(rt.args) >= 1 {
-                    let inner_idx = rt.args[0].raw() - 1
-                    if inner_idx >= 0 && inner_idx < len(arena.types) {
-                        let it = arena.types[inner_idx]
-                        if it.kind.tag() == syntax.TypeKind.TyTuple.tag() && len(it.args) >= 2 {
-                            var ei = 0
-                            while ei < len(it.args) {
-                                let t_id = types.lookup_ast_type(arena, it.args[ei], 0)
-                                out.push(t_id)
-                                ei = v_inc(ei)
+    match types.find_fn(fname) {
+        Some(fs) => match arena_get_decl(arena, fs.decl_id) {
+            Some(d) => if d.ret_ty.is_some() {
+                let rt_idx = d.ret_ty.raw() - 1
+                if rt_idx >= 0 && rt_idx < len(arena.types) {
+                    let rt = arena.types[rt_idx]
+                    if rt.name.match("Option" | "Result") && len(rt.args) >= 1 {
+                        let inner_idx = rt.args[0].raw() - 1
+                        if inner_idx >= 0 && inner_idx < len(arena.types) {
+                            let it = arena.types[inner_idx]
+                            if it.kind.tag() == syntax.TypeKind.TyTuple.tag() && len(it.args) >= 2 {
+                                var ei = 0
+                                while ei < len(it.args) {
+                                    let t_id = types.lookup_ast_type(arena, it.args[ei], 0)
+                                    out.push(t_id)
+                                    ei = v_inc(ei)
+                                }
+                                return out
                             }
-                            return out
                         }
                     }
                 }
             }
+            None => {}
         }
-        di = v_inc(di)
+        None => {}
     }
     out
 }
@@ -1148,8 +1149,8 @@ impl L0Verifier {
         self.has_last_call_lin = false
         self.last_call_eid = syntax.ExprId.none()
         let qname = owner_tn ++ "." ++ en.text
-        if call_has_named_args(en.arg_names) || !list_has_text(self.verified_ensures_fns, qname)
-            || list_has_text(self.failed_ensures_fns, qname) {
+        if call_has_named_args(en.arg_names) || !self.has_verified_ensures(qname)
+            || self.has_failed_ensures(qname) {
             return ret_iv
         }
         let md = match arena_get_decl(arena, mi.decl_id) {

@@ -91,29 +91,40 @@ impl FieldFrameSet {
         if path.is_empty() || frame_path_depth(path) > FRAME_MAX_PATH_DEPTH {
             return self.set_all()
         }
-        var out List[Text] = []
-        var inserted = false
-        var i = 0
-        while i < len(self.paths) {
-            let cur = self.paths[i]
+        let n = len(self.paths)
+        var lo = 0
+        var hi = n
+        while lo < hi {
+            let mid = lo + ((hi - lo) / 2)
+            if mid < 0 || mid >= len(self.paths) {
+                break
+            }
+            let cur = self.paths[mid]
             if cur == path {
                 return false
             }
-            if !inserted && frame_text_lt(path, cur) {
-                out.push(path)
-                inserted = true
+            if frame_text_lt(cur, path) {
+                lo = v_inc(mid)
+            } else {
+                hi = mid
             }
-            out.push(cur)
+        }
+        var out List[Text] = []
+        var i = 0
+        while i < lo && i < len(self.paths) {
+            out.push(self.paths[i])
             i = v_inc(i)
         }
-        if !inserted {
-            out.push(path)
+        out.push(path)
+        while i < len(self.paths) {
+            out.push(self.paths[i])
+            i = v_inc(i)
         }
         self.paths = out
         true
     }
 
-    /// Joins `other` into `self`. Returns `true` iff `self` changed.
+    /// Joins `other` into `self` via single-pass O(N + M) sorted merge (zero allocations when unchanged).
     pub pure fn union_with(inout self, other FieldFrameSet) Bool {
         if other.is_empty() {
             return false
@@ -124,15 +135,59 @@ impl FieldFrameSet {
         if self.is_all {
             return false
         }
-        var changed = false
-        var i = 0
-        while i < len(other.paths) {
-            if self.insert(other.paths[i]) {
-                changed = true
-            }
-            i = v_inc(i)
+        if len(self.paths) == 0 {
+            self.paths = other.paths
+            return true
         }
-        changed
+        let na = len(self.paths)
+        let nb = len(other.paths)
+        // Fast check: verify whether `other.paths` is already a subset of sorted `self.paths` (0 alloc!)
+        var ia = 0
+        var ib = 0
+        var subset = true
+        while ib < nb {
+            let ob = other.paths[ib]
+            while ia < na && frame_text_lt(self.paths[ia], ob) {
+                ia = v_inc(ia)
+            }
+            if ia >= na || self.paths[ia] != ob {
+                subset = false
+                break
+            }
+            ia = v_inc(ia)
+            ib = v_inc(ib)
+        }
+        if subset {
+            return false
+        }
+        var out List[Text] = []
+        ia = 0
+        ib = 0
+        while ia < na && ib < nb {
+            let sa = self.paths[ia]
+            let sb = other.paths[ib]
+            if sa == sb {
+                out.push(sa)
+                ia = v_inc(ia)
+                ib = v_inc(ib)
+            } else if frame_text_lt(sa, sb) {
+                out.push(sa)
+                ia = v_inc(ia)
+            } else {
+                out.push(sb)
+                ib = v_inc(ib)
+            }
+        }
+        while ia < na {
+            out.push(self.paths[ia])
+            ia = v_inc(ia)
+        }
+        while ib < nb {
+            out.push(other.paths[ib])
+            ib = v_inc(ib)
+        }
+        self.paths = out
+        true
     }
 
     /// Sound prefix-conflict query: returns `true` iff `field_path` is accessed directly,
@@ -185,13 +240,23 @@ impl FieldFrameSet {
         if self.is_all {
             return FieldFrameSet.single(prefix)
         }
-        var out = FieldFrameSet.empty()
+        let p_depth = frame_path_depth(prefix)
+        if p_depth >= FRAME_MAX_PATH_DEPTH {
+            return FieldFrameSet.all()
+        }
+        let max_tail_depth = FRAME_MAX_PATH_DEPTH - p_depth
+        let pfx_dot = prefix ++ "."
+        var out List[Text] = []
         var i = 0
         while i < len(self.paths) {
-            discard out.insert(prefix ++ "." ++ self.paths[i])
+            let p = self.paths[i]
+            if frame_path_depth(p) > max_tail_depth {
+                return FieldFrameSet.all()
+            }
+            out.push(pfx_dot ++ p)
             i = v_inc(i)
         }
-        out
+        FieldFrameSet { is_all = false, paths = out }
     }
 
     pub pure fn format(self) Text {
@@ -508,10 +573,15 @@ pure fn frame_path_depth(path Text) Int {
 
 /// True iff dotted field paths `a` and `b` alias (equal, `a` is ancestor of `b`, or `b` is ancestor of `a`).
 pub pure fn frame_path_conflicts(a Text, b Text) Bool {
-    if a == b {
-        return true
+    let la = a.len()
+    let lb = b.len()
+    if la == lb {
+        return a == b
     }
-    a.starts_with(b ++ ".") || b.starts_with(a ++ ".")
+    if la > lb {
+        return lb > 0 && a.byte_at(lb) == b'.' && a.starts_with(b)
+    }
+    la > 0 && b.byte_at(la) == b'.' && b.starts_with(a)
 }
 
 pure fn frame_is_scalar_ty_name(tname Text) Bool {
