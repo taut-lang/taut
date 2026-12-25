@@ -577,7 +577,7 @@ impl L0Verifier {
                     return Interval.alloc_len()
                 }
                 if en.text == "raw" && len(en.args) == 0 && !has_user_method {
-                    let bf_repr = bitfield_record_repr_name(arena, owner_tn)
+                    let bf_repr = bitfield_record_repr_name_indexed(arena, types, owner_tn)
                     if !bf_repr.is_empty() {
                         return self.initial_interval_for_ty(types.get(types.lookup_named_type(bf_repr)), types)
                     }
@@ -1004,7 +1004,12 @@ impl L0Verifier {
                                     )
                                     match self.find_frame_summary(cn.text) {
                                         Some(fsum) => {
-                                            if !list_has_text(self.non_inout_fns, cn.text) {
+                                            let is_non_io = if self.const_table.fn_meta_loaded {
+                                                self.const_table.non_inout_idx.get(cn.text) >= 0
+                                            } else {
+                                                list_has_text(self.non_inout_fns, cn.text)
+                                            }
+                                            if !is_non_io {
                                                 self.active_bool_implies = []
                                             }
                                             self.apply_call_frame_args(arena, ord_args, ord_arg_names, 0, fsum, env)

@@ -285,16 +285,16 @@ impl LinExpr {
 /// Precomputes indices of all unique, non-opaque, single-expression pure `Bool` functions in `arena.decls`.
 pub pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
     var cand_idxs List[Int] = []
-    var cand_names List[Text] = []
-    var dup_names List[Text] = []
+    var name_cnt = StrIndex.with_capacity(len(arena.decls))
     var di = 0
     while di < len(arena.decls) {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
-            if list_has_text(cand_names, d.name) {
-                if !list_has_text(dup_names, d.name) { dup_names.push(d.name) }
+            let prev = name_cnt.get(d.name)
+            if prev >= 0 {
+                name_cnt.put(d.name, 2)
             } else {
-                cand_names.push(d.name)
+                name_cnt.put(d.name, 1)
                 if d.is_pure && !d.is_unsafe && !attrs_has(d.attrs, "verify.opaque") && len(d.body) == 1
                     && d.ret_ty.is_some() {
                     let ridx = d.ret_ty.raw() - 1
@@ -317,7 +317,7 @@ pub pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
     var ci = 0
     while ci < len(cand_idxs) {
         let idx = cand_idxs[ci]
-        if idx >= 0 && idx < len(arena.decls) && !list_has_text(dup_names, arena.decls[idx].name) {
+        if idx >= 0 && idx < len(arena.decls) && name_cnt.get(arena.decls[idx].name) == 1 {
             out.push(idx)
         }
         ci = v_inc(ci)
@@ -1348,7 +1348,7 @@ impl L0Verifier {
         if has_priv_ret_iv {
             ret_iv = ret_iv.intersect(priv_ret_iv)
         }
-        if list_has_text(self.failed_ensures_fns, callee_name) || len(fs.clauses) == 0 {
+        if self.has_failed_ensures(callee_name) || len(fs.clauses) == 0 {
             return ret_iv
         }
         var has_res_ens = false
@@ -1367,7 +1367,7 @@ impl L0Verifier {
         }
         let is_self_rec = !self.active_fn_name.is_empty() && callee_name == self.active_fn_name
         let is_cycle = is_self_rec
-            || (!list_has_text(self.verified_ensures_fns, callee_name)
+            || (!self.has_verified_ensures(callee_name)
             && !self.active_fn_name.is_empty()
             && self.fn_can_reach_target(arena, callee_name, self.active_fn_name))
         if is_cycle {

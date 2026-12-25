@@ -79,8 +79,8 @@ impl ContainerViewEntry {
     }
 }
 
-pure fn key_hit(k Text, tgt Text, dp Text, bp Text, own Bool, nested Bool) Bool {
-    (own && k == tgt) || (nested && (k.starts_with(dp) || k.starts_with(bp)))
+pure fn key_hit_fast(k Text, tgt Text, own Bool, nested Bool) Bool {
+    (own && k == tgt) || (nested && env_key_is_strict_under(k, tgt))
 }
 
 pure fn collect_keys(es List[ContainerViewEntry], inout ks List[Text], inout ims List[Bool]) {
@@ -160,40 +160,51 @@ impl ContainerViewState {
     pub pure fn clear_for_key(inout self, tgt Text, own Bool, own_len Bool, nested Bool) {
         discard own_len
         if own { self.mark_inv(tgt) }
-        let dp = tgt ++ "."; let bp = tgt ++ "["
-        if own || nested {
+        if len(self.ne) == 0 && len(self.entries) == 0 { return }
+        if (own || nested) && len(self.ne) > 0 {
             var kn List[ViewNePair] = []; var i = 0
             while i < len(self.ne) {
                 let p = self.ne[i]
-                if !key_hit(p.a, tgt, dp, bp, own, nested) && !key_hit(p.b, tgt, dp, bp, own, nested) { kn.push(p) }
+                if !key_hit_fast(p.a, tgt, own, nested) && !key_hit_fast(p.b, tgt, own, nested) { kn.push(p) }
                 i = v_inc(i)
             }
             self.ne = kn
         }
-        var ke List[ContainerViewEntry] = []; var i = 0
-        while i < len(self.entries) {
-            let e = self.entries[i]
-            if key_hit(e.key, tgt, dp, bp, own, nested)
-                || (!e.is_map && own && e.cur_len_lin.mentions_overlapping(tgt)) {
-                if own { self.mark_inv(e.key) }
-            } else { ke.push(if own { scrub_entry(e, [tgt]) } else { e }) }
-            i = v_inc(i)
+        if len(self.entries) > 0 {
+            var ke List[ContainerViewEntry] = []; var i = 0
+            while i < len(self.entries) {
+                let e = self.entries[i]
+                if key_hit_fast(e.key, tgt, own, nested)
+                    || (!e.is_map && own && e.cur_len_lin.mentions_overlapping(tgt)) {
+                    if own { self.mark_inv(e.key) }
+                } else { ke.push(if own { scrub_entry(e, [tgt]) } else { e }) }
+                i = v_inc(i)
+            }
+            self.entries = ke
         }
-        self.entries = ke
     }
     pub pure fn join(self, other ContainerViewState, mutated List[Text]) ContainerViewState {
         var inv = merge_text_list_fast(self.invalidated, other.invalidated)
-        var ne List[ViewNePair] = []; var i = 0
-        while i < len(self.ne) {
-            let p = self.ne[i]
-            if !text_list_hits_key(mutated, p.a) && !text_list_hits_key(mutated, p.b) && other.has_ne(p.a, p.b) {
-                ne.push(p)
+        if len(self.entries) == 0 && len(other.entries) == 0 && len(self.ne) == 0 {
+            return ContainerViewState { entries = [], ne = [], invalidated = inv }
+        }
+        var ne List[ViewNePair] = []
+        if len(self.ne) > 0 && len(other.ne) > 0 {
+            var i = 0
+            while i < len(self.ne) {
+                let p = self.ne[i]
+                if !text_list_hits_key(mutated, p.a) && !text_list_hits_key(mutated, p.b) && other.has_ne(p.a, p.b) {
+                    ne.push(p)
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+        }
+        if len(self.entries) == 0 && len(other.entries) == 0 {
+            return ContainerViewState { entries = [], ne, invalidated = inv }
         }
         var ks List[Text] = []; var ims List[Bool] = []
         collect_keys(self.entries, ks, ims); collect_keys(other.entries, ks, ims)
-        var out List[ContainerViewEntry] = []; i = 0
+        var out List[ContainerViewEntry] = []; var i = 0
         while i < len(ks) && i < len(ims) {
             let k = ks[i]; let im = ims[i]
             if !text_list_hits_key(inv, k) {
@@ -209,6 +220,7 @@ impl ContainerViewState {
         ContainerViewState { entries = out, ne, invalidated = inv }
     }
     pub pure fn commit_from_block(inout self, child ContainerViewState, locals List[Text], outer_muts List[Text]) {
+        if !child.has_any() { return }
         var i = 0
         while i < len(child.invalidated) {
             if !list_has_text(locals, key_root_ident(child.invalidated[i])) { self.invalidate(child.invalidated[i]) }
@@ -1368,8 +1380,8 @@ impl L0Verifier {
                 None => {}
             }
         }
-        if qname.is_empty() || !list_has_text(self.verified_ensures_fns, qname)
-            || list_has_text(self.failed_ensures_fns, qname) { return }
+        if qname.is_empty() || !self.has_verified_ensures(qname)
+            || self.has_failed_ensures(qname) { return }
         let md = match arena_get_decl(arena, decl_id) { Some(d) => d, None => { return } }
         var snames List[Text] = ["result"]
         var sexprs List[syntax.ExprId] = [syntax.ExprId.none()]

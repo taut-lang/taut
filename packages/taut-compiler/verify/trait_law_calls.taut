@@ -584,8 +584,8 @@ impl L0Verifier {
         env L0Env
     ) Bool {
         if len(fs.clauses) == 0
-            || !list_has_text(self.verified_ensures_fns, callee_name)
-            || list_has_text(self.failed_ensures_fns, callee_name) {
+            || !self.has_verified_ensures(callee_name)
+            || self.has_failed_ensures(callee_name) {
             return false
         }
         if len(ord_args) == 4 && len(fs.param_names) == 4 {
@@ -1186,42 +1186,64 @@ impl L0Verifier {
                 let cur = frontier[fi]
                 if !list_has_text(visited, cur) {
                     visited.push(cur)
-                    var di = 0
-                    while di < len(arena.decls) {
-                        let d = arena.decls[di]
-                        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                            var mi = 0
-                            while mi < len(d.methods) {
-                                match arena_get_decl(arena, d.methods[mi]) {
-                                    Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == cur {
-                                        var calls List[Text] = []
-                                        ag_stmts_collect_callees(arena, md.body, calls, 0)
-                                        var ci = 0
-                                        while ci < len(calls) {
-                                            if calls[ci] == target_method { return true }
-                                            if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
-                                                next.push(calls[ci])
-                                            }
-                                            ci = v_inc(ci)
-                                        }
+                    if self.method_decl_idx.indexed {
+                        let idxs = self.method_decl_idx.decl_indices_for_name(cur)
+                        var ii = 0
+                        while ii < len(idxs) {
+                            let di = idxs[ii]
+                            if di >= 0 && di < len(arena.decls) {
+                                var calls List[Text] = []
+                                ag_stmts_collect_callees(arena, arena.decls[di].body, calls, 0)
+                                var ci = 0
+                                while ci < len(calls) {
+                                    if calls[ci] == target_method { return true }
+                                    if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
+                                        next.push(calls[ci])
                                     }
-                                    None => {}
+                                    ci = v_inc(ci)
                                 }
-                                mi = v_inc(mi)
                             }
-                        } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == cur {
-                            var calls List[Text] = []
-                            ag_stmts_collect_callees(arena, d.body, calls, 0)
-                            var ci = 0
-                            while ci < len(calls) {
-                                if calls[ci] == target_method { return true }
-                                if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
-                                    next.push(calls[ci])
-                                }
-                                ci = v_inc(ci)
-                            }
+                            ii = v_inc(ii)
                         }
-                        di = v_inc(di)
+                    } else {
+                        var di = 0
+                        while di < len(arena.decls) {
+                            let d = arena.decls[di]
+                            if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                                var mi = 0
+                                while mi < len(d.methods) {
+                                    match arena_get_decl(arena, d.methods[mi]) {
+                                        Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == cur {
+                                            var calls List[Text] = []
+                                            ag_stmts_collect_callees(arena, md.body, calls, 0)
+                                            var ci = 0
+                                            while ci < len(calls) {
+                                                if calls[ci] == target_method { return true }
+                                                if !list_has_text(visited, calls[ci])
+                                                    && !list_has_text(next, calls[ci]) {
+                                                    next.push(calls[ci])
+                                                }
+                                                ci = v_inc(ci)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    mi = v_inc(mi)
+                                }
+                            } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == cur {
+                                var calls List[Text] = []
+                                ag_stmts_collect_callees(arena, d.body, calls, 0)
+                                var ci = 0
+                                while ci < len(calls) {
+                                    if calls[ci] == target_method { return true }
+                                    if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
+                                        next.push(calls[ci])
+                                    }
+                                    ci = v_inc(ci)
+                                }
+                            }
+                            di = v_inc(di)
+                        }
                     }
                 }
                 fi = v_inc(fi)
@@ -1270,7 +1292,7 @@ impl L0Verifier {
                 && !self.is_shadowed_callee(ln.text, env) { ln.text } else { "" }
             None => ""
         }
-        if !mod_name.is_empty() && !L0Verifier.is_std_import_alias(arena, mod_name) {
+        if !mod_name.is_empty() && !self.is_std_import_alias_fast(arena, mod_name) {
             var ord_args List[syntax.ExprId] = en.args
             var ord_ivs List[Interval] = arg_ivs
             var ord_names List[Text] = en.arg_names

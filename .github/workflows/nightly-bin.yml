@@ -176,15 +176,6 @@ jobs:
           if (Test-Path "C:\Program Files\LLVM\bin") {
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
-          Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
-          Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
-          $env:TAUT_STD_DIR = (Join-Path $PWD "std")
-          & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
-          if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }
-          & "$PkgDir\bin\tautc.exe" --self-test
-          if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
-
-          $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
             if (-not (Get-Command z3 -ErrorAction SilentlyContinue)) {
               choco install -y z3 --no-progress | Out-Null
@@ -195,6 +186,16 @@ jobs:
             Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
           }
           $env:PATH = "C:\taut-ci-z3;$env:PATH"
+
+          Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
+          Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
+          $env:TAUT_STD_DIR = (Join-Path $PWD "std")
+          & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }
+          & "$PkgDir\bin\tautc.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
+
+          $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           if (Get-Command z3 -ErrorAction SilentlyContinue) {
             & "$PkgDir\bin\taut.exe" check --prewarm-std-cache "$PkgDir\share\taut\std_meta"
           }

@@ -145,13 +145,15 @@ impl ComptimeExpander {
         }
 
         // Pre-Stage-1: expand record/enum comptime splices whose inputs are already available (`reflect`/`separate`)
-        discard ComptimeExpander.expand_record_enum_splices(ctx, modules)
-        ComptimeExpander.rebuild_index(ctx, modules, false)
+        if ComptimeExpander.expand_record_enum_splices(ctx, modules) {
+            ComptimeExpander.rebuild_index(ctx, modules, false)
+        }
 
         // ====================================================================
         // STAGE 1: Package-local expansion (defers whole-program reflection!)
         // ====================================================================
         var deferred List[DeferredComptimeItem] = []
+        var stage1_changed = false
         var m1 = 0
         while m1 < len(modules) {
             var cur_mod = modules[m1]
@@ -205,6 +207,7 @@ impl ComptimeExpander {
                                             gi = ct_step_inc(gi)
                                         }
                                         cur_mod.erased_comptime_decls.push(did)
+                                        stage1_changed = true
                                     }
                                 }
                                 Err(_) => {
@@ -238,6 +241,7 @@ impl ComptimeExpander {
                                             gi = ct_step_inc(gi)
                                         }
                                         cur_mod.erased_comptime_decls.push(did)
+                                        stage1_changed = true
                                     }
                                 }
                                 Err(_) => {
@@ -258,9 +262,12 @@ impl ComptimeExpander {
         }
 
         // Re-index all Stage-1 outputs + expand record/enum splices before Stage-2
-        ComptimeExpander.rebuild_index(ctx, modules, false)
-        discard ComptimeExpander.expand_record_enum_splices(ctx, modules)
-        ComptimeExpander.rebuild_index(ctx, modules, false)
+        if stage1_changed {
+            ComptimeExpander.rebuild_index(ctx, modules, false)
+        }
+        if ComptimeExpander.expand_record_enum_splices(ctx, modules) {
+            ComptimeExpander.rebuild_index(ctx, modules, false)
+        }
 
         // ====================================================================
         // STAGE 2: Whole-program reflection & cross-package macro expansion (P0 #2, P0-5, P1 #6)

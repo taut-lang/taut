@@ -1284,7 +1284,7 @@ impl L0Verifier {
         pre_env L0Env,
         inout env L0Env
     ) {
-        if !list_has_text(self.verified_ensures_fns, qname) { return }
+        if !self.has_verified_ensures(qname) { return }
         var snames List[Text] = ["result"]
         var sexprs List[syntax.ExprId] = [syntax.ExprId.none()]
         var pi = 0

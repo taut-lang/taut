@@ -1044,13 +1044,16 @@ impl CompilerPipeline {
         target Text,
         is_lib_mode Bool,
         opts CompileOptions,
-        work_dir Text
+        work_dir Text,
+        inout prof PhaseProfiler
     ) Result[KbcPreparedStage, Text] {
         var pkg_kbc_hits = 0
         var pkg_kbc_misses = 0
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
-        let compiled = match PkgKbcCache.try_compile_incremental_kbc(in_path, target, opts, false, "")? {
+        let (inc_opt, fallback_bp) = PkgKbcCache.try_compile_incremental_kbc_or_bundle(in_path, target, opts, false, "")?
+        let compiled = match inc_opt {
             Some(inc) => {
+                prof.mark("pkg_kbc_incremental")
                 pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits
                 pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses
                 KbcCompileOutput {
@@ -1066,24 +1069,26 @@ impl CompilerPipeline {
                 }
             }
             None => {
-                let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+                let bp = fallback_bp ?? CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+                prof.mark("bundle_load")
                 if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
-                CompilerPipeline.compile_source_to_kbc_full_with_embeds(
-                    mod_name,
-                    bp.source,
-                    opts.strict_overflow,
-                    opts.max_z3_per_fn,
-                    opts.skip_verify,
-                    target,
-                    is_lib_mode,
-                    opts.no_runtime,
-                    bp.embeds
-                )?
+                if prof.enabled {
+                    CompilerPipeline.compile_source_to_kbc_profiled(
+                        mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
+                        opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, prof
+                    )?
+                } else {
+                    CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+                        mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
+                        opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds
+                    )?
+                }
             }
         }
         let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
             in_path, compiled.expanded_src, compiled.parsed, compiled.report, opts.coverage_policy, opts.skip_verify
         )?
+        prof.mark("proof_coverage")
         if !cov_warn.is_empty() && !opts.quiet_coverage_warn { io.eprintln(cov_warn) }
         let hdr_src = if !opts.emit_header_path.is_empty() {
             CHeaderEmitter.emit_header(compiled.parsed.arena, compiled.parsed.program)
@@ -1125,6 +1130,7 @@ impl CompilerPipeline {
             Ok(_) => {}
             Err(e) => { return Err("failed to write .kbc `" ++ kbc_path ++ "`: " ++ e.message()) }
         }
+        prof.mark("kbc_sha256_write")
         Ok(KbcPreparedStage {
                 mod_name = mod_name
                 kbc_path = kbc_path
@@ -1156,7 +1162,8 @@ impl CompilerPipeline {
             || len(opts.c_srcs) > 0
         let work_dir = if need_work_dir { make_unique_temp_dir("tautc_build")? } else { "" }
         let keep_work_dir = opts.out_path.is_empty() && !(opts.no_runtime && !opts.emit_obj_path.is_empty())
-        let stage = match CompilerPipeline.prepare_kbc_stage(in_path, target, is_lib_mode, opts, work_dir) {
+        var prof = PhaseProfiler.from_env()
+        let stage = match CompilerPipeline.prepare_kbc_stage(in_path, target, is_lib_mode, opts, work_dir, prof) {
             Ok(s) => s
             Err(e) => {
                 remove_temp_dir_best_effort(work_dir)
@@ -1212,6 +1219,7 @@ impl CompilerPipeline {
             }
         }
         let obj_sha = CompilerPipeline.sha256_hex_bytes(obj_bytes_raw)
+        prof.mark("kova_and_obj_sha256")
 
         let out_bin = if !opts.out_path.is_empty() {
             opts.out_path
@@ -1269,6 +1277,7 @@ impl CompilerPipeline {
                 return Err(e)
             }
         }
+        prof.mark("link_finalize")
         if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
         if opts.emit_obj_path.is_empty()
             && loader.PathUtil.normalize(link_out.out_path) != loader.PathUtil.normalize(obj_path) {

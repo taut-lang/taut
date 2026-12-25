@@ -1208,7 +1208,7 @@ impl L0Verifier {
             match arena_get_expr(arena, en.lhs) {
                 Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
                     && !self.is_shadowed_callee(cn.text, pre_env)
-                    && !list_has_text(self.failed_ensures_fns, cn.text) && cn.text != self.active_fn_name {
+                    && !self.has_failed_ensures(cn.text) && cn.text != self.active_fn_name {
                     match types.find_fn(cn.text) {
                         Some(fs) => if env.get(vname).lo >= 0 {
                             var ci = 0

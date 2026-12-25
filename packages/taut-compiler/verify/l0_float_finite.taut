@@ -300,54 +300,57 @@ impl L0Verifier {
         if init_eid.is_some() {
             match arena_get_expr(arena, init_eid) {
                 Some(ie) => if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text != vname {
-                    let spfx = ie.text ++ "."
-                    var fi = 0
-                    while fi < len(pre_env.finite_vars) {
-                        if pre_env.finite_vars[fi].starts_with(spfx) {
-                            env.add_finite(vname ++ "." ++ text_tail_from(pre_env.finite_vars[fi], spfx.len()))
+                    if len(pre_env.finite_vars) > 0 || pre_env.ext.floats.has_any()
+                        || len(pre_env.ext.floats.fmts) > 0 {
+                        let spfx = ie.text ++ "."
+                        var fi = 0
+                        while fi < len(pre_env.finite_vars) {
+                            if pre_env.finite_vars[fi].starts_with(spfx) {
+                                env.add_finite(vname ++ "." ++ text_tail_from(pre_env.finite_vars[fi], spfx.len()))
+                            }
+                            fi = v_inc(fi)
                         }
-                        fi = v_inc(fi)
-                    }
-                    var f32i = 0
-                    while f32i < len(pre_env.ext.floats.finite_f32_vars) {
-                        if pre_env.ext.floats.finite_f32_vars[f32i].starts_with(spfx) {
-                            env.add_finite_f32(vname ++ "." ++ text_tail_from(pre_env.ext.floats.finite_f32_vars[f32i], spfx.len()))
+                        var f32i = 0
+                        while f32i < len(pre_env.ext.floats.finite_f32_vars) {
+                            if pre_env.ext.floats.finite_f32_vars[f32i].starts_with(spfx) {
+                                env.add_finite_f32(vname ++ "." ++ text_tail_from(pre_env.ext.floats.finite_f32_vars[f32i], spfx.len()))
+                            }
+                            f32i = v_inc(f32i)
                         }
-                        f32i = v_inc(f32i)
-                    }
-                    var efi = 0
-                    while efi < len(pre_env.ext.floats.explicit_finite_vars) {
-                        if pre_env.ext.floats.explicit_finite_vars[efi].starts_with(spfx) {
-                            env.ext.floats.add_explicit_finite(vname ++ "." ++ text_tail_from(pre_env.ext.floats.explicit_finite_vars[efi], spfx.len()))
+                        var efi = 0
+                        while efi < len(pre_env.ext.floats.explicit_finite_vars) {
+                            if pre_env.ext.floats.explicit_finite_vars[efi].starts_with(spfx) {
+                                env.ext.floats.add_explicit_finite(vname ++ "." ++ text_tail_from(pre_env.ext.floats.explicit_finite_vars[efi], spfx.len()))
+                            }
+                            efi = v_inc(efi)
                         }
-                        efi = v_inc(efi)
-                    }
-                    var nni = 0
-                    while nni < len(pre_env.ext.floats.non_nan_vars) {
-                        if pre_env.ext.floats.non_nan_vars[nni].starts_with(spfx) {
-                            env.add_non_nan(vname ++ "." ++ text_tail_from(pre_env.ext.floats.non_nan_vars[nni], spfx.len()))
+                        var nni = 0
+                        while nni < len(pre_env.ext.floats.non_nan_vars) {
+                            if pre_env.ext.floats.non_nan_vars[nni].starts_with(spfx) {
+                                env.add_non_nan(vname ++ "." ++ text_tail_from(pre_env.ext.floats.non_nan_vars[nni], spfx.len()))
+                            }
+                            nni = v_inc(nni)
                         }
-                        nni = v_inc(nni)
-                    }
-                    var bi = 0
-                    while bi < len(pre_env.ext.floats.bounds) {
-                        if pre_env.ext.floats.bounds[bi].name.starts_with(spfx) {
-                            env.ext.floats.set_bound(
-                                vname ++ "." ++ text_tail_from(pre_env.ext.floats.bounds[bi].name, spfx.len()),
-                                pre_env.ext.floats.bounds[bi].iv
-                            )
+                        var bi = 0
+                        while bi < len(pre_env.ext.floats.bounds) {
+                            if pre_env.ext.floats.bounds[bi].name.starts_with(spfx) {
+                                env.ext.floats.set_bound(
+                                    vname ++ "." ++ text_tail_from(pre_env.ext.floats.bounds[bi].name, spfx.len()),
+                                    pre_env.ext.floats.bounds[bi].iv
+                                )
+                            }
+                            bi = v_inc(bi)
                         }
-                        bi = v_inc(bi)
-                    }
-                    var fmi = 0
-                    while fmi < len(pre_env.ext.floats.fmts) {
-                        if pre_env.ext.floats.fmts[fmi].name.starts_with(spfx) {
-                            env.ext.floats.set_fmt(
-                                vname ++ "." ++ text_tail_from(pre_env.ext.floats.fmts[fmi].name, spfx.len()),
-                                pre_env.ext.floats.fmts[fmi].fmt
-                            )
+                        var fmi = 0
+                        while fmi < len(pre_env.ext.floats.fmts) {
+                            if pre_env.ext.floats.fmts[fmi].name.starts_with(spfx) {
+                                env.ext.floats.set_fmt(
+                                    vname ++ "." ++ text_tail_from(pre_env.ext.floats.fmts[fmi].name, spfx.len()),
+                                    pre_env.ext.floats.fmts[fmi].fmt
+                                )
+                            }
+                            fmi = v_inc(fmi)
                         }
-                        fmi = v_inc(fmi)
                     }
                 } else if ie.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
                     var ri = 0
@@ -748,6 +751,7 @@ impl L0Verifier {
         types TypeTable
     ) {
         let ret_oblig = float_ag_oblig_for_ast_type(arena, self.active_ret_ast_ty, types, 0)
+        if !ret_oblig.active && !self.expr_may_be_float(ret_eid, types) { return }
         let fv = self.eval_float_expr(arena, ret_eid, src_env, types, ret_oblig.fmt, 0)
         dst_env.add_finite("$has_ret_finite")
         dst_env.add_non_nan("$has_ret_non_nan")
@@ -1024,9 +1028,11 @@ pub record L0ConstTable {
     pub list_lens      List[Int]
     pub names          List[Text]
     pub pure_fn_idx    StrIndex
-    pub non_inout_idx  StrIndex
-    pub has_inout_idx  StrIndex
-    pub fn_meta_loaded Bool
+    pub non_inout_idx       StrIndex
+    pub has_inout_idx       StrIndex
+    pub fn_meta_loaded      Bool
+    pub nominal_from_idx    StrIndex
+    pub nominal_from_loaded Bool
 }
 
 impl L0ConstTable {
@@ -1041,6 +1047,8 @@ impl L0ConstTable {
             non_inout_idx = StrIndex.new()
             has_inout_idx = StrIndex.new()
             fn_meta_loaded = false
+            nominal_from_idx = StrIndex.new()
+            nominal_from_loaded = false
         }
     }
 
@@ -1056,6 +1064,8 @@ impl L0ConstTable {
             non_inout_idx = StrIndex.new()
             has_inout_idx = StrIndex.new()
             fn_meta_loaded = false
+            nominal_from_idx = StrIndex.new()
+            nominal_from_loaded = false
         }
         var tmp = L0Env.new()
         var pass = 0

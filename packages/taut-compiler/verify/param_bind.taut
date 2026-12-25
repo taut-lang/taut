@@ -740,14 +740,12 @@ impl RemFactState {
         if len(self.facts) == 0 {
             return
         }
-        let dot_pfx = target ++ "."
-        let brk_pfx = target ++ "["
         var kept List[RemFact] = []
         var i = 0
         while i < len(self.facts) {
             let rf = self.facts[i]
             let hit = (reset_own && rf.var_name == target)
-                || (reset_nested && (rf.var_name.starts_with(dot_pfx) || rf.var_name.starts_with(brk_pfx)))
+                || (reset_nested && env_key_is_strict_under(rf.var_name, target))
                 || env_key_is_or_under(target, rf.var_name)
                 || rf.base_lin.mentions_overlapping(target)
             if !hit {

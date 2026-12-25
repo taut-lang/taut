@@ -402,6 +402,9 @@ pub pure fn merge_sym_lins(
     b List[SymLinBinding],
     mutated List[Text]
 ) List[SymLinBinding] {
+    if len(a) == 0 || len(b) == 0 {
+        return []
+    }
     var out List[SymLinBinding] = []
     var i = 0
     while i < len(a) {
@@ -422,6 +425,9 @@ pub pure fn merge_sym_lins(
 }
 
 pub pure fn merge_rel_bounds(a L0Env, b L0Env, mutated List[Text]) List[RelDiffBound] {
+    if len(a.rel_le) == 0 {
+        return []
+    }
     var out List[RelDiffBound] = []
     var i = 0
     while i < len(a.rel_le) {
@@ -454,7 +460,7 @@ impl L0Env {
         var i = 0
         while i < len(self.mutated_vars) {
             let mv = self.mutated_vars[i]
-            if fkey.starts_with(mv ++ ".") || mv.starts_with(fkey ++ ".") {
+            if env_key_is_dotted_under(fkey, mv) || env_key_is_dotted_under(mv, fkey) {
                 return true
             }
             i = v_inc(i)
@@ -463,48 +469,7 @@ impl L0Env {
     }
 
     pub pure fn mark_mutated(inout self, name Text) {
-        if !self.is_mutated(name) {
-            self.mutated_vars.push(name)
-        }
-        self.remove_finite(name)
-        if len(self.sym_lin) > 0 {
-            var kept_sym List[SymLinBinding] = []
-            var i = 0
-            while i < len(self.sym_lin) {
-                let b = self.sym_lin[i]
-                if !env_key_is_or_under(b.name, name) && !b.lin.mentions_or_under(name) {
-                    kept_sym.push(b)
-                }
-                i = v_inc(i)
-            }
-            self.sym_lin = kept_sym
-        }
-        if len(self.rel_le) > 0 {
-            var kept_rel List[RelDiffBound] = []
-            var j = 0
-            while j < len(self.rel_le) {
-                let r = self.rel_le[j]
-                if !env_key_is_or_under(r.lhs, name) && !env_key_is_or_under(r.rhs, name) {
-                    kept_rel.push(r)
-                }
-                j = v_inc(j)
-            }
-            self.rel_le = kept_rel
-        }
-        if len(self.ne_consts) > 0 {
-            var kept_ne List[VarNeConst] = []
-            var k = 0
-            while k < len(self.ne_consts) {
-                let nc = self.ne_consts[k]
-                if !env_key_is_or_under(nc.name, name) {
-                    kept_ne.push(nc)
-                }
-                k = v_inc(k)
-            }
-            self.ne_consts = kept_ne
-        }
-        self.clear_where_preserved_for(name)
-        self.ext.clear_for_key(name, true, false, true)
+        self.mark_mutated_core(name, true)
     }
 
     pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {
@@ -523,6 +488,9 @@ impl L0Env {
     }
 
     pub pure fn clear_sym_lin(inout self, name Text) {
+        if len(self.sym_lin) == 0 {
+            return
+        }
         var kept List[SymLinBinding] = []
         var i = 0
         while i < len(self.sym_lin) {

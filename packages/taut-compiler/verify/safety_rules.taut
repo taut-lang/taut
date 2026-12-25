@@ -643,6 +643,21 @@ impl SafetyChecker {
         d syntax.DeclNode,
         types TypeTable
     ) {
+        if len(d.attrs) == 0 {
+            return
+        }
+        var has_relevant = false
+        var ci = 0
+        while ci < len(d.attrs) {
+            if d.attrs[ci].path.match("verify.gate" | "verify.requires_gate" | "verify.sink") {
+                has_relevant = true
+                break
+            }
+            ci = v_inc(ci)
+        }
+        if !has_relevant {
+            return
+        }
         let rty_id = self.lookup_ast_ty(arena, d.ret_ty, types)
         let rty = types.get(rty_id)
         var ai = 0
@@ -733,6 +748,18 @@ impl SafetyChecker {
         prog syntax.ProgramNode,
         types TypeTable
     ) {
+        var any_linear = false
+        var rli = 0
+        while rli < len(types.records) {
+            if types.records[rli].is_linear {
+                any_linear = true
+                break
+            }
+            rli = v_inc(rli)
+        }
+        if !any_linear {
+            return
+        }
         var round = 0
         while round < 12 {
             var changed = false

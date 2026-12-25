@@ -760,23 +760,21 @@ pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
         }
         di = v_inc(di)
     }
+    var seen_idx = StrIndex.with_capacity(len(arena.decls))
+    var d_cnt = 0
+    while d_cnt < len(arena.decls) {
+        let d2 = arena.decls[d_cnt]
+        if d2.kind.tag() == syntax.DeclKind.DkFn.tag() && !d2.name.is_empty() {
+            let prev = seen_idx.get(d2.name)
+            seen_idx.put(d2.name, if prev < 0 { 1 } else { 2 })
+        }
+        d_cnt = v_inc(d_cnt)
+    }
     var verified List[Text] = []
     var ci = 0
     while ci < len(candidates) {
         let nm = candidates[ci]
-        var cnt = 0
-        var dj = 0
-        while dj < len(arena.decls) {
-            let d2 = arena.decls[dj]
-            if d2.kind.tag() == syntax.DeclKind.DkFn.tag() && d2.name == nm {
-                cnt = v_inc(cnt)
-                if cnt > 1 {
-                    break
-                }
-            }
-            dj = v_inc(dj)
-        }
-        if cnt == 1 {
+        if seen_idx.get(nm) == 1 {
             verified.push(nm)
         }
         ci = v_inc(ci)
@@ -1368,31 +1366,39 @@ impl L0Verifier {
             if cn.kind.tag() != syntax.ExprKind.ExIdent.tag() || self.is_shadowed_callee(cn.text, env) {
                 return Parity.Unknown
             }
-            if list_has_text(self.failed_ensures_fns, cn.text) || cn.text == self.active_fn_name {
-                return Parity.Unknown
-            }
-            if !list_has_text(self.verified_ensures_fns, cn.text) && !self.active_fn_name.is_empty()
-                && self.fn_can_reach_target(arena, cn.text, self.active_fn_name) {
+            if self.has_failed_ensures(cn.text) || cn.text == self.active_fn_name {
                 return Parity.Unknown
             }
             match types.find_fn(cn.text) {
                 Some(fs) => {
+                    var found_p = Parity.Unknown
                     match arena_get_decl(arena, fs.decl_id) {
                         Some(fd) => if fd.ret_ty.is_some() {
                             let ro = ag_oblig_for_ast_type(arena, fd.ret_ty, types, self.ptr_width_bits, 0)
-                            let rp = extract_parity_from_where(arena, ro.where_expr, "self", 0)
-                            if rp.tag() != Parity.Unknown.tag() { return rp }
+                            found_p = extract_parity_from_where(arena, ro.where_expr, "self", 0)
                         }
                         None => {}
                     }
-                    var ci = 0
-                    while ci < len(fs.clauses) {
-                        let cid = fs.clauses[ci]
-                        if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
-                            let ep = extract_parity_from_where(arena, cid, "result", 0)
-                            if ep.tag() != Parity.Unknown.tag() { return ep }
+                    if found_p.tag() == Parity.Unknown.tag() {
+                        var ci = 0
+                        while ci < len(fs.clauses) {
+                            let cid = fs.clauses[ci]
+                            if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                                let ep = extract_parity_from_where(arena, cid, "result", 0)
+                                if ep.tag() != Parity.Unknown.tag() {
+                                    found_p = ep
+                                    break
+                                }
+                            }
+                            ci = v_inc(ci)
                         }
-                        ci = v_inc(ci)
+                    }
+                    if found_p.tag() != Parity.Unknown.tag() {
+                        if !self.has_verified_ensures(cn.text) && !self.active_fn_name.is_empty()
+                            && self.fn_can_reach_target(arena, cn.text, self.active_fn_name) {
+                            return Parity.Unknown
+                        }
+                        return found_p
                     }
                 }
                 None => {}
@@ -1405,7 +1411,7 @@ impl L0Verifier {
             }
             let recv_ty = self.infer_l0_ty_name(arena, en.lhs, types, 0)
             let qname = recv_ty ++ "." ++ en.text
-            if list_has_text(self.failed_ensures_fns, qname) || qname == self.active_fn_name {
+            if self.has_failed_ensures(qname) || qname == self.active_fn_name {
                 return Parity.Unknown
             }
             match types.find_method(recv_ty, en.text) {

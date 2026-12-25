@@ -947,11 +947,12 @@ impl L0Verifier {
     /// Checks whether a verified callee declaration explicitly ensures `self.data.len == old(self.data.len)`,
     /// `self.data.ptr == old(self.data.ptr)`, and/or `self.pos == 0`.
     pure fn decl_ensures_cursor_invariants(
+        self,
         src Text,
         arena syntax.AstArena,
         qn Text
     ) (Bool, Bool, Bool) {
-        let md = L0Verifier.find_fn_or_extern_decl(arena, qn) ?? return (false, false, false)
+        let md = self.find_fn_or_extern_decl_fast(arena, qn) ?? return (false, false, false)
         var keeps_len = false
         var keeps_ptr = false
         var resets_pos = false
@@ -1019,16 +1020,16 @@ impl L0Verifier {
         let saved_len = if !fliv.empty && !fliv.is_top() { fliv } else { env.get_len(data_k) }
         let qn = if owner_tn.is_empty() { method_name } else { owner_tn ++ "." ++ method_name }
         let body_preserves_data = !pf.writes.is_all && !pf.writes.touches_field("data")
-        let sig_verified = list_has_text(self.verified_ensures_fns, qn)
-            && !list_has_text(self.failed_ensures_fns, qn)
+        let sig_verified = self.has_verified_ensures(qn)
+            && !self.has_failed_ensures(qn)
         let (ens_len, ens_ptr, ens_pos0) = if sig_verified || body_preserves_data {
-            L0Verifier.decl_ensures_cursor_invariants(self.source, arena, qn)
+            self.decl_ensures_cursor_invariants(self.source, arena, qn)
         } else {
             (false, false, false)
         }
         let keep_snap = body_preserves_data || (sig_verified && ens_len && ens_ptr)
         let keep_len = body_preserves_data || (sig_verified && ens_len)
-        let set_pos0 = ens_pos0 && !list_has_text(self.failed_ensures_fns, qn)
+        let set_pos0 = ens_pos0 && !self.has_failed_ensures(qn)
             && (sig_verified || !pf.writes.is_all)
         if !keep_len && !set_pos0 {
             return None
@@ -1133,11 +1134,11 @@ impl L0Verifier {
                 fname = en.text
             }
         }
-        if fname.is_empty() || !list_has_text(self.verified_ensures_fns, fname)
-            || list_has_text(self.failed_ensures_fns, fname) {
+        if fname.is_empty() || !self.has_verified_ensures(fname)
+            || self.has_failed_ensures(fname) {
             return
         }
-        let md = L0Verifier.find_fn_or_extern_decl(arena, fname) ?? return
+        let md = self.find_fn_or_extern_decl_fast(arena, fname) ?? return
         // Build a parameter-substituted environment so callee `ensures result.len == end - start`
         // evaluates using the caller's actual argument intervals & linear expressions!
         var call_env = env.clone_env()

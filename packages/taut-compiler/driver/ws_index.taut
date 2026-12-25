@@ -1,0 +1,457 @@
+// packages/taut-compiler/driver/ws_index.taut
+// O(1) indexed symbol, private-rename, and per-declaration local-binding tables for
+// AST/token-aware package bundling (`workspace_cmd.taut`, `pkg_kbc_cache.taut`).
+
+import taut_compiler.syntax
+import taut_verify_pure
+
+/// O(1) indexed symbol & private-rename table used during `D-26` multi-package bundling.
+record WsSymTable {
+    syms                List[ModSymEntry]
+    renames             List[PrivRename]
+    mod_sym_idx         taut_verify_pure.StrPairIndex
+    sym_name_idx        taut_verify_pure.StrIndex
+    sym_buckets         List[List[Int]]
+    rename_idx          taut_verify_pure.StrPairIndex
+    rename_mod_idx      taut_verify_pure.StrIndex
+    has_any_private     Bool
+    first_priv_mod      Text
+    has_multi_priv_mods Bool
+}
+
+impl WsSymTable {
+    pure fn new() WsSymTable {
+        WsSymTable {
+            syms = []
+            renames = []
+            mod_sym_idx = taut_verify_pure.StrPairIndex.with_capacity(256)
+            sym_name_idx = taut_verify_pure.StrIndex.with_capacity(256)
+            sym_buckets = []
+            rename_idx = taut_verify_pure.StrPairIndex.with_capacity(32)
+            rename_mod_idx = taut_verify_pure.StrIndex.with_capacity(16)
+            has_any_private = false
+            first_priv_mod = ""
+            has_multi_priv_mods = false
+        }
+    }
+
+    pure fn find_sym_in_mod(self, mod_key Text, sym_name Text) Int {
+        self.mod_sym_idx.get(mod_key, sym_name)
+    }
+
+    pure fn find_sym_other_mod_idx(self, cur_mod Text, sym_name Text) Int {
+        let bidx = self.sym_name_idx.get(sym_name)
+        if bidx < 0 || bidx >= len(self.sym_buckets) {
+            return -1
+        }
+        let buk = self.sym_buckets[bidx]
+        var i = 0
+        while i < len(buk) {
+            let si = buk[i]
+            if si >= 0 && si < len(self.syms) && self.syms[si].mod_key != cur_mod {
+                return si
+            }
+            i = d_inc(i)
+        }
+        -1
+    }
+
+    pure fn find_foreign_private_mod(self, cur_mod Text, sym_name Text) Text {
+        let bidx = self.sym_name_idx.get(sym_name)
+        if bidx < 0 || bidx >= len(self.sym_buckets) {
+            return ""
+        }
+        let buk = self.sym_buckets[bidx]
+        var i = 0
+        while i < len(buk) {
+            let si = buk[i]
+            if si >= 0 && si < len(self.syms) {
+                let s = self.syms[si]
+                if s.mod_key != cur_mod && !s.is_pub {
+                    return s.mod_key
+                }
+            }
+            i = d_inc(i)
+        }
+        ""
+    }
+
+    pure fn has_foreign_private_candidates(self, cur_mod Text) Bool {
+        self.has_any_private && (self.has_multi_priv_mods || self.first_priv_mod != cur_mod)
+    }
+
+    pure fn find_priv_rename(self, mod_key Text, sym_name Text) Text {
+        let ri = self.rename_idx.get(mod_key, sym_name)
+        if ri >= 0 && ri < len(self.renames) {
+            return self.renames[ri].new_name
+        }
+        ""
+    }
+
+    pure fn has_rename_for_mod(self, mod_key Text) Bool {
+        self.rename_mod_idx.get(mod_key) >= 0
+    }
+
+    pure fn add_priv_rename(inout self, mod_key Text, sym_name Text) {
+        if self.rename_idx.get(mod_key, sym_name) >= 0 {
+            return
+        }
+        let ridx = len(self.renames)
+        self.renames.push(PrivRename {
+                mod_key = mod_key
+                old_name = sym_name
+                new_name = ws_mangle_priv_sym(mod_key, sym_name)
+        })
+        self.rename_idx.insert_if_absent(mod_key, sym_name, ridx)
+        self.rename_mod_idx.insert_if_absent(mod_key, 1)
+    }
+
+    pure fn push_sym_checked(
+        inout self,
+        entry_mod_key Text,
+        mod_key Text,
+        sym_name Text,
+        is_pub Bool
+    ) Result[Bool, Text] {
+        if sym_name.is_empty() || sym_name == "main" {
+            return Ok(true)
+        }
+        let other_idx = self.find_sym_other_mod_idx(mod_key, sym_name)
+        if other_idx >= 0 && other_idx < len(self.syms) {
+            let other = self.syms[other_idx]
+            if other.is_pub && is_pub && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
+                return Err(
+                    "error[E0104]: ambiguous top-level symbol `" ++ sym_name
+                    ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
+                    ++ "` cannot be soundly flattened"
+                )
+            }
+            if !other.is_pub || (other.is_pub && is_pub) {
+                self.add_priv_rename(other.mod_key, sym_name)
+            }
+            if !is_pub || (other.is_pub && is_pub) {
+                self.add_priv_rename(mod_key, sym_name)
+            }
+        }
+        let existing = self.find_sym_in_mod(mod_key, sym_name)
+        if existing < 0 || existing >= len(self.syms) {
+            let sidx = len(self.syms)
+            self.syms.push(ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = is_pub })
+            self.mod_sym_idx.insert_if_absent(mod_key, sym_name, sidx)
+            let bidx = self.sym_name_idx.get(sym_name)
+            if bidx >= 0 && bidx < len(self.sym_buckets) {
+                self.sym_buckets[bidx].push(sidx)
+            } else {
+                let nb = len(self.sym_buckets)
+                self.sym_buckets.push([sidx])
+                self.sym_name_idx.insert_if_absent(sym_name, nb)
+            }
+            if !is_pub {
+                if !self.has_any_private {
+                    self.has_any_private = true
+                    self.first_priv_mod = mod_key
+                } else if self.first_priv_mod != mod_key {
+                    self.has_multi_priv_mods = true
+                }
+            }
+        } else if is_pub && !self.syms[existing].is_pub {
+            self.syms[existing] = ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = true }
+        }
+        Ok(true)
+    }
+
+    pure fn collect_file_top_level_syms(
+        inout self,
+        entry_mod_key Text,
+        mod_key Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) Result[Bool, Text] {
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i].raw()
+            if did > 0 && did <= len(arena.decls) {
+                let d = arena.decls[did - 1]
+                let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+                let dk = d.kind.tag()
+                if dk == syntax.DeclKind.DkFn.tag()
+                    || dk == syntax.DeclKind.DkRecord.tag()
+                    || dk == syntax.DeclKind.DkEnum.tag()
+                    || dk == syntax.DeclKind.DkTrait.tag()
+                    || dk == syntax.DeclKind.DkTypeAlias.tag()
+                    || dk == syntax.DeclKind.DkConst.tag()
+                    || dk == syntax.DeclKind.DkStaticVar.tag()
+                    || dk == syntax.DeclKind.DkMacro.tag() {
+                    discard self.push_sym_checked(entry_mod_key, mod_key, d.name, is_pub)?
+                } else if dk == syntax.DeclKind.DkExtern.tag() {
+                    var mi = 0
+                    while mi < len(d.methods) {
+                        let mdid = d.methods[mi].raw()
+                        if mdid > 0 && mdid <= len(arena.decls) {
+                            let md = arena.decls[mdid - 1]
+                            let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
+                            discard self.push_sym_checked(entry_mod_key, mod_key, md.name, m_pub)?
+                        }
+                        mi = d_inc(mi)
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        Ok(true)
+    }
+}
+
+/// Pre-indexed O(1) per-declaration local-binding lookup built lazily in ONE arena pass per file.
+record WsDeclLocalsIndex {
+    built     Bool
+    starts    List[Int]
+    ends      List[Int]
+    locals    List[taut_verify_pure.StrIndex]
+    last_slot Int
+}
+
+impl WsDeclLocalsIndex {
+    pure fn empty() WsDeclLocalsIndex {
+        WsDeclLocalsIndex { built = false, starts = [], ends = [], locals = [], last_slot = 0 }
+    }
+
+    pure fn find_slot(starts List[Int], ends List[Int], pos Int) Int {
+        var lo = 0
+        var hi = len(starts)
+        while lo < hi {
+            let mid = lo + ((hi - lo) / 2)
+            if mid >= 0 && mid < len(starts) && mid < len(ends) {
+                if pos < starts[mid] {
+                    hi = mid
+                } else if pos > ends[mid] {
+                    lo = d_inc(mid)
+                } else {
+                    return mid
+                }
+            } else {
+                break
+            }
+        }
+        // Fallback for non-monotonic/overlapping spans (rare)
+        var i = 0
+        while i < len(starts) && i < len(ends) {
+            if pos >= starts[i] && pos <= ends[i] {
+                return i
+            }
+            i = d_inc(i)
+        }
+        -1
+    }
+
+    pure fn ensure_built(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        if self.built {
+            return
+        }
+        self.built = true
+        var starts List[Int] = []
+        var ends List[Int] = []
+        var locals List[taut_verify_pure.StrIndex] = []
+        var pi = 0
+        while pi < len(prog.decls) {
+            let did = prog.decls[pi].raw()
+            if did > 0 && did <= len(arena.decls) {
+                let d = arena.decls[did - 1]
+                starts.push(d.span.start.raw())
+                ends.push(d.span.end.raw())
+                locals.push(taut_verify_pure.StrIndex.new())
+            }
+            pi = d_inc(pi)
+        }
+        if len(starts) == 0 {
+            return
+        }
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            let slot = WsDeclLocalsIndex.find_slot(starts, ends, d.span.start.raw())
+            if slot >= 0 && slot < len(locals) {
+                var tpi = 0
+                while tpi < len(d.type_params) {
+                    let tn = d.type_params[tpi]
+                    if !tn.is_empty() { locals[slot].insert_if_absent(tn, 1) }
+                    tpi = d_inc(tpi)
+                }
+                var pmi = 0
+                while pmi < len(d.params) {
+                    let pn = d.params[pmi].name
+                    if !pn.is_empty() { locals[slot].insert_if_absent(pn, 1) }
+                    pmi = d_inc(pmi)
+                }
+                var fi = 0
+                while fi < len(d.fields) {
+                    let fnm = d.fields[fi].name
+                    if !fnm.is_empty() { locals[slot].insert_if_absent(fnm, 1) }
+                    fi = d_inc(fi)
+                }
+                var vi = 0
+                while vi < len(d.variants) {
+                    let vnm = d.variants[vi].name
+                    if !vnm.is_empty() { locals[slot].insert_if_absent(vnm, 1) }
+                    vi = d_inc(vi)
+                }
+            }
+            di = d_inc(di)
+        }
+        var si = 0
+        while si < len(arena.stmts) {
+            let st = arena.stmts[si]
+            let sk = st.kind.tag()
+            if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
+                || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+                let slot = WsDeclLocalsIndex.find_slot(starts, ends, st.span.start.raw())
+                if slot >= 0 && slot < len(locals) {
+                    locals[slot].insert_if_absent(st.name, 1)
+                }
+            }
+            si = d_inc(si)
+        }
+        var pai = 0
+        while pai < len(arena.pats) {
+            let pt = arena.pats[pai]
+            let pk = pt.kind.tag()
+            if (pk == syntax.PatKind.PatIdent.tag() || pk == syntax.PatKind.PatBind.tag())
+                && !pt.name.is_empty() {
+                let slot = WsDeclLocalsIndex.find_slot(starts, ends, pt.span.start.raw())
+                if slot >= 0 && slot < len(locals) {
+                    locals[slot].insert_if_absent(pt.name, 1)
+                }
+            }
+            pai = d_inc(pai)
+        }
+        var ei = 0
+        while ei < len(arena.exprs) {
+            let en = arena.exprs[ei]
+            if en.kind.tag() == syntax.ExprKind.ExLambda.tag() && len(en.arg_names) > 0 {
+                let slot = WsDeclLocalsIndex.find_slot(starts, ends, en.span.start.raw())
+                if slot >= 0 && slot < len(locals) {
+                    var ai = 0
+                    while ai < len(en.arg_names) {
+                        let an = en.arg_names[ai]
+                        if !an.is_empty() { locals[slot].insert_if_absent(an, 1) }
+                        ai = d_inc(ai)
+                    }
+                }
+            }
+            ei = d_inc(ei)
+        }
+        self.starts = starts
+        self.ends = ends
+        self.locals = locals
+        self.last_slot = 0
+    }
+
+    pure fn find_enclosing_slot(inout self, pos Int) Int {
+        let n = len(self.starts)
+        if n == 0 {
+            return -1
+        }
+        if self.last_slot >= 0 && self.last_slot < n && self.last_slot < len(self.ends) {
+            if pos >= self.starts[self.last_slot] && pos <= self.ends[self.last_slot] {
+                return self.last_slot
+            }
+            let nxt = d_inc(self.last_slot)
+            if nxt < n && nxt < len(self.ends) && pos >= self.starts[nxt] && pos <= self.ends[nxt] {
+                self.last_slot = nxt
+                return nxt
+            }
+        }
+        let slot = WsDeclLocalsIndex.find_slot(self.starts, self.ends, pos)
+        if slot >= 0 {
+            self.last_slot = slot
+        }
+        slot
+    }
+
+    pure fn has_local_at(inout self, arena syntax.AstArena, prog syntax.ProgramNode, pos Int, name Text) Bool {
+        self.ensure_built(arena, prog)
+        let slot = self.find_enclosing_slot(pos)
+        if slot >= 0 && slot < len(self.locals) {
+            return self.locals[slot].get(name) >= 0
+        }
+        false
+    }
+}
+
+/// O(N) hash-indexed collection of all bound names in a file (for qualifier shadowing checks).
+pure fn collect_file_bound_names_index(arena syntax.AstArena) taut_verify_pure.StrIndex {
+    var idx = taut_verify_pure.StrIndex.with_capacity(64)
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() != syntax.DeclKind.DkImport.tag()
+            && d.kind.tag() != syntax.DeclKind.DkImpl.tag()
+            && !d.name.is_empty() {
+            idx.insert_if_absent(d.name, 1)
+        }
+        var pi = 0
+        while pi < len(d.params) {
+            let pn = d.params[pi].name
+            if !pn.is_empty() { idx.insert_if_absent(pn, 1) }
+            pi = d_inc(pi)
+        }
+        di = d_inc(di)
+    }
+    var si = 0
+    while si < len(arena.stmts) {
+        let st = arena.stmts[si]
+        let sk = st.kind.tag()
+        if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
+            || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+            idx.insert_if_absent(st.name, 1)
+        }
+        si = d_inc(si)
+    }
+    var pai = 0
+    while pai < len(arena.pats) {
+        let pt = arena.pats[pai]
+        let pk = pt.kind.tag()
+        if (pk == syntax.PatKind.PatIdent.tag() || pk == syntax.PatKind.PatBind.tag())
+            && !pt.name.is_empty() {
+            idx.insert_if_absent(pt.name, 1)
+        }
+        pai = d_inc(pai)
+    }
+    var ei = 0
+    while ei < len(arena.exprs) {
+        let en = arena.exprs[ei]
+        if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            var ai = 0
+            while ai < len(en.arg_names) {
+                let an = en.arg_names[ai]
+                if !an.is_empty() { idx.insert_if_absent(an, 1) }
+                ai = d_inc(ai)
+            }
+        }
+        ei = d_inc(ei)
+    }
+    idx
+}
+
+pure fn ws_sort_byte_edits(cuts List[WsByteEdit]) List[WsByteEdit] {
+    var sorted List[WsByteEdit] = []
+    var i = 0
+    while i < len(cuts) {
+        sorted.push(cuts[i])
+        i = d_inc(i)
+    }
+    var j = 1
+    while j < len(sorted) {
+        let key = sorted[j]
+        var k = j
+        while k > 0 && k < len(sorted) && key.start < sorted[k - 1].start {
+            sorted[k] = sorted[k - 1]
+            k = d_dec(k)
+        }
+        if k >= 0 && k < len(sorted) {
+            sorted[k] = key
+        }
+        j = d_inc(j)
+    }
+    sorted
+}

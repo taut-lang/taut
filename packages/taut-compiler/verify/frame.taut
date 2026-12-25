@@ -914,97 +914,112 @@ impl FrameAnalyzer {
     }
 
     pure fn run_fixpoint(inout self) {
+        let n_fns = len(self.summaries)
+        // Pre-resolve callee indices ONCE before fixpoint loop (eliminates repeated hash lookups)
+        var fe_cidx List[Int] = []
+        var rfi = 0
+        while rfi < len(self.fn_edges) {
+            fe_cidx.push(self.find_fn_idx(self.fn_edges[rfi].callee_key) ?? -1)
+            rfi = v_inc(rfi)
+        }
+        var pe_cidx List[Int] = []
+        var rpi = 0
+        while rpi < len(self.param_edges) {
+            pe_cidx.push(self.find_fn_idx(self.param_edges[rpi].callee_key) ?? -1)
+            rpi = v_inc(rpi)
+        }
+        var dirty_prev = List.filled(n_fns, true)
         var iter = 0
         var converged = false
         while iter < FRAME_MAX_FIXPOINT_ITERS {
             var changed = false
+            var dirty_next = List.filled(n_fns, false)
             var fi = 0
-            while fi < len(self.fn_edges) {
-                let fe = self.fn_edges[fi]
-                match self.find_fn_idx(fe.callee_key) {
-                    Some(cidx) => {
-                        if fe.caller_idx >= 0 && fe.caller_idx < len(self.summaries)
-                            && cidx >= 0 && cidx < len(self.summaries) {
-                            let crg = self.summaries[cidx].reads_global
-                            let cwg = self.summaries[cidx].writes_global
-                            if crg && !self.summaries[fe.caller_idx].reads_global {
-                                self.summaries[fe.caller_idx].reads_global = true
-                                changed = true
-                            }
-                            if cwg && !self.summaries[fe.caller_idx].writes_global {
-                                self.summaries[fe.caller_idx].writes_global = true
-                                changed = true
-                            }
+            while fi < len(self.fn_edges) && fi < len(fe_cidx) {
+                let cidx = fe_cidx[fi]
+                if cidx >= 0 && cidx < n_fns && dirty_prev[cidx] {
+                    let fe = self.fn_edges[fi]
+                    if fe.caller_idx >= 0 && fe.caller_idx < n_fns {
+                        let crg = self.summaries[cidx].reads_global
+                        let cwg = self.summaries[cidx].writes_global
+                        if crg && !self.summaries[fe.caller_idx].reads_global {
+                            self.summaries[fe.caller_idx].reads_global = true
+                            dirty_next[fe.caller_idx] = true
+                            changed = true
+                        }
+                        if cwg && !self.summaries[fe.caller_idx].writes_global {
+                            self.summaries[fe.caller_idx].writes_global = true
+                            dirty_next[fe.caller_idx] = true
+                            changed = true
                         }
                     }
-                    None => {}
                 }
                 fi = v_inc(fi)
             }
             var ei = 0
-            while ei < len(self.param_edges) {
-                let pe = self.param_edges[ei]
-                match self.find_fn_idx(pe.callee_key) {
-                    Some(cidx) => {
-                        if pe.caller_idx >= 0 && pe.caller_idx < len(self.summaries)
-                            && cidx >= 0 && cidx < len(self.summaries)
-                            && pe.caller_param_idx >= 0
-                            && pe.caller_param_idx < len(self.summaries[pe.caller_idx].params) {
-                            if pe.callee_param_idx >= 0 && pe.callee_param_idx < len(self.summaries[cidx].params) {
-                                let cparam = self.summaries[cidx].params[pe.callee_param_idx]
-                                let pref_r = cparam.reads.prefixed(pe.prefix)
-                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].reads.union_with(pref_r) {
-                                    changed = true
+            while ei < len(self.param_edges) && ei < len(pe_cidx) {
+                let cidx = pe_cidx[ei]
+                if cidx >= 0 && cidx < n_fns && dirty_prev[cidx] {
+                    let pe = self.param_edges[ei]
+                    if pe.caller_idx >= 0 && pe.caller_idx < n_fns
+                        && pe.caller_param_idx >= 0
+                        && pe.caller_param_idx < len(self.summaries[pe.caller_idx].params) {
+                        var edge_chg = false
+                        if pe.callee_param_idx >= 0 && pe.callee_param_idx < len(self.summaries[cidx].params) {
+                            let cparam = self.summaries[cidx].params[pe.callee_param_idx]
+                            let pref_r = cparam.reads.prefixed(pe.prefix)
+                            if self.summaries[pe.caller_idx].params[pe.caller_param_idx].reads.union_with(pref_r) {
+                                edge_chg = true
+                            }
+                            if self.summaries[pe.caller_idx].params[pe.caller_param_idx].is_inout
+                                && cparam.is_inout {
+                                let pref_w = cparam.writes.prefixed(pe.prefix)
+                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].writes.union_with(pref_w) {
+                                    edge_chg = true
                                 }
-                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].is_inout
-                                    && cparam.is_inout {
-                                    let pref_w = cparam.writes.prefixed(pe.prefix)
-                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].writes.union_with(
-                                        pref_w
-                                    ) {
-                                        changed = true
-                                    }
-                                    let pref_lw = cparam.len_writes.prefixed(pe.prefix)
-                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].len_writes.union_with(
-                                        pref_lw
-                                    ) {
-                                        changed = true
-                                    }
-                                    // Never leak a `pub fn` callee's body-only frame transitively through a private helper!
-                                    if self.summaries[cidx].is_public {
-                                        let pref_pub = FieldFrameSet.all().prefixed(pe.prefix)
-                                        if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.union_with(
-                                            pref_pub
-                                        ) {
-                                            changed = true
-                                        }
-                                    }
-                                    let pref_pb = cparam.pub_boundary_writes.prefixed(pe.prefix)
+                                let pref_lw = cparam.len_writes.prefixed(pe.prefix)
+                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].len_writes.union_with(
+                                    pref_lw
+                                ) {
+                                    edge_chg = true
+                                }
+                                // Never leak a `pub fn` callee's body-only frame transitively through a private helper!
+                                if self.summaries[cidx].is_public {
+                                    let pref_pub = FieldFrameSet.all().prefixed(pe.prefix)
                                     if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.union_with(
-                                        pref_pb
+                                        pref_pub
                                     ) {
-                                        changed = true
+                                        edge_chg = true
                                     }
                                 }
-                            } else {
-                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].reads.set_all() {
-                                    changed = true
+                                let pref_pb = cparam.pub_boundary_writes.prefixed(pe.prefix)
+                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.union_with(
+                                    pref_pb
+                                ) {
+                                    edge_chg = true
                                 }
-                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].is_inout {
-                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].writes.set_all() {
-                                        changed = true
-                                    }
-                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].len_writes.set_all() {
-                                        changed = true
-                                    }
-                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.set_all() {
-                                        changed = true
-                                    }
+                            }
+                        } else {
+                            if self.summaries[pe.caller_idx].params[pe.caller_param_idx].reads.set_all() {
+                                edge_chg = true
+                            }
+                            if self.summaries[pe.caller_idx].params[pe.caller_param_idx].is_inout {
+                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].writes.set_all() {
+                                    edge_chg = true
+                                }
+                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].len_writes.set_all() {
+                                    edge_chg = true
+                                }
+                                if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.set_all() {
+                                    edge_chg = true
                                 }
                             }
                         }
+                        if edge_chg {
+                            dirty_next[pe.caller_idx] = true
+                            changed = true
+                        }
                     }
-                    None => {}
                 }
                 ei = v_inc(ei)
             }
@@ -1012,6 +1027,7 @@ impl FrameAnalyzer {
                 converged = true
                 break
             }
+            dirty_prev = dirty_next
             iter = v_inc(iter)
         }
         if !converged {

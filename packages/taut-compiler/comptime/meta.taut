@@ -811,13 +811,110 @@ pub record ExportEntry {
     pub origin_file         Text
 }
 
+pure fn ct_hash_text(s Text) Int {
+    var h = 5381
+    var i = 0
+    while i < s.len() {
+        h = wrapping { ((h << 5) + h) ^ s.byte_at(i).as(Int) }
+        i = ct_step_inc(i)
+    }
+    h
+}
+
 pub record ModuleExportTable {
-    pub entries List[ExportEntry]
+    pub entries  List[ExportEntry]
+    idx_keys     List[Text]
+    idx_vals     List[Int]
+    idx_cap      Int
+    idx_count    Int
+    sym_buckets  List[List[Int]]
 }
 
 impl ModuleExportTable {
     pub pure fn new() ModuleExportTable {
-        ModuleExportTable { entries = [] }
+        ModuleExportTable {
+            entries = []
+            idx_keys = []
+            idx_vals = []
+            idx_cap = 0
+            idx_count = 0
+            sym_buckets = []
+        }
+    }
+
+    pure fn grow_idx(inout self) {
+        let new_cap = if self.idx_cap < 32 { 32 } else { wrapping { self.idx_cap * 2 } }
+        let ok = self.idx_keys
+        let ov = self.idx_vals
+        self.idx_keys = List.filled(new_cap, "")
+        self.idx_vals = List.filled(new_cap, -1)
+        self.idx_cap = new_cap
+        self.idx_count = 0
+        let mask = wrapping { new_cap - 1 }
+        var i = 0
+        while i < len(ov) && i < len(ok) {
+            let v = ov[i]
+            if v != -1 {
+                let k = ok[i]
+                var slot = ct_hash_text(k) & mask
+                var probes = 0
+                while probes < new_cap && slot >= 0 && slot < len(self.idx_vals) && slot < len(self.idx_keys) {
+                    if self.idx_vals[slot] == -1 {
+                        self.idx_keys[slot] = k
+                        self.idx_vals[slot] = v
+                        self.idx_count = ct_step_inc(self.idx_count)
+                        break
+                    }
+                    slot = wrapping { slot + 1 } & mask
+                    probes = ct_step_inc(probes)
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn find_sym_bucket(self, symbol_name Text) Int {
+        if self.idx_cap <= 0 || self.idx_count <= 0 {
+            return -1
+        }
+        let mask = wrapping { self.idx_cap - 1 }
+        var slot = ct_hash_text(symbol_name) & mask
+        var probes = 0
+        while probes < self.idx_cap && slot >= 0 && slot < len(self.idx_vals) && slot < len(self.idx_keys) {
+            let v = self.idx_vals[slot]
+            if v == -1 {
+                return -1
+            }
+            if self.idx_keys[slot] == symbol_name {
+                return v
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = ct_step_inc(probes)
+        }
+        -1
+    }
+
+    pure fn insert_sym_bucket(inout self, symbol_name Text, bidx Int) {
+        if self.idx_cap <= 0 || wrapping { (self.idx_count + 1) * 2 } >= self.idx_cap {
+            self.grow_idx()
+        }
+        let mask = wrapping { self.idx_cap - 1 }
+        var slot = ct_hash_text(symbol_name) & mask
+        var probes = 0
+        while probes < self.idx_cap && slot >= 0 && slot < len(self.idx_vals) && slot < len(self.idx_keys) {
+            let cur = self.idx_vals[slot]
+            if cur == -1 {
+                self.idx_keys[slot] = symbol_name
+                self.idx_vals[slot] = bidx
+                self.idx_count = ct_step_inc(self.idx_count)
+                return
+            }
+            if self.idx_keys[slot] == symbol_name {
+                return
+            }
+            slot = wrapping { slot + 1 } & mask
+            probes = ct_step_inc(probes)
+        }
     }
 
     pub pure fn register(
@@ -833,24 +930,44 @@ impl ModuleExportTable {
         if symbol_name.is_empty() {
             return
         }
-        var i = 0
-        while i < len(self.entries) {
-            if self.entries[i].pkg_name == pkg_name && self.entries[i].symbol_name == symbol_name
-                && self.entries[i].decl_kind.tag() == decl_kind.tag() {
-                let keep_stage2 = self.entries[i].is_stage2_generated || is_stage2
-                self.entries[i] = ExportEntry {
+        let bidx = self.find_sym_bucket(symbol_name)
+        if bidx >= 0 && bidx < len(self.sym_buckets) {
+            let buk = self.sym_buckets[bidx]
+            var bi = 0
+            while bi < len(buk) {
+                let ei = buk[bi]
+                if ei >= 0 && ei < len(self.entries)
+                    && self.entries[ei].pkg_name == pkg_name
+                    && self.entries[ei].symbol_name == symbol_name
+                    && self.entries[ei].decl_kind.tag() == decl_kind.tag() {
+                    let keep_stage2 = self.entries[ei].is_stage2_generated || is_stage2
+                    self.entries[ei] = ExportEntry {
+                        pkg_name = pkg_name
+                        symbol_name = symbol_name
+                        decl_kind = decl_kind
+                        decl_id = decl_id
+                        vis = vis
+                        is_stage2_generated = keep_stage2
+                        origin_file = origin_file
+                    }
+                    return
+                }
+                bi = ct_step_inc(bi)
+            }
+            let new_idx = len(self.entries)
+            self.entries.push(ExportEntry {
                     pkg_name = pkg_name
                     symbol_name = symbol_name
                     decl_kind = decl_kind
                     decl_id = decl_id
                     vis = vis
-                    is_stage2_generated = keep_stage2
+                    is_stage2_generated = is_stage2
                     origin_file = origin_file
-                }
-                return
-            }
-            i = ct_step_inc(i)
+            })
+            self.sym_buckets[bidx].push(new_idx)
+            return
         }
+        let new_idx = len(self.entries)
         self.entries.push(ExportEntry {
                 pkg_name = pkg_name
                 symbol_name = symbol_name
@@ -860,16 +977,27 @@ impl ModuleExportTable {
                 is_stage2_generated = is_stage2
                 origin_file = origin_file
         })
+        let nb = len(self.sym_buckets)
+        self.sym_buckets.push([new_idx])
+        self.insert_sym_bucket(symbol_name, nb)
     }
 
     pub pure fn lookup(self, pkg_name Text, symbol_name Text) Option[ExportEntry] {
-        var i = 0
-        while i < len(self.entries) {
-            let e = self.entries[i]
-            if (e.pkg_name == pkg_name || e.pkg_name.ends_with("." ++ pkg_name)) && e.symbol_name == symbol_name {
-                return Some(e)
+        let bidx = self.find_sym_bucket(symbol_name)
+        if bidx < 0 || bidx >= len(self.sym_buckets) {
+            return None
+        }
+        let buk = self.sym_buckets[bidx]
+        var bi = 0
+        while bi < len(buk) {
+            let ei = buk[bi]
+            if ei >= 0 && ei < len(self.entries) {
+                let e = self.entries[ei]
+                if (e.pkg_name == pkg_name || e.pkg_name.ends_with("." ++ pkg_name)) && e.symbol_name == symbol_name {
+                    return Some(e)
+                }
             }
-            i = ct_step_inc(i)
+            bi = ct_step_inc(bi)
         }
         None
     }

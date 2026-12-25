@@ -1116,15 +1116,13 @@ impl FloatFactState {
 
     pub pure fn clear_for_key(inout self, target Text, reset_own Bool, reset_nested Bool) {
         if !self.has_any() { return }
-        let dot_pfx = target ++ "."
-        let brk_pfx = target ++ "["
         if len(self.non_nan_vars) > 0 {
             var k_nn List[Text] = []
             var i = 0
             while i < len(self.non_nan_vars) {
                 let nm = self.non_nan_vars[i]
                 let hit = (reset_own && nm == target)
-                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                    || (reset_nested && env_key_is_strict_under(nm, target))
                 if !hit { k_nn.push(nm) }
                 i = v_inc(i)
             }
@@ -1136,7 +1134,7 @@ impl FloatFactState {
             while i < len(self.finite_f32_vars) {
                 let nm = self.finite_f32_vars[i]
                 let hit = (reset_own && nm == target)
-                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                    || (reset_nested && env_key_is_strict_under(nm, target))
                 if !hit { k_f32.push(nm) }
                 i = v_inc(i)
             }
@@ -1148,7 +1146,7 @@ impl FloatFactState {
             while i < len(self.explicit_finite_vars) {
                 let nm = self.explicit_finite_vars[i]
                 let hit = (reset_own && nm == target)
-                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                    || (reset_nested && env_key_is_strict_under(nm, target))
                 if !hit { k_ef.push(nm) }
                 i = v_inc(i)
             }
@@ -1160,7 +1158,7 @@ impl FloatFactState {
             while i < len(self.bounds) {
                 let nm = self.bounds[i].name
                 let hit = (reset_own && nm == target)
-                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                    || (reset_nested && env_key_is_strict_under(nm, target))
                 if !hit { k_bs.push(self.bounds[i]) }
                 i = v_inc(i)
             }

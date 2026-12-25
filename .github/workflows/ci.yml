@@ -388,7 +388,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 20
     env:
       TAUT_KOVA_JOBS: "4"
     steps:
@@ -1044,6 +1044,9 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/taut-cache"
           echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
       - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
@@ -1150,15 +1153,12 @@ jobs:
           key: taut-cache-v4-macos-metal-stdlib-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/gpu/**/*.taut', 'tests/stdlib/**/*.taut') }}
           restore-keys: |
             taut-cache-v4-macos-metal-stdlib-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Install missing Z3, LLVM & LLD (macOS)
+      - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          missing=()
-          for pkg in z3 llvm lld; do
-            brew list --formula "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            brew install "${missing[@]}"
-          fi
+          brew list --formula z3 >/dev/null 2>&1 || brew install z3
       - name: Run macOS Pure-Taut Runtime & Standalone `tautc` Self-Test
         shell: bash
         env:
@@ -1287,9 +1287,9 @@ jobs:
           python3 editors/gdb_taut.py
 
   ecosystem-apps-and-site-macos:
-    if: github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true' || needs.changes.outputs.apps_and_demo == 'true')
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && needs.metal-and-stdlib-macos.result != 'failure' && needs.metal-and-stdlib-macos.result != 'cancelled' && github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true' || needs.changes.outputs.apps_and_demo == 'true') }}
     name: Ecosystem, Metal/Pure-Taut AI Apps, Polyglot, LSP & Site (macos-latest)
-    needs: [changes]
+    needs: [changes, metal-and-stdlib-macos]
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -1313,15 +1313,12 @@ jobs:
           key: taut-cache-v4-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
           restore-keys: |
             taut-cache-v4-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Install missing Z3, LLVM & LLD (macOS)
+      - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          missing=()
-          for pkg in z3 llvm lld; do
-            brew list --formula "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            brew install "${missing[@]}"
-          fi
+          brew list --formula z3 >/dev/null 2>&1 || brew install z3
       - name: Verify ecosystem packages, industrial Metal/Pure-Taut AI apps, Polyglot, LSP & Site
         shell: bash
         run: |

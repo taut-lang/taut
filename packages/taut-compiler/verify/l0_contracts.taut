@@ -322,16 +322,9 @@ pure fn is_definitely_reflexive_param_type(
             None => false
         }
         TyKind.TyUnknown => {
-            var di = 0
-            while di < len(arena.decls) {
-                let d = arena.decls[di]
-                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == tn.name && d.ret_ty.is_some() {
-                    if len(d.type_params) > 0 {
-                        return false
-                    }
-                    return is_definitely_reflexive_param_type(arena, d.ret_ty, [], types, v_inc(depth))
-                }
-                di = v_inc(di)
+            let target_ty = find_non_generic_type_alias_target(arena, types, tn.name)
+            if target_ty.is_some() {
+                return is_definitely_reflexive_param_type(arena, target_ty, [], types, v_inc(depth))
             }
             false
         }
@@ -519,18 +512,8 @@ impl L0Verifier {
                 match arena_get_expr(arena, en.lhs) {
                     Some(cn) => {
                         if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                            var match_cnt = 0
-                            var matched_idx = -1
-                            var di = 0
-                            while di < len(arena.decls) {
-                                let pd = arena.decls[di]
-                                if pd.kind.tag() == syntax.DeclKind.DkFn.tag() && pd.name == cn.text {
-                                    match_cnt = v_inc(match_cnt)
-                                    matched_idx = di
-                                }
-                                di = v_inc(di)
-                            }
-                            if match_cnt == 1 && matched_idx >= 0 && matched_idx < len(arena.decls) {
+                            let matched_idx = self.find_unique_fn_decl_idx(arena, cn.text)
+                            if matched_idx >= 0 && matched_idx < len(arena.decls) {
                                 let pd = arena.decls[matched_idx]
                                 if pd.is_pure && !attrs_has(pd.attrs, "verify.opaque")
                                     && len(pd.params) == 1 && len(pd.body) == 1 {
