@@ -38,7 +38,9 @@ pub pure fn range_step_iter(start Int, end Int, step NonZero[Int]) RangeIter {
 impl Iterator for RangeIter {
     type Item = Int
 
-    pub pure fn next(inout self) Option[Int] {
+    pub pure fn next(inout self) Option[Int]
+        ensures self.end == old(self.end) && self.step == old(self.step)
+    {
         let v = self.cur
         if self.step > 0 {
             if self.cur >= self.end {
@@ -83,13 +85,15 @@ impl[T] List[T] {
 impl[T] Iterator for ListIter[T] {
     type Item = T
 
-    pub pure fn next(inout self) Option[T] {
+    pub pure fn next(inout self) Option[T]
+        ensures len(self.data) == old(len(self.data))
+        ensures self.idx >= old(self.idx) && self.idx <= old(self.idx) + 1
+    {
         if self.idx >= len(self.data) {
             return None
         }
         let item = self.data[self.idx]
-        let next_idx = clamp_non_neg(self.idx + 1)
-        self.idx = next_idx
+        self.idx = self.idx + 1
         Some(item)
     }
 }
@@ -107,13 +111,18 @@ pub pure fn bytes_iter(data Bytes) BytesIter {
 impl Iterator for BytesIter {
     type Item = Int
 
-    pub pure fn next(inout self) Option[Int] {
+    pub pure fn next(inout self) Option[Int]
+        ensures self.idx >= old(self.idx) && self.idx <= old(self.idx) + 1
+        ensures match result {
+        Some(b) => b >= 0 && b <= 255
+        None => self.idx >= len(self.data)
+    }
+    {
         if self.idx >= self.data.len() {
             return None
         }
-        let b = bytes_get(self.data, self.idx).as(Int)
-        let next_idx = clamp_non_neg(self.idx + 1)
-        self.idx = next_idx
+        let b = (bytes_get(self.data, self.idx).as(Int)) & 255
+        self.idx = self.idx + 1
         Some(b)
     }
 }
@@ -135,14 +144,15 @@ pub pure fn take_iter[I Iterator](inner I, n NonNegative[Int]) TakeIter[I] {
 impl[I Iterator] Iterator for TakeIter[I] {
     type Item = I.Item
 
-    pub pure fn next(inout self) Option[I.Item] {
+    pub pure fn next(inout self) Option[I.Item]
+        ensures self.remaining <= old(self.remaining)
+    {
         if self.remaining == 0 {
             return None
         }
         match self.inner.next() {
             Some(v) => {
-                let next_rem = clamp_non_neg(self.remaining - 1)
-                self.remaining = next_rem
+                self.remaining = self.remaining - 1
                 Some(v)
             }
             None => {
@@ -166,12 +176,15 @@ pub pure fn skip_iter[I Iterator](inner I, n NonNegative[Int]) SkipIter[I] {
 impl[I Iterator] Iterator for SkipIter[I] {
     type Item = I.Item
 
-    pub pure fn next(inout self) Option[I.Item] {
-        while self.to_skip > 0 {
+    pub pure fn next(inout self) Option[I.Item]
+        ensures self.to_skip == 0
+    {
+        while self.to_skip > 0
+            invariant self.to_skip >= 0
+        {
             match self.inner.next() {
                 Some(_) => {
-                    let next_skip = clamp_non_neg(self.to_skip - 1)
-                    self.to_skip = next_skip
+                    self.to_skip = self.to_skip - 1
                 }
                 None => {
                     self.to_skip = 0
@@ -277,16 +290,15 @@ pub pure fn enumerate_iter[I Iterator](inner I) EnumerateIter[I] {
 impl[I Iterator] Iterator for EnumerateIter[I] {
     type Item = (Int, I.Item)
 
-    pub pure fn next(inout self) Option[(Int, I.Item)] {
+    pub pure fn next(inout self) Option[(Int, I.Item)]
+        ensures self.idx >= old(self.idx)
+    {
         match self.inner.next() {
             Some(v) => {
                 let i = self.idx
-                let next_idx = if self.idx < 9223372036854775807 {
-                    clamp_non_neg(self.idx + 1)
-                } else {
-                    self.idx
+                if self.idx < 9223372036854775807 {
+                    self.idx = self.idx + 1
                 }
-                self.idx = next_idx
                 Some((i, v))
             }
             None => None
@@ -323,9 +335,13 @@ pub pure fn iter_collect[I Iterator](inout it I) List[I.Item] {
 }
 
 /// Counts remaining items in `it` without allocating.
-pub pure fn iter_count[I Iterator](inout it I) NonNegative[Int] {
+pub pure fn iter_count[I Iterator](inout it I) NonNegative[Int]
+    ensures result >= 0
+{
     var n = 0
-    while true {
+    while true
+        invariant n >= 0
+    {
         match it.next() {
             Some(_) => {
                 if n < 9223372036854775807 {
@@ -335,7 +351,7 @@ pub pure fn iter_count[I Iterator](inout it I) NonNegative[Int] {
             None => { break }
         }
     }
-    clamp_non_neg(n)
+    n
 }
 
 /// Short-circuiting existential predicate over `it`.

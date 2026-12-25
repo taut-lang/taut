@@ -62,7 +62,12 @@ impl[T] Slice[T] {
     }
 
     /// Bounds-checked element lookup returning `None` if `idx` is outside `0..self.count`.
-    pub pure fn get_opt(self, idx Int) Option[T] {
+    pub pure fn get_opt(self, idx Int) Option[T]
+        ensures match result {
+        Some(_) => idx >= 0 && idx < self.count
+        None => idx < 0 || idx >= self.count
+    }
+    {
         if idx < 0 || idx >= self.count {
             return None
         }
@@ -70,7 +75,12 @@ impl[T] Slice[T] {
     }
 
     /// Returns the first element of the slice, or `None` if empty.
-    pub pure fn first(self) Option[T] {
+    pub pure fn first(self) Option[T]
+        ensures match result {
+        Some(_) => self.count > 0
+        None => self.count == 0
+    }
+    {
         if self.count == 0 {
             return None
         }
@@ -78,7 +88,12 @@ impl[T] Slice[T] {
     }
 
     /// Returns the last element of the slice, or `None` if empty.
-    pub pure fn last(self) Option[T] {
+    pub pure fn last(self) Option[T]
+        ensures match result {
+        Some(_) => self.count > 0
+        None => self.count == 0
+    }
+    {
         if self.count == 0 {
             return None
         }
@@ -125,10 +140,14 @@ impl[T] Slice[T] {
     }
 
     /// Materializes this slice into a new owned `List[T]`.
-    pub pure fn to_list(self) List[T] {
+    pub pure fn to_list(self) List[T]
+        ensures len(result) == self.count
+    {
         var out List[T] = []
         var i = 0
-        while i < self.count {
+        while i < self.count
+            invariant 0 <= i && i <= self.count && len(out) == i
+        {
             out = push(out, self.owner[self.start + i])
             i += 1
         }
@@ -140,7 +159,9 @@ impl[T] Index for Slice[T] {
     type Key = Int
     type Output = T
 
-    pub pure fn index(self, key Int) T {
+    pub pure fn index(self, key Int) T
+        ensures key >= 0 && key < self.count
+    {
         if key < 0 || key >= self.count {
             panic("slice index out of bounds")
         }

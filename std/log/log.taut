@@ -34,7 +34,9 @@ pub record Logger {
 }
 
 impl Logger {
-    pub pure fn new(service Text) Logger {
+    pub pure fn new(service Text) Logger
+        ensures result.min_level == LOG_INFO && !result.use_json
+    {
         Logger {
             service,
             min_level = LOG_INFO,
@@ -42,7 +44,9 @@ impl Logger {
         }
     }
 
-    pub pure fn json(service Text) Logger {
+    pub pure fn json(service Text) Logger
+        ensures result.min_level == LOG_INFO && result.use_json
+    {
         Logger {
             service,
             min_level = LOG_INFO,
@@ -50,11 +54,15 @@ impl Logger {
         }
     }
 
-    pub pure fn with_level(self, level Int) Logger {
-        Logger { ..self, min_level = level }
+    pub pure fn with_level(self, level Int) Logger
+        ensures result.min_level == level && result.use_json == self.use_json
+    {
+        Logger { service = self.service, min_level = level, use_json = self.use_json }
     }
 
-    pub pure fn should_log(self, level Int) Bool {
+    pub pure fn should_log(self, level Int) Bool
+        ensures result == (level >= self.min_level)
+    {
         level >= self.min_level
     }
 
@@ -76,7 +84,9 @@ impl Logger {
             buf_push_str(b, json.escape_string(msg))
             buf_push_str(b, "\"")
             var i = 0
-            while i < nf {
+            while i < nf
+                invariant 0 <= i && i <= nf
+            {
                 let (k, v) = fields[i]
                 buf_push_str(b, ",\"")
                 buf_push_str(b, json.escape_string(k))
@@ -95,7 +105,9 @@ impl Logger {
             buf_push_str(b, ": ")
             buf_push_str(b, msg)
             var i = 0
-            while i < nf {
+            while i < nf
+                invariant 0 <= i && i <= nf
+            {
                 let (k, v) = fields[i]
                 buf_push_str(b, " ")
                 buf_push_str(b, k)

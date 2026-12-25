@@ -10,6 +10,52 @@ record TraitSuperInfo {
     super_name Text
 }
 
+/// Strips any leading module qualifier (`types.Positive` -> `Positive`, `std.core.NonNegative` -> `NonNegative`).
+pure fn strip_mod_qual_name(raw Text) Text {
+    match raw.rfind(".") {
+        Some(dot) => if v_inc(dot) < raw.len() { raw[v_inc(dot)..raw.len()] } else { raw }
+        None => raw
+    }
+}
+
+/// Pure zero-heap scalar/math/SIMD/bytes-query intrinsics inside `std/` (`!io`, `!heap_alloc`).
+pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) Bool {
+    cname.match(
+        "bytes_len" | "bytes_equals" | "bytes_find_byte"
+        | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+        | "saturating_add" | "saturating_sub"
+        | "f64_to_bits" | "f64_from_bits" | "f32_to_bits" | "f32_from_bits" | "float_is_nan"
+        | "str_len" | "clamp_non_neg"
+        | "is_space_byte" | "is_digit_byte" | "is_upper_byte" | "is_lower_byte"
+        | "is_alpha_byte" | "is_alnum_byte" | "is_hex_byte" | "signum_int" | "parse_hex_digit_raw"
+        | "popcnt" | "clz" | "ctz"
+    ) || cname.starts_with("math_") || cname.starts_with("simd_")
+}
+
+/// Pure bounds-checked byte-read intrinsics inside `std/` (`!io`, `!heap_alloc`, `may_trap`).
+pure fn effect_is_pure_std_trap_intrinsic(cname Text) Bool {
+    cname.match(
+        "bytes_get" | "bytes_read_u16_be" | "bytes_read_u16_le"
+        | "bytes_read_u32_be" | "bytes_read_u32_le" | "bytes_read_u64_be" | "bytes_read_u64_le"
+        | "str_byte_at"
+    )
+}
+
+/// Pure heap-allocating value/buffer intrinsics inside `std/` (`!io`, `heap_alloc`).
+pure fn effect_is_pure_std_heap_intrinsic(cname Text) Bool {
+    cname.match(
+        "bytes_new" | "bytes_filled" | "bytes_zeroed" | "bytes_push" | "bytes_set" | "bytes_clear"
+        | "bytes_append" | "bytes_append_range" | "bytes_push_text"
+        | "bytes_push_u16_be" | "bytes_push_u16_le" | "bytes_push_u32_be" | "bytes_push_u32_le"
+        | "bytes_push_u64_be" | "bytes_push_u64_le"
+        | "bytes_write_u16_be" | "bytes_write_u16_le" | "bytes_write_u32_be" | "bytes_write_u32_le"
+        | "bytes_write_u64_be" | "bytes_write_u64_le"
+        | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex"
+        | "str_slice" | "int_to_text" | "float_to_text" | "f32_to_text"
+        | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char"
+    )
+}
+
 /// Zero-heap raw hardware atomic intrinsics & memory barriers (`DEF-240`).
 /// NOTE: `atomic_new` allocates a heap `AtomicInt` box and MUST NEVER be listed here!
 /// OS-blocking futex syscalls (`atomic_wait32`/`atomic_wait64`/`atomic_notify`) are also excluded.

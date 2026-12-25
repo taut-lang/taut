@@ -28,7 +28,9 @@ pure fn _clamp(x Int, lo Int, hi Int) Int
 // =========================================================================
 
 @mem.no_heap
-pub pure fn ring_is_pow2(cap Int) Bool {
+pub pure fn ring_is_pow2(cap Int) Bool
+    ensures !result || cap > 0
+{
     cap > 0 && (cap & (cap - 1)) == 0
 }
 
@@ -235,17 +237,23 @@ pub pure fn q16_from_int(n Int) Int {
 }
 
 @mem.no_heap
-pub pure fn q16_to_int_trunc(x Int) Int {
+pub pure fn q16_to_int_trunc(x Int) Int
+    ensures x < 0 || result >= 0
+    ensures x > 0 || result <= 0
+{
     x / 65536
 }
 
 @mem.no_heap
-pub pure fn q16_mul(a Int, b Int) Int {
-    if a >= -3037000499 && a <= 3037000499 && b >= -3037000499 && b <= 3037000499 {
-        return (a * b) >> 16
-    }
+pub pure fn q16_mul(a Int, b Int) Int
+    ensures a != 0 || result == 0
+    ensures b != 0 || result == 0
+{
     if a == 0 || b == 0 {
         return 0
+    }
+    if a >= -3037000499 && a <= 3037000499 && b >= -3037000499 && b <= 3037000499 {
+        return (a * b) >> 16
     }
     // High/low decomposition for large Q16.16 operands with saturating overflow protection
     let neg = (a < 0) != (b < 0)
@@ -274,7 +282,12 @@ pub pure fn q16_mul(a Int, b Int) Int {
 }
 
 @mem.no_heap
-pub pure fn q16_div(a Int, b NonZero[Int]) Int {
+pub pure fn q16_div(a Int, b NonZero[Int]) Int
+    ensures a != 0 || result == 0
+{
+    if a == 0 {
+        return 0
+    }
     let num = a << 16
     if b == -1 && num == -9223372036854775808 {
         return 9223372036854775807
@@ -287,5 +300,11 @@ pub pure fn q16_clamp(x Int, lo Int, hi Int) Int
     requires lo <= hi
     ensures result >= lo && result <= hi
 {
-    _clamp(x, lo, hi)
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    x
 }

@@ -227,7 +227,9 @@ pub trait Hash {
 }
 
 /// Deterministic 63-bit non-negative FNV-1a hash step (used by `@derive(Hash)`).
-pub pure fn hash_combine(h Int, v Int) NonNegative[Int] {
+pub pure fn hash_combine(h Int, v Int) NonNegative[Int]
+    ensures result >= 0 && result <= 9223372036854775807
+{
     wrapping_mul(h ^ v, 16777619) & 9223372036854775807
 }
 
@@ -282,7 +284,10 @@ pub trait FromIntLit {
 }
 
 /// Deterministic `comptime`-evaluable primality predicate (`D-86`).
-pub pure fn is_prime(n Int) Bool {
+pub pure fn is_prime(n Int) Bool
+    ensures n >= 2 || !result
+    ensures (n != 2 && n != 3) || result
+{
     if n < 2 { return false }
     if n == 2 || n == 3 { return true }
     if n % 2 == 0 || n % 3 == 0 { return false }

@@ -86,12 +86,22 @@ pub pure fn utf8_next_char(s Text, byte_idx Int) Option[(Int, Int)] {
 }
 
 /// Validates that `s` is strictly valid RFC 3629 UTF-8.
-pub pure fn is_valid_utf8(s Text) Bool {
+pub pure fn is_valid_utf8(s Text) Bool
+    ensures len(s) != 0 || result
+{
     let n = len(s)
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         match utf8_next_char(s, i) {
-            Some((_, nxt)) => { i = nxt }
+            Some((_, nxt)) => {
+                if nxt > i && nxt <= n {
+                    i = nxt
+                } else {
+                    return false
+                }
+            }
             None => { return false }
         }
     }
@@ -99,51 +109,89 @@ pub pure fn is_valid_utf8(s Text) Bool {
 }
 
 /// Validates raw `Bytes` as RFC 3629 UTF-8.
-pub pure fn is_valid_utf8_bytes(data Bytes) Bool {
+pub pure fn is_valid_utf8_bytes(data Bytes) Bool
+    ensures len(data) != 0 || result
+{
+    if len(data) == 0 {
+        return true
+    }
     is_valid_utf8(bytes_to_text(data))
 }
 
 /// Returns `true` iff `idx` lies on a valid UTF-8 codepoint boundary (including `0` and `len(s)`).
-pub pure fn utf8_is_char_boundary(s Text, idx Int) Bool {
+pub pure fn utf8_is_char_boundary(s Text, idx Int) Bool
+    ensures !result || (idx >= 0 && idx <= len(s))
+    ensures idx != 0 || result
+    ensures idx != len(s) || result
+{
     let n = len(s)
     if idx < 0 || idx > n {
         return false
     }
-    if idx == 0 || idx == n {
+    if idx == 0 {
+        return true
+    }
+    if idx == n {
         return true
     }
     !is_utf8_cont(byte_at(s, idx))
 }
 
 /// Counts Unicode scalar values in `s`, returning `None` if `s` contains invalid UTF-8.
-pub pure fn utf8_char_count(s Text) Option[types.NonNegative[Int]] {
+pub pure fn utf8_char_count(s Text) Option[types.NonNegative[Int]]
+    ensures match result {
+    Some(c) => c >= 0 && c <= len(s)
+    None => len(s) > 0
+}
+{
     let n = len(s)
     var i = 0
     var count = 0
-    while i < n {
+    while i < n
+        invariant i >= 0 && count >= 0
+    {
         match utf8_next_char(s, i) {
             Some((_, nxt)) => {
-                i = nxt
-                if count < n {
-                    count += 1
+                if nxt > i && nxt <= n {
+                    i = nxt
+                    let next_c = count + 1
+                    if next_c <= n {
+                        count = next_c
+                    }
+                } else {
+                    return None
                 }
             }
             None => { return None }
         }
     }
-    Some(types.clamp_non_neg(count))
+    if count > n {
+        return Some(n)
+    }
+    Some(count)
 }
 
 /// Decodes `s` into all Unicode scalar values (`Int` codepoints), or returns `Err` on invalid UTF-8.
-pub pure fn utf8_chars(s Text) Result[List[Int], Text] {
+pub pure fn utf8_chars(s Text) Result[List[Int], Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => len(s) > 0
+}
+{
     let n = len(s)
     var out List[Int] = []
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         match utf8_next_char(s, i) {
             Some((cp, nxt)) => {
-                out = push(out, cp)
-                i = nxt
+                if nxt > i && nxt <= n {
+                    out = push(out, cp)
+                    i = nxt
+                } else {
+                    return Err("invalid UTF-8 sequence")
+                }
             }
             None => { return Err("invalid UTF-8 sequence") }
         }
@@ -152,7 +200,12 @@ pub pure fn utf8_chars(s Text) Result[List[Int], Text] {
 }
 
 /// Encodes a single Unicode scalar value (`0..=0x10FFFF`, excluding surrogates) into UTF-8 `Text`.
-pub pure fn utf8_encode_char(cp Int) Result[Text, Text] {
+pub pure fn utf8_encode_char(cp Int) Result[Text, Text]
+    ensures match result {
+    Ok(_) => cp >= 0 && cp <= 1114111 && (cp < 55296 || cp > 57343)
+    Err(_) => cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343)
+}
+{
     if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
         return Err("invalid Unicode scalar value")
     }
@@ -176,11 +229,18 @@ pub pure fn utf8_encode_char(cp Int) Result[Text, Text] {
 }
 
 /// Encodes a `List[Int]` of Unicode scalar values into a UTF-8 `Text`.
-pub pure fn utf8_from_chars(cps List[Int]) Result[Text, Text] {
+pub pure fn utf8_from_chars(cps List[Int]) Result[Text, Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => len(cps) > 0
+}
+{
     let n = len(cps)
     let b = buf_new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         let cp = cps[i]
         if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
             buf_finish(b)
@@ -216,7 +276,10 @@ pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative[Int], end_cp typ
     var cp_idx = 0
     var start_byte = n
     var end_byte = n
-    while i < n {
+    while i < n
+        invariant i >= 0 && cp_idx >= 0
+        invariant 0 <= start_byte && start_byte <= n && 0 <= end_byte && end_byte <= n
+    {
         if cp_idx == start_cp {
             start_byte = i
         }
@@ -226,9 +289,14 @@ pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative[Int], end_cp typ
         }
         match utf8_next_char(s, i) {
             Some((_, nxt)) => {
-                i = nxt
-                if cp_idx < n {
-                    cp_idx += 1
+                if nxt > i && nxt <= n {
+                    i = nxt
+                    let next_cp = cp_idx + 1
+                    if next_cp <= n {
+                        cp_idx = next_cp
+                    }
+                } else {
+                    break
                 }
             }
             None => { break }
@@ -263,7 +331,9 @@ pure fn buf_push_utf8_cp(b Int, cp Int) {
 }
 
 /// Maps a Unicode scalar value to its full CaseFolding sequence (Unicode SpecialCasing + C/F rules).
-pub pure fn unicode_case_fold_char(cp Int) List[Int] {
+pub pure fn unicode_case_fold_char(cp Int) List[Int]
+    ensures len(result) >= 1 && len(result) <= 3
+{
     // ASCII A..Z -> a..z
     if cp >= 65 && cp <= 90 {
         return [cp + 32]
@@ -351,20 +421,34 @@ pub pure fn unicode_case_fold_char(cp Int) List[Int] {
 }
 
 /// Returns the Unicode full case-folded form of `s` (handles SpecialCasing like `ß` -> `ss`, `ﬁ` -> `fi`, Greek `ς` -> `σ`).
-pub pure fn utf8_case_fold(s Text) Result[Text, Text] {
+pub pure fn utf8_case_fold(s Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => len(s) > 0
+}
+{
     let n = len(s)
     let b = buf_new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         match utf8_next_char(s, i) {
             Some((cp, nxt)) => {
-                let folded = unicode_case_fold_char(cp)
-                var k = 0
-                while k < len(folded) {
-                    buf_push_utf8_cp(b, folded[k])
-                    k += 1
+                if nxt > i && nxt <= n {
+                    let folded = unicode_case_fold_char(cp)
+                    var k = 0
+                    while k < len(folded)
+                        invariant 0 <= k && k <= len(folded)
+                    {
+                        buf_push_utf8_cp(b, folded[k])
+                        k += 1
+                    }
+                    i = nxt
+                } else {
+                    buf_finish(b)
+                    return Err("invalid UTF-8 in utf8_case_fold")
                 }
-                i = nxt
             }
             None => {
                 buf_finish(b)
@@ -376,7 +460,12 @@ pub pure fn utf8_case_fold(s Text) Result[Text, Text] {
 }
 
 /// Unicode case-insensitive equality using full case folding (`"Straße"` == `"STRASSE"`, `"ΌΣΟΣ"` == `"όσος"`).
-pub pure fn utf8_eq_ignore_case(a Text, b Text) Bool {
+pub pure fn utf8_eq_ignore_case(a Text, b Text) Bool
+    ensures !(len(a) == 0 && len(b) == 0) || result
+{
+    if len(a) == 0 && len(b) == 0 {
+        return true
+    }
     match utf8_case_fold(a) {
         Ok(fa) => {
             match utf8_case_fold(b) {
@@ -389,13 +478,25 @@ pub pure fn utf8_eq_ignore_case(a Text, b Text) Bool {
 }
 
 /// Converts UTF-8 `s` to Unicode uppercase including SpecialCasing (`ß` -> `"SS"`, `ﬁ` -> `"FI"`, Latin-1, Greek, Cyrillic).
-pub pure fn utf8_to_upper(s Text) Result[Text, Text] {
+pub pure fn utf8_to_upper(s Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => len(s) > 0
+}
+{
     let n = len(s)
     let b = buf_new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         match utf8_next_char(s, i) {
             Some((cp, nxt)) => {
+                if nxt <= i || nxt > n {
+                    buf_finish(b)
+                    return Err("invalid UTF-8 in utf8_to_upper")
+                }
+                let next_i = if nxt > i && nxt <= n { nxt } else { n }
                 if cp >= 97 && cp <= 122 {
                     buf_push_utf8_cp(b, cp - 32)
                 } else if cp == 223 {
@@ -420,7 +521,7 @@ pub pure fn utf8_to_upper(s Text) Result[Text, Text] {
                 } else {
                     buf_push_utf8_cp(b, cp)
                 }
-                i = nxt
+                i = next_i
             }
             None => {
                 buf_finish(b)
@@ -506,18 +607,26 @@ pub pure fn utf8_next_grapheme(s Text, byte_idx Int) Option[(Text, Int)] {
         None => { return None }
     }
     let (cp0, next0) = first
+    if next0 <= byte_idx || next0 > n {
+        return None
+    }
     var end_idx = next0
     var prev_cls = uax29_class(cp0)
     var ri_odd = prev_cls == 6
     var in_ext_pict = prev_cls == 14
     var ext_pict_zwj = false
 
-    while end_idx < n {
+    while end_idx < n
+        invariant end_idx > byte_idx && end_idx <= n
+    {
         let nxt_res = match utf8_next_char(s, end_idx) {
             Some(pair) => pair
             None => { break }
         }
         let (cp, after) = nxt_res
+        if after <= end_idx || after > n {
+            break
+        }
         let cls = uax29_class(cp)
 
         // GB3: CR x LF
@@ -574,18 +683,32 @@ pub pure fn utf8_next_grapheme(s Text, byte_idx Int) Option[(Text, Int)] {
 
 /// Splits valid UTF-8 `s` into UAX #29 extended grapheme clusters (combining marks, CRLF,
 /// Hangul jamo, regional indicator flags, and ZWJ emoji sequences).
-pub pure fn utf8_graphemes(s Text) Result[List[Text], Text] {
+pub pure fn utf8_graphemes(s Text) Result[List[Text], Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => len(s) > 0
+}
+{
+    let n = len(s)
+    if n == 0 {
+        return Ok([])
+    }
     if !is_valid_utf8(s) {
         return Err("invalid UTF-8 in utf8_graphemes")
     }
-    let n = len(s)
     var out List[Text] = []
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         match utf8_next_grapheme(s, i) {
             Some((g, nxt)) => {
-                out = push(out, g)
-                i = nxt
+                if nxt > i && nxt <= n {
+                    out = push(out, g)
+                    i = nxt
+                } else {
+                    return Err("invalid UTF-8 in utf8_graphemes")
+                }
             }
             None => { return Err("invalid UTF-8 in utf8_graphemes") }
         }
@@ -594,23 +717,41 @@ pub pure fn utf8_graphemes(s Text) Result[List[Text], Text] {
 }
 
 /// Counts UAX #29 extended grapheme clusters in `s`, returning `None` on invalid UTF-8.
-pub pure fn utf8_grapheme_count(s Text) Option[types.NonNegative[Int]] {
+pub pure fn utf8_grapheme_count(s Text) Option[types.NonNegative[Int]]
+    ensures match result {
+    Some(c) => c >= 0 && c <= len(s)
+    None => len(s) > 0
+}
+{
+    let n = len(s)
+    if n == 0 {
+        return Some(0)
+    }
     if !is_valid_utf8(s) {
         return None
     }
-    let n = len(s)
     var i = 0
     var count = 0
-    while i < n {
+    while i < n
+        invariant i >= 0 && count >= 0
+    {
         match utf8_next_grapheme(s, i) {
             Some((_, nxt)) => {
-                i = nxt
-                if count < n {
-                    count += 1
+                if nxt > i && nxt <= n {
+                    i = nxt
+                    let next_c = count + 1
+                    if next_c <= n {
+                        count = next_c
+                    }
+                } else {
+                    return None
                 }
             }
             None => { return None }
         }
     }
-    Some(types.clamp_non_neg(count))
+    if count > n {
+        return Some(n)
+    }
+    Some(count)
 }

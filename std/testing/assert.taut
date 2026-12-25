@@ -7,59 +7,100 @@ import std.math
 import std.text
 import std.os.io
 
-pub fn assert_true(cond Bool, msg Text) {
+pub fn assert_true(cond Bool, msg Text)
+    ensures cond
+{
     if !cond {
-        io.println("ASSERTION FAILED: " ++ msg)
-        assert false
+        let full = "ASSERTION FAILED: " ++ msg
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
-pub fn assert_false(cond Bool, msg Text) {
+pub fn assert_false(cond Bool, msg Text)
+    ensures !cond
+{
     if cond {
-        io.println("ASSERTION FAILED (expected false): " ++ msg)
-        assert false
+        let full = "ASSERTION FAILED (expected false): " ++ msg
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
 pub fn assert_eq[T ops.Eq](actual T, expected T, label Text) {
     if !(actual == expected) {
-        io.println("ASSERT_EQ FAILED: " ++ label)
-        assert false
+        let full = "ASSERT_EQ FAILED: " ++ label
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
 pub fn assert_ne[T ops.Eq](actual T, unexpected T, label Text) {
     if actual == unexpected {
-        io.println("ASSERT_NE FAILED: " ++ label)
-        assert false
+        let full = "ASSERT_NE FAILED: " ++ label
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
-pub fn assert_eq_int(actual Int, expected Int, label Text) {
+pub fn assert_eq_int(actual Int, expected Int, label Text)
+    ensures actual == expected
+{
     if actual != expected {
-        io.println("ASSERT_EQ_INT FAILED [" ++ label ++ "]: actual=" ++ text.from_int(actual) ++ ", expected=" ++ text.from_int(expected))
-        assert false
+        let full = "ASSERT_EQ_INT FAILED [" ++ label ++ "]: actual=" ++ text.from_int(actual) ++ ", expected=" ++ text.from_int(expected)
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
-pub fn assert_eq_text(actual Text, expected Text, label Text) {
+pub fn assert_eq_text(actual Text, expected Text, label Text)
+    ensures len(actual) == len(expected)
+{
+    if len(actual) != len(expected) {
+        let full = "ASSERT_EQ_TEXT FAILED [" ++ label ++ "]: actual=`" ++ actual ++ "`, expected=`" ++ expected ++ "`"
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
+    }
     if actual != expected {
-        io.println("ASSERT_EQ_TEXT FAILED [" ++ label ++ "]: actual=`" ++ actual ++ "`, expected=`" ++ expected ++ "`")
-        assert false
+        let full = "ASSERT_EQ_TEXT FAILED [" ++ label ++ "]: actual=`" ++ actual ++ "`, expected=`" ++ expected ++ "`"
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
-pub fn assert_approx_eq(actual Float, expected Float, eps Float, label Text) {
+pub fn assert_approx_eq(actual Float, expected Float, eps Float, label Text)
+    ensures is_finite(eps)
+{
+    if !is_finite(eps) {
+        let full = "ASSERT_APPROX_EQ FAILED [" ++ label ++ "]: non-finite eps"
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
+    }
     if !math.approx_eq(actual, expected, eps) {
-        io.println("ASSERT_APPROX_EQ FAILED [" ++ label ++ "]: actual=" ++ Text.from_float(actual) ++ ", expected=" ++ Text.from_float(expected))
-        assert false
+        let full = "ASSERT_APPROX_EQ FAILED [" ++ label ++ "]: actual=" ++ Text.from_float(actual) ++ ", expected=" ++ Text.from_float(expected)
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
 pub fn assert_some[T](opt Option[T], label Text) {
-    if opt.is_none() {
-        io.println("ASSERT_SOME FAILED (got None): " ++ label)
-        assert false
+    match opt {
+        Some(_) => {}
+        None => {
+            let full = "ASSERT_SOME FAILED (got None): " ++ label
+            io.println(full)
+            // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+            panic(full)
+        }
     }
 }
 
@@ -67,28 +108,42 @@ pub fn assert_some_eq[T ops.Eq](opt Option[T], expected T, label Text) {
     match opt {
         Some(v) => {
             if !(v == expected) {
-                io.println("ASSERT_SOME_EQ FAILED (value mismatch): " ++ label)
-                assert false
+                let full = "ASSERT_SOME_EQ FAILED (value mismatch): " ++ label
+                io.println(full)
+                // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+                panic(full)
             }
         }
         None => {
-            io.println("ASSERT_SOME_EQ FAILED (got None): " ++ label)
-            assert false
+            let full = "ASSERT_SOME_EQ FAILED (got None): " ++ label
+            io.println(full)
+            // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+            panic(full)
         }
     }
 }
 
 pub fn assert_none[T](opt Option[T], label Text) {
-    if opt.is_some() {
-        io.println("ASSERT_NONE FAILED (got Some): " ++ label)
-        assert false
+    match opt {
+        Some(_) => {
+            let full = "ASSERT_NONE FAILED (got Some): " ++ label
+            io.println(full)
+            // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+            panic(full)
+        }
+        None => {}
     }
 }
 
 pub fn assert_ok[T, E](res Result[T, E], label Text) {
-    if res.is_err() {
-        io.println("ASSERT_OK FAILED (got Err): " ++ label)
-        assert false
+    match res {
+        Ok(_) => {}
+        Err(_) => {
+            let full = "ASSERT_OK FAILED (got Err): " ++ label
+            io.println(full)
+            // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+            panic(full)
+        }
     }
 }
 
@@ -96,43 +151,72 @@ pub fn assert_ok_eq[T ops.Eq, E](res Result[T, E], expected T, label Text) {
     match res {
         Ok(v) => {
             if !(v == expected) {
-                io.println("ASSERT_OK_EQ FAILED (value mismatch): " ++ label)
-                assert false
+                let full = "ASSERT_OK_EQ FAILED (value mismatch): " ++ label
+                io.println(full)
+                // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+                panic(full)
             }
         }
         Err(_) => {
-            io.println("ASSERT_OK_EQ FAILED (got Err): " ++ label)
-            assert false
+            let full = "ASSERT_OK_EQ FAILED (got Err): " ++ label
+            io.println(full)
+            // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+            panic(full)
         }
     }
 }
 
 pub fn assert_err[T, E](res Result[T, E], label Text) {
-    if res.is_ok() {
-        io.println("ASSERT_ERR FAILED (got Ok): " ++ label)
-        assert false
+    match res {
+        Ok(_) => {
+            let full = "ASSERT_ERR FAILED (got Ok): " ++ label
+            io.println(full)
+            // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+            panic(full)
+        }
+        Err(_) => {}
     }
 }
 
-pub fn assert_contains_text(haystack Text, needle Text, label Text) {
+pub fn assert_contains_text(haystack Text, needle Text, label Text)
+    ensures len(needle) <= len(haystack)
+{
+    let nh = len(haystack)
+    let nn = len(needle)
+    if nn > nh {
+        let full = "ASSERT_CONTAINS FAILED [" ++ label ++ "]: `" ++ needle ++ "` not in `" ++ haystack ++ "`"
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
+    }
     if !haystack.contains(needle) {
-        io.println("ASSERT_CONTAINS FAILED [" ++ label ++ "]: `" ++ needle ++ "` not in `" ++ haystack ++ "`")
-        assert false
+        let full = "ASSERT_CONTAINS FAILED [" ++ label ++ "]: `" ++ needle ++ "` not in `" ++ haystack ++ "`"
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
 }
 
-pub fn assert_list_eq[T ops.Eq](actual List[T], expected List[T], label Text) {
+pub fn assert_list_eq[T ops.Eq](actual List[T], expected List[T], label Text)
+    ensures len(actual) == len(expected)
+{
     let na = len(actual)
     let ne = len(expected)
     if na != ne {
-        io.println("ASSERT_LIST_EQ FAILED [" ++ label ++ "]: len actual=" ++ text.from_int(na) ++ ", expected=" ++ text.from_int(ne))
-        assert false
+        let full = "ASSERT_LIST_EQ FAILED [" ++ label ++ "]: len actual=" ++ text.from_int(na) ++ ", expected=" ++ text.from_int(ne)
+        io.println(full)
+        // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+        panic(full)
     }
     var i = 0
-    while i < na {
+    while i < na
+        invariant 0 <= i && i <= na && len(actual) == len(expected)
+    {
         if !(actual[i] == expected[i]) {
-            io.println("ASSERT_LIST_EQ FAILED [" ++ label ++ "] at index " ++ text.from_int(i))
-            assert false
+            let full = "ASSERT_LIST_EQ FAILED [" ++ label ++ "] at index " ++ text.from_int(i)
+            io.println(full)
+            // @allow(panic: std.testing assertion helper aborts failing test with diagnostic)
+            panic(full)
         }
         i += 1
     }

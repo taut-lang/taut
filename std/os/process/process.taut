@@ -7,7 +7,9 @@ pub record ExecOutput {
 }
 
 impl ExecOutput {
-    pub pure fn is_ok(self) Bool {
+    pub pure fn is_ok(self) Bool
+        ensures result == (self.exit_code == 0)
+    {
         self.exit_code == 0
     }
 }
@@ -20,7 +22,9 @@ pub record CommandOutput {
 }
 
 impl CommandOutput {
-    pub pure fn is_ok(self) Bool {
+    pub pure fn is_ok(self) Bool
+        ensures result == (self.exit_code == 0)
+    {
         self.exit_code == 0
     }
 }
@@ -34,11 +38,15 @@ pub record Process {
 }
 
 impl Process {
-    pub pure fn from_pid(pid ProcessId) Process {
+    pub pure fn from_pid(pid ProcessId) Process
+        ensures result.pid.raw() == pid.raw()
+    {
         Process { pid = pid }
     }
 
-    pub pure fn id(self) ProcessId {
+    pub pure fn id(self) ProcessId
+        ensures result.raw() == self.pid.raw()
+    {
         self.pid
     }
     pub fn exec(cmd Text) ExecOutput {
@@ -72,7 +80,12 @@ pub record ShutdownSignals {
 impl ShutdownSignals {
     /// Installs async-signal-safe OS handlers for `SIGINT` and `SIGTERM` (POSIX) or
     /// console control events (Windows).
-    pub fn install() Result[ShutdownSignals, Text] {
+    pub fn install() Result[ShutdownSignals, Text]
+        ensures match result {
+        Ok(s) => s.installed
+        Err(_) => true
+    }
+    {
         if sys_install_shutdown_signals() {
             Ok(ShutdownSignals { installed = true })
         } else {
@@ -80,7 +93,9 @@ impl ShutdownSignals {
         }
     }
 
-    pub pure fn is_installed(self) Bool {
+    pub pure fn is_installed(self) Bool
+        ensures result == self.installed
+    {
         self.installed
     }
 

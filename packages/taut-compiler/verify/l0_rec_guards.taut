@@ -594,23 +594,24 @@ impl TypeTable {
                     let err_t = if len(tn.args) >= 2 { self.resolve_ast_type_d(arena, tn.args[1], nd) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyResult, "Result", ok_t, err_t)
                 }
-                if tn.name.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
+                let bnm = strip_mod_qual_name(tn.name)
+                if bnm.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
                     let inner_id = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
                     let inner_ty = self.get(inner_id)
                     let base_kind = if inner_ty.kind.tag() != TyKind.TyUnknown.tag() {
                         inner_ty.kind
-                    } else if tn.name == "Finite" || tn.name == "UnitInterval" {
+                    } else if bnm == "Finite" || bnm == "UnitInterval" {
                         TyKind.TyFloat
                     } else {
                         TyKind.TyInt
                     }
-                    let has_b = tn.name == "NonNegative" || tn.name == "Positive"
-                    let blo = if tn.name == "Positive" { 1 } else { 0 }
+                    let has_b = bnm == "NonNegative" || bnm == "Positive"
+                    let blo = if bnm == "Positive" { 1 } else { 0 }
                     let new_tid = SemTypeId.from(len(self.types))
                     self.types.push(Ty {
                             id = new_tid
                             kind = base_kind
-                            name = tn.name
+                            name = bnm
                             elem = inner_id
                             extra = SemTypeId.from(0)
                             has_ref = has_b

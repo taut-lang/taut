@@ -4,8 +4,11 @@
 import std.core as types
 import std.text
 
-pub pure fn is_safe_rel_path(path Text) Bool {
-    if path.is_empty() {
+pub pure fn is_safe_rel_path(path Text) Bool
+    ensures len(path) != 0 || !result
+{
+    let n = len(path)
+    if n == 0 {
         return false
     }
     if path.starts_with("/") {
@@ -20,12 +23,19 @@ pub pure fn is_safe_rel_path(path Text) Bool {
 pub alias SafeRelPath = Text where is_safe_rel_path(self)
 
 impl SafeRelPath {
-    pub pure fn is_valid(raw Text) Bool {
+    pub pure fn is_valid(raw Text) Bool
+        ensures len(raw) != 0 || !result
+    {
+        if len(raw) == 0 {
+            return false
+        }
         is_safe_rel_path(raw)
     }
 
-    pub pure fn parse(raw Text) Result[SafeRelPath, Text] {
-        if !is_safe_rel_path(raw) {
+    pub pure fn parse(raw Text) Result[SafeRelPath, Text]
+        ensures match result { Ok(_) => len(raw) > 0, Err(_) => true }
+    {
+        if len(raw) == 0 || !is_safe_rel_path(raw) {
             return Err("unsafe or empty relative path `" ++ raw ++ "`")
         }
         Ok(raw)
@@ -37,18 +47,31 @@ pub record Path {
 }
 
 impl Path {
-    pub pure fn is_absolute(p Text) Bool {
+    pub pure fn is_absolute(p Text) Bool
+        ensures len(p) != 0 || !result
+    {
+        if len(p) == 0 {
+            return false
+        }
         p.starts_with("/")
     }
 
-    pub pure fn join(base Text, rel Text) Text {
-        if rel.is_empty() || rel == "." {
+    pub pure fn join(base Text, rel Text) Text
+        ensures len(rel) != 0 || len(result) == len(base)
+        ensures len(base) != 0 || len(result) == len(rel)
+    {
+        let rn = len(rel)
+        let bn = len(base)
+        if rn == 0 {
+            return base
+        }
+        if bn == 0 {
+            return rel
+        }
+        if rel == "." {
             return base
         }
         if rel.starts_with("/") {
-            return rel
-        }
-        if base.is_empty() {
             return rel
         }
         if base.ends_with("/") {
@@ -58,13 +81,17 @@ impl Path {
     }
 
     /// Returns the directory parent of `p` (`"/a/b.txt" -> "/a"`, `"/" -> "/"`, `"file" -> ""`).
-    pub pure fn parent(p Text) Text {
+    pub pure fn parent(p Text) Text
+        ensures len(p) != 0 || len(result) == 0
+    {
         var end = len(p)
-        while end > 1 && byte_at(p, end - 1) == b'/' {
-            end -= 1
-        }
         if end == 0 {
-            return ""
+            return p
+        }
+        while end > 1 && byte_at(p, end - 1) == b'/'
+            invariant 1 <= end && end <= len(p)
+        {
+            end -= 1
         }
         let trimmed = p[..end]
         if trimmed == "/" {
@@ -83,13 +110,17 @@ impl Path {
     }
 
     /// Returns the final path component (`"/a/b.txt" -> "b.txt"`, `"/" -> ""`).
-    pub pure fn file_name(p Text) Text {
+    pub pure fn file_name(p Text) Text
+        ensures len(p) != 0 || len(result) == 0
+    {
         var end = len(p)
-        while end > 1 && byte_at(p, end - 1) == b'/' {
-            end -= 1
-        }
         if end == 0 {
-            return ""
+            return p
+        }
+        while end > 1 && byte_at(p, end - 1) == b'/'
+            invariant 1 <= end && end <= len(p)
+        {
+            end -= 1
         }
         let trimmed = p[..end]
         if trimmed == "/" {
@@ -104,7 +135,12 @@ impl Path {
     }
 
     /// Returns the extension without leading dot (`"a/b.tar.gz" -> Some("gz")`, `".env" -> None`).
-    pub pure fn extension(p Text) Option[Text] {
+    pub pure fn extension(p Text) Option[Text]
+        ensures match result { Some(_) => len(p) > 0, None => true }
+    {
+        if len(p) == 0 {
+            return None
+        }
         let name = Path.file_name(p)
         let n = len(name)
         match name.rfind(".") {
@@ -120,7 +156,12 @@ impl Path {
     }
 
     /// Returns the file name without its final extension (`"a/b.txt" -> "b"`, `".env" -> ".env"`).
-    pub pure fn file_stem(p Text) Text {
+    pub pure fn file_stem(p Text) Text
+        ensures len(p) != 0 || len(result) == 0
+    {
+        if len(p) == 0 {
+            return p
+        }
         let name = Path.file_name(p)
         match name.rfind(".") {
             None => name
@@ -135,7 +176,12 @@ impl Path {
     }
 
     /// Replaces (or appends) the file extension (`Path.with_extension("a/b.taut", "ll") == "a/b.ll"`).
-    pub pure fn with_extension(p Text, ext Text) Text {
+    pub pure fn with_extension(p Text, ext Text) Text
+        ensures len(p) != 0 || len(result) == 0
+    {
+        if len(p) == 0 {
+            return p
+        }
         let dir = Path.parent(p)
         let stem = Path.file_stem(p)
         if stem.is_empty() {
@@ -150,7 +196,12 @@ impl Path {
     }
 
     /// Lexical POSIX normalization (collapses `.`, `..`, and redundant `/`).
-    pub pure fn normalize(p Text) Text {
+    pub pure fn normalize(p Text) Text
+        ensures len(p) != 1 || len(result) == 1
+    {
+        if len(p) == 1 {
+            return p
+        }
         if p.is_empty() {
             return "."
         }
@@ -159,7 +210,9 @@ impl Path {
         var stk List[Text] = []
         let n = len(parts)
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             let seg = parts[i]
             if seg == "" || seg == "." {
                 // skip
@@ -177,13 +230,17 @@ impl Path {
         }
         let joined = text.join_text(stk, "/")
         if abs {
-            if joined.is_empty() { "/" } else { "/" ++ joined }
+            if len(joined) == 0 { "/" } else { "/" ++ joined }
         } else {
-            if joined.is_empty() { "." } else { joined }
+            if len(joined) == 0 { "." } else { joined }
         }
     }
 
+    pure fn shell_escape_body(s Text) Text {
+        s.replace_all("'", "'\\''")
+    }
+
     pub pure fn shell_quote(s Text) Text {
-        "'" ++ s.replace_all("'", "'\\''") ++ "'"
+        "'" ++ Path.shell_escape_body(s) ++ "'"
     }
 }

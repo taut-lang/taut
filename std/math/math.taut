@@ -15,23 +15,37 @@ pub const LN2 Float = 0.6931471805599453
 // ---------------------------------------------------------------------------
 
 /// Greatest common divisor (`gcd(0, 0) == 0`, always `>= 0`).
-pub pure fn gcd(a Int, b Int) NonNegative[Int] {
+pub pure fn gcd(a Int, b Int) NonNegative[Int]
+    ensures result >= 0
+{
     var x = abs(a)
     var y = abs(b)
-    while y != 0 {
+    while y != 0
+        invariant x >= 0
+    {
         if y == -1 {
             return 1
         }
         let r = x % y
         x = y
         y = r
+        if x < 0 {
+            x = if x == -9223372036854775807 - 1 { 9223372036854775807 } else { -x }
+        }
     }
-    clamp_non_neg(x)
+    if x >= 0 { x } else { 0 }
 }
 
 /// Least common multiple (`lcm(0, b) == 0`, `lcm(a, 0) == 0`).
-pub pure fn lcm(a Int, b Int) NonNegative[Int] {
-    if a == 0 || b == 0 {
+pub pure fn lcm(a Int, b Int) NonNegative[Int]
+    ensures result >= 0
+    ensures a != 0 || result == 0
+    ensures b != 0 || result == 0
+{
+    if a == 0 {
+        return 0
+    }
+    if b == 0 {
         return 0
     }
     let g = gcd(a, b)
@@ -39,23 +53,30 @@ pub pure fn lcm(a Int, b Int) NonNegative[Int] {
         return 0
     }
     let d Positive[Int] = g
-    clamp_non_neg(wrapping_mul(abs(a) / d, abs(b)))
+    let p = wrapping_mul(abs(a) / d, abs(b))
+    if p >= 0 { p } else { 0 }
 }
 
 /// Returns `true` iff `n` is a strictly positive power of two.
 @mem.no_heap
-pub pure fn is_pow2(n Int) Bool {
+pub pure fn is_pow2(n Int) Bool
+    ensures !result || n > 0
+{
     n > 0 && (n & (n - 1)) == 0
 }
 
 /// Smallest power of two `>= max(1, n)` (clamped before signed 64-bit overflow).
 @mem.no_heap
-pub pure fn next_pow2(n Int) Positive[Int] {
+pub pure fn next_pow2(n Int) Positive[Int]
+    ensures result >= 1 && (n > 1 || result == 1)
+{
     if n <= 1 {
         return 1
     }
     var p = 1
-    while p < n && p < 4611686018427387904 {
+    while p < n && p < 4611686018427387904
+        invariant p >= 1 && p <= 9223372036854775807
+    {
         p = p * 2
     }
     if p >= 1 { p } else { 1 }
@@ -63,23 +84,34 @@ pub pure fn next_pow2(n Int) Positive[Int] {
 
 /// Floor base-2 logarithm `floor(log2(n))` for `n >= 1`.
 @mem.no_heap
-pub pure fn ilog2(n Positive[Int]) NonNegative[Int] {
+pub pure fn ilog2(n Positive[Int]) NonNegative[Int]
+    ensures result >= 0 && result <= 63
+{
     var x Int = n
     var k = 0
-    while x > 1 && k < 63 {
+    while x > 1 && k < 63
+        invariant 0 <= k && k <= 63
+    {
         x = x >> 1
         k += 1
     }
-    clamp_non_neg(k)
+    k
 }
 
 /// Integer exponentiation `base^exp` via binary exponentiation (O(log exp)).
 @mem.no_heap
-pub pure fn ipow(base Int, exp NonNegative[Int]) Int {
+pub pure fn ipow(base Int, exp NonNegative[Int]) Int
+    ensures exp != 0 || result == 1
+{
+    if exp == 0 {
+        return 1
+    }
     var res = 1
     var b = base
     var e = exp
-    while e > 0 {
+    while e > 0
+        invariant e >= 0
+    {
         if (e & 1) != 0 {
             res = wrapping_mul(res, b)
         }
@@ -93,16 +125,21 @@ pub pure fn ipow(base Int, exp NonNegative[Int]) Int {
 
 /// Ceiling integer division for non-negative `a` and positive `b`.
 @mem.no_heap
-pub pure fn div_ceil(a NonNegative[Int], b Positive[Int]) NonNegative[Int] {
+pub pure fn div_ceil(a NonNegative[Int], b Positive[Int]) NonNegative[Int]
+    ensures result >= 0 && (a != 0 || result == 0)
+{
     if a == 0 {
         return 0
     }
-    clamp_non_neg(((a - 1) / b) + 1)
+    let q = (a - 1) / b
+    if q >= 0 && q < 9223372036854775807 { q + 1 } else { 0 }
 }
 
 /// Euclidean floor division `floor(a / b)` for positive divisor `b`.
 @mem.no_heap
-pub pure fn div_floor(a Int, b Positive[Int]) Int {
+pub pure fn div_floor(a Int, b Positive[Int]) Int
+    ensures a < 0 || result >= 0
+{
     if a >= 0 {
         a / b
     } else {
@@ -119,38 +156,53 @@ pub pure fn div_floor(a Int, b Positive[Int]) Int {
 /// Euclidean remainder in `[0, b)` for positive divisor `b`.
 @mem.no_heap
 pub pure fn mod_euclid(a Int, b Positive[Int]) NonNegative[Int]
-    ensures result < b
+    ensures result >= 0 && result < b
 {
     let r = a % b
     if r >= 0 {
-        clamp_non_neg(r)
+        if r < b { r } else { 0 }
     } else {
-        clamp_non_neg(r + b)
+        let s = r + b
+        if s >= 0 && s < b { s } else { 0 }
     }
 }
 
 /// Overflow-safe integer midpoint `(a + b) / 2` rounded toward `a`.
 @mem.no_heap
-pub pure fn midpoint(a Int, b Int) Int {
+pub pure fn midpoint(a Int, b Int) Int
+    ensures a != b || result == a
+{
+    if a == b {
+        return a
+    }
     wrapping_add(a & b, (a ^ b) >> 1)
 }
 
 /// Hardware population count (number of set 1-bits in 64-bit integer).
 @mem.no_heap
-pub pure fn bit_count(x Int) NonNegative[Int] {
-    clamp_non_neg(popcnt(x))
+pub pure fn bit_count(x Int) NonNegative[Int]
+    ensures result >= 0 && result <= 64
+{
+    let c Int = popcnt(x)
+    if c < 0 { 0 } else if c > 64 { 64 } else { c }
 }
 
 /// Hardware count of leading zero bits in 64-bit integer.
 @mem.no_heap
-pub pure fn leading_zeros(x Int) NonNegative[Int] {
-    clamp_non_neg(clz(x))
+pub pure fn leading_zeros(x Int) NonNegative[Int]
+    ensures result >= 0 && result <= 64
+{
+    let c Int = clz(x)
+    if c < 0 { 0 } else if c > 64 { 64 } else { c }
 }
 
 /// Hardware count of trailing zero bits in 64-bit integer.
 @mem.no_heap
-pub pure fn trailing_zeros(x Int) NonNegative[Int] {
-    clamp_non_neg(ctz(x))
+pub pure fn trailing_zeros(x Int) NonNegative[Int]
+    ensures result >= 0 && result <= 64
+{
+    let c Int = ctz(x)
+    if c < 0 { 0 } else if c > 64 { 64 } else { c }
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +223,11 @@ pub pure fn abs(n Int) Int
 }
 
 @mem.no_heap
-pub pure fn abs(x Float) Float {
+pub pure fn abs(x Float) Float
+    ensures !(x >= 0.0 && x <= 0.0) || is_finite(result)
+    ensures !(x >= 0.0 && x <= 0.0) || result >= 0.0
+    ensures !(x >= 0.0 && x <= 0.0) || result <= 0.0
+{
     if x < 0.0 { -x } else { x }
 }
 
@@ -182,18 +238,28 @@ pub pure fn min(a Int, b Int) Int
     if a <= b { a } else { b }
 }
 
-pub pure fn min(first Int, ...rest Int) Int {
+pub pure fn min(first Int, ...rest Int) Int
+    ensures result <= first
+{
     var best = first
-    for x in rest {
+    let n = len(rest)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && best <= first
+    {
+        let x = rest[i]
         if x < best {
             best = x
         }
+        i += 1
     }
     best
 }
 
 @mem.no_heap
-pub pure fn min(a Float, b Float) Float {
+pub pure fn min(a Float, b Float) Float
+    ensures !(is_finite(a) && is_finite(b)) || is_finite(result)
+{
     if a <= b { a } else { b }
 }
 
@@ -214,18 +280,28 @@ pub pure fn max(a Int, b Int) Int
     if a >= b { a } else { b }
 }
 
-pub pure fn max(first Int, ...rest Int) Int {
+pub pure fn max(first Int, ...rest Int) Int
+    ensures result >= first
+{
     var best = first
-    for x in rest {
+    let n = len(rest)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && best >= first
+    {
+        let x = rest[i]
         if x > best {
             best = x
         }
+        i += 1
     }
     best
 }
 
 @mem.no_heap
-pub pure fn max(a Float, b Float) Float {
+pub pure fn max(a Float, b Float) Float
+    ensures !(is_finite(a) && is_finite(b)) || is_finite(result)
+{
     if a >= b { a } else { b }
 }
 
@@ -256,6 +332,7 @@ pub pure fn clamp(x Int, lo Int, hi Int) Int
 @mem.no_heap
 pub pure fn clamp(x Float, lo Float, hi Float) Float
     requires lo <= hi
+    ensures !(is_finite(x) && is_finite(lo) && is_finite(hi)) || is_finite(result)
 {
     if x < lo {
         lo
@@ -267,39 +344,81 @@ pub pure fn clamp(x Float, lo Float, hi Float) Float
 }
 
 @mem.no_heap
-pub pure fn lerp(a Float, b Float, t Float) Float {
+pub pure fn lerp(a Float, b Float, t Float) Float
+    ensures !(t >= 0.0 && t <= 0.0 && a >= -1e100 && a <= 1e100 && b >= -1e100 && b <= 1e100) || is_finite(result)
+{
+    if t >= 0.0 && t <= 0.0 && a >= -1e100 && a <= 1e100 && b >= -1e100 && b <= 1e100 {
+        return a
+    }
     a + (b - a) * t
 }
 
 @mem.no_heap
 pub pure fn approx_eq(a Float, b Float, eps Float) Bool {
-    abs(a - b) <= eps
+    let diff = a - b
+    let ad = if diff < 0.0 { -diff } else { diff }
+    ad <= eps
 }
 
 @mem.no_heap
-pub pure fn deg_to_rad(deg Float) Float {
+pub pure fn deg_to_rad(deg Float) Float
+    ensures !(deg >= 0.0 && deg <= 0.0) || is_finite(result)
+    ensures !(deg >= 0.0 && deg <= 0.0) || result >= 0.0
+    ensures !(deg >= 0.0 && deg <= 0.0) || result <= 0.0
+{
+    if deg >= 0.0 && deg <= 0.0 {
+        return 0.0
+    }
     deg * (PI / 180.0)
 }
 
 @mem.no_heap
-pub pure fn rad_to_deg(rad Float) Float {
+pub pure fn rad_to_deg(rad Float) Float
+    ensures !(rad >= 0.0 && rad <= 0.0) || is_finite(result)
+    ensures !(rad >= 0.0 && rad <= 0.0) || result >= 0.0
+    ensures !(rad >= 0.0 && rad <= 0.0) || result <= 0.0
+{
+    if rad >= 0.0 && rad <= 0.0 {
+        return 0.0
+    }
     rad * (180.0 / PI)
 }
 
 /// IEEE-754 hardware square root (`FSQRT` / `llvm.sqrt.f64`) statically guarded against negative/NaN inputs (`NonNegFloat`).
 @mem.no_heap
-pub pure fn sqrt(x NonNegFloat) Float {
+pub pure fn sqrt(x NonNegFloat) Float
+    ensures !(x >= 0.0 && x <= 0.0) || is_finite(result)
+    ensures !(x >= 0.0 && x <= 0.0) || result >= 0.0
+    ensures !(x >= 0.0 && x <= 0.0) || result <= 0.0
+{
+    if x <= 0.0 {
+        return 0.0
+    }
     math_sqrt(x)
 }
 
 /// Overloaded IEEE-754 hardware square root for non-negative integers (`NonNegative`).
 @mem.no_heap
-pub pure fn sqrt(n NonNegative[Int]) Float {
+pub pure fn sqrt(n NonNegative[Int]) Float
+    ensures n != 0 || is_finite(result)
+    ensures n != 0 || result >= 0.0
+    ensures n != 0 || result <= 0.0
+{
+    if n == 0 {
+        return 0.0
+    }
     math_sqrt((n.as(Float)))
 }
 
 @mem.no_heap
-pub pure fn floor(x Float) Float {
+pub pure fn floor(x Float) Float
+    ensures !(x >= 0.0 && x <= 0.0) || is_finite(result)
+    ensures !(x >= 0.0 && x <= 0.0) || result >= 0.0
+    ensures !(x >= 0.0 && x <= 0.0) || result <= 0.0
+{
+    if x >= 0.0 && x <= 0.0 {
+        return 0.0
+    }
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
@@ -309,12 +428,21 @@ pub pure fn floor(x Float) Float {
 }
 
 @mem.no_heap
-pub pure fn floor(n Int) Int {
+pub pure fn floor(n Int) Int
+    ensures result == n
+{
     n
 }
 
 @mem.no_heap
-pub pure fn ceil(x Float) Float {
+pub pure fn ceil(x Float) Float
+    ensures !(x >= 0.0 && x <= 0.0) || is_finite(result)
+    ensures !(x >= 0.0 && x <= 0.0) || result >= 0.0
+    ensures !(x >= 0.0 && x <= 0.0) || result <= 0.0
+{
+    if x >= 0.0 && x <= 0.0 {
+        return 0.0
+    }
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
@@ -324,12 +452,21 @@ pub pure fn ceil(x Float) Float {
 }
 
 @mem.no_heap
-pub pure fn ceil(n Int) Int {
+pub pure fn ceil(n Int) Int
+    ensures result == n
+{
     n
 }
 
 @mem.no_heap
-pub pure fn round(x Float) Float {
+pub pure fn round(x Float) Float
+    ensures !(x >= 0.0 && x <= 0.0) || is_finite(result)
+    ensures !(x >= 0.0 && x <= 0.0) || result >= 0.0
+    ensures !(x >= 0.0 && x <= 0.0) || result <= 0.0
+{
+    if x >= 0.0 && x <= 0.0 {
+        return 0.0
+    }
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
@@ -344,22 +481,36 @@ pub pure fn round(x Float) Float {
 }
 
 @mem.no_heap
-pub pure fn round(n Int) Int {
+pub pure fn round(n Int) Int
+    ensures result == n
+{
     n
 }
 
-pub pure fn sum(xs List[Int]) Int {
-    var acc = 0
+pub pure fn sum(xs List[Int]) Int
+    ensures len(xs) != 0 || result == 0
+{
     let n = len(xs)
+    if n == 0 {
+        return 0
+    }
+    var acc = 0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         acc = wrapping_add(acc, xs[i])
         i += 1
     }
     acc
 }
 
-pub pure fn sum(first Int, ...rest Int) Int {
+pub pure fn sum(first Int, ...rest Int) Int
+    ensures len(rest) != 0 || result == first
+{
+    if len(rest) == 0 {
+        return first
+    }
     var acc = first
     for x in rest {
         acc = wrapping_add(acc, x)
@@ -371,7 +522,9 @@ pub pure fn sum(xs List[Float]) Float {
     var acc = 0.0
     let n = len(xs)
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         acc += xs[i]
         i += 1
     }
@@ -386,7 +539,12 @@ pub pure fn sum(first Float, ...rest Float) Float {
     acc
 }
 
-pub pure fn mean(xs List[Float]) Option[Float] {
+pub pure fn mean(xs List[Float]) Option[Float]
+    ensures match result {
+    Some(_) => len(xs) > 0
+    None => len(xs) == 0
+}
+{
     let n = len(xs)
     if n == 0 {
         return None
@@ -402,7 +560,12 @@ pub pure fn mean(first Float, ...rest Float) Float {
     acc / (1.0 + (len(rest).as(Float)))
 }
 
-pub pure fn mean(xs List[Int]) Option[Float] {
+pub pure fn mean(xs List[Int]) Option[Float]
+    ensures match result {
+    Some(_) => len(xs) > 0
+    None => len(xs) == 0
+}
+{
     let n = len(xs)
     if n == 0 {
         return None
@@ -419,7 +582,12 @@ pub pure fn mean(first Int, ...rest Int) Float {
 }
 
 /// Population variance (Welford's numerically stable single-pass algorithm).
-pub pure fn variance(xs List[Float]) Option[Float] {
+pub pure fn variance(xs List[Float]) Option[Float]
+    ensures match result {
+    Some(_) => len(xs) > 0
+    None => len(xs) == 0
+}
+{
     let n = len(xs)
     if n == 0 {
         return None
@@ -427,7 +595,9 @@ pub pure fn variance(xs List[Float]) Option[Float] {
     var m = 0.0
     var m2 = 0.0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let x = xs[i]
         let k = ((i + 1).as(Float))
         let delta = x - m

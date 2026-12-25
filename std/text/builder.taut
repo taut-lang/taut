@@ -38,8 +38,11 @@ impl TextBuilder {
         buf_push_byte(self.handle, 10)
     }
 
-    pub pure fn push_str(self, s Text) types.NonNegative[Int] {
-        types.clamp_non_neg(buf_push_str(self.handle, s))
+    pub pure fn push_str(self, s Text) types.NonNegative[Int]
+        ensures result >= 0
+    {
+        let n Int = buf_push_str(self.handle, s)
+        if n >= 0 { n } else { 0 }
     }
 
     pub pure fn finish(self) Text {
@@ -48,11 +51,17 @@ impl TextBuilder {
 }
 
 impl ops.Writer for TextBuilder {
-    fn write_str(inout self, s Text) Int {
-        types.clamp_non_neg(buf_push_str(self.handle, s))
+    fn write_str(inout self, s Text) Int
+        ensures result >= 0
+    {
+        let n Int = buf_push_str(self.handle, s)
+        if n >= 0 { n } else { 0 }
     }
 
-    fn write_byte(inout self, b types.ByteVal) Int {
-        types.clamp_non_neg(buf_push_byte(self.handle, b))
+    fn write_byte(inout self, b types.ByteVal) Int
+        ensures result >= 0
+    {
+        let n Int = buf_push_byte(self.handle, b)
+        if n >= 0 { n } else { 0 }
     }
 }

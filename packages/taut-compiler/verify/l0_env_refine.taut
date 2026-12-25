@@ -648,6 +648,7 @@ pure fn refine_env_from_record_where(
         }
         None => {}
     }
+    refine_record_where_linear_len(arena, en.lhs, en.rhs, op_tag, prefix, rec_fields, env)
     let lkey_opt = resolve_where_field_key(arena, en.lhs, prefix, rec_fields)
     let rkey_opt = resolve_where_field_key(arena, en.rhs, prefix, rec_fields)
     match lkey_opt {

@@ -88,9 +88,15 @@ pure fn http_is_valid_header_line_bytes(b Bytes, start Int, end Int) Bool
 
 pure fn http_has_bare_lf_or_cr(s Text, start Int, end Int) Bool
     requires start >= 0 && end >= 0 && start <= end
+    ensures !result || end > start
 {
+    if end <= start {
+        return false
+    }
     var i = start
-    while i < end {
+    while i < end
+        invariant start <= i && i <= end
+    {
         let b = byte_at(s, i)
         if b == b'\n' {
             if i == start || byte_at(s, i - 1) != b'\r' {
@@ -109,14 +115,21 @@ pure fn http_has_bare_lf_or_cr(s Text, start Int, end Int) Bool
 }
 
 /// Strictly parses a decimal `Content-Length` value (`1*DIGIT`, bounded <= 1 GiB).
-pure fn parse_strict_content_length(s Text) Option[Int] {
+pure fn parse_strict_content_length(s Text) Option[Int]
+    ensures match result {
+    Some(v) => v >= 0 && v <= HTTP_MAX_CONTENT_LEN
+    None => true
+}
+{
     let n = len(s)
     if n == 0 || n > 12 {
         return None
     }
     var acc = 0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && 0 <= acc && acc <= HTTP_MAX_CONTENT_LEN
+    {
         let b = byte_at(s, i)
         if b < b'0' || b > b'9' {
             return None
@@ -125,7 +138,11 @@ pure fn parse_strict_content_length(s Text) Option[Int] {
         if acc < 0 || acc > (HTTP_MAX_CONTENT_LEN - d) / 10 {
             return None
         }
-        acc = acc * 10 + d
+        let next = acc * 10 + d
+        if next < 0 || next > HTTP_MAX_CONTENT_LEN {
+            return None
+        }
+        acc = next
         i += 1
     }
     Some(acc)
@@ -766,11 +783,17 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
 
 pure fn find_header_end_bytes_from(b Bytes, start Int) Int
     requires start >= 0
+    ensures result == -1 || (result >= start && result + 3 < len(b))
 {
     let n = b.len()
+    if start >= n {
+        return -1
+    }
     var i = start
-    while i >= 0 && n - i > 3 {
-        if b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
+    while i >= 0 && n - i > 3
+        invariant i >= start && i <= n
+    {
+        if i + 3 < n && b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
             return i
         }
         i += 1
@@ -778,17 +801,25 @@ pure fn find_header_end_bytes_from(b Bytes, start Int) Int
     -1
 }
 
-pure fn find_header_end_bytes(b Bytes) Int {
+pure fn find_header_end_bytes(b Bytes) Int
+    ensures result == -1 || (result >= 0 && result + 3 < len(b))
+{
     find_header_end_bytes_from(b, 0)
 }
 
 pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start Int, end Int) Bool
     requires start >= 0 && end >= 0 && start <= end
+    ensures !result || end > start
 {
     let n = b.len()
     let lim = if end < n { end } else { n }
+    if start >= lim {
+        return false
+    }
     var i = start
-    while i < lim {
+    while i < lim
+        invariant start <= i && i <= lim && lim <= end
+    {
         let ch = bytes_get(b, i).as(Int)
         if ch == b'\n' {
             if i == start || bytes_get(b, i - 1).as(Int) != b'\r' {

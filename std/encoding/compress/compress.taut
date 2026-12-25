@@ -68,14 +68,18 @@ const DEFLATE_DIST_EXTRAS List[Int] = [
 const DEFLATE_CL_ORDER List[Int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
 /// IEEE 802.3 CRC-32 checksum over `data[start .. start + length]` using an immortal 256-entry `.rodata` table.
-pub pure fn crc32_range(data Bytes, start Int, length Int) Int {
+pub pure fn crc32_range(data Bytes, start Int, length Int) Int
+    ensures result >= 0 && result <= 4294967295
+{
     let n = data.len()
     let s = if start < 0 { 0 } else if start > n { n } else { start }
     let end = if length <= 0 { s } else if length > n - s { n } else { s + length }
     var crc = 0xFFFFFFFF
     var i = s
-    while i < end {
-        let b = data[i].as(Int)
+    while i < end
+        invariant i >= 0 && i <= end && end <= n
+    {
+        let b = bytes_get(data, i).as(Int)
         crc = CRC32_TABLE[(crc ^ b) & 0xFF] ^ ((crc >> 8) & 0x00FFFFFF)
         i += 1
     }
@@ -83,12 +87,16 @@ pub pure fn crc32_range(data Bytes, start Int, length Int) Int {
 }
 
 /// IEEE 802.3 CRC-32 checksum (used by GZIP, PNG & ZIP).
-pub pure fn crc32(data Bytes) Int {
+pub pure fn crc32(data Bytes) Int
+    ensures result >= 0 && result <= 4294967295
+{
     crc32_range(data, 0, data.len())
 }
 
 /// Adler-32 checksum (RFC 1950 Zlib).
-pub pure fn adler32(data Bytes) Int {
+pub pure fn adler32(data Bytes) Int
+    ensures result >= 0 && result <= 4294967295
+{
     let n = data.len()
     var s1 = 1
     var s2 = 0
@@ -108,7 +116,9 @@ pure fn reverse_bits(code Int, nbits Int) Int {
     var out = 0
     var c = code
     var i = 0
-    while i < nbits {
+    while i < nbits
+        invariant i >= 0
+    {
         out = (out << 1) | (c & 1)
         c = c >> 1
         i += 1
@@ -133,7 +143,9 @@ impl BitWriter {
         let mask = (1 << count) - 1
         self.acc = self.acc | ((val & mask) << self.nbits)
         self.nbits += count
-        while self.nbits >= 8 {
+        while self.nbits >= 8
+            invariant self.nbits >= 0
+        {
             self.out = bytes_push(self.out, (self.acc & 255).as(UInt8))
             self.acc = (self.acc >> 8) & 16777215
             self.nbits -= 8
@@ -173,7 +185,9 @@ pure fn encode_length_sym(length Int) (Int, Int, Int)
         return (285, 0, 0)
     }
     var k = 27
-    while k > 0 && length < DEFLATE_LEN_BASES[k] {
+    while k > 0 && length < DEFLATE_LEN_BASES[k]
+        invariant k >= 0 && k <= 27
+    {
         k -= 1
     }
     let base = DEFLATE_LEN_BASES[k]
@@ -185,7 +199,9 @@ pure fn encode_dist_sym(dist Int) (Int, Int, Int)
     requires dist >= 1 && dist <= 32768
 {
     var k = 29
-    while k > 0 && dist < DEFLATE_DIST_BASES[k] {
+    while k > 0 && dist < DEFLATE_DIST_BASES[k]
+        invariant k >= 0 && k <= 29
+    {
         k -= 1
     }
     let base = DEFLATE_DIST_BASES[k]
@@ -214,7 +230,9 @@ pub pure fn deflate_compress(data Bytes) Bytes {
             let win_start = if pos > 4096 { pos - 4096 } else { 0 }
             var j = pos - 1
             var steps = 0
-            while j >= win_start && steps < 128 {
+            while j >= win_start && steps < 128
+                invariant j >= 0 && j < pos && steps >= 0 && steps <= 128
+            {
                 if bytes_get(data, j) == b0 && bytes_get(data, j + 1) == b1 && bytes_get(data, j + 2) == b2 {
                     var mlen = 3
                     while mlen < max_m && bytes_get(data, j + mlen) == bytes_get(data, pos + mlen)
@@ -234,7 +252,7 @@ pub pure fn deflate_compress(data Bytes) Bytes {
                 steps += 1
             }
         }
-        if best_len >= 3 && best_len <= max_m && best_dist >= 1 && best_dist <= 4096 {
+        if best_len >= 3 && best_len <= 258 && best_len <= max_m && best_dist >= 1 && best_dist <= 4096 {
             let (lsym, lextra_bits, lextra_val) = encode_length_sym(best_len)
             encode_fixed_lit(bw, lsym)
             bw.write_bits(lextra_val, lextra_bits)
@@ -298,12 +316,19 @@ impl BitReader {
     }
 
     pure fn align_byte(inout self) {
+        if self.nbits < 0 {
+            self.acc = 0
+            self.nbits = 0
+            return
+        }
         let drop = self.nbits % 8
-        if drop > 0 {
+        if drop > 0 && drop <= self.nbits {
             self.acc = (self.acc >> drop) & 2147483647
             self.nbits -= drop
         }
-        while self.nbits >= 8 {
+        while self.nbits >= 8
+            invariant self.nbits >= 0
+        {
             if self.byte_pos > 0 {
                 self.byte_pos -= 1
             }
@@ -327,7 +352,9 @@ pure fn build_huff_table(lengths List[Int]) Result[HuffTable, Text] {
     var counts = list_filled(16, 0)
     var max_len = 0
     var i = 0
-    while i < len(lengths) {
+    while i < len(lengths)
+        invariant 0 <= i && i <= len(lengths) && len(counts) == 16
+    {
         let l = lengths[i]
         if l < 0 || l > 15 { return Err("invalid Huffman code length") }
         if l > 0 {
@@ -342,7 +369,7 @@ pure fn build_huff_table(lengths List[Int]) Result[HuffTable, Text] {
     var total = 0
     var bits = 1
     while bits <= 15
-        invariant bits >= 1 && bits <= 16 && total >= 0 && total <= 65535
+        invariant bits >= 1 && bits <= 16 && total >= 0 && total <= 65535 && len(counts) == 16 && len(offs) == 16
     {
         offs[bits] = total
         let c = counts[bits]
@@ -352,17 +379,25 @@ pure fn build_huff_table(lengths List[Int]) Result[HuffTable, Text] {
         total += c
         bits += 1
     }
-    var symbols = list_filled(if total > 0 { total } else { 1 }, 0)
+    let sym_len = if total > 0 { total } else { 1 }
+    var symbols = list_filled(sym_len, 0)
     i = 0
-    while i < len(lengths) {
+    while i < len(lengths)
+        invariant 0 <= i && i <= len(lengths) && len(offs) == 16 && len(symbols) == sym_len
+    {
         let l = lengths[i]
-        if l > 0 {
-            let slot = offs[l]
-            if slot < 0 || slot >= len(symbols) || slot >= 65535 {
+        if l >= 1 && l <= 15 {
+            let raw_slot = offs[l]
+            if raw_slot < 0 || raw_slot >= 65535 || raw_slot >= len(symbols) {
                 return Err("Huffman symbol table index overflow")
             }
-            symbols[slot] = i
-            offs[l] = slot + 1
+            let slot = raw_slot & 65535
+            if slot < len(symbols) {
+                symbols[slot] = i
+                offs[l] = slot + 1
+            } else {
+                return Err("Huffman symbol table index overflow")
+            }
         }
         i += 1
     }
@@ -383,6 +418,9 @@ pure fn decode_huff(inout br BitReader, tbl HuffTable) Result[Int, Text] {
     {
         let bit = br.read_bits(1)?
         code = ((code << 1) | (bit & 1)) & 65535
+        if blen >= len(tbl.counts) {
+            return Err("invalid Huffman count table")
+        }
         let cnt = tbl.counts[blen]
         if cnt < 0 || cnt > 65535 {
             return Err("invalid Huffman count")
@@ -407,19 +445,27 @@ pure fn decode_huff(inout br BitReader, tbl HuffTable) Result[Int, Text] {
 pure fn fixed_lit_table() Result[HuffTable, Text] {
     var lens = list_filled(288, 0)
     var i = 0
-    while i <= 143 {
+    while i <= 143
+        invariant 0 <= i && i <= 144 && len(lens) == 288
+    {
         lens[i] = 8
         i += 1
     }
-    while i <= 255 {
+    while i <= 255
+        invariant 144 <= i && i <= 256 && len(lens) == 288
+    {
         lens[i] = 9
         i += 1
     }
-    while i <= 279 {
+    while i <= 279
+        invariant 256 <= i && i <= 280 && len(lens) == 288
+    {
         lens[i] = 7
         i += 1
     }
-    while i <= 287 {
+    while i <= 287
+        invariant 280 <= i && i <= 288 && len(lens) == 288
+    {
         lens[i] = 8
         i += 1
     }
@@ -440,7 +486,9 @@ pure fn decode_huff_block(
     let len_extras = DEFLATE_LEN_EXTRAS
     let dist_bases = DEFLATE_DIST_BASES
     let dist_extras = DEFLATE_DIST_EXTRAS
-    while true {
+    while true
+        invariant out.len() >= 0
+    {
         let sym = decode_huff(br, lit_tbl)?
         if sym < 256 {
             out = bytes_push(out, sym.as!(UInt8))
@@ -448,6 +496,9 @@ pure fn decode_huff_block(
             return Ok(0)
         } else if sym <= 285 {
             let li = sym - 257
+            if li < 0 || li >= len(len_bases) || li >= len(len_extras) {
+                return Err("invalid deflate length index")
+            }
             let lextra = br.read_bits(len_extras[li])?
             let lbase = len_bases[li]
             if lbase < 0 || lbase > 65535 {
@@ -455,7 +506,7 @@ pure fn decode_huff_block(
             }
             let mlen = lbase + lextra
             let dsym = decode_huff(br, dist_tbl)?
-            if dsym < 0 || dsym >= 30 {
+            if dsym < 0 || dsym >= 30 || dsym >= len(dist_bases) || dsym >= len(dist_extras) {
                 return Err("invalid deflate distance symbol")
             }
             let dextra = br.read_bits(dist_extras[dsym])?
@@ -469,7 +520,9 @@ pure fn decode_huff_block(
                 return Err("deflate back-reference out of range")
             }
             var k = 0
-            while k < mlen {
+            while k < mlen
+                invariant 0 <= k && k <= mlen
+            {
                 let b = bytes_get(out, out.len() - dist)
                 out = bytes_push(out, b)
                 k += 1
@@ -482,11 +535,18 @@ pure fn decode_huff_block(
 }
 
 /// Raw RFC 1951 Deflate decompression (supports Stored, Fixed Huffman, and Dynamic Huffman blocks).
-pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, Int), Text] {
+pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, Int), Text]
+    ensures match result { Ok(_) => start_pos >= 0 && start_pos < data.len(), Err(_) => true }
+{
+    if start_pos < 0 || start_pos >= data.len() {
+        return Err("unexpected EOF in deflate stream")
+    }
     var br = BitReader.new(data, start_pos)
     var out = bytes_new(64)
     var done = false
-    while !done {
+    while !done
+        invariant start_pos >= 0 && start_pos < data.len()
+    {
         let bfinal = br.read_bits(1)?
         let btype = br.read_bits(2)?
         if btype == 0 {
@@ -514,22 +574,29 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
         } else if btype == 1 {
             let lt = fixed_lit_table()?
             let dt = fixed_dist_table()?
-            decode_huff_block(br, lt, dt, out)?
+            discard decode_huff_block(br, lt, dt, out)?
         } else if btype == 2 {
             let hlit = (br.read_bits(5)? & 31) + 257
             let hdist = (br.read_bits(5)? & 31) + 1
             let hclen = (br.read_bits(4)? & 15) + 4
             var cl_lens = list_filled(19, 0)
             var i = 0
-            while i < hclen {
-                cl_lens[DEFLATE_CL_ORDER[i]] = br.read_bits(3)?
+            while i < hclen
+                invariant 0 <= i && i <= hclen && hclen <= 19 && len(cl_lens) == 19
+            {
+                let ord = DEFLATE_CL_ORDER[i]
+                if ord >= 0 && ord < 19 {
+                    cl_lens[ord] = br.read_bits(3)?
+                }
                 i += 1
             }
             let cl_tbl = build_huff_table(cl_lens)?
             let total_codes = hlit + hdist
             var all_lens = list_filled(total_codes, 0)
             var idx = 0
-            while idx < total_codes {
+            while idx < total_codes
+                invariant 0 <= idx && idx <= total_codes && len(all_lens) == total_codes
+            {
                 let sym = decode_huff(br, cl_tbl)?
                 if sym < 16 {
                     all_lens[idx] = sym
@@ -539,7 +606,9 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
                     let prev = all_lens[idx - 1]
                     let rep = (br.read_bits(2)? & 3) + 3
                     var r = 0
-                    while r < rep && idx < total_codes {
+                    while r < rep && idx < total_codes
+                        invariant 0 <= r && r <= rep && 0 <= idx && idx <= total_codes && len(all_lens) == total_codes
+                    {
                         all_lens[idx] = prev
                         idx += 1
                         r += 1
@@ -547,7 +616,9 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
                 } else if sym == 17 {
                     let rep = (br.read_bits(3)? & 7) + 3
                     var r = 0
-                    while r < rep && idx < total_codes {
+                    while r < rep && idx < total_codes
+                        invariant 0 <= r && r <= rep && 0 <= idx && idx <= total_codes && len(all_lens) == total_codes
+                    {
                         all_lens[idx] = 0
                         idx += 1
                         r += 1
@@ -555,7 +626,9 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
                 } else if sym == 18 {
                     let rep = (br.read_bits(7)? & 127) + 11
                     var r = 0
-                    while r < rep && idx < total_codes {
+                    while r < rep && idx < total_codes
+                        invariant 0 <= r && r <= rep && 0 <= idx && idx <= total_codes && len(all_lens) == total_codes
+                    {
                         all_lens[idx] = 0
                         idx += 1
                         r += 1
@@ -568,7 +641,7 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
             let dist_lens = all_lens[hlit..total_codes]
             let lt = build_huff_table(lit_lens)?
             let dt = build_huff_table(dist_lens)?
-            decode_huff_block(br, lt, dt, out)?
+            discard decode_huff_block(br, lt, dt, out)?
         } else {
             return Err("invalid deflate block type 3")
         }
@@ -580,7 +653,12 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
     Ok((out, br.byte_pos))
 }
 
-pub pure fn deflate_decompress(data Bytes) Result[Bytes, Text] {
+pub pure fn deflate_decompress(data Bytes) Result[Bytes, Text]
+    ensures match result { Ok(_) => data.len() > 0, Err(_) => true }
+{
+    if data.len() == 0 {
+        return Err("unexpected EOF in deflate stream")
+    }
     let (out, _) = deflate_decompress_from(data, 0)?
     Ok(out)
 }
@@ -604,7 +682,9 @@ pub pure fn gzip_compress(data Bytes) Bytes {
 }
 
 /// RFC 1952 GZIP decompression (parses optional FEXTRA/FNAME/FCOMMENT/FHCRC + verifies CRC32 & ISIZE).
-pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text] {
+pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text]
+    ensures match result { Ok(_) => data.len() >= 18, Err(_) => true }
+{
     let n = data.len()
     if n < 18 {
         return Err("gzip stream too short")
@@ -621,14 +701,20 @@ pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text] {
         pos += 2 + xlen
     }
     if (flg & 8) != 0 {
-        while pos >= 0 && pos < n && (bytes_get(data, pos).as(Int)) != 0 {
+        if pos < 0 || pos > n { return Err("truncated gzip FNAME") }
+        while pos >= 0 && pos < n && (bytes_get(data, pos).as(Int)) != 0
+            invariant pos >= 0 && pos <= n
+        {
             pos += 1
         }
         if pos < 0 || pos >= n { return Err("truncated gzip FNAME") }
         pos += 1
     }
     if (flg & 16) != 0 {
-        while pos >= 0 && pos < n && (bytes_get(data, pos).as(Int)) != 0 {
+        if pos < 0 || pos > n { return Err("truncated gzip FCOMMENT") }
+        while pos >= 0 && pos < n && (bytes_get(data, pos).as(Int)) != 0
+            invariant pos >= 0 && pos <= n
+        {
             pos += 1
         }
         if pos < 0 || pos >= n { return Err("truncated gzip FCOMMENT") }
@@ -701,7 +787,9 @@ pub pure fn zlib_compress(data Bytes) Bytes {
 }
 
 /// RFC 1950 Zlib decompression (validates CMF/FLG header & Adler32 trailer).
-pub pure fn zlib_decompress(data Bytes) Result[Bytes, Text] {
+pub pure fn zlib_decompress(data Bytes) Result[Bytes, Text]
+    ensures match result { Ok(_) => data.len() >= 6, Err(_) => true }
+{
     let n = data.len()
     if n < 6 { return Err("zlib stream too short") }
     let cmf = (bytes_get(data, 0).as(Int)) & 255

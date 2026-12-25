@@ -10,7 +10,9 @@ import std.core as types
 import std.core as ops
 
 @inline
-pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T) {
+pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T)
+    ensures len(data) == old(len(data))
+{
     if n <= 0 || n > len(data) {
         return
     }
@@ -18,7 +20,7 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T) {
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     // Phase 1 (Floyd bottom-up descent): branchless 4-child tournament straight to leaf
     while hole <= limit4
-        invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n && len(data) == old(len(data))
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -79,7 +81,7 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T) {
     }
     // Phase 2: sift `val` up from leaf (expected ~0.33 steps in a 4-ary heap!)
     while hole > 0
-        invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n && len(data) == old(len(data))
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]
@@ -93,7 +95,9 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T) {
 }
 
 @inline
-pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int) {
+pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int)
+    ensures len(data) == old(len(data))
+{
     if start < 0 || n <= 0 || n > len(data) || start >= n {
         return
     }
@@ -101,7 +105,7 @@ pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int) {
     let val = data[hole]
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     while hole <= limit4
-        invariant start <= hole && hole < n
+        invariant start <= hole && hole < n && len(data) == old(len(data))
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -165,15 +169,17 @@ pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int) {
 }
 
 @inline
-pure fn heap_sift_up_min[T ops.Ord](inout data List[T], item T) {
+pure fn heap_sift_up_min[T ops.Ord](inout data List[T], item T)
+    ensures len(data) == old(len(data)) + 1
+{
     var hole = len(data)
-    data = push(data, item)
+    data.push(item)
     let n = len(data)
     if hole < 0 || hole >= n {
         return
     }
     while hole > 0
-        invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n && len(data) == n
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]
@@ -187,14 +193,16 @@ pure fn heap_sift_up_min[T ops.Ord](inout data List[T], item T) {
 }
 
 @inline
-pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T) {
+pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T)
+    ensures len(data) == old(len(data))
+{
     if n <= 0 || n > len(data) {
         return
     }
     var hole = 0
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     while hole <= limit4
-        invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n && len(data) == old(len(data))
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -253,7 +261,7 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T) {
         hole = next_hole
     }
     while hole > 0
-        invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n && len(data) == old(len(data))
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]
@@ -267,7 +275,9 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T) {
 }
 
 @inline
-pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int) {
+pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int)
+    ensures len(data) == old(len(data))
+{
     if start < 0 || n <= 0 || n > len(data) || start >= n {
         return
     }
@@ -275,7 +285,7 @@ pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int) {
     let val = data[hole]
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     while hole <= limit4
-        invariant start <= hole && hole < n
+        invariant start <= hole && hole < n && len(data) == old(len(data))
     {
         let c0 = hole * 4 + 1
         let v0 = data[c0]
@@ -339,15 +349,17 @@ pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int) {
 }
 
 @inline
-pure fn heap_sift_up_max[T ops.Ord](inout data List[T], item T) {
+pure fn heap_sift_up_max[T ops.Ord](inout data List[T], item T)
+    ensures len(data) == old(len(data)) + 1
+{
     var hole = len(data)
-    data = push(data, item)
+    data.push(item)
     let n = len(data)
     if hole < 0 || hole >= n {
         return
     }
     while hole > 0
-        invariant 0 <= hole && hole < n
+        invariant 0 <= hole && hole < n && len(data) == n
     {
         let parent = (hole - 1) / 4
         let pval = data[parent]
@@ -366,7 +378,9 @@ pub record MinHeap[T ops.Ord] {
 
 impl[T ops.Ord] MinHeap[T] {
     @inline
-    pub pure fn new() MinHeap[T] {
+    pub pure fn new() MinHeap[T]
+        ensures len(result.data) == 0
+    {
         let empty List[T] = []
         MinHeap { data = empty }
     }
@@ -377,7 +391,9 @@ impl[T ops.Ord] MinHeap[T] {
         let n = len(data)
         if n > 1 {
             var start = (n - 2) / 4
-            while start >= 0 {
+            while start >= 0
+                invariant -1 <= start && len(data) == n
+            {
                 heap_sift_down_min(data, start, n)
                 start -= 1
             }
@@ -386,17 +402,26 @@ impl[T ops.Ord] MinHeap[T] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative[Int] {
+    pub pure fn len(self) types.NonNegative[Int]
+        ensures result == len(self.data)
+    {
         len(self.data)
     }
 
     @inline
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) Bool
+        ensures result == (len(self.data) == 0)
+    {
         len(self.data) == 0
     }
 
     @inline
-    pub pure fn peek(self) Option[T] {
+    pub pure fn peek(self) Option[T]
+        ensures match result {
+        Some(_) => len(self.data) > 0
+        None => len(self.data) == 0
+    }
+    {
         if len(self.data) == 0 {
             return None
         }
@@ -404,12 +429,19 @@ impl[T ops.Ord] MinHeap[T] {
     }
 
     @inline
-    pub pure fn push(inout self, item T) {
+    pub pure fn push(inout self, item T)
+        ensures len(self.data) == old(len(self.data)) + 1
+    {
         heap_sift_up_min(self.data, item)
     }
 
     @inline
-    pub pure fn pop(inout self) Option[T] {
+    pub pure fn pop(inout self) Option[T]
+        ensures match result {
+        Some(_) => old(len(self.data)) > 0
+        None => old(len(self.data)) == 0 && len(self.data) == 0
+    }
+    {
         let n = len(self.data)
         if n == 0 {
             return None
@@ -428,10 +460,15 @@ impl[T ops.Ord] MinHeap[T] {
 
     /// Replaces the root with `item` in a single O(log_4 n) sift-down and returns the old root.
     @inline
-    pub pure fn replace(inout self, item T) Option[T] {
+    pub pure fn replace(inout self, item T) Option[T]
+        ensures match result {
+        Some(_) => old(len(self.data)) > 0 && len(self.data) == old(len(self.data))
+        None => old(len(self.data)) == 0 && len(self.data) == 1
+    }
+    {
         let n = len(self.data)
         if n == 0 {
-            self.data = push(self.data, item)
+            self.data.push(item)
             return None
         }
         let old = self.data[0]
@@ -440,19 +477,28 @@ impl[T ops.Ord] MinHeap[T] {
     }
 
     /// Drains all elements in ascending sorted order.
-    pub pure fn into_sorted_list(self) List[T] {
-        var copy = self
+    pub pure fn into_sorted_list(self) List[T]
+        ensures len(self.data) > 0 || len(result) == 0
+    {
         var out List[T] = []
-        while !copy.is_empty() {
+        if len(self.data) == 0 {
+            return out
+        }
+        var copy = self
+        while !copy.is_empty()
+            invariant len(out) >= 0
+        {
             match copy.pop() {
-                Some(v) => { out = push(out, v) }
+                Some(v) => { out.push(v) }
                 None => { break }
             }
         }
         out
     }
 
-    pub pure fn clear(inout self) {
+    pub pure fn clear(inout self)
+        ensures len(self.data) == 0
+    {
         let empty List[T] = []
         self.data = empty
     }
@@ -464,7 +510,9 @@ pub record MaxHeap[T ops.Ord] {
 
 impl[T ops.Ord] MaxHeap[T] {
     @inline
-    pub pure fn new() MaxHeap[T] {
+    pub pure fn new() MaxHeap[T]
+        ensures len(result.data) == 0
+    {
         let empty List[T] = []
         MaxHeap { data = empty }
     }
@@ -475,7 +523,9 @@ impl[T ops.Ord] MaxHeap[T] {
         let n = len(data)
         if n > 1 {
             var start = (n - 2) / 4
-            while start >= 0 {
+            while start >= 0
+                invariant -1 <= start && len(data) == n
+            {
                 heap_sift_down_max(data, start, n)
                 start -= 1
             }
@@ -484,17 +534,26 @@ impl[T ops.Ord] MaxHeap[T] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative[Int] {
+    pub pure fn len(self) types.NonNegative[Int]
+        ensures result == len(self.data)
+    {
         len(self.data)
     }
 
     @inline
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) Bool
+        ensures result == (len(self.data) == 0)
+    {
         len(self.data) == 0
     }
 
     @inline
-    pub pure fn peek(self) Option[T] {
+    pub pure fn peek(self) Option[T]
+        ensures match result {
+        Some(_) => len(self.data) > 0
+        None => len(self.data) == 0
+    }
+    {
         if len(self.data) == 0 {
             return None
         }
@@ -502,12 +561,19 @@ impl[T ops.Ord] MaxHeap[T] {
     }
 
     @inline
-    pub pure fn push(inout self, item T) {
+    pub pure fn push(inout self, item T)
+        ensures len(self.data) == old(len(self.data)) + 1
+    {
         heap_sift_up_max(self.data, item)
     }
 
     @inline
-    pub pure fn pop(inout self) Option[T] {
+    pub pure fn pop(inout self) Option[T]
+        ensures match result {
+        Some(_) => old(len(self.data)) > 0
+        None => old(len(self.data)) == 0 && len(self.data) == 0
+    }
+    {
         let n = len(self.data)
         if n == 0 {
             return None
@@ -525,10 +591,15 @@ impl[T ops.Ord] MaxHeap[T] {
     }
 
     @inline
-    pub pure fn replace(inout self, item T) Option[T] {
+    pub pure fn replace(inout self, item T) Option[T]
+        ensures match result {
+        Some(_) => old(len(self.data)) > 0 && len(self.data) == old(len(self.data))
+        None => old(len(self.data)) == 0 && len(self.data) == 1
+    }
+    {
         let n = len(self.data)
         if n == 0 {
-            self.data = push(self.data, item)
+            self.data.push(item)
             return None
         }
         let old = self.data[0]
@@ -537,19 +608,28 @@ impl[T ops.Ord] MaxHeap[T] {
     }
 
     /// Drains all elements in descending sorted order.
-    pub pure fn into_sorted_list_desc(self) List[T] {
-        var copy = self
+    pub pure fn into_sorted_list_desc(self) List[T]
+        ensures len(self.data) > 0 || len(result) == 0
+    {
         var out List[T] = []
-        while !copy.is_empty() {
+        if len(self.data) == 0 {
+            return out
+        }
+        var copy = self
+        while !copy.is_empty()
+            invariant len(out) >= 0
+        {
             match copy.pop() {
-                Some(v) => { out = push(out, v) }
+                Some(v) => { out.push(v) }
                 None => { break }
             }
         }
         out
     }
 
-    pub pure fn clear(inout self) {
+    pub pure fn clear(inout self)
+        ensures len(self.data) == 0
+    {
         let empty List[T] = []
         self.data = empty
     }

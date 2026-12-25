@@ -94,18 +94,26 @@ impl JsonValue {
         JArr(empty)
     }
 
-    pub pure fn parse(src Text) Result[JsonValue, JsonError] {
+    pub pure fn parse(src Text) Result[JsonValue, JsonError]
+        ensures match result {
+        Ok(_) => len(src) > 0
+        Err(_) => true
+    }
+    {
         let n = src.len()
+        if n == 0 {
+            return Err(JsonError { pos = 0, message = "unexpected EOF parsing JSON value" })
+        }
         var pos = 0
         var err_pos = -1
         var err_msg = ""
         let val = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
         if err_pos >= 0 {
-            return Err(JsonError { pos = types.clamp_non_neg(err_pos), message = err_msg })
+            return Err(JsonError { pos = err_pos, message = err_msg })
         }
         json_skip_ws_cursor(src, n, pos)
         if pos < n {
-            return Err(JsonError { pos = types.clamp_non_neg(pos), message = "trailing characters after JSON value" })
+            return Err(JsonError { pos = if pos < 0 { 0 } else { pos }, message = "trailing characters after JSON value" })
         }
         Ok(val)
     }
@@ -115,7 +123,9 @@ impl JsonValue {
             JObj(entries) => {
                 let n = entries.len()
                 var i = 0
-                while i < n {
+                while i < n
+                    invariant 0 <= i && i <= n
+                {
                     if entries[i].key == key {
                         return Some(entries[i].val)
                     }
@@ -361,7 +371,7 @@ impl FromJson for Int {
     pub pure fn from_json(v JsonValue) Result[Int, JsonError] {
         match v.as_int() {
             Some(n) => Ok(n)
-            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected integer" })
+            None => Err(JsonError { pos = 0, message = "expected integer" })
         }
     }
 }
@@ -380,7 +390,7 @@ impl FromJson for Float {
     pub pure fn from_json(v JsonValue) Result[Float, JsonError] {
         match v.as_float() {
             Some(x) => Ok(x)
-            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected number" })
+            None => Err(JsonError { pos = 0, message = "expected number" })
         }
     }
 }
@@ -399,7 +409,7 @@ impl FromJson for Bool {
     pub pure fn from_json(v JsonValue) Result[Bool, JsonError] {
         match v.as_bool() {
             Some(b) => Ok(b)
-            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected boolean" })
+            None => Err(JsonError { pos = 0, message = "expected boolean" })
         }
     }
 }
@@ -418,7 +428,7 @@ impl FromJson for Text {
     pub pure fn from_json(v JsonValue) Result[Text, JsonError] {
         match v.as_str() {
             Some(s) => Ok(s)
-            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected string" })
+            None => Err(JsonError { pos = 0, message = "expected string" })
         }
     }
 }
@@ -478,16 +488,18 @@ impl[T FromJson] FromJson for List[T] {
                 var out List[T] = []
                 var i = 0
                 let n = len(items)
-                while i < n {
+                while i < n
+                    invariant 0 <= i && i <= n && len(out) == i
+                {
                     match T.from_json(items[i]) {
-                        Ok(elem) => { out = push(out, elem) }
+                        Ok(elem) => { out.push(elem) }
                         Err(e) => { return Err(e) }
                     }
                     i += 1
                 }
                 Ok(out)
             }
-            _ => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected array" })
+            JNull | JBool(_) | JInt(_) | JFloat(_) | JStr(_) | JObj(_) => Err(JsonError { pos = 0, message = "expected array" })
         }
     }
 }

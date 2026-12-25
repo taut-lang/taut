@@ -48,13 +48,13 @@ pure fn aes256_expand_key(key Bytes) List[Int]
     var w List[Int] = list_filled(60, 0)
     var i = 0
     while i < 8
-        invariant len(w) == 60
+        invariant 0 <= i && i <= 8 && len(w) == 60
     {
         w[i] = bytes_read_u32_be(key, i * 4).as(Int)
         i += 1
     }
     while i < 60
-        invariant len(w) == 60
+        invariant 8 <= i && i <= 60 && len(w) == 60
     {
         var t = w[i - 1]
         if (i % 8) == 0 {
@@ -79,7 +79,9 @@ pure fn aes_add_round_key(inout s List[Int], rk List[Int], rnd Int)
     ensures len(s) == 16
 {
     var c = 0
-    while c < 4 {
+    while c < 4
+        invariant 0 <= c && c <= 4 && len(s) == 16 && len(rk) == 60
+    {
         let w = rk[rnd * 4 + c]
         let base = c * 4
         s[base] = s[base] ^ ((w >> 24) & 255)
@@ -95,7 +97,9 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
 {
     var s List[Int] = list_filled(16, 0)
     var bi = 0
-    while bi < 16 {
+    while bi < 16
+        invariant 0 <= bi && bi <= 16 && len(s) == 16
+    {
         s[bi] = bytes_get(blk, bi).as(Int)
         bi += 1
     }
@@ -103,10 +107,12 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
 
     var rnd = 1
     while rnd <= 14
-        invariant rnd >= 1 && len(s) == 16
+        invariant rnd >= 1 && rnd <= 15 && len(s) == 16
     {
         var si = 0
-        while si < 16 {
+        while si < 16
+            invariant 0 <= si && si <= 16 && len(s) == 16
+        {
             s[si] = AES_SBOX[s[si] & 255]
             si += 1
         }
@@ -132,7 +138,9 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
 
         if rnd < 14 {
             var c = 0
-            while c < 4 {
+            while c < 4
+                invariant 0 <= c && c <= 4 && len(s) == 16
+            {
                 let base = c * 4
                 let a0 = s[base]
                 let a1 = s[base + 1]
@@ -152,7 +160,9 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
 
     var out = bytes_new(16)
     var oi = 0
-    while oi < 16 {
+    while oi < 16
+        invariant 0 <= oi && oi <= 16 && len(s) == 16
+    {
         out = bytes_push(out, (s[oi] & 255).as(UInt8))
         oi += 1
     }
@@ -166,7 +176,9 @@ pure fn gcm_gf128_mul(x_hi Int, x_lo Int, y_hi Int, y_lo Int) (Int, Int) {
     var v_hi = y_hi
     var v_lo = y_lo
     var i = 0
-    while i < 128 {
+    while i < 128
+        invariant 0 <= i && i <= 128
+    {
         let bit = if i < 64 {
             (x_hi >> (63 - i)) & 1
         } else {
@@ -191,13 +203,17 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
     var y_lo = y_lo_in
     let n = data.len()
     var off = 0
-    while off >= 0 && off < n {
+    while off < n
+        invariant 0 <= off && off <= n
+    {
         let rem = n - off
         let take = if rem < 16 { rem } else { 16 }
         var blk = bytes_filled(16, 0.as(UInt8))
         var j = 0
-        while j < take {
-            blk = bytes_set(blk, j, bytes_get(data, wrapping_add(off, j)))
+        while j < take
+            invariant 0 <= j && j <= take
+        {
+            blk = bytes_set(blk, j, bytes_get(data, off + j))
             j += 1
         }
         let b_hi = cr_read_u64_be(blk, 0)
@@ -205,7 +221,7 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
         let prod = gcm_gf128_mul(y_hi ^ b_hi, y_lo ^ b_lo, h_hi, h_lo)
         y_hi = prod.0
         y_lo = prod.1
-        off = wrapping_add(off, take)
+        off += take
     }
     (y_hi, y_lo)
 }
@@ -234,7 +250,9 @@ pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) 
 
     var tag = bytes_new(16)
     var i = 0
-    while i < 16 {
+    while i < 16
+        invariant 0 <= i && i <= 16
+    {
         let sb = bytes_get(s_bytes, i).as(Int)
         let eb = bytes_get(ej0, i).as(Int)
         tag = bytes_push(tag, (sb ^ eb).as!(UInt8))
@@ -250,7 +268,9 @@ pure fn gcm_gctr(rk List[Int], nonce Bytes, data Bytes) Bytes
     var out = bytes_new(n)
     var off = 0
     var ctr = 2
-    while off >= 0 && off < n {
+    while off < n
+        invariant 0 <= off && off <= n
+    {
         var cb = bytes_new(16)
         cb = bytes_append(cb, nonce)
         cb = bytes_push_u32_be(cb, cr_u32(ctr))
@@ -258,13 +278,15 @@ pure fn gcm_gctr(rk List[Int], nonce Bytes, data Bytes) Bytes
         let rem = n - off
         let take = if rem < 16 { rem } else { 16 }
         var j = 0
-        while j < take {
-            let db = bytes_get(data, wrapping_add(off, j)).as(Int)
+        while j < take
+            invariant 0 <= j && j <= take
+        {
+            let db = bytes_get(data, off + j).as(Int)
             let kb = bytes_get(ks, j).as(Int)
             out = bytes_push(out, (db ^ kb).as!(UInt8))
             j += 1
         }
-        off = wrapping_add(off, take)
+        off += take
         ctr = wrapping { cr_u32(ctr + 1) }
     }
     out
@@ -272,7 +294,12 @@ pure fn gcm_gctr(rk List[Int], nonce Bytes, data Bytes) Bytes
 
 /// NIST SP 800-38D AES-256-GCM AEAD seal (32-byte key, 12-byte IV/nonce).
 /// Encrypts `plaintext` and authenticates `aad` and ciphertext, returning `ciphertext || 16-byte tag`.
-pub pure fn aes256_gcm_seal(key Bytes, nonce Bytes, aad Bytes, plaintext Bytes) Result[Bytes, CryptoError] {
+pub pure fn aes256_gcm_seal(key Bytes, nonce Bytes, aad Bytes, plaintext Bytes) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => len(key) == 32 && len(nonce) == 12 && len(plaintext) <= 68719476704
+    Err(_) => true
+}
+{
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("AES-256-GCM key must be exactly 32 bytes"))
     }
@@ -296,7 +323,12 @@ pub pure fn aes256_gcm_seal(key Bytes, nonce Bytes, aad Bytes, plaintext Bytes) 
 
 /// NIST SP 800-38D AES-256-GCM AEAD open (32-byte key, 12-byte IV/nonce).
 /// Verifies the trailing 16-byte authentication tag in constant time before decrypting and returning plaintext.
-pub pure fn aes256_gcm_open(key Bytes, nonce Bytes, aad Bytes, ciphertext_and_tag Bytes) Result[Bytes, CryptoError] {
+pub pure fn aes256_gcm_open(key Bytes, nonce Bytes, aad Bytes, ciphertext_and_tag Bytes) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => len(key) == 32 && len(nonce) == 12 && len(ciphertext_and_tag) >= 16
+    Err(_) => true
+}
+{
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("AES-256-GCM key must be exactly 32 bytes"))
     }

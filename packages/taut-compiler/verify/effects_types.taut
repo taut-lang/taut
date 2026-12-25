@@ -1400,7 +1400,8 @@ pure fn effect_is_no_heap_prim_type_id(
         | "CStr" | "CVoid") {
         return true
     }
-    if tn.name.match("NonNegative" | "Positive" | "NonZero" | "Finite") && len(tn.args) >= 1 {
+    let bnm = strip_mod_qual_name(tn.name)
+    if bnm.match("NonNegative" | "Positive" | "NonZero" | "Finite") && len(tn.args) >= 1 {
         return effect_is_no_heap_prim_type_id(aliases, arena, tn.args[0], v_inc(depth))
     }
     var ai = 0

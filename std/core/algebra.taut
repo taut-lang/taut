@@ -164,7 +164,9 @@ impl[T Integer] Saturating[T] {
 }
 
 impl[const P Int] ModInt[P] {
-    pub pure fn new(v Int) ModInt[P] {
+    pub pure fn new(v Int) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -172,7 +174,12 @@ impl[const P Int] ModInt[P] {
         ModInt { val = _mod_norm(v, P) }
     }
 
-    pub pure fn try_from(v Int) Option[ModInt[P]] {
+    pub pure fn try_from(v Int) Option[ModInt[P]]
+        ensures match result {
+        Some(m) => m.val == v && m.val >= 0
+        None => true
+    }
+    {
         if P < 2 || v < 0 || v >= P {
             return None
         }
@@ -185,7 +192,9 @@ impl[const P Int] ModInt[P] {
         self.val
     }
 
-    pub pure fn pow(self, exp NonNegative[Int]) ModInt[P] {
+    pub pure fn pow(self, exp NonNegative[Int]) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -194,7 +203,9 @@ impl[const P Int] ModInt[P] {
         ModInt { val = _mod_pow(a, exp, P) }
     }
 
-    pub pure fn inv(self) ModInt[P] {
+    pub pure fn inv(self) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -203,7 +214,9 @@ impl[const P Int] ModInt[P] {
         ModInt { val = _mod_inv_prime(a, P) }
     }
 
-    pub pure fn add(self, other ModInt[P]) ModInt[P] {
+    pub pure fn add(self, other ModInt[P]) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -213,7 +226,9 @@ impl[const P Int] ModInt[P] {
         ModInt { val = _mod_add(a, b, P) }
     }
 
-    pub pure fn sub(self, other ModInt[P]) ModInt[P] {
+    pub pure fn sub(self, other ModInt[P]) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -223,7 +238,9 @@ impl[const P Int] ModInt[P] {
         ModInt { val = _mod_sub(a, b, P) }
     }
 
-    pub pure fn mul(self, other ModInt[P]) ModInt[P] {
+    pub pure fn mul(self, other ModInt[P]) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -233,7 +250,9 @@ impl[const P Int] ModInt[P] {
         ModInt { val = _mod_mul(a, b, P) }
     }
 
-    pub pure fn div(self, other ModInt[P]) ModInt[P] {
+    pub pure fn div(self, other ModInt[P]) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -244,7 +263,9 @@ impl[const P Int] ModInt[P] {
         ModInt { val = _mod_mul(a, inv_b, P) }
     }
 
-    pub pure fn neg(self) ModInt[P] {
+    pub pure fn neg(self) ModInt[P]
+        ensures result.val >= 0
+    {
         if P < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -273,7 +294,12 @@ impl[T Integer] PartialEq for Wrapping[T] {
 impl[T Integer] Eq for Wrapping[T] {}
 
 impl[T Integer] PartialOrd for Wrapping[T] {
-    pub pure fn partial_cmp(self, other Wrapping[T]) Option[Int] {
+    pub pure fn partial_cmp(self, other Wrapping[T]) Option[Int]
+        ensures match result {
+        Some(c) => c >= -1 && c <= 1
+        None => false
+    }
+    {
         if self.val < other.val {
             return Some(-1)
         }
@@ -285,7 +311,9 @@ impl[T Integer] PartialOrd for Wrapping[T] {
 }
 
 impl[T Integer] Ord for Wrapping[T] {
-    pub pure fn cmp(self, other Wrapping[T]) Int {
+    pub pure fn cmp(self, other Wrapping[T]) Int
+        ensures result >= -1 && result <= 1
+    {
         if self.val < other.val {
             return -1
         }
@@ -407,7 +435,12 @@ impl[T Integer] PartialEq for Saturating[T] {
 impl[T Integer] Eq for Saturating[T] {}
 
 impl[T Integer] PartialOrd for Saturating[T] {
-    pub pure fn partial_cmp(self, other Saturating[T]) Option[Int] {
+    pub pure fn partial_cmp(self, other Saturating[T]) Option[Int]
+        ensures match result {
+        Some(c) => c >= -1 && c <= 1
+        None => false
+    }
+    {
         if self.val < other.val {
             return Some(-1)
         }
@@ -419,7 +452,9 @@ impl[T Integer] PartialOrd for Saturating[T] {
 }
 
 impl[T Integer] Ord for Saturating[T] {
-    pub pure fn cmp(self, other Saturating[T]) Int {
+    pub pure fn cmp(self, other Saturating[T]) Int
+        ensures result >= -1 && result <= 1
+    {
         if self.val < other.val {
             return -1
         }

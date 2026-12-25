@@ -10,14 +10,20 @@ pub record Dotenv {
 }
 
 impl Dotenv {
-    pub pure fn parse(content Text) map.Map[Text, Text] {
+    pub pure fn parse(content Text) map.Map[Text, Text]
+        ensures len(content) != 0 || result.count == 0
+    {
         var out = map.Map[Text, Text].new()
         let n = content.len()
+        if n == 0 {
+            return out
+        }
         var pos = 0
-        while pos < n {
-            let p_ok = types.clamp_non_neg(pos)
-            let nl = content.find_from("\n", p_ok).unwrap_or(n)
-            let line = content[p_ok..nl].trim()
+        while pos < n
+            invariant 0 <= pos && pos <= n
+        {
+            let nl = content.find_from("\n", pos).unwrap_or(n)
+            let line = if nl >= pos && nl <= n { content[pos..nl].trim() } else { "" }
             if nl < n {
                 pos = nl + 1
             } else {
@@ -53,15 +59,33 @@ impl Dotenv {
         out
     }
 
-    pub pure fn lookup(content Text, key Text) Option[Text] {
-        Dotenv.parse(content).get(key)
+    pub pure fn lookup(content Text, key Text) Option[Text]
+        ensures match result { Some(_) => len(content) > 0, None => true }
+    {
+        if len(content) == 0 {
+            return None
+        }
+        match Dotenv.parse(content).get(key) {
+            Some(v) => Some(v)
+            None => None
+        }
     }
 }
 
-pub pure fn dotenv_parse(content Text) map.Map[Text, Text] {
+pub pure fn dotenv_parse(content Text) map.Map[Text, Text]
+    ensures len(content) != 0 || result.count == 0
+{
     Dotenv.parse(content)
 }
 
-pub pure fn dotenv_lookup(content Text, key Text) Option[Text] {
-    Dotenv.lookup(content, key)
+pub pure fn dotenv_lookup(content Text, key Text) Option[Text]
+    ensures match result { Some(_) => len(content) > 0, None => true }
+{
+    if len(content) == 0 {
+        return None
+    }
+    match Dotenv.lookup(content, key) {
+        Some(v) => Some(v)
+        None => None
+    }
 }

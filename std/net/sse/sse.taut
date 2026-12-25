@@ -28,10 +28,14 @@ pub pure fn sse_format_event(ev SseEvent) Text {
     b.finish()
 }
 
-pub pure fn sse_http_response(events List[SseEvent]) http.HttpResponse {
+pub pure fn sse_http_response(events List[SseEvent]) http.HttpResponse
+    ensures result.status == 200 && len(result.headers) == 2 && result.keep_alive
+{
     var b = builder.TextBuilder.new()
     var i = 0
-    while i < len(events) {
+    while i < len(events)
+        invariant 0 <= i && i <= len(events)
+    {
         b.push(sse_format_event(events[i]))
         i += 1
     }
@@ -47,16 +51,24 @@ pub pure fn sse_http_response(events List[SseEvent]) http.HttpResponse {
     }
 }
 
-pub pure fn sse_parse_stream(raw Text) List[SseEvent] {
+pub pure fn sse_parse_stream(raw Text) List[SseEvent]
+    ensures len(raw) == 0 => len(result) == 0
+{
     var out List[SseEvent] = []
+    let n = len(raw)
+    if n == 0 {
+        return out
+    }
     var cur_event = ""
     var cur_id = ""
     var cur_data = bytes_new(64)
     var has_data = false
-    let n = len(raw)
     var line_start = 0
     var i = 0
-    while i <= n {
+    while i <= n
+        invariant 0 <= i && i <= n
+        invariant 0 <= line_start && line_start <= i
+    {
         let is_end = i == n || byte_at(raw, i) == b'\n'
         if is_end {
             var line_end = i
