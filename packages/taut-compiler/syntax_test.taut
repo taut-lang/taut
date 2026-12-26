@@ -2032,6 +2032,7 @@ fn test_d88_file_attr_parse_fmt_and_negative_controls() {
         "@file()\npub fn f() {}\n",
         "@file\npub fn f() {}\n",
         "@file(123)\npub fn f() {}\n",
+        "@file(@mem.no_heap)\npub fn f() {}\n",
         "@!mem.no_heap\npub fn f() {}\n",
     ]
     var i = 0
@@ -2044,6 +2045,27 @@ fn test_d88_file_attr_parse_fmt_and_negative_controls() {
             Err(_) => {}
         }
         i = syntax.step_inc(i)
+    }
+
+    // 3. Zero new lexer keywords (`D-01`): `let file = 42` / `fn file()` parse cleanly
+    let file_ident_src = "pub pure fn file(file Int) Int {\n    let f = file + 1\n    f\n}\n"
+    assert syntax.Parser.parse_source(file_ident_src).is_ok()
+
+    // 4. `FileAttrEngine` single-pass AST normalization propagates `@file` + `impl` attrs cleanly
+    match syntax.FileAttrEngine.normalize_source(ok_src) {
+        Err(_) => { assert false }
+        Ok(nr) => {
+            assert nr.is_ok()
+            match nr.find_fn("add_one") {
+                Some(fe) => {
+                    assert fe.has_attr_path("mem.no_heap")
+                    assert fe.has_attr_path("mem.no_cow")
+                    assert fe.has_attr_path("verify.checkfree")
+                    assert fe.effective_max_stack() == Some(4096)
+                }
+                None => { assert false }
+            }
+        }
     }
 }
 

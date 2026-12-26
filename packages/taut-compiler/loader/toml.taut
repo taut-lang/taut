@@ -315,12 +315,13 @@ impl ManifestParser {
     pure fn parse_toml_string_array_strict(
         raw Text,
         root_dir Text,
+        field_label Text,
         inout out List[Text]
     ) Result[Bool, LoaderError] {
         let s = raw.trim()
         let n = s.len()
         if n < 2 || s.byte_at(0) != b'[' {
-            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`[workspace] members` must be a valid TOML string array"))
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, field_label ++ " must be a valid TOML string array"))
         }
         var i = 1
         var expect_item = true
@@ -358,30 +359,30 @@ impl ManifestParser {
                         }
                     }
                     if !closed {
-                        return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed string literal in `taut.toml` `members` array"))
+                        return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed string literal in `taut.toml` " ++ field_label ++ " array"))
                     }
                     out.push(safe_slice(s, start, j))
                     i = j + 1
                     expect_item = false
                 } else {
-                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "invalid non-string element in `taut.toml` `[workspace] members` array"))
+                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "invalid non-string element in `taut.toml` " ++ field_label ++ " array"))
                 }
             } else {
                 if b == b',' {
                     expect_item = true
                     i = i + 1
                 } else {
-                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "expected `,` or `]` in `taut.toml` `[workspace] members` array"))
+                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "expected `,` or `]` in `taut.toml` " ++ field_label ++ " array"))
                 }
             }
         }
         if !saw_close {
-            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed `[workspace] members` array in `taut.toml`"))
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed " ++ field_label ++ " array in `taut.toml`"))
         }
         while i < n {
             let tb = s.byte_at(i)
             if !tb.match(b' ' | b'\t' | b'\r' | b'\n') {
-                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unexpected trailing token after `]` in `taut.toml` `[workspace] members`"))
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unexpected trailing token after `]` in `taut.toml` " ++ field_label))
             }
             i = sat_inc(i)
         }
@@ -560,7 +561,128 @@ impl ManifestParser {
         deps.push(spec)
     }
 
-    /// Parses `taut.toml` source text into a `PackageManifest`.
+    /// Validates and commits an accumulated `[[policy]]` table entry into `policies`.
+    pure fn flush_policy_rule(
+        in_policy Bool,
+        rule_idx Int,
+        paths List[Text],
+        enforce List[Text],
+        root_dir Text,
+        inout policies List[PolicyRule]
+    ) Result[Bool, LoaderError] {
+        if !in_policy {
+            return Ok(true)
+        }
+        let rule = PolicyRule.new(rule_idx, paths, enforce)
+        discard PolicyEnforcer.validate_rule(rule, root_dir)?
+        policies.push(rule)
+        Ok(true)
+    }
+
+    pure fn parse_dep_subtable_kv(
+        section Text,
+        k Text,
+        raw_v Text,
+        root_dir Text,
+        inout deps List[DepSpec]
+    ) Result[Bool, LoaderError] {
+        let dep_name = safe_slice(section, 13, section.len()).trim()
+        let v = ManifestParser.unquote(raw_v)
+        if k == "path" {
+            ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, v, "", "", "", "", "", ""))
+        } else if k == "version" {
+            ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", v, "", "", "", "", ""))
+        } else if k == "git" {
+            ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", v, "", "", "", ""))
+        } else if k == "rev" {
+            ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", v, "", "", ""))
+        } else if k == "tag" {
+            ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", v, "", ""))
+        } else if k == "branch" {
+            ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", "", v, ""))
+        } else if k == "subdir" {
+            let clean_sub = ManifestParser.validate_dep_subdir(v, root_dir)?
+            ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", "", "", clean_sub))
+        }
+        Ok(true)
+    }
+
+    pure fn parse_section_header(clean Text, root_dir Text) Result[(Text, Bool), LoaderError] {
+        if clean.starts_with("[[") {
+            if !clean.ends_with("]]") || clean.len() < 5 {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "malformed array-of-tables header in `taut.toml`: `" ++ clean ++ "`"))
+            }
+            let arr_raw = safe_slice(clean, 2, clean.len() - 2).trim()
+            if arr_raw.is_empty() {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "empty array-of-tables header `[[]]` in `taut.toml`"))
+            }
+            return Ok(("[[" ++ arr_raw ++ "]]", arr_raw == "policy"))
+        }
+        if !clean.ends_with("]") {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "malformed section header in `taut.toml`: `" ++ clean ++ "`"))
+        }
+        let sec_raw = safe_slice(clean, 1, clean.len() - 1).trim()
+        if sec_raw.is_empty() {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "empty section header `[]` in `taut.toml`"))
+        }
+        Ok((sec_raw, false))
+    }
+
+    pure fn parse_policy_kv(
+        k Text,
+        raw_v Text,
+        policy_idx Int,
+        root_dir Text,
+        inout saw_paths Bool,
+        inout saw_enforce Bool,
+        inout cur_paths List[Text],
+        inout cur_enforce List[Text],
+        inout arr_mode Int,
+        inout arr_b text.TextBuilder
+    ) Result[Bool, LoaderError] {
+        if k == "paths" {
+            if saw_paths {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "duplicate `paths` key in `[[policy]]` #" ++ text.from_int(policy_idx)))
+            }
+            saw_paths = true
+            if !raw_v.starts_with("[") {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`[[policy]] paths` must be a TOML array in `taut.toml`"))
+            }
+            if ManifestParser.has_unquoted_rbracket(raw_v) {
+                discard ManifestParser.parse_toml_string_array_strict(raw_v, root_dir, "`[[policy]] paths`", cur_paths)?
+            } else {
+                arr_b = text.TextBuilder.new()
+                arr_b.push(raw_v)
+                arr_mode = 2
+            }
+            return Ok(true)
+        }
+        if k == "enforce" {
+            if saw_enforce {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "duplicate `enforce` key in `[[policy]]` #" ++ text.from_int(policy_idx)))
+            }
+            saw_enforce = true
+            if !raw_v.starts_with("[") {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`[[policy]] enforce` must be a TOML array in `taut.toml`"))
+            }
+            if ManifestParser.has_unquoted_rbracket(raw_v) {
+                discard ManifestParser.parse_toml_string_array_strict(
+                    raw_v,
+                    root_dir,
+                    "`[[policy]] enforce`",
+                    cur_enforce
+                )?
+            } else {
+                arr_b = text.TextBuilder.new()
+                arr_b.push(raw_v)
+                arr_mode = 3
+            }
+            return Ok(true)
+        }
+        Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unknown key `" ++ k ++ "` in `taut.toml` `[[policy]]` (expected `paths` or `enforce`)"))
+    }
+
+    /// Parses `taut.toml` source text into a `PackageManifest` (including `[[policy]]` rules).
     pub pure fn parse(src Text, root_dir Text) Result[PackageManifest, LoaderError]
         ensures match result {
         Ok(_) => true
@@ -576,40 +698,73 @@ impl ManifestParser {
         var pkg_ed = "2026"
         var deps List[DepSpec] = []
         var members List[Text] = []
+        var policies List[PolicyRule] = []
         var section = ""
-        var in_members_array = false
-        var members_b = text.TextBuilder.new()
-        var in_other_array = false
+        var in_policy = false
+        var policy_idx = 0
+        var cur_pol_paths List[Text] = []
+        var cur_pol_enforce List[Text] = []
+        var saw_pol_paths = false
+        var saw_pol_enforce = false
+        var arr_mode = 0
+        var arr_b = text.TextBuilder.new()
 
         let lines = src.lines()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let clean = ManifestParser.strip_toml_comment(lines[i])
             if !clean.is_empty() {
-                if in_members_array {
-                    members_b.push("\n")
-                    members_b.push(clean)
-                    if ManifestParser.has_unquoted_rbracket(clean) {
-                        match ManifestParser.parse_toml_string_array_strict(members_b.finish(), root_dir, members) {
-                            Ok(_) => {}
-                            Err(e) => { return Err(e) }
-                        }
-                        members_b = text.TextBuilder.new()
-                        in_members_array = false
+                if arr_mode != 0 {
+                    if arr_mode != 4 {
+                        arr_b.push("\n")
+                        arr_b.push(clean)
                     }
-                } else if in_other_array {
                     if ManifestParser.has_unquoted_rbracket(clean) {
-                        in_other_array = false
+                        if arr_mode == 1 {
+                            discard ManifestParser.parse_toml_string_array_strict(
+                                arr_b.finish(),
+                                root_dir,
+                                "`[workspace] members`",
+                                members
+                            )?
+                        } else if arr_mode == 2 {
+                            discard ManifestParser.parse_toml_string_array_strict(
+                                arr_b.finish(),
+                                root_dir,
+                                "`[[policy]] paths`",
+                                cur_pol_paths
+                            )?
+                        } else if arr_mode == 3 {
+                            discard ManifestParser.parse_toml_string_array_strict(
+                                arr_b.finish(),
+                                root_dir,
+                                "`[[policy]] enforce`",
+                                cur_pol_enforce
+                            )?
+                        }
+                        arr_b = text.TextBuilder.new()
+                        arr_mode = 0
                     }
                 } else if clean.starts_with("[") {
-                    if !clean.ends_with("]") {
-                        return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "malformed section header in `taut.toml`: `" ++ clean ++ "`"))
+                    discard ManifestParser.flush_policy_rule(
+                        in_policy,
+                        policy_idx,
+                        cur_pol_paths,
+                        cur_pol_enforce,
+                        root_dir,
+                        policies
+                    )?
+                    in_policy = false
+                    cur_pol_paths = []
+                    cur_pol_enforce = []
+                    saw_pol_paths = false
+                    saw_pol_enforce = false
+                    let (hdr, is_pol) = ManifestParser.parse_section_header(clean, root_dir)?
+                    section = hdr
+                    if is_pol {
+                        in_policy = true
+                        policy_idx = sat_inc(policy_idx)
                     }
-                    let sec_raw = safe_slice(clean, 1, clean.len() - 1).trim()
-                    if sec_raw.is_empty() {
-                        return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "empty section header `[]` in `taut.toml`"))
-                    }
-                    section = sec_raw
                 } else {
                     match clean.find("=") {
                         Some(eq_pos) => {
@@ -627,46 +782,38 @@ impl ManifestParser {
                                 } else if k == "edition" {
                                     pkg_ed = v
                                 } else if raw_v.starts_with("[") && !ManifestParser.has_unquoted_rbracket(raw_v) {
-                                    in_other_array = true
+                                    arr_mode = 4
                                 }
                             } else if section == "dependencies" {
                                 let spec = ManifestParser.parse_inline_dep(k, raw_v, root_dir)?
                                 ManifestParser.upsert_dep(deps, spec)
                             } else if section.starts_with("dependencies.") {
-                                let dep_name = safe_slice(section, 13, section.len()).trim()
-                                let v = ManifestParser.unquote(raw_v)
-                                if k == "path" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, v, "", "", "", "", "", ""))
-                                } else if k == "version" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", v, "", "", "", "", ""))
-                                } else if k == "git" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", v, "", "", "", ""))
-                                } else if k == "rev" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", v, "", "", ""))
-                                } else if k == "tag" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", v, "", ""))
-                                } else if k == "branch" {
-                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", "", v, ""))
-                                } else if k == "subdir" {
-                                    let clean_sub = ManifestParser.validate_dep_subdir(v, root_dir)?
-                                    ManifestParser.upsert_dep(deps, DepSpec.full(dep_name, "", "", "", "", "", "", clean_sub))
-                                }
+                                discard ManifestParser.parse_dep_subtable_kv(section, k, raw_v, root_dir, deps)?
                             } else if section == "workspace" && k == "members" {
                                 if !raw_v.starts_with("[") {
                                     return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`[workspace] members` must be a TOML array in `taut.toml`"))
                                 }
                                 if ManifestParser.has_unquoted_rbracket(raw_v) {
-                                    match ManifestParser.parse_toml_string_array_strict(raw_v, root_dir, members) {
-                                        Ok(_) => {}
-                                        Err(e) => { return Err(e) }
-                                    }
+                                    discard ManifestParser.parse_toml_string_array_strict(
+                                        raw_v,
+                                        root_dir,
+                                        "`[workspace] members`",
+                                        members
+                                    )?
                                 } else {
-                                    members_b = text.TextBuilder.new()
-                                    members_b.push(raw_v)
-                                    in_members_array = true
+                                    arr_b = text.TextBuilder.new()
+                                    arr_b.push(raw_v)
+                                    arr_mode = 1
                                 }
+                            } else if section == "[[policy]]" {
+                                discard ManifestParser.parse_policy_kv(
+                                    k, raw_v, policy_idx, root_dir,
+                                    saw_pol_paths, saw_pol_enforce,
+                                    cur_pol_paths, cur_pol_enforce,
+                                    arr_mode, arr_b
+                                )?
                             } else if raw_v.starts_with("[") && !ManifestParser.has_unquoted_rbracket(raw_v) {
-                                in_other_array = true
+                                arr_mode = 4
                             }
                         }
                         None => {
@@ -677,9 +824,17 @@ impl ManifestParser {
             }
             i = sat_inc(i)
         }
-        if in_members_array || in_other_array {
+        if arr_mode != 0 {
             return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed array `[` in `taut.toml`"))
         }
+        discard ManifestParser.flush_policy_rule(
+            in_policy,
+            policy_idx,
+            cur_pol_paths,
+            cur_pol_enforce,
+            root_dir,
+            policies
+        )?
         Ok(PackageManifest {
                 name = pkg_name
                 version = pkg_ver
@@ -687,6 +842,7 @@ impl ManifestParser {
                 root_dir = PathUtil.normalize(root_dir)
                 deps = deps
                 members = PathUtil.sort_unique(members)
+                policies = policies
         })
     }
 }

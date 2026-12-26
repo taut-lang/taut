@@ -925,6 +925,10 @@ impl CompilerPipeline {
             return CompilerPipeline.bundle_package_dir_with_entry(pdir, norm_p, std_override, include_tests)
         }
         let (src, embeds) = CompilerPipeline.bundle_source_with_local_imports_and_embeds(path)?
+        let pol_errs = loader.ManifestParser.check_file_enclosing_policies_path(norm_p)
+        if pol_errs.len() > 0 {
+            return Err(pol_errs[0].display())
+        }
         Ok(BundledPackage {
                 pkg_name = CompilerPipeline.module_name_from_path(path)
                 files_bundled = 1

@@ -1,0 +1,597 @@
+// packages/taut-compiler/syntax/file_attrs.taut
+// D-88: Pure syntax-layer `@file(...)` & `impl`-block attribute validation,
+// strict monotonic restriction allowlist enforcement, ghost/proof isolation,
+// `@test` non-exemption, and single-pass AST attribute normalization.
+// Zero OS imports (`arch_dag.txt` Layer 0a) and zero `_ =>` wildcards on closed enums.
+
+import std.text
+
+/// Fail-closed diagnostic emitted by `FileAttrEngine`.
+pub record FileAttrDiag {
+    pub code    Text
+    pub message Text
+    pub hint    Text
+    pub span    Span
+}
+
+impl FileAttrDiag {
+    pub pure fn new(code Text, message Text, hint Text, span Span) FileAttrDiag {
+        FileAttrDiag { code = code, message = message, hint = hint, span = span }
+    }
+
+    pub pure fn format(self, path Text) Text {
+        let loc = (if path.is_empty() { "" } else { path ++ ":" })
+            ++ text.from_int(self.span.line) ++ ":" ++ text.from_int(self.span.col)
+        let suf = if self.hint.is_empty() { "" } else { " (hint: " ++ self.hint ++ ")" }
+        "error[" ++ self.code ++ "] " ++ loc ++ ": " ++ self.message ++ suf
+    }
+}
+
+/// Effective normalized attributes for one top-level function or `impl` method.
+pub record EffectiveFnAttrs {
+    pub decl_id   DeclId
+    pub name      Text
+    pub is_erased Bool
+    pub attrs     List[AttrNode]
+    pub max_stack Option[Int]
+    pub span      Span
+}
+
+impl EffectiveFnAttrs {
+    pub pure fn has_attr_path(self, path Text) Bool
+        ensures path.len() == 0 => !result
+    {
+        if path.len() == 0 { return false }
+        var found = false
+        var i = 0
+        while i < self.attrs.len() {
+            if self.attrs[i].path == path {
+                found = true
+                break
+            }
+            i = step_inc(i)
+        }
+        found
+    }
+
+    pub pure fn has_deny_lint(self, arena AstArena, lint Text) Bool
+        ensures lint.len() == 0 => !result
+    {
+        if lint.len() == 0 { return false }
+        var found = false
+        var i = 0
+        while i < self.attrs.len() && !found {
+            let a = self.attrs[i]
+            if a.path == "deny" {
+                var ai = 0
+                while ai < a.args.len() {
+                    match FileAttrEngine.get_expr(arena, a.args[ai]) {
+                        Some(en) => if en.kind.tag() == ExprKind.ExIdent.tag() && en.text == lint {
+                            found = true
+                            break
+                        }
+                        None => {}
+                    }
+                    ai = step_inc(ai)
+                }
+            }
+            i = step_inc(i)
+        }
+        found
+    }
+
+    pub pure fn effective_max_stack(self) Option[Int] { self.max_stack }
+}
+
+/// Output of single-pass `D-88` AST normalization (`FileAttrEngine.normalize_parsed`).
+pub record FileAttrNormResult {
+    pub prog_id     NodeId
+    pub parsed      ParseOutput
+    pub file_attrs  List[AttrNode]
+    pub fn_attrs    List[EffectiveFnAttrs]
+    pub diagnostics List[FileAttrDiag]
+}
+
+impl FileAttrNormResult {
+    pub pure fn is_ok(self) Bool { self.diagnostics.len() == 0 }
+
+    pub pure fn find_fn(self, name Text) Option[EffectiveFnAttrs]
+        ensures match result { Some(_) => self.fn_attrs.len() > 0, None => true }
+    {
+        if self.fn_attrs.len() == 0 { return None }
+        var i = 0
+        while i < self.fn_attrs.len() {
+            if self.fn_attrs[i].name == name { return Some(self.fn_attrs[i]) }
+            i = step_inc(i)
+        }
+        None
+    }
+}
+
+/// Canonical pure syntax-layer `D-88` `@file(...)` & `impl`-block attribute engine.
+pub record FileAttrEngine {}
+
+impl FileAttrEngine {
+    pub pure fn get_expr(arena AstArena, eid ExprId) Option[ExprNode] {
+        if !eid.is_some() { return None }
+        let idx = eid.raw() - 1
+        if idx >= 0 && idx < arena.exprs.len() { Some(arena.exprs[idx]) } else { None }
+    }
+
+    pub pure fn get_decl(arena AstArena, did DeclId) Option[DeclNode] {
+        if !did.is_some() { return None }
+        let idx = did.raw() - 1
+        if idx >= 0 && idx < arena.decls.len() { Some(arena.decls[idx]) } else { None }
+    }
+
+    /// Parses a positive decimal integer literal (`N > 0`, optional `_` separators).
+    /// Fails closed (`None`) on `0`, negatives, non-digits, or 64-bit signed overflow.
+    pub pure fn parse_positive_int(raw Text) Option[Int]
+        ensures match result { Some(v) => v > 0, None => true }
+    {
+        let s = raw.trim()
+        let n = s.len()
+        if n == 0 { return None }
+        var acc = 0
+        var saw_digit = false
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let ch = s.byte_at(i)
+            if ch == b'_' {
+                i = step_inc(i)
+                continue
+            }
+            if ch < b'0' || ch > b'9' { return None }
+            let d = ch - b'0'
+            if acc > (MAX_SYNTAX_INT - d) / 10 { return None }
+            acc = acc * 10 + d
+            saw_digit = true
+            i = step_inc(i)
+        }
+        if saw_digit && acc > 0 { Some(acc) } else { None }
+    }
+
+    /// Extracts a dotted attribute path (`mem.no_heap`, `verify.checkfree`, `unsafe`) from an
+    /// `ExIdent` / `ExField` chain inside `@file(...)` (zero `_ =>` wildcards).
+    pub pure fn extract_dotted_path(arena AstArena, eid ExprId, depth Int) Option[Text]
+        ensures match result { Some(_) => eid.raw() >= 1 && depth <= 16, None => true }
+    {
+        if depth > 16 || eid.raw() < 1 { return None }
+        let en = FileAttrEngine.get_expr(arena, eid) ?? return None
+        match en.kind {
+            ExprKind.ExIdent => Some(en.text)
+            ExprKind.ExField => match FileAttrEngine.extract_dotted_path(arena, en.lhs, step_inc(depth)) {
+                Some(base) => Some(base ++ "." ++ en.text)
+                None => None
+            }
+            ExprKind.ExInt | ExprKind.ExFloat | ExprKind.ExBool | ExprKind.ExStr | ExprKind.ExCStr
+                | ExprKind.ExByteStr | ExprKind.ExFStr | ExprKind.ExBinary | ExprKind.ExUnary | ExprKind.ExImplies
+                | ExprKind.ExRange | ExprKind.ExCoalesce | ExprKind.ExCast | ExprKind.ExCall
+                | ExprKind.ExMethodCall | ExprKind.ExTupleIdx | ExprKind.ExIndex | ExprKind.ExSlice
+                | ExprKind.ExTry | ExprKind.ExAwait | ExprKind.ExMacroCall | ExprKind.ExIf | ExprKind.ExMatch
+                | ExprKind.ExBlock | ExprKind.ExTuple | ExprKind.ExList | ExprKind.ExArrayRepeat
+                | ExprKind.ExRecordLit | ExprKind.ExLambda | ExprKind.ExComptime | ExprKind.ExUnsafe
+                | ExprKind.ExWrapping | ExprKind.ExOld | ExprKind.ExPackBits | ExprKind.ExQuote
+                | ExprKind.ExUnquote | ExprKind.ExForall | ExprKind.ExExists | ExprKind.ExBreak
+                | ExprKind.ExContinue => None
+        }
+    }
+
+    /// Extracts one parsed `AttrNode` spec from an expression argument inside `@file(...)`.
+    pub pure fn extract_spec_attr(arena AstArena, eid ExprId, fallback_id NodeId) Option[AttrNode]
+        ensures match result { Some(_) => eid.raw() >= 1, None => true }
+    {
+        if eid.raw() < 1 { return None }
+        let en = FileAttrEngine.get_expr(arena, eid) ?? return None
+        let nid = if en.id.is_valid() { en.id } else { fallback_id }
+        match en.kind {
+            ExprKind.ExIdent => Some(AttrNode { id = nid, path = en.text, args = [], arg_names = [], span = en.span })
+            ExprKind.ExField => match FileAttrEngine.extract_dotted_path(arena, eid, 0) {
+                Some(p) => Some(AttrNode { id = nid, path = p, args = [], arg_names = [], span = en.span })
+                None => None
+            }
+            ExprKind.ExCall => match FileAttrEngine.extract_dotted_path(arena, en.lhs, 0) {
+                Some(p) => Some(AttrNode { id = nid, path = p, args = en.args, arg_names = en.arg_names, span = en.span })
+                None => None
+            }
+            ExprKind.ExMethodCall => match FileAttrEngine.extract_dotted_path(arena, en.lhs, 0) {
+                Some(base) => Some(AttrNode { id = nid, path = base ++ "." ++ en.text, args = en.args, arg_names = en.arg_names, span = en.span })
+                None => None
+            }
+            ExprKind.ExInt | ExprKind.ExFloat | ExprKind.ExBool | ExprKind.ExStr | ExprKind.ExCStr
+                | ExprKind.ExByteStr | ExprKind.ExFStr | ExprKind.ExBinary | ExprKind.ExUnary | ExprKind.ExImplies
+                | ExprKind.ExRange | ExprKind.ExCoalesce | ExprKind.ExCast | ExprKind.ExTupleIdx
+                | ExprKind.ExIndex | ExprKind.ExSlice | ExprKind.ExTry | ExprKind.ExAwait | ExprKind.ExMacroCall
+                | ExprKind.ExIf | ExprKind.ExMatch | ExprKind.ExBlock | ExprKind.ExTuple | ExprKind.ExList
+                | ExprKind.ExArrayRepeat | ExprKind.ExRecordLit | ExprKind.ExLambda | ExprKind.ExComptime
+                | ExprKind.ExUnsafe | ExprKind.ExWrapping | ExprKind.ExOld | ExprKind.ExPackBits
+                | ExprKind.ExQuote | ExprKind.ExUnquote | ExprKind.ExForall | ExprKind.ExExists
+                | ExprKind.ExBreak | ExprKind.ExContinue => None
+        }
+    }
+
+    pub pure fn is_runtime_restriction_attr(path Text) Bool {
+        path.match("mem.no_heap" | "mem.no_cow" | "mem.max_stack" | "verify.checkfree")
+    }
+
+    pub pure fn is_known_deny_name(nm Text) Bool {
+        nm.match("wildcard_match" | "warnings")
+    }
+
+    pub pure fn is_warning_only_allow_name(nm Text) Bool {
+        nm.match("legacy_wrapping_block" | "W0460" | "redundant_check" | "W0451" | "legacy_type_info" | "W0455")
+    }
+
+    pub pure fn is_safety_opt_out_allow_name(nm Text) Bool {
+        nm.match(
+            "heap_alloc" | "no_heap" | "no_cow" | "checkfree" | "max_stack" | "unsafe"
+            | "mem.no_heap" | "mem.no_cow" | "verify.checkfree"
+        )
+    }
+
+    pub pure fn is_forbidden_impl_attr_path(path Text) Bool {
+        path.match("unsafe" | "verify.trusted" | "verify.assume" | "verify.axiom" | "ffi.export" | "mem.fip" | "test")
+    }
+
+    pub pure fn parse_positive_stack_arg(arena AstArena, args List[ExprId]) Option[Int]
+        ensures match result { Some(v) => v > 0, None => true }
+    {
+        if args.len() != 1 { return None }
+        let en = FileAttrEngine.get_expr(arena, args[0]) ?? return None
+        if en.kind.tag() != ExprKind.ExInt.tag() { return None }
+        var val = 0
+        match FileAttrEngine.parse_positive_int(en.text) {
+            Some(v) => if v > 0 { val = v }
+            None => {}
+        }
+        if val > 0 { Some(val) } else { None }
+    }
+
+    pure fn all_args_match_lint(arena AstArena, args List[ExprId], check_allow Bool) Bool {
+        var ai = 0
+        while ai < args.len() {
+            let ok = match FileAttrEngine.get_expr(arena, args[ai]) {
+                Some(n) => n.kind.tag() == ExprKind.ExIdent.tag()
+                    && (if check_allow {
+                        FileAttrEngine.is_warning_only_allow_name(n.text)
+                    } else {
+                        FileAttrEngine.is_known_deny_name(n.text)
+                })
+                None => false
+            }
+            if !ok { return false }
+            ai = step_inc(ai)
+        }
+        args.len() > 0
+    }
+
+    /// Validates one attribute spec against the strict `D-88` monotonic allowlist.
+    pub pure fn validate_spec_attr(arena AstArena, a AttrNode) Result[Bool, Text]
+        ensures match result { Ok(_) => a.path.len() > 0, Err(_) => true }
+    {
+        if a.path.len() == 0 {
+            return Err("empty attribute path in `@file(...)`")
+        }
+        let p = a.path
+        if p.match("mem.no_heap" | "mem.no_cow" | "verify.checkfree") {
+            if a.args.len() != 0 { return Err("`@file(" ++ p ++ ")` takes no arguments") }
+            return Ok(true)
+        }
+        if p == "mem.max_stack" {
+            if FileAttrEngine.parse_positive_stack_arg(arena, a.args).is_none() {
+                return Err("`@file(mem.max_stack(N))` requires a single positive integer byte budget `N > 0`")
+            }
+            return Ok(true)
+        }
+        if p == "deny" {
+            if !FileAttrEngine.all_args_match_lint(arena, a.args, false) {
+                return Err("unsupported argument in `@file(deny(...))` (permitted: `wildcard_match`, `warnings`)")
+            }
+            return Ok(true)
+        }
+        if p == "allow" {
+            if !FileAttrEngine.all_args_match_lint(arena, a.args, true) {
+                return Err("forbidden or unknown argument in `@file(allow(...))`: D-88 permits only warning-only lint suppressions (`legacy_wrapping_block`, `redundant_check`, `legacy_type_info`), never safety opt-outs")
+            }
+            return Ok(true)
+        }
+        Err("forbidden attribute `" ++ p ++ "` in `@file(...)`: D-88 permits only monotonic restrictions (`mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, `deny(...)`) or warning-only `allow(...)`")
+    }
+
+    pure fn is_propagatable_impl_attr(arena AstArena, a AttrNode) Bool {
+        if a.path.match("mem.no_heap" | "mem.no_cow" | "mem.max_stack" | "verify.checkfree" | "deny") {
+            return true
+        }
+        a.path == "allow" && FileAttrEngine.all_args_match_lint(arena, a.args, true)
+    }
+
+    pure fn attrs_has_path(attrs List[AttrNode], path Text) Bool {
+        var i = 0
+        while i < attrs.len() {
+            if attrs[i].path == path { return true }
+            i = step_inc(i)
+        }
+        false
+    }
+
+    /// Computes the tightest positive `mem.max_stack(N)` limit from `attrs` (`None` if absent).
+    pub pure fn min_max_stack(arena AstArena, attrs List[AttrNode]) Option[Int]
+        ensures match result { Some(v) => v > 0, None => true }
+    {
+        if attrs.len() == 0 { return None }
+        var best = 0
+        var i = 0
+        while i < attrs.len()
+            invariant i >= 0 && best >= 0
+        {
+            if attrs[i].path == "mem.max_stack" {
+                match FileAttrEngine.parse_positive_stack_arg(arena, attrs[i].args) {
+                    Some(v) => if best == 0 || v < best { best = v }
+                    None => {}
+                }
+            }
+            i = step_inc(i)
+        }
+        if best > 0 { Some(best) } else { None }
+    }
+
+    pure fn check_inner_monotonicity(
+        arena AstArena,
+        item_name Text,
+        inner_attrs List[AttrNode],
+        enclosing List[AttrNode],
+        inout diags List[FileAttrDiag]
+    ) {
+        let enc_stack = FileAttrEngine.min_max_stack(arena, enclosing)
+        let enc_has_rt = FileAttrEngine.attrs_has_path(enclosing, "mem.no_heap")
+            || FileAttrEngine.attrs_has_path(enclosing, "mem.no_cow")
+            || FileAttrEngine.attrs_has_path(enclosing, "verify.checkfree")
+            || enc_stack.is_some()
+        var i = 0
+        while i < inner_attrs.len() {
+            let a = inner_attrs[i]
+            if a.path == "mem.max_stack" {
+                match FileAttrEngine.parse_positive_stack_arg(arena, a.args) {
+                    Some(m) => match enc_stack {
+                        Some(n) => if m > n {
+                            let msg = "inner `@mem.max_stack(" ++ text.from_int(m) ++ ")` on `" ++ item_name
+                                ++ "` weakens enclosing `@file`/`impl` budget `mem.max_stack(" ++ text.from_int(n)
+                                ++ ")` (D-88 requires monotonic M <= N)"
+                            diags.push(FileAttrDiag.new("E0701", msg, "reduce inner stack budget to <= " ++ text.from_int(n), a.span))
+                        }
+                        None => {}
+                    }
+                    None => {
+                        diags.push(FileAttrDiag.new("E0701", "`@mem.max_stack(N)` on `" ++ item_name ++ "` requires a positive integer byte budget", "pass e.g. `@mem.max_stack(4096)`", a.span))
+                    }
+                }
+            }
+            if enc_has_rt && a.path == "allow" {
+                var ai = 0
+                while ai < a.args.len() {
+                    match FileAttrEngine.get_expr(arena, a.args[ai]) {
+                        Some(ae) => if ae.kind.tag() == ExprKind.ExIdent.tag()
+                            && FileAttrEngine.is_safety_opt_out_allow_name(ae.text) {
+                            let msg = "cannot opt out of enclosing `@file`/`impl` restriction via `@allow(" ++ ae.text ++ ")` on `" ++ item_name ++ "` (D-88 monotonicity)"
+                            diags.push(FileAttrDiag.new("E0701", msg, "move restricted code into a separate file", a.span))
+                        }
+                        None => {}
+                    }
+                    ai = step_inc(ai)
+                }
+            }
+            i = step_inc(i)
+        }
+    }
+
+    pure fn attr_list_has_exact(arena AstArena, attrs List[AttrNode], cand AttrNode) Bool {
+        var i = 0
+        while i < attrs.len() {
+            if attrs[i].path == cand.path && attrs[i].args.len() == cand.args.len() {
+                var same = true
+                var ai = 0
+                while ai < cand.args.len() {
+                    if SyntaxFmt.expr_to_text(arena, attrs[i].args[ai])
+                    != SyntaxFmt.expr_to_text(arena, cand.args[ai]) {
+                        same = false
+                        break
+                    }
+                    ai = step_inc(ai)
+                }
+                if same { return true }
+            }
+            i = step_inc(i)
+        }
+        false
+    }
+
+    pure fn merge_effective_attrs(
+        arena AstArena,
+        existing List[AttrNode],
+        extra List[AttrNode],
+        is_erased_spec Bool
+    ) List[AttrNode] {
+        var out = existing
+        var i = 0
+        while i < extra.len() {
+            let a = extra[i]
+            let skip = is_erased_spec && FileAttrEngine.is_runtime_restriction_attr(a.path)
+            if !skip && !FileAttrEngine.attr_list_has_exact(arena, out, a) {
+                out.push(a)
+            }
+            i = step_inc(i)
+        }
+        out
+    }
+
+    /// Validates all top-of-file `@file(...)` directives in `prog` and returns extracted
+    /// effective file-level attributes + fail-closed diagnostics.
+    pure fn collect_and_validate_file_attrs(
+        arena AstArena,
+        prog ProgramNode
+    ) (List[AttrNode], List[FileAttrDiag]) {
+        if prog.decls.len() == 0 { return ([], []) }
+        var file_attrs List[AttrNode] = []
+        var diags List[FileAttrDiag] = []
+        var saw_non_file = false
+        var di = 0
+        while di < prog.decls.len() {
+            match FileAttrEngine.get_decl(arena, prog.decls[di]) {
+                Some(d) => if d.is_file_attr() {
+                    if saw_non_file {
+                        diags.push(FileAttrDiag.new("E0701", "`@file(...)` must appear at the top of the file before `import` and all declarations", "move `@file(...)` to line 1", d.span))
+                    }
+                    var ai = 0
+                    while ai < d.attrs.len() {
+                        let fa = d.attrs[ai]
+                        var ei = 0
+                        while ei < fa.args.len() {
+                            match FileAttrEngine.extract_spec_attr(arena, fa.args[ei], fa.id) {
+                                Some(spec_a) => match FileAttrEngine.validate_spec_attr(arena, spec_a) {
+                                    Ok(_) => { file_attrs.push(spec_a) }
+                                    Err(msg) => {
+                                        diags.push(FileAttrDiag.new("E0701", msg, "use only D-88 monotonic restrictions in `@file(...)`", spec_a.span))
+                                    }
+                                }
+                                None => {
+                                    diags.push(FileAttrDiag.new("E0701", "invalid attribute specification inside `@file(...)`", "pass e.g. `mem.no_heap`, `mem.no_cow`, `verify.checkfree`, `mem.max_stack(4096)`, `deny(wildcard_match)`", fa.span))
+                                }
+                            }
+                            ei = step_inc(ei)
+                        }
+                        ai = step_inc(ai)
+                    }
+                } else {
+                    saw_non_file = true
+                }
+                None => {}
+            }
+            di = step_inc(di)
+        }
+        (file_attrs, diags)
+    }
+
+    pure fn collect_impl_propagated_attrs(
+        arena AstArena,
+        d DeclNode,
+        file_attrs List[AttrNode],
+        inout diags List[FileAttrDiag]
+    ) List[AttrNode] {
+        FileAttrEngine.check_inner_monotonicity(arena, "impl " ++ d.name, d.attrs, file_attrs, diags)
+        var impl_prop List[AttrNode] = []
+        var iai = 0
+        while iai < d.attrs.len() {
+            let ia = d.attrs[iai]
+            if FileAttrEngine.is_forbidden_impl_attr_path(ia.path) {
+                diags.push(FileAttrDiag.new("E0701", "forbidden attribute `@" ++ ia.path ++ "` on `impl " ++ d.name ++ "` (D-88 permits only monotonic restrictions)", "remove from `impl` block", ia.span))
+            } else if FileAttrEngine.is_propagatable_impl_attr(arena, ia) {
+                match FileAttrEngine.validate_spec_attr(arena, ia) {
+                    Ok(_) => { impl_prop.push(ia) }
+                    Err(msg) => { diags.push(FileAttrDiag.new("E0701", msg, "fix `impl`-level attribute", ia.span)) }
+                }
+            }
+            iai = step_inc(iai)
+        }
+        FileAttrEngine.merge_effective_attrs(arena, file_attrs, impl_prop, false)
+    }
+
+    pure fn normalize_fn_decl(
+        inout norm_arena AstArena,
+        did DeclId,
+        qname Text,
+        enclosing List[AttrNode],
+        inout fn_attrs List[EffectiveFnAttrs],
+        inout diags List[FileAttrDiag]
+    ) {
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= norm_arena.decls.len() { return }
+        let d = norm_arena.decls[idx]
+        if d.kind.tag() != DeclKind.DkFn.tag() { return }
+        let is_erased = d.is_ghost || d.is_proof
+        if !is_erased {
+            FileAttrEngine.check_inner_monotonicity(norm_arena, qname, d.attrs, enclosing, diags)
+        }
+        let eff = FileAttrEngine.merge_effective_attrs(norm_arena, d.attrs, enclosing, is_erased)
+        if enclosing.len() > 0 {
+            var d2 = d
+            d2.attrs = eff
+            norm_arena.decls[idx] = d2
+        }
+        fn_attrs.push(EffectiveFnAttrs { decl_id = did, name = qname, is_erased = is_erased, attrs = eff, max_stack = FileAttrEngine.min_max_stack(norm_arena, eff), span = d.span })
+    }
+
+    /// Single-pass AST normalization propagating `@file(...)` and `impl`-block attributes onto
+    /// every function and `impl` method while enforcing strict `D-88` monotonicity and allowlists.
+    pub pure fn normalize_parsed(parsed ParseOutput) FileAttrNormResult
+        ensures result.prog_id == parsed.program.id
+    {
+        let (file_attrs, init_diags) = FileAttrEngine.collect_and_validate_file_attrs(parsed.arena, parsed.program)
+        var diags = init_diags
+        var norm_arena = parsed.arena
+        var fn_attrs List[EffectiveFnAttrs] = []
+        var di = 0
+        while di < parsed.program.decls.len() {
+            let did = parsed.program.decls[di]
+            let idx = did.raw() - 1
+            if idx >= 0 && idx < norm_arena.decls.len() {
+                let d = norm_arena.decls[idx]
+                match d.kind {
+                    DeclKind.DkFn => {
+                        FileAttrEngine.normalize_fn_decl(norm_arena, did, d.name, file_attrs, fn_attrs, diags)
+                    }
+                    DeclKind.DkImpl => {
+                        let combined = FileAttrEngine.collect_impl_propagated_attrs(norm_arena, d, file_attrs, diags)
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match FileAttrEngine.get_decl(norm_arena, d.methods[mi]) {
+                                Some(md) => {
+                                    FileAttrEngine.normalize_fn_decl(
+                                        norm_arena, d.methods[mi], d.name ++ "." ++ md.name, combined, fn_attrs, diags
+                                    )
+                                }
+                                None => {}
+                            }
+                            mi = step_inc(mi)
+                        }
+                    }
+                    DeclKind.DkImport | DeclKind.DkRecord | DeclKind.DkEnum | DeclKind.DkUnion
+                        | DeclKind.DkTrait | DeclKind.DkTypeAlias | DeclKind.DkConst | DeclKind.DkStaticVar
+                        | DeclKind.DkExtern | DeclKind.DkMacro | DeclKind.DkAttr | DeclKind.DkComptime
+                        | DeclKind.DkMacroCall => {}
+                }
+            }
+            di = step_inc(di)
+        }
+        FileAttrNormResult {
+            prog_id = parsed.program.id
+            parsed = ParseOutput { arena = norm_arena, program = parsed.program, errors = parsed.errors }
+            file_attrs = file_attrs
+            fn_attrs = fn_attrs
+            diagnostics = diags
+        }
+    }
+
+    pub pure fn normalize_parsed_nodes(arena AstArena, prog ProgramNode) FileAttrNormResult
+        ensures result.prog_id == prog.id
+    {
+        let po = ParseOutput { arena = arena, program = prog, errors = [] }
+        let res = FileAttrEngine.normalize_parsed(po)
+        FileAttrNormResult { prog_id = prog.id, parsed = res.parsed, file_attrs = res.file_attrs, fn_attrs = res.fn_attrs, diagnostics = res.diagnostics }
+    }
+
+    pub pure fn normalize_source(src Text) Result[FileAttrNormResult, SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 {
+            var ea = AstArena.new()
+            let pid = ea.alloc_node_id()
+            return Ok(FileAttrEngine.normalize_parsed_nodes(ea, ProgramNode { id = pid, decls = [], span = Span.zero() }))
+        }
+        match Parser.parse_source(src) {
+            Ok(parsed) => Ok(FileAttrEngine.normalize_parsed(parsed))
+            Err(e) => Err(e)
+        }
+    }
+}

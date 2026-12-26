@@ -1045,6 +1045,23 @@ impl ProjectLoader {
             )
         }
 
+        // D-88: Enforce directory-scoped `taut.toml` `[[policy]]` gates across root, workspace,
+        // enclosing workspace, and dependency manifests (strict enforcement mode, NEVER injection).
+        let enc_pol = ManifestParser.collect_enclosing_policy_manifests(norm_root, errors)
+        var epi = 0
+        while epi < enc_pol.len() {
+            known_manifests.push(enc_pol[epi])
+            epi = sat_inc(epi)
+        }
+        PolicyEnforcer.check_project_manifests(
+            manifest,
+            known_manifests,
+            modules,
+            files,
+            env.Env.cwd(),
+            errors
+        )
+
         // Build topological compile order across all loaded modules
         var topo_nodes List[TopoNode] = []
         var mi = 0

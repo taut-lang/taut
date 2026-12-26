@@ -1,0 +1,314 @@
+// packages/taut-compiler/loader/loader_test.taut
+// Comprehensive FTDD test suite for `taut.toml` `[[policy]]` directory enforcement gates (`D-88`):
+//   - Single-line, multi-line, and repeated `[[policy]]` TOML parsing + fail-closed schema validation
+//   - Cross-OS glob matching (`*`, `?`, `**`, exact paths, Windows `\` separators, `./` normalization)
+//   - Strict enforcement mode (NEVER silent attribute injection): PASS via `@file(...)` / `impl` / per-fn attrs,
+//     FAIL CLOSED when any matching file/function omits an enforced attribute or exceeds `mem.max_stack(N)`
+//   - Ghost/proof isolation, `@test` non-exemption, live filesystem `ProjectLoader.load_project`,
+//     workspace-level `[[policy]]`, and `ManifestParser.check_file_enclosing_policies_path`.
+
+import std.crypto
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+
+@test
+fn test_d88_policy_toml_parsing_positive_and_negative() {
+    let good_toml = "[package]\n"
+        ++ "name = \"keel_kernel\"\n"
+        ++ "version = \"0.8.0\"\n\n"
+        ++ "[[policy]]\n"
+        ++ "paths = [\"core/**\", \"hal/*.taut\"]\n"
+        ++ "enforce = [\"mem.no_heap\", \"mem.no_cow\", \"verify.checkfree\", \"mem.max_stack(4096)\"]\n\n"
+        ++ "[[policy]]\n"
+        ++ "# multiline arrays with trailing commas\n"
+        ++ "paths = [\n"
+        ++ "    \"arch/**/*.taut\",\n"
+        ++ "]\n"
+        ++ "enforce = [\n"
+        ++ "    \"mem.no_heap\",\n"
+        ++ "    \"deny(wildcard_match)\",\n"
+        ++ "]\n"
+    match ManifestParser.parse(good_toml, "/repo/keel") {
+        Err(e) => {
+            io.println("policy toml parse err: " ++ e.display())
+            assert false
+        }
+        Ok(m) => {
+            assert m.name == "keel_kernel"
+            assert m.policies.len() == 2
+            assert m.policies[0].rule_index == 1
+            assert m.policies[0].paths.len() == 2
+            assert m.policies[0].paths[0] == "core/**"
+            assert m.policies[0].paths[1] == "hal/*.taut"
+            assert m.policies[0].enforce.len() == 4
+            assert m.policies[1].rule_index == 2
+            assert m.policies[1].paths[0] == "arch/**/*.taut"
+            assert m.policies[1].enforce[1] == "deny(wildcard_match)"
+        }
+    }
+
+    // Fail-closed negative controls for malformed `[[policy]]` & forbidden `enforce` specs
+    let bad_tomls = [
+        "[[policy]\npaths = [\"core/**\"]\nenforce = [\"mem.no_heap\"]\n",
+        "[[]]\npaths = [\"core/**\"]\n",
+        "[[policy]]\npaths = []\nenforce = [\"mem.no_heap\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = []\n",
+        "[[policy]]\npaths = [\"core/**\"]\n",
+        "[[policy]]\nenforce = [\"mem.no_heap\"]\n",
+        "[[policy]]\npath = [\"core/**\"]\nenforce = [\"mem.no_heap\"]\n",
+        "[[policy]]\npaths = \"core/**\"\nenforce = [\"mem.no_heap\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\npaths = [\"hal/**\"]\nenforce = [\"mem.no_heap\"]\n",
+        "[[policy]]\npaths = [\"/etc/**\"]\nenforce = [\"mem.no_heap\"]\n",
+        "[[policy]]\npaths = [\"../escape/**\"]\nenforce = [\"mem.no_heap\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"unsafe\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"verify.trusted\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"verify.assume\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"ffi.export\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.fip\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"test\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"allow(legacy_wrapping_block)\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"@mem.no_heap\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.max_stack(0)\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.max_stack(-64)\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.max_stack(abc)\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"deny(unknown_lint)\"]\n",
+        "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"bogus.attr\"]\n",
+    ]
+    var i = 0
+    while i < bad_tomls.len() {
+        if ManifestParser.parse(bad_tomls[i], "/repo/keel").is_ok() {
+            io.println("bad policy toml unexpectedly parsed: " ++ bad_tomls[i])
+            assert false
+        }
+        i = sat_inc(i)
+    }
+}
+
+@test
+fn test_d88_policy_glob_cross_os_matching() {
+    // Recursive `**`
+    assert PolicyGlob.matches("core/**", "core/sched.taut")
+    assert PolicyGlob.matches("core/**", "core/mm/page.taut")
+    assert PolicyGlob.matches("core/**", "core/a/b/c/d.taut")
+    assert !PolicyGlob.matches("core/**", "core2/sched.taut")
+    assert !PolicyGlob.matches("core/**", "other/core/sched.taut")
+    assert !PolicyGlob.matches("core/**", "core.taut")
+
+    // Zero or more intermediate dirs with `/**/`
+    assert PolicyGlob.matches("core/**/*.taut", "core/sched.taut")
+    assert PolicyGlob.matches("core/**/*.taut", "core/mm/page.taut")
+    assert !PolicyGlob.matches("core/**/*.taut", "core/mm/page.txt")
+    assert PolicyGlob.matches("**/*.taut", "main.taut")
+    assert PolicyGlob.matches("**/*.taut", "a/b/main.taut")
+
+    // Single-segment `*` and `?`
+    assert PolicyGlob.matches("hal/*.taut", "hal/uart.taut")
+    assert !PolicyGlob.matches("hal/*.taut", "hal/sub/uart.taut")
+    assert !PolicyGlob.matches("hal/*.taut", "hal/uart.txt")
+    assert PolicyGlob.matches("hal/uart_?.taut", "hal/uart_0.taut")
+    assert !PolicyGlob.matches("hal/uart_?.taut", "hal/uart_10.taut")
+
+    // Exact path + Windows `\` & `./` normalization
+    assert PolicyGlob.matches("core/sched.taut", "core/sched.taut")
+    assert !PolicyGlob.matches("core/sched.taut", "core/sub/sched.taut")
+    assert PolicyGlob.matches("./hal\\*.taut", "hal\\uart.taut")
+}
+
+@test
+fn test_d88_policy_enforcement_pure_and_live_project_loader() {
+    let nonce = match crypto.random_bytes(6) {
+        Ok(rb) => crypto.crypto_bytes_to_hex(rb)
+        Err(_) => "d88pol"
+    }
+    let base = "/tmp/taut_d88_policy_test_" ++ nonce
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+
+    // 1. Positive live package: `core/**` & `hal/*.taut` satisfy `[[policy]]` via `@file`, `impl`, and per-fn attrs;
+    //    `app/main.taut` is outside policy paths and needs no `@file(...)`!
+    let ok_pkg = base ++ "/ok_pkg"
+    assert fs.mkdir_all(ok_pkg ++ "/core/mm")
+    assert fs.mkdir_all(ok_pkg ++ "/hal")
+    assert fs.mkdir_all(ok_pkg ++ "/app")
+    let ok_toml = "[package]\nname = \"ok_pkg\"\nversion = \"0.1.0\"\n\n"
+        ++ "[[policy]]\n"
+        ++ "paths = [\"core/**\", \"hal/*.taut\"]\n"
+        ++ "enforce = [\"mem.no_heap\", \"mem.no_cow\", \"verify.checkfree\", \"mem.max_stack(4096)\"]\n"
+    assert fs.write(ok_pkg ++ "/taut.toml", ok_toml).is_ok()
+    assert fs.write(
+        ok_pkg ++ "/core/sched.taut",
+        "@file(mem.no_heap, mem.no_cow, verify.checkfree, mem.max_stack(4096))\n"
+        ++ "pub pure fn tick(x Int) Int { x }\n"
+    ).is_ok()
+    // Tighter inner budget `2048 <= 4096` + `impl`-block propagation + `ghost`/`proof` unaffected
+    assert fs.write(
+        ok_pkg ++ "/core/mm/page.taut",
+        "pub record Page { pub addr Int }\n"
+        ++ "@mem.no_heap\n@mem.no_cow\n@verify.checkfree\n@mem.max_stack(2048)\n"
+        ++ "impl Page {\n"
+        ++ "    pub pure fn get(self) Int { self.addr }\n"
+        ++ "}\n"
+        ++ "pub ghost fn page_spec(x Int) Int { x }\n"
+        ++ "pub proof fn page_lemma() {}\n"
+    ).is_ok()
+    // Explicit per-fn attrs on `hal/uart.taut`
+    assert fs.write(
+        ok_pkg ++ "/hal/uart.taut",
+        "@mem.no_heap\n@mem.no_cow\n@verify.checkfree\n@mem.max_stack(1024)\n"
+        ++ "pub pure fn putc(c Int) Int { c }\n"
+    ).is_ok()
+    // Non-matching `app/main.taut` has no restrictions -> still PASSES!
+    assert fs.write(
+        ok_pkg ++ "/app/main.taut",
+        "pub fn main() Int { 0 }\n"
+    ).is_ok()
+
+    let ok_proj = ProjectLoader.load_project(ok_pkg, "", false)
+    assert ok_proj.is_ok()
+    assert ok_proj.files.len() == 4
+
+    // 2. Negative control 1 (strict enforcement, NEVER silent injection):
+    //    `core/missing.taut` omits `@file(mem.no_heap)` -> MUST FAIL CLOSED naming file, fn, attr & rule!
+    let bad_omit = base ++ "/bad_omit"
+    assert fs.mkdir_all(bad_omit ++ "/core")
+    assert fs.write(
+        bad_omit ++ "/taut.toml",
+        "[package]\nname = \"bad_omit\"\nversion = \"0.1.0\"\n\n[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.no_heap\", \"mem.max_stack(4096)\"]\n"
+    ).is_ok()
+    assert fs.write(
+        bad_omit ++ "/core/missing.taut",
+        "pub pure fn unmarked_fn(x Int) Int { x }\n"
+    ).is_ok()
+    let p_omit = ProjectLoader.load_project(bad_omit, "", false)
+    assert !p_omit.is_ok()
+    assert p_omit.errors.len() >= 2
+    assert p_omit.errors[0].kind.tag() == LoaderErrKind.ErrPolicy.tag()
+    assert p_omit.errors[0].message.contains("core/missing.taut")
+    assert p_omit.errors[0].message.contains("unmarked_fn")
+    assert p_omit.errors[0].message.contains("mem.no_heap")
+    assert p_omit.errors[0].message.contains("[[policy]] #1")
+
+    // Single-file enclosing policy gate MUST also catch `core/missing.taut` directly!
+    let sf_errs = ManifestParser.check_file_enclosing_policies_path(bad_omit ++ "/core/missing.taut")
+    assert sf_errs.len() >= 2
+    assert sf_errs[0].message.contains("unmarked_fn")
+
+    // 3. Negative control 2: `mem.max_stack(8192)` exceeds `enforce = ["mem.max_stack(4096)"]` -> FAIL CLOSED!
+    let bad_stack = base ++ "/bad_stack"
+    assert fs.mkdir_all(bad_stack ++ "/core")
+    assert fs.write(
+        bad_stack ++ "/taut.toml",
+        "[package]\nname = \"bad_stack\"\nversion = \"0.1.0\"\n\n[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.max_stack(4096)\"]\n"
+    ).is_ok()
+    assert fs.write(
+        bad_stack ++ "/core/big.taut",
+        "@file(mem.max_stack(8192))\npub pure fn heavy(x Int) Int { x }\n"
+    ).is_ok()
+    let p_stack = ProjectLoader.load_project(bad_stack, "", false)
+    assert !p_stack.is_ok()
+    assert p_stack.errors[0].message.contains("8192")
+    assert p_stack.errors[0].message.contains("4096")
+    assert p_stack.errors[0].message.contains("heavy")
+
+    // 4. Negative control 3: `@test` fn inside policy-matched file is NOT silently exempted!
+    let bad_test = base ++ "/bad_test"
+    assert fs.mkdir_all(bad_test ++ "/core")
+    assert fs.write(
+        bad_test ++ "/taut.toml",
+        "[package]\nname = \"bad_test\"\nversion = \"0.1.0\"\n\n[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.no_heap\"]\n"
+    ).is_ok()
+    assert fs.write(
+        bad_test ++ "/core/check_test.taut",
+        "@test\nfn test_unmarked_in_core() { assert true }\n"
+    ).is_ok()
+    let p_test = ProjectLoader.load_project(bad_test, "", true)
+    assert !p_test.is_ok()
+    assert p_test.errors[0].message.contains("test_unmarked_in_core")
+    assert p_test.errors[0].message.contains("mem.no_heap")
+
+    // 5. Workspace-level `[[policy]]` applies down into workspace member packages!
+    let ws = base ++ "/pol_ws"
+    assert fs.mkdir_all(ws ++ "/core_pkg")
+    assert fs.write(ws ++ "/.git", "gitdir: /dev/null\n").is_ok()
+    assert fs.write(
+        ws ++ "/taut.toml",
+        "[workspace]\nmembers = [\"core_pkg\"]\n\n[[policy]]\npaths = [\"core_pkg/**\"]\nenforce = [\"mem.no_heap\"]\n"
+    ).is_ok()
+    assert fs.write(
+        ws ++ "/core_pkg/taut.toml",
+        "[package]\nname = \"core_pkg\"\nversion = \"0.1.0\"\n"
+    ).is_ok()
+    assert fs.write(
+        ws ++ "/core_pkg/lib.taut",
+        "pub pure fn ws_unmarked() Int { 1 }\n"
+    ).is_ok()
+    let p_ws_bad = ProjectLoader.load_project(ws ++ "/core_pkg", "", false)
+    assert !p_ws_bad.is_ok()
+    assert p_ws_bad.errors[0].message.contains("ws_unmarked")
+    assert p_ws_bad.errors[0].message.contains("mem.no_heap")
+
+    // 6. Partial compliance (one fn/method marked, sibling omitted), type-only file (0 runtime fns),
+    //    and overlapping multi-rule tightening (`core/**` 4096 + `core/isr/**` 1024)!
+    let multi_pkg = base ++ "/multi_rule_pkg"
+    assert fs.mkdir_all(multi_pkg ++ "/core/isr")
+    assert fs.write(
+        multi_pkg ++ "/taut.toml",
+        "[package]\nname = \"multi_rule_pkg\"\nversion = \"0.1.0\"\n\n"
+        ++ "[[policy]]\npaths = [\"core/**\"]\nenforce = [\"mem.no_heap\", \"mem.max_stack(4096)\"]\n\n"
+        ++ "[[policy]]\npaths = [\"core/isr/**\"]\nenforce = [\"mem.max_stack(1024)\"]\n"
+    ).is_ok()
+    // Type-only file inside `core/**` (zero runtime functions) -> PASSES cleanly!
+    assert fs.write(multi_pkg ++ "/core/types.taut", "pub record IrqNum { pub id Int }\n").is_ok()
+    // Overlapping `core/isr/timer.taut` with 2048 satisfies rule #1 (<= 4096) but VIOLATES rule #2 (> 1024)!
+    assert fs.write(
+        multi_pkg ++ "/core/isr/timer.taut",
+        "@file(mem.no_heap, mem.max_stack(2048))\npub pure fn on_irq() Int { 0 }\n"
+    ).is_ok()
+    // Partial compliance inside `impl`: `S.ok_m` marked, `S.miss_m` omitted -> FAILS naming `S.miss_m`!
+    assert fs.write(
+        multi_pkg ++ "/core/partial.taut",
+        "pub record S { pub v Int }\n"
+        ++ "impl S {\n"
+        ++ "    @mem.no_heap\n    @mem.max_stack(512)\n    pub pure fn ok_m(self) Int { self.v }\n"
+        ++ "    pub pure fn miss_m(self) Int { self.v }\n"
+        ++ "}\n"
+    ).is_ok()
+    let p_multi = ProjectLoader.load_project(multi_pkg, "", false)
+    assert !p_multi.is_ok()
+    var saw_isr_rule2 = false
+    var saw_impl_miss = false
+    var ei = 0
+    while ei < p_multi.errors.len() {
+        let em = p_multi.errors[ei].message
+        if em.contains("on_irq") && em.contains("2048") && em.contains("1024") && em.contains("[[policy]] #2") {
+            saw_isr_rule2 = true
+        }
+        if em.contains("S.miss_m") && em.contains("mem.no_heap") {
+            saw_impl_miss = true
+        }
+        assert !em.contains("S.ok_m")
+        ei = sat_inc(ei)
+    }
+    assert saw_isr_rule2
+    assert saw_impl_miss
+
+    // Tighten `core/isr/timer.taut` to 512 and mark `S.miss_m` -> ENTIRE multi-rule package PASSES!
+    assert fs.write(
+        multi_pkg ++ "/core/isr/timer.taut",
+        "@file(mem.no_heap, mem.max_stack(512))\npub pure fn on_irq() Int { 0 }\n"
+    ).is_ok()
+    assert fs.write(
+        multi_pkg ++ "/core/partial.taut",
+        "@file(mem.no_heap, mem.max_stack(512))\n"
+        ++ "pub record S { pub v Int }\n"
+        ++ "impl S {\n"
+        ++ "    pub pure fn ok_m(self) Int { self.v }\n"
+        ++ "    pub pure fn miss_m(self) Int { self.v }\n"
+        ++ "}\n"
+    ).is_ok()
+    let p_multi_ok = ProjectLoader.load_project(multi_pkg, "", false)
+    assert p_multi_ok.is_ok()
+
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+}

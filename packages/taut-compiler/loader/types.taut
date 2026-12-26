@@ -248,6 +248,7 @@ pub enum LoaderErrKind {
     ErrParse = 2
     ErrUnresolvedImport = 3
     ErrImportCycle = 4
+    ErrPolicy = 5
 }
 
 // ============================================================================
@@ -377,6 +378,37 @@ impl DepSpec {
     }
 }
 
+pub record PolicyRule {
+    pub rule_index Int
+    pub paths      List[Text]
+    pub enforce    List[Text]
+}
+
+impl PolicyRule {
+    pub pure fn new(rule_index Int, paths List[Text], enforce List[Text]) PolicyRule {
+        PolicyRule {
+            rule_index = rule_index
+            paths = paths
+            enforce = enforce
+        }
+    }
+
+    pub pure fn format_paths(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("[")
+        var i = 0
+        while i < self.paths.len() {
+            if i > 0 { b.push(", ") }
+            b.push("\"")
+            b.push(self.paths[i])
+            b.push("\"")
+            i = sat_inc(i)
+        }
+        b.push("]")
+        b.finish()
+    }
+}
+
 pub record PackageManifest {
     pub name     Text
     pub version  Text
@@ -384,6 +416,7 @@ pub record PackageManifest {
     pub root_dir Text
     pub deps     List[DepSpec]
     pub members  List[Text]
+    pub policies List[PolicyRule]
 }
 
 impl PackageManifest {
@@ -395,6 +428,7 @@ impl PackageManifest {
             root_dir = root_dir
             deps = []
             members = []
+            policies = []
         }
     }
 

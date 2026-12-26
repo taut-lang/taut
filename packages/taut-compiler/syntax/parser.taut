@@ -836,6 +836,16 @@ impl Parser {
     pub pure fn parse_file_attr_arg(inout self) Result[ExprId, SyntaxError]
         ensures len(self.tokens) == old(len(self.tokens))
     {
+        if self.at(TokKind.At) {
+            let tk = self.peek()
+            return Err(
+                SyntaxError.new(
+                    "E0018",
+                    "omit leading `@` inside `@file(...)` (write `mem.no_heap`, not `@mem.no_heap`)",
+                    tk.span
+                )
+            )
+        }
         let first = match self.expect_word_segment() {
             Ok(t) => t
             Err(_) => {

@@ -148,6 +148,83 @@ impl ManifestParser {
         }
         ""
     }
+
+    /// Walks upward from `start_dir` (bounded at `.git` repo root or `/`) collecting every
+    /// enclosing `taut.toml` manifest that declares `[[policy]]` rules (fail-closed on bad TOML).
+    pub fn collect_enclosing_policy_manifests(
+        start_dir Text,
+        inout errors List[LoaderError]
+    ) List[PackageManifest]
+        ensures errors.len() >= old(errors.len())
+    {
+        var out List[PackageManifest] = []
+        if start_dir.len() == 0 {
+            return out
+        }
+        var cur = ManifestParser.resolve_abs_dir(start_dir, env.Env.cwd())
+        var step = 0
+        while step < 32 && cur.len() > 0 && cur != "."
+            invariant step >= 0 && errors.len() >= old(errors.len())
+        {
+            if fs.is_file(PathUtil.join(cur, "taut.toml")) {
+                match ManifestParser.load_dir(cur) {
+                    Ok(m) => if m.policies.len() > 0 { out.push(m) }
+                    Err(e) => {
+                        errors.push(e)
+                        return out
+                    }
+                }
+            }
+            if ManifestParser.is_repo_root(cur) || cur == "/" {
+                break
+            }
+            let par = PathUtil.parent_dir(cur)
+            if par == cur {
+                break
+            }
+            cur = par
+            step = sat_inc(step)
+        }
+        out
+    }
+
+    /// Checks a standalone `.taut` file against all enclosing `taut.toml` `[[policy]]` gates
+    /// up to the nearest `.git` repository root (`D-88` fail-closed enforcement mode).
+    pub fn check_file_enclosing_policies(file_path Text, src Text) List[LoaderError] {
+        var errs List[LoaderError] = []
+        if file_path.len() == 0 {
+            return errs
+        }
+        let abs_file = ManifestParser.resolve_abs_dir(file_path, env.Env.cwd())
+        let pdir = PathUtil.parent_dir(abs_file)
+        let p_mans = ManifestParser.collect_enclosing_policy_manifests(pdir, errs)
+        if errs.len() > 0 || p_mans.len() == 0 {
+            return errs
+        }
+        var i = 0
+        while i < p_mans.len() {
+            let f_errs = PolicyEnforcer.check_single_file_source(p_mans[i], abs_file, src)
+            var ei = 0
+            while ei < f_errs.len() {
+                errs.push(f_errs[ei])
+                ei = sat_inc(ei)
+            }
+            i = sat_inc(i)
+        }
+        errs
+    }
+
+    /// Reads `file_path`'s own raw source from disk and enforces all enclosing `taut.toml`
+    /// `[[policy]]` gates (avoiding false positives from locally-imported out-of-policy files).
+    pub fn check_file_enclosing_policies_path(file_path Text) List[LoaderError] {
+        if file_path.len() == 0 || !fs.is_file(file_path) {
+            return []
+        }
+        match fs.read(file_path) {
+            Ok(raw_src) => ManifestParser.check_file_enclosing_policies(file_path, raw_src)
+            Err(e) => [LoaderError.make("E0101", LoaderErrKind.ErrIo, file_path, "failed to read source file: " ++ e.message())]
+        }
+    }
 }
 
 pub record DepResolver {}
