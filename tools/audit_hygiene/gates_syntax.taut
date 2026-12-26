@@ -1,0 +1,822 @@
+// tools/audit_hygiene/gates_syntax.taut — Hygiene gates H5, H9, H10, H13 (docs, retired syntax, StdIntrinsic firewall, OOP API).
+
+import std.collections
+import std.os.fs
+
+pub record SyntaxGates {
+    pub unit Int
+}
+
+impl SyntaxGates {
+    pure fn has_stale_kw_count(lower Text) Bool {
+        let nums = ["36", "40", "41"]
+        let n = lower.len()
+        var ni = 0
+        while ni < nums.len()
+            invariant 0 <= ni && ni <= nums.len()
+        {
+            let num = nums[ni]
+            var pos = 0
+            while pos >= 0 && pos <= n {
+                match lower.find_from(num, pos) {
+                    None => {
+                        break
+                    }
+                    Some(idx) => {
+                        let prev_ok = idx == 0 || !SourceScanner.is_word_byte(lower.byte_at(idx - 1))
+                        if prev_ok && n - idx >= 10 {
+                            let sep = lower.byte_at(idx + 2)
+                            if (sep == b'-' || sep == 32) && lower[idx + 3..idx + 10] == "keyword" {
+                                var after = idx + 10
+                                if after < n && lower.byte_at(after) == b's' {
+                                    after += 1
+                                }
+                                if after >= n || !SourceScanner.is_word_byte(lower.byte_at(after)) {
+                                    return true
+                                }
+                            }
+                        }
+                        if idx >= 0 && idx < n {
+                            pos = idx + 1
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+            ni += 1
+        }
+        false
+    }
+
+    pure fn has_legacy_tenon_url(lower Text) Bool {
+        let needle = "github.com/"
+        let n = lower.len()
+        var pos = 0
+        while pos >= 0 && pos <= n {
+            match lower.find_from(needle, pos) {
+                None => {
+                    return false
+                }
+                Some(idx) => {
+                    var j = idx + 11
+                    let start_seg = j
+                    while j < n && lower.byte_at(j) != b'/' && !SourceScanner.is_space_byte(lower.byte_at(j)) {
+                        j += 1
+                    }
+                    if j > start_seg && n - j >= 11 && lower[j..j + 11] == "/tenon-lang" {
+                        return true
+                    }
+                    if idx >= 0 && idx < n {
+                        pos = idx + 1
+                    } else {
+                        return false
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pure fn contains_at_token(txt Text, token Text) Bool {
+        let n = txt.len()
+        let tlen = token.len()
+        if tlen == 0 || tlen > n {
+            return false
+        }
+        var pos = 0
+        while pos >= 0 && pos <= n - tlen {
+            match txt.find_from(token, pos) {
+                None => {
+                    return false
+                }
+                Some(idx) => {
+                    let end = if idx <= n - tlen { idx + tlen } else { n }
+                    if end >= n || !SourceScanner.is_word_byte(txt.byte_at(end)) {
+                        return true
+                    }
+                    if idx >= 0 && idx < n {
+                        pos = idx + 1
+                    } else {
+                        return false
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pure fn check_h5_html_text(rel Text, txt Text, inout errors List[Text]) {
+        let lower = txt.to_ascii_lower()
+        if lower.contains("missing unused associated type can pass checking") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found stale associated-type caveat")
+        }
+        if lower.contains("discards interface bounds written on an alias parameter") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found stale alias-bound caveat")
+        }
+        if lower.contains("consumes an inline where predicate without storing it") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found stale generic-where caveat")
+        }
+        if lower.contains("discards its effect names from the function-type ast") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found stale fn-type-effect caveat")
+        }
+        if lower.contains("duplicate implementation can pass checking") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found stale duplicate-impl caveat")
+        }
+        if SyntaxGates.contains_at_token(txt, "@c.struct") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found stale @c.struct doc reference")
+        }
+        if lower.contains("accepts prefix <code>move</code>") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found phantom prefix move doc claim")
+        }
+        if SyntaxGates.contains_at_token(txt, "@ghost") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found legacy @ghost doc reference")
+        }
+        if SyntaxGates.contains_at_token(txt, "@bitfield") {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found legacy @bitfield doc reference")
+        }
+        if SyntaxGates.has_legacy_tenon_url(lower) {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found legacy tenon-lang GitHub URL")
+        }
+        if SyntaxGates.has_stale_kw_count(lower) {
+            errors.push("[H5:stale-docs] " ++ rel ++ ": found stale keyword count (36/40/41 keywords)")
+        }
+    }
+
+    /// H5: Zero stale documentation caveats or drifted keyword-count claims in `site/` and top-level docs.
+    pub fn check_h5_stale_docs(inout walker RepoWalker, inout errors List[Text]) {
+        let html_files = walker.iter_ext_files("site", ".html")
+        let n = html_files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = html_files[i]
+            match walker.read_raw(f.abs_path, f.rel_path, "H5:stale-docs", errors) {
+                Some(txt) => {
+                    SyntaxGates.check_h5_html_text(f.rel_path, txt, errors)
+                }
+                None => {}
+            }
+            i += 1
+        }
+        let top_docs = ["README.md", "std/README.md"]
+        var j = 0
+        while j < top_docs.len()
+            invariant 0 <= j && j <= top_docs.len()
+        {
+            let rel = top_docs[j]
+            let abs_p = walker.join_root(rel)
+            if fs.is_file(abs_p) {
+                match walker.read_raw(abs_p, rel, "H5:stale-docs", errors) {
+                    Some(txt) => {
+                        if SyntaxGates.has_stale_kw_count(txt.to_ascii_lower()) {
+                            errors.push("[H5:stale-docs] " ++ rel ++ ": stale keyword count (expected 35 keywords)")
+                        }
+                    }
+                    None => {}
+                }
+            }
+            j += 1
+        }
+    }
+
+    pure fn match_retired_discard_at(txt Text, start Int) Bool {
+        let n = txt.len()
+        if start < 0 || start >= n {
+            return false
+        }
+        var j = start
+        let b0 = txt.byte_at(j)
+        if b0 == b'l' && n - j >= 3 && txt.byte_at(j + 1) == b'e' && txt.byte_at(j + 2) == b't' {
+            j += 3
+            let ws1 = j
+            while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                j += 1
+            }
+            if j == ws1 || j >= n || txt.byte_at(j) != b'_' {
+                return false
+            }
+            j += 1
+            while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                j += 1
+            }
+            return j < n && txt.byte_at(j) == b'='
+        }
+        if b0 == b'_' {
+            j += 1
+            while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                j += 1
+            }
+            if j < n && txt.byte_at(j) == b'=' {
+                let nxt = if j + 1 < n { txt.byte_at(j + 1) } else { 0 }
+                return nxt != b'=' && nxt != b'>'
+            }
+        }
+        false
+    }
+
+    pure fn has_retired_discard(txt Text) Bool {
+        if !txt.contains("_") {
+            return false
+        }
+        let n = txt.len()
+        if SyntaxGates.match_retired_discard_at(txt, 0) {
+            return true
+        }
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let ch = txt.byte_at(i)
+            if ch == 10 {
+                if i + 1 < n && SyntaxGates.match_retired_discard_at(txt, i + 1) {
+                    return true
+                }
+            } else if ch == b'{' || ch == b';' {
+                var j = i + 1
+                while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                    j += 1
+                }
+                if SyntaxGates.match_retired_discard_at(txt, j) {
+                    return true
+                }
+            }
+            i += 1
+        }
+        false
+    }
+
+    /// H9: Zero retired `@ghost`/`@bitfield`/`@bits` attributes and standalone `let _ =` / `_ =`.
+    pub fn check_h9_retired_syntax(inout walker RepoWalker, inout errors List[Text]) {
+        let empty_excl List[Text] = []
+        let files = walker.iter_taut_files(
+            ["std", "packages", "apps", "examples", "benchmarks"],
+            empty_excl
+        )
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            match walker.read_no_comments(f.abs_path, f.rel_path, "H9:retired-syntax", errors) {
+                Some(txt) => {
+                    if SyntaxGates.contains_at_token(txt, "@ghost")
+                        || SyntaxGates.contains_at_token(txt, "@bitfield")
+                        || SyntaxGates.contains_at_token(txt, "@bits")
+                    {
+                        errors.push(
+                            "[H9:retired-syntax] " ++ f.rel_path ++ ": retired @ghost/@bitfield/@bits attribute"
+                        )
+                    }
+                    if SyntaxGates.has_retired_discard(txt) {
+                        errors.push(
+                            "[H9:retired-syntax] " ++ f.rel_path
+                            ++ ": retired standalone `let _ =` / `_ =`; use `discard`"
+                        )
+                    }
+                }
+                None => {}
+            }
+            i += 1
+        }
+    }
+
+    pure fn build_h10_exact_firewalled() collections.Set[Text] {
+        var s = collections.Set[Text].new()
+        let items = [
+            "list_filled", "list_clear", "list_extend", "list_slice", "list_data_ptr", "list_elem_stride",
+            "bytes_new", "bytes_filled", "bytes_len", "bytes_get", "bytes_set",
+            "bytes_push", "bytes_push_u16_le", "bytes_push_u16_be", "bytes_push_u32_le", "bytes_push_u32_be",
+            "bytes_push_u64_le", "bytes_push_u64_be", "bytes_push_text",
+            "bytes_read_u16_le", "bytes_read_u16_be", "bytes_read_u32_le", "bytes_read_u32_be",
+            "bytes_read_u64_le", "bytes_read_u64_be",
+            "bytes_write_u16_le", "bytes_write_u16_be", "bytes_write_u32_le", "bytes_write_u32_be",
+            "bytes_write_u64_le", "bytes_write_u64_be",
+            "bytes_to_text", "bytes_slice_to_text", "bytes_eq_range", "bytes_eq_text_range", "bytes_copy_range",
+            "bytes_append", "bytes_append_range", "bytes_clear", "bytes_ptr",
+            "text_to_bytes", "text_cstr_ptr", "cstr_to_text",
+            "buf_new", "buf_push_str", "buf_push_byte", "buf_push_slice", "buf_push_bytes_range", "buf_finish",
+            "reactor_new", "reactor_add", "reactor_del", "reactor_wait", "reactor_close",
+            "time_now_ms", "time_now_ns", "time_unix_secs",
+            "raw_alloc", "raw_free", "raw_memcpy", "raw_memset", "raw_memcmp",
+            "ptr_is_null", "ptr_of", "ptr_add", "ptr_read", "ptr_write",
+            "mut_ptr_of", "null_ptr", "volatile_read", "volatile_write",
+            "thread_spawn", "thread_join", "thread_sleep_ms", "thread_hw_concurrency",
+            "task_spawn", "task_join", "task_yield"
+        ]
+        var i = 0
+        while i < items.len()
+            invariant 0 <= i && i <= items.len()
+        {
+            discard s.insert(items[i])
+            i += 1
+        }
+        s
+    }
+
+    pure fn is_lower_alnum_tail(s Text, start Int) Bool {
+        let n = s.len()
+        if start < 0 || start > n {
+            return false
+        }
+        var i = start
+        while i < n {
+            let b = s.byte_at(i)
+            let ok = (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_'
+            if !ok {
+                return false
+            }
+            i += 1
+        }
+        true
+    }
+
+    pure fn is_firewalled_ident(name Text, exact_set collections.Set[Text]) Bool {
+        if exact_set.contains(name) {
+            return true
+        }
+        let b0 = if name.len() > 0 { name.byte_at(0) } else { 0 }
+        if b0 == b's' && name.starts_with("sys_") {
+            let rest = name[4..]
+            let p_len = if rest.starts_with("write_") || rest.starts_with("is_eof") {
+                6
+            } else if rest.starts_with("read_") || rest.starts_with("http_") {
+                5
+            } else if rest.starts_with("set_env") || rest.starts_with("file_ok") {
+                7
+            } else if rest.starts_with("exec") {
+                4
+            } else if rest.starts_with("env") || rest.starts_with("cwd") || rest.starts_with("fs_") {
+                3
+            } else {
+                -1
+            }
+            if p_len > 0 && SyntaxGates.is_lower_alnum_tail(rest, p_len) {
+                return true
+            }
+        }
+        if b0 == b'n' && name.starts_with("net_") {
+            let rest = name[4..]
+            let p_len = if rest.starts_with("unix_") || rest.starts_with("write") || rest.starts_with("close")
+                || rest.starts_with("last_")
+            {
+                5
+            } else if rest.starts_with("tcp_") || rest.starts_with("udp_") || rest.starts_with("dns_")
+                || rest.starts_with("read") || rest.starts_with("set_")
+            {
+                4
+            } else {
+                -1
+            }
+            if p_len > 0 && SyntaxGates.is_lower_alnum_tail(rest, p_len) {
+                return true
+            }
+        }
+        if b0 == b'a' && name.starts_with("atomic_") && name.len() > 7 {
+            return SyntaxGates.is_lower_alnum_tail(name, 7)
+        }
+        if b0 == b'm' && name.starts_with("mutex_") && name.len() > 6 {
+            return SyntaxGates.is_lower_alnum_tail(name, 6)
+        }
+        if b0 == b'c' && name.starts_with("chan_") && name.len() > 5 {
+            return SyntaxGates.is_lower_alnum_tail(name, 5)
+        }
+        if b0 == b'w' && name.starts_with("weak_") && name.len() > 5 {
+            return SyntaxGates.is_lower_alnum_tail(name, 5)
+        }
+        if b0 == b's' && name.starts_with("simd_") && name.len() > 5 {
+            return SyntaxGates.is_lower_alnum_tail(name, 5)
+        }
+        if b0 == b's' && name.starts_with("sched_") && name.len() > 6 {
+            return SyntaxGates.is_lower_alnum_tail(name, 6)
+        }
+        false
+    }
+
+    pure fn find_first_firewalled_call(
+        txt Text,
+        exact_set collections.Set[Text],
+        skip_web_buf Bool
+    ) Option[Text] {
+        let n = txt.len()
+        var i = 0
+        while i < n {
+            let ch = txt.byte_at(i)
+            if SourceScanner.is_ident_start(ch) {
+                let prev_blocked = i > 0 && (
+                    txt.byte_at(i - 1) == b'.' || SourceScanner.is_word_byte(txt.byte_at(i - 1))
+                )
+                var j = i + 1
+                var has_under = ch == b'_'
+                while j < n && SourceScanner.is_word_byte(txt.byte_at(j)) {
+                    if txt.byte_at(j) == b'_' {
+                        has_under = true
+                    }
+                    j += 1
+                }
+                if !prev_blocked && has_under && ch >= b'a' && ch <= b'w' {
+                    var k = j
+                    while k < n && SourceScanner.is_space_byte(txt.byte_at(k)) {
+                        k += 1
+                    }
+                    if k < n && txt.byte_at(k) == b'(' {
+                        let ident = txt[i..j]
+                        let exempt_buf = skip_web_buf && ident.match("buf_new" | "buf_push_str" | "buf_finish")
+                        if !exempt_buf && SyntaxGates.is_firewalled_ident(ident, exact_set) {
+                            return Some(txt[i..k + 1])
+                        }
+                    }
+                }
+                i = j
+            } else {
+                i += 1
+            }
+        }
+        None
+    }
+
+    pure fn has_any_word_call(txt Text, names List[Text]) Bool {
+        let n = names.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            match SourceScanner.find_word_call(txt, names[i]) {
+                Some(_) => {
+                    return true
+                }
+                None => {}
+            }
+            i += 1
+        }
+        false
+    }
+
+    /// H10: Canonical OOP builtins & `StdIntrinsic` firewall outside `std/`.
+    pub fn check_h10_oop_and_firewall(inout walker RepoWalker, inout errors List[Text]) {
+        let legacy_conv = ["int_to_text", "float_to_text", "f32_to_text", "byte_to_text"]
+        let legacy_simd = [
+            "bytes_cmpeq_mask16", "bytes_cmplt_mask16", "bytes_cmpgt_mask16",
+            "text_cmpeq_mask16", "text_cmplt_mask16", "text_cmpgt_mask16",
+            "f32x4_load", "f32x8_load", "f32x8_splat", "f32x8_from_halves", "f64x4_load",
+            "u8x16_load_bytes", "u8x16_load_text"
+        ]
+        let exempt_prefixes = [
+            "std/", "packages/taut-rt/", "packages/taut-rt-core/", "packages/taut-gpu/",
+            "packages/taut-nn/", "packages/taut-ai/", "packages/taut-db/", "packages/taut-objc/"
+        ]
+        let exact_fw = SyntaxGates.build_h10_exact_firewalled()
+        let files = walker.iter_taut_files(
+            ["std", "packages", "apps", "examples", "benchmarks", "tests"],
+            ["examples/bootstrap/"]
+        )
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            match walker.read_no_strings(f.abs_path, f.rel_path, "H10:oop-builtins", errors) {
+                Some(txt_ns) => {
+                    if f.rel_path != "std/text/text.taut"
+                        && txt_ns.contains("_to_text")
+                        && SyntaxGates.has_any_word_call(txt_ns, legacy_conv)
+                    {
+                        errors.push(
+                            "[H10:oop-builtins] " ++ f.rel_path
+                            ++ ": legacy int/float/f32/byte_to_text call; use Text.from_* / text.from_* / .to_text()"
+                        )
+                    }
+                    if (txt_ns.contains("mask16") || txt_ns.contains("x4_") || txt_ns.contains("x8_") || txt_ns.contains("x16_"))
+                        && SyntaxGates.has_any_word_call(txt_ns, legacy_simd)
+                    {
+                        errors.push(
+                            "[H10:oop-builtins] " ++ f.rel_path
+                            ++ ": retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
+                        )
+                    }
+                    if !RepoWalker.has_any_prefix(f.rel_path, exempt_prefixes) {
+                        let skip_web_buf = f.rel_path == "packages/taut-web/app.taut"
+                        match SyntaxGates.find_first_firewalled_call(txt_ns, exact_fw, skip_web_buf) {
+                            Some(found) => {
+                                errors.push(
+                                    "[H10:oop-builtins] " ++ f.rel_path ++ ": raw StdIntrinsic `"
+                                    ++ found.trim() ++ "` outside std/; use OOP / std.* API"
+                                )
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            i += 1
+        }
+    }
+
+    pure fn build_h13_retired_set() collections.Set[Text] {
+        var s = collections.Set[Text].new()
+        let items = [
+            "json_arr_new", "json_obj_new", "json_arr_push", "json_obj_set", "json_get", "json_at", "json_len",
+            "json_as_str", "json_as_int", "json_as_float", "json_as_bool", "json_get_str", "json_get_int",
+            "json_get_float", "json_get_bool", "json_parse", "json_stringify", "json_encode", "json_decode",
+            "store_new", "conn_pool_new", "bytes_with_capacity", "bytes_zeroed", "task_scope_new",
+            "web_app_new", "radix_router_new"
+        ]
+        var i = 0
+        while i < items.len()
+            invariant 0 <= i && i <= items.len()
+        {
+            discard s.insert(items[i])
+            i += 1
+        }
+        s
+    }
+
+    pure fn find_retired_oop_call(txt Text, retired collections.Set[Text]) Option[Text] {
+        let n = txt.len()
+        var i = 0
+        while i < n {
+            let ch = txt.byte_at(i)
+            if SourceScanner.is_ident_start(ch) {
+                let prev_word = i > 0 && SourceScanner.is_word_byte(txt.byte_at(i - 1))
+                var j = i + 1
+                var has_under = ch == b'_'
+                while j < n && SourceScanner.is_word_byte(txt.byte_at(j)) {
+                    if txt.byte_at(j) == b'_' {
+                        has_under = true
+                    }
+                    j += 1
+                }
+                if !prev_word && has_under && ch.match(b'j' | b's' | b'c' | b'b' | b't' | b'w' | b'r') {
+                    var k = j
+                    while k < n && SourceScanner.is_space_byte(txt.byte_at(k)) {
+                        k += 1
+                    }
+                    if k < n && txt.byte_at(k) == b'[' {
+                        k += 1
+                        while k < n && txt.byte_at(k) != b']' {
+                            k += 1
+                        }
+                        if k < n && txt.byte_at(k) == b']' {
+                            k += 1
+                            while k < n && SourceScanner.is_space_byte(txt.byte_at(k)) {
+                                k += 1
+                            }
+                        }
+                    }
+                    if k < n && txt.byte_at(k) == b'(' {
+                        let ident = txt[i..j]
+                        if retired.contains(ident) {
+                            return Some(ident)
+                        }
+                    }
+                }
+                i = j
+            } else {
+                i += 1
+            }
+        }
+        None
+    }
+
+    pure fn is_trait_header_prefix(s Text) Bool {
+        let n = s.len()
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let b = s.byte_at(i)
+            let ok = SourceScanner.is_word_byte(b) || b.match(b'.' | b'[' | b']' | b',' | 32)
+            if !ok {
+                return false
+            }
+            i += 1
+        }
+        true
+    }
+
+    pure fn parse_impl_type_name(line Text) Option[Text] {
+        let trimmed = line.trim_start()
+        let n = trimmed.len()
+        if n < 5 || !trimmed.starts_with("impl") {
+            return None
+        }
+        var j = 4
+        if j < n && trimmed.byte_at(j) == b'[' {
+            j += 1
+            while j < n && trimmed.byte_at(j) != b']' {
+                j += 1
+            }
+            if j >= n {
+                return None
+            }
+            j += 1
+        }
+        let ws = j
+        while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        if j == ws || j >= n {
+            return None
+        }
+        let rest = trimmed[j..]
+        var target_start = j
+        match rest.find(" for ") {
+            Some(fpos) => {
+                if SyntaxGates.is_trait_header_prefix(rest[0..fpos]) {
+                    var k = j + fpos + 5
+                    while k < n && SourceScanner.is_space_byte(trimmed.byte_at(k)) {
+                        k += 1
+                    }
+                    target_start = k
+                }
+            }
+            None => {}
+        }
+        if target_start >= n {
+            return None
+        }
+        let first = trimmed.byte_at(target_start)
+        if !(first >= b'A' && first <= b'Z') {
+            return None
+        }
+        var end = target_start + 1
+        while end < n && SourceScanner.is_word_byte(trimmed.byte_at(end)) {
+            end += 1
+        }
+        Some(trimmed[target_start..end])
+    }
+
+    pure fn parse_pub_new_name(trimmed Text) Option[Text] {
+        let n = trimmed.len()
+        if n < 10 || !trimmed.starts_with("pub") {
+            return None
+        }
+        var j = 3
+        let ws0 = j
+        while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        if j == ws0 {
+            return None
+        }
+        if n - j >= 4 && trimmed[j..j + 4] == "pure" && j + 4 < n
+            && SourceScanner.is_space_byte(trimmed.byte_at(j + 4)) {
+            j += 4
+            while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+                j += 1
+            }
+        }
+        if n - j >= 6 && trimmed[j..j + 6] == "unsafe" && j + 6 < n
+            && SourceScanner.is_space_byte(trimmed.byte_at(j + 6)) {
+            j += 6
+            while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+                j += 1
+            }
+        }
+        if !(n - j >= 2 && trimmed[j..j + 2] == "fn") {
+            return None
+        }
+        j += 2
+        let ws1 = j
+        while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        if j == ws1 || j >= n {
+            return None
+        }
+        let fstart = j
+        let first = trimmed.byte_at(fstart)
+        if !(first >= b'a' && first <= b'z') {
+            return None
+        }
+        while j < n {
+            let b = trimmed.byte_at(j)
+            if (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' {
+                j += 1
+            } else {
+                break
+            }
+        }
+        let fname = trimmed[fstart..j]
+        if !fname.ends_with("_new") || fname.len() <= 4 {
+            return None
+        }
+        while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        if j < n && (trimmed.byte_at(j) == b'[' || trimmed.byte_at(j) == b'(') {
+            return Some(fname[0..fname.len() - 4])
+        }
+        None
+    }
+
+    pure fn check_h13_std_file(rel Text, raw Text, inout errors List[Text]) {
+        if !raw.contains("impl") || !raw.contains("_new") {
+            return
+        }
+        let lines = raw.lines()
+        var impl_snakes = collections.Set[Text].new()
+        let n = lines.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            match SyntaxGates.parse_impl_type_name(lines[i]) {
+                Some(ty) => {
+                    discard impl_snakes.insert(SourceScanner.camel_to_snake(ty))
+                }
+                None => {}
+            }
+            i += 1
+        }
+        if impl_snakes.is_empty() {
+            return
+        }
+        var depth = 0
+        var li = 0
+        while li < n
+            invariant 0 <= li && li <= n && depth >= 0
+        {
+            let line = lines[li]
+            let code = match line.find("//") {
+                Some(cpos) => line[0..cpos]
+                None => line
+            }
+            if depth == 0 {
+                match SyntaxGates.parse_pub_new_name(code.trim()) {
+                    Some(prefix) => {
+                        if impl_snakes.contains(prefix) {
+                            let lineno = li + 1
+                            errors.push(
+                                "[H13:stdlib-oop-api] " ++ rel ++ ":" ++ lineno.to_text()
+                                ++ ": top-level `pub fn " ++ prefix
+                                ++ "_new` duplicates `impl` type; define `pub fn new(...)` inside `impl` (AGENTS.md §3)"
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            }
+            let opens = code.count_byte(b'{')
+            let closes = code.count_byte(b'}')
+            let next_d = wrapping { depth + opens - closes }
+            depth = if next_d > 0 { next_d } else { 0 }
+            li += 1
+        }
+    }
+
+    /// H13: Canonical stdlib OOP API discipline.
+    pub fn check_h13_stdlib_oop_api(inout walker RepoWalker, inout errors List[Text]) {
+        let retired = SyntaxGates.build_h13_retired_set()
+        let files = walker.iter_taut_files(
+            ["std", "packages", "apps", "examples", "benchmarks", "tests"],
+            ["examples/bootstrap/"]
+        )
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            match walker.read_no_strings(f.abs_path, f.rel_path, "H13:stdlib-oop-api", errors) {
+                Some(txt_ns) => {
+                    match SyntaxGates.find_retired_oop_call(txt_ns, retired) {
+                        Some(name) => {
+                            errors.push(
+                                "[H13:stdlib-oop-api] " ++ f.rel_path ++ ": retired procedural API `" ++ name
+                                ++ "`; use canonical OOP `Type.new()` / `JsonValue.*` methods (see AGENTS.md §3)"
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            i += 1
+        }
+        let empty_excl List[Text] = []
+        let std_files = walker.iter_taut_files(["std"], empty_excl)
+        var s = 0
+        while s < std_files.len()
+            invariant 0 <= s && s <= std_files.len()
+        {
+            let sf = std_files[s]
+            if !sf.rel_path.ends_with("_test.taut") {
+                match walker.read_raw(sf.abs_path, sf.rel_path, "H13:stdlib-oop-api", errors) {
+                    Some(raw) => {
+                        SyntaxGates.check_h13_std_file(sf.rel_path, raw, errors)
+                    }
+                    None => {}
+                }
+            }
+            s += 1
+        }
+    }
+}

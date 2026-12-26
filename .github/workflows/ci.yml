@@ -86,7 +86,7 @@ jobs:
           APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|editors/|\.github/workflows/ci\.yml$)')
           MACOS_NATIVE=$(match '^(packages/(taut-compiler|taut-rt|taut-gpu|taut-wasm|taut-pkg|taut-desktop|taut-python|taut-polyglot|taut-evolve)/|tests/(gpu|targets)/|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
           WINDOWS_NATIVE=$(match '^(packages/(taut-compiler|taut-rt|taut-polyglot|taut-evolve|taut-wasm|taut-pkg|taut-gpu)/|std/|tests/targets/|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
-          DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|packaging/)')
+          DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|tools/sync_site/|packaging/)')
 
           {
             echo "compiler=${COMPILER}"
@@ -99,7 +99,7 @@ jobs:
           echo "Tiers => compiler=${COMPILER} gpu_rocm=${GPU_ROCM} apps_and_demo=${APPS_DEMO} macos_native=${MACOS_NATIVE} windows_native=${WINDOWS_NATIVE} docs_or_site=${DOCS_SITE}"
 
   hygiene-and-api-gate:
-    name: Hygiene (H1–H23), Stage-0 Seed & Frozen API Gate
+    name: Hygiene (H1–H25), Stage-0 Seed & Frozen API Gate
     needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -111,23 +111,24 @@ jobs:
         uses: ./.github/actions/setup-stage0
       - name: Setup Prebuilt Kova Backend (for Pure-Taut CLI tools)
         uses: ./.github/actions/setup-kova
-      - name: Install Z3 (for `taut api check` Pure-Taut tool L1 obligations)
+      - name: Install Z3 (for `taut api check` & stdlib L1 obligations)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3
-      - name: Verify Stage-0 downloader, site sync, static hygiene (H1–H23), frozen API & JS syntax
+      - name: Verify Stage-0 downloader, Pure-Taut site sync, static hygiene (H1–H25), frozen API & JS syntax
         shell: bash
         run: |
           set -euo pipefail
           git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           python3 scripts/fetch_stage0.py --self-test
-          python3 scripts/sync_site.py --check
           ./target/release/taut fmt --check tools/
           ./target/release/taut build --backend kova --opt O2 tools/sync_skills/main.taut -o "$RUNNER_TEMP/sync_skills"
-          export TAUT_SYNC_SKILLS_BIN="$RUNNER_TEMP/sync_skills"
-          "$TAUT_SYNC_SKILLS_BIN" --check
-          python3 scripts/audit_hygiene.py
+          ./target/release/taut build --backend kova --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"
+          ./target/release/taut build --backend kova --opt O2 tools/audit_hygiene/main.taut -o "$RUNNER_TEMP/audit_hygiene"
+          "$RUNNER_TEMP/sync_site" --check
+          "$RUNNER_TEMP/sync_skills" --check
+          "$RUNNER_TEMP/audit_hygiene"
           ./target/release/taut api check
           for js in $(find site -name '*.js' | sort); do
             node --check "$js"
@@ -199,6 +200,8 @@ jobs:
           ./target/release/taut test --backend kova tools/audit_std_formal_coverage/audit_std_formal_coverage_test.taut
           ./target/release/taut test --backend kova tools/bench_dev_loop/bench_dev_loop_test.taut
           ./target/release/taut test --backend kova tools/sync_ecosystem_repos/sync_ecosystem_repos_test.taut
+          ./target/release/taut test --backend kova tools/audit_hygiene/audit_hygiene_test.taut
+          ./target/release/taut test --backend kova tools/sync_site/sync_site_test.taut
       - name: Save early warm `TAUT_CACHE_DIR` checkpoint
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

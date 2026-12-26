@@ -1,0 +1,209 @@
+// tools/sync_site/sync_site_test.taut — Unit, byte-exact parity & negative-control drift tests for sync_site.
+
+import std.os.env
+import std.os.fs
+import std.os.path
+import std.time
+
+@test
+fn test_html_escape_and_number_formatting() {
+    assert SiteFmt.esc("a & b < c > \"d\" 'e'") == "a &amp; b &lt; c &gt; &quot;d&quot; &#x27;e&#x27;"
+    assert SiteFmt.fixed_0(543.9) == "544"
+    assert SiteFmt.fixed_1(34.74) == "34.7"
+    assert SiteFmt.fixed_2(0.942) == "0.94"
+    assert SiteFmt.fixed_2(1.0) == "1.00"
+    assert SiteFmt.comma_int(10781) == "10,781"
+    assert SiteFmt.comma_0(119675.6) == "119,676"
+    assert SiteFmt.round_div_1024(85106) == 83
+    assert SiteFmt.round_div_1024(25539) == 25
+    let l10 = SiteFmt.log10(1000.0)
+    assert l10 > 2.999999 && l10 < 3.000001
+}
+
+@test
+fn test_replace_block_html_and_js() {
+    let h = "a<!-- BEGIN AUTO-GENERATED:X -->old<!-- END AUTO-GENERATED:X -->b"
+    let Ok(r1) = SiteFmt.replace_block(h, "X", "new", false) else {
+        assert false
+        return
+    }
+    assert r1 == "a<!-- BEGIN AUTO-GENERATED:X -->new<!-- END AUTO-GENERATED:X -->b"
+
+    let j = "/* BEGIN AUTO-GENERATED:K */\nold\n/* END AUTO-GENERATED:K */"
+    let Ok(r2) = SiteFmt.replace_block(j, "K", "  const x = 1;", true) else {
+        assert false
+        return
+    }
+    assert r2 == "/* BEGIN AUTO-GENERATED:K */\n  const x = 1;\n/* END AUTO-GENERATED:K */"
+
+    assert match SiteFmt.replace_block("no markers", "MISSING", "v", false) {
+        Ok(_) => false
+        Err(_) => true
+    }
+}
+
+@test
+fn test_live_repo_byte_exact_parity_all_8_files() {
+    let syncer = SiteSyncer.new(".")
+    let Ok(summary) = syncer.build_outputs() else {
+        assert false
+        return
+    }
+    assert summary.files.len() == 8
+    assert summary.n_keywords == 35
+    assert summary.std_ns.len() >= 25
+    assert summary.n_cli_cmds >= 20
+    assert summary.n_adrs >= 8
+    var i = 0
+    while i < summary.files.len() {
+        let gf = summary.files[i]
+        let Ok(on_disk) = fs.read(gf.rel_path) else {
+            assert false
+            return
+        }
+        assert gf.content == on_disk
+        i += 1
+    }
+    assert syncer.check_std_readme(summary.std_ns).len() == 0
+    assert syncer.sync_all(true) == 0
+}
+
+@test
+fn test_negative_control_site_drift_and_std_readme_drift_fail_closed() {
+    let base = env.Env.get("TMPDIR") ?? "."
+    let td = path.Path.join(base, "taut_sync_site_test_" ++ time.monotonic_ns().to_text())
+    assert fs.mkdir_all(path.Path.join(td, "std"))
+
+    // 1. Test std/README.md drift guard catches missing namespace and stale attributes
+    let Ok(_) = fs.write(path.Path.join(td, "std/README.md"), "# std\nUses @no_heap_alloc and @repr(C)\n") else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    let dummy_ns = [
+        StdNamespaceEntry.new("core", "core", "Core", "Core", [], "core")
+    ]
+    let std_errs = SiteSyncer.new(td).check_std_readme(dummy_ns)
+    assert std_errs.len() == 2
+    assert std_errs[0].contains("core")
+    assert std_errs[1].contains("@no_heap_alloc")
+    discard fs.remove_dir_all(td)
+
+    // 2. Full end-to-end negative control: temp workspace with tampered `site/site.js`
+    let td2 = path.Path.join(base, "taut_sync_site_drift_" ++ time.monotonic_ns().to_text())
+    assert fs.mkdir_all(path.Path.join(td2, "site/charts"))
+    assert fs.mkdir_all(path.Path.join(td2, "site/stdlib"))
+    assert fs.mkdir_all(path.Path.join(td2, "site/syntax"))
+    assert fs.mkdir_all(path.Path.join(td2, "site/references"))
+    assert fs.mkdir_all(path.Path.join(td2, "site/ai-demo"))
+
+    let cwd = env.Env.cwd()
+    let Ok(_) = fs.symlink(path.Path.join(cwd, "std"), path.Path.join(td2, "std")) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    let Ok(_) = fs.symlink(path.Path.join(cwd, "packages"), path.Path.join(td2, "packages")) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    let Ok(_) = fs.symlink(path.Path.join(cwd, "docs"), path.Path.join(td2, "docs")) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    let Ok(_) = fs.symlink(path.Path.join(cwd, "benchmarks"), path.Path.join(td2, "benchmarks")) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    let Ok(meta_raw) = fs.read("site/ai-demo/taut_meta.json") else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    let Ok(_) = fs.write(path.Path.join(td2, "site/ai-demo/taut_meta.json"), meta_raw) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+
+    let targets = [
+        "site/charts/bench_cpu_languages.svg",
+        "site/stdlib/index.html",
+        "site/syntax/index.html",
+        "site/site.js",
+        "site/references/index.html",
+        "site/index.html",
+        "site/ai-demo/index.html",
+        "README.md"
+    ]
+    var ti = 0
+    while ti < targets.len() {
+        let rel = targets[ti]
+        let Ok(raw) = fs.read(rel) else {
+            discard fs.remove_dir_all(td2)
+            assert false
+            return
+        }
+        let Ok(_) = fs.write(path.Path.join(td2, rel), raw) else {
+            discard fs.remove_dir_all(td2)
+            assert false
+            return
+        }
+        ti += 1
+    }
+    // Clean copy passes --check
+    assert SiteSyncer.new(td2).sync_all(true) == 0
+
+    // Tamper 1 byte in site/site.js -> --check MUST fail closed (rc == 1)
+    let js_p = path.Path.join(td2, "site/site.js")
+    let Ok(js_orig) = fs.read(js_p) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    let js_tampered = js_orig.replace_first("\"import\"", "\"DRIFTED\"")
+    assert js_tampered != js_orig
+    let Ok(_) = fs.write(js_p, js_tampered) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    assert SiteSyncer.new(td2).sync_all(true) == 1
+
+    // Running sync mode (check_only=false) restores exact byte-identity and passes --check
+    assert SiteSyncer.new(td2).sync_all(false) == 0
+    assert SiteSyncer.new(td2).sync_all(true) == 0
+    let Ok(js_repaired) = fs.read(js_p) else {
+        discard fs.remove_dir_all(td2)
+        assert false
+        return
+    }
+    assert js_repaired == js_orig
+    discard fs.remove_dir_all(td2)
+}
+
+@test
+fn test_cli_parse_flags() {
+    let Ok(c1) = SyncSiteCli.parse(["--check"]) else {
+        assert false
+        return
+    }
+    assert c1.check_only
+    assert !c1.show_help
+    assert c1.root_dir == "."
+
+    let Ok(c2) = SyncSiteCli.parse(["--root", "site_root"]) else {
+        assert false
+        return
+    }
+    assert !c2.check_only
+    assert c2.root_dir == "site_root"
+
+    assert match SyncSiteCli.parse(["--bogus"]) {
+        Ok(_) => false
+        Err(_) => true
+    }
+}

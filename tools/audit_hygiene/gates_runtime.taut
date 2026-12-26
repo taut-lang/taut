@@ -1,0 +1,331 @@
+// tools/audit_hygiene/gates_runtime.taut — Hygiene gates H19, H20, H21 (runtime hot-paths & stdlib ghost attrs).
+
+import std.collections
+import std.os.fs
+import std.os.path
+
+pub record RuntimeGates {
+    pub unit Int
+}
+
+impl RuntimeGates {
+    pure fn find_fn_brace_start(src Text, fn_name Text) Option[Int] {
+        let n = src.len()
+        let fn_len = fn_name.len()
+        var pos = 0
+        while pos >= 0 && pos <= n {
+            match src.find_from(fn_name, pos) {
+                None => {
+                    return None
+                }
+                Some(idx) => {
+                    let prev_ok = idx > 0 && SourceScanner.is_space_byte(src.byte_at(idx - 1))
+                    if prev_ok && idx <= n - fn_len {
+                        var p = idx - 1
+                        while p > 0 && SourceScanner.is_space_byte(src.byte_at(p)) {
+                            p -= 1
+                        }
+                        if p >= 1 && src[p - 1..p + 1] == "fn" {
+                            var q = p - 2
+                            while q >= 0 && SourceScanner.is_space_byte(src.byte_at(q)) {
+                                q -= 1
+                            }
+                            if q >= 2 && src[q - 2..q + 1] == "pub" {
+                                var k = idx + fn_len
+                                while k < n && SourceScanner.is_space_byte(src.byte_at(k)) {
+                                    k += 1
+                                }
+                                if k < n && src.byte_at(k) == b'(' {
+                                    while k < n && src.byte_at(k) != b')' {
+                                        k += 1
+                                    }
+                                    while k < n && src.byte_at(k) != b'{' {
+                                        k += 1
+                                    }
+                                    if k < n && src.byte_at(k) == b'{' {
+                                        return Some(k)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if idx >= 0 && idx < n {
+                        pos = idx + 1
+                    } else {
+                        return None
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// H19: Wait-free Perceus drop lookup hot-path in `packages/taut-rt/core/perceus_core.taut`.
+    pub fn check_h19_waitfree_drop_hotpath(inout walker RepoWalker, inout errors List[Text]) {
+        let rel = "packages/taut-rt/core/perceus_core.taut"
+        let abs_p = walker.join_root(rel)
+        if !fs.is_file(abs_p) {
+            errors.push("[H19:waitfree-drop-hotpath] missing `rt_rc_lookup_drop_abi` in " ++ rel)
+            return
+        }
+        let Some(src) = walker.read_no_comments(abs_p, rel, "H19:waitfree-drop-hotpath", errors) else {
+            return
+        }
+        let body_opt = match RuntimeGates.find_fn_brace_start(src, "rt_rc_lookup_drop_abi") {
+            Some(bs) => SourceScanner.extract_brace_body(src, bs)
+            None => None
+        }
+        let Some(body) = body_opt else {
+            errors.push("[H19:waitfree-drop-hotpath] missing `rt_rc_lookup_drop_abi` in " ++ rel)
+            return
+        }
+        let forbidden = [
+            "taut_drops_lock_abi", "taut_drops_unlock_abi", "pthread_mutex_lock", "malloc(", "realloc(", "free("
+        ]
+        var i = 0
+        while i < forbidden.len()
+            invariant 0 <= i && i <= forbidden.len()
+        {
+            let bad = forbidden[i]
+            if body.contains(bad) {
+                errors.push(
+                    "[H19:waitfree-drop-hotpath] " ++ rel
+                    ++ ": `rt_rc_lookup_drop_abi` must stay wait-free and zero-alloc (found `" ++ bad ++ "`)"
+                )
+            }
+            i += 1
+        }
+    }
+
+    /// H20: Pure-Taut Zero-C Perceus TLS slab bridge presence.
+    pub fn check_h20_pure_perceus_bridge(inout walker RepoWalker, inout errors List[Text]) {
+        let rel = "packages/taut-rt/zero_c/perceus_tls_bridge.taut"
+        let abs_p = walker.join_root(rel)
+        if !fs.is_file(abs_p) {
+            errors.push("[H20:pure-perceus-bridge] missing `" ++ rel ++ "`")
+            return
+        }
+        let Some(txt) = walker.read_no_comments(abs_p, rel, "H20:pure-perceus-bridge", errors) else {
+            return
+        }
+        if !txt.contains("taut_zc_rc_inc") {
+            errors.push("[H20:pure-perceus-bridge] missing `taut_zc_rc_inc` in " ++ rel)
+        }
+        if !txt.contains("taut_zc_rc_dec") {
+            errors.push("[H20:pure-perceus-bridge] missing `taut_zc_rc_dec` in " ++ rel)
+        }
+    }
+
+    pure fn build_h21_builtin_attrs() collections.Set[Text] {
+        var s = collections.Set[Text].new()
+        let items = [
+            "allow", "bench", "builtin_attr", "cfg", "codegen.link_section", "codegen.musttail",
+            "codegen.naked", "codegen.used", "cold", "comptime.check", "deny", "derive",
+            "derive_impl", "doc", "embed", "inline", "layout.niche", "linear", "mem.align",
+            "mem.packed", "mem.thread_local", "must_use", "musttail", "no_prelude",
+            "static_global", "target", "test", "thread_local"
+        ]
+        var i = 0
+        while i < items.len()
+            invariant 0 <= i && i <= items.len()
+        {
+            discard s.insert(items[i])
+            i += 1
+        }
+        s
+    }
+
+    pure fn collect_declared_attrs(
+        rel_path Text,
+        root_dir Text,
+        txt Text,
+        inout declared collections.Set[Text]
+    ) {
+        let n = txt.len()
+        let ba = "@builtin_attr(\""
+        if txt.contains(ba) {
+            var pos = 0
+            while pos >= 0 && pos <= n {
+                match txt.find_from(ba, pos) {
+                    None => {
+                        break
+                    }
+                    Some(idx) => {
+                        let sstart = idx + 15
+                        var j = sstart
+                        while j < n && txt.byte_at(j) != b'"' {
+                            j += 1
+                        }
+                        if j < n && j > sstart {
+                            discard declared.insert(txt[sstart..j])
+                        }
+                        pos = if j >= 0 && j < n { j + 1 } else { n + 1 }
+                    }
+                }
+            }
+        }
+        if !txt.contains("attr") {
+            return
+        }
+        let prefix = root_dir ++ "/"
+        let sub_rel = rel_path.strip_prefix(prefix) ?? rel_path
+        let parent_dir = path.Path.parent(sub_rel)
+        let dom = path.Path.file_name(parent_dir)
+        var aliases List[Text] = []
+        if !dom.is_empty() && dom != "." {
+            aliases.push(dom)
+            let under = dom.replace_all("-", "_")
+            if under != dom {
+                aliases.push(under)
+            }
+            if dom.starts_with("taut-") && dom.len() > 5 {
+                aliases.push(dom[5..])
+            }
+        }
+        var p2 = 0
+        while p2 >= 0 && p2 <= n {
+            match txt.find_from("pub", p2) {
+                None => {
+                    break
+                }
+                Some(idx) => {
+                    let prev_ok = idx == 0 || !SourceScanner.is_word_byte(txt.byte_at(idx - 1))
+                    var j = idx + 3
+                    if prev_ok && j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                        while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                            j += 1
+                        }
+                        if n - j >= 4 && txt[j..j + 4] == "attr" {
+                            j += 4
+                            let ws = j
+                            while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                                j += 1
+                            }
+                            if j > ws && j < n && SourceScanner.is_ident_start(txt.byte_at(j)) {
+                                let ns = j
+                                j += 1
+                                while j < n && SourceScanner.is_word_byte(txt.byte_at(j)) {
+                                    j += 1
+                                }
+                                let aname = txt[ns..j]
+                                discard declared.insert(aname)
+                                var ai = 0
+                                while ai < aliases.len()
+                                    invariant 0 <= ai && ai <= aliases.len()
+                                {
+                                    discard declared.insert(aliases[ai] ++ "." ++ aname)
+                                    ai += 1
+                                }
+                            }
+                        }
+                    }
+                    p2 = if idx >= 0 && idx < n { idx + 1 } else { n + 1 }
+                }
+            }
+        }
+    }
+
+    pure fn scan_std_has_attr(
+        rel Text,
+        txt Text,
+        declared collections.Set[Text],
+        inout errors List[Text]
+    ) {
+        if !txt.contains("has_attr") {
+            return
+        }
+        let n = txt.len()
+        var pos = 0
+        while pos >= 0 && pos <= n {
+            match txt.find_from("has_attr", pos) {
+                None => {
+                    return
+                }
+                Some(idx) => {
+                    let prev_ok = idx == 0 || !SourceScanner.is_word_byte(txt.byte_at(idx - 1))
+                    if prev_ok {
+                        var j = idx + 8
+                        while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                            j += 1
+                        }
+                        if j < n && txt.byte_at(j) == b'(' {
+                            j += 1
+                            let arg1_start = j
+                            while j < n && txt.byte_at(j) != b',' && txt.byte_at(j) != b')' {
+                                j += 1
+                            }
+                            if j > arg1_start && j < n && txt.byte_at(j) == b',' {
+                                j += 1
+                                while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                                    j += 1
+                                }
+                                if j < n && txt.byte_at(j) == b'"' {
+                                    let astart = j + 1
+                                    var k = astart
+                                    while k < n && txt.byte_at(k) != b'"' {
+                                        k += 1
+                                    }
+                                    if k < n && k > astart {
+                                        let aname = txt[astart..k]
+                                        if !declared.contains(aname) {
+                                            let ln = SourceScanner.line_number_at(txt, idx)
+                                            errors.push(
+                                                "[H21:no-ghost-attrs] " ++ rel ++ ":" ++ ln.to_text()
+                                                ++ ": stdlib queries undeclared ghost attribute `@" ++ aname ++ "`"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    pos = if idx >= 0 && idx < n { idx + 1 } else { n + 1 }
+                }
+            }
+        }
+    }
+
+    /// H21: Enforce zero undeclared stdlib ghost `@`-attributes.
+    pub fn check_h21_no_ghost_attrs(inout walker RepoWalker, inout errors List[Text]) {
+        var declared = RuntimeGates.build_h21_builtin_attrs()
+        let empty_excl List[Text] = []
+        let roots = ["std", "packages"]
+        var r = 0
+        while r < roots.len()
+            invariant 0 <= r && r <= roots.len()
+        {
+            let rdir = roots[r]
+            let files = walker.iter_taut_files([rdir], empty_excl)
+            var fi = 0
+            while fi < files.len()
+                invariant 0 <= fi && fi <= files.len()
+            {
+                let f = files[fi]
+                match walker.read_no_comments(f.abs_path, f.rel_path, "H21:no-ghost-attrs", errors) {
+                    Some(txt) => {
+                        RuntimeGates.collect_declared_attrs(f.rel_path, rdir, txt, declared)
+                    }
+                    None => {}
+                }
+                fi += 1
+            }
+            r += 1
+        }
+        let std_files = walker.iter_taut_files(["std"], empty_excl)
+        var si = 0
+        while si < std_files.len()
+            invariant 0 <= si && si <= std_files.len()
+        {
+            let sf = std_files[si]
+            if !sf.rel_path.ends_with("_test.taut") {
+                match walker.read_no_comments(sf.abs_path, sf.rel_path, "H21:no-ghost-attrs", errors) {
+                    Some(txt) => {
+                        RuntimeGates.scan_std_has_attr(sf.rel_path, txt, declared, errors)
+                    }
+                    None => {}
+                }
+            }
+            si += 1
+        }
+    }
+}

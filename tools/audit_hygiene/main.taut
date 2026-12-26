@@ -1,0 +1,136 @@
+// tools/audit_hygiene/main.taut — Permanent Pure-Taut CI static hygiene gate (H1–H25).
+
+import std.os.args
+import std.os.io
+
+pub record HygieneAuditor {
+    pub root_dir Text
+}
+
+impl HygieneAuditor {
+    pub pure fn new(root_dir Text) HygieneAuditor {
+        HygieneAuditor { root_dir }
+    }
+
+    pub fn run_all(self) List[Text] {
+        var errors List[Text] = []
+        var walker = RepoWalker.new(self.root_dir)
+
+        CodecGates.check_h1_duplicate_codecs(walker, errors)
+        CodecGates.check_h2_raw_gpu_dispatch(walker, errors)
+        CodecGates.check_h3_hot_const_tables(walker, errors)
+        CodecGates.check_h4_quadratic_concat(walker, errors)
+        SyntaxGates.check_h5_stale_docs(walker, errors)
+        CodecGates.check_h6_legacy_list_pop_shrink(walker, errors)
+        CodecGates.check_h7_redundant_f32_lit_cast(walker, errors)
+        CodecGates.check_h8_hardcoded_gguf_magic(walker, errors)
+        SyntaxGates.check_h9_retired_syntax(walker, errors)
+        SyntaxGates.check_h10_oop_and_firewall(walker, errors)
+        CodecGates.check_h11_duplicate_bpe(walker, errors)
+        RepoGates.check_h12_and_h17_tracked_artifacts(self.root_dir, errors)
+        SyntaxGates.check_h13_stdlib_oop_api(walker, errors)
+        RepoGates.check_h14_decisions_governance(walker, errors)
+        RepoGates.check_h14_skills_sync(self.root_dir, errors)
+        RepoGates.check_h15_compiler_modularity(walker, errors)
+        RepoGates.check_h16_tcb_boundary(walker, errors)
+        RepoGates.check_h18_c11_rt_ceiling(walker, errors)
+        RuntimeGates.check_h19_waitfree_drop_hotpath(walker, errors)
+        RuntimeGates.check_h20_pure_perceus_bridge(walker, errors)
+        RuntimeGates.check_h21_no_ghost_attrs(walker, errors)
+        ExhaustivenessGate.check_h22_compiler_enum_exhaustiveness(walker, errors)
+        RepoGates.check_h23_zero_rust_repo(walker, errors)
+        ArchDagGate.check_h24_arch_dag_policy(walker, errors)
+        RepoGates.check_h25_selfhost_fixture_sync(walker, errors)
+        errors
+    }
+
+    pub pure fn pass_banner() Text {
+        "  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, "
+            ++ "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
+            ++ "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
+            ++ "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
+            ++ "0 duplicate FNV-1a/GPT-2 BPE tables, 0 tracked .wasm binaries, canonical stdlib OOP APIs, "
+            ++ "authoritative docs/DECISIONS.md governance, H15 Pure-Taut compiler modularity (<=1450L), "
+            ++ "H16 Pure-Taut TCB kernel boundary, H17 0 checked-in .ll blobs, H18 0 std/*.c, "
+            ++ "H19 wait-free Perceus drop lookup hot-path, H20 Pure-Taut Zero-C Perceus bridge, "
+            ++ "H21 0 undeclared stdlib ghost @-attributes, H22 3-tier closed compiler enum exhaustiveness in verify/ & mir/, "
+            ++ "H23 zero-Rust Pure-Taut repo invariant [0 crates/, 0 Cargo.toml/lock, 0 *.rs], "
+            ++ "H24 declarative arch_dag.txt 1-way module layering DAG [0 upward leaks, 0 import cycles], "
+            ++ "H25 compiler_selfhost_main.taut production module completeness sync)"
+    }
+}
+
+pub record AuditHygieneCli {
+    pub root_dir  Text
+    pub show_help Bool
+}
+
+impl AuditHygieneCli {
+    pub pure fn parse(argv List[Text]) Result[AuditHygieneCli, Text] {
+        var root_dir = "."
+        var show_help = false
+        var i = 0
+        while i < argv.len()
+            invariant 0 <= i && i <= argv.len()
+        {
+            let tok = argv[i]
+            if tok == "-h" || tok == "--help" {
+                show_help = true
+            } else if tok == "--root" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--root` requires a directory argument")
+                }
+                i += 1
+                root_dir = argv[i]
+            } else if tok.starts_with("--root=") {
+                root_dir = tok[7..]
+            } else {
+                return Err("unrecognized argument: " ++ tok)
+            }
+            i += 1
+        }
+        Ok(AuditHygieneCli { root_dir, show_help })
+    }
+
+    pub fn print_help() {
+        io.println("usage: audit_hygiene [-h] [--root ROOT]")
+        io.println("")
+        io.println("Permanent Pure-Taut CI static hygiene gate (H1-H25) for the Taut repository.")
+        io.println("")
+        io.println("options:")
+        io.println("  -h, --help   show this help message and exit")
+        io.println("  --root ROOT  Repository root directory (default: .)")
+    }
+
+    pub fn run(self) Int {
+        if self.show_help {
+            AuditHygieneCli.print_help()
+            return 0
+        }
+        let errors = HygieneAuditor.new(self.root_dir).run_all()
+        if errors.len() > 0 {
+            io.eprintln("Hygiene audit FAILED (" ++ errors.len().to_text() ++ " violation(s)):")
+            var i = 0
+            while i < errors.len()
+                invariant 0 <= i && i <= errors.len()
+            {
+                io.eprintln("  - " ++ errors[i])
+                i += 1
+            }
+            return 1
+        }
+        io.println(HygieneAuditor.pass_banner())
+        0
+    }
+}
+
+pub fn main() Int {
+    let cli = match AuditHygieneCli.parse(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln("ERROR: " ++ msg)
+            return 2
+        }
+    }
+    cli.run()
+}

@@ -1,0 +1,497 @@
+// tools/audit_hygiene/gates_repo.taut — Hygiene gates H12, H14, H14:skills-sync, H15, H16, H17, H18, H23, H25.
+
+import std.collections
+import std.os.fs
+import std.os.path
+import std.os.process
+import sync_skills
+
+pub record RepoGates {
+    pub unit Int
+}
+
+impl RepoGates {
+    /// H12 & H17: Reject tracked `.wasm` and `.ll` artifacts committed into Git (single `git ls-files` call).
+    pub fn check_h12_and_h17_tracked_artifacts(root_dir Text, inout errors List[Text]) {
+        let res = process.Process.spawn_capture("git", ["-C", root_dir, "ls-files", "*.wasm", "*.ll"])
+        if !res.is_ok() {
+            return
+        }
+        let lines = res.stdout.lines()
+        let n = lines.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let p = lines[i].trim()
+            if p.ends_with(".wasm") {
+                errors.push(
+                    "[H12:tracked-wasm] " ++ p
+                    ++ ": compiled .wasm binary must not be committed to Git (built fresh in CI/Pages)"
+                )
+            } else if p.ends_with(".ll") {
+                errors.push(
+                    "[H17:no-checked-in-ll] " ++ p
+                    ++ ": generated .ll blob must not be committed to Git (D-74/D-79: Pure-Taut runtime compiles on demand from .taut sources)"
+                )
+            }
+            i += 1
+        }
+    }
+
+    pure fn is_forbidden_decisions_heading(heading Text) Bool {
+        let lower = heading.to_ascii_lower()
+        let words = [
+            "pros", "cons", "comparison", "discussion", "debate", "rejected", "superseded",
+            "tradeoff", "tradeoffs", "trade-off", "trade-offs", "trade off", "trade offs", "old proposal"
+        ]
+        var i = 0
+        while i < words.len()
+            invariant 0 <= i && i <= words.len()
+        {
+            if SourceScanner.contains_word(lower, words[i]) {
+                return true
+            }
+            i += 1
+        }
+        let zh = ["优劣", "对比", "讨论", "旧方案", "已废弃方案"]
+        var z = 0
+        while z < zh.len()
+            invariant 0 <= z && z <= zh.len()
+        {
+            if heading.contains(zh[z]) {
+                return true
+            }
+            z += 1
+        }
+        let n = lower.len()
+        var pos = 0
+        while pos >= 0 && pos <= n {
+            match lower.find_from("option", pos) {
+                None => {
+                    return false
+                }
+                Some(idx) => {
+                    let prev_ok = idx == 0 || !SourceScanner.is_word_byte(lower.byte_at(idx - 1))
+                    if prev_ok && n - idx >= 7 {
+                        var j = idx + 6
+                        let ws = j
+                        while j < n && SourceScanner.is_space_byte(lower.byte_at(j)) {
+                            j += 1
+                        }
+                        if j > ws && j < n {
+                            let c = lower.byte_at(j)
+                            let after_ok = j + 1 >= n || !SourceScanner.is_word_byte(lower.byte_at(j + 1))
+                            if c.match(b'a' | b'b' | b'1' | b'2') && after_ok {
+                                return true
+                            }
+                        }
+                    }
+                    if idx >= 0 && idx < n {
+                        pos = idx + 1
+                    } else {
+                        return false
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// H14: Single authoritative decisions governance (`docs/DECISIONS.md` + `AGENTS.md`).
+    pub fn check_h14_decisions_governance(inout walker RepoWalker, inout errors List[Text]) {
+        let dec_path = walker.join_root("docs/DECISIONS.md")
+        let agents_path = walker.join_root("AGENTS.md")
+        if !fs.is_file(dec_path) {
+            errors.push("[H14:decisions-governance] missing sole authoritative decisions file `docs/DECISIONS.md`")
+            return
+        }
+        if !fs.is_file(agents_path) {
+            errors.push("[H14:decisions-governance] `AGENTS.md` must explicitly reference `docs/DECISIONS.md`")
+        } else {
+            match walker.read_raw(agents_path, "AGENTS.md", "H14:decisions-governance", errors) {
+                Some(atxt) => {
+                    if !atxt.contains("docs/DECISIONS.md") {
+                        errors.push(
+                            "[H14:decisions-governance] `AGENTS.md` must explicitly reference `docs/DECISIONS.md`"
+                        )
+                    }
+                }
+                None => {}
+            }
+        }
+        let Some(txt) = walker.read_raw(dec_path, "docs/DECISIONS.md", "H14:decisions-governance", errors) else {
+            return
+        }
+        if txt.trim().len() < 200 {
+            errors.push("[H14:decisions-governance] `docs/DECISIONS.md` appears empty or truncated")
+        }
+        let lines = txt.lines()
+        let n = lines.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let line = lines[i]
+            var hashes = 0
+            let llen = line.len()
+            while hashes < llen && hashes < 7 && line.byte_at(hashes) == b'#' {
+                hashes += 1
+            }
+            if hashes >= 1 && hashes <= 6 && hashes < llen && SourceScanner.is_space_byte(line.byte_at(hashes)) {
+                if RepoGates.is_forbidden_decisions_heading(line) {
+                    let lineno = i + 1
+                    errors.push(
+                        "[H14:decisions-governance] docs/DECISIONS.md:" ++ lineno.to_text()
+                        ++ ": non-normative heading `" ++ line.trim()
+                        ++ "` (move discussions/comparisons/old proposals to docs/decision-log.md)"
+                    )
+                }
+            }
+            i += 1
+        }
+    }
+
+    /// H14:skills-sync: Native in-process single-source-of-truth check via Pure-Taut `tools/sync_skills`.
+    pub fn check_h14_skills_sync(root_dir Text, inout errors List[Text]) {
+        let gen = sync_skills.SkillGenerator.new(root_dir)
+        let errs = gen.check_in_sync()
+        let n = errs.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            errors.push("[H14:skills-sync] " ++ errs[i])
+            i += 1
+        }
+    }
+
+    /// H15: Pure-Taut compiler modularity ratchet (`packages/taut-compiler/**/*.taut` <= 1,450 LOC).
+    pub fn check_h15_compiler_modularity(inout walker RepoWalker, inout errors List[Text]) {
+        let files = walker.iter_ext_files("packages/taut-compiler", ".taut")
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            if !f.rel_path.ends_with("_test.taut") && !f.rel_path.contains("/fixtures/") {
+                match walker.read_raw(f.abs_path, f.rel_path, "H15:arch-monolith", errors) {
+                    Some(raw) => {
+                        let rlen = raw.len()
+                        let n_lines = if rlen == 0 {
+                            0
+                        } else {
+                            let nl = raw.count_byte(10)
+                            if raw.byte_at(rlen - 1) == 10 { nl } else { nl + 1 }
+                        }
+                        if n_lines > 1450 {
+                            errors.push(
+                                "[H15:arch-monolith] " ++ f.rel_path ++ ": " ++ n_lines.to_text()
+                                ++ " lines exceeds cap of 1450 lines (decompose into focused submodules per AGENTS.md §2.5)"
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+    }
+
+    /// H16: Explicit TCB manifest, threat model, and zero-escape Pure-Taut kernel boundaries.
+    pub fn check_h16_tcb_boundary(inout walker RepoWalker, inout errors List[Text]) {
+        let tm_path = walker.join_root("docs/THREAT_MODEL.md")
+        if !fs.is_file(tm_path) {
+            errors.push("[H16:tcb-boundary] missing or empty `docs/THREAT_MODEL.md`")
+        } else {
+            match walker.read_raw(tm_path, "docs/THREAT_MODEL.md", "H16:tcb-boundary", errors) {
+                Some(txt) => {
+                    if txt.trim().len() < 200 {
+                        errors.push("[H16:tcb-boundary] missing or empty `docs/THREAT_MODEL.md`")
+                    }
+                }
+                None => {}
+            }
+        }
+        let tcb_files = [
+            "packages/taut-kernel/main.taut",
+            "packages/taut-kernel/farkas.taut",
+            "packages/taut-kernel/euf.taut",
+            "packages/taut-kernel/bv_bounds.taut",
+            "packages/taut-kernel/dep_kernel.taut",
+            "packages/taut-kernel/dep_check.taut",
+            "packages/taut-kernel/receipt.taut",
+            "packages/taut-kernel/receipt_seal.taut",
+            "scripts/audit_proof_kernel_independent.py"
+        ]
+        var i = 0
+        while i < tcb_files.len()
+            invariant 0 <= i && i <= tcb_files.len()
+        {
+            let rel = tcb_files[i]
+            if !fs.is_file(walker.join_root(rel)) {
+                errors.push("[H16:tcb-boundary] missing declared TCB module `" ++ rel ++ "`")
+            }
+            i += 1
+        }
+        let pure_kernels = [
+            "packages/taut-kernel/farkas.taut",
+            "packages/taut-kernel/euf.taut",
+            "packages/taut-kernel/bv_bounds.taut",
+            "packages/taut-kernel/dep_kernel.taut",
+            "packages/taut-kernel/dep_check.taut",
+            "packages/taut-kernel/receipt_seal.taut"
+        ]
+        var k = 0
+        while k < pure_kernels.len()
+            invariant 0 <= k && k <= pure_kernels.len()
+        {
+            let rel = pure_kernels[k]
+            let abs_p = walker.join_root(rel)
+            if fs.is_file(abs_p) {
+                match walker.read_no_comments(abs_p, rel, "H16:tcb-boundary", errors) {
+                    Some(txt) => {
+                        if txt.contains("import std.os.process") {
+                            errors.push(
+                                "[H16:tcb-boundary] pure TCB kernel `" ++ rel
+                                ++ "` must not reference `import std.os.process`"
+                            )
+                        }
+                        if txt.contains("import std.net") {
+                            errors.push(
+                                "[H16:tcb-boundary] pure TCB kernel `" ++ rel
+                                ++ "` must not reference `import std.net`"
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            }
+            k += 1
+        }
+    }
+
+    /// H18: Enforce zero `.c` files under `std/`.
+    pub fn check_h18_c11_rt_ceiling(inout walker RepoWalker, inout errors List[Text]) {
+        let files = walker.iter_ext_files("std", ".c")
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            errors.push(
+                "[H18:c11-rt-ceiling] " ++ files[i].rel_path
+                ++ ": C source file forbidden under std/ (use Pure-Taut extern \"C\" / PAL)"
+            )
+            i += 1
+        }
+    }
+
+    /// H23: Zero-Rust Pure-Taut repository hard invariant.
+    pub fn check_h23_zero_rust_repo(inout walker RepoWalker, inout errors List[Text]) {
+        if fs.exists(walker.join_root("crates")) {
+            errors.push(
+                "[H23:zero-rust-pure-taut-repo] `crates/` directory is permanently retired from `taut-lang/taut` (frozen Rust Stage-0 lives exclusively in `taut-lang/taut-stage0`)"
+            )
+        }
+        if fs.exists(walker.join_root(".cargo")) {
+            errors.push(
+                "[H23:zero-rust-pure-taut-repo] `.cargo/` directory is forbidden in Pure-Taut `taut-lang/taut`"
+            )
+        }
+        let files = walker.ensure_all_files()
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            let fname = path.Path.file_name(f.rel_path)
+            let forbidden = fname.match("Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml")
+                || fname.ends_with(".rs")
+            if forbidden {
+                errors.push(
+                    "[H23:zero-rust-pure-taut-repo] " ++ f.rel_path
+                    ++ ": Rust/Cargo files are strictly forbidden in `taut-lang/taut` (`D-79`); implement all compiler, verifier, runtime, and stdlib work in Pure Taut (`packages/`, `std/`)"
+                )
+            }
+            i += 1
+        }
+    }
+
+    pure fn parse_quoted_rel_import(line Text) Option[Text] {
+        let n = line.len()
+        if n < 15 || !line.starts_with("import") {
+            return None
+        }
+        var j = 6
+        if !SourceScanner.is_space_byte(line.byte_at(j)) {
+            return None
+        }
+        while j < n && SourceScanner.is_space_byte(line.byte_at(j)) {
+            j += 1
+        }
+        if n - j < 8 || line[j..j + 7] != "\"../../" {
+            return None
+        }
+        let sstart = j + 7
+        var k = sstart
+        while k < n && line.byte_at(k) != b'"' {
+            k += 1
+        }
+        if k < n && k > sstart {
+            return Some(line[sstart..k])
+        }
+        None
+    }
+
+    pure fn find_comp_imps_assertion(src Text) Option[Int] {
+        let n = src.len()
+        var pos = 0
+        while pos >= 0 && pos <= n {
+            match src.find_from("assert", pos) {
+                None => {
+                    return None
+                }
+                Some(idx) => {
+                    var j = idx + 6
+                    if j < n && SourceScanner.is_space_byte(src.byte_at(j)) {
+                        while j < n && SourceScanner.is_space_byte(src.byte_at(j)) {
+                            j += 1
+                        }
+                        if n - j >= 14 && src[j..j + 14] == "len(comp_imps)" {
+                            j += 14
+                            while j < n && SourceScanner.is_space_byte(src.byte_at(j)) {
+                                j += 1
+                            }
+                            if n - j >= 2 && src[j..j + 2] == "==" {
+                                j += 2
+                                while j < n && SourceScanner.is_space_byte(src.byte_at(j)) {
+                                    j += 1
+                                }
+                                let dstart = j
+                                while j < n && SourceScanner.is_digit_byte(src.byte_at(j)) {
+                                    j += 1
+                                }
+                                if j > dstart {
+                                    match src[dstart..j].parse_int() {
+                                        Ok(v) => {
+                                            return Some(v)
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    pos = if idx >= 0 && idx < n { idx + 1 } else { n + 1 }
+                }
+            }
+        }
+        None
+    }
+
+    /// H25: Compiler self-host fixture completeness sync (`compiler_selfhost_main.taut` + `driver_selfhost_test.taut`).
+    pub fn check_h25_selfhost_fixture_sync(inout walker RepoWalker, inout errors List[Text]) {
+        let fix_rel = "packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut"
+        let fix_abs = walker.join_root(fix_rel)
+        if !fs.is_file(fix_abs) {
+            errors.push("[H25:selfhost-fixture-sync] missing compiler_selfhost_main.taut")
+            return
+        }
+        let Some(sf_src) = walker.read_raw(fix_abs, fix_rel, "H25:selfhost-fixture-sync", errors) else {
+            return
+        }
+        var imp_set = collections.Set[Text].new()
+        var imp_list List[Text] = []
+        var all_imps = 0
+        let lines = sf_src.lines()
+        var li = 0
+        while li < lines.len()
+            invariant 0 <= li && li <= lines.len()
+        {
+            let ln = lines[li]
+            if ln.starts_with("import") && ln.len() > 6 && SourceScanner.is_space_byte(ln.byte_at(6)) {
+                all_imps += 1
+                match RepoGates.parse_quoted_rel_import(ln) {
+                    Some(rel_imp) => {
+                        if imp_set.insert(rel_imp) {
+                            imp_list.push(rel_imp)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            li += 1
+        }
+        var allow_excl = collections.Set[Text].new()
+        discard allow_excl.insert("verify/main.taut")
+        discard allow_excl.insert("verify/l0_bridge.taut")
+        discard allow_excl.insert("verify/borrow_view_iface.taut")
+        discard allow_excl.insert("loader/graph.taut")
+        discard allow_excl.insert("loader/manifest.taut")
+
+        let pkgs = ["syntax", "comptime", "mir", "verify", "loader"]
+        var pi = 0
+        while pi < pkgs.len()
+            invariant 0 <= pi && pi <= pkgs.len()
+        {
+            let pkg = pkgs[pi]
+            let files = walker.iter_dir_taut_files("packages/taut-compiler/" ++ pkg)
+            var fi = 0
+            while fi < files.len()
+                invariant 0 <= fi && fi <= files.len()
+            {
+                let fname = path.Path.file_name(files[fi].rel_path)
+                if !fname.ends_with("_test.taut") {
+                    let rel = pkg ++ "/" ++ fname
+                    if !imp_set.contains(rel) && !allow_excl.contains(rel) {
+                        errors.push(
+                            "[H25:selfhost-fixture-sync] production module `packages/taut-compiler/" ++ rel
+                            ++ "` is missing from `compiler_selfhost_main.taut` (add `import \"../../"
+                            ++ rel ++ "\"` and update `driver_selfhost_test.taut`)"
+                        )
+                    }
+                }
+                fi += 1
+            }
+            pi += 1
+        }
+        collections.sort(imp_list)
+        var ii = 0
+        while ii < imp_list.len()
+            invariant 0 <= ii && ii <= imp_list.len()
+        {
+            let rel = imp_list[ii]
+            if !fs.is_file(walker.join_root("packages/taut-compiler/" ++ rel)) {
+                errors.push(
+                    "[H25:selfhost-fixture-sync] `compiler_selfhost_main.taut` imports missing file `packages/taut-compiler/"
+                    ++ rel ++ "`"
+                )
+            }
+            ii += 1
+        }
+        let test_rel = "packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut"
+        let test_abs = walker.join_root(test_rel)
+        if fs.is_file(test_abs) {
+            match walker.read_raw(test_abs, test_rel, "H25:selfhost-fixture-sync", errors) {
+                Some(tsrc) => {
+                    match RepoGates.find_comp_imps_assertion(tsrc) {
+                        Some(expected) => {
+                            if expected != all_imps {
+                                errors.push(
+                                    "[H25:selfhost-fixture-sync] `driver_selfhost_test.taut` asserts len(comp_imps)=="
+                                    ++ expected.to_text() ++ " but `compiler_selfhost_main.taut` has "
+                                    ++ all_imps.to_text() ++ " top-level imports"
+                                )
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}

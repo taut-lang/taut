@@ -1,0 +1,265 @@
+// tools/sync_site/format.taut — Pure-Taut HTML escaping, IEEE-754 float/int formatting, marker replacement & path walker.
+
+import std.collections
+import std.os.fs
+import std.os.path
+import std.text
+
+pub record SiteFmt {
+    pub unit Int
+}
+
+impl SiteFmt {
+    /// HTML-escapes `&`, `<`, `>`, `"`, `'` matching Python `html.escape(s, quote=True)`.
+    pub pure fn esc(s Text) Text {
+        let n = s.len()
+        let b = text.TextBuilder.new()
+        var seg = 0
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let ch = s.byte_at(i)
+            let rep = if ch == b'&' {
+                "&amp;"
+            } else if ch == b'<' {
+                "&lt;"
+            } else if ch == b'>' {
+                "&gt;"
+            } else if ch == b'"' {
+                "&quot;"
+            } else if ch == b'\'' {
+                "&#x27;"
+            } else {
+                ""
+            }
+            if !rep.is_empty() {
+                if i > seg {
+                    b.push_slice(s, seg, i)
+                }
+                b.push(rep)
+                seg = i + 1
+            }
+            i += 1
+        }
+        if seg == 0 {
+            discard b.finish()
+            return s
+        }
+        if seg < n {
+            b.push_slice(s, seg, n)
+        }
+        b.finish()
+    }
+
+    /// Pure-Taut IEEE-754 double-precision natural logarithm (`x > 0.0`).
+    pub pure fn ln(x Float) Float {
+        if x <= 0.0 {
+            return 0.0
+        }
+        var m = x
+        var k = 0
+        while m >= 1.4142135623730951 {
+            m = m * 0.5
+            k += 1
+        }
+        while m < 0.7071067811865475 {
+            m = m * 2.0
+            k -= 1
+        }
+        let u = (m - 1.0) / (m + 1.0)
+        let u2 = u * u
+        var term = u
+        var sum = u
+        var d = 3.0
+        var step = 0
+        while step < 12 {
+            term = term * u2
+            sum = sum + term / d
+            d = d + 2.0
+            step += 1
+        }
+        2.0 * sum + k.as(Float) * 0.6931471805599453
+    }
+
+    /// Pure-Taut base-10 logarithm (`x > 0.0`).
+    pub pure fn log10(x Float) Float {
+        SiteFmt.ln(x) / 2.302585092994046
+    }
+
+    /// IEEE-754 round-half-to-even matching Python `round()` / `f"{x:.Nf}"`.
+    pub pure fn round_half_even(x Float) Int {
+        if x < 0.0 {
+            return wrapping { -SiteFmt.round_half_even(-x) }
+        }
+        if x >= 4503599627370496.0 {
+            return x.as!(Int)
+        }
+        let fl = x.as!(Int)
+        let frac = x - fl.as(Float)
+        if frac > 0.5 {
+            fl + 1
+        } else if frac < 0.5 {
+            fl
+        } else if (fl % 2) != 0 {
+            fl + 1
+        } else {
+            fl
+        }
+    }
+
+    pub pure fn round_div_1024(byte_count Int) Int {
+        SiteFmt.round_half_even(byte_count.as(Float) / 1024.0)
+    }
+
+    pub pure fn fixed_0(x Float) Text {
+        SiteFmt.round_half_even(x).to_text()
+    }
+
+    pub pure fn fixed_1(x Float) Text {
+        let neg = x < 0.0
+        let ax = if neg { -x } else { x }
+        let scaled = SiteFmt.round_half_even(ax * 10.0)
+        let whole = scaled / 10
+        let frac = scaled % 10
+        let sign = if neg && scaled > 0 { "-" } else { "" }
+        sign ++ whole.to_text() ++ "." ++ frac.to_text()
+    }
+
+    pub pure fn fixed_2(x Float) Text {
+        let neg = x < 0.0
+        let ax = if neg { -x } else { x }
+        let scaled = SiteFmt.round_half_even(ax * 100.0)
+        let whole = scaled / 100
+        let frac = scaled % 100
+        let sign = if neg && scaled > 0 { "-" } else { "" }
+        let f_str = if frac < 10 { "0" ++ frac.to_text() } else { frac.to_text() }
+        sign ++ whole.to_text() ++ "." ++ f_str
+    }
+
+    pub pure fn comma_int(n Int) Text {
+        if n < 0 {
+            return "-" ++ SiteFmt.comma_int(wrapping { -n })
+        }
+        let raw = n.to_text()
+        let rlen = raw.len()
+        if rlen <= 3 {
+            return raw
+        }
+        let b = text.TextBuilder.new()
+        let first_grp = rlen % 3
+        var i = 0
+        while i < rlen
+            invariant 0 <= i && i <= rlen
+        {
+            if i > 0 && ((i - first_grp) % 3) == 0 {
+                b.push_byte(44)
+            }
+            b.push_byte(raw.byte_at(i))
+            i += 1
+        }
+        b.finish()
+    }
+
+    pub pure fn comma_0(x Float) Text {
+        SiteFmt.comma_int(SiteFmt.round_half_even(x))
+    }
+
+    /// Replaces the text strictly between `BEGIN AUTO-GENERATED:<marker>` and `END AUTO-GENERATED:<marker>`.
+    pub pure fn replace_block(
+        content Text,
+        marker Text,
+        replacement Text,
+        is_js Bool
+    ) Result[Text, Text] {
+        let begin_tag = if is_js {
+            "/* BEGIN AUTO-GENERATED:" ++ marker ++ " */"
+        } else {
+            "<!-- BEGIN AUTO-GENERATED:" ++ marker ++ " -->"
+        }
+        let end_tag = if is_js {
+            "/* END AUTO-GENERATED:" ++ marker ++ " */"
+        } else {
+            "<!-- END AUTO-GENERATED:" ++ marker ++ " -->"
+        }
+        let Some(start_idx) = content.find(begin_tag) else {
+            return Err("Missing marker pair " ++ begin_tag ++ " ... " ++ end_tag)
+        }
+        let Some(end_idx) = content.find(end_tag) else {
+            return Err("Missing marker pair " ++ begin_tag ++ " ... " ++ end_tag)
+        }
+        if end_idx < start_idx {
+            return Err("Missing marker pair " ++ begin_tag ++ " ... " ++ end_tag)
+        }
+        let split_before = start_idx + begin_tag.len()
+        let before = if split_before <= content.len() { content[0..split_before] } else { content }
+        let after = content[end_idx..]
+        if replacement.contains("\n") || is_js {
+            Ok(before ++ "\n" ++ replacement ++ "\n" ++ after)
+        } else {
+            Ok(before ++ replacement ++ after)
+        }
+    }
+
+    pub pure fn is_word_byte(b Int) Bool {
+        (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
+    }
+
+    pub pure fn is_ident_start(b Int) Bool {
+        (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+    }
+
+    pub pure fn is_digit_byte(b Int) Bool {
+        b >= b'0' && b <= b'9'
+    }
+
+    pub pure fn is_space_byte(b Int) Bool {
+        b.match(32 | 9 | 10 | 13)
+    }
+
+    /// Recursively collects files with `ext` under `root/subdir`, sorted in Python `Path` component order.
+    pub fn walk_rel_files(
+        root Text,
+        subdir Text,
+        ext Text,
+        skip_tests Bool
+    ) List[Text] {
+        var out List[Text] = []
+        let base = if subdir.is_empty() { root } else { path.Path.join(root, subdir) }
+        if !fs.is_dir(base) {
+            return out
+        }
+        SiteFmt.walk_rec(base, subdir, ext, skip_tests, out)
+        out
+    }
+
+    fn walk_rec(
+        abs_dir Text,
+        rel_dir Text,
+        ext Text,
+        skip_tests Bool,
+        inout out List[Text]
+    ) {
+        var entries = fs.read_dir(abs_dir)
+        collections.sort(entries)
+        let n = entries.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let name = entries[i]
+            if name != "." && name != ".." {
+                let child_abs = path.Path.join(abs_dir, name)
+                let child_rel = if rel_dir.is_empty() { name } else { rel_dir ++ "/" ++ name }
+                if fs.is_dir(child_abs) {
+                    SiteFmt.walk_rec(child_abs, child_rel, ext, skip_tests, out)
+                } else if fs.is_file(child_abs) && name.ends_with(ext) {
+                    if !skip_tests || !name.ends_with("_test.taut") {
+                        out.push(child_rel)
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+}
