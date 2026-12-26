@@ -68,6 +68,13 @@ impl CompanionBuildHelper {
             let c_path = opts.c_srcs[i]
             let c_obj = loader.PathUtil.join(work_dir, "c_companion_" ++ text.from_int(i) ++ ".o")
             var cc_args List[Text] = ["-c", opts.opt_level.cc_flag()]
+            if opts.debug_info {
+                cc_args.push("-g")
+            }
+            if opts.opt_level.is_size_opt() && !is_mac && !is_win {
+                cc_args.push("-ffunction-sections")
+                cc_args.push("-fdata-sections")
+            }
             if target == "x86_64-macos" {
                 cc_args.push("-arch")
                 cc_args.push("x86_64")
@@ -122,6 +129,39 @@ impl CompanionBuildHelper {
         }
         if !opts.linker.is_empty() {
             cc_args.push("-fuse-ld=" ++ opts.linker)
+        }
+    }
+
+    /// Appends size-optimization dead-stripping & optional link-time stripping flags (`--opt Os`/`Oz`)
+    /// without stripping debug symbols when `--debug` (`-g`) is requested.
+    pure fn append_size_link_flags(
+        inout cc_args List[Text],
+        target Text,
+        opts CompileOptions
+    ) {
+        let is_mac = target.ends_with("-macos")
+        let is_win = target.ends_with("-windows")
+        if opts.debug_info && !is_win {
+            cc_args.push("-g")
+        }
+        if !opts.opt_level.is_size_opt() {
+            return
+        }
+        if is_mac {
+            cc_args.push("-Wl,-dead_strip")
+            if !opts.debug_info {
+                cc_args.push("-Wl,-S")
+            }
+        } else if is_win {
+            cc_args.push("-Xlinker")
+            cc_args.push("/OPT:REF")
+            cc_args.push("-Xlinker")
+            cc_args.push("/OPT:ICF")
+        } else {
+            cc_args.push("-Wl,--gc-sections")
+            if !opts.debug_info && opts.lib_kind == BuildLibKind.LibExe {
+                cc_args.push("-Wl,--strip-all")
+            }
         }
     }
 
@@ -938,33 +978,9 @@ impl CliMultiPathRunner {
         hb.finish()
     }
 
-    /// Executes `tautc test [flags] <path1> [path2 ...]` cleanly.
+    /// Executes `tautc test [flags] <path1> [path2 ...]` cleanly via selective `TestResultCache`.
     pub fn run_test_multi(paths List[Text], opts CompileOptions) Int {
-        if len(paths) == 0 {
-            io.eprintln("error: `test` requires <file|pkg>")
-            return 2
-        }
-        var final_rc = 0
-        var pi = 0
-        while pi < len(paths) {
-            match CompilerPipeline.test_path(paths[pi], opts) {
-                Ok(res) => {
-                    if !res.2.is_empty() { io.print(res.2) }
-                    if !res.3.is_empty() { io.eprint(res.3) }
-                    if res.0 != 0 && final_rc == 0 {
-                        final_rc = res.0
-                    }
-                }
-                Err(e) => {
-                    io.eprintln(e)
-                    if final_rc == 0 {
-                        final_rc = 1
-                    }
-                }
-            }
-            pi = d_inc(pi)
-        }
-        final_rc
+        TestResultCache.run_workspace_or_multi(paths, opts)
     }
 
     /// Executes `tautc verify-proofs [<dir>] [--pins <file>] [--solver ...] [--json]`.

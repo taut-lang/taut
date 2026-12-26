@@ -59,6 +59,24 @@ pub type ProofTotal = Int where self >= 0
 @derive(Eq, Ord, Hash, Display)
 pub type DiagTotal = Int where self >= 0
 
+@derive(Eq, Ord, Hash, Display)
+pub type CacheBytes = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type CacheBudgetMb = Int where self >= 1 && self <= 1048576
+
+@derive(Eq, Ord, Hash, Display)
+pub type CacheEntryCount = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type Z3JobLimit = Int where self >= 1 && self <= 256
+
+@derive(Eq, Ord, Hash, Display)
+pub type Z3SlotId = Int where self >= 0 && self < 256
+
+@derive(Eq, Ord, Hash, Display)
+pub type StaleLockAgeMs = Int where self >= 1000
+
 impl StageId {
     pub pure fn s0() StageId {
         StageId.from(0)
@@ -258,6 +276,7 @@ pub record CompileOptions {
     pub backend               BuildBackend
     pub no_runtime            Bool
     pub strip_symbols         Bool
+    pub debug_info            Bool
     pub linker                Text
     pub sysroot               Text
     pub c_srcs                List[Text]
@@ -315,6 +334,8 @@ pub record CompileOptions {
     pub strict_wired          Bool
     pub test_filter                Text
     pub test_exact                 Bool
+    pub affected_only              Bool
+    pub force_test                 Bool
     pub run_args                   List[Text]
     pub profile_slow_fns_enabled   Bool
     pub profile_slow_fns_print     Bool
@@ -325,6 +346,7 @@ pub record CompileOptions {
     pub verify_timeout_ms          Int
     pub slow_fn_ms                 Int
     pub z3_rlimit                  Int
+    pub z3_jobs                    Option[Z3JobLimit]
     pub watchdog_enabled           Bool
     pub watchdog_heartbeat_ms      Int
     pub show_goals_spec            Text
@@ -344,6 +366,7 @@ impl CompileOptions {
             backend = BuildBackend.BackendKova
             no_runtime = false
             strip_symbols = false
+            debug_info = false
             linker = ""
             sysroot = ""
             c_srcs = []
@@ -401,6 +424,8 @@ impl CompileOptions {
             strict_wired = false
             test_filter = ""
             test_exact = false
+            affected_only = false
+            force_test = false
             run_args = []
             profile_slow_fns_enabled = false
             profile_slow_fns_print = false
@@ -411,6 +436,7 @@ impl CompileOptions {
             verify_timeout_ms = 0
             slow_fn_ms = 2000
             z3_rlimit = 0
+            z3_jobs = None
             watchdog_enabled = true
             watchdog_heartbeat_ms = 5000
             show_goals_spec = ""

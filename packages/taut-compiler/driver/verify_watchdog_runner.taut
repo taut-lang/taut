@@ -66,6 +66,33 @@ impl VerifyWatchdogRunner {
         wd
     }
 
+    /// Acquires a bounded Z3/verification worker slot from `Z3SlotPool` (`TAUT_Z3_JOBS` / `--z3-jobs`).
+    pub fn acquire_z3_slot(opts CompileOptions) Option[Z3SlotLease] {
+        let pool = match Z3SlotPool.open_for_opts(opts) {
+            Ok(p) => p
+            // @allow(silent_err_swallow: best-effort pool open when cache root is unavailable)
+            Err(_) => { return None }
+        }
+        let timeout = if opts.verify_timeout_ms > 0 { opts.verify_timeout_ms } else { DEFAULT_Z3_ACQUIRE_TIMEOUT_MS }
+        match pool.acquire(timeout) {
+            Ok(lease) => Some(lease)
+            // @allow(silent_err_swallow: fail-open slot acquire only on unexpected OS lock error)
+            Err(_) => None
+        }
+    }
+
+    /// Releases a previously acquired Z3 worker slot lease if active.
+    pub fn release_z3_slot(inout lease_opt Option[Z3SlotLease]) {
+        match lease_opt {
+            Some(l) => {
+                var active = l
+                discard active.release()
+                lease_opt = None
+            }
+            None => {}
+        }
+    }
+
     /// Lazily probes `z3 --version` on the host PATH. Never fails the build if `z3` is absent.
     pub fn probe_z3_version() tv.Z3VersionInfo {
         let res = process.Process.spawn_capture("z3", ["--version"])

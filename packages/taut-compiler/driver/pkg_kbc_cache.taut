@@ -452,6 +452,8 @@ impl PkgKbcCache {
                                     raw_m, key, target, upstream_ifaces_sha, actual_sha
                                 ) {
                                     Some((stub, idig, ext_fns, fcnt, rcnt)) => {
+                                        CacheStore.touch_lru(kbc_fp)
+                                        CacheStore.touch_lru(meta_fp)
                                         return Ok(Some(PkgUnitOutcome {
                                                     kbc = kbc_bs
                                                     iface_stub = stub
@@ -1074,6 +1076,7 @@ impl PkgKbcCache {
                 var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
                 let oflag = bopts.opt_level.kova_flag()
                 if !oflag.is_empty() { kova_args.push(oflag) }
+                if bopts.debug_info { kova_args.push("-g") }
                 let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
                 if !kova_res.is_ok() {
                     discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])

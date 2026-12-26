@@ -1,0 +1,815 @@
+// packages/taut-compiler/driver/devloop_p1_test.taut
+// Comprehensive FTDD Positive + Negative-Control Regression & Benchmark Suite for Taut#465 Item 11:
+//   1. Selective Affected-Only `tautc test` Skipping (`<50ms` warm hit + dep/env/corrupt/failing negative controls)
+//   2. Centralized `tautc cache status|gc|limit|clear` (`CacheStore` OOP, nominal types, LRU eviction)
+//   3. Bounded `TAUT_Z3_JOBS` / `--z3-jobs N` Swarm Worker Pool (cap, timeout, dead-PID & mtime stale recovery)
+//   4. Minimal Stripped `--opt Os` Binary Size Mode vs `--opt O2` and `--opt Os --debug` symbol preservation.
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.sync
+import std.testing
+import std.text
+import std.time
+import taut_compiler.loader
+import taut_compiler_driver.spec
+
+fn devloop_write_file(path Text, content Text) Bool {
+    let dir = loader.PathUtil.parent_dir(path)
+    if !dir.is_empty() && !fs.is_dir(dir) {
+        if !fs.mkdir_all(dir) {
+            return false
+        }
+    }
+    fs.write(path, content).is_ok()
+}
+
+// ============================================================================
+// 1. Selective Affected-Only `tautc test` Skipping + Fail-Closed Negative Controls
+// ============================================================================
+
+@test
+fn test_item1_selective_test_cache_and_negative_controls() {
+    let work = match make_unique_temp_dir("tautc_item1_testcache") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(work, "cache")
+    let dep_dir = loader.PathUtil.join(work, "pkg_dep")
+    let app_a_dir = loader.PathUtil.join(work, "pkg_app_a")
+    let app_b_dir = loader.PathUtil.join(work, "pkg_app_b")
+
+    assert devloop_write_file(
+        loader.PathUtil.join(work, "taut.toml"),
+        "[workspace]\nmembers = [\"pkg_dep\", \"pkg_app_a\", \"pkg_app_b\"]\n"
+    )
+    assert devloop_write_file(
+        loader.PathUtil.join(dep_dir, "taut.toml"),
+        "[package]\nname = \"pkg_dep\"\nversion = \"0.1.0\"\n"
+    )
+    let dep_file = loader.PathUtil.join(dep_dir, "dep.taut")
+    assert devloop_write_file(
+        dep_file,
+        "pub pure fn magic_offset() Int\n    ensures result == 40\n{\n    40\n}\n"
+    )
+
+    assert devloop_write_file(
+        loader.PathUtil.join(app_a_dir, "taut.toml"),
+        "[package]\nname = \"pkg_app_a\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_dep = { path = \"../pkg_dep\" }\n"
+    )
+    let app_a_test = loader.PathUtil.join(app_a_dir, "app_a_test.taut")
+    assert devloop_write_file(
+        app_a_test,
+        "import pkg_dep\n\n@test\nfn test_app_a_uses_dep() {\n    assert pkg_dep.magic_offset() + 2 == 42\n}\n"
+    )
+
+    assert devloop_write_file(
+        loader.PathUtil.join(app_b_dir, "taut.toml"),
+        "[package]\nname = \"pkg_app_b\"\nversion = \"0.1.0\"\n"
+    )
+    let app_b_test = loader.PathUtil.join(app_b_dir, "app_b_test.taut")
+    assert devloop_write_file(
+        app_b_test,
+        "@test\nfn test_app_b_leaf() {\n    assert 6 * 7 == 42\n}\n"
+    )
+
+    // Verify CLI flag parsing for `--affected` and `--force`
+    let p_aff = DriverCliParser.parse(["test", "--affected", "--force", "--cache-dir", cache_dir, work])
+    assert p_aff.exit_code == 0 && p_aff.opts.affected_only && p_aff.opts.force_test
+
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.quiet_coverage_warn = true
+    opts.cache_dir = cache_dir
+
+    // 1a. Cold runs: BOTH app_a and app_b compile & execute (cache_hit == false)
+    let t_cold0 = time.Instant.now()
+    let cold_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(e) => {
+            io.println("cold_a failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let cold_a_ms = t_cold0.elapsed_ms()
+    assert cold_a.exit_code == 0 && cold_a.test_count == 1 && !cold_a.cache_hit
+
+    let cold_b = match TestResultCache.run_test_path(app_b_dir, opts) {
+        Ok(o) => o
+        Err(e) => {
+            io.println("cold_b failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert cold_b.exit_code == 0 && cold_b.test_count == 1 && !cold_b.cache_hit
+
+    // 1b. Warm unchanged re-test: BOTH hit cache cleanly in <50ms!
+    let t_warm0 = time.Instant.now()
+    let warm_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let warm_a_ms = t_warm0.elapsed_ms()
+    testing.assert_true(warm_a.exit_code == 0 && warm_a.cache_hit && warm_a.test_count == 1, "1b: warm_a must hit cache")
+    testing.assert_true(warm_a_ms < 50, "1b: warm_a must complete in <50ms, got " ++ text.from_int(warm_a_ms) ++ "ms")
+    io.println("[MEASURE][Item1] app_a cold=" ++ text.from_int(cold_a_ms) ++ "ms -> warm_cached=" ++ text.from_int(warm_a_ms) ++ "ms")
+
+    // ReverseDepGraph verifies editing `dep.taut` affects ONLY `app_a`, NOT `app_b`!
+    let rgraph = match ReverseDepGraph.build_for_targets([app_a_dir, app_b_dir], opts) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let aff_dep = rgraph.affected_targets([dep_file])
+    assert len(aff_dep) == 1 && aff_dep[0] == loader.PathUtil.normalize(app_a_dir)
+
+    // 1c. Workspace CLI `--affected` run hits cached entries cleanly
+    let rc_ws = TautcDriver.run_argv([
+            "test", "--affected", "--allow-partial-coverage", "--cache-dir", cache_dir, work
+    ])
+    assert rc_ws == 0
+
+    // 1d. `--force` and `--no-cache` bypass cached receipt
+    var opts_force = opts
+    opts_force.force_test = true
+    let forced_b = match TestResultCache.run_test_path(app_b_dir, opts_force) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert forced_b.exit_code == 0 && !forced_b.cache_hit
+
+    // 1e. NEGATIVE CONTROL (a): Modify imported dependency `pkg_dep/dep.taut` ->
+    //     `pkg_app_a` MUST invalidate & re-run (and FAIL because 99 + 2 != 42!),
+    //     while unaffected `pkg_app_b` STILL hits cache!
+    assert devloop_write_file(
+        dep_file,
+        "pub pure fn magic_offset() Int\n    ensures result == 99\n{\n    99\n}\n"
+    )
+    let after_dep_b = match TestResultCache.run_test_path(app_b_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(after_dep_b.exit_code == 0 && after_dep_b.cache_hit, "NC(a): unaffected app_b still hits cache")
+
+    let after_dep_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(!after_dep_a.cache_hit && after_dep_a.exit_code != 0, "NC(a): dependent app_a MUST invalidate and fail!")
+
+    // 1f. NEGATIVE CONTROL (c): Failing test MUST NEVER be cached as passing!
+    //     Re-running the still-failing `pkg_app_a` MUST NOT hit cache and MUST STILL fail!
+    let rerun_fail_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(!rerun_fail_a.cache_hit && rerun_fail_a.exit_code != 0, "NC(c): failing test must NEVER be cached as passing!")
+
+    // Restore valid dep and warm `app_a` again
+    assert devloop_write_file(
+        dep_file,
+        "pub pure fn magic_offset() Int\n    ensures result == 40\n{\n    40\n}\n"
+    )
+    let fixed_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert fixed_a.exit_code == 0 && !fixed_a.cache_hit
+
+    // 1g. NEGATIVE CONTROL (a2): Changing ANY `TAUT_TEST_*` env var strictly invalidates cache!
+    discard env.Env.set("TAUT_TEST_DEVLOOP_NONCE", "seed_changed_123")
+    let env_inv_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(env_inv_a.exit_code == 0 && !env_inv_a.cache_hit, "NC(a2): TAUT_TEST_* env mutation must invalidate cache")
+    // Second run with same env hits cache cleanly!
+    let env_warm_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(env_warm_a.exit_code == 0 && env_warm_a.cache_hit, "NC(a2): warm hit after env stabilized")
+    discard env.Env.set("TAUT_TEST_DEVLOOP_NONCE", "")
+
+    // 1h. NEGATIVE CONTROL (b): Corrupt cached `.testcache.json` receipt -> MUST fail closed & re-run!
+    let tcache_dir = loader.PathUtil.join(cache_dir, "test-v1")
+    let tfiles = fs.read_dir(tcache_dir)
+    var corrupted_any = false
+    var fi = 0
+    while fi < len(tfiles) {
+        if tfiles[fi].ends_with(".testcache.json") {
+            let fp = loader.PathUtil.join(tcache_dir, tfiles[fi])
+            assert fs.write(fp, "{\"schema\":\"taut-test-result-v1\",\"ok\":true,\"tampered\":true}").is_ok()
+            corrupted_any = true
+        }
+        fi = d_inc(fi)
+    }
+    assert corrupted_any
+    let after_corrupt_b = match TestResultCache.run_test_path(app_b_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(
+        after_corrupt_b.exit_code == 0 && !after_corrupt_b.cache_hit && after_corrupt_b.corrupt_rejects >= 1,
+        "NC(b): corrupted test receipt MUST fail closed and re-run!"
+    )
+
+    // 1i. NEGATIVE CONTROL (a3): Mutating `pkg_dep/taut.toml` strictly invalidates dependent `pkg_app_a`
+    //     while independent `pkg_app_b` still hits cache!
+    let warm_a_pre = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert warm_a_pre.exit_code == 0
+    let warm_a_hit = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert warm_a_hit.exit_code == 0 && warm_a_hit.cache_hit
+    assert devloop_write_file(
+        loader.PathUtil.join(dep_dir, "taut.toml"),
+        "[package]\nname = \"pkg_dep\"\nversion = \"0.1.1\"\n"
+    )
+    let after_toml_a = match TestResultCache.run_test_path(app_a_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(
+        after_toml_a.exit_code == 0 && !after_toml_a.cache_hit,
+        "NC(a3): taut.toml mutation must invalidate dependent app_a"
+    )
+    let after_toml_b = match TestResultCache.run_test_path(app_b_dir, opts) {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(
+        after_toml_b.exit_code == 0 && after_toml_b.cache_hit,
+        "NC(a3): unaffected app_b still hits cache after dep taut.toml edit"
+    )
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 2. Centralized `tautc cache` Subcommand (`status | gc | limit | clear`)
+// ============================================================================
+
+@test
+fn test_item2_cache_cmd_status_limit_lru_gc_and_clear() {
+    let work = match make_unique_temp_dir("tautc_item2_cache") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let croot = loader.PathUtil.join(work, "cache_root")
+
+    // Populate entries across verify-v2, pkg-kbc-v1 (paired .kbc + .kbcmeta.json), test-v1, and protected z3-pool/
+    let v_old = loader.PathUtil.join(croot, "verify-v2/fns/old_fn.json")
+    let v_mid = loader.PathUtil.join(croot, "verify-v2/fns/mid_fn.json")
+    let k_new_bin = loader.PathUtil.join(croot, "pkg-kbc-v1/unit_new.kbc")
+    let k_new_meta = loader.PathUtil.join(croot, "pkg-kbc-v1/unit_new.kbcmeta.json")
+    let t_ent = loader.PathUtil.join(croot, "test-v1/slot_a.testcache.json")
+    let z3_lock = loader.PathUtil.join(croot, "z3-pool/slot_0.lock")
+
+    let pad100 = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    assert devloop_write_file(v_old, pad100)
+    assert devloop_write_file(v_mid, pad100)
+    assert devloop_write_file(k_new_bin, pad100)
+    assert devloop_write_file(k_new_meta, pad100)
+    assert devloop_write_file(t_ent, pad100)
+    assert devloop_write_file(z3_lock, "pid=1\ncreated_ms=1\ntoken=keep\n")
+
+    // Assign deterministic nanosecond timestamps: old < mid < test < new_kbc
+    let base_ns = 1700000000000000000
+    assert fs.utimensat(fs.AT_FDCWD, v_old, base_ns, base_ns, 0).is_ok()
+    assert fs.utimensat(fs.AT_FDCWD, v_mid, base_ns + 10000000000, base_ns + 10000000000, 0).is_ok()
+    assert fs.utimensat(fs.AT_FDCWD, t_ent, base_ns + 20000000000, base_ns + 20000000000, 0).is_ok()
+    assert fs.utimensat(fs.AT_FDCWD, k_new_bin, base_ns + 30000000000, base_ns + 30000000000, 0).is_ok()
+    assert fs.utimensat(fs.AT_FDCWD, k_new_meta, base_ns + 30000000000, base_ns + 30000000000, 0).is_ok()
+
+    let store = match CacheStore.open(croot) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 2a. `status` reports exact bytes & excludes `z3-pool/`
+    let st0 = store.status()
+    assert st0.total_bytes.raw() == 500
+    assert st0.total_entries.raw() == 5
+    assert st0.configured_limit.is_none()
+    let j0 = match json.JsonValue.parse(st0.to_json()) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert (j0.get_str("schema") ?? "") == CACHE_STATUS_SCHEMA
+    assert (j0.get_int("total_bytes") ?? -1) == 500
+    assert TautcDriver.run_argv(["cache", "status", "--json", "--cache-dir", croot]) == 0
+
+    // 2b. `limit <MB>` persists soft budget into `cache-config.json`
+    assert TautcDriver.run_argv(["cache", "limit", "64", "--cache-dir", croot]) == 0
+    match store.read_configured_limit() {
+        Some(lim) => { assert lim.raw() == 64 }
+        None => { assert false }
+    }
+    let st_lim = store.status()
+    assert st_lim.effective_limit.raw() == 64
+
+    // Negative CLI controls (exit code 2)
+    assert TautcDriver.run_argv(["cache", "limit", "0", "--cache-dir", croot]) == 2
+    assert TautcDriver.run_argv(["cache", "limit", "-10", "--cache-dir", croot]) == 2
+    assert TautcDriver.run_argv(["cache", "limit", "--cache-dir", croot]) == 2
+    assert TautcDriver.run_argv(["cache", "gc", "--max-mb", "0", "--cache-dir", croot]) == 2
+    assert TautcDriver.run_argv(["cache", "unknown_sub", "--cache-dir", croot]) == 2
+
+    // 2c. True LRU eviction: touch `v_old` so it becomes newest -> `v_mid` is now oldest (LRU)!
+    //     GC down to 350 bytes must evict `v_mid` (100B) AND `t_ent` (100B) -> remaining 300B (`v_old` + paired `k_new`),
+    //     while preserving `cache-config.json` and `z3-pool/slot_0.lock`!
+    CacheStore.touch_lru(v_old)
+    let gc_rep = match store.gc_to_bytes(CacheBytes.from(350)) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert gc_rep.before_bytes.raw() == 500
+    assert gc_rep.after_bytes.raw() == 300
+    assert gc_rep.freed_bytes.raw() == 200
+    assert gc_rep.entries_evicted.raw() == 2
+    assert !fs.is_file(v_mid) && !fs.is_file(t_ent)
+    assert fs.is_file(v_old) && fs.is_file(k_new_bin) && fs.is_file(k_new_meta)
+    assert fs.is_file(store.config_path()) && fs.is_file(z3_lock)
+
+    // 2d. CLI `tautc cache limit 1` + `tautc cache gc` (without `--max-mb`) enforces persisted 1 MB LRU budget!
+    assert TautcDriver.run_argv(["cache", "limit", "1", "--cache-dir", croot]) == 0
+    let big_old = loader.PathUtil.join(croot, "pkg-kbc-v1/big_old.kbc")
+    let big_new = loader.PathUtil.join(croot, "pkg-kbc-v1/big_new.kbc")
+    let blob_700k = Bytes.filled(700000, 65u8)
+    assert fs.write_bytes(big_old, blob_700k).is_ok()
+    assert fs.write_bytes(big_new, blob_700k).is_ok()
+    assert fs.utimensat(fs.AT_FDCWD, big_old, base_ns + 1000000000, base_ns + 1000000000, 0).is_ok()
+    assert fs.utimensat(fs.AT_FDCWD, big_new, base_ns + 50000000000, base_ns + 50000000000, 0).is_ok()
+    let t_st0 = time.Instant.now()
+    let st_pre_gc = store.status()
+    let status_ms = t_st0.elapsed_ms()
+    assert st_pre_gc.total_bytes.raw() >= 1400000
+    let t_gc0 = time.Instant.now()
+    assert TautcDriver.run_argv(["cache", "gc", "--json", "--cache-dir", croot]) == 0
+    let gc_ms = t_gc0.elapsed_ms()
+    let st_post_gc = store.status()
+    assert st_post_gc.total_bytes.raw() <= 1048576
+    assert !fs.is_file(big_old) && fs.is_file(big_new)
+    io.println(
+        "[MEASURE][Item2] cache status=" ++ text.from_int(status_ms) ++ "ms | cache gc(1MB LRU)="
+        ++ text.from_int(gc_ms) ++ "ms (" ++ text.from_int(st_pre_gc.total_bytes.raw())
+        ++ "B -> " ++ text.from_int(st_post_gc.total_bytes.raw()) ++ "B)"
+    )
+
+    // 2e. CLI `tautc cache clear` removes all remaining cache entries while preserving config & z3-pool
+    assert TautcDriver.run_argv(["cache", "clear", "--cache-dir", croot]) == 0
+    let st_after = store.status()
+    assert st_after.total_bytes.raw() == 0 && st_after.total_entries.raw() == 0
+    assert fs.is_file(store.config_path()) && fs.is_file(z3_lock)
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 3. Bounded `TAUT_Z3_JOBS` Swarm Worker Pool & Stale-Lock Recovery
+// ============================================================================
+
+@test
+fn test_item3_z3_slot_pool_cap_stale_recovery_and_cli_validation() {
+    // 3a. CLI `--z3-jobs` positive & fail-closed negative controls
+    let p_ok = DriverCliParser.parse(["check", "--z3-jobs", "3", "foo.taut"])
+    assert p_ok.exit_code == 0
+    match p_ok.opts.z3_jobs {
+        Some(lim) => { assert lim.raw() == 3 }
+        None => { assert false }
+    }
+    let p_eq = DriverCliParser.parse(["build", "--z3-jobs=2", "foo.taut"])
+    assert p_eq.exit_code == 0
+    match p_eq.opts.z3_jobs {
+        Some(lim) => { assert lim.raw() == 2 }
+        None => { assert false }
+    }
+    // Fail-closed rejection on 0, negative, >256, non-int
+    assert DriverCliParser.parse(["check", "--z3-jobs", "0", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--z3-jobs=0", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--z3-jobs", "-2", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--z3-jobs", "300", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--z3-jobs", "abc", "foo.taut"]).exit_code == 2
+    assert TautcDriver.run_argv(["check", "--z3-jobs", "0", "foo.taut"]) == 2
+
+    // 3b. `TAUT_Z3_JOBS` env var resolution + CLI override + invalid env rejection
+    let prev_z3_env = env.Env.get("TAUT_Z3_JOBS") ?? ""
+    discard env.Env.set("TAUT_Z3_JOBS", "0")
+    assert Z3SlotPool.resolve_limit(None).is_err()
+    assert TautcDriver.run_argv(["check", "foo.taut"]) == 2
+
+    discard env.Env.set("TAUT_Z3_JOBS", "2")
+    match Z3SlotPool.resolve_limit(None) {
+        Ok(lim) => { assert lim.raw() == 2 }
+        Err(_) => { assert false }
+    }
+    // CLI `--z3-jobs 4` overrides `TAUT_Z3_JOBS=2`
+    match Z3SlotPool.resolve_limit(Some(Z3JobLimit.from(4))) {
+        Ok(lim) => { assert lim.raw() == 4 }
+        Err(_) => { assert false }
+    }
+    discard env.Env.set("TAUT_Z3_JOBS", prev_z3_env)
+
+    // 3c. Bounded slot acquisition (`limit = 2`, cap enforced, timeout fail-closed, release frees slot)
+    let work = match make_unique_temp_dir("tautc_item3_z3pool") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let pdir = loader.PathUtil.join(work, "z3-pool")
+    let pool = match Z3SlotPool.open_at(pdir, Z3JobLimit.from(2), StaleLockAgeMs.from(60000)) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    var l0 = match pool.try_acquire() {
+        Ok(Some(l)) => l
+        _ => {
+            assert false
+            return
+        }
+    }
+    var l1 = match pool.try_acquire() {
+        Ok(Some(l)) => l
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert l0.slot_id().raw() == 0 && l1.slot_id().raw() == 1
+    assert pool.active_count() == 2
+
+    // 3rd concurrent acquire MUST be blocked (pool strictly bounded at 2!)
+    match pool.try_acquire() {
+        Ok(None) => {}
+        _ => { assert false }
+    }
+    // Bounded wait times out cleanly when both slots are occupied
+    assert pool.acquire(25).is_err()
+
+    // Releasing slot 0 immediately unblocks the next acquirer onto slot 0
+    assert l0.release()
+    assert !l0.is_active()
+    assert pool.active_count() == 1
+    var l2 = match pool.try_acquire() {
+        Ok(Some(l)) => l
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert l2.slot_id().raw() == 0 && pool.active_count() == 2
+    assert l1.release()
+    assert l2.release()
+    assert pool.active_count() == 0
+
+    // 3d. Stale-lock recovery (1): dead PID lock file is automatically reclaimed!
+    let dead_lock = loader.PathUtil.join(pdir, "slot_0.lock")
+    let now_ms = time.now_unix_secs() * 1000
+    assert devloop_write_file(
+        dead_lock,
+        "pid=999999\ncreated_ms=" ++ text.from_int(now_ms) ++ "\nslot=0\ntoken=deadproc\n"
+    )
+    var rec_pid = match pool.try_acquire() {
+        Ok(Some(l)) => l
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert rec_pid.slot_id().raw() == 0
+    assert rec_pid.release()
+
+    // 3e. Stale-lock recovery (2): expired mtime TTL lock file is automatically reclaimed!
+    let short_pool = match Z3SlotPool.open_at(pdir, Z3JobLimit.from(1), StaleLockAgeMs.from(1000)) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let old_epoch_s = time.now_unix_secs() - 30
+    let old_ms = old_epoch_s * 1000
+    assert devloop_write_file(
+        dead_lock,
+        "pid=1\ncreated_ms=" ++ text.from_int(old_ms) ++ "\nslot=0\ntoken=oldttl\n"
+    )
+    let old_ns = old_epoch_s * 1000000000
+    assert fs.utimensat(fs.AT_FDCWD, dead_lock, old_ns, old_ns, 0).is_ok()
+    var rec_ttl = match short_pool.try_acquire() {
+        Ok(Some(l)) => l
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert rec_ttl.slot_id().raw() == 0
+    assert rec_ttl.release()
+
+    // 3f. Real `K = 4` concurrent swarm contention against `limit = 2` cap!
+    let swarm_dir = loader.PathUtil.join(work, "z3-swarm")
+    let in_flight = AtomicInt.new(0)
+    let peak_in_flight = AtomicInt.new(0)
+    let completed = AtomicInt.new(0)
+    var scope = sync.TaskScope.new()
+    let t_sw0 = time.Instant.now()
+    var wi = 0
+    while wi < 4 {
+        let sdir_copy = swarm_dir
+        scope.spawn(|| {
+                let sp = match Z3SlotPool.open_at(sdir_copy, Z3JobLimit.from(2), StaleLockAgeMs.from(60000)) {
+                    Ok(p) => p
+                    Err(_) => { return 0 }
+                }
+                var lease = match sp.acquire(5000) {
+                    Ok(l) => l
+                    Err(_) => { return 0 }
+                }
+                let cur = in_flight.fetch_add(1, sync.ORDER_SEQ_CST) + 1
+                var prev_peak = peak_in_flight.load(sync.ORDER_SEQ_CST)
+                while cur > prev_peak {
+                    if peak_in_flight.cas(prev_peak, cur, sync.ORDER_SEQ_CST) {
+                        break
+                    }
+                    prev_peak = peak_in_flight.load(sync.ORDER_SEQ_CST)
+                }
+                sync.sleep_ms(20)
+                discard in_flight.fetch_sub(1, sync.ORDER_SEQ_CST)
+                discard lease.release()
+                discard completed.fetch_add(1, sync.ORDER_SEQ_CST)
+                1
+        })
+        wi = d_inc(wi)
+    }
+    let swarm_res = scope.join_all()
+    let swarm_ms = t_sw0.elapsed_ms()
+    assert len(swarm_res) == 4
+    assert completed.load(sync.ORDER_SEQ_CST) == 4
+    let observed_peak = peak_in_flight.load(sync.ORDER_SEQ_CST)
+    assert observed_peak >= 1 && observed_peak <= 2
+    let sp_check = match Z3SlotPool.open_at(swarm_dir, Z3JobLimit.from(2), StaleLockAgeMs.from(60000)) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert sp_check.active_count() == 0
+    io.println(
+        "[MEASURE][Item3] K=4 concurrent swarm on TAUT_Z3_JOBS=2: completed=4, peak_concurrent="
+        ++ text.from_int(observed_peak) ++ " (cap=2), elapsed=" ++ text.from_int(swarm_ms) ++ "ms"
+    )
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 4. Minimal Stripped `--opt Os` Binary Size Mode & `--debug` Preservation
+// ============================================================================
+
+@test
+fn test_item4_opt_os_binary_size_stripping_and_debug_preservation() {
+    // 4a. CLI parsing for `--opt Os`, `-Os`, `--debug`, `-g`
+    let p_os = DriverCliParser.parse(["build", "--opt", "Os", "hello.taut"])
+    assert p_os.exit_code == 0 && p_os.opts.opt_level == spec.OptLevel.OptOs && !p_os.opts.debug_info
+    let p_short = DriverCliParser.parse(["build", "-Os", "-g", "hello.taut"])
+    assert p_short.exit_code == 0 && p_short.opts.opt_level == spec.OptLevel.OptOs && p_short.opts.debug_info
+    let p_eq = DriverCliParser.parse(["build", "--opt=Os", "--debug", "hello.taut"])
+    assert p_eq.exit_code == 0 && p_eq.opts.opt_level == spec.OptLevel.OptOs && p_eq.opts.debug_info
+    assert spec.OptLevel.OptOs.is_size_opt() && !spec.OptLevel.OptO2.is_size_opt()
+    assert spec.OptLevel.OptOs.cli_name() == "Os"
+    assert spec.OptLevel.OptOs.cc_flag() == "-Os"
+    assert spec.OptLevel.OptOs.kova_flag() == "-Oz"
+
+    let work = match make_unique_temp_dir("tautc_item4_opt_os") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 4b. Fixture 1: minimal `hello.taut`
+    let hello_src = loader.PathUtil.join(work, "hello.taut")
+    assert devloop_write_file(
+        hello_src,
+        "pub fn main() Int {\n    println(\"hello from tautc Os\")\n    0\n}\n"
+    )
+    let hello_o2_bin = loader.PathUtil.join(work, "hello_O2")
+    let hello_os_bin = loader.PathUtil.join(work, "hello_Os")
+    let hello_os_dbg_bin = loader.PathUtil.join(work, "hello_Os_dbg")
+
+    var o2_opts = CompileOptions.default()
+    o2_opts.coverage_policy = CoveragePolicy.PartialAllowed
+    o2_opts.quiet_coverage_warn = true
+    o2_opts.no_cache = true
+    o2_opts.opt_level = spec.OptLevel.OptO2
+    o2_opts.out_path = hello_o2_bin
+    let art_h_o2 = match CompilerPipeline.compile_file_to_native(hello_src, o2_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("hello O2 build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+
+    var os_opts = o2_opts
+    os_opts.opt_level = spec.OptLevel.OptOs
+    os_opts.out_path = hello_os_bin
+    let art_h_os = match CompilerPipeline.compile_file_to_native(hello_src, os_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("hello Os build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+
+    var os_dbg_opts = os_opts
+    os_dbg_opts.debug_info = true
+    os_dbg_opts.out_path = hello_os_dbg_bin
+    let art_h_os_dbg = match CompilerPipeline.compile_file_to_native(hello_src, os_dbg_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("hello Os --debug build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+
+    // All three execute cleanly with exact stdout
+    let r_h_o2 = process.Process.spawn_capture(hello_o2_bin, [])
+    let r_h_os = process.Process.spawn_capture(hello_os_bin, [])
+    let r_h_dbg = process.Process.spawn_capture(hello_os_dbg_bin, [])
+    assert r_h_o2.is_ok() && r_h_o2.stdout.trim() == "hello from tautc Os"
+    assert r_h_os.is_ok() && r_h_os.stdout.trim() == "hello from tautc Os"
+    assert r_h_dbg.is_ok() && r_h_dbg.stdout.trim() == "hello from tautc Os"
+
+    let sz_h_o2 = fs.stat(hello_o2_bin).size
+    let sz_h_os = fs.stat(hello_os_bin).size
+    let sz_h_dbg = fs.stat(hello_os_dbg_bin).size
+    io.println(
+        "[MEASURE][Item4][hello.taut] O2: bin=" ++ text.from_int(sz_h_o2) ++ "B obj="
+        ++ text.from_int(art_h_o2.obj_bytes.raw()) ++ "B kbc=" ++ text.from_int(art_h_o2.kbc_bytes.raw())
+        ++ "B fns=" ++ text.from_int(art_h_o2.fn_count)
+        ++ " | Os: bin=" ++ text.from_int(sz_h_os) ++ "B obj=" ++ text.from_int(art_h_os.obj_bytes.raw())
+        ++ "B kbc=" ++ text.from_int(art_h_os.kbc_bytes.raw()) ++ "B fns=" ++ text.from_int(art_h_os.fn_count)
+        ++ " | Os --debug: bin=" ++ text.from_int(sz_h_dbg) ++ "B"
+    )
+    // `--opt Os` dramatically shrinks KBC, object, and final stripped binary!
+    assert art_h_os.fn_count < art_h_o2.fn_count
+    assert art_h_os.kbc_bytes.raw() < art_h_o2.kbc_bytes.raw()
+    assert art_h_os.obj_bytes.raw() < art_h_o2.obj_bytes.raw()
+    assert sz_h_os <= sz_h_o2
+    assert art_h_os_dbg.fn_count == art_h_os.fn_count
+
+    // Verify symbol preservation under `--debug` vs stripping under `--opt Os`
+    let nm_os = process.Process.spawn_capture("nm", [hello_os_bin])
+    let nm_dbg = process.Process.spawn_capture("nm", [hello_os_dbg_bin])
+    if nm_dbg.is_ok() {
+        assert nm_dbg.stdout.contains("main")
+        let cnt_os = if nm_os.is_ok() { len(nm_os.stdout.lines()) } else { 0 }
+        let cnt_dbg = len(nm_dbg.stdout.lines())
+        assert cnt_os <= cnt_dbg
+    }
+
+    // 4c. Fixture 2: small CLI tool with live helpers + unused dead functions
+    let cli_src = loader.PathUtil.join(work, "mini_cli.taut")
+    assert devloop_write_file(
+        cli_src,
+        "import std.text\n\n"
+        ++ "pub pure fn live_sum(n Int) Int\n"
+        ++ "    requires n >= 0 && n <= 1000\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    var acc = 0\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < n {\n"
+        ++ "        acc = wrapping { acc + i }\n"
+        ++ "        i = wrapping { i + 1 }\n"
+        ++ "    }\n"
+        ++ "    if acc >= 0 { acc } else { 0 }\n"
+        ++ "}\n\n"
+        ++ "pub pure fn unused_dead_helper_a(x Int) Int { wrapping { x * 31 + 7 } }\n"
+        ++ "pub pure fn unused_dead_helper_b(x Int) Int { wrapping { unused_dead_helper_a(x) + 19 } }\n"
+        ++ "pub pure fn unused_dead_helper_c(x Int) Int { wrapping { unused_dead_helper_b(x) * 3 } }\n\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let s = live_sum(10)\n"
+        ++ "    println(\"MINI_CLI_SUM=\" ++ text.from_int(s))\n"
+        ++ "    if s == 45 { 0 } else { 1 }\n"
+        ++ "}\n"
+    )
+    let cli_o2_bin = loader.PathUtil.join(work, "mini_cli_O2")
+    let cli_os_bin = loader.PathUtil.join(work, "mini_cli_Os")
+    o2_opts.out_path = cli_o2_bin
+    os_opts.out_path = cli_os_bin
+    let art_c_o2 = match CompilerPipeline.compile_file_to_native(cli_src, o2_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("mini_cli O2 failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let art_c_os = match CompilerPipeline.compile_file_to_native(cli_src, os_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("mini_cli Os failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let rc_c_o2 = process.Process.spawn_capture(cli_o2_bin, [])
+    let rc_c_os = process.Process.spawn_capture(cli_os_bin, [])
+    assert rc_c_o2.is_ok() && rc_c_o2.stdout.trim() == "MINI_CLI_SUM=45"
+    assert rc_c_os.is_ok() && rc_c_os.stdout.trim() == "MINI_CLI_SUM=45"
+
+    let sz_c_o2 = fs.stat(cli_o2_bin).size
+    let sz_c_os = fs.stat(cli_os_bin).size
+    io.println(
+        "[MEASURE][Item4][mini_cli.taut] O2: bin=" ++ text.from_int(sz_c_o2) ++ "B obj="
+        ++ text.from_int(art_c_o2.obj_bytes.raw()) ++ "B kbc=" ++ text.from_int(art_c_o2.kbc_bytes.raw())
+        ++ "B fns=" ++ text.from_int(art_c_o2.fn_count)
+        ++ " | Os: bin=" ++ text.from_int(sz_c_os) ++ "B obj=" ++ text.from_int(art_c_os.obj_bytes.raw())
+        ++ "B kbc=" ++ text.from_int(art_c_os.kbc_bytes.raw()) ++ "B fns=" ++ text.from_int(art_c_os.fn_count)
+    )
+    assert art_c_os.fn_count < art_c_o2.fn_count
+    assert art_c_os.kbc_bytes.raw() < art_c_o2.kbc_bytes.raw()
+    assert art_c_os.obj_bytes.raw() < art_c_o2.obj_bytes.raw()
+    assert sz_c_os <= sz_c_o2
+
+    remove_temp_dir_best_effort(work)
+}

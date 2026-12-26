@@ -60,7 +60,7 @@ impl DriverCliParser {
                 | spec.DriverCmd.CmdUnknown | spec.DriverCmd.CmdExpand
                 | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdEmitSig
                 | spec.DriverCmd.CmdApi | spec.DriverCmd.CmdModelCheck
-                | spec.DriverCmd.CmdSkill => false
+                | spec.DriverCmd.CmdSkill | spec.DriverCmd.CmdCache => false
         }
     }
 
@@ -74,7 +74,7 @@ impl DriverCliParser {
             | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
             | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
             | "--s2-compiler" | "--target" | "--max-z3-per-fn"
-            | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit"
+            | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit" | "--z3-jobs"
             | "--profile-json" | "--cache-dir" | "--profile-slow-fns" | "--show-goals" | "--proof-goals"
         )
     }
@@ -174,7 +174,7 @@ impl DriverCliParser {
         } else if key == "--opt" {
             if !spec.OptLevel.is_valid_str(val) {
                 return Err(
-                    "error: unknown `--opt` level `" ++ val ++ "` (expected `O0`, `O1`, `O2`, `O3`, or `Oz`)"
+                    "error: unknown `--opt` level `" ++ val ++ "` (expected `O0`, `O1`, `O2`, `O3`, `Os`, or `Oz`)"
                 )
             }
             opts.opt_level = spec.OptLevel.parse(val)
@@ -248,6 +248,18 @@ impl DriverCliParser {
                 }
                 Err(_) => {
                     return Err("error: `--z3-rlimit` expects a non-negative integer, got `" ++ val ++ "`")
+                }
+            }
+        } else if key == "--z3-jobs" {
+            match val.trim().parse_int() {
+                Ok(n) => match Z3JobLimit.try_from(n) {
+                    Some(lim) => { opts.z3_jobs = Some(lim) }
+                    None => {
+                        return Err("error: `--z3-jobs` must be an integer in 1..=256, got `" ++ val ++ "`")
+                    }
+                }
+                Err(_) => {
+                    return Err("error: `--z3-jobs` expects an integer >= 1, got `" ++ val ++ "`")
                 }
             }
         } else if key == "--profile-slow-fns" {
@@ -375,6 +387,8 @@ impl DriverCliParser {
                 opts.no_runtime = true
             } else if a == "--strip" {
                 opts.strip_symbols = true
+            } else if a.match("--debug" | "-g") {
+                opts.debug_info = true
             } else if a == "--size" {
                 opts.opt_level = spec.OptLevel.OptOz
             } else if a == "--warn-redundant-checks" {
@@ -383,6 +397,10 @@ impl DriverCliParser {
                 opts.strict_wired = true
             } else if a == "--exact" {
                 opts.test_exact = true
+            } else if a == "--affected" {
+                opts.affected_only = true
+            } else if a == "--force" {
+                opts.force_test = true
             } else if a == "--no-cache" {
                 opts.no_cache = true
             } else if a == "--no-verify-watchdog" {
@@ -410,7 +428,7 @@ impl DriverCliParser {
             } else if a.starts_with("-O") && a.len() >= 3 {
                 if !spec.OptLevel.is_valid_str(a) {
                     return DriverCliParser.fail_parse(
-                        "error: unknown optimization flag `" ++ a ++ "` (expected `-O0`, `-O1`, `-O2`, `-O3`, or `-Oz`)"
+                        "error: unknown optimization flag `" ++ a ++ "` (expected `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, or `-Oz`)"
                     )
                 }
                 opts.opt_level = spec.OptLevel.parse(a)

@@ -1,0 +1,416 @@
+// packages/taut-compiler/driver/z3_pool.taut
+// Bounded `TAUT_Z3_JOBS` / `--z3-jobs N` Swarm Worker Pool & Concurrency Cap.
+//
+// Coordinates concurrent `tautc` processes via cross-platform atomic lock/slot files
+// (`fs.openat(..., O_CREAT | O_EXCL | O_WRONLY)`) under `<cache_root>/z3-pool/`:
+//   - Precedence: `--z3-jobs N` CLI flag -> `TAUT_Z3_JOBS` env var -> conservative host cap (`1..=4`).
+//   - Fail-closed validation on invalid limits (`0`, negative, non-integer, or `> 256`).
+//   - Stale-lock recovery via PID liveness check + lock-file mtime/metadata TTL + atomic rename-then-unlink.
+
+import std.crypto
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.sync
+import std.text
+import std.time
+import taut_compiler.loader
+
+pub const DEFAULT_Z3_STALE_TTL_MS Int = 300000
+pub const DEFAULT_Z3_ACQUIRE_TIMEOUT_MS Int = 120000
+const CORRUPT_LOCK_GRACE_MS Int = 2000
+
+record ParsedSlotLock {
+    pid        Int
+    created_ms Int
+    token      Text
+    valid      Bool
+}
+
+/// Active bounded concurrency lease for a single Z3 / verification worker slot.
+/// Call `.release()` when done (idempotent; checks token ownership before unlinking).
+pub record Z3SlotLease {
+    slot      Z3SlotId
+    lock_path Text
+    token     Text
+    released  Bool
+}
+
+impl Z3SlotLease {
+    pub pure fn slot_id(self) Z3SlotId {
+        self.slot
+    }
+
+    pub pure fn lock_file(self) Text {
+        self.lock_path
+    }
+
+    pub pure fn is_active(self) Bool {
+        !self.released
+    }
+
+    /// Releases this slot lease idempotently, removing the lock file only if our token still owns it.
+    pub fn release(inout self) Bool {
+        if self.released {
+            return true
+        }
+        self.released = true
+        if !fs.is_file(self.lock_path) {
+            return true
+        }
+        let still_ours = match fs.read(self.lock_path) {
+            Ok(raw) => raw.contains("token=" ++ self.token)
+            // @allow(silent_err_swallow: best-effort ownership check before lock release)
+            Err(_) => false
+        }
+        if still_ours {
+            return fs.remove_file(self.lock_path)
+        }
+        false
+    }
+}
+
+/// Cross-process bounded slot pool capping concurrent Z3/verification workers to `max_jobs`.
+pub record Z3SlotPool {
+    dir       Text
+    max_jobs  Z3JobLimit
+    stale_ttl StaleLockAgeMs
+    self_pid  Int
+}
+
+impl Z3SlotPool {
+    /// Resolves effective Z3 concurrency cap (`--z3-jobs` -> `TAUT_Z3_JOBS` -> conservative host cap).
+    /// Strictly fails closed on invalid `TAUT_Z3_JOBS` values (`0`, negative, non-integer, `> 256`).
+    pub fn resolve_limit(cli_opt Option[Z3JobLimit]) Result[Z3JobLimit, Text] {
+        match cli_opt {
+            Some(lim) => { return Ok(lim) }
+            None => {}
+        }
+        let raw_env = (env.Env.get("TAUT_Z3_JOBS") ?? "").trim()
+        if !raw_env.is_empty() {
+            return match raw_env.parse_int() {
+                Ok(n) => match Z3JobLimit.try_from(n) {
+                    Some(lim) => Ok(lim)
+                    None => Err("error: invalid `TAUT_Z3_JOBS=" ++ raw_env ++ "` (expected integer in 1..=256)")
+                }
+                Err(_) => Err("error: invalid `TAUT_Z3_JOBS=" ++ raw_env ++ "` (expected integer >= 1)")
+            }
+        }
+        let hw = sync.hw_concurrency()
+        let half = hw / 2
+        let capped = if half <= 1 { 1 } else if half > 4 { 4 } else { half }
+        Ok(Z3JobLimit.try_from(capped) ?? Z3JobLimit.from(1))
+    }
+
+    /// Resolves the canonical lock pool directory under `<cache_root>/z3-pool`.
+    pub fn resolve_pool_dir(cache_dir_override Text) Text {
+        match CacheStore.resolve_root(cache_dir_override) {
+            Ok(root) => loader.PathUtil.join(root, "z3-pool")
+            // @allow(silent_err_swallow: fallback to OS temp dir when cache root is unavailable)
+            Err(_) => loader.PathUtil.join(driver_temp_base_dir(), "tautc_z3_pool")
+        }
+    }
+
+    /// Opens the default Z3 slot pool for `opts` (honoring `--cache-dir`, `TAUT_CACHE_DIR`,
+    /// `--z3-jobs`, and `TAUT_Z3_JOBS` fail-closed).
+    pub fn open_for_opts(opts CompileOptions) Result[Z3SlotPool, Text] {
+        let lim = Z3SlotPool.resolve_limit(opts.z3_jobs)?
+        let pdir = Z3SlotPool.resolve_pool_dir(opts.cache_dir)
+        Z3SlotPool.open_at(pdir, lim, StaleLockAgeMs.from(DEFAULT_Z3_STALE_TTL_MS))
+    }
+
+    /// Opens a Z3 slot pool at an explicit directory with bounded `limit` and `stale_ttl`.
+    pub fn open_at(
+        pool_dir Text,
+        limit Z3JobLimit,
+        stale_ttl StaleLockAgeMs
+    ) Result[Z3SlotPool, Text] {
+        let norm = loader.PathUtil.normalize(pool_dir)
+        if norm.is_empty() {
+            return Err("error: Z3 slot pool directory must not be empty")
+        }
+        if !fs.is_dir(norm) && !fs.mkdir_all(norm) {
+            return Err("error: failed to create Z3 slot pool directory `" ++ norm ++ "`")
+        }
+        let pid = Z3SlotPool.detect_current_pid()
+        Ok(Z3SlotPool {
+                dir = norm
+                max_jobs = limit
+                stale_ttl = stale_ttl
+                self_pid = pid
+        })
+    }
+
+    pub pure fn limit(self) Z3JobLimit {
+        self.max_jobs
+    }
+
+    pub pure fn pool_dir(self) Text {
+        self.dir
+    }
+
+    pub pure fn stale_ttl_ms(self) StaleLockAgeMs {
+        self.stale_ttl
+    }
+
+    pure fn slot_lock_path(self, slot Z3SlotId) Text {
+        loader.PathUtil.join(self.dir, "slot_" ++ text.from_int(slot.raw()) ++ ".lock")
+    }
+
+    fn detect_current_pid() Int {
+        let override_pid = (env.Env.get("TAUT_Z3_POOL_TEST_PID") ?? "").trim()
+        if !override_pid.is_empty() {
+            match override_pid.parse_int() {
+                Ok(n) => {
+                    if n > 0 { return n }
+                }
+                // @allow(silent_err_swallow: fall back to host PID detection on non-numeric test override)
+                Err(_) => {}
+            }
+        }
+        let res = process.Process.spawn_capture("sh", ["-c", "echo $PPID"])
+        if res.is_ok() {
+            match res.stdout.trim().parse_int() {
+                Ok(n) => {
+                    if n > 0 { return n }
+                }
+                // @allow(silent_err_swallow: fall back to 0 when sh output is unavailable)
+                Err(_) => {}
+            }
+        }
+        0
+    }
+
+    fn make_token() Text {
+        match crypto.random_bytes(8) {
+            Ok(bs) => crypto.crypto_bytes_to_hex(bs)
+            // @allow(silent_err_swallow: deterministic monotonic fallback when CSPRNG is unavailable)
+            Err(_) => {
+                let h = crypto.crypto_sha256_hex("z3tok|" ++ text.from_int(time.monotonic_ns()))
+                if h.len() >= 16 { h[0..16] } else { h }
+            }
+        }
+    }
+
+    pure fn parse_lock_content(raw Text) ParsedSlotLock {
+        var pid = 0
+        var created_ms = 0
+        var token = ""
+        let lines = raw.lines()
+        var i = 0
+        while i < len(lines) {
+            let tr = lines[i].trim()
+            if tr.starts_with("pid=") && tr.len() > 4 {
+                match tr[4..tr.len()].trim().parse_int() {
+                    Ok(v) => { pid = v }
+                    // @allow(silent_err_swallow: invalid field leaves pid=0 so corrupt-lock checks handle it)
+                    Err(_) => {}
+                }
+            } else if tr.starts_with("created_ms=") && tr.len() > 11 {
+                match tr[11..tr.len()].trim().parse_int() {
+                    Ok(v) => { created_ms = v }
+                    // @allow(silent_err_swallow: invalid field leaves created_ms=0 so mtime check handles it)
+                    Err(_) => {}
+                }
+            } else if tr.starts_with("token=") && tr.len() > 6 {
+                token = tr[6..tr.len()].trim()
+            }
+            i = d_inc(i)
+        }
+        ParsedSlotLock {
+            pid = pid
+            created_ms = created_ms
+            token = token
+            valid = !token.is_empty() && created_ms > 0
+        }
+    }
+
+    /// Checks whether a POSIX PID is still alive. Fails closed (`true`) on EPERM or
+    /// non-POSIX hosts where `kill` is unavailable, deferring to mtime TTL expiration.
+    pub fn pid_is_alive(pid Int) Bool {
+        if pid <= 0 {
+            return false
+        }
+        let res = process.Process.spawn_capture("kill", ["-0", text.from_int(pid)])
+        if res.is_ok() {
+            return true
+        }
+        let low = res.stderr.to_ascii_lower()
+        if low.contains("no such process") || low.contains("esrch") {
+            return false
+        }
+        true
+    }
+
+    fn current_epoch_ms() Int {
+        let secs = time.now_unix_secs()
+        if secs <= 0 { 0 } else { secs * 1000 }
+    }
+
+    fn lock_age_ms(lock_path Text, now_ms Int) Int {
+        let st = fs.stat(lock_path)
+        if !st.exists || st.mtime_ms <= 0 || now_ms <= 0 {
+            return 0
+        }
+        if now_ms > st.mtime_ms { now_ms - st.mtime_ms } else { 0 }
+    }
+
+    fn is_lock_stale(self, lock_path Text, now_ms Int) Bool {
+        let age_ms = Z3SlotPool.lock_age_ms(lock_path, now_ms)
+        if age_ms >= self.stale_ttl.raw() {
+            return true
+        }
+        let raw = match fs.read(lock_path) {
+            Ok(s) => s
+            // @allow(silent_err_swallow: lock may have been removed concurrently; rely on TTL)
+            Err(_) => { return age_ms >= CORRUPT_LOCK_GRACE_MS }
+        }
+        let parsed = Z3SlotPool.parse_lock_content(raw)
+        if !parsed.valid {
+            return age_ms >= CORRUPT_LOCK_GRACE_MS
+        }
+        if parsed.created_ms > 0 && now_ms > parsed.created_ms
+            && (now_ms - parsed.created_ms) >= self.stale_ttl.raw() {
+            return true
+        }
+        if parsed.pid > 0 && parsed.pid != self.self_pid && !Z3SlotPool.pid_is_alive(parsed.pid) {
+            return true
+        }
+        false
+    }
+
+    fn try_reclaim_stale_file(self, lock_path Text) Bool {
+        let stale_dst = lock_path ++ ".stale." ++ Z3SlotPool.make_token()
+        if fs.rename(lock_path, stale_dst) {
+            discard fs.remove_file(stale_dst)
+            return true
+        }
+        false
+    }
+
+    /// Scans all slots in `0..self.max_jobs` and reclaims any stale locks (dead PID or expired TTL).
+    pub fn reclaim_stale_slots(self) Int {
+        let now_ms = Z3SlotPool.current_epoch_ms()
+        var reclaimed = 0
+        var idx = 0
+        while idx < self.max_jobs.raw() {
+            match Z3SlotId.try_from(idx) {
+                Some(sid) => {
+                    let lp = self.slot_lock_path(sid)
+                    if fs.is_file(lp) && self.is_lock_stale(lp, now_ms) {
+                        if self.try_reclaim_stale_file(lp) {
+                            reclaimed = d_inc(reclaimed)
+                        }
+                    }
+                }
+                None => {}
+            }
+            idx = d_inc(idx)
+        }
+        reclaimed
+    }
+
+    /// Counts currently held (non-stale) slot lock files in `0..self.max_jobs`.
+    pub fn active_count(self) Int {
+        var cnt = 0
+        var idx = 0
+        while idx < self.max_jobs.raw() {
+            match Z3SlotId.try_from(idx) {
+                Some(sid) => {
+                    if fs.is_file(self.slot_lock_path(sid)) {
+                        cnt = d_inc(cnt)
+                    }
+                }
+                None => {}
+            }
+            idx = d_inc(idx)
+        }
+        cnt
+    }
+
+    fn try_claim_slot(self, sid Z3SlotId, now_ms Int) Result[Option[Z3SlotLease], Text] {
+        let lp = self.slot_lock_path(sid)
+        let flags = fs.O_CREAT | fs.O_EXCL | fs.O_WRONLY
+        match fs.openat(fs.AT_FDCWD, lp, flags, 384) {
+            Ok(fd) => {
+                let tok = Z3SlotPool.make_token()
+                let b = text.TextBuilder.new()
+                b.push("pid="); b.push_int(self.self_pid); b.push_line("")
+                b.push("created_ms="); b.push_int(now_ms); b.push_line("")
+                b.push("slot="); b.push_int(sid.raw()); b.push_line("")
+                b.push("token="); b.push_line(tok)
+                let payload = b.finish().to_bytes()
+                let wr = fs.write_fd(fd, payload)
+                discard fs.close_fd(fd)
+                match wr {
+                    Ok(_) => Ok(Some(Z3SlotLease {
+                                slot = sid
+                                lock_path = lp
+                                token = tok
+                                released = false
+                    }))
+                    Err(_) => {
+                        discard fs.remove_file(lp)
+                        Err("error: failed to write Z3 slot lock metadata `" ++ lp ++ "`")
+                    }
+                }
+            }
+            Err(pe) => {
+                if pe.kind == fs.ERR_EEXIST {
+                    return Ok(None)
+                }
+                Err("error: failed to create Z3 slot lock `" ++ lp ++ "` (errno=" ++ text.from_int(pe.errno) ++ ")")
+            }
+        }
+    }
+
+    /// Non-blocking single pass across `0..max_jobs` (reclaiming stale locks encountered along the way).
+    pub fn try_acquire(self) Result[Option[Z3SlotLease], Text] {
+        let now_ms = Z3SlotPool.current_epoch_ms()
+        var idx = 0
+        while idx < self.max_jobs.raw() {
+            match Z3SlotId.try_from(idx) {
+                Some(sid) => {
+                    let lp = self.slot_lock_path(sid)
+                    if fs.is_file(lp) && self.is_lock_stale(lp, now_ms) {
+                        discard self.try_reclaim_stale_file(lp)
+                    }
+                    match self.try_claim_slot(sid, now_ms)? {
+                        Some(lease) => { return Ok(Some(lease)) }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            idx = d_inc(idx)
+        }
+        Ok(None)
+    }
+
+    /// Acquires a bounded Z3 worker slot, sleeping with bounded backoff up to `timeout_ms`.
+    /// Fails closed if no slot becomes available before `timeout_ms`.
+    pub fn acquire(self, timeout_ms Int) Result[Z3SlotLease, Text] {
+        let lim_ms = if timeout_ms <= 0 { DEFAULT_Z3_ACQUIRE_TIMEOUT_MS } else { timeout_ms }
+        let start = time.Instant.now()
+        var backoff = 5
+        while true {
+            match self.try_acquire()? {
+                Some(lease) => { return Ok(lease) }
+                None => {}
+            }
+            let elapsed = start.elapsed_ms()
+            if elapsed >= lim_ms {
+                return Err(
+                    "error: timed out waiting for Z3 worker slot after "
+                    ++ text.from_int(elapsed) ++ "ms (TAUT_Z3_JOBS="
+                    ++ text.from_int(self.max_jobs.raw()) ++ ", pool=`" ++ self.dir ++ "`)"
+                )
+            }
+            sync.sleep_ms(backoff)
+            if backoff < 50 {
+                backoff = d_add(backoff, 5)
+            }
+        }
+        Err("error: unreachable Z3 slot acquisition loop exit")
+    }
+}

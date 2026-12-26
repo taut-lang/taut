@@ -850,6 +850,7 @@ impl VerifyFineCache {
                                 hit_stats, hit_prof
                             ) {
                                 Some(rep_hit) => {
+                                    CacheStore.touch_lru(tm_fp)
                                     hit_stats.pkg_tautmeta_hit = true
                                     hit_prof.cache_hits = hit_stats.fn_cache_hits
                                     hit_prof.cache_misses = 0
@@ -953,6 +954,7 @@ impl VerifyFineCache {
                 all_ifaces_sha = ""
             }
         }
+        var z3_lease = VerifyWatchdogRunner.acquire_z3_slot(opts)
         var wd = VerifyWatchdogRunner.new_watchdog(opts, norm_p)
         let run_t0 = time.Instant.now()
         var saved_seeds List[tv.CachedFnProofSeed] = []
@@ -1005,6 +1007,7 @@ impl VerifyFineCache {
             })
         }
         let rep = tv.PureVerifier.finish_incremental(norm_p, exp_src, [], sess)
+        VerifyWatchdogRunner.release_z3_slot(z3_lease)
         if wd.config.enabled {
             let end_ms = run_t0.elapsed_ns() / 1000000
             stats.watchdog_advisory = VerifyWatchdogRunner.finalize_report(wd, end_ms, opts)
@@ -1089,6 +1092,7 @@ impl VerifyFineCache {
                         raw_f, fkey, target_key, iface_sha, cone_sha
                     ) {
                         Some(seed) => {
+                            CacheStore.touch_lru(fp)
                             let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
                             sess.l0.apply_cached_fn_seed(d, seed)
                             let us = match t0_opt {

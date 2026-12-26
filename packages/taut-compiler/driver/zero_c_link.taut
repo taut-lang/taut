@@ -327,6 +327,7 @@ impl ZeroCRuntimeLinker {
             cc_args.push("x86_64")
         }
         CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
+        CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
         cc_args.push(app_obj)
         cc_args.push(zero_c_obj)
         var ei = 0

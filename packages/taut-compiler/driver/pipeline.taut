@@ -1104,35 +1104,25 @@ impl CompilerPipeline {
             }
         }
         let exported_syms = CHeaderEmitter.collect_ffi_export_symbols(compiled.parsed.arena, compiled.parsed.program)
-        let kbc_sha = CompilerPipeline.sha256_hex_bytes(compiled.kbc)
-        if !spec.sha256_hex_len_ok(kbc_sha.len()) {
-            return Err("invalid SHA-256 digest length for .kbc")
-        }
-        let kbc_path = if !opts.emit_kbc_path.is_empty() {
-            opts.emit_kbc_path
+        let (final_kbc, final_fn_count) = if opts.opt_level.is_size_opt() && !opts.no_runtime {
+            LibArtifactLinker.prune_kbc_for_size_opt(compiled.kbc, compiled.fn_count, is_lib_mode, exported_syms)
         } else {
-            loader.PathUtil.join(work_dir, mod_name ++ ".kbc")
+            (compiled.kbc, compiled.fn_count)
         }
-        match fs.write_bytes(kbc_path, compiled.kbc) {
+        let kbc_sha = CompilerPipeline.sha256_hex_bytes(final_kbc)
+        if !spec.sha256_hex_len_ok(kbc_sha.len()) { return Err("invalid SHA-256 digest length for .kbc") }
+        let kbc_path = if !opts.emit_kbc_path.is_empty() { opts.emit_kbc_path } else { loader.PathUtil.join(work_dir, mod_name ++ ".kbc") }
+        match fs.write_bytes(kbc_path, final_kbc) {
             Ok(_) => {}
             Err(e) => { return Err("failed to write .kbc `" ++ kbc_path ++ "`: " ++ e.message()) }
         }
         prof.mark("kbc_sha256_write")
         Ok(KbcPreparedStage {
-                mod_name = mod_name
-                kbc_path = kbc_path
-                kbc_bytes = ArtifactBytes.from(len(compiled.kbc))
-                kbc_sha = kbc_sha
-                fn_count = compiled.fn_count
-                rc_plans = compiled.rc_plans
-                gate = compiled.gate
-                check_stats = compiled.summary
-                cov_mode_label = cov_stamp.mode.label()
-                pkg_kbc_hits = pkg_kbc_hits
-                pkg_kbc_misses = pkg_kbc_misses
-                exported_syms = exported_syms
-                hdr_src = hdr_src
-                rec_json = rec_json
+                mod_name = mod_name, kbc_path = kbc_path, kbc_bytes = ArtifactBytes.from(len(final_kbc)),
+                kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = compiled.rc_plans, gate = compiled.gate,
+                check_stats = compiled.summary, cov_mode_label = cov_stamp.mode.label(),
+                pkg_kbc_hits = pkg_kbc_hits, pkg_kbc_misses = pkg_kbc_misses,
+                exported_syms = exported_syms, hdr_src = hdr_src, rec_json = rec_json
         })
     }
 
@@ -1174,6 +1164,7 @@ impl CompilerPipeline {
         var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
         let oflag = opts.opt_level.kova_flag()
         if !oflag.is_empty() { kova_args.push(oflag) }
+        if opts.debug_info { kova_args.push("-g") }
         let kj = env.Env.get("TAUT_KOVA_JOBS") ?? ""
         if !kj.is_empty() {
             match kj.parse_int() {

@@ -1265,10 +1265,11 @@ impl CompilerPipeline {
         (summary, warn)
     }
 
-    /// Runs `tautc test <file|pkg_dir> [--filter <pat>] [--exact]` with content-addressed per-package
-    /// `.kbc` incremental caching so leaf test edits reuse cached dependency `.kbc` units.
+    /// Runs `tautc test <file|pkg_dir> [--filter <pat>] [--exact]` through content-addressed
+    /// selective `TestResultCache` (skipping unchanged targets in `<50ms` and reusing cached
+    /// dependency `.kbc` units on leaf edits).
     pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text] {
-        let (rc, cnt, out, err, _) = PkgKbcCache.run_test_path_with_stats(path, opts)?
-        Ok((rc, cnt, out, err))
+        let out = TestResultCache.run_test_path(path, opts)?
+        Ok((out.exit_code, out.test_count, out.stdout, out.stderr))
     }
 }
