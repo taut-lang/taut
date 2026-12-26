@@ -2,7 +2,7 @@
   "name": "taut-language",
   "displayName": "Taut",
   "description": "Taut language support: syntax highlighting, L0/L1 formal verification diagnostics, inlay type/parameter/proof hints, one-click Run & native Test Explorer, D-26 cross-package go-to-definition, completion, outline, and formatting via `taut lsp`.",
-  "version": "0.6.1",
+  "version": "0.8.0",
   "publisher": "cpunion",
   "license": "MIT",
   "repository": {
