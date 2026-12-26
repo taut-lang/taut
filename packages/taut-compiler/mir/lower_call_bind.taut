@@ -35,6 +35,7 @@ impl MirLowerConfig {
             embed_blobs = []
             prune_roots = []
             extern_fn_names = []
+            fn_escape_hints = []
         }
     }
 
@@ -52,6 +53,7 @@ impl MirLowerConfig {
                 embed_blobs = []
                 prune_roots = []
                 extern_fn_names = []
+                fn_escape_hints = []
             }
         }
         MirLowerConfig {
@@ -64,6 +66,7 @@ impl MirLowerConfig {
             embed_blobs = []
             prune_roots = []
             extern_fn_names = []
+            fn_escape_hints = []
         }
     }
 }
@@ -1121,7 +1124,8 @@ impl AstLowerer {
             || (has_ret_ty
             && explicit_ty.kind.match(
                 MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtRecord | MirTypeKind.MtEnum
-                | MirTypeKind.MtTuple | MirTypeKind.MtUnit | MirTypeKind.MtPtr
+                | MirTypeKind.MtTuple | MirTypeKind.MtUnit | MirTypeKind.MtPtr | MirTypeKind.MtDyn
+                | MirTypeKind.MtClosure
         )) {
             return Ok(false)
         }

@@ -665,8 +665,9 @@ impl PccMutationAuditor {
             let oc = outcomes[bi]
             let f_i = it.fn_idx
             let m_i = it.mut_idx
-            if f_i >= 0 && f_i < len(fn_verdicts) && f_i < len(fn_details) && f_i < len(fn_witnesses)
-                && m_i >= 0 && m_i < len(fn_verdicts[f_i]) && m_i < len(fn_details[f_i]) && m_i < len(fn_witnesses[f_i]) {
+            if f_i >= 0 && f_i < fn_verdicts.len() && f_i < fn_details.len() && f_i < fn_witnesses.len()
+                && m_i >= 0 && m_i < fn_verdicts[f_i].len() && m_i < fn_details[f_i].len()
+                && m_i < fn_witnesses[f_i].len() {
                 if !oc.survived {
                     fn_verdicts[f_i][m_i] = MutVerdict.MutKilled
                     fn_details[f_i][m_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
@@ -954,7 +955,7 @@ impl PccCexTestSynth {
             mir.MirTypeKind.MtInt | mir.MirTypeKind.MtUnit | mir.MirTypeKind.MtFloat
                 | mir.MirTypeKind.MtPtr | mir.MirTypeKind.MtRecord | mir.MirTypeKind.MtEnum
                 | mir.MirTypeKind.MtList | mir.MirTypeKind.MtText | mir.MirTypeKind.MtTuple
-                | mir.MirTypeKind.MtBytes => base
+                | mir.MirTypeKind.MtBytes | mir.MirTypeKind.MtDyn | mir.MirTypeKind.MtClosure => base
         }
     }
 

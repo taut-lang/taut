@@ -75,7 +75,7 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     var total_edges = 0
     var ebi = 0
     while ebi < nb {
-        let sc = len(cfg_block_succs(f, ebi))
+        let sc = cfg_block_succs(f, ebi).len()
         if sc < 1000000 && total_edges < 100000000 {
             total_edges = total_edges + sc
         }
@@ -217,7 +217,7 @@ impl MirModule {
             MirTypeKind.MtUInt32 => key >= 0 && key <= 4294967295
             MirTypeKind.MtUnit | MirTypeKind.MtFloat | MirTypeKind.MtText | MirTypeKind.MtPtr
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtList
-                | MirTypeKind.MtBytes => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
         }
     }
 
@@ -555,6 +555,7 @@ impl MirModule {
                     }
                     discard MirModule.validate_inst_int_meta(f.name, ins, a0_ty, a1_ty)?
                     discard MirModule.validate_inst_cow_guard(f.name, ins, a0_ty, a0_op)?
+                    discard d84_validate_inst(self, f.name, ins)?
                     cursor2 = mir_inc(cursor2)
                     ii = mir_inc(ii)
                 }
@@ -769,7 +770,9 @@ impl MirModule {
                 | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr
-                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => Ok(true)
+                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
+                | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew => Ok(true)
         }
     }
 
@@ -788,7 +791,7 @@ impl MirModule {
                 MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
                     | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
                     | MirTypeKind.MtUInt64 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
-                    | MirTypeKind.MtEnum | MirTypeKind.MtText => false
+                    | MirTypeKind.MtEnum | MirTypeKind.MtText | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
             }
             if !cow_ok {
                 return Err("SSA error in `" ++ fn_name ++ "`: OpCowEnsureUnique on non-CoW type `" ++ ins.ty.name ++ "`")
@@ -997,38 +1000,9 @@ pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
             | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpTrap
             | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
             | MirOpKind.OpTextByteAt | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
-            | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique => ""
-    }
-}
-
-pure fn mir_check_freestanding_target_ty(
-    ty MirType,
-    target_triple Text,
-    allow_f64 Bool,
-    allow_f32 Bool,
-    fn_name Text
-) Result[Bool, Text] {
-    match ty.kind {
-        MirTypeKind.MtFloat => {
-            if ty.name == "Float32" {
-                if !allow_f32 {
-                    return Err(
-                        "freestanding 32-bit target `" ++ target_triple
-                        ++ "` forbids unsupported f32 type/op in `" ++ fn_name ++ "`"
-                    )
-                }
-            } else if !allow_f64 {
-                return Err(
-                    "freestanding 32-bit target `" ++ target_triple
-                    ++ "` forbids unsupported f64 type/op in `" ++ fn_name ++ "`"
-                )
-            }
-            Ok(true)
-        }
-        MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
-            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-            | MirTypeKind.MtBool | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
-            | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes => Ok(true)
+            | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+            | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+            | MirOpKind.OpClosureNew => ""
     }
 }
 

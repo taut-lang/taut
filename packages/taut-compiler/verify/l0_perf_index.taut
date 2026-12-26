@@ -23,7 +23,7 @@ impl TypeTable {
             TyKind.TyUnit | TyKind.TyBool | TyKind.TyInt | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyInt32
                 | TyKind.TyInt64 | TyKind.TyUInt8 | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64
                 | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
-                | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyFn | TyKind.TyTuple => false
+                | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyFn | TyKind.TyTuple | TyKind.TyDyn => false
         }
     }
 }

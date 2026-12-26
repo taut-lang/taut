@@ -813,10 +813,29 @@ impl MirModule {
                     var ii = 0
                     while ii < len(blk.insts) {
                         let ins = blk.insts[ii]
-                        if ins.op.tag() == MirOpKind.OpCall.tag()
-                            && ins.imm_int >= 0 && ins.imm_int < len(live) && !live[ins.imm_int] {
+                        if (ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpFnAddr.tag()
+                            || ins.op.tag() == MirOpKind.OpClosureNew.tag())
+                            && ins.imm_int >= 0 && ins.imm_int < live.len() && !live[ins.imm_int] {
                             live[ins.imm_int] = true
                             queue.push(ins.imm_int)
+                        } else if ins.op.tag() == MirOpKind.OpDynPack.tag() && !ins.imm_str.is_empty() {
+                            match self.find_data_blob(ins.imm_str) {
+                                Some(bidx) => {
+                                    if bidx >= 0 && bidx < self.data_blobs.len() {
+                                        let rels = self.data_blobs[bidx].relocs
+                                        var rri = 0
+                                        while rri < rels.len() {
+                                            let tf = self.find_func(rels[rri].target_sym)
+                                            if tf >= 0 && tf < live.len() && !live[tf] {
+                                                live[tf] = true
+                                                queue.push(tf)
+                                            }
+                                            rri = mir_inc(rri)
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
                         }
                         ii = mir_inc(ii)
                     }
@@ -851,11 +870,12 @@ impl MirModule {
                 var ii = 0
                 while ii < len(blk.insts) {
                     var ins = blk.insts[ii]
-                    if ins.op.tag() == MirOpKind.OpCall.tag()
-                        && ins.imm_int >= 0 && ins.imm_int < len(fn_remap) {
+                    if (ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpFnAddr.tag()
+                        || ins.op.tag() == MirOpKind.OpClosureNew.tag())
+                        && ins.imm_int >= 0 && ins.imm_int < fn_remap.len() {
                         let old_c = ins.imm_int
                         ins.imm_int = fn_remap[old_c]
-                        if old_c < len(self.funcs) {
+                        if ins.op.tag() == MirOpKind.OpCall.tag() && old_c < self.funcs.len() {
                             let bn = mir_intrinsic_blob_name(self.funcs[old_c].name)
                             if !bn.is_empty() {
                                 match self.find_data_blob(bn) {
@@ -863,6 +883,16 @@ impl MirModule {
                                     None => {}
                                 }
                             }
+                        } else if ins.op.tag() == MirOpKind.OpClosureNew.tag() && !ins.imm_str.is_empty() {
+                            match self.find_data_blob(ins.imm_str) {
+                                Some(bidx) => if bidx >= 0 && bidx < used_blob.len() { used_blob[bidx] = true }
+                                None => {}
+                            }
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpDynPack.tag() && !ins.imm_str.is_empty() {
+                        match self.find_data_blob(ins.imm_str) {
+                            Some(bidx) => if bidx >= 0 && bidx < used_blob.len() { used_blob[bidx] = true }
+                            None => {}
                         }
                     } else if ins.op.tag() == MirOpKind.OpConstStr.tag() {
                         if ins.imm_int < 0 {

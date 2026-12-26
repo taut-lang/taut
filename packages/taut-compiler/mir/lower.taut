@@ -88,6 +88,7 @@ pub record MirLowerConfig {
     pub embed_blobs     List[MirEmbedBlob]
     pub prune_roots     List[Text]
     pub extern_fn_names List[Text]
+    pub fn_escape_hints List[MirFnEscapeHint]
 }
 
 pub record AstLowerer {
@@ -122,26 +123,6 @@ pub record AstLowerer {
 }
 
 impl AstLowerer {
-    pub pure fn lower_program(
-        mod_name Text,
-        arena syntax.AstArena,
-        prog syntax.ProgramNode
-    ) Result[MirModule, Text]
-        ensures match result {
-        Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
-        Err(_) => true
-    }
-    {
-        let m = AstLowerer.lower_program_with_config(mod_name, arena, prog, MirLowerConfig.default())?
-        if m.ptr_bits == 32 {
-            return Ok(m)
-        }
-        if m.ptr_bits == 64 {
-            return Ok(m)
-        }
-        Err("invalid MIR ptr_bits")
-    }
-
     pub pure fn lower_program_with_config(
         mod_name Text,
         arena syntax.AstArena,
@@ -237,6 +218,8 @@ impl AstLowerer {
         lo.fn_decl_ids = []
         discard lo.register_decls(prog.decls)?
         lo.module.rebuild_indexes()
+        lo.module.fn_escape_hints = cfg.fn_escape_hints
+        discard lo.register_d84_traits_and_vtables(prog.decls)?
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
         discard lo.lower_registered_std_shims(std_shim_opt)?
         discard lo.lower_decls(prog.decls)?
@@ -674,6 +657,13 @@ impl AstLowerer {
         if tn.name == "Self" && !self.self_type.is_empty() {
             return self.resolve_type_name(self.self_type, 0)
         }
+        if tn.kind.tag() == syntax.TypeKind.TyDyn.tag() {
+            return MirType.dyn_ty(tn.name)
+        }
+        if tn.kind.tag() == syntax.TypeKind.TyFn.tag() {
+            let rk = if tn.ret_ty.is_some() { AstLowerer.mir_type_key(self.resolve_type_id(tn.ret_ty, mir_inc(depth))) } else { "Unit" }
+            return MirType.closure_ty(rk)
+        }
         if tn.kind.tag() == syntax.TypeKind.TyTuple.tag() {
             let b = text.TextBuilder.new()
             var ti = 0
@@ -689,7 +679,7 @@ impl AstLowerer {
             tty.elem_name = b.finish()
             return tty
         }
-        if (tn.name == "List" || tn.name == "Option" || tn.name == "Result") && len(tn.args) > 0 {
+        if tn.name.match("List" | "Option" | "Result") && tn.args.len() > 0 {
             let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
             let inner_key = AstLowerer.mir_type_key(inner)
             if tn.name == "List" {
@@ -1158,6 +1148,7 @@ impl AstLowerer {
         var f = MirFunc.new(fid, full_name, rty, is_extern)
         f.section_name = mir_extract_link_section_attr(self.arena, d.attrs)
         f.borrows_param_idx = self.extract_borrows_param_idx(d)
+        f.is_ffi_export = AstLowerer.attrs_contain(d.attrs, "ffi.export")
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
@@ -1317,7 +1308,7 @@ impl AstLowerer {
                 } else {
                     self.emit_const_int_typed(0, fn_ret_ty)
                 }
-                let rv = self.coerce_mir_int(raw_rv, fn_ret_ty)
+                let rv = self.coerce_return_val(raw_rv, fn_ret_ty)?
                 self.record_var_binding(rv, "result", SrcVarRole.SvResult, d.span.line)
                 self.emit_term(MirTerm.ret(rv))
             }

@@ -1,0 +1,178 @@
+// packages/taut-compiler/driver/link_rsp.taut
+// DEF-288: Escaped `@<path>.rsp` Response File Support for `clang`/`lld` Link Invocations.
+// Automatically emits an escaped `@<path>.rsp` file on Windows targets AND whenever the
+// link argument list exceeds `LINK_RSP_THRESHOLD_BYTES` (16 KiB) on any OS, deleting the
+// temporary `.rsp` file unconditionally after link completion.
+
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure
+
+/// Byte-length threshold above which non-Windows link invocations switch to `@<path>.rsp`.
+pub const LINK_RSP_THRESHOLD_BYTES Int = 16384
+
+pub record LinkRspHelper {}
+
+impl LinkRspHelper {
+    /// Returns `true` when `target` denotes a Windows target triple.
+    pub pure fn is_windows_target(target Text) Bool {
+        target.ends_with("-windows") || target.contains("-windows-") || target.starts_with("windows-")
+    }
+
+    /// Computes the total serialized byte length of `args` (each arg plus 1 separator byte),
+    /// saturating safely below `Int64::MAX`.
+    pub pure fn link_args_byte_len(args List[Text]) Int
+        ensures result >= 0
+    {
+        var total = 0
+        var i = 0
+        while i < args.len()
+            invariant total >= 0 && i >= 0
+        {
+            let alen = args[i].len()
+            let step = if alen >= 0 && alen < 1000000000 { alen + 1 } else { 1000000001 }
+            if total <= 9223372036854775807 - step {
+                total = total + step
+            } else {
+                total = 9223372036854775807
+            }
+            i = d_inc(i)
+        }
+        total
+    }
+
+    /// Returns `true` iff the link invocation MUST route arguments through an `@<path>.rsp` file:
+    ///   - ALWAYS on Windows targets (avoiding CreateProcess 32 KiB argv truncation), OR
+    ///   - On ANY OS whenever total argument byte length strictly exceeds 16 KiB (`16384`).
+    pub pure fn should_use_link_rsp(target Text, args List[Text]) Bool {
+        if args.len() == 0 {
+            return false
+        }
+        LinkRspHelper.is_windows_target(target)
+            || LinkRspHelper.link_args_byte_len(args) > LINK_RSP_THRESHOLD_BYTES
+    }
+
+    /// Escapes a single argument for `clang`/`lld` GNU-style `@link.rsp` tokenization:
+    ///   - Empty arguments become `""`
+    ///   - Arguments containing whitespace, `\`, `"`, `'`, or leading `@` are wrapped in `"..."`
+    ///     with every `\` doubled to `\\` and every `"` escaped to `\"` (preserving Windows drive
+    ///     paths like `C:\Program Files\App\a.obj` -> `"C:\\Program Files\\App\\a.obj"` cleanly!)
+    ///   - Plain ASCII flags/paths without special characters pass through verbatim.
+    pub pure fn escape_rsp_arg(arg Text) Text {
+        let n = arg.len()
+        if n == 0 {
+            return "\"\""
+        }
+        var needs_quote = arg.byte_at(0) == b'@'
+        var i = 0
+        while i < n && !needs_quote {
+            let ch = arg.byte_at(i)
+            if ch.match(b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'\\') {
+                needs_quote = true
+            }
+            i = d_inc(i)
+        }
+        if !needs_quote {
+            return arg
+        }
+        let b = text.TextBuilder.new()
+        b.push("\"")
+        i = 0
+        while i < n {
+            let ch = arg.byte_at(i)
+            if ch == b'\\' {
+                b.push("\\\\")
+            } else if ch == b'"' {
+                b.push("\\\"")
+            } else if ch == b'\r' || ch == b'\n' {
+                b.push(" ")
+            } else {
+                b.push(arg[i..d_inc(i)])
+            }
+            i = d_inc(i)
+        }
+        b.push("\"")
+        b.finish()
+    }
+
+    /// Formats `args` into one escaped argument per line suitable for `@<path>.rsp`.
+    pub pure fn format_rsp_contents(args List[Text]) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < args.len() {
+            b.push_line(LinkRspHelper.escape_rsp_arg(args[i]))
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Spawns `cc_bin` with `cc_args`, transparently routing through a temporary `@<path>.rsp`
+    /// response file whenever `should_use_link_rsp(target, cc_args)` is true and unconditionally
+    /// deleting the temporary `.rsp` file (and temp dir if allocated) after link completion.
+    pub fn spawn_cc_link(
+        cc_bin Text,
+        cc_args List[Text],
+        target Text,
+        rsp_dir Text
+    ) Result[process.CommandOutput, Text] {
+        if !LinkRspHelper.should_use_link_rsp(target, cc_args) {
+            return Ok(process.Process.spawn_capture(cc_bin, cc_args))
+        }
+        let owned_dir = rsp_dir.is_empty() || !fs.is_dir(rsp_dir)
+        let dir = if owned_dir { make_unique_temp_dir("tautc_rsp")? } else { rsp_dir }
+        let rsp_path = loader.PathUtil.join(dir, "tautc_link.rsp")
+        let rsp_body = LinkRspHelper.format_rsp_contents(cc_args)
+        match fs.write(rsp_path, rsp_body) {
+            Ok(_) => {}
+            Err(e) => {
+                if owned_dir { remove_temp_dir_best_effort(dir) }
+                return Err("failed to write link response file `" ++ rsp_path ++ "`: " ++ e.message())
+            }
+        }
+        let out = process.Process.spawn_capture(cc_bin, ["@" ++ rsp_path])
+        // Always remove the temporary `.rsp` file after link completion (success OR failure!)
+        discard fs.remove_file(rsp_path)
+        if owned_dir {
+            remove_temp_dir_best_effort(dir)
+        }
+        Ok(out)
+    }
+}
+
+/// Converts `VerifiedHir.escape_summaries` into `mir.MirFnEscapeHint` entries for `MirLowerConfig`.
+pure fn d84_build_mir_escape_hints(hir taut_verify_pure.VerifiedHir) List[mir.MirFnEscapeHint] {
+    var out List[mir.MirFnEscapeHint] = []
+    var i = 0
+    while i < hir.escape_summaries.len() {
+        let es = hir.escape_summaries[i]
+        out.push(mir.MirFnEscapeHint { fn_name = es.fn_name, param_escapes = es.param_escapes })
+        i = d_inc(i)
+    }
+    out
+}
+
+impl CompilerPipeline {
+    /// Lowers a parsed program with typed `VerifiedHir` hints + `D-82` frame & effect metadata into SSA MIR.
+    pub pure fn lower_parsed_with_hir(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int
+    ) Result[mir.MirModule, Text] {
+        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, [], [])
+    }
+
+    pure fn lower_parsed_with_hir_and_embeds(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob]
+    ) Result[mir.MirModule, Text] {
+        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])
+    }
+}

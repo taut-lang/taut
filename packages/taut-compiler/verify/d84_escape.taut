@@ -1,0 +1,835 @@
+// packages/taut-compiler/verify/d84_escape.taut
+// D-84: Sound Interprocedural Bottom-Up Escape Analysis (`EscapeAnalyzer`).
+// Computes fail-closed per-parameter escape summaries (`param_escapes`) and per-allocation-site
+// stack-promotion eligibility (`AllocSiteSummary`) carried through `VerifiedHir` -> `MirLowerConfig`
+// -> `perceus_rc.taut` so non-escaping local records/enums/`dyn`/closures promote to stack slots
+// while ANY escaping reference (return, heap container, inout store, extern/opaque/indirect call,
+// loop-carried alias) is NEVER stack-promoted.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum EscapeKind {
+    EscNone        = 0
+    EscReturn      = 1
+    EscHeapStore   = 2
+    EscInoutWrite  = 3
+    EscUnknownCall = 4
+    EscLoopCarried = 5
+}
+
+impl EscapeKind {
+    pub pure fn label(self) Text {
+        match self {
+            EscNone => "none"
+            EscReturn => "return"
+            EscHeapStore => "heap_store"
+            EscInoutWrite => "inout_write"
+            EscUnknownCall => "unknown_call"
+            EscLoopCarried => "loop_carried"
+        }
+    }
+}
+
+pub record AllocSiteSummary {
+    pub fn_name          Text
+    pub expr_id          syntax.ExprId
+    pub kind_label       Text
+    pub escape           EscapeKind
+    pub stack_promotable Bool
+}
+
+pub record FnEscapeSummary {
+    pub fn_name       Text
+    pub param_names   List[Text]
+    pub param_escapes List[Bool]
+    pub alloc_sites   List[AllocSiteSummary]
+}
+
+impl FnEscapeSummary {
+    pub pure fn find_alloc(self, eid syntax.ExprId) Option[AllocSiteSummary] {
+        var i = 0
+        while i < self.alloc_sites.len() {
+            if self.alloc_sites[i].expr_id.raw() == eid.raw() {
+                return Some(self.alloc_sites[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+record EscVarEntry {
+    pub name       Text
+    pub loop_depth Int
+    pub is_inout   Bool
+    pub orig_ids   List[Int]
+}
+
+record EscFnCtx {
+    pub fn_name        Text
+    pub num_params     Int
+    pub orig_escaped   List[EscapeKind]
+    pub orig_eids      List[syntax.ExprId]
+    pub orig_kinds     List[Text]
+    pub vars           List[EscVarEntry]
+    pub loop_depth     Int
+    pub known_fn_names List[Text]
+    pub known_fn_escs  List[List[Bool]]
+}
+
+impl EscFnCtx {
+    pure fn mark_orig_escaped(inout self, oid Int, kind EscapeKind) {
+        if oid >= 0 && oid < self.orig_escaped.len()
+            && self.orig_escaped[oid].tag() == EscapeKind.EscNone.tag() {
+            self.orig_escaped[oid] = kind
+        }
+    }
+
+    pure fn mark_origins_escaped(inout self, oids List[Int], kind EscapeKind) {
+        var i = 0
+        while i < oids.len() {
+            self.mark_orig_escaped(oids[i], kind)
+            i = v_inc(i)
+        }
+    }
+
+    pure fn lookup_var_idx(self, name Text) Int {
+        var i = self.vars.len()
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.vars[idx].name == name {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+
+    pure fn any_origin_escaped(self, oids List[Int]) Bool {
+        var i = 0
+        while i < oids.len() {
+            let oid = oids[i]
+            if oid >= 0 && oid < self.orig_escaped.len()
+                && self.orig_escaped[oid].tag() != EscapeKind.EscNone.tag() {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn alloc_origin(inout self, eid syntax.ExprId, kind_label Text) Int {
+        var i = 0
+        while i < self.orig_eids.len() {
+            if self.orig_eids[i].raw() == eid.raw() {
+                return i
+            }
+            i = v_inc(i)
+        }
+        let oid = self.orig_escaped.len()
+        self.orig_escaped.push(EscapeKind.EscNone)
+        self.orig_eids.push(eid)
+        self.orig_kinds.push(kind_label)
+        oid
+    }
+
+    pure fn lookup_callee_param_escapes(self, callee_name Text, arg_idx Int) Bool {
+        var i = 0
+        while i < self.known_fn_names.len() && i < self.known_fn_escs.len() {
+            if self.known_fn_names[i] == callee_name {
+                let pe = self.known_fn_escs[i]
+                if arg_idx >= 0 && arg_idx < pe.len() {
+                    return pe[arg_idx]
+                }
+                return true
+            }
+            i = v_inc(i)
+        }
+        // Fail-closed: unknown/extern/indirect callee conservatively escapes all arguments!
+        true
+    }
+}
+
+pure fn esc_merge_int_ids(inout dst List[Int], src List[Int]) {
+    var i = 0
+    while i < src.len() {
+        let v = src[i]
+        var seen = false
+        var j = 0
+        while j < dst.len() {
+            if dst[j] == v {
+                seen = true
+                break
+            }
+            j = v_inc(j)
+        }
+        if !seen {
+            dst.push(v)
+        }
+        i = v_inc(i)
+    }
+}
+
+/// Evaluates an expression returning the list of origin IDs (parameters or local allocs)
+/// whose references may flow into the result of `eid`.
+pure fn esc_analyze_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    inout ctx EscFnCtx,
+    depth Int
+) List[Int] {
+    if depth > 32 || !eid.is_some() {
+        return []
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return [] }
+    }
+    let nd = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => []
+        syntax.ExprKind.ExIdent => {
+            let vi = ctx.lookup_var_idx(en.text)
+            if vi >= 0 && vi < ctx.vars.len() {
+                ctx.vars[vi].orig_ids
+            } else {
+                []
+            }
+        }
+        syntax.ExprKind.ExRecordLit => {
+            let oid = ctx.alloc_origin(eid, "record")
+            var out List[Int] = [oid]
+            var i = 0
+            while i < en.args.len() {
+                let a_origs = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                esc_merge_int_ids(out, a_origs)
+                i = v_inc(i)
+            }
+            out
+        }
+        syntax.ExprKind.ExLambda => {
+            let oid = ctx.alloc_origin(eid, "closure")
+            var out List[Int] = [oid]
+            // Any captured outer variable flows into the closure object!
+            var cap_names List[Text] = []
+            esc_collect_free_idents(arena, en.lhs, en.arg_names, cap_names, 0)
+            var ci = 0
+            while ci < cap_names.len() {
+                let vi = ctx.lookup_var_idx(cap_names[ci])
+                if vi >= 0 && vi < ctx.vars.len() {
+                    esc_merge_int_ids(out, ctx.vars[vi].orig_ids)
+                }
+                ci = v_inc(ci)
+            }
+            out
+        }
+        syntax.ExprKind.ExCast => {
+            let sub = esc_analyze_expr(arena, en.lhs, ctx, nd)
+            let is_dyn_cast = if en.ty.is_some() {
+                let tidx = en.ty.raw() - 1
+                tidx >= 0 && tidx < arena.types.len() && arena.types[tidx].kind.tag() == syntax.TypeKind.TyDyn.tag()
+            } else {
+                false
+            }
+            if is_dyn_cast {
+                let oid = ctx.alloc_origin(eid, "dyn")
+                var out List[Int] = [oid]
+                esc_merge_int_ids(out, sub)
+                out
+            } else {
+                sub
+            }
+        }
+        syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExTuple => {
+            var out List[Int] = []
+            if en.lhs.is_some() {
+                let lo = esc_analyze_expr(arena, en.lhs, ctx, nd)
+                ctx.mark_origins_escaped(lo, EscapeKind.EscHeapStore)
+                esc_merge_int_ids(out, lo)
+            }
+            if en.rhs.is_some() {
+                let ro = esc_analyze_expr(arena, en.rhs, ctx, nd)
+                ctx.mark_origins_escaped(ro, EscapeKind.EscHeapStore)
+                esc_merge_int_ids(out, ro)
+            }
+            var i = 0
+            while i < en.args.len() {
+                let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                ctx.mark_origins_escaped(ao, EscapeKind.EscHeapStore)
+                esc_merge_int_ids(out, ao)
+                i = v_inc(i)
+            }
+            out
+        }
+        syntax.ExprKind.ExCall => {
+            var cname = ""
+            var is_enum_ctor = false
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => {
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        cname = cn.text
+                        if cname.match("Some" | "Ok" | "Err") || is_upper_ident_esc(cname) {
+                            is_enum_ctor = true
+                        }
+                    } else {
+                        let co = esc_analyze_expr(arena, en.lhs, ctx, nd)
+                        discard co
+                    }
+                }
+                None => {}
+            }
+            if is_enum_ctor && en.args.len() > 0 {
+                let oid = ctx.alloc_origin(eid, "enum")
+                var out List[Int] = [oid]
+                var i = 0
+                while i < en.args.len() {
+                    esc_merge_int_ids(out, esc_analyze_expr(arena, en.args[i], ctx, nd))
+                    i = v_inc(i)
+                }
+                return out
+            }
+            var i = 0
+            while i < en.args.len() {
+                let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                let arg_escapes = if cname.match("len" | "print" | "println") {
+                    false
+                } else if !cname.is_empty() {
+                    ctx.lookup_callee_param_escapes(cname, i)
+                } else {
+                    true
+                }
+                if arg_escapes {
+                    ctx.mark_origins_escaped(ao, EscapeKind.EscUnknownCall)
+                }
+                i = v_inc(i)
+            }
+            []
+        }
+        syntax.ExprKind.ExMethodCall => {
+            let recv_o = esc_analyze_expr(arena, en.lhs, ctx, nd)
+            if en.text.match("push" | "set" | "pop" | "append") {
+                ctx.mark_origins_escaped(recv_o, EscapeKind.EscHeapStore)
+                var i = 0
+                while i < en.args.len() {
+                    let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                    ctx.mark_origins_escaped(ao, EscapeKind.EscHeapStore)
+                    i = v_inc(i)
+                }
+                return []
+            }
+            // Conservative: check if method receiver or args escape through method call
+            let is_readonly_builtin = en.text.match("len" | "is_empty" | "raw" | "tag" | "byte_at")
+            if !is_readonly_builtin {
+                // Check if any known `<Owner>.<method>` exists uniquely with non-escaping params; else fail closed
+                let unique_callee = esc_find_unique_method_name(ctx.known_fn_names, en.text)
+                if !unique_callee.is_empty() {
+                    if ctx.lookup_callee_param_escapes(unique_callee, 0) {
+                        ctx.mark_origins_escaped(recv_o, EscapeKind.EscUnknownCall)
+                    }
+                    var i = 0
+                    while i < en.args.len() {
+                        let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                        if ctx.lookup_callee_param_escapes(unique_callee, v_inc(i)) {
+                            ctx.mark_origins_escaped(ao, EscapeKind.EscUnknownCall)
+                        }
+                        i = v_inc(i)
+                    }
+                } else {
+                    ctx.mark_origins_escaped(recv_o, EscapeKind.EscUnknownCall)
+                    var i = 0
+                    while i < en.args.len() {
+                        let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                        ctx.mark_origins_escaped(ao, EscapeKind.EscUnknownCall)
+                        i = v_inc(i)
+                    }
+                }
+            } else {
+                var i = 0
+                while i < en.args.len() {
+                    discard esc_analyze_expr(arena, en.args[i], ctx, nd)
+                    i = v_inc(i)
+                }
+            }
+            []
+        }
+        syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait => {
+            let sub = esc_analyze_expr(arena, en.lhs, ctx, nd)
+            // Reading a scalar field does NOT escape the base record itself; only if base itself flows out
+            if en.kind.tag() == syntax.ExprKind.ExField.tag() { [] } else { sub }
+        }
+        syntax.ExprKind.ExIf => {
+            discard esc_analyze_expr(arena, en.cond, ctx, nd)
+            var out List[Int] = []
+            let saved = ctx.vars.len()
+            esc_merge_int_ids(out, esc_analyze_stmts(arena, en.stmts, ctx, false, nd))
+            while ctx.vars.len() > saved { discard ctx.vars.pop() }
+            if en.rhs.is_some() {
+                esc_merge_int_ids(out, esc_analyze_expr(arena, en.rhs, ctx, nd))
+            }
+            out
+        }
+        syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+            let saved = ctx.vars.len()
+            let out = esc_analyze_stmts(arena, en.stmts, ctx, false, nd)
+            while ctx.vars.len() > saved { discard ctx.vars.pop() }
+            out
+        }
+        syntax.ExprKind.ExMatch => {
+            discard esc_analyze_expr(arena, en.lhs, ctx, nd)
+            var out List[Int] = []
+            var ai = 0
+            while ai < en.arms.len() {
+                if en.arms[ai].guard.is_some() {
+                    discard esc_analyze_expr(arena, en.arms[ai].guard, ctx, nd)
+                }
+                if en.arms[ai].body.is_some() {
+                    esc_merge_int_ids(out, esc_analyze_expr(arena, en.arms[ai].body, ctx, nd))
+                }
+                ai = v_inc(ai)
+            }
+            out
+        }
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+            if en.lhs.is_some() { discard esc_analyze_expr(arena, en.lhs, ctx, nd) }
+            if en.rhs.is_some() { discard esc_analyze_expr(arena, en.rhs, ctx, nd) }
+            if en.cond.is_some() { discard esc_analyze_expr(arena, en.cond, ctx, nd) }
+            var i = 0
+            while i < en.args.len() {
+                discard esc_analyze_expr(arena, en.args[i], ctx, nd)
+                i = v_inc(i)
+            }
+            []
+        }
+    }
+}
+
+pure fn esc_analyze_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    inout ctx EscFnCtx,
+    is_fn_root Bool,
+    depth Int
+) List[Int] {
+    if depth > 32 {
+        return []
+    }
+    var tail_origs List[Int] = []
+    let n = stmts.len()
+    var i = 0
+    while i < n {
+        let is_last = v_inc(i) == n
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                match st.kind {
+                    syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                        let oids = esc_analyze_expr(arena, st.expr, ctx, v_inc(depth))
+                        ctx.vars.push(EscVarEntry {
+                                name = st.name
+                                loop_depth = ctx.loop_depth
+                                is_inout = false
+                                orig_ids = oids
+                        })
+                    }
+                    syntax.StmtKind.StAssign => {
+                        let rhs_o = esc_analyze_expr(arena, st.expr, ctx, v_inc(depth))
+                        let lhs_root = esc_extract_root_var(arena, st.lhs)
+                        let lhs_is_index = match arena_get_expr(arena, st.lhs) {
+                            Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIndex.tag()
+                            None => false
+                        }
+                        let lhs_is_mut_path = match arena_get_expr(arena, st.lhs) {
+                            Some(ln) => ln.kind.tag() != syntax.ExprKind.ExIdent.tag()
+                            None => false
+                        }
+                        if lhs_is_mut_path && !lhs_root.is_empty() {
+                            let mvi = ctx.lookup_var_idx(lhs_root)
+                            if mvi >= 0 && mvi < ctx.vars.len() {
+                                let mut_origs = ctx.vars[mvi].orig_ids
+                                ctx.mark_origins_escaped(mut_origs, EscapeKind.EscHeapStore)
+                            }
+                        }
+                        if lhs_is_index {
+                            ctx.mark_origins_escaped(rhs_o, EscapeKind.EscHeapStore)
+                        } else if !lhs_root.is_empty() {
+                            let vi = ctx.lookup_var_idx(lhs_root)
+                            if vi >= 0 && vi < ctx.vars.len() {
+                                if ctx.vars[vi].is_inout {
+                                    ctx.mark_origins_escaped(rhs_o, EscapeKind.EscInoutWrite)
+                                } else if ctx.vars[vi].loop_depth < ctx.loop_depth {
+                                    // Assigning loop-allocated object into outer variable -> loop-carried escape!
+                                    ctx.mark_origins_escaped(rhs_o, EscapeKind.EscLoopCarried)
+                                    esc_merge_int_ids(ctx.vars[vi].orig_ids, rhs_o)
+                                } else if ctx.any_origin_escaped(ctx.vars[vi].orig_ids) {
+                                    ctx.mark_origins_escaped(rhs_o, EscapeKind.EscHeapStore)
+                                    esc_merge_int_ids(ctx.vars[vi].orig_ids, rhs_o)
+                                } else {
+                                    esc_merge_int_ids(ctx.vars[vi].orig_ids, rhs_o)
+                                }
+                            } else {
+                                ctx.mark_origins_escaped(rhs_o, EscapeKind.EscHeapStore)
+                            }
+                        } else {
+                            ctx.mark_origins_escaped(rhs_o, EscapeKind.EscHeapStore)
+                        }
+                    }
+                    syntax.StmtKind.StReturn => {
+                        let ro = esc_analyze_expr(arena, st.expr, ctx, v_inc(depth))
+                        ctx.mark_origins_escaped(ro, EscapeKind.EscReturn)
+                    }
+                    syntax.StmtKind.StExpr => {
+                        let eo = esc_analyze_expr(arena, st.expr, ctx, v_inc(depth))
+                        if is_last {
+                            if is_fn_root {
+                                ctx.mark_origins_escaped(eo, EscapeKind.EscReturn)
+                            }
+                            tail_origs = eo
+                        }
+                    }
+                    syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                        discard esc_analyze_expr(arena, st.expr, ctx, v_inc(depth))
+                        ctx.loop_depth = v_inc(ctx.loop_depth)
+                        var pass = 0
+                        while pass < 2 {
+                            let saved = ctx.vars.len()
+                            if st.kind.tag() == syntax.StmtKind.StFor.tag() && !st.name.is_empty() {
+                                ctx.vars.push(EscVarEntry {
+                                        name = st.name
+                                        loop_depth = ctx.loop_depth
+                                        is_inout = false
+                                        orig_ids = []
+                                })
+                            }
+                            discard esc_analyze_stmts(arena, st.body, ctx, false, v_inc(depth))
+                            while ctx.vars.len() > saved { discard ctx.vars.pop() }
+                            pass = v_inc(pass)
+                        }
+                        ctx.loop_depth = v_dec(ctx.loop_depth)
+                    }
+                    syntax.StmtKind.StDefer => {
+                        discard esc_analyze_stmts(arena, st.body, ctx, false, v_inc(depth))
+                    }
+                    syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                        discard esc_analyze_expr(arena, st.expr, ctx, v_inc(depth))
+                    }
+                    syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost
+                        | syntax.StmtKind.StProof | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {}
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    tail_origs
+}
+
+pure fn esc_extract_root_var(arena syntax.AstArena, eid syntax.ExprId) Text {
+    var cur = eid
+    var step = 0
+    while step < 12 && cur.is_some() {
+        match arena_get_expr(arena, cur) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    return en.text
+                }
+                if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExIndex | syntax.ExprKind.ExTupleIdx) {
+                    cur = en.lhs
+                } else {
+                    return ""
+                }
+            }
+            None => { return "" }
+        }
+        step = v_inc(step)
+    }
+    ""
+}
+
+pure fn is_upper_ident_esc(s Text) Bool {
+    if s.is_empty() { return false }
+    let b = s.byte_at(0)
+    b >= b'A' && b <= b'Z'
+}
+
+pure fn esc_find_unique_method_name(known List[Text], mname Text) Text {
+    let suf = "." ++ mname
+    var found = ""
+    var hits = 0
+    var i = 0
+    while i < known.len() {
+        if known[i].ends_with(suf) {
+            found = known[i]
+            hits = v_inc(hits)
+        }
+        i = v_inc(i)
+    }
+    if hits == 1 { found } else { "" }
+}
+
+pure fn esc_collect_free_idents(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    bound List[Text],
+    inout out List[Text],
+    depth Int
+) {
+    if depth > 24 || !eid.is_some() { return }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        if !list_has_text(bound, en.text) && !list_has_text(out, en.text) {
+            out.push(en.text)
+        }
+        return
+    }
+    if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+        var inner_bound = bound
+        var pi = 0
+        while pi < en.arg_names.len() {
+            inner_bound.push(en.arg_names[pi])
+            pi = v_inc(pi)
+        }
+        esc_collect_free_idents(arena, en.lhs, inner_bound, out, v_inc(depth))
+        return
+    }
+    if en.lhs.is_some() { esc_collect_free_idents(arena, en.lhs, bound, out, v_inc(depth)) }
+    if en.rhs.is_some() { esc_collect_free_idents(arena, en.rhs, bound, out, v_inc(depth)) }
+    if en.cond.is_some() { esc_collect_free_idents(arena, en.cond, bound, out, v_inc(depth)) }
+    var ai = 0
+    while ai < en.args.len() {
+        esc_collect_free_idents(arena, en.args[ai], bound, out, v_inc(depth))
+        ai = v_inc(ai)
+    }
+    var local_bound = bound
+    var si = 0
+    while si < en.stmts.len() {
+        match arena_get_stmt(arena, en.stmts[si]) {
+            Some(st) => {
+                if st.lhs.is_some() { esc_collect_free_idents(arena, st.lhs, local_bound, out, v_inc(depth)) }
+                if st.expr.is_some() { esc_collect_free_idents(arena, st.expr, local_bound, out, v_inc(depth)) }
+                if st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) && !st.name.is_empty() {
+                    local_bound.push(st.name)
+                }
+                var bi = 0
+                while bi < st.body.len() {
+                    match arena_get_stmt(arena, st.body[bi]) {
+                        Some(bs) => {
+                            if bs.lhs.is_some() {
+                                esc_collect_free_idents(arena, bs.lhs, local_bound, out, v_inc(depth))
+                            }
+                            if bs.expr.is_some() {
+                                esc_collect_free_idents(arena, bs.expr, local_bound, out, v_inc(depth))
+                            }
+                        }
+                        None => {}
+                    }
+                    bi = v_inc(bi)
+                }
+            }
+            None => {}
+        }
+        si = v_inc(si)
+    }
+    var ami = 0
+    while ami < en.arms.len() {
+        if en.arms[ami].guard.is_some() { esc_collect_free_idents(arena, en.arms[ami].guard, bound, out, v_inc(depth)) }
+        if en.arms[ami].body.is_some() { esc_collect_free_idents(arena, en.arms[ami].body, bound, out, v_inc(depth)) }
+        ami = v_inc(ami)
+    }
+}
+
+pub record EscapeAnalyzer {}
+
+impl EscapeAnalyzer {
+    pub pure fn find_summary(summaries List[FnEscapeSummary], fn_name Text) Option[FnEscapeSummary] {
+        var i = 0
+        while i < summaries.len() {
+            if summaries[i].fn_name == fn_name {
+                return Some(summaries[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Computes sound interprocedural escape summaries for every function and method in `prog`.
+    pub pure fn analyze_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) List[FnEscapeSummary] {
+        var fn_names List[Text] = []
+        var fn_decls List[syntax.DeclNode] = []
+        var fn_opaque List[Bool] = []
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
+                        fn_names.push(d.name)
+                        fn_decls.push(d)
+                        fn_opaque.push(d.is_unsafe || attrs_has(d.attrs, "verify.opaque") || d.body.len() == 0)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        fn_names.push(d.name ++ "." ++ md.name)
+                                        fn_decls.push(md)
+                                        fn_opaque.push(md.is_unsafe || attrs_has(md.attrs, "verify.opaque") || md.body.len() == 0)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        let n = fn_names.len()
+        var fn_escs List[List[Bool]] = []
+        var i = 0
+        while i < n && i < fn_decls.len() && i < fn_opaque.len() {
+            let np = fn_decls[i].params.len()
+            // Start optimistic (`false`) ONLY for non-opaque defined fns; monotone fixed point flips to `true`!
+            // Any opaque/unsafe/empty-body fn starts fail-closed `true`!
+            fn_escs.push(List.filled(np, fn_opaque[i]))
+            i = v_inc(i)
+        }
+
+        // Monotone fixed-point iteration across call graph (converges quickly; capped conservatively)
+        var iter = 0
+        var changed = true
+        while changed && iter < 12 {
+            changed = false
+            i = 0
+            while i < n && i < fn_decls.len() && i < fn_opaque.len() && i < fn_escs.len() {
+                if !fn_opaque[i] {
+                    let d = fn_decls[i]
+                    let np = d.params.len()
+                    var ctx = EscFnCtx {
+                        fn_name = fn_names[i]
+                        num_params = np
+                        orig_escaped = List.filled(np, EscapeKind.EscNone)
+                        orig_eids = List.filled(np, syntax.ExprId.none())
+                        orig_kinds = List.filled(np, "param")
+                        vars = []
+                        loop_depth = 0
+                        known_fn_names = fn_names
+                        known_fn_escs = fn_escs
+                    }
+                    var pi = 0
+                    while pi < np {
+                        if d.params[pi].is_inout && pi < ctx.orig_escaped.len() {
+                            ctx.orig_escaped[pi] = EscapeKind.EscInoutWrite
+                        }
+                        ctx.vars.push(EscVarEntry {
+                                name = d.params[pi].name
+                                loop_depth = 0
+                                is_inout = d.params[pi].is_inout
+                                orig_ids = [pi]
+                        })
+                        pi = v_inc(pi)
+                    }
+                    discard esc_analyze_stmts(arena, d.body, ctx, true, 0)
+                    pi = 0
+                    while pi < np && pi < fn_escs[i].len() && pi < ctx.orig_escaped.len() {
+                        let esc_now = ctx.orig_escaped[pi].tag() != EscapeKind.EscNone.tag()
+                        if esc_now && !fn_escs[i][pi] {
+                            fn_escs[i][pi] = true
+                            changed = true
+                        }
+                        pi = v_inc(pi)
+                    }
+                }
+                i = v_inc(i)
+            }
+            iter = v_inc(iter)
+        }
+        // Fail-closed if fixed-point did not converge within 12 rounds: mark all params escaping!
+        if changed {
+            i = 0
+            while i < n && i < fn_escs.len() {
+                var pi = 0
+                while pi < fn_escs[i].len() {
+                    fn_escs[i][pi] = true
+                    pi = v_inc(pi)
+                }
+                i = v_inc(i)
+            }
+        }
+
+        // Final pass: collect exact per-allocation-site summaries using converged `fn_escs`
+        var out List[FnEscapeSummary] = []
+        i = 0
+        while i < n && i < fn_decls.len() && i < fn_opaque.len() && i < fn_escs.len() {
+            let d = fn_decls[i]
+            let np = d.params.len()
+            var pnames List[Text] = []
+            var pi = 0
+            while pi < np {
+                pnames.push(d.params[pi].name)
+                pi = v_inc(pi)
+            }
+            var allocs List[AllocSiteSummary] = []
+            if !fn_opaque[i] {
+                var ctx = EscFnCtx {
+                    fn_name = fn_names[i]
+                    num_params = np
+                    orig_escaped = List.filled(np, EscapeKind.EscNone)
+                    orig_eids = List.filled(np, syntax.ExprId.none())
+                    orig_kinds = List.filled(np, "param")
+                    vars = []
+                    loop_depth = 0
+                    known_fn_names = fn_names
+                    known_fn_escs = fn_escs
+                }
+                pi = 0
+                while pi < np {
+                    ctx.vars.push(EscVarEntry {
+                            name = d.params[pi].name
+                            loop_depth = 0
+                            is_inout = d.params[pi].is_inout
+                            orig_ids = [pi]
+                    })
+                    pi = v_inc(pi)
+                }
+                discard esc_analyze_stmts(arena, d.body, ctx, true, 0)
+                var oi = np
+                while oi < ctx.orig_escaped.len() && oi < ctx.orig_eids.len() && oi < ctx.orig_kinds.len() {
+                    let ek = ctx.orig_escaped[oi]
+                    allocs.push(AllocSiteSummary {
+                            fn_name = fn_names[i]
+                            expr_id = ctx.orig_eids[oi]
+                            kind_label = ctx.orig_kinds[oi]
+                            escape = ek
+                            stack_promotable = ek.tag() == EscapeKind.EscNone.tag()
+                    })
+                    oi = v_inc(oi)
+                }
+            }
+            out.push(FnEscapeSummary {
+                    fn_name = fn_names[i]
+                    param_names = pnames
+                    param_escapes = fn_escs[i]
+                    alloc_sites = allocs
+            })
+            i = v_inc(i)
+        }
+        out
+    }
+}

@@ -831,6 +831,10 @@ impl KbcFnBuf {
                 Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot_p, 0, MK_A0_VID), K_TY_PTR))
             }
             MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal => Ok((0, K_TY_I32))
+            MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew => {
+                Err("freestanding 32-bit MCU forbids dynamic dispatch / closure op: " ++ ins.op.name())
+            }
             MirOpKind.OpLocalAddr => Ok((kbc_map_v(loc_slots, ins.local_id.raw()), K_TY_PTR))
             MirOpKind.OpTrap => {
                 discard self.emit(K_OP_TRAP, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)

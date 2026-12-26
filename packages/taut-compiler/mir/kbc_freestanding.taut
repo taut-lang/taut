@@ -408,6 +408,7 @@ pure fn emit_freestanding_func(
     // Entry block `bb0`: allocate local pointer slots, value-copied POD local buffers,
     // and static `OP_STACK_SLOT` buffers for all POD allocations & SRET call sites!
     fb.switch_to(0)
+    discard mf.kbc_normalize_ffi_narrow_params(ptys, param_off, word_ty, fb, m2k, m2k_ty)?
     var loc_slots List[Int] = []
     var loc_pod_bufs List[Int] = []
     var loc_pod_slots List[Int] = []
@@ -561,7 +562,7 @@ pure fn emit_freestanding_func(
                 )?
                 if ins.dst.is_some() {
                     let dr = ins.dst.raw()
-                    if dr >= 0 && dr < len(m2k) {
+                    if dr >= 0 && dr < m2k.len() && dr < m2k_ty.len() && dr < m2k_mty.len() {
                         m2k[dr] = kvid
                         m2k_ty[dr] = res_kty
                         m2k_mty[dr] = KbcEmitter.inst_result_mty(m, ins, m2k_mty)
@@ -587,7 +588,7 @@ pure fn emit_freestanding_func(
                 )?
                 if ins.dst.is_some() {
                     let dr = ins.dst.raw()
-                    if dr >= 0 && dr < len(m2k) {
+                    if dr >= 0 && dr < m2k.len() && dr < m2k_ty.len() && dr < m2k_mty.len() {
                         m2k[dr] = kvid
                         m2k_ty[dr] = KbcEmitter.inst_result_kty(m, ins, m2k_ty)
                         m2k_mty[dr] = KbcEmitter.inst_result_mty(m, ins, m2k_mty)
@@ -828,6 +829,10 @@ pure fn emit_freestanding_inst(
         MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal => {
             // Verified POD-only (`rc == -1` stack/rodata objects) by `verify_mir_freestanding` -> 0-byte no-op!
             Ok(0)
+        }
+        MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+            | MirOpKind.OpClosureNew => {
+            Err("freestanding --no-runtime forbids dynamic dispatch / closure op: " ++ ins.op.name())
         }
         MirOpKind.OpCall => {
             let cidx = ins.imm_int

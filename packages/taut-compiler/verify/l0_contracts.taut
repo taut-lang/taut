@@ -316,7 +316,7 @@ pure fn is_definitely_reflexive_param_type(
                         | TyKind.TyText | TyKind.TyBytes => true
                     TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyUnknown | TyKind.TyList | TyKind.TyOption
                         | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn
-                        | TyKind.TyTuple | TyKind.TyError => false
+                        | TyKind.TyTuple | TyKind.TyError | TyKind.TyDyn => false
                 }
             }
             None => false
@@ -330,7 +330,7 @@ pure fn is_definitely_reflexive_param_type(
         }
         TyKind.TyEnum => st.is_repr_unit_enum(types)
         TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
-            | TyKind.TyRecord | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => false
+            | TyKind.TyRecord | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError | TyKind.TyDyn => false
     }
 }
 

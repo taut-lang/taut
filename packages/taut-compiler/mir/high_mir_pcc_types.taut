@@ -383,7 +383,7 @@ pure fn pcc_mir_type_to_lean(ty MirType) Option[Text] {
         MirTypeKind.MtRecord => Some(pcc_sanitize_ident(ty.name))
         MirTypeKind.MtList => Some("List Int")
         MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtEnum | MirTypeKind.MtText
-            | MirTypeKind.MtTuple | MirTypeKind.MtBytes => None
+            | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => None
     }
 }
 

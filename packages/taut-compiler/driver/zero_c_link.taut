@@ -304,7 +304,7 @@ impl ZeroCRuntimeLinker {
     /// Links user Kova `.o` + Pure-Taut Zero-C11 `zero_c.o` directly with ZERO C11 files
     /// and ZERO Rust runtime objects.
     pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[Bool, Text] {
-        let link_res = process.Process.spawn_capture("cc", [app_obj, zero_c_obj, "-o", out_bin])
+        let link_res = LinkRspHelper.spawn_cc_link("cc", [app_obj, zero_c_obj, "-o", out_bin], "", "")?
         if !link_res.is_ok() {
             return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
         }
@@ -337,7 +337,7 @@ impl ZeroCRuntimeLinker {
         CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
         cc_args.push("-o")
         cc_args.push(out_bin)
-        let link_res = process.Process.spawn_capture(cc_bin, cc_args)
+        let link_res = LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, "")?
         if !link_res.is_ok() {
             return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
         }

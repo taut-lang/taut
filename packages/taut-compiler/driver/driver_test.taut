@@ -16,7 +16,6 @@ import std.os.io
 import std.os.process
 import std.text
 import taut_compiler.loader
-import taut_compiler.lsp
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
@@ -2214,4 +2213,180 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
     }
 
     remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_def288_windows_and_16kb_link_rsp_response_file() {
+    // 1. Target detection (Windows vs POSIX)
+    assert LinkRspHelper.is_windows_target("x86_64-pc-windows-msvc")
+    assert LinkRspHelper.is_windows_target("aarch64-windows")
+    assert LinkRspHelper.is_windows_target("windows-msvc")
+    assert !LinkRspHelper.is_windows_target("aarch64-apple-darwin")
+    assert !LinkRspHelper.is_windows_target("x86_64-unknown-linux-gnu")
+    assert !LinkRspHelper.is_windows_target("")
+
+    // 2. Windows path & quote escaping in `@link.rsp`
+    assert LinkRspHelper.escape_rsp_arg("-O2") == "-O2"
+    assert LinkRspHelper.escape_rsp_arg("") == "\"\""
+    assert LinkRspHelper.escape_rsp_arg("C:\\Program Files\\My App\\cgu_0.o")
+    == "\"C:\\\\Program Files\\\\My App\\\\cgu_0.o\""
+    assert LinkRspHelper.escape_rsp_arg("C:\\dir with space\\")
+    == "\"C:\\\\dir with space\\\\\""
+    assert LinkRspHelper.escape_rsp_arg("-DMSG=\"hi there\"")
+    == "\"-DMSG=\\\"hi there\\\"\""
+    assert LinkRspHelper.escape_rsp_arg("a'b") == "\"a'b\""
+    assert LinkRspHelper.escape_rsp_arg("@nested.rsp") == "\"@nested.rsp\""
+
+    // 3. Threshold & non-regression rules:
+    //    - Short POSIX invocation -> MUST NOT use `.rsp`!
+    let short_args List[Text] = ["-o", "out_bin", "main.o", "-lm"]
+    assert !LinkRspHelper.should_use_link_rsp("", short_args)
+    assert !LinkRspHelper.should_use_link_rsp("x86_64-unknown-linux-gnu", short_args)
+    //    - Windows target ALWAYS uses `.rsp`, even for short arg lists!
+    assert LinkRspHelper.should_use_link_rsp("x86_64-pc-windows-msvc", short_args)
+    //    - Large multi-CGU invocation exceeding 16 KiB (`> 16384` bytes) switches to `.rsp` on ANY OS!
+    var large_args List[Text] = []
+    var i = 0
+    while i < 420 {
+        large_args.push("/tmp/build/multi_cgu_object_chunk_00000000_" ++ text.from_int(i) ++ ".o")
+        i = d_inc(i)
+    }
+    assert LinkRspHelper.link_args_byte_len(large_args) > LINK_RSP_THRESHOLD_BYTES
+    assert LinkRspHelper.should_use_link_rsp("", large_args)
+    assert LinkRspHelper.should_use_link_rsp("aarch64-apple-darwin", large_args)
+    let formatted = LinkRspHelper.format_rsp_contents(large_args)
+    assert formatted.contains("multi_cgu_object_chunk_00000000_419.o\n")
+
+    // 4. Live invocation with `> 16 KiB` args: verifies `@tautc_link.rsp` is created, passed, and UNCONDITIONALLY deleted!
+    let tmp = match make_unique_temp_dir("tautc_def288_rsp") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let rsp_file = loader.PathUtil.join(tmp, "tautc_link.rsp")
+    let out = match LinkRspHelper.spawn_cc_link("/usr/bin/true", large_args, "", tmp) {
+        Ok(o) => o
+        Err(e) => {
+            io.println("spawn_cc_link failed: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert out.exit_code == 0
+    assert !fs.is_file(rsp_file)
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_def286_live_lean4_enum_decidable_eq_and_or_pattern_e2e() {
+    let tmp = match make_unique_temp_dir("tautc_def286_lean") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let src_f = loader.PathUtil.join(tmp, "enum_or.taut")
+    let exp_dir = loader.PathUtil.join(tmp, "lean_out")
+    let src = "pub enum Op {\n"
+        ++ "    Add\n"
+        ++ "    Sub\n"
+        ++ "    Mul\n"
+        ++ "    Div\n"
+        ++ "}\n"
+        ++ "impl Op {\n"
+        ++ "    pub pure fn is_additive(self) Bool\n"
+        ++ "        ensures result == (self.match(Op.Add | Op.Sub))\n"
+        ++ "    {\n"
+        ++ "        match self {\n"
+        ++ "            Op.Add | Op.Sub => true\n"
+        ++ "            Op.Mul | Op.Div => false\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn op_prec(op Op) Int\n"
+        ++ "    ensures result >= 1 && result <= 2\n"
+        ++ "{\n"
+        ++ "    match op {\n"
+        ++ "        Op.Add | Op.Sub => 1\n"
+        ++ "        Op.Mul | Op.Div => 2\n"
+        ++ "    }\n"
+        ++ "}\n"
+    assert fs.write(src_f, src).is_ok()
+    var eopts = CompileOptions.default()
+    eopts.export_lean4_dir = exp_dir
+    eopts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.check_and_export_lean4(src_f, eopts) {
+        Ok(_) => {
+            // 1. Live official Lean 4 (`lean`) MUST pass with `0 sorry` and `0` custom axioms!
+            let vp_l = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverLean4)
+            if !vp_l.ok {
+                io.println("DEF-286 live lean4 failed: " ++ vp_l.detail)
+            }
+            assert vp_l.ok
+            assert vp_l.axioms_clean
+            let defs = match fs.read(loader.PathUtil.join(exp_dir, "TautSpecDefs.lean")) { Ok(s) => s, Err(_) => "" }
+            assert defs.contains("deriving Repr, DecidableEq")
+            assert defs.contains("| Op.Add | Op.Sub =>")
+        }
+        Err(e) => {
+            io.println("DEF-286 check_and_export_lean4 failed: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_d84_full_pipeline_hir_escape_hints_dyn_and_closures_e2e() {
+    let src = "pub trait Scorer { fn score(self, x Int) Int }\n"
+        ++ "pub record Linear { pub m Int }\n"
+        ++ "impl Scorer for Linear { pub fn score(self, x Int) Int { wrapping { self.m * x } } }\n"
+        ++ "pub record Pair { pub a Int, pub b Int }\n"
+        ++ "pub fn sum_pair(p Pair) Int { wrapping { p.a + p.b } }\n"
+        ++ "pub fn make_offset(k Int) fn(Int) Int { |x Int| wrapping { x + k } }\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let p = Pair { a = 4, b = 6 }\n"
+        ++ "    let s1 = sum_pair(p)\n"
+        ++ "    let s2 = (Linear { m = 3 }.as(dyn Scorer)).score(5)\n"
+        ++ "    let f = make_offset(7)\n"
+        ++ "    let s3 = f(10)\n"
+        ++ "    wrapping { s1 + s2 + s3 }\n"
+        ++ "}\n"
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, false)
+    assert rep.ok
+    // Verify escape hints flow from `VerifiedHir` -> `MirLowerConfig` -> `MirModule`!
+    let cfg = CompilerPipeline.build_mir_lower_config(rep.hir, 64)
+    assert cfg.fn_escape_hints.len() >= 2
+    let m = match CompilerPipeline.lower_parsed_with_hir("d84_full_e2e", parsed, rep.hir, 64) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("d84 full lower failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let main_i = m.find_func("main")
+    assert main_i >= 0
+    let promo_rep = m.analyze_escape_promotion_report(m.funcs[main_i])
+    // Pair `p` passed to non-escaping `sum_pair` and non-escaping `dyn Scorer` fat pointer MUST promote!
+    var promoted_cnt = 0
+    var pi = 0
+    while pi < promo_rep.len() {
+        if promo_rep[pi].promoted { promoted_cnt = d_inc(promoted_cnt) }
+        pi = d_inc(pi)
+    }
+    assert promoted_cnt >= 2
 }

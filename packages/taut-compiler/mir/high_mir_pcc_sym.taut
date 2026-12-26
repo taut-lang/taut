@@ -543,7 +543,9 @@ impl HighMirPccExporter {
                             | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
                             | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
                             | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
-                            | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => " = "
+                            | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
+                            | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack
+                            | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew => " = "
                     }
                     let ps = "(" ++ a ++ prop_op ++ b ++ ")"
                     env.set_val(ins.dst, "(decide " ++ ps ++ ")", ps, true)
@@ -702,7 +704,9 @@ impl HighMirPccExporter {
                     | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTextSlice
                     | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
                     | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
-                    | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr => {
+                    | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpFnAddr
+                    | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                    | MirOpKind.OpClosureNew => {
                     return Err(PccExportError {
                             fn_name = f.name
                             vc = VcOrigin.make(

@@ -63,7 +63,12 @@ impl AstLowerer {
                 if s.expr.is_some() {
                     let raw_v = self.lower_expr(s.expr, mir_inc(depth))?
                     let fn_ret_ty = self.cur_fn.ret_ty
-                    let v = self.coerce_mir_int(raw_v, fn_ret_ty)
+                    let v = if fn_ret_ty.kind.tag() == MirTypeKind.MtDyn.tag()
+                        && self.val_type(raw_v).kind.tag() != MirTypeKind.MtDyn.tag() {
+                        self.lower_dyn_pack(raw_v, self.val_type(raw_v), fn_ret_ty.name)?
+                    } else {
+                        self.coerce_mir_int(raw_v, fn_ret_ty)
+                    }
                     self.record_inst_origin(v, s.id, s.span)
                     self.record_var_binding(v, "result", SrcVarRole.SvResult, s.span.line)
                     self.emit_term(MirTerm.ret(v))
@@ -88,7 +93,7 @@ impl AstLowerer {
                 if len(self.loops) == 0 {
                     return Err("`break` outside loop")
                 }
-                let target = self.loops[len(self.loops) - 1].break_bb
+                let target = self.loops[self.loops.len() - 1].break_bb
                 self.emit_term(MirTerm.jump(target, []))
                 Ok(MirValId.none())
             }
@@ -96,7 +101,7 @@ impl AstLowerer {
                 if len(self.loops) == 0 {
                     return Err("`continue` outside loop")
                 }
-                let target = self.loops[len(self.loops) - 1].continue_bb
+                let target = self.loops[self.loops.len() - 1].continue_bb
                 self.emit_term(MirTerm.jump(target, []))
                 Ok(MirValId.none())
             }
@@ -195,7 +200,14 @@ impl AstLowerer {
                 }
             }
         }
-        let store_rhs = if s.ty.is_some() && ty.kind.is_int() { self.coerce_mir_int(rhs, ty) } else { rhs }
+        let store_rhs = if s.ty.is_some() && ty.kind.is_int() {
+            self.coerce_mir_int(rhs, ty)
+        } else if s.ty.is_some() && ty.kind.tag() == MirTypeKind.MtDyn.tag()
+            && self.val_type(rhs).kind.tag() != MirTypeKind.MtDyn.tag() {
+            self.lower_dyn_pack(rhs, self.val_type(rhs), ty.name)?
+        } else {
+            rhs
+        }
         let lid = self.bind_local(s.name, ty, is_mut)
         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ty)
         st.local_id = lid

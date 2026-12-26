@@ -193,6 +193,7 @@ impl KbcEmitter {
         if is_c_main && has_os && len(mf.params) == 0 {
             fb.emit_main_cli_args_store(os_rt)
         }
+        discard mf.kbc_normalize_ffi_narrow_params(ptys, 0, K_TY_I64, fb, m2k, m2k_ty)?
         var loc_slots List[Int] = []
         var li = 0
         while li < len(mf.locals) {
@@ -221,47 +222,8 @@ impl KbcEmitter {
             li = mir_inc(li)
         }
 
-        // Pre-allocate static `OP_STACK_SLOT` buffers in `bb0` for non-escaping scalar-only POD records/enums
-        let stack_promo = m.analyze_hosted_stack_promotable(mf)
-        var stack_slots = List.filled(m2k_len, -1)
-        var sbi = 0
-        while sbi < len(mf.blocks) {
-            let sblk = mf.blocks[sbi]
-            var sii = 0
-            while sii < len(sblk.insts) {
-                let sins = sblk.insts[sii]
-                if sins.dst.is_some() {
-                    let sdr = sins.dst.raw()
-                    if sdr >= 0 && sdr < len(stack_promo) && sdr < len(stack_slots) && stack_promo[sdr] {
-                        if sins.op.tag() == MirOpKind.OpAllocRecord.tag() {
-                            let nf = len(sins.args)
-                            let alloc_slots = if nf > 0 { nf } else { 1 }
-                            stack_slots[sdr] = fb.emit(
-                                K_OP_STACK_SLOT,
-                                K_FLAG_NOESCAPE,
-                                K_TY_PTR,
-                                0,
-                                32 + alloc_slots * 8,
-                                8,
-                                MK_RAW
-                            )
-                        } else if sins.op.tag() == MirOpKind.OpEnumNew.tag() && len(sins.args) > 0 {
-                            stack_slots[sdr] = fb.emit(
-                                K_OP_STACK_SLOT,
-                                K_FLAG_NOESCAPE,
-                                K_TY_PTR,
-                                0,
-                                32 + len(sins.args) * 8,
-                                8,
-                                MK_RAW
-                            )
-                        }
-                    }
-                }
-                sii = mir_inc(sii)
-            }
-            sbi = mir_inc(sbi)
-        }
+        // Pre-allocate static `OP_STACK_SLOT` buffers in `bb0` for non-escaping POD/dyn/closure sites
+        let stack_slots = d84_prealloc_all_stack_slots(m, mf, m2k_len, fb)
 
         bi = 0
         while bi < len(mf.blocks) {
@@ -369,7 +331,9 @@ impl KbcEmitter {
             MirOpKind.OpConstStr | MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew
                 | MirOpKind.OpListFilled | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt
                 | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr
-                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => K_TY_PTR
+                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
+                | MirOpKind.OpFnAddr | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew => K_TY_PTR
             MirOpKind.OpEnumTag | MirOpKind.OpListLen | MirOpKind.OpBytesLen
                 | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
                 | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits => K_TY_I64
@@ -391,7 +355,8 @@ impl KbcEmitter {
                 | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf
                 | MirOpKind.OpNegOvf | MirOpKind.OpListPush | MirOpKind.OpListGet | MirOpKind.OpListSet
                 | MirOpKind.OpBytesPush | MirOpKind.OpBytesGet | MirOpKind.OpListPop | MirOpKind.OpBytesSet
-                | MirOpKind.OpTrap | MirOpKind.OpTbPushStr | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked => {
+                | MirOpKind.OpTrap | MirOpKind.OpTbPushStr | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
+                | MirOpKind.OpCallIndirect => {
                 let k = kbc_type_of_mir(ins.ty)
                 if k == K_TY_VOID { K_TY_I64 } else { k }
             }
@@ -1424,13 +1389,17 @@ impl KbcEmitter {
                     MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
                         | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
                         | MirTypeKind.MtUInt64 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtText
-                        | MirTypeKind.MtPtr | MirTypeKind.MtEnum => {
+                        | MirTypeKind.MtPtr | MirTypeKind.MtEnum | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
                         return Err("KBC emit fail-closed: OpCowEnsureUnique on non-CoW type `" ++ ins.ty.name ++ "`")
                     }
                 }
                 let u64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, uniq_p, 0, MK_A0_VID)
                 discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot_p, u64, MK_A0_A1_VID)
                 uniq_p
+            }
+            MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew => {
+                kbc_emit_d84_inst(m, ins, rt, kty, a0, a0_ty, a0_mty, m2k, m2k_ty, m2k_mty, stack_slots, fb)?
             }
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc => 0
         }

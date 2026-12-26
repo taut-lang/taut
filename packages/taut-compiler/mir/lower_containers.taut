@@ -449,24 +449,6 @@ impl AstLowerer {
         Ok(pv)
     }
 
-    /// Lowers free-function `len(xs)` for `List`, `Bytes`, and `Text`.
-    pure fn lower_len_builtin(inout self, av MirValId) MirValId {
-        let aty = self.val_type(av)
-        let op = match aty.kind {
-            MirTypeKind.MtBytes => MirOpKind.OpBytesLen
-            MirTypeKind.MtText => MirOpKind.OpTextLen
-            MirTypeKind.MtList | MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
-                | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
-                | MirTypeKind.MtUInt64 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
-                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple => MirOpKind.OpListLen
-        }
-        let dst = self.fresh_val(MirType.int64())
-        var ins = MirInst.make(dst, op, MirType.int64())
-        ins.a0 = av
-        self.emit_inst(ins)
-        dst
-    }
-
     /// Handles built-in static constructors (`List.new`, `Bytes.new`, `@distinct T.from`/`try_from`, `@ffi.repr E.from_tag`).
     /// Returns `Ok(MirValId.none())` when the static call is not a built-in so regular dispatch proceeds.
     pure fn try_lower_builtin_static(

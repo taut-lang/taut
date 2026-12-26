@@ -131,7 +131,7 @@ impl MirType {
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => true
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
         }
     }
 }
@@ -144,7 +144,15 @@ impl MirDataBlob {
 
     /// Creates a read-only static byte blob placed in a custom ELF section (e.g. `".rodata.romfs"`).
     pure fn rodata_in_section(name Text, bytes Bytes, align Int, section_name Text) MirDataBlob {
-        MirDataBlob { name = name, kind = MirDataKind.DkRodata, align = align, bytes = bytes, bss_size = 0, section_name = section_name }
+        MirDataBlob {
+            name = name
+            kind = MirDataKind.DkRodata
+            align = align
+            bytes = bytes
+            bss_size = 0
+            section_name = section_name
+            relocs = []
+        }
     }
 
     /// Creates a NUL-terminated `.rodata` C string blob (`c"..."`) with optional custom section placement.
@@ -158,14 +166,30 @@ impl MirDataBlob {
 
     /// Creates an initialized writable `.data` static blob with optional custom section placement.
     pub pure fn mut_data(name Text, bytes Bytes, align Int, section_name Text) MirDataBlob {
-        MirDataBlob { name = name, kind = MirDataKind.DkData, align = align, bytes = bytes, bss_size = 0, section_name = section_name }
+        MirDataBlob {
+            name = name
+            kind = MirDataKind.DkData
+            align = align
+            bytes = bytes
+            bss_size = 0
+            section_name = section_name
+            relocs = []
+        }
     }
 
     /// Creates a zero-initialized `.bss` (`SHT_NOBITS`) static reservation with optional custom section placement.
     pub pure fn bss(name Text, bss_size Int, align Int, section_name Text) MirDataBlob
         ensures result.bss_size == bss_size && result.align == align
     {
-        MirDataBlob { name = name, kind = MirDataKind.DkBss, align = align, bytes = Bytes.with_capacity(0), bss_size = bss_size, section_name = section_name }
+        MirDataBlob {
+            name = name
+            kind = MirDataKind.DkBss
+            align = align
+            bytes = Bytes.with_capacity(0)
+            bss_size = bss_size
+            section_name = section_name
+            relocs = []
+        }
     }
 }
 
@@ -375,7 +399,7 @@ impl MirModule {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText
-                | MirTypeKind.MtList | MirTypeKind.MtBytes => 4
+                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 4
         }
     }
 
@@ -383,7 +407,8 @@ impl MirModule {
     pure fn pod_field_kty_32(self, ty MirType, slot_idx Int) Int {
         if ty.kind.tag() == MirTypeKind.MtRecord.tag() {
             let ridx = self.find_record(ty.name)
-            if ridx >= 0 && ridx < len(self.records) && slot_idx >= 0 && slot_idx < len(self.records[ridx].field_tys) {
+            if ridx >= 0 && ridx < self.records.len() && slot_idx >= 0
+                && slot_idx < self.records[ridx].field_tys.len() {
                 let kt = kbc_type_of_mir(self.records[ridx].field_tys[slot_idx])
                 if kt == K_TY_PTR || kt == K_TY_I64 {
                     return kt
@@ -514,7 +539,7 @@ pure fn kbc_append_hosted_blobs_and_trailers(
             oi = mir_inc(oi)
         }
     }
-    discard kbc_append_ext_meta_trailer(kbc, total_nf, total_blobs)?
+    discard kbc_append_ext_meta_trailer_with_relocs(kbc, m, total_nf, total_blobs)?
     if has_wave7 {
         let user_nf = len(m.funcs)
         var fn_secs List[Text] = []

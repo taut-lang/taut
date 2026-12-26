@@ -639,6 +639,7 @@ impl CompilerPipeline {
                     None => mir.MirType.unit()
                 }
             }
+            taut_verify_pure.TyKind.TyDyn => mir.MirType.dyn_ty(t.name)
             taut_verify_pure.TyKind.TyUnknown | taut_verify_pure.TyKind.TyUnit | taut_verify_pure.TyKind.TyFn
                 | taut_verify_pure.TyKind.TyTuple | taut_verify_pure.TyKind.TyError => mir.MirType.unit()
         }
@@ -739,27 +740,8 @@ impl CompilerPipeline {
             embed_blobs = []
             prune_roots = []
             extern_fn_names = []
+            fn_escape_hints = d84_build_mir_escape_hints(hir)
         }
-    }
-
-    /// Lowers a parsed program with typed `VerifiedHir` hints + `D-82` frame & effect metadata into SSA MIR.
-    pub pure fn lower_parsed_with_hir(
-        mod_name Text,
-        parsed syntax.ParseOutput,
-        hir taut_verify_pure.VerifiedHir,
-        ptr_bits Int
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, [], [])
-    }
-
-    pure fn lower_parsed_with_hir_and_embeds(
-        mod_name Text,
-        parsed syntax.ParseOutput,
-        hir taut_verify_pure.VerifiedHir,
-        ptr_bits Int,
-        embeds List[mir.MirEmbedBlob]
-    ) Result[mir.MirModule, Text] {
-        CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])
     }
 
     pure fn lower_parsed_with_hir_full(

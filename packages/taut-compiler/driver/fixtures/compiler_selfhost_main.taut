@@ -67,6 +67,8 @@ import "../../mir/lower_expr.taut"
 import "../../mir/lower_algebraic.taut"
 import "../../mir/lower_match.taut"
 import "../../mir/lower_stmt.taut"
+import "../../mir/d84_dyn_closure.taut"
+import "../../mir/d84_escape_promo.taut"
 import "../../verify/types.taut"
 import "../../verify/file_attrs.taut"
 import "../../verify/dep_elab_types.taut"
@@ -82,6 +84,7 @@ import "../../verify/overload_variadic.taut"
 import "../../verify/frame_types.taut"
 import "../../verify/frame.taut"
 import "../../verify/lean_export.taut"
+import "../../verify/lean_enum_export.taut"
 import "../../verify/lean_cert_synth.taut"
 import "../../verify/lean_compositional.taut"
 import "../../verify/lean_container_view.taut"
@@ -152,6 +155,9 @@ import "../../verify/borrow_view_flow.taut"
 import "../../verify/dep_p3_types.taut"
 import "../../verify/dep_p3_nat_bridge.taut"
 import "../../verify/dep_p3_elab.taut"
+import "../../verify/d84_dyn_trait.taut"
+import "../../verify/d84_escape.taut"
+import "../../verify/d84_closures.taut"
 import "../../loader/types.taut"
 import "../../loader/toml.taut"
 import "../../loader/topo.taut"
@@ -400,6 +406,7 @@ pub fn main() Int {
                 TyKind.TyFloat32 => MirType.float32()
                 TyKind.TyText => MirType.text_ty()
                 TyKind.TyBytes => MirType.bytes_ty()
+                TyKind.TyDyn => MirType.dyn_ty(st.name)
                 TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
                     | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
                     | TyKind.TyError => MirType.unit()
@@ -468,6 +475,13 @@ pub fn main() Int {
         }
         cbi = mir_inc(cbi)
     }
+    let esc_sums = EscapeAnalyzer.analyze_program(parsed.arena, parsed.program)
+    var m_escs List[MirFnEscapeHint] = []
+    var esi = 0
+    while esi < esc_sums.len() {
+        m_escs.push(MirFnEscapeHint { fn_name = esc_sums[esi].fn_name, param_escapes = esc_sums[esi].param_escapes })
+        esi = mir_inc(esi)
+    }
     let m_cfg = MirLowerConfig {
         ptr_bits = 64
         has_hir = true
@@ -478,6 +492,7 @@ pub fn main() Int {
         embed_blobs = []
         prune_roots = []
         extern_fn_names = []
+        fn_escape_hints = m_escs
     }
     var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm

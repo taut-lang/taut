@@ -273,9 +273,8 @@ impl L0Verifier {
                             }
                         }
                         let mres = self.verify_ensures_on_match(arena, ecid, env, re, types, v_inc(depth))
-                        if mres.status.tag() != ClauseStatus.Unsupported.tag() {
-                            return mres
-                        }
+                        if mres.status.tag() != ClauseStatus.Unsupported.tag() { return mres }
+                        match verify_unit_enum_match_ensures(arena, ecid, re, types) { Some(ur) => { return ur }, None => {} }
                     }
                 }
                 None => {}

@@ -1,0 +1,779 @@
+// packages/taut-compiler/verify/d84_dyn_trait.taut
+// D-84: `dyn Trait` Object-Safety Verifier, Trait-Impl Dispatch & Coercion Checker.
+// Fail-closed (`E0501` / `E0206` / `E0202`) on:
+//   1. Unknown trait in `dyn Trait`
+//   2. Generic methods on a trait used as `dyn Trait`
+//   3. Associated static methods without a `self` receiver
+//   4. By-value `Self` in non-receiver parameter or return position
+//   5. Coercing a concrete type `T` to `dyn Trait` without a complete `impl Trait for T`
+
+import std.text
+import taut_compiler.syntax
+
+pub record DynMethodSlot {
+    pub name             Text
+    pub min_param_count  Int
+    pub param_count      Int
+    pub has_default_body Bool
+    pub param_tys        List[Text]
+    pub ret_ty           Text
+}
+
+pub record DynTraitInfo {
+    pub name           Text
+    pub is_object_safe Bool
+    pub reject_reason  Text
+    pub methods        List[DynMethodSlot]
+}
+
+pub record DynVtableEntry {
+    pub trait_name     Text
+    pub concrete_type  Text
+    pub method_targets List[Text]
+}
+
+pub record DynCoercionSite {
+    pub expr_id       syntax.ExprId
+    pub concrete_type Text
+    pub trait_name    Text
+    pub non_escaping  Bool
+}
+
+pub record DynSummary {
+    pub traits    List[DynTraitInfo]
+    pub vtables   List[DynVtableEntry]
+    pub coercions List[DynCoercionSite]
+}
+
+impl DynSummary {
+    pub pure fn empty() DynSummary {
+        DynSummary { traits = [], vtables = [], coercions = [] }
+    }
+
+    pub pure fn find_trait(self, name Text) Option[DynTraitInfo] {
+        var i = 0
+        while i < self.traits.len() {
+            if self.traits[i].name == name {
+                return Some(self.traits[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) Option[DynVtableEntry] {
+        var i = 0
+        while i < self.vtables.len() {
+            if self.vtables[i].trait_name == trait_name && self.vtables[i].concrete_type == concrete_type {
+                return Some(self.vtables[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+pub record DynTraitChecker {}
+
+/// Recursively checks whether a `TypeId` references `Self` (by-value `Self` breaks object safety).
+pure fn type_id_mentions_self(arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
+    if depth > 16 || !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return false
+    }
+    let tn = arena.types[idx]
+    if tn.name == "Self" {
+        return true
+    }
+    if tn.ret_ty.is_some() && type_id_mentions_self(arena, tn.ret_ty, v_inc(depth)) {
+        return true
+    }
+    var i = 0
+    while i < tn.args.len() {
+        if type_id_mentions_self(arena, tn.args[i], v_inc(depth)) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Checks if a single `DkTrait` declaration satisfies the 4-part `D-84` object-safety rules.
+pure fn evaluate_trait_object_safety(arena syntax.AstArena, d syntax.DeclNode) DynTraitInfo {
+    var slots List[DynMethodSlot] = []
+    var obj_safe = true
+    var reason = ""
+    if d.type_params.len() > 0 || d.generic_params.len() > 0 {
+        obj_safe = false
+        reason = "generic trait `" ++ d.name ++ "` cannot be erased behind `dyn`"
+    }
+    var mi = 0
+    while mi < d.methods.len() {
+        match arena_get_decl(arena, d.methods[mi]) {
+            Some(md) => {
+                if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof
+                    && !attrs_has(md.attrs, "verify.law") {
+                    if obj_safe && (md.type_params.len() > 0 || md.generic_params.len() > 0) {
+                        obj_safe = false
+                        reason = "method `" ++ md.name ++ "` has generic type parameters (cannot build fixed vtable slot)"
+                    }
+                    if obj_safe && (md.params.len() == 0 || md.params[0].name != "self") {
+                        obj_safe = false
+                        reason = "method `" ++ md.name ++ "` has no `self` receiver (associated static functions are not object-safe)"
+                    }
+                    if obj_safe && type_id_mentions_self(arena, md.ret_ty, 0) {
+                        obj_safe = false
+                        reason = "method `" ++ md.name ++ "` returns by-value `Self` (size is erased behind `dyn`)"
+                    }
+                    var ptys List[Text] = []
+                    var req_params = 0
+                    var pi = 1
+                    while pi < md.params.len() {
+                        let p = md.params[pi]
+                        if obj_safe && type_id_mentions_self(arena, p.ty, 0) {
+                            obj_safe = false
+                            reason = "method `" ++ md.name ++ "` takes by-value `Self` in parameter `" ++ p.name ++ "`"
+                        }
+                        if !p.has_def {
+                            req_params = v_inc(req_params)
+                        }
+                        ptys.push(frame_ast_type_head(arena, p.ty))
+                        pi = v_inc(pi)
+                    }
+                    let rty = if md.ret_ty.is_some() { frame_ast_type_head(arena, md.ret_ty) } else { "Unit" }
+                    slots.push(DynMethodSlot {
+                            name = md.name
+                            min_param_count = req_params
+                            param_count = if md.params.len() > 0 { v_dec(md.params.len()) } else { 0 }
+                            has_default_body = md.body.len() > 0
+                            param_tys = ptys
+                            ret_ty = rty
+                    })
+                }
+            }
+            None => {}
+        }
+        mi = v_inc(mi)
+    }
+    DynTraitInfo {
+        name = d.name
+        is_object_safe = obj_safe
+        reject_reason = reason
+        methods = slots
+    }
+}
+
+/// Checks if a `TypeNode` is `TyDyn` and validates object safety against `traits`.
+pure fn check_dyn_type_id(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    traits List[DynTraitInfo],
+    inout diags List[Diag],
+    depth Int
+) {
+    if depth > 16 || !tid.is_some() {
+        return
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyDyn.tag() {
+        var found = false
+        var ti = 0
+        while ti < traits.len() {
+            if traits[ti].name == tn.name {
+                found = true
+                if !traits[ti].is_object_safe {
+                    diags.push(Diag.new(
+                            DiagCode.E0501,
+                            "trait `" ++ tn.name ++ "` is not object-safe for `dyn " ++ tn.name ++ "`: " ++ traits[ti].reject_reason,
+                            "remove generic methods, static methods, and non-receiver `Self` types to use `dyn " ++ tn.name ++ "`",
+                            tn.span
+                    ))
+                }
+                break
+            }
+            ti = v_inc(ti)
+        }
+        if !found {
+            diags.push(Diag.new(
+                    DiagCode.E0501,
+                    "unknown trait `" ++ tn.name ++ "` in `dyn " ++ tn.name ++ "`",
+                    "declare `trait " ++ tn.name ++ "` before using `dyn " ++ tn.name ++ "`",
+                    tn.span
+            ))
+        }
+    }
+    var ai = 0
+    while ai < tn.args.len() {
+        check_dyn_type_id(arena, tn.args[ai], traits, diags, v_inc(depth))
+        ai = v_inc(ai)
+    }
+    if tn.ret_ty.is_some() {
+        check_dyn_type_id(arena, tn.ret_ty, traits, diags, v_inc(depth))
+    }
+}
+
+/// Resolves concrete `impl Trait for ConcreteType` vtables (supporting `D-76` inherent method aggregation).
+pure fn build_dyn_vtables(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    traits List[DynTraitInfo],
+    types TypeTable,
+    inout diags List[Diag]
+) List[DynVtableEntry] {
+    var out List[DynVtableEntry] = []
+    var di = 0
+    while di < prog.decls.len() {
+        match arena_get_decl(arena, prog.decls[di]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && !d.target_name.is_empty() {
+                    let tname = d.target_name
+                    let cname = d.name
+                    var ti = 0
+                    while ti < traits.len() {
+                        if traits[ti].name == tname && traits[ti].is_object_safe {
+                            let tinfo = traits[ti]
+                            var targets List[Text] = []
+                            var all_ok = true
+                            var smi = 0
+                            while smi < tinfo.methods.len() {
+                                let slot = tinfo.methods[smi]
+                                var found_target = ""
+                                // 1. Explicit method inside `impl Trait for ConcreteType`
+                                var mi = 0
+                                while mi < d.methods.len() {
+                                    match arena_get_decl(arena, d.methods[mi]) {
+                                        Some(md) => {
+                                            if md.name == slot.name {
+                                                let mc = if md.params.len() > 0 { v_dec(md.params.len()) } else { 0 }
+                                                if mc != slot.param_count {
+                                                    diags.push(Diag.new(
+                                                            DiagCode.E0501,
+                                                            "impl `" ++ tname ++ "` for `" ++ cname ++ "` method `" ++ slot.name ++ "` arity mismatch",
+                                                            "match the trait method parameter count",
+                                                            md.span
+                                                    ))
+                                                    all_ok = false
+                                                } else {
+                                                    found_target = cname ++ "." ++ slot.name
+                                                }
+                                                break
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    mi = v_inc(mi)
+                                }
+                                // 2. D-76 same-package inherent method aggregation fallback
+                                // 3. Trait default body fallback
+                                if found_target.is_empty() && all_ok && slot.has_default_body {
+                                    found_target = tname ++ "." ++ slot.name
+                                }
+                                if found_target.is_empty() && all_ok {
+                                    match types.find_method(cname, slot.name) {
+                                        Some(imi) => {
+                                            let imc = if imi.param_names.len() > 0 { v_dec(imi.param_names.len()) } else { 0 }
+                                            if imi.has_self && imc == slot.param_count {
+                                                found_target = cname ++ "." ++ slot.name
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                // 3. Trait default body fallback
+                                if found_target.is_empty() && all_ok && slot.has_default_body {
+                                    found_target = tname ++ "." ++ slot.name
+                                }
+                                if found_target.is_empty() && all_ok {
+                                    diags.push(Diag.new(
+                                            DiagCode.E0501,
+                                            "impl `" ++ tname ++ "` for `" ++ cname ++ "` is missing required method `" ++ slot.name ++ "`",
+                                            "implement `" ++ slot.name ++ "` in `impl " ++ tname ++ " for " ++ cname ++ "` or inherent `impl " ++ cname ++ "`",
+                                            d.span
+                                    ))
+                                    all_ok = false
+                                }
+                                targets.push(found_target)
+                                smi = v_inc(smi)
+                            }
+                            if all_ok {
+                                out.push(DynVtableEntry {
+                                        trait_name = tname
+                                        concrete_type = cname
+                                        method_targets = targets
+                                })
+                            }
+                            break
+                        }
+                        ti = v_inc(ti)
+                    }
+                }
+            }
+            None => {}
+        }
+        di = v_inc(di)
+    }
+    out
+}
+
+pure fn check_dyn_stmts_and_exprs(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    traits List[DynTraitInfo],
+    vtables List[DynVtableEntry],
+    hir VerifiedHir,
+    esc_opt Option[FnEscapeSummary],
+    inout coercions List[DynCoercionSite],
+    inout diags List[Diag],
+    depth Int
+) {
+    if depth > 32 {
+        return
+    }
+    var i = 0
+    while i < stmts.len() {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if st.ty.is_some() {
+                    check_dyn_type_id(arena, st.ty, traits, diags, 0)
+                    // Implicit coercion check: `let d dyn Trait = concrete_expr`
+                    if st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) && st.expr.is_some() {
+                        let tidx = st.ty.raw() - 1
+                        if tidx >= 0 && tidx < arena.types.len()
+                            && arena.types[tidx].kind.tag() == syntax.TypeKind.TyDyn.tag() {
+                            check_dyn_coercion_target(
+                                arena.types[tidx].name, st.expr, st.span, traits, vtables, hir, esc_opt, coercions, diags
+                            )
+                        }
+                    }
+                }
+                if st.lhs.is_some() {
+                    check_dyn_expr(arena, st.lhs, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth))
+                }
+                if st.expr.is_some() {
+                    check_dyn_expr(arena, st.expr, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth))
+                }
+                if st.body.len() > 0 {
+                    check_dyn_stmts_and_exprs(
+                        arena, st.body, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth)
+                    )
+                }
+                if st.else_body.len() > 0 {
+                    check_dyn_stmts_and_exprs(
+                        arena, st.else_body, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth)
+                    )
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn check_dyn_coercion_target(
+    tname Text,
+    src_eid syntax.ExprId,
+    sp syntax.Span,
+    traits List[DynTraitInfo],
+    vtables List[DynVtableEntry],
+    hir VerifiedHir,
+    esc_opt Option[FnEscapeSummary],
+    inout coercions List[DynCoercionSite],
+    inout diags List[Diag]
+) {
+    let src_tid = hir.expr_ty(src_eid)
+    let src_ty = hir.types.get(src_tid)
+    let cname = strip_generic_inst_args(src_ty.name)
+    if !cname.is_empty() && cname != "Any" && src_ty.kind.tag() != TyKind.TyDyn.tag()
+        && src_ty.kind.tag() != TyKind.TyError.tag() {
+        var trait_safe = false
+        var ti = 0
+        while ti < traits.len() {
+            if traits[ti].name == tname && traits[ti].is_object_safe {
+                trait_safe = true
+                break
+            }
+            ti = v_inc(ti)
+        }
+        if trait_safe {
+            var has_vt = false
+            var vi = 0
+            while vi < vtables.len() {
+                if vtables[vi].trait_name == tname && vtables[vi].concrete_type == cname {
+                    has_vt = true
+                    break
+                }
+                vi = v_inc(vi)
+            }
+            if !has_vt {
+                diags.push(Diag.new(
+                        DiagCode.E0501,
+                        "type `" ++ cname ++ "` does not implement trait `" ++ tname ++ "` for `dyn " ++ tname ++ "` coercion",
+                        "add `impl " ++ tname ++ " for " ++ cname ++ " { ... }`",
+                        sp
+                ))
+            } else {
+                let non_esc = match esc_opt {
+                    Some(es) => match es.find_alloc(src_eid) {
+                        Some(site) => site.stack_promotable
+                        None => false
+                    }
+                    None => false
+                }
+                coercions.push(DynCoercionSite {
+                        expr_id = src_eid
+                        concrete_type = cname
+                        trait_name = tname
+                        non_escaping = non_esc
+                })
+            }
+        }
+    }
+}
+
+pure fn check_dyn_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    traits List[DynTraitInfo],
+    vtables List[DynVtableEntry],
+    hir VerifiedHir,
+    esc_opt Option[FnEscapeSummary],
+    inout coercions List[DynCoercionSite],
+    inout diags List[Diag],
+    depth Int
+) {
+    if depth > 32 || !eid.is_some() {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    if en.ty.is_some() {
+        check_dyn_type_id(arena, en.ty, traits, diags, 0)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some() {
+        let tidx = en.ty.raw() - 1
+        if tidx >= 0 && tidx < arena.types.len() && arena.types[tidx].kind.tag() == syntax.TypeKind.TyDyn.tag() {
+            let tname = arena.types[tidx].name
+            let src_tid = hir.expr_ty(en.lhs)
+            let src_ty = hir.types.get(src_tid)
+            let cname = strip_generic_inst_args(src_ty.name)
+            // Verify concrete type implements `tname` whenever concrete type is known
+            if !cname.is_empty() && cname != "Any" && src_ty.kind.tag() != TyKind.TyDyn.tag()
+                && src_ty.kind.tag() != TyKind.TyError.tag() {
+                var trait_safe = false
+                var ti = 0
+                while ti < traits.len() {
+                    if traits[ti].name == tname && traits[ti].is_object_safe {
+                        trait_safe = true
+                        break
+                    }
+                    ti = v_inc(ti)
+                }
+                if trait_safe {
+                    var has_vt = false
+                    var vi = 0
+                    while vi < vtables.len() {
+                        if vtables[vi].trait_name == tname && vtables[vi].concrete_type == cname {
+                            has_vt = true
+                            break
+                        }
+                        vi = v_inc(vi)
+                    }
+                    if !has_vt {
+                        diags.push(Diag.new(
+                                DiagCode.E0501,
+                                "type `" ++ cname ++ "` does not implement trait `" ++ tname ++ "` for `dyn " ++ tname ++ "` coercion",
+                                "add `impl " ++ tname ++ " for " ++ cname ++ " { ... }`",
+                                en.span
+                        ))
+                    } else {
+                        let non_esc = match esc_opt {
+                            Some(es) => match es.find_alloc(eid) {
+                                Some(site) => site.stack_promotable
+                                None => false
+                            }
+                            None => false
+                        }
+                        coercions.push(DynCoercionSite {
+                                expr_id = eid
+                                concrete_type = cname
+                                trait_name = tname
+                                non_escaping = non_esc
+                        })
+                    }
+                }
+            }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.lhs.is_some() {
+        let rtid = hir.expr_ty(en.lhs)
+        let rty = hir.types.get(rtid)
+        if rty.kind.tag() == TyKind.TyDyn.tag() {
+            var ti = 0
+            while ti < traits.len() {
+                if traits[ti].name == rty.name && traits[ti].is_object_safe {
+                    let tinfo = traits[ti]
+                    var matched = false
+                    var smi = 0
+                    while smi < tinfo.methods.len() {
+                        if tinfo.methods[smi].name == en.text {
+                            matched = true
+                            if en.args.len() < tinfo.methods[smi].min_param_count
+                                || en.args.len() > tinfo.methods[smi].param_count {
+                                diags.push(Diag.new(
+                                        DiagCode.E0202,
+                                        "method `" ++ rty.name ++ "." ++ en.text ++ "` expects "
+                                        ++ text.from_int(tinfo.methods[smi].param_count)
+                                        ++ " argument(s), got " ++ text.from_int(en.args.len()),
+                                        "",
+                                        en.span
+                                ))
+                            }
+                            break
+                        }
+                        smi = v_inc(smi)
+                    }
+                    if !matched {
+                        diags.push(Diag.new(
+                                DiagCode.E0206,
+                                "unknown method `" ++ en.text ++ "` on `dyn " ++ rty.name ++ "`",
+                                "only methods declared on trait `" ++ rty.name ++ "` can be dispatched through `dyn " ++ rty.name ++ "`",
+                                en.span
+                        ))
+                    }
+                    break
+                }
+                ti = v_inc(ti)
+            }
+        }
+    }
+    if en.lhs.is_some() { check_dyn_expr(arena, en.lhs, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth)) }
+    if en.rhs.is_some() { check_dyn_expr(arena, en.rhs, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth)) }
+    if en.cond.is_some() {
+        check_dyn_expr(arena, en.cond, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth))
+    }
+    var ai = 0
+    while ai < en.args.len() {
+        check_dyn_expr(arena, en.args[ai], traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth))
+        ai = v_inc(ai)
+    }
+    if en.stmts.len() > 0 {
+        check_dyn_stmts_and_exprs(arena, en.stmts, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth))
+    }
+    var ami = 0
+    while ami < en.arms.len() {
+        if en.arms[ami].guard.is_some() {
+            check_dyn_expr(arena, en.arms[ami].guard, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth))
+        }
+        if en.arms[ami].body.is_some() {
+            check_dyn_expr(arena, en.arms[ami].body, traits, vtables, hir, esc_opt, coercions, diags, v_inc(depth))
+        }
+        ami = v_inc(ami)
+    }
+}
+
+impl Resolver {
+    /// Resolves the declared return type of `trait_name.mname` for `dyn Trait` dispatch.
+    pure fn resolve_dyn_method_ret(inout self, arena syntax.AstArena, trait_name Text, mname Text) SemTypeId {
+        var di = 0
+        while di < arena.decls.len() {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkTrait.tag() && d.name == trait_name {
+                var mi = 0
+                while mi < d.methods.len() {
+                    match arena_get_decl(arena, d.methods[mi]) {
+                        Some(md) => {
+                            if md.name == mname {
+                                return if md.ret_ty.is_some() {
+                                    self.resolve_ast_type_in_resolver(arena, md.ret_ty)
+                                } else {
+                                    self.types.ty_unit()
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    mi = v_inc(mi)
+                }
+            }
+            di = v_inc(di)
+        }
+        self.types.ty_unknown()
+    }
+}
+
+impl DynTraitChecker {
+    /// Runs complete `D-84` object-safety checking, vtable conformance verification, and
+    /// `dyn Trait` coercion/dispatch validation across `prog`, returning `DynSummary`.
+    pub pure fn check_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        hir VerifiedHir,
+        escape_summaries List[FnEscapeSummary],
+        inout diags List[Diag]
+    ) DynSummary {
+        var traits List[DynTraitInfo] = []
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
+                        traits.push(evaluate_trait_object_safety(arena, d))
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        let vtables = build_dyn_vtables(arena, prog, traits, hir.types, diags)
+        var coercions List[DynCoercionSite] = []
+        di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            var pi = 0
+                            while pi < d.params.len() {
+                                check_dyn_type_id(arena, d.params[pi].ty, traits, diags, 0)
+                                pi = v_inc(pi)
+                            }
+                            check_dyn_type_id(arena, d.ret_ty, traits, diags, 0)
+                            let esc_opt = EscapeAnalyzer.find_summary(escape_summaries, d.name)
+                            check_dyn_stmts_and_exprs(arena, d.body, traits, vtables, hir, esc_opt, coercions, diags, 0)
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            var mi = 0
+                            while mi < d.methods.len() {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        var pi = 0
+                                        while pi < md.params.len() {
+                                            check_dyn_type_id(arena, md.params[pi].ty, traits, diags, 0)
+                                            pi = v_inc(pi)
+                                        }
+                                        check_dyn_type_id(arena, md.ret_ty, traits, diags, 0)
+                                        let esc_opt = EscapeAnalyzer.find_summary(escape_summaries, d.name ++ "." ++ md.name)
+                                        check_dyn_stmts_and_exprs(
+                                            arena,
+                                            md.body,
+                                            traits,
+                                            vtables,
+                                            hir,
+                                            esc_opt,
+                                            coercions,
+                                            diags,
+                                            0
+                                        )
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkRecord => {
+                            var fi = 0
+                            while fi < d.fields.len() {
+                                check_dyn_type_id(arena, d.fields[fi].ty, traits, diags, 0)
+                                fi = v_inc(fi)
+                            }
+                        }
+                        syntax.DeclKind.DkTypeAlias => {
+                            check_dyn_type_id(arena, d.ret_ty, traits, diags, 0)
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
+                            | syntax.DeclKind.DkTrait | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar
+                            | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                            | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        DynSummary { traits = traits, vtables = vtables, coercions = coercions }
+    }
+}
+
+impl TypeTable {
+    pure fn find_dyn_ty(self, name Text) SemTypeId {
+        var di = 0
+        while di < self.types.len() {
+            if self.types[di].kind.tag() == TyKind.TyDyn.tag() && self.types[di].name == name {
+                return self.types[di].id
+            }
+            di = v_inc(di)
+        }
+        self.ty_unknown()
+    }
+}
+
+impl VerifiedHir {
+    pub pure fn find_fn_safety(self, fn_name Text) Option[FnSafetySummary]
+        ensures match result {
+        Some(_) => self.fn_safety.len() > 0
+        None => true
+    }
+    {
+        if self.fn_safety.len() == 0 { return None }
+        var i = 0
+        while i < self.fn_safety.len() {
+            if self.fn_safety[i].fn_name == fn_name { return Some(self.fn_safety[i]) }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+impl Resolver {
+    pure fn check_lambda_expr(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        depth Int
+    ) SemTypeId {
+        let lmark = self.syms.entries.len()
+        let lsc = self.syms.enter_scope()
+        var li = 0
+        while li < en.arg_names.len() {
+            let pt = if li < en.param_types.len() {
+                self.resolve_ast_type_in_resolver(arena, en.param_types[li])
+            } else {
+                self.types.ty_unknown()
+            }
+            discard self.syms.insert(lsc, SymKind.SymParam, en.arg_names[li], pt, false, false)
+            li = v_inc(li)
+        }
+        discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        self.syms.truncate_to(lmark)
+        self.types.intern_compound(TyKind.TyFn, "Fn", self.types.ty_unknown(), self.types.ty_unknown())
+    }
+}
+
+pub pure fn list_has_text(xs List[Text], target Text) Bool
+    ensures xs.len() == 0 => !result
+{
+    if xs.len() == 0 {
+        false
+    } else {
+        var found = false
+        var i = 0
+        while i < xs.len() {
+            if xs[i] == target {
+                found = true
+                break
+            }
+            i = v_inc(i)
+        }
+        found
+    }
+}

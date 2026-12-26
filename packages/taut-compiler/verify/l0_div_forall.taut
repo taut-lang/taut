@@ -1410,6 +1410,6 @@ pure fn ty_kind_exact_int_head(k TyKind) Text {
         TyKind.TyUInt64 => "UInt64"
         TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyText
             | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum
-            | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => ""
+            | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError | TyKind.TyDyn => ""
     }
 }

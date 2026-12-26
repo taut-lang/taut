@@ -4,7 +4,6 @@
 // E0703, E0763, E0821, E0823), DEF-123/130/131/137, `taut_kernel` Farkas & BvBounds
 // certificate checks, all 19 pinned safety/interval kernels, and real `.taut` self-check.
 
-import taut_kernel as tk
 import std.testing
 import taut_compiler.syntax
 
@@ -8731,4 +8730,315 @@ pub pure fn bad_float_field(r FloatRec) Bool
 }
 """
     testing.assert_true(!PureVerifier.check_source(s98_span_neg2, false).ok, "Std98 NEG 6b: Float field r.x trichotomy MUST fail closed for NaN")
+}
+
+@test
+pub fn test_d84_dyn_trait_object_safety_vtable_and_negatives() {
+    // 1. Positive: object-safe trait, complete impls, explicit & implicit coercion, and dispatch
+    let pos_src = """
+pub trait Measurable {
+    fn area(self) Int
+    fn scaled(self, k Int) Int
+}
+pub record Rect { pub w Int, pub h Int }
+pub record Square { pub side Int }
+impl Measurable for Rect {
+    pub fn area(self) Int { wrapping { self.w * self.h } }
+    pub fn scaled(self, k Int) Int { wrapping { self.w * self.h * k } }
+}
+impl Measurable for Square {
+    pub fn area(self) Int { wrapping { self.side * self.side } }
+    pub fn scaled(self, k Int) Int { wrapping { self.side * self.side * k } }
+}
+pub fn eval_shape(s dyn Measurable, k Int) Int {
+    wrapping { s.area() + s.scaled(k) }
+}
+pub fn use_dyn() Int {
+    let r = Rect { w = 3, h = 4 }
+    let d = r.as(dyn Measurable)
+    let sq = Square { side = 5 }
+    let d2 dyn Measurable = sq
+    wrapping { eval_shape(d, 2) + d2.area() }
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "D-84 dyn POS must verify cleanly: " ++ PureVerifier.format_human(r_pos))
+    testing.assert_true(r_pos.hir.dyn_summary.find_trait("Measurable").is_some(), "Measurable trait recorded")
+    testing.assert_true(r_pos.hir.dyn_summary.find_vtable("Measurable", "Rect").is_some(), "Rect vtable recorded")
+    testing.assert_true(r_pos.hir.dyn_summary.find_vtable("Measurable", "Square").is_some(), "Square vtable recorded")
+    testing.assert_true(r_pos.hir.dyn_summary.coercions.len() >= 2, "explicit and implicit coercions recorded")
+
+    // 2. Negative 1: unknown trait in `dyn NoSuchTrait` -> E0501
+    let neg_unk = "pub fn f(x dyn NoSuchTrait) Int { 0 }\n"
+    let r_n1 = PureVerifier.check_source(neg_unk, false)
+    testing.assert_true(!r_n1.ok && r_n1.has_code(DiagCode.E0501), "D-84 dyn NEG1: unknown trait -> E0501")
+
+    // 3. Negative 2: generic trait -> E0501
+    let neg_gen_t = "pub trait Boxed[T] { fn get(self) T }\npub fn f(x dyn Boxed) Int { 0 }\n"
+    let r_n2 = PureVerifier.check_source(neg_gen_t, false)
+    testing.assert_true(!r_n2.ok && r_n2.has_code(DiagCode.E0501), "D-84 dyn NEG2: generic trait -> E0501")
+
+    // 4. Negative 3: generic method on trait -> E0501
+    let neg_gen_m = "pub trait Mapper { fn map[T](self, x T) T }\npub fn f(x dyn Mapper) Int { 0 }\n"
+    let r_n3 = PureVerifier.check_source(neg_gen_m, false)
+    testing.assert_true(!r_n3.ok && r_n3.has_code(DiagCode.E0501), "D-84 dyn NEG3: generic method -> E0501")
+
+    // 5. Negative 4: associated static method without `self` -> E0501
+    let neg_static = "pub trait Factory { fn make() Int }\npub fn f(x dyn Factory) Int { 0 }\n"
+    let r_n4 = PureVerifier.check_source(neg_static, false)
+    testing.assert_true(!r_n4.ok && r_n4.has_code(DiagCode.E0501), "D-84 dyn NEG4: static method without self -> E0501")
+
+    // 6. Negative 5: by-value `Self` return -> E0501
+    let neg_ret_self = "pub trait Clonable { fn dup(self) Self }\npub fn f(x dyn Clonable) Int { 0 }\n"
+    let r_n5 = PureVerifier.check_source(neg_ret_self, false)
+    testing.assert_true(!r_n5.ok && r_n5.has_code(DiagCode.E0501), "D-84 dyn NEG5: by-value Self return -> E0501")
+
+    // 7. Negative 6: by-value `Self` parameter -> E0501
+    let neg_param_self = "pub trait Mergeable { fn merge(self, other Self) Int }\npub fn f(x dyn Mergeable) Int { 0 }\n"
+    let r_n6 = PureVerifier.check_source(neg_param_self, false)
+    testing.assert_true(!r_n6.ok && r_n6.has_code(DiagCode.E0501), "D-84 dyn NEG6: by-value Self param -> E0501")
+
+    // 8. Negative 7: concrete type without `impl Trait for T` coerced to `dyn Trait` -> E0501
+    let neg_no_impl = """
+pub trait Measurable { fn area(self) Int }
+pub record Circle { pub r Int }
+pub fn bad_coerce(c Circle) dyn Measurable { c.as(dyn Measurable) }
+"""
+    let r_n7 = PureVerifier.check_source(neg_no_impl, false)
+    testing.assert_true(!r_n7.ok && r_n7.has_code(DiagCode.E0501), "D-84 dyn NEG7: missing impl Trait for T -> E0501")
+
+    // 9. Negative 8: unknown method & wrong arg count on `dyn Trait` -> E0206 / E0202
+    let neg_bad_call = """
+pub trait Measurable { fn area(self) Int }
+pub fn bad_m(d dyn Measurable) Int { d.perimeter() }
+"""
+    let r_n8 = PureVerifier.check_source(neg_bad_call, false)
+    testing.assert_true(!r_n8.ok && r_n8.has_code(DiagCode.E0206), "D-84 dyn NEG8: unknown dyn method -> E0206")
+
+    let neg_arity = """
+pub trait Measurable { fn area(self) Int }
+pub fn bad_a(d dyn Measurable) Int { d.area(1, 2) }
+"""
+    let r_n9 = PureVerifier.check_source(neg_arity, false)
+    testing.assert_true(!r_n9.ok && r_n9.has_code(DiagCode.E0202), "D-84 dyn NEG9: dyn method arity mismatch -> E0202")
+}
+
+@test
+pub fn test_d84_escape_summaries_and_closure_capability_tiers() {
+    // 1. Positive + Adversarial Escape Scenarios in one program for exact per-fn summary inspection
+    let esc_src = """
+extern "C" { fn ext_sink(x Int) Int }
+pub record Pt { pub x Int, pub y Int }
+pub fn read_pt(p Pt) Int { wrapping { p.x + p.y } }
+pub fn keep_pt(p Pt) Pt { p }
+pub fn pos_local_only() Int {
+    let p = Pt { x = 3, y = 4 }
+    wrapping { p.x + p.y }
+}
+pub fn pos_non_escaping_call() Int {
+    let p = Pt { x = 5, y = 6 }
+    read_pt(p)
+}
+pub fn neg_direct_return() Pt {
+    let p = Pt { x = 1, y = 2 }
+    p
+}
+pub fn neg_branch_return(flag Bool) Pt {
+    let p = Pt { x = 1, y = 2 }
+    if flag { return p }
+    Pt { x = 0, y = 0 }
+}
+pub fn neg_heap_store() Int {
+    var xs List[Pt] = []
+    let p = Pt { x = 7, y = 8 }
+    xs.push(p)
+    len(xs)
+}
+pub fn neg_inout_store(inout dst Pt) {
+    let p = Pt { x = 9, y = 10 }
+    dst = p
+}
+pub fn neg_opaque_or_escaping_call() Int {
+    let p = Pt { x = 11, y = 12 }
+    let q = keep_pt(p)
+    q.x
+}
+pub fn neg_loop_carried(n Int) Int {
+    var last = Pt { x = 0, y = 0 }
+    var i = 0
+    while i < n {
+        let cur = Pt { x = i, y = i }
+        last = cur
+        i = wrapping { i + 1 }
+    }
+    last.x
+}
+pub fn mut_pt(p Pt) Int {
+    var x = p
+    x.x = 42
+    x.x
+}
+pub fn neg_cow_mutated_param() Int {
+    let p = Pt { x = 7, y = 8 }
+    mut_pt(p)
+}
+"""
+    let r_esc = PureVerifier.check_source(esc_src, false)
+    testing.assert_true(r_esc.ok, "D-84 escape test program must verify: " ++ PureVerifier.format_human(r_esc))
+
+    // Interprocedural param escape summaries
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "read_pt") {
+        Some(s) => testing.assert_true(s.param_escapes.len() == 1 && !s.param_escapes[0], "read_pt param 0 non-escaping")
+        None => testing.assert_true(false, "read_pt summary missing")
+    }
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "keep_pt") {
+        Some(s) => testing.assert_true(s.param_escapes.len() == 1 && s.param_escapes[0], "keep_pt param 0 MUST escape")
+        None => testing.assert_true(false, "keep_pt summary missing")
+    }
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "mut_pt") {
+        Some(s) => testing.assert_true(s.param_escapes.len() == 1 && s.param_escapes[0], "mut_pt CoW-mutated param 0 MUST escape")
+        None => testing.assert_true(false, "mut_pt summary missing")
+    }
+    // Positive controls: stack_promotable == true
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "pos_local_only") {
+        Some(s) => testing.assert_true(s.alloc_sites.len() == 1 && s.alloc_sites[0].stack_promotable, "pos_local_only MUST promote")
+        None => testing.assert_true(false, "pos_local_only missing")
+    }
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "pos_non_escaping_call") {
+        Some(s) => testing.assert_true(s.alloc_sites.len() == 1 && s.alloc_sites[0].stack_promotable, "pos_non_escaping_call MUST promote")
+        None => testing.assert_true(false, "pos_non_escaping_call missing")
+    }
+    // Adversarial negative controls: NEVER stack-promoted!
+    let neg_fns List[Text] = [
+        "neg_direct_return", "neg_branch_return", "neg_heap_store",
+        "neg_inout_store", "neg_opaque_or_escaping_call", "neg_loop_carried", "neg_cow_mutated_param"
+    ]
+    var ni = 0
+    while ni < neg_fns.len() {
+        let fnm = neg_fns[ni]
+        match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, fnm) {
+            Some(s) => {
+                var any_esc = false
+                var ai = 0
+                while ai < s.alloc_sites.len() {
+                    if !s.alloc_sites[ai].stack_promotable { any_esc = true }
+                    ai = v_inc(ai)
+                }
+                testing.assert_true(any_esc, "D-84 escape NEG `" ++ fnm ++ "` MUST NOT stack-promote escaping alloc")
+            }
+            None => testing.assert_true(false, "missing summary for " ++ fnm)
+        }
+        ni = v_inc(ni)
+    }
+
+    // 2. Closure 3-Tier Classification (Positive + 2 Fail-Closed E0880 Negative Controls)
+    let clos_pos = """
+pub fn tier_demos(base Int) fn(Int) Int {
+    let f0 = |x Int| wrapping { x * 2 }
+    let _a = f0(5)
+    let f1 = |x Int| wrapping { x + base }
+    let _b = f1(3)
+    |x Int| wrapping { x + base + 1 }
+}
+"""
+    let r_cp = PureVerifier.check_source(clos_pos, false)
+    testing.assert_true(r_cp.ok, "D-84 closure 3 tiers POS must pass: " ++ PureVerifier.format_human(r_cp))
+    var has_t0 = false
+    var has_t1 = false
+    var has_t2 = false
+    var ci = 0
+    while ci < r_cp.hir.closure_tiers.len() {
+        let ct = r_cp.hir.closure_tiers[ci]
+        if ct.tier.tag() == ClosureTier.TierCaptureless.tag() && ct.is_pure { has_t0 = true }
+        if ct.tier.tag() == ClosureTier.TierStackScoped.tag() && !ct.escapes { has_t1 = true }
+        if ct.tier.tag() == ClosureTier.TierHeapOwning.tag() && ct.escapes { has_t2 = true }
+        ci = v_inc(ci)
+    }
+    testing.assert_true(has_t0 && has_t1 && has_t2, "D-84 closure tiers must classify Tier0, Tier1, and Tier2")
+
+    // NEG A: Escaping closure capturing `inout` param -> fail-closed E0880!
+    let clos_neg_inout = """
+pub fn bad_escape_inout(inout x Int) fn(Int) Int {
+    |y Int| wrapping { x + y }
+}
+"""
+    let r_cni = PureVerifier.check_source(clos_neg_inout, false)
+    testing.assert_true(!r_cni.ok && r_cni.has_code(DiagCode.E0880), "D-84 closure NEG: escaping inout capture -> E0880")
+
+    // NEG B: Escaping closure mutating outer `var` -> fail-closed E0880!
+    let clos_neg_mut = """
+pub fn bad_escape_mut() fn(Int) Int {
+    var acc = 0
+    |y Int| {
+        acc = wrapping { acc + y }
+        acc
+    }
+}
+"""
+    let r_cnm = PureVerifier.check_source(clos_neg_mut, false)
+    testing.assert_true(!r_cnm.ok && r_cnm.has_code(DiagCode.E0880), "D-84 closure NEG: escaping outer var mutation -> E0880")
+}
+
+@test
+pub fn test_def286_lean4_decidable_eq_and_multi_ctor_enum_or_patterns() {
+    // Multi-constructor unit enum + `|` or-patterns (`match` + `.match(...)` + `impl Op` method)
+    let pos_src = """
+pub enum Op {
+    Add
+    Sub
+    Mul
+    Div
+}
+impl Op {
+    pub pure fn is_additive(self) Bool
+        ensures result == (self.match(Op.Add | Op.Sub))
+    {
+        match self {
+            Op.Add | Op.Sub => true
+            Op.Mul | Op.Div => false
+        }
+    }
+}
+pub pure fn op_prec(op Op) Int
+    ensures result >= 1 && result <= 2
+{
+    match op {
+        Op.Add | Op.Sub => 1
+        Op.Mul | Op.Div => 2
+    }
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, true)
+    testing.assert_true(r_pos.ok, "DEF-286 POS: multi-ctor enum or-patterns must verify cleanly: " ++ PureVerifier.format_human(r_pos))
+
+    // Export Lean 4 bundle and verify BOTH `deriving Repr, DecidableEq` AND native `| Op.Add | Op.Sub =>` arms!
+    match LeanExporter.export_lean4_bundle(pos_src, r_pos) {
+        Ok(bundle) => {
+            testing.assert_true(bundle.spec_lean.contains("inductive Op where"), "spec_lean must define inductive Op")
+            testing.assert_true(bundle.spec_lean.contains("deriving Repr, DecidableEq"), "spec_lean must emit deriving Repr, DecidableEq")
+            testing.assert_true(bundle.spec_lean.contains("| Op.Add | Op.Sub =>"), "spec_lean must emit native Lean 4 multi-pattern arm `| Op.Add | Op.Sub =>`")
+            testing.assert_true(bundle.obligations.len() >= 2, "DEF-286 must export obligations for both Op.is_additive and op_prec")
+        }
+        Err(e) => testing.assert_true(false, "DEF-286 Lean 4 export must succeed: " ++ e)
+    }
+
+    // Negative control: wrong contract on multi-ctor enum or-pattern MUST fail closed (refuted)!
+    let neg_src = """
+pub enum Op {
+    Add
+    Sub
+    Mul
+    Div
+}
+pub pure fn bad_op_prec(op Op) Int
+    ensures result == 1
+{
+    match op {
+        Op.Add | Op.Sub => 1
+        Op.Mul | Op.Div => 2
+    }
+}
+"""
+    let r_neg = PureVerifier.check_source(neg_src, true)
+    testing.assert_true(!r_neg.ok && r_neg.clauses_refuted >= 1, "DEF-286 NEG: false contract on enum or-pattern MUST be refuted")
 }

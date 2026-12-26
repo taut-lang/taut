@@ -1246,7 +1246,7 @@ impl L0Verifier {
                 Interval.top()
             }
             TyUnknown | TyUnit | TyInt | TyInt64 | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption
-                | TyResult | TyRecord | TyDistinct | TyFn | TyTuple | TyError => Interval.top()
+                | TyResult | TyRecord | TyDistinct | TyFn | TyTuple | TyError | TyDyn => Interval.top()
         }
     }
 

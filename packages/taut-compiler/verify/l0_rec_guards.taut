@@ -648,37 +648,10 @@ impl TypeTable {
                 self.intern_compound(TyKind.TyList, "Array", elem, self.ty_unknown())
             }
             TyFn => self.intern_compound(TyKind.TyFn, "Fn", self.ty_unknown(), self.ty_unknown())
-            TyDyn | TyInferred => self.ty_unknown()
+            TyDyn => self.intern_compound(TyKind.TyDyn, tn.name, self.ty_unknown(), self.ty_unknown())
+            TyInferred => self.ty_unknown()
         }
     }
-}
-
-pure fn extract_ident_or_raw_in_env_d(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    env L0Env,
-    depth Int
-) Option[Text] {
-    if depth > 8 || !eid.is_some() { return None }
-    let en = match arena_get_expr(arena, eid) {
-        Some(n) => n
-        None => { return None }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-        return Some(en.text)
-    }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() || en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-        return expr_arr_key_env_d(arena, eid, env, v_inc(depth))
-    }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0
-        && env.allows_raw_identity(arena, en.lhs) {
-        return expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth))
-    }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
-        if resolve_repr_enum_variant_discr_d(arena, en.lhs, env, 0).is_some() { return None }
-        return expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth))
-    }
-    extract_span_len_field_key(arena, en, env, depth)
 }
 
 pure fn resolve_repr_enum_variant_discr_d(

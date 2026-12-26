@@ -550,6 +550,8 @@ impl Resolver {
             res = if en.ty.is_some() { self.types.resolve_ast_type(arena, en.ty) } else { self.types.ty_int() }
         } else if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
             res = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+        } else if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            res = self.check_lambda_expr(arena, owner, en, depth)
         }
         self.hir.record_expr_ty(eid, res)
         res
@@ -787,6 +789,7 @@ impl Resolver {
         let recv_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         match self.check_alg_instance_method(eid, en, recv_id, arg_tys) { Some(at) => { return at } None => {} }
         let recv_t = self.types.get(recv_id)
+        if recv_t.kind.tag() == TyKind.TyDyn.tag() { return self.resolve_dyn_method_ret(arena, recv_t.name, en.text) }
         if en.text == "raw" && recv_t.is_distinct() {
             match self.types.find_distinct(recv_t.name) {
                 Some(di) => { return di.base_ty }
@@ -1405,24 +1408,5 @@ impl Resolver {
             Some(ei) => list_has_text(ei.variants, vname)
             None => false
         }
-    }
-}
-
-pub pure fn list_has_text(xs List[Text], target Text) Bool
-    ensures len(xs) == 0 => !result
-{
-    if len(xs) == 0 {
-        false
-    } else {
-        var found = false
-        var i = 0
-        while i < len(xs) {
-            if xs[i] == target {
-                found = true
-                break
-            }
-            i = v_inc(i)
-        }
-        found
     }
 }

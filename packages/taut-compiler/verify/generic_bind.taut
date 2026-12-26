@@ -648,7 +648,7 @@ impl Resolver {
                 ("[" ++ ek ++ "; " ++ lk ++ "]", cid)
             }
             syntax.TypeKind.TyFn => ("Fn", self.types.intern_compound(TyKind.TyFn, "Fn", self.types.ty_unknown(), self.types.ty_unknown()))
-            syntax.TypeKind.TyDyn => ("dyn " ++ tn.name, self.types.ty_unknown())
+            syntax.TypeKind.TyDyn => ("dyn " ++ tn.name, self.types.intern_compound(TyKind.TyDyn, tn.name, self.types.ty_unknown(), self.types.ty_unknown()))
             syntax.TypeKind.TyInferred => ("_", self.types.ty_unknown())
         }
     }

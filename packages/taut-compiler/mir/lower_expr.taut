@@ -109,8 +109,11 @@ impl AstLowerer {
             syntax.ExprKind.ExMethodCall => {
                 self.lower_method_call_expr(eid, e, depth)
             }
+            syntax.ExprKind.ExLambda => {
+                self.lower_lambda_expr(eid, e, depth)
+            }
             syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
-                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExComptime
                 | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
                 | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
                 | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
@@ -184,6 +187,12 @@ impl AstLowerer {
             || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()
             || dst_ty.kind.tag() == MirTypeKind.MtPtr.tag()
         if !dst_is_scalar {
+            if dst_ty.kind.tag() == MirTypeKind.MtDyn.tag() {
+                if src_ty.kind.tag() == MirTypeKind.MtDyn.tag() && src_ty.name == dst_ty.name {
+                    return Ok(src_v)
+                }
+                return self.lower_dyn_pack(src_v, src_ty, dst_ty.name)
+            }
             if src_ty.kind.tag() == dst_ty.kind.tag() && src_ty.name == dst_ty.name {
                 return Ok(src_v)
             }
@@ -1044,8 +1053,18 @@ impl AstLowerer {
                     }
                 }
             }
+            let cloc = self.find_local(cname)
+            if cloc >= 0 && cloc < self.cur_fn.locals.len()
+                && self.cur_fn.locals[cloc].ty.kind.tag() == MirTypeKind.MtClosure.tag() {
+                let cv = self.lower_ident_expr(cname)?
+                return self.lower_closure_call(cv, e.args, depth)
+            }
             let call_args = self.lower_bound_call_args_for_func(eid, cname, e.args, e.arg_names, 0, None, depth)?
             return self.emit_direct_call(cname, call_args)
+        }
+        let dyn_callee = self.lower_expr(e.lhs, mir_inc(depth))?
+        if self.val_type(dyn_callee).kind.tag() == MirTypeKind.MtClosure.tag() {
+            return self.lower_closure_call(dyn_callee, e.args, depth)
         }
         Err("unsupported indirect callee expression in MIR lowerer")
     }
@@ -1248,6 +1267,10 @@ impl AstLowerer {
         }
         let recv = self.lower_expr(e.lhs, mir_inc(depth))?
         let rty = self.val_type(recv)
+        if rty.kind.tag() == MirTypeKind.MtDyn.tag() {
+            let dargs = self.lower_expr_list(e.args, depth)?
+            return self.lower_dyn_method_call(recv, rty.name, e.text, dargs)
+        }
         let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && (e.text == "push" || e.text == "pop"))
             || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
             && e.text.match("push" | "set" | "append" | "push_text"))
@@ -1369,32 +1392,5 @@ impl AstLowerer {
             return dst
         }
         MirValId.none()
-    }
-
-    pure fn emit_direct_call(inout self, fname Text, arg_vals List[MirValId]) Result[MirValId, Text] {
-        let fidx = self.module.find_func(fname)
-        if fidx < 0 || fidx >= len(self.module.funcs) {
-            return Err("call to unknown function `" ++ fname ++ "` in `" ++ self.cur_fn.name ++ "`")
-        }
-        let callee_params = self.module.funcs[fidx].params
-        let rty = self.module.funcs[fidx].ret_ty
-        var coerced_args List[MirValId] = []
-        var ai = 0
-        while ai < len(arg_vals) {
-            var av = arg_vals[ai]
-            if ai < len(callee_params) && !callee_params[ai].is_inout && callee_params[ai].ty.kind.is_int() {
-                av = self.coerce_mir_int(av, callee_params[ai].ty)
-            }
-            coerced_args.push(av)
-            ai = mir_inc(ai)
-        }
-        let dst = if rty.kind.tag() == MirTypeKind.MtUnit.tag() { MirValId.none() } else { self.fresh_val(rty) }
-        var ins = MirInst.make(dst, MirOpKind.OpCall, rty)
-        ins.imm_str = fname
-        ins.imm_int = fidx
-        ins.args = coerced_args
-        ins.borrow_arg_idx = self.module.find_borrow_arg_idx(fname)
-        self.emit_inst(ins)
-        if dst.is_some() { Ok(dst) } else { Ok(self.emit_const_unit()) }
     }
 }

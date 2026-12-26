@@ -147,6 +147,7 @@ pub enum TyKind {
     TyFn       = 22
     TyTuple    = 23
     TyError    = 24
+    TyDyn      = 25
 }
 
 @ffi.repr(UInt8)
@@ -334,7 +335,7 @@ impl TyKind {
         match self {
             TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
             TyUnknown | TyUnit | TyBool | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption | TyResult
-                | TyRecord | TyEnum | TyDistinct | TyFn | TyTuple | TyError => false
+                | TyRecord | TyEnum | TyDistinct | TyFn | TyTuple | TyError | TyDyn => false
         }
     }
 
@@ -343,7 +344,7 @@ impl TyKind {
             TyFloat | TyFloat32 => true
             TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16
                 | TyUInt32 | TyUInt64 | TyText | TyBytes | TyList | TyOption | TyResult | TyRecord | TyEnum
-                | TyDistinct | TyFn | TyTuple | TyError => false
+                | TyDistinct | TyFn | TyTuple | TyError | TyDyn => false
         }
     }
 }
@@ -397,6 +398,7 @@ impl Ty {
             TyFn => "Fn"
             TyTuple => "Tuple"
             TyError => "<error>"
+            TyDyn => "dyn"
         }
     }
 }
@@ -632,7 +634,8 @@ impl TypeTable {
                 let el = if len(tn.args) >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
                 self.find_compound(TyKind.TyList, el, self.ty_unknown())
             }
-            TyFn | TyDyn | TyInferred => self.ty_unknown()
+            TyDyn => self.find_dyn_ty(tn.name)
+            TyFn | TyInferred => self.ty_unknown()
         }
     }
 
@@ -1117,6 +1120,9 @@ pub record VerifiedHir {
     pub expr_ty_map         List[Int]
     pub expr_ty_indexed_len Int
     pub has_sorry_taint     Bool
+    pub dyn_summary         DynSummary
+    pub escape_summaries    List[FnEscapeSummary]
+    pub closure_tiers       List[ClosureSiteSummary]
 }
 
 impl VerifiedHir {
@@ -1139,22 +1145,10 @@ impl VerifiedHir {
             expr_ty_map = []
             expr_ty_indexed_len = 0
             has_sorry_taint = false
+            dyn_summary = DynSummary.empty()
+            escape_summaries = []
+            closure_tiers = []
         }
-    }
-
-    pub pure fn find_fn_safety(self, fn_name Text) Option[FnSafetySummary]
-        ensures match result {
-        Some(_) => len(self.fn_safety) > 0
-        None => true
-    }
-    {
-        if len(self.fn_safety) == 0 { return None }
-        var i = 0
-        while i < len(self.fn_safety) {
-            if self.fn_safety[i].fn_name == fn_name { return Some(self.fn_safety[i]) }
-            i = v_inc(i)
-        }
-        None
     }
 
     pub pure fn find_frame(self, fn_name Text) Option[FnFrameSummary]

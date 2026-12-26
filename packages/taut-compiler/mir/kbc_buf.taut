@@ -54,7 +54,8 @@ pub const K_OP_PTR_ADD    Int = 41
 pub const K_OP_LOAD       Int = 42
 pub const K_OP_STORE      Int = 43
 pub const K_OP_SYM_ADDR   Int = 45
-pub const K_OP_CALL       Int = 50
+pub const K_OP_CALL          Int = 50
+pub const K_OP_CALL_INDIRECT Int = 52
 pub const K_OP_JMP        Int = 60
 pub const K_OP_BR         Int = 61
 pub const K_OP_RET        Int = 64
@@ -90,6 +91,7 @@ pub const MK_A0_A1_VID Int = 2
 pub const MK_POOL      Int = 3
 pub const MK_JMP       Int = 5
 pub const MK_BR        Int = 6
+pub const MK_CALL_IND  Int = 7
 
 /// Pinned kernel: packs `(lo, hi)` 16-bit header/instruction words into an exact 32-bit word.
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_kbc_pack_u16_roundtrip")
@@ -389,7 +391,7 @@ pure fn kbc_type_of_mir(ty MirType) Int {
         MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => K_TY_I16
         MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => K_TY_I32
         MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
-            | MirTypeKind.MtList | MirTypeKind.MtBytes => K_TY_PTR
+            | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => K_TY_PTR
         MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat => K_TY_I64
     }
 }
@@ -699,6 +701,10 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Result[Bytes, Text]
                 flat_pool.push(f_ps.as!(Int32))
                 flat_pool.push(bd.fcnt)
                 a1 = dp
+            } else if mk == MK_CALL_IND {
+                let (mfp, ps) = kbc_encode_call_ind_pool(fb, vmap, a0, a1, ex, flat_pool)?
+                a0 = mfp
+                a1 = ps
             }
             let w0 = kbc_pack_u16_checked(op, fl, "inst op/flags")?
             let w1 = kbc_pack_u16_checked(ty, ex, "inst ty/extra")?
@@ -1232,19 +1238,6 @@ pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
         || name.starts_with("__taut_print_")
 }
 
-impl MirType {
-    /// Returns `true` iff `self` is a machine-register scalar (`Unit`, integer, `Bool`, float, or raw `Ptr`).
-    pure fn is_flat_scalar(self) Bool {
-        match self.kind {
-            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
-                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
-            MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes => false
-        }
-    }
-}
-
 /// Returns `true` iff every variant in `ed` is unit-only with tag in `[0, 256)` (immortal `.rodata`).
 pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
     let nv = len(ed.variant_tags)
@@ -1414,7 +1407,7 @@ impl MirModule {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes => 0
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
         }
     }
 
@@ -1426,7 +1419,8 @@ impl MirModule {
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
             MirTypeKind.MtRecord | MirTypeKind.MtTuple => self.pod_slot_count(ty) > 0
             MirTypeKind.MtEnum => self.enum_is_unit_rodata(ty) || self.enum_max_payload_slots(ty) > 0
-            MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes => false
+            MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn
+                | MirTypeKind.MtClosure => false
         }
     }
 

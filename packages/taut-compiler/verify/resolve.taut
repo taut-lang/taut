@@ -463,7 +463,8 @@ impl Resolver {
         if t.kind.tag() == TyKind.TyText.tag()
             || t.kind.tag() == TyKind.TyBytes.tag()
             || t.kind.tag() == TyKind.TyList.tag()
-            || t.kind.tag() == TyKind.TyFn.tag() {
+            || t.kind.tag() == TyKind.TyFn.tag()
+            || t.kind.tag() == TyKind.TyDyn.tag() {
             return true
         }
         if t.name == "Text" || t.name == "Bytes" || t.name == "List"
@@ -842,6 +843,12 @@ impl Resolver {
         let at_flt = at.kind.tag() == TyKind.TyFloat.tag() || at.kind.tag() == TyKind.TyFloat32.tag()
         if et_flt && at_flt {
             return true
+        }
+        if et.kind.tag() == TyKind.TyDyn.tag() {
+            if at.kind.tag() == TyKind.TyDyn.tag() {
+                return et.name == at.name
+            }
+            return at.kind.match(TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct)
         }
         if et.kind.tag() == at.kind.tag() {
             if et.kind.tag() == TyKind.TyRecord.tag() || et.kind.tag() == TyKind.TyEnum.tag() {
