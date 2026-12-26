@@ -457,14 +457,7 @@ pure fn expr_is_pure_subst_arg(
                 }
                 false
             }
-            syntax.ExprKind.ExCall => {
-                match arena_get_expr(arena, en.lhs) {
-                    Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                        && cn.text.match("len" | "bytes_len" | "slice_len" | "str_len" | "list_len")
-                        && len(en.args) == 1 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth))
-                    None => false
-                }
-            }
+            syntax.ExprKind.ExCall => expr_call_is_pure_subst_arg(arena, en, env, depth)
             syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex
                 | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
                 | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
@@ -1044,9 +1037,9 @@ impl L0Verifier {
                         syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
                         | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
                     ) {
-                        let lhs_ok = expr_is_pure_subst_arg(arena, en.lhs, env, 0)
+                        let lhs_ok = expr_is_pure_bool_operand(arena, en.lhs, env)
                             || self.expr_is_pure_zero_arg_method(arena, en.lhs, env, types)
-                        let rhs_ok = expr_is_pure_subst_arg(arena, en.rhs, env, 0)
+                        let rhs_ok = expr_is_pure_bool_operand(arena, en.rhs, env)
                             || self.expr_is_pure_zero_arg_method(arena, en.rhs, env, types)
                         return lhs_ok && rhs_ok
                     }
@@ -1079,6 +1072,7 @@ impl L0Verifier {
                 syntax.ExprKind.ExMethodCall => {
                     self.expr_is_pure_zero_arg_method(arena, eid, env, types)
                 }
+                syntax.ExprKind.ExForall => self.expr_forall_is_pure_bool(arena, en, env, types, depth)
                 syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
                     | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
                     | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
@@ -1089,7 +1083,7 @@ impl L0Verifier {
                     | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
                     | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
                     | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
-                    | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                    | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
                     | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
             }
             None => false
@@ -1106,7 +1100,7 @@ impl L0Verifier {
         inout env L0Env,
         types TypeTable
     ) Bool {
-        match types.find_method(owner_tn, en.text) {
+        match resolve_l0_method_overload(arena, types, owner_tn, en.text, en.args.len(), en.arg_names) {
             Some(mi) => {
                 let off = if mi.has_self { 1 } else { 0 }
                 var ord_args List[syntax.ExprId] = en.args

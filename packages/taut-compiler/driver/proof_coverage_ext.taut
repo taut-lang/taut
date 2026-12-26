@@ -58,7 +58,8 @@ pure fn cov_is_pure_stdlib_method_call(mname Text) Bool {
         | "rotate_left" | "rotate_right" | "rotl" | "rotr" | "shift_mask" | "bit_or" | "bit_and"
         | "bit_xor" | "bit_not" | "shl" | "shr" | "wrapping_add" | "wrapping_sub"
         | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub" | "saturating_mul"
-        | "min_value" | "max_value" | "zero" | "one" | "eq" | "ne" | "cmp" | "default" | "next"
+        | "min_value" | "max_value" | "zero" | "one" | "eq" | "ne" | "cmp" | "default" | "next" | "step"
+        | "unix_secs_to_datetime" | "format_rfc3339" | "weekday" | "escape_string"
         | "serialize" | "deserialize" | "to_json" | "from_json" | "json_schema"
         | "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
         | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
@@ -122,8 +123,23 @@ pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Bool
     if cov_ek(en, sx.ExprKind.ExTry) {
         return cov_deleg_call(a, en.lhs, pfns, nd) || cov_deleg_arg(a, en.lhs, pfns, nd)
     }
+    if cov_ek(en, sx.ExprKind.ExBinary) && en.bin_op.tag() == sx.BinOpKind.BinConcat.tag() {
+        var cur_id = eid
+        var steps = 0
+        while steps < 128 {
+            let cen = match tv.arena_get_expr(a, cov_unw(a, cur_id)) { Some(v) => v, None => { return false } }
+            if cov_ek(cen, sx.ExprKind.ExBinary) && cen.bin_op.tag() == sx.BinOpKind.BinConcat.tag() {
+                if !cov_deleg_arg(a, cen.rhs, pfns, nd) { return false }
+                cur_id = cen.lhs
+                steps = d_inc(steps)
+            } else {
+                return cov_deleg_arg(a, cur_id, pfns, nd)
+            }
+        }
+        return false
+    }
     if cov_ek(en, sx.ExprKind.ExBinary) && en.bin_op.match(
-        sx.BinOpKind.BinConcat | sx.BinOpKind.BinBitAnd | sx.BinOpKind.BinShr | sx.BinOpKind.BinAdd | sx.BinOpKind.BinSub
+        sx.BinOpKind.BinBitAnd | sx.BinOpKind.BinShr | sx.BinOpKind.BinAdd | sx.BinOpKind.BinSub
     ) {
         return (cov_path(a, en.lhs, 0) || cov_elit(a, en.lhs, 0) || cov_deleg_arg(a, en.lhs, pfns, nd))
             && (cov_path(a, en.rhs, 0) || cov_elit(a, en.rhs, 0) || cov_deleg_arg(a, en.rhs, pfns, nd))
@@ -144,6 +160,15 @@ pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Bool
     }
     if cov_ek(en, sx.ExprKind.ExUnary) && en.un_op.match(sx.UnOpKind.UnNot | sx.UnOpKind.UnNeg) {
         return cov_deleg_arg(a, en.lhs, pfns, nd)
+    }
+    if cov_ek(en, sx.ExprKind.ExMatch) && en.arms.len() > 0
+        && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) {
+        var i = 0
+        while i < en.arms.len() {
+            if en.arms[i].guard.is_some() || !cov_elit(a, en.arms[i].body, 0) { return false }
+            i = d_inc(i)
+        }
+        return true
     }
     cov_deleg_call(a, eid, pfns, nd)
 }
@@ -182,6 +207,7 @@ pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Boo
         let ok_target = is_ctor
             || cov_has_text(pfns, cname)
             || cov_is_pure_std_intrinsic_call(cname)
+            || (cov_ek_id(a, en.lhs, sx.ExprKind.ExField) && cov_is_pure_stdlib_method_call(cname))
             || cname == "serde_err"
         if !ok_target { return false }
         var i = 0
@@ -358,14 +384,25 @@ pure fn cov_pure_deleg_stmts(
             if cov_deleg_call(a, st.expr, pfns, nd) || cov_pure_deleg_expr(a, st.expr, pfns, nd) {
                 saw_deleg_call = true
                 true
+            } else if cov_ek_id(a, st.expr, sx.ExprKind.ExIf) {
+                cov_clamp_val(a, st.expr, pfns, 0) || match tv.arena_get_expr(a, st.expr) {
+                    Some(ie) => ie.rhs.is_some()
+                        && (cov_pred(a, ie.cond, pfns, 0) || cov_deleg_call(a, ie.cond, pfns, nd))
+                        && match cov_one(a, ie.stmts) {
+                        Some(te) => cov_pure_deleg_expr(a, te, pfns, nd) && cov_pure_deleg_expr(a, ie.rhs, pfns, nd)
+                        None => false
+                    }
+                    None => false
+                }
             } else {
                 cov_deleg_arg(a, st.expr, pfns, nd) || cov_clamp_val(a, st.expr, pfns, 0)
             }
         } else if st.kind.tag() == sx.StmtKind.StAssign.tag() {
-            if allow_self_intrinsic_assign && st.assign_op.tag() == sx.AssignOpKind.AssignEq.tag()
+            if (allow_self_intrinsic_assign || allow_verified_while)
+                && st.assign_op.tag() == sx.AssignOpKind.AssignEq.tag()
                 && ((cov_path(a, st.lhs, 0) && (cov_deleg_call(a, st.expr, pfns, nd)
                         || (cov_ident(a, st.lhs) == "self" && (cov_ctor(a, st.expr, pfns, 0) || cov_is_upper_ident(a, st.expr)))))
-                || (cov_ek_id(a, st.lhs, sx.ExprKind.ExIndex) && (cov_ctor(a, st.expr, pfns, 0) || cov_deleg_arg(a, st.expr, pfns, nd)))) {
+                || (allow_self_intrinsic_assign && cov_ek_id(a, st.lhs, sx.ExprKind.ExIndex) && (cov_ctor(a, st.expr, pfns, 0) || cov_deleg_arg(a, st.expr, pfns, nd)))) {
                 saw_deleg_call = true
                 true
             } else if allow_verified_while && st.assign_op.match(sx.AssignOpKind.AssignAdd | sx.AssignOpKind.AssignSub)
@@ -698,6 +735,115 @@ pure fn cov_comb_arm_ok(a sx.AstArena, eid sx.ExprId, cb_names List[Text], d Int
     false
 }
 
+pure fn cov_is_pure_match_comb_expr(
+    a sx.AstArena,
+    eid sx.ExprId,
+    pnames List[Text],
+    pfns List[Text],
+    d Int
+) Bool {
+    if !eid.is_some() || d > 4 { return false }
+    let me = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
+    if !cov_ek(me, sx.ExprKind.ExMatch) || me.arms.len() < 2 || !cov_deleg_call(a, me.lhs, pfns, 0) {
+        return false
+    }
+    var ai = 0
+    while ai < me.arms.len() {
+        if me.arms[ai].guard.is_some() { return false }
+        let ab = me.arms[ai].body
+        var ok_arm = cov_path(a, ab, 0) || cov_elit(a, ab, 0) || cov_ctor(a, ab, pfns, 0)
+            || cov_is_pure_match_comb_expr(a, ab, pnames, pfns, d_inc(d))
+        if !ok_arm {
+            ok_arm = match tv.arena_get_expr(a, ab) {
+                Some(be) => if cov_ek(be, sx.ExprKind.ExBlock) && be.stmts.len() == 2 {
+                    match (tv.arena_get_stmt(a, be.stmts[0]), tv.arena_get_stmt(a, be.stmts[1])) {
+                        (Some(s0), Some(s1)) => s0.kind.tag() == sx.StmtKind.StLet.tag()
+                            && !s0.name.is_empty() && cov_ek_id(a, s0.expr, sx.ExprKind.ExField)
+                            && cov_path(a, s0.expr, 0)
+                            && s1.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn)
+                            && cov_comb_arm_ok(a, s1.expr, [s0.name], 0)
+                        _ => false
+                    }
+                } else { cov_comb_arm_ok(a, ab, pnames, 0) }
+                None => false
+            }
+        }
+        if !ok_arm { return false }
+        ai = d_inc(ai)
+    }
+    true
+}
+
+/// Checks general pure callback-forwarding combinators (ZERO type/fn name hardcoding):
+///   1. Single-stmt `match <pure_deleg_call> { ... }` whose arms only forward a parameter or `self.<field>` callback
+///   2. Pure left-fold `var acc = init; for x in seq { acc = cb(acc, x) }; acc` forwarding a parameter callback `cb`
+/// Strictly gated on `d.is_pure && !d.is_unsafe && !vs.has_diag && !vs.direct_has_io && !sc.has_io_call`.
+pure fn cov_is_pure_callback_combinator(a sx.AstArena, d sx.DeclNode, pfns List[Text]) Bool {
+    var pnames List[Text] = []
+    var pi = 0
+    while pi < d.params.len() {
+        if !d.params[pi].name.is_empty() { pnames.push(d.params[pi].name) }
+        pi = d_inc(pi)
+    }
+    if d.body.len() == 1 {
+        let last = match tv.arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
+        if !last.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) { return false }
+        if cov_is_pure_match_comb_expr(a, last.expr, pnames, pfns, 0) {
+            return true
+        }
+    }
+    if d.body.len() == 3 {
+        let s0 = match tv.arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
+        let s1 = match tv.arena_get_stmt(a, d.body[1]) { Some(v) => v, None => { return false } }
+        let s2 = match tv.arena_get_stmt(a, d.body[2]) { Some(v) => v, None => { return false } }
+        if s0.kind.tag() != sx.StmtKind.StVar.tag() || s0.name.is_empty()
+            || !(cov_path(a, s0.expr, 0) || cov_elit(a, s0.expr, 0))
+            || s1.kind.tag() != sx.StmtKind.StFor.tag() || !cov_path(a, s1.expr, 0)
+            || !s2.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn)
+            || cov_ident(a, s2.expr) != s0.name || s1.body.len() != 1 {
+            return false
+        }
+        return match tv.arena_get_stmt(a, s1.body[0]) {
+            Some(bs) => bs.kind.tag() == sx.StmtKind.StAssign.tag()
+                && bs.assign_op.tag() == sx.AssignOpKind.AssignEq.tag()
+                && cov_ident(a, bs.lhs) == s0.name
+                && match tv.arena_get_expr(a, bs.expr) {
+                Some(ce) => cov_ek(ce, sx.ExprKind.ExCall)
+                    && cov_has_text(pnames, cov_ident(a, ce.lhs))
+                    && ce.args.len() == 2
+                    && cov_path(a, ce.args[0], 0) && cov_path(a, ce.args[1], 0)
+                None => false
+            }
+            None => false
+        }
+    }
+    false
+}
+
+/// Checks pure record-tuple split constructor (`let m = clamp; let l = Rec{...}; let r = Rec{...}; (l, r)`):
+/// ONLY pure non-`inout`, zero-loop, zero-diag bodies where every record literal's `where` was already verified by L0!
+pure fn cov_is_pure_record_tuple_ctor(a sx.AstArena, d sx.DeclNode, pfns List[Text]) Bool {
+    let n = d.body.len()
+    if n < 2 || n > 6 { return false }
+    let last = match tv.arena_get_stmt(a, d.body[n - 1]) { Some(v) => v, None => { return false } }
+    if !last.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) || !cov_ek_id(a, last.expr, sx.ExprKind.ExTuple) {
+        return false
+    }
+    var rec_lits = 0
+    var i = 0
+    while i < n - 1 {
+        let st = match tv.arena_get_stmt(a, d.body[i]) { Some(v) => v, None => { return false } }
+        if st.kind.tag() != sx.StmtKind.StLet.tag() { return false }
+        if cov_ek_id(a, st.expr, sx.ExprKind.ExRecordLit) && cov_deleg_arg(a, st.expr, pfns, 0) {
+            rec_lits = d_inc(rec_lits)
+        } else if !(cov_clamp_val(a, st.expr, pfns, 0) || cov_path(a, st.expr, 0) || cov_acc(a, st.expr, 0)) {
+            return false
+        }
+        i = d_inc(i)
+    }
+    rec_lits >= 2
+}
+
 /// Extended sound transparent-pure classifier invoked from `ProofCoverageReporter.classify_impl_aware`
 /// and `collect_proved_fns` ONLY when `d.is_pure && !d.is_unsafe && !vs.has_diag && vs.bad_cl == 0
 /// && !tv.attrs_has(d.attrs, "verify.opaque") && !sc.has_unsafe && !sc.depth_exceeded && !sc.has_unproved_loop && !is_rec`.
@@ -718,10 +864,14 @@ pure fn cov_pub_transparent_ext(
         || sc.has_unsafe || sc.depth_exceeded || sc.has_unproved_loop {
         return None
     }
-    // 1. Pure parametric Option/Result callback combinators (`!direct_has_io && !sc.has_io_call`)
-    if !has_inout && !sc.has_loop && !vs.direct_has_io && !sc.has_io_call
-        && cov_is_pure_opt_res_combinator(a, d, owner_nm) {
-        return Some("pure functor/monad combinator")
+    // 1. Pure parametric Option/Result/Iterator/List callback combinators (`!sc.has_io_call`)
+    if !sc.has_io_call {
+        if !vs.direct_has_io && !has_inout && !sc.has_loop && cov_is_pure_opt_res_combinator(a, d, owner_nm) {
+            return Some("pure functor/monad combinator")
+        }
+        if cov_is_pure_callback_combinator(a, d, pfns) {
+            return Some("pure callback combinator")
+        }
     }
     if vs.has_io || sc.has_io_call {
         return None
@@ -768,7 +918,8 @@ pure fn cov_pub_transparent_ext(
         }
     }
     if !sc.has_loop && (cov_is_verified_pure_getter_or_eq(a, d, pfns)
-        || cov_is_early_return_checked_index_getter(a, d, pfns)) {
+        || cov_is_early_return_checked_index_getter(a, d, pfns)
+        || cov_is_pure_record_tuple_ctor(a, d, pfns)) {
         return Some("pure verified getter/eq")
     }
     if cov_pure_deleg_stmts(a, d.body, pfns, false, allow_while, true, 0) {

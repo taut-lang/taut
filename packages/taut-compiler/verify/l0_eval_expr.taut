@@ -746,7 +746,7 @@ impl L0Verifier {
                                 let saved_sc_snap = self.save_span_cursor_snap_before_mut(
                                     arena, owner_tn, en.text, en.lhs, fsum.params[0], env
                                 )
-                                self.apply_method_self_frame_with_ensured_lens(
+                                self.apply_method_self_frame_with_inc(
                                     arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
                                 self.restore_span_cursor_snap_after_mut(owner_tn, en.text, saved_sc_snap, env)
@@ -802,7 +802,8 @@ impl L0Verifier {
                             if owner_tn.match(
                                 "Text" | "Int" | "Bool" | "Float" | "Float32" | "Float64" | "UInt8" | "UInt16"
                                 | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64" | "USize" | "ISize"
-                            ) {
+                            ) || (owner_tn.match("List" | "Bytes" | "Map" | "Set")
+                                && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
                                 applied_method_frame = true
                             } else if is_ast_span_or_mutspan_expr(self, arena, en.lhs, strip_mod_qual_name(owner_tn), types)
                                 && en.text.match("get_byte" | "get" | "set_byte" | "set" | "subspan" | "as_span" | "addr" |
@@ -812,18 +813,10 @@ impl L0Verifier {
                                 && !frame_is_readonly_method(en.text)
                                 && !frame_is_mutating_container_method(en.text) {
                                 match expr_arr_key(arena, en.lhs) {
-                                    Some(key) => {
-                                        if key == key_root_ident(key) {
-                                            env.invalidate_whole_var(key)
-                                        } else {
-                                            env.invalidate_field_path(key)
-                                        }
-                                    }
+                                    Some(key) => if key == key_root_ident(key) { env.invalidate_whole_var(key) } else { env.invalidate_field_path(key) }
                                     None => {
                                         let root = scope_expr_root_ident(arena, en.lhs, 0)
-                                        if !root.is_empty() {
-                                            env.invalidate_whole_var(root)
-                                        }
+                                        if !root.is_empty() { env.invalidate_whole_var(root) }
                                     }
                                 }
                             }
@@ -995,7 +988,7 @@ impl L0Verifier {
                             && types.find_fn(cn.text).is_none() {
                             return Interval.top()
                         }
-                        match types.find_fn(cn.text) {
+                        match resolve_l0_fn_overload(arena, types, cn.text, en.args.len(), en.arg_names) {
                             Some(fs) => {
                                 // Validate and canonicalize named/positional/defaulted arguments via shared CallParamBinder!
                                 var ord_args List[syntax.ExprId] = en.args

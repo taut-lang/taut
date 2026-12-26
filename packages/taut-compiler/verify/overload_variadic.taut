@@ -1,0 +1,348 @@
+// packages/taut-compiler/verify/overload_variadic.taut
+// Sound variadic value-parameter `List[T]` typing and static/instance/free-function
+// overload selection for `Resolver` and `L0Verifier`.
+//   - Binds variadic parameter `...rest T` as `List[T]` inside the callee body while
+//     validating every packed call-site argument against element type `T` (`E0205`).
+//   - Resolves overloaded methods/functions (`Console.print(Text|Int|Float|Bool|Text, ...Text)`)
+//     by arity + argument-type compatibility, preferring exact non-variadic matches and
+//     failing closed with `E0205`/`E0202` when no overload matches.
+// Zero closed-enum `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+impl Resolver {
+    /// Checks whether a candidate overload (`decl_id`, `param_names`, `param_tys`, `offset`)
+    /// binds `(arg_count, arg_names)` cleanly and is type-compatible with every explicit & packed arg.
+    /// Returns `(ok, is_variadic)` so exact non-variadic matches beat variadic fallbacks.
+    pure fn overload_candidate_matches(
+        self,
+        arena syntax.AstArena,
+        decl_id syntax.DeclId,
+        param_names List[Text],
+        param_tys List[SemTypeId],
+        offset Int,
+        arg_count Int,
+        arg_names List[Text],
+        arg_tys List[SemTypeId]
+    ) (Bool, Bool) {
+        let plan = match bind_callee_call_args(arena, decl_id, param_names, offset, arg_count, arg_names) {
+            Ok(p) => p
+            Err(_) => { return (false, false) }
+        }
+        var is_var = false
+        var si = 0
+        while si < plan.slots.len() {
+            let sl = plan.slots[si]
+            let pi = offset + si
+            match sl.source {
+                syntax.SlotSourceKind.SrcExplicit => {
+                    if sl.arg_index >= 0 && sl.arg_index < arg_tys.len()
+                        && pi >= 0 && pi < param_tys.len() {
+                        if !self.types_compatible(param_tys[pi], arg_tys[sl.arg_index]) {
+                            return (false, false)
+                        }
+                    }
+                }
+                syntax.SlotSourceKind.SrcPack => {
+                    is_var = true
+                    if pi >= 0 && pi < param_tys.len() {
+                        var pk = 0
+                        while pk < sl.pack_indices.len() {
+                            let ai = sl.pack_indices[pk]
+                            if ai >= 0 && ai < arg_tys.len()
+                                && !self.types_compatible(param_tys[pi], arg_tys[ai]) {
+                                return (false, false)
+                            }
+                            pk = v_inc(pk)
+                        }
+                    }
+                }
+                syntax.SlotSourceKind.SrcDefault | syntax.SlotSourceKind.SrcUnbound => {}
+            }
+            si = v_inc(si)
+        }
+        (true, is_var)
+    }
+
+    /// Selects the best matching method overload on `owner` with name `mname` and receiver kind
+    /// `want_self`. Fast-paths O(1) when the indexed first method already matches non-variadically;
+    /// falls back to the first method on total mismatch so `check_bound_call_target` fails closed!
+    pure fn find_method_overload(
+        self,
+        arena syntax.AstArena,
+        owner Text,
+        mname Text,
+        want_self Bool,
+        arg_count Int,
+        arg_names List[Text],
+        arg_tys List[SemTypeId]
+    ) Option[MethodInfo] {
+        let first = match self.types.find_method(owner, mname) {
+            Some(m) => m
+            None => { return None }
+        }
+        let off = if want_self { 1 } else { 0 }
+        if first.has_self == want_self {
+            let (ok0, var0) = self.overload_candidate_matches(
+                arena, first.decl_id, first.param_names, first.param_tys, off, arg_count, arg_names, arg_tys
+            )
+            if ok0 && !var0 {
+                return Some(first)
+            }
+        }
+        let base_owner = if owner.contains("[") { strip_generic_inst_args(owner) } else { owner }
+        var best_var Option[MethodInfo] = None
+        var i = 0
+        while i < self.types.methods.len() {
+            let m = self.types.methods[i]
+            if (m.owner == owner || m.owner == base_owner) && m.name == mname && m.has_self == want_self {
+                let (ok_m, var_m) = self.overload_candidate_matches(
+                    arena, m.decl_id, m.param_names, m.param_tys, off, arg_count, arg_names, arg_tys
+                )
+                if ok_m {
+                    if !var_m {
+                        return Some(m)
+                    }
+                    if best_var.is_none() {
+                        best_var = Some(m)
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+        match best_var {
+            Some(vm) => Some(vm)
+            None => Some(first)
+        }
+    }
+
+    /// Shorthand overload selector taking the call `ExprNode` directly.
+    pure fn find_method_ov(
+        self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        want_self Bool,
+        arg_tys List[SemTypeId]
+    ) Option[MethodInfo] {
+        self.find_method_overload(arena, owner, en.text, want_self, en.args.len(), en.arg_names, arg_tys)
+    }
+
+    /// Selects the best matching free-function overload named `fname`, preferring exact
+    /// non-variadic matches and falling back to the first signature so errors still fail closed!
+    pure fn find_fn_overload(
+        self,
+        arena syntax.AstArena,
+        fname Text,
+        arg_count Int,
+        arg_names List[Text],
+        arg_tys List[SemTypeId]
+    ) Option[FnSigInfo] {
+        let first = match self.types.find_fn(fname) {
+            Some(f) => f
+            None => { return None }
+        }
+        let (ok0, var0) = self.overload_candidate_matches(
+            arena, first.decl_id, first.param_names, first.param_tys, 0, arg_count, arg_names, arg_tys
+        )
+        if ok0 && !var0 {
+            return Some(first)
+        }
+        var best_var Option[FnSigInfo] = None
+        var i = 0
+        while i < self.types.fns.len() {
+            let f = self.types.fns[i]
+            if f.name == fname {
+                let (ok_f, var_f) = self.overload_candidate_matches(
+                    arena, f.decl_id, f.param_names, f.param_tys, 0, arg_count, arg_names, arg_tys
+                )
+                if ok_f {
+                    if !var_f {
+                        return Some(f)
+                    }
+                    if best_var.is_none() {
+                        best_var = Some(f)
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+        match best_var {
+            Some(vf) => Some(vf)
+            None => Some(first)
+        }
+    }
+
+    /// Validates all call-site arguments packed into a variadic `SrcPack` parameter slot (`...rest T`)
+    /// against element type `elem_ty`, emitting fail-closed `E0205` on any type mismatch.
+    pure fn check_variadic_pack_arg_tys(
+        inout self,
+        callee_name Text,
+        param_name Text,
+        elem_ty SemTypeId,
+        pack_indices List[Int],
+        arg_tys List[SemTypeId],
+        sp syntax.Span
+    ) {
+        var pk = 0
+        while pk < pack_indices.len() {
+            let ai = pack_indices[pk]
+            if ai >= 0 && ai < arg_tys.len() && !self.types_compatible(elem_ty, arg_tys[ai]) {
+                if !self.emit_alg_mismatch_if_needed(
+                    elem_ty,
+                    arg_tys[ai],
+                    "variadic argument `" ++ param_name ++ "` of `" ++ callee_name ++ "`",
+                    sp
+                ) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "argument `" ++ param_name ++ "` of `" ++ callee_name ++ "` expects `"
+                        ++ self.types.get(elem_ty).display_name() ++ "`, found `"
+                        ++ self.types.get(arg_tys[ai]).display_name() ++ "`",
+                        "",
+                        sp
+                    )
+                }
+            }
+            pk = v_inc(pk)
+        }
+    }
+}
+
+/// L0 overload fallback: when the first method/fn with `(owner, name)` fails arity/named binding
+/// (e.g. `Console.print(a, b)` hitting `Console.print(s Text)` before `Console.print(first, ...rest)`),
+/// returns an arity-binding overload if one exists (still returning `None` on genuine mismatch).
+pure fn find_arity_matching_method_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    owner Text,
+    mname Text,
+    off Int,
+    arg_count Int,
+    arg_names List[Text]
+) Option[MethodInfo] {
+    let base_owner = if owner.contains("[") { strip_generic_inst_args(owner) } else { owner }
+    var i = 0
+    while i < types.methods.len() {
+        let m = types.methods[i]
+        if (m.owner == owner || m.owner == base_owner) && m.name == mname
+            && bind_callee_call_args(arena, m.decl_id, m.param_names, off, arg_count, arg_names).is_ok() {
+            return Some(m)
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn find_arity_matching_fn_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    fname Text,
+    arg_count Int,
+    arg_names List[Text]
+) Option[FnSigInfo] {
+    var i = 0
+    while i < types.fns.len() {
+        let f = types.fns[i]
+        if f.name == fname
+            && bind_callee_call_args(arena, f.decl_id, f.param_names, 0, arg_count, arg_names).is_ok() {
+            return Some(f)
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn resolve_l0_method_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    owner Text,
+    mname Text,
+    arg_count Int,
+    arg_names List[Text]
+) Option[MethodInfo] {
+    let first = match types.find_method(owner, mname) { Some(m) => m, None => { return None } }
+    let off0 = if first.has_self { 1 } else { 0 }
+    if bind_callee_call_args(arena, first.decl_id, first.param_names, off0, arg_count, arg_names).is_ok() {
+        return Some(first)
+    }
+    match find_arity_matching_method_overload(arena, types, owner, mname, off0, arg_count, arg_names) {
+        Some(ov) => Some(ov)
+        None => Some(first)
+    }
+}
+
+pure fn resolve_l0_fn_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    fname Text,
+    arg_count Int,
+    arg_names List[Text]
+) Option[FnSigInfo] {
+    let first = match types.find_fn(fname) { Some(f) => f, None => { return None } }
+    if bind_callee_call_args(arena, first.decl_id, first.param_names, 0, arg_count, arg_names).is_ok() {
+        return Some(first)
+    }
+    match find_arity_matching_fn_overload(arena, types, fname, arg_count, arg_names) {
+        Some(ov) => Some(ov)
+        None => Some(first)
+    }
+}
+
+impl Resolver {
+    /// Resolves one function parameter type, wrapping `...rest T` variadic parameters as `List[T]`.
+    pub pure fn resolve_fn_param_ty_with_variadic(
+        inout self,
+        arena syntax.AstArena,
+        p syntax.ParamNode,
+        owner Text
+    ) SemTypeId {
+        let base_pty = if p.name == "self" && !owner.is_empty() {
+            self.types.lookup_named_type(owner)
+        } else {
+            self.resolve_ast_type_in_resolver(arena, p.ty)
+        }
+        if p.is_var && p.name != "..." {
+            self.types.intern_compound(TyKind.TyList, "List", base_pty, self.types.ty_unknown())
+        } else {
+            base_pty
+        }
+    }
+
+    /// Checks one bound call slot (explicit argument OR variadic pack) against its expected parameter type.
+    pub pure fn check_bound_slot_arg_ty(
+        inout self,
+        callee_name Text,
+        sl syntax.SlotBinding,
+        pi Int,
+        param_names List[Text],
+        param_tys List[SemTypeId],
+        arg_tys List[SemTypeId],
+        sp syntax.Span
+    ) {
+        if pi < 0 || pi >= param_tys.len() || pi >= param_names.len() { return }
+        if sl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
+            && sl.arg_index >= 0 && sl.arg_index < arg_tys.len() {
+            if !self.types_compatible(param_tys[pi], arg_tys[sl.arg_index]) {
+                if !self.emit_alg_mismatch_if_needed(
+                    param_tys[pi], arg_tys[sl.arg_index],
+                    "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "`", sp
+                ) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
+                        ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
+                        ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
+                        "",
+                        sp
+                    )
+                }
+            }
+        } else if sl.source.tag() == syntax.SlotSourceKind.SrcPack.tag() {
+            self.check_variadic_pack_arg_tys(
+                callee_name, param_names[pi], param_tys[pi], sl.pack_indices, arg_tys, sp
+            )
+        }
+    }
+}

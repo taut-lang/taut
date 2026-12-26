@@ -663,7 +663,7 @@ impl Resolver {
                         if rn.text == "text" && en.text == "from_int" {
                             return self.types.ty_text()
                         }
-                        match self.types.find_fn(en.text) {
+                        match self.find_fn_overload(arena, en.text, en.args.len(), en.arg_names, arg_tys) {
                             Some(fsig) => {
                                 self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, en.text, "")
                                 return self.check_bound_call_target(
@@ -726,7 +726,7 @@ impl Resolver {
                 None => {}
             }
             // Static associated method `Type.static_fn(...)`
-            match self.types.find_method(type_qual_name, en.text) {
+            match self.find_method_ov(arena, type_qual_name, en, false, arg_tys) {
                 Some(mi) => {
                     self.hir.record_resolved_call(eid, ResolvedCallKind.RcStaticMethod, en.text, type_qual_name)
                     let rty = self.check_bound_call_target(
@@ -867,7 +867,7 @@ impl Resolver {
         }
         // Check `impl` methods on receiver type — enforce DEF-137!
         let recv_owner = strip_generic_inst_args(recv_t.name)
-        match self.types.find_method(recv_owner, en.text) {
+        match self.find_method_overload(arena, recv_owner, en.text, true, en.args.len(), en.arg_names, arg_tys) {
             Some(mi) => {
                 if !mi.has_self {
                     self.add_diag(
@@ -942,7 +942,7 @@ impl Resolver {
                     if cn.text == "yield_val" || cn.text == "block_on" {
                         return if len(arg_tys) >= 1 { arg_tys[0] } else { self.types.ty_int() }
                     }
-                    match self.types.find_fn(cn.text) {
+                    match self.find_fn_overload(arena, cn.text, en.args.len(), en.arg_names, arg_tys) {
                         Some(fsig) => {
                             self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, cn.text, "")
                             return self.check_bound_call_target(

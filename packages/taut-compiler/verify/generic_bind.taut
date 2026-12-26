@@ -1323,25 +1323,7 @@ impl Resolver {
         while si < len(plan.slots) {
             let sl = plan.slots[si]
             let pi = offset + si
-            if sl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
-                && sl.arg_index >= 0 && sl.arg_index < len(arg_tys)
-                && pi >= 0 && pi < len(param_tys) && pi < len(param_names) {
-                if !self.types_compatible(param_tys[pi], arg_tys[sl.arg_index]) {
-                    if !self.emit_alg_mismatch_if_needed(
-                        param_tys[pi], arg_tys[sl.arg_index],
-                        "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "`", sp
-                    ) {
-                        self.add_diag(
-                            DiagCode.E0205,
-                            "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
-                            ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
-                            ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
-                            "",
-                            sp
-                        )
-                    }
-                }
-            }
+            self.check_bound_slot_arg_ty(callee_name, sl, pi, param_names, param_tys, arg_tys, sp)
             si = v_inc(si)
         }
         base_ret_ty

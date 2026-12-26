@@ -96,6 +96,7 @@ pub record L0EnvExt {
     pub span_snaps         SpanSnapshotState
     pub floats             FloatFactState
     pub rems               RemFactState
+    pub qrange             QuantRangeState
 }
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
@@ -162,10 +163,11 @@ pure fn collect_expr_var_deps(
                 }
                 unk
             }
+            syntax.ExprKind.ExForall => collect_forall_var_deps(arena, en, out, depth)
             syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExLambda
                 | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExMacroCall
                 | syntax.ExprKind.ExComptime | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
-                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => true
+                | syntax.ExprKind.ExExists => true
         }
         None => true
     }
@@ -209,6 +211,7 @@ impl L0EnvExt {
             span_snaps = SpanSnapshotState.new()
             floats = FloatFactState.new()
             rems = RemFactState.new()
+            qrange = QuantRangeState.new()
         }
     }
 
@@ -219,7 +222,7 @@ impl L0EnvExt {
             || len(self.elem_eq_facts) > 0 || len(self.elem_ne_witnesses) > 0
             || len(self.lin_le_facts) > 0 || len(self.local_rel_le) > 0
             || len(self.local_sym_lin) > 0 || self.views.has_any() || self.span_snaps.has_any()
-            || self.floats.has_any() || self.rems.has_any()
+            || self.floats.has_any() || self.rems.has_any() || self.qrange.has_any()
     }
 
     pure fn clone_ext(self) L0EnvExt {
@@ -245,6 +248,7 @@ impl L0EnvExt {
         self.span_snaps.clear_for_key(target, reset_own_binding, reset_nested)
         self.floats.clear_for_key(target, reset_own_binding, reset_nested)
         self.rems.clear_for_key(target, reset_own_binding, reset_nested)
+        self.qrange.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
         if len(self.assumed_disjs) > 0 {
             var k_ads List[AssumedDisj] = []
             var i = 0
@@ -324,8 +328,8 @@ impl L0EnvExt {
         if len(self.lin_le_facts) > 0 {
             var k_llfs List[LinLeFact] = []
             var i = 0
-            while i < len(self.lin_le_facts) {
-                if !self.lin_le_facts[i].lin.mentions_overlapping(target) {
+            while i < self.lin_le_facts.len() {
+                if !self.lin_le_facts[i].lin.hit_by_clear(target, reset_own_binding, reset_own_len, reset_nested) {
                     k_llfs.push(self.lin_le_facts[i])
                 }
                 i = v_inc(i)
@@ -337,7 +341,8 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.local_rel_le) {
                 let r = self.local_rel_le[i]
-                if !env_key_overlaps(r.lhs, target) && !env_key_overlaps(r.rhs, target) {
+                if !ext_key_hit_by_clear(r.lhs, target, reset_own_binding, reset_own_len, reset_nested)
+                    && !ext_key_hit_by_clear(r.rhs, target, reset_own_binding, reset_own_len, reset_nested) {
                     k_lrls.push(r)
                 }
                 i = v_inc(i)
@@ -423,6 +428,7 @@ impl L0EnvExt {
         let joined_snaps = self.span_snaps.join(other.span_snaps, mutated)
         let joined_floats = self.floats.join(other.floats, mutated)
         let joined_rems = self.rems.join(other.rems, mutated)
+        let joined_qrange = self.qrange.join(other.qrange, mutated)
         if !self.has_any_facts() || !other.has_any_facts() {
             var out = L0EnvExt.new()
             out.nominal_from_types = joined_nfts
@@ -441,6 +447,7 @@ impl L0EnvExt {
             out.span_snaps = joined_snaps
             out.floats = joined_floats
             out.rems = joined_rems
+            out.qrange = joined_qrange
             return out
         }
         var ads List[AssumedDisj] = []
@@ -617,24 +624,7 @@ impl L0EnvExt {
                 i = v_inc(i)
             }
         }
-        var llfs List[LinLeFact] = []
-        if len(other.lin_le_facts) > 0 {
-            i = 0
-            while i < len(self.lin_le_facts) {
-                let lf = self.lin_le_facts[i]
-                if !lf.lin.mentions_any_root(mutated) {
-                    var j = 0
-                    while j < len(other.lin_le_facts) {
-                        if lin_eq_exact(other.lin_le_facts[j].lin, lf.lin) {
-                            llfs.push(lf)
-                            break
-                        }
-                        j = v_inc(j)
-                    }
-                }
-                i = v_inc(i)
-            }
-        }
+        let llfs = join_lin_le_facts_convex(self.lin_le_facts, other.lin_le_facts, mutated)
         var lrls List[RelDiffBound] = []
         if len(other.local_rel_le) > 0 {
             i = 0
@@ -685,6 +675,7 @@ impl L0EnvExt {
             span_snaps = joined_snaps
             floats = joined_floats
             rems = joined_rems
+            qrange = joined_qrange
         }
     }
 }

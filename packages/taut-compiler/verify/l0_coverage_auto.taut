@@ -495,7 +495,7 @@ impl L0Verifier {
         }
         var c_env = env.clone_env()
         refine_env_from_cond_subst(arena, cond_eid, cond_pol, [], [], self.active_var_names, [], c_env, 0)
-        refine_nonneg_sum_eq_zero(arena, cond_eid, cond_pol, c_env)
+        refine_nonneg_sum_eq_zero(arena, cond_eid, cond_pol, c_env); c_env.check_local_rel_le_contradiction()
         if c_env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable if-contract branch", false)
         }
@@ -597,9 +597,11 @@ impl L0Verifier {
         // symbolically split the body under the refined `env` before coarse interval checks so
         // correlated multi-step `let x = if ...` definitions (`next_list_cap`, `next_bytes_cap`,
         // `ring_batch_take`) resolve with exact linear precision and zero spurious `E0414`!
-        if allow_result && (lhs_is_res || rhs_is_res) && len(self.active_body) >= 2 && len(self.active_body) <= 8 {
+        if allow_result && (expr_is_result_or_field(arena, ul) || expr_is_result_or_field(arena, ur))
+            && self.active_body.len() >= 2 && self.active_body.len() <= 8 {
             match self.try_verify_pure_let_chain_cmp(arena, ul, ur, op_tag, env, types) {
-                Some(chain_res) => { return chain_res }
+                Some(cr) => if cr.status.tag() == ClauseStatus.Proved.tag()
+                    || ((lhs_is_res || rhs_is_res) && cr.status.tag() != ClauseStatus.Unsupported.tag()) { return cr }
                 None => {}
             }
         }
@@ -630,6 +632,7 @@ impl L0Verifier {
         var eval_ret_lin Option[LinExpr] = None
         if allow_result {
             eval_env.set("result", ret_iv)
+            copy_prefixed_field_bindings_and_lin(env, "$result", "result", eval_env)
             if env.has_len_key("$result") {
                 L0Verifier.copy_prefixed_lengths(env, "$result", "result", eval_env)
             } else if ret_eid.is_some() {
@@ -854,12 +857,16 @@ impl L0Verifier {
         inout env L0Env,
         types TypeTable
     ) {
+        let pre_env = env.clone_env()
         let iv = self.eval_expr_silent(arena, val_eid, env, types)
+        env.remove_nominal_raw_var(var_nm)
         env.set(var_nm, iv)
         env.record_var_type_tags(var_nm, true, true, false, false)
-        match expr_to_lin(arena, val_eid, env, None, false, 0) {
-            Some(l) => { env.set_sym_lin(var_nm, l) }
-            None => {}
+        self.seed_binding_lengths(arena, var_nm, val_eid, env)
+        seed_pure_let_span_len_bridge(arena, var_nm, val_eid, env)
+        self.seed_callee_ensures_to_var(arena, var_nm, val_eid, pre_env, env, types)
+        if env.get_sym_lin(var_nm).is_none() {
+            match expr_to_lin(arena, val_eid, env, None, false, 0) { Some(l) => { env.set_sym_lin(var_nm, l) }, None => {} }
         }
     }
 
@@ -918,25 +925,12 @@ impl L0Verifier {
         var leaf_env = env.clone_env()
         self.bind_pure_let_val(arena, "result", ue, leaf_env, types)
         let leaf_ret_lin = leaf_env.get_sym_lin("result")
-        match expr_to_lin(arena, ul, leaf_env, leaf_ret_lin, true, 0) {
-            Some(llin) => match expr_to_lin(arena, ur, leaf_env, leaf_ret_lin, true, 0) {
+        match leaf_expr_to_lin_with_len(arena, ul, leaf_env, leaf_ret_lin) {
+            Some(llin) => match leaf_expr_to_lin_with_len(arena, ur, leaf_env, leaf_ret_lin) {
                 Some(rlin) => match llin.sub(rlin) {
-                    Some(diff) => {
-                        let dr = eval_diff_against_zero(diff.eval_interval(leaf_env), op_tag)
-                        if dr.status.tag() != ClauseStatus.Unsupported.tag() { return dr }
-                        match diff.as_diff_pair() {
-                            Some(dp) => match check_rel_diff_pair(leaf_env, dp, op_tag) {
-                                Some(rr) => { return rr }
-                                None => {}
-                            }
-                            None => {}
-                        }
-                        if op_tag == syntax.BinOpKind.BinEq.tag() && leaf_env.proves_lin_eq_zero_via_facts(diff) {
-                            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "let-chain linear equality", false)
-                        }
-                        if op_tag == syntax.BinOpKind.BinLe.tag() && leaf_env.proves_lin_le_via_facts(diff) {
-                            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "let-chain linear <= proved", false)
-                        }
+                    Some(diff) => match leaf_env.sym_exec_leaf_diff_cmp(diff, op_tag) {
+                        Some(res) => { return res }
+                        None => {}
                     }
                     None => {}
                 }
@@ -1003,6 +997,7 @@ impl L0Verifier {
         }
         var b_env = env.clone_env()
         refine_env_from_cond_subst(arena, cond_eid, cond_pol, [], [], self.active_var_names, [], b_env, 0)
+        b_env.check_local_rel_le_contradiction()
         if b_env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable tail branch", false)
         }

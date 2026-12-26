@@ -74,10 +74,9 @@ impl L0Verifier {
                                             match expr_arr_key_in_env(arena, ln.lhs, env) {
                                                 Some(base) => {
                                                     let idx_c_opt = eval_const_int_in_env(arena, ln.rhs, env, 0)
-                                                    env.reset_strict_nested_len_under(base)
-                                                    env.clear_strict_nested_len_bounds(base)
-                                                    env.clear_ne_consts(base)
-                                                    env.ext.clear_for_key(base, false, false, true)
+                                                    clear_elem_write_preserving_qrange(
+                                                        arena, base, st.expr, st.assign_op, env
+                                                    )
                                                     self.apply_container_view_index_assign(
                                                         arena, ln.lhs, ln.rhs, st.expr, st.assign_op, env
                                                     )
@@ -224,7 +223,22 @@ impl L0Verifier {
                                             )
                                             self.apply_last_call_rels_to_target(st.expr, ln.text, env)
                                             copy_ident_assign_rel_le(arena, ln.text, st.expr, pre_assign_env, env)
-                                            if !l0_try_self_mut_intrinsic_assign(arena, ln.text, st.expr, pre_assign_env, env) {
+                                            preserve_monotone_assign_rel_le(
+                                                arena,
+                                                ln.text,
+                                                st.expr,
+                                                pre_assign_env,
+                                                env
+                                            )
+                                            if l0_try_self_mut_intrinsic_assign(arena, ln.text, st.expr, pre_assign_env, env) {
+                                                shift_self_push_intrinsic_lin(
+                                                    arena,
+                                                    ln.text,
+                                                    st.expr,
+                                                    pre_assign_env,
+                                                    env
+                                                )
+                                            } else {
                                                 self.seed_binding_lengths(arena, ln.text, st.expr, env)
                                             }
                                             self.seed_record_lit_fields(
@@ -248,7 +262,7 @@ impl L0Verifier {
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                                             let cur_iv = env.get(ln.text)
                                             let r = cur_iv.add(rhs_iv)
-                                            let (lin_cap, lin_ovf_ok) = tighten_add_assign_from_lin_facts(
+                                            let (lin_cap, lin_ovf_ok) = tighten_add_assign_general(
                                                 arena, pre_assign_env, ln.text, st.expr, cur_iv, rhs_iv
                                             )
                                             let eff_ovf_ok = r.overflow_ok || lin_ovf_ok
@@ -273,6 +287,9 @@ impl L0Verifier {
                                                 st.span
                                             )
                                             env.set(ln.text, next_iv)
+                                            pre_assign_env.shift_add_assign_facts(
+                                                ln.text, rhs_iv, self.in_wrapping, eff_ovf_ok, env
+                                            )
                                             if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
                                                 && rhs_iv.lo == 1 && rhs_iv.hi == 1 {
                                                 env.demote_lt_to_le_on_inc(ln.text)
@@ -491,6 +508,13 @@ impl L0Verifier {
                                                 )
                                                 if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                                     copy_ident_assign_rel_le(arena, fkey, st.expr, pre_field_env, env)
+                                                    preserve_monotone_assign_rel_le(
+                                                        arena,
+                                                        fkey,
+                                                        st.expr,
+                                                        pre_field_env,
+                                                        env
+                                                    )
                                                     copy_container_assign_len(arena, fkey, st.expr, pre_field_env, env)
                                                     if !l0_try_self_mut_intrinsic_assign(arena, fkey, st.expr, pre_field_env, env) {
                                                         self.seed_binding_lengths(arena, fkey, st.expr, env)
@@ -666,7 +690,7 @@ impl L0Verifier {
                             let body_locals = collect_block_local_decls(arena, st.body)
                             let body_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
                             let body_write_paths = collect_outer_write_paths_stmts(arena, st.body, [], 0)
-                            let prev_sup = self.suppress_diags
+                            let prev_sup = self.suppress_diags; let prev_may_trap = self.active_may_trap
                             self.suppress_diags = true
                             let entry_env = env.clone_env()
                             var loop_env = env.clone_env()
@@ -712,7 +736,7 @@ impl L0Verifier {
                                 arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
                             )
                             let auto_counted = self.analyze_counted_while_loop(arena, st, entry_env, loop_env)
-                            self.suppress_diags = prev_sup
+                            self.suppress_diags = prev_sup; self.active_may_trap = prev_may_trap
                             match auto_counted {
                                 Some(ci) => {
                                     let bnd = if !ci.arr.is_empty() { "len(" ++ ci.arr ++ ")" } else { ci.lim }
@@ -758,6 +782,7 @@ impl L0Verifier {
                             )
                             if !has_ast_brk {
                                 L0Verifier.apply_counting_exit_eqs(post_env, count_eqs, false)
+                                seed_loop_exit_negated_cmp_lin_facts(arena, st.expr, post_env)
                             } else if self.has_loop_break {
                                 var brk_out = loop_env.clone_env()
                                 brk_out.commit_block_scope(self.loop_break_env, body_locals, body_write_paths)
@@ -1401,38 +1426,4 @@ pure fn analyze_bounded_push_expr(
     }
     if expr_has_loop_hazard(arena, eid, ctr, arr, frames, non_inout, has_inout) { return (false, 0) }
     (true, 0)
-}
-
-/// Sound sum-bound tightening on `x += y`: if `pre_env.ext.lin_le_facts` proves `x + y <= hi_cap`,
-/// returns `(Some(hi_cap), no_ovf)`.
-pure fn tighten_add_assign_from_lin_facts(
-    arena syntax.AstArena, pre_env L0Env, lhs_name Text, rhs_eid syntax.ExprId, cur_iv Interval, rhs_iv Interval
-) (Option[Int], Bool) {
-    let rv = match arena_get_expr(arena, rhs_eid) {
-        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() { en.text } else { "" }
-        None => ""
-    }
-    if rv.is_empty() || rv == lhs_name { return (None, false) }
-    var best_hi Option[Int] = None
-    var i = 0
-    while i < len(pre_env.ext.lin_le_facts) {
-        let f = pre_env.ext.lin_le_facts[i].lin
-        if len(f.terms) == 2 {
-            let t0 = f.terms[0]
-            let t1 = f.terms[1]
-            let n0 = if !pre_env.is_mutated(key_root_ident(strip_old_wrapper(t0.name))) { strip_old_wrapper(t0.name) } else { t0.name }
-            let n1 = if !pre_env.is_mutated(key_root_ident(strip_old_wrapper(t1.name))) { strip_old_wrapper(t1.name) } else { t1.name }
-            if t0.coeff == 1 && t1.coeff == 1 && ((n0 == lhs_name && n1 == rv) || (n0 == rv && n1 == lhs_name)) {
-                match v_checked_sub(0, f.const_val) {
-                    Some(cap) => { best_hi = match best_hi { Some(b) => Some(if cap < b { cap } else { b }), None => Some(cap) } }
-                    None => {}
-                }
-            }
-        }
-        i = v_inc(i)
-    }
-    match best_hi {
-        Some(cap) => (Some(cap), !cur_iv.empty && !rhs_iv.empty && cur_iv.lo >= 0 && rhs_iv.lo >= 0 && cap <= VERIFY_I64_MAX)
-        None => (None, false)
-    }
 }

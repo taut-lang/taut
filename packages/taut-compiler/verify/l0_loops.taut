@@ -228,7 +228,7 @@ impl L0Verifier {
             None => init_eid
         }
         match extract_len_target_name_in_env(arena, len_src, env) {
-            Some(aname) => { env.add_eq_len(name, aname) }
+            Some(aname) => { seed_eq_len_with_lin_facts(name, aname, env) }
             None => {}
         }
         match expr_arr_key_in_env(arena, init_eid, env) {
@@ -567,8 +567,7 @@ impl L0Verifier {
             }
             None => {}
         }
-        self.seed_std_unlock_binding_lengths(arena, name, init_eid, env)
-        self.seed_container_view_binding(arena, name, init_eid, env)
+        self.seed_std_unlock_binding_lengths(arena, name, init_eid, env); seed_pure_let_span_len_bridge(arena, name, init_eid, env); self.seed_container_view_binding(arena, name, init_eid, env); seed_filled_quant_range(arena, name, init_eid, env)
     }
 
     /// Updates container length intervals when an in-place mutating method executes on a container.
@@ -639,11 +638,11 @@ impl L0Verifier {
             }
             return
         }
-        let cur = env.get_len(arr_key)
+        let cur = env.get_len(arr_key); let pre_lin_le = env.ext.lin_le_facts
         let pre_lrel = begin_mut_method_len(arr_key, env)
         var next_iv = cur
         if en.text == "push" {
-            record_push_with_pre_lrel(arr_key, pre_lrel, env)
+            record_push_len_and_lin(arr_key, pre_lrel, pre_lin_le, env)
             let nlo = if cur.lo < MAX_ALLOC_LEN { wrapping { cur.lo + 1 } } else { MAX_ALLOC_LEN }
             let nhi = if cur.hi < MAX_ALLOC_LEN { wrapping { cur.hi + 1 } } else { MAX_ALLOC_LEN }
             next_iv = Interval.range(nlo, nhi)
@@ -681,7 +680,7 @@ impl L0Verifier {
             env.reset_strict_nested_len_under(arr_key)
             next_iv = Interval.point(0)
         } else if en.text == "pop" {
-            apply_pop_with_pre_lrel(arr_key, cur, pre_lrel, env)
+            apply_pop_len_and_lin(arr_key, cur, pre_lrel, pre_lin_le, env)
             return
         } else {
             env.invalidate_arr_len_bounds(arr_key)
@@ -867,7 +866,7 @@ impl L0Verifier {
         if !elem_name.is_empty() && elem_tid.raw() > 0 {
             self.set_active_var_tid(elem_name, elem_tid, types)
         }
-        let prev_sup = self.suppress_diags
+        let prev_sup = self.suppress_diags; let prev_may_trap = self.active_may_trap
         self.suppress_diags = true
         var loop_env = env.clone_env()
         var it = 0
@@ -903,7 +902,7 @@ impl L0Verifier {
             }
             it = v_inc(it)
         }
-        self.suppress_diags = prev_sup
+        self.suppress_diags = prev_sup; self.active_may_trap = prev_may_trap
         if !mutates_bound
             && (!safe_lt_arr.is_empty() || !iter_arr.is_empty() || (!idx_iv.empty && idx_iv.hi <= MAX_ALLOC_LEN)) {
             self.add_proof(

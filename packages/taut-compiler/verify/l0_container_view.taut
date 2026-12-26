@@ -1381,13 +1381,9 @@ pure fn relax_rel_edge(lhs Text, rhs Text, w Int, inout keys List[Text], inout d
     false
 }
 
-/// Copies `src_fk`'s length interval and `#len:` equality relation onto record field `fkey`.
+/// Copies `src_fk`'s length interval and `#len:` equality/linear relations onto record field `fkey`.
 pure fn seed_record_field_len_alias(fkey Text, src_fk Text, pre_env L0Env, inout env L0Env) {
-    env.set_len(fkey, pre_env.get_len(src_fk))
-    if src_fk != "result" && !src_fk.starts_with("result.") && !pre_env.is_shadowed_inout(key_root_ident(src_fk)) {
-        env.add_local_rel_le("#len:" ++ fkey, "#len:" ++ src_fk, 0)
-        env.add_local_rel_le("#len:" ++ src_fk, "#len:" ++ fkey, 0)
-    }
+    seed_record_field_len_lin_facts(fkey, src_fk, pre_env, env)
 }
 
 /// Structural equivalence of `pat_eid` under parameter->argument substitution against `target_eid`.

@@ -1326,3 +1326,108 @@ pub fn bad_np_mut(inout x Int) {
     assert cov2.entries[8].fn_name == "bad_np_mut"
         && cov2.entries[8].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
 }
+
+@test
+fn test_std98_coverage_combinator_and_concat_controls() {
+    let root = cov_test_repo_root()
+    let src = """
+pub record Pair { pub a Int, pub b Int }
+
+// POS 1: Pure callback fold combinator (`List.fold` pattern)
+pub pure fn my_fold[T, U](xs List[T], init U, f fn(U, T) U) U {
+    var acc = init
+    for x in xs {
+        acc = f(acc, x)
+    }
+    acc
+}
+
+// POS 2: Pure tuple constructor (`Slice.split_at` pattern)
+pub pure fn split_pair(a Int, b Int) (Pair, Pair) {
+    let l = Pair { a = a, b = b }
+    let r = Pair { a = b, b = a }
+    (l, r)
+}
+
+// POS 3: Pure long BinConcat chain (>12 `++` terms, `Logger.format_record` pattern)
+pub pure fn fmt_long(a Text, b Text, c Text) Text {
+    "[" ++ a ++ "|" ++ b ++ "|" ++ c ++ "|" ++ a ++ "|" ++ b ++ "|" ++ c ++ "|" ++ a ++ "]"
+}
+
+// POS 4: Private counted-scan helper (`http_scan_chunked_bytes_strict` pattern)
+pure fn priv_scan_digits(buf Bytes, start Int) Int
+    requires start >= 0 && start <= len(buf)
+{
+    var i = start
+    while i < len(buf)
+        invariant start <= i && i <= len(buf)
+    {
+        if bytes_get(buf, i) < 48 || bytes_get(buf, i) > 57 { return i }
+        i += 1
+    }
+    i
+}
+
+// NEG 1: Non-pure callback loop (`List.each` pattern) MUST stay NeedsProofOrSpec!
+pub fn bad_impure_each[T](xs List[T], f fn(T)) {
+    var i = 0
+    while i < len(xs)
+        invariant 0 <= i && i <= len(xs)
+    {
+        f(xs[i])
+        i += 1
+    }
+}
+
+// NEG 2: Pure unproved helper called inside long BinConcat chain MUST stay NeedsProofOrSpec!
+pub pure fn unproved_pick(x Int) Text {
+    var acc = ""
+    var i = 0
+    while i < x {
+        acc = acc ++ "a"
+        i += 1
+    }
+    acc
+}
+pub pure fn bad_concat_unproved(a Text, x Int) Text {
+    "[" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ unproved_pick(x) ++ "]"
+}
+
+// NEG 3: Private helper with unproved loop (missing invariant + OOB risk) MUST stay NeedsProofOrSpec!
+pure fn bad_priv_unproved(buf Bytes, start Int) Int {
+    var i = start
+    while i < len(buf) {
+        if bytes_get(buf, i) == 0 { return i }
+        i += 1
+    }
+    i
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("std98_cov.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov.total_fns == 8 && cov.auto_proved == 4 && cov.needs_proof == 4) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].fn_name == "my_fold"
+        && cov.entries[0].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[1].fn_name == "split_pair"
+        && cov.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[2].fn_name == "fmt_long"
+        && cov.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[3].fn_name == "priv_scan_digits"
+        && cov.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[4].fn_name == "bad_impure_each"
+        && cov.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[5].fn_name == "unproved_pick"
+        && cov.entries[5].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[6].fn_name == "bad_concat_unproved"
+        && cov.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[7].fn_name == "bad_priv_unproved"
+        && cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+}

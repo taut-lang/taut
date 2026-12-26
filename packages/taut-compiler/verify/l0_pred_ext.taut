@@ -513,22 +513,10 @@ pure fn refine_env_from_cond_subst(
             None => {}
         }
     }
-    // Record sound multi-variable/scaled linear inequality/equality facts strictly on proven integer domain!
     if both_int && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
         || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
         || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
-        match eval_subst_lin(arena, cn.lhs, eff_snames, eff_sexprs, env, 0) {
-            Some(ll) => match eval_subst_lin(arena, cn.rhs, eff_snames, eff_sexprs, env, 0) {
-                Some(rl) => match ll.sub(rl) {
-                    Some(diff) => if len(diff.terms) >= 2 && diff.as_diff_pair().is_none() {
-                        diff.refine_general_cmp(op_tag, env)
-                    }
-                    None => {}
-                }
-                None => {}
-            }
-            None => {}
-        }
+        refine_subst_or_cur_lin_cmp(arena, cn.lhs, cn.rhs, eff_snames, eff_sexprs, op_tag, env)
     }
     // Division upper-bound refinement: `v <= numer / d` (or `!(v > numer / d)`) with `numer >= 0, d > 0`
     // records exact `DivUbFact(v, d, numer_lin)` => `v * d <= numer_lin`!
@@ -563,6 +551,7 @@ pure fn refine_env_from_cond_subst(
     }
     // Element equality/disequality witness refinement (strictly gated on proven integer element arrays for `<=`/`>=`!)
     if len(eff_snames) == 0 {
+        refine_quant_elem_cond(arena, cn.lhs, cn.rhs, op_tag, env)
         let l_elem_opt = match extract_array_elem_key(arena, cn.lhs, env) {
             Some(p) => Some(p)
             None => match extract_ident_or_raw_in_env(arena, cn.lhs, env) {

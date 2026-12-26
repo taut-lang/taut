@@ -585,7 +585,7 @@ pure fn cov_clamp_val(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Bool
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     cov_ek(en, sx.ExprKind.ExIf) && en.rhs.is_some() && cov_pred(a, en.cond, pfns, 0)
         && match cov_one(a, en.stmts) {
-        Some(te) => cov_val(a, te, pfns, d_inc(d)) && cov_val(a, cov_unw(a, en.rhs), pfns, d_inc(d))
+        Some(te) => cov_val(a, te, pfns, d_inc(d)) && cov_clamp_val(a, cov_unw(a, en.rhs), pfns, d_inc(d))
         None => false
     }
 }

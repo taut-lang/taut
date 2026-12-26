@@ -80,7 +80,7 @@ pure fn extract_forall_arr_eq(
 }
 
 pure fn expr_to_lin_or_len(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Option[LinExpr] {
-    match extract_len_target_name(arena, eid) {
+    match extract_len_target_name_in_env(arena, eid, env) {
         Some(aname) => {
             var eqi = 0
             while eqi < len(env.eq_len) {
@@ -93,7 +93,7 @@ pure fn expr_to_lin_or_len(arena syntax.AstArena, eid syntax.ExprId, env L0Env) 
         }
         None => {}
     }
-    expr_to_lin(arena, eid, env, None, false, 0)
+    expr_to_lin_with_len(arena, eid, env, 0)
 }
 
 impl LinExpr {
@@ -105,7 +105,7 @@ impl LinExpr {
                     return diff.const_val <= 0
                 }
                 match diff.as_diff_pair() {
-                    Some(dp) => match env.best_diff_le(dp.lhs, dp.rhs) {
+                    Some(dp) => match env.best_local_or_rel_le(dp.lhs, dp.rhs) {
                         Some(act) => match v_checked_sub(0, dp.offset) {
                             Some(req) => { if act <= req { return true } }
                             None => {}
@@ -114,10 +114,9 @@ impl LinExpr {
                     }
                     None => {}
                 }
+                if env.proves_lin_le_via_facts(diff) { return true }
                 let d_iv = diff.eval_interval(env)
-                if !d_iv.empty && d_iv.hi <= 0 {
-                    return true
-                }
+                if !d_iv.empty && d_iv.hi <= 0 { return true }
                 // Sound bipartite `rel_le` pairing: `sum_k c_k*(x_k - y_k) + const <= 0`
                 // (proves `i + j + 1 <= la + lb` from `i < la` and `j < lb`)!
                 if len(diff.terms) >= 4 && len(diff.terms) <= 8 {
@@ -933,16 +932,12 @@ impl L0Verifier {
                         return Some(AtomicCheckRes.unsupported("bounded forall range equality unproved by L0"))
                     } else {
                         if env.has_valid_elem_ne_witness_in_range(arr_a, arr_b, lo_lin, hi_lin) {
-                            return Some(AtomicCheckRes.proved(
-                                    ProofTier.TierL0Interval,
-                                    "in-range elementwise disequality witness refutes universal equality",
-                                    false
-                            ))
+                            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "in-range elementwise disequality witness refutes universal equality", false))
                         }
                         return Some(AtomicCheckRes.unsupported("negated forall lacks in-bounds witness"))
                     }
                 }
-                None => {}
+                None => match verify_quant_forall_pred(arena, eid, polarity, ret_eid, allow_result, env) { Some(qr) => { return Some(qr) }, None => {} }
             }
         }
         // 3b. Bounded MSB-first lexicographic `exists` & boolean equality/disequality facts

@@ -108,7 +108,7 @@ pure fn env_proves_slice_idx_lt_len_lin(
     arr_name Text,
     env L0Env
 ) Bool {
-    let raw_idx_lin = match expr_to_lin(arena, idx_eid, env, None, false, 0) {
+    let raw_idx_lin = match expr_to_cur_state_lin(arena, idx_eid, env, false, 0) {
         Some(l) => l
         None => { return false }
     }
@@ -988,17 +988,19 @@ pure fn snapshot_std_unlock_ret_lengths(
             return
         }
         if recv_head.match("Span" | "MutSpan") && rn.text == "empty" && len(rn.args) == 0 {
-            dst_env.set(dst_key ++ ".len", Interval.point(0))
-            dst_env.set_sym_lin(dst_key ++ ".len", LinExpr.constant(0))
+            record_span_len_field(dst_key, Interval.point(0), Some(LinExpr.constant(0)), dst_env)
             return
         }
         if recv_head.match("Span" | "MutSpan") && rn.text == "from_bytes" && len(rn.args) == 1 {
             match expr_arr_key_in_env(arena, rn.args[0], src_env) {
                 Some(bk) => {
-                    let lv = src_env.get_len(bk)
-                    dst_env.set(dst_key ++ ".len", lv)
+                    record_span_len_field(
+                        dst_key,
+                        src_env.get_len(bk),
+                        Some(src_env.get_sym_len_lin(bk) ?? LinExpr.var_term("#len:" ++ bk)),
+                        dst_env
+                    )
                     dst_env.add_eq_len(dst_key ++ ".len", bk)
-                    dst_env.set_sym_lin(dst_key ++ ".len", src_env.get_sym_len_lin(bk) ?? LinExpr.var_term("#len:" ++ bk))
                 }
                 None => {}
             }
@@ -1006,11 +1008,8 @@ pure fn snapshot_std_unlock_ret_lengths(
         }
         if rn.text == "subspan" && len(rn.args) == 2 {
             match expr_to_lin(arena, rn.args[1], src_env, None, false, 0) {
-                Some(clin) => {
-                    dst_env.set_sym_lin(dst_key ++ ".len", clin)
-                    dst_env.set(dst_key ++ ".len", clin.eval_interval(src_env).intersect(Interval.alloc_len()))
-                }
-                None => {}
+                Some(clin) => { record_span_len_field(dst_key, clin.eval_interval(src_env).intersect(Interval.alloc_len()), Some(clin), dst_env) }
+                None => { record_span_len_field(dst_key, Interval.alloc_len(), None, dst_env) }
             }
             return
         }

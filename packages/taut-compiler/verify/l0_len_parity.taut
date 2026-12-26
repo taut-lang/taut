@@ -802,8 +802,8 @@ pure fn project_record_where_extra_len_facts(
                 || (src.best_rel_le_3hop("#len:" ++ a_full, "#len:" ++ b_full) == Some(0)
                 && src.best_rel_le_3hop("#len:" ++ b_full, "#len:" ++ a_full) == Some(0))
             if !same_arr
-                && src.best_local_or_rel_le(a_old, b_old) == Some(0)
-                && src.best_local_or_rel_le(b_old, a_old) == Some(0) {
+                && src.best_rel_le_3hop(a_old, b_old) == Some(0)
+                && src.best_rel_le_3hop(b_old, a_old) == Some(0) {
                 let da_fwd = src.best_local_or_rel_le("#len:" ++ a_full, a_old)
                 let da_rev = src.best_local_or_rel_le(a_old, "#len:" ++ a_full)
                 let db_fwd = src.best_local_or_rel_le("#len:" ++ b_full, b_old)
@@ -959,7 +959,7 @@ pure fn copy_prefixed_field_bindings_and_lin(
         let b = src.bindings[bi]
         if b.name.starts_with(dot_pref) && b.name.len() > plen {
             let suffix = b.name[plen..b.name.len()]
-            dst.set(dst_prefix ++ suffix, b.iv)
+            src.copy_field_binding_with_tags(b.name, dst_prefix ++ suffix, b.iv, dst)
         }
         bi = v_inc(bi)
     }

@@ -217,7 +217,7 @@ pure fn env_proves_idx_lt_len_lin(
     arr_name Text,
     env L0Env
 ) Bool {
-    let idx_lin = match expr_to_lin(arena, idx_eid, env, None, false, 0) {
+    let idx_lin = match expr_to_cur_state_lin(arena, idx_eid, env, false, 0) {
         Some(l) => l
         None => match extract_var_plus_const(arena, idx_eid, env) {
             Some((v, k)) => match LinExpr.var_term(v).add(LinExpr.constant(k)) {
@@ -235,7 +235,7 @@ pure fn env_proves_idx_lt_len_lin(
         Some(d) => if env.proves_lin_le_via_facts(d) { return true }
         None => {}
     }
-    if env_proves_slice_idx_lt_len_lin(arena, idx_eid, arr_name, env) { return true }
+    if env_proves_idx_lt_len_ext(arena, idx_eid, idx_p1, arr_name, env) { return true }
     match extract_var_plus_const(arena, idx_eid, env) {
         Some((v, k)) => {
             var ei2 = 0

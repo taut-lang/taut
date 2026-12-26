@@ -315,7 +315,7 @@ impl LinExpr {
         var i = 0
         while i < len(self.terms) {
             let t = self.terms[i]
-            let v_iv = env.get(t.name)
+            let v_iv = LinExpr.eval_term_interval(t.name, env)
             let m = v_iv.mul(Interval.point(t.coeff))
             if !m.overflow_ok {
                 return Interval.top()
@@ -880,7 +880,7 @@ pure fn expr_to_lin(
         }
         ExField => match extract_field_path_key(arena, eid) {
             Some(fp) => {
-                if list_has_text(env.ext.non_int_vars, fp.key) || list_has_text(env.ext.non_int_vars, fp.root) {
+                if env.field_is_non_int(fp.key, fp.root) {
                     return None
                 }
                 match env.get_sym_lin(fp.key) {

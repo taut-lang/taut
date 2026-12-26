@@ -1,0 +1,800 @@
+// packages/taut-compiler/verify/l0_cur_state_lin.taut
+// Current-State Affine Linear Extraction, Canonical Result-Key Rewriting, 3-Hop Relational
+// & Farkas Contract Discharge, and Pure Let-Chain Leaf Verification.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`), zero `S020` / `S059`.
+
+import std.text
+import taut_compiler.syntax
+
+impl LinExpr {
+    /// True iff any term of `self` is invalidated by `clear_for_key(target, ...)`.
+    pub pure fn hit_by_clear(
+        self,
+        target Text,
+        reset_own_binding Bool,
+        reset_own_len Bool,
+        reset_nested Bool
+    ) Bool {
+        var i = 0
+        while i < self.terms.len() {
+            if ext_key_hit_by_clear(
+                self.terms[i].name, target, reset_own_binding, reset_own_len, reset_nested
+            ) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// True iff `self` and `other` have identical normalized linear variable terms (modulo `const_val`).
+    pub pure fn same_terms(self, other LinExpr) Bool {
+        match self.sub(other) {
+            Some(d) => d.is_const()
+            None => false
+        }
+    }
+
+    /// Evaluates the interval of one linear term name in `env`, intersecting `#len:arr` with
+    /// `env.get_len(arr)` and every `eq_len(idx, arr)` scalar variable.
+    pub pure fn eval_term_interval(name Text, env L0Env) Interval {
+        var v_iv = env.get(name)
+        if name.starts_with("#len:") && name.len() > 5 {
+            let arr = name[5..name.len()]
+            v_iv = v_iv.intersect(env.get_len(arr))
+            var eqi = 0
+            while eqi < env.eq_len.len() {
+                if env.eq_len[eqi].arr_var == arr && !env.eq_len[eqi].idx_var.starts_with("#") {
+                    v_iv = v_iv.intersect(env.get(env.eq_len[eqi].idx_var))
+                }
+                eqi = v_inc(eqi)
+            }
+        }
+        v_iv
+    }
+    /// Normalizes `old(x)` -> `x` inside `self` ONLY for terms whose root is unmutated in `env`.
+    pub pure fn normalize_unmut_old_terms(self, env L0Env) LinExpr {
+        var acc = LinExpr.constant(self.const_val)
+        var i = 0
+        while i < self.terms.len() {
+            let t = self.terms[i]
+            let stripped = strip_old_wrapper(t.name)
+            let nm = if stripped != t.name && !env.is_mutated(key_root_ident(stripped)) {
+                stripped
+            } else {
+                t.name
+            }
+            match acc.add(LinExpr { const_val = 0, terms = [LinTerm { name = nm, coeff = t.coeff }] }) {
+                Some(next) => { acc = next }
+                None => { return self }
+            }
+            i = v_inc(i)
+        }
+        acc
+    }
+
+    /// True iff `self` mentions ANY mutated parameter (by-value OR `inout`, since `expr_to_lin`
+    /// maps `old(p)` to bare `"p"`), NEVER returning true for mutated local containers (`#len:out`)!
+    pub pure fn mentions_mutated_byval_param(
+        self,
+        lin_env L0Env,
+        all_params List[Text],
+        inout_params List[Text]
+    ) Bool {
+        discard inout_params
+        var i = 0
+        while i < self.terms.len() {
+            let nm = self.terms[i].name
+            if !nm.starts_with("old(") && !nm.starts_with("#old_len:") {
+                let inner = if nm.starts_with("#len:") && nm.len() > 5 { nm[5..nm.len()] } else { nm }
+                let rt = key_root_ident(inner)
+                if list_has_text(all_params, rt) && list_has_text(lin_env.mutated_vars, rt) {
+                    return true
+                }
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
+/// Extracts `(var_or_field_key, const_offset)` from `v`, `v + k`, or `v - k` for both idents and field paths
+/// (e.g. `self.count - 1`).
+pub pure fn extract_var_or_field_plus_const(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[(Text, Int)] {
+    match extract_var_plus_const(arena, eid, env) {
+        Some(v) => { return Some(v) }
+        None => {}
+    }
+    match extract_field_path_key(arena, eid) {
+        Some(fp) => { return Some((fp.key, 0)) }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+        match extract_field_path_key(arena, en.lhs) {
+            Some(fp) => match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                Some(k) => { return Some((fp.key, k)) }
+                None => {}
+            }
+            None => {}
+        }
+        match extract_field_path_key(arena, en.rhs) {
+            Some(fp) => match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                Some(k) => { return Some((fp.key, k)) }
+                None => {}
+            }
+            None => {}
+        }
+    } else if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+        match extract_field_path_key(arena, en.lhs) {
+            Some(fp) => match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                Some(k) => match v_checked_sub(0, k) {
+                    Some(nk) => { return Some((fp.key, nk)) }
+                    None => {}
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Records a proven `Span`/`MutSpan` `.len` field interval, optional linear expression, and `Int` scalar tags.
+pub pure fn record_span_len_field(dst_key Text, iv Interval, sl_opt Option[LinExpr], inout dst L0Env) {
+    let lk = dst_key ++ ".len"
+    dst.set(lk, iv)
+    dst.record_var_type_tags(lk, true, true, false, false)
+    match sl_opt {
+        Some(sl) => { dst.set_sym_lin(lk, sl) }
+        None => {}
+    }
+}
+
+impl L0Env {
+    /// True iff `self` records `key` as non-int OR (`key` is not tagged int-scalar AND `root` is non-int).
+    pub pure fn field_is_non_int(self, key Text, root Text) Bool {
+        list_has_text(self.ext.non_int_vars, key)
+            || (!list_has_text(self.ext.int_scalar_vars, key) && list_has_text(self.ext.non_int_vars, root))
+    }
+
+    /// Copies a prefixed field binding `src_key -> dst_key` together with its `int_scalar_vars`/`i64_vars` tags.
+    pub pure fn copy_field_binding_with_tags(
+        self,
+        src_key Text,
+        dst_key Text,
+        iv Interval,
+        inout dst L0Env
+    ) {
+        dst.set(dst_key, iv)
+        let is_int = list_has_text(self.ext.int_scalar_vars, src_key)
+        let is_i64 = list_has_text(self.ext.i64_vars, src_key)
+        let is_non_int = list_has_text(self.ext.non_int_vars, src_key)
+        if is_int || is_i64 || is_non_int {
+            dst.record_var_type_tags(dst_key, is_int, is_i64, false, is_non_int)
+        }
+    }
+
+    /// Detects contradictory difference cycles `a - b <= d1 /\ b - a <= d2` (`d1 + d2 < 0`)
+    /// across `rel_le ∪ local_rel_le` (up to 3-hop paths, bridging unmutated `x` <-> `old(x)`) and `lin_le_facts`.
+    pub pure fn check_local_rel_le_contradiction(inout self) {
+        if self.is_unreachable() { return }
+        self.check_lin_le_facts_sat()
+        if self.is_unreachable() { return }
+        var i = 0
+        while i < self.ext.local_rel_le.len() {
+            let r = self.ext.local_rel_le[i]
+            let rev_opt = match self.best_rel_le_3hop(r.rhs, r.lhs) {
+                Some(v) => Some(v)
+                None => if !r.rhs.starts_with("#") && !r.rhs.starts_with("old(")
+                    && !self.is_path_mutated(key_root_ident(r.rhs), r.rhs) {
+                    self.best_rel_le_3hop("old(" ++ r.rhs ++ ")", r.lhs)
+                } else if !r.lhs.starts_with("#") && !r.lhs.starts_with("old(")
+                    && !self.is_path_mutated(key_root_ident(r.lhs), r.lhs) {
+                    self.best_rel_le_3hop(r.rhs, "old(" ++ r.lhs ++ ")")
+                } else { None }
+            }
+            match rev_opt {
+                Some(rev) => match v_checked_add(r.max_diff, rev) {
+                    Some(s) => if s < 0 {
+                        self.unreachable = true
+                        return
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Discharges linear difference `diff op 0` on a pure let-chain leaf, normalizing unmutated `old(...)` terms.
+    pub pure fn sym_exec_leaf_diff_cmp(
+        self,
+        diff LinExpr,
+        op_tag UInt8
+    ) Option[AtomicCheckRes] {
+        let ndiff = diff.normalize_unmut_old_terms(self)
+        let dr = eval_diff_against_zero(ndiff.eval_interval(self), op_tag)
+        if dr.status.tag() != ClauseStatus.Unsupported.tag() { return Some(dr) }
+        match ndiff.as_diff_pair() {
+            Some(dp) => {
+                match check_rel_diff_pair(self, dp, op_tag) {
+                    Some(rr) => { return Some(rr) }
+                    None => {}
+                }
+                match self.check_rel_diff_pair_3hop(dp, op_tag) {
+                    Some(rr3) => { return Some(rr3) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        if op_tag == syntax.BinOpKind.BinEq.tag() && self.proves_lin_eq_zero_via_facts(ndiff) {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "let-chain linear equality", false))
+        }
+        if op_tag == syntax.BinOpKind.BinLe.tag() && self.proves_lin_le_via_facts(ndiff) {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "let-chain linear <= proved", false))
+        }
+        if op_tag == syntax.BinOpKind.BinGe.tag() {
+            match ndiff.neg() {
+                Some(neg) => if self.proves_lin_le_via_facts(neg) {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "let-chain linear >= proved", false))
+                }
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// Proves a 2-variable difference comparison `dp.lhs - dp.rhs + dp.offset <op> 0` via 3-hop
+    /// `rel_le ∪ local_rel_le` (plus `eq_len` target substitution).
+    pub pure fn check_rel_diff_pair_3hop(self, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
+        let le_ok = match best_rel_le_3hop_eq_len(self, dp.lhs, dp.rhs) {
+            Some(d) => match v_checked_add(d, dp.offset) { Some(s) => s <= 0, None => false }
+            None => false
+        }
+        let lt_ok = match best_rel_le_3hop_eq_len(self, dp.lhs, dp.rhs) {
+            Some(d) => match v_checked_add(d, dp.offset) { Some(s) => s <= -1, None => false }
+            None => false
+        }
+        let ge_ok = match best_rel_le_3hop_eq_len(self, dp.rhs, dp.lhs) {
+            Some(d) => match v_checked_sub(d, dp.offset) { Some(s) => s <= 0, None => false }
+            None => false
+        }
+        let gt_ok = match best_rel_le_3hop_eq_len(self, dp.rhs, dp.lhs) {
+            Some(d) => match v_checked_sub(d, dp.offset) { Some(s) => s <= -1, None => false }
+            None => false
+        }
+        if op_tag == syntax.BinOpKind.BinLe.tag() && le_ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational <= proved", false))
+        }
+        if op_tag == syntax.BinOpKind.BinLt.tag() && lt_ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational < proved", false))
+        }
+        if op_tag == syntax.BinOpKind.BinGe.tag() && ge_ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational >= proved", false))
+        }
+        if op_tag == syntax.BinOpKind.BinGt.tag() && gt_ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational > proved", false))
+        }
+        if op_tag == syntax.BinOpKind.BinEq.tag() && le_ok && ge_ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational == proved", false))
+        }
+        None
+    }
+}
+
+/// Bridges `Span`/`MutSpan` `.len` bindings (`empty`, `from_bytes`, `subspan`, and `full.len()`),
+/// recording `Int` scalar tags, `eq_len`, and bidirectional `local_rel_le` links for both normal and
+/// pure let-chain symbolic verification.
+pub pure fn seed_pure_let_span_len_bridge(
+    arena syntax.AstArena,
+    var_nm Text,
+    val_eid syntax.ExprId,
+    inout env L0Env
+) {
+    match arena_get_expr(arena, val_eid) {
+        Some(en) => if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text == "empty" && en.args.len() == 0
+            && expr_type_head_name(arena, en.lhs).match("Span" | "MutSpan") {
+            record_span_len_field(var_nm, Interval.point(0), Some(LinExpr.constant(0)), env)
+        } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text == "from_bytes" && en.args.len() == 1
+            && expr_type_head_name(arena, en.lhs).match("Span" | "MutSpan") {
+            match expr_arr_key_in_env(arena, en.args[0], env) {
+                Some(bk) => {
+                    let lv = env.get_len(bk)
+                    let sl = env.get_sym_len_lin(bk) ?? LinExpr.var_term("#len:" ++ bk)
+                    env.set_len(var_nm, lv)
+                    env.set_sym_len_lin(var_nm, sl)
+                    record_span_len_field(var_nm, lv, Some(sl), env)
+                }
+                None => { record_span_len_field(var_nm, Interval.alloc_len(), None, env) }
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text == "subspan" && en.args.len() == 2 && env.has_binding(var_nm ++ ".len") {
+            env.record_var_type_tags(var_nm ++ ".len", true, true, false, false)
+        } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text == "len" && en.args.len() == 0 {
+            match expr_arr_key_in_env(arena, en.lhs, env) {
+                Some(rk) => {
+                    let fk = rk ++ ".len"
+                    if env.has_binding(fk) {
+                        env.set(var_nm, env.get(var_nm).intersect(env.get(fk).intersect(Interval.alloc_len())))
+                        env.record_var_type_tags(var_nm, true, true, false, false)
+                        env.add_local_rel_le(var_nm, fk, 0)
+                        env.add_local_rel_le(fk, var_nm, 0)
+                    }
+                    match env.get_sym_lin(fk) {
+                        Some(sl) => {
+                            env.set_sym_lin(var_nm, sl)
+                            if sl.terms.len() == 1 && sl.const_val == 0 && sl.terms[0].coeff == 1 {
+                                let tn = sl.terms[0].name
+                                env.add_rel_le(var_nm, tn, 0)
+                                env.add_rel_le(tn, var_nm, 0)
+                                env.add_local_rel_le(var_nm, tn, 0)
+                                env.add_local_rel_le(tn, var_nm, 0)
+                                if tn.starts_with("#len:") && tn.len() > 5 {
+                                    seed_eq_len_with_lin_facts(var_nm, tn[5..tn.len()], env)
+                                }
+                            }
+                        }
+                        None => if env.has_binding(fk) || list_has_text(env.ext.int_scalar_vars, fk) {
+                            env.set_sym_lin(var_nm, LinExpr.var_term(fk))
+                            env.add_rel_le(var_nm, fk, 0)
+                            env.add_rel_le(fk, var_nm, 0)
+                            env.add_local_rel_le(var_nm, fk, 0)
+                            env.add_local_rel_le(fk, var_nm, 0)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+}
+
+/// Evaluates `eid` to a linear expression in `leaf_env`, falling back to `expr_to_lin_with_len_ex`
+/// so `bytes_len(self.data) - self.pos` resolves in `sym_exec_tail_expr_cmp`.
+pub pure fn leaf_expr_to_lin_with_len(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    leaf_env L0Env,
+    leaf_ret_lin Option[LinExpr]
+) Option[LinExpr] {
+    match expr_to_lin(arena, eid, leaf_env, leaf_ret_lin, true, 0) {
+        Some(v) => Some(v)
+        None => expr_to_lin_with_len_ex(arena, eid, leaf_env, true, 0)
+    }
+}
+
+/// Current-state affine linear extractor (exhaustive 0 `_ =>` over `ExprKind`):
+/// keeps live mutated local vars (`total_body`, `i`, `pos`) and live mutated container lengths
+/// (`#len:out`) as current-state terms because `lin_le_facts` and `local_rel_le` are atomically
+/// scrubbed by `clear_for_key` on every mutation. Strictly fails closed (`None`) on `non_int_vars`!
+pub pure fn expr_to_cur_state_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    allow_result Bool,
+    depth Int
+) Option[LinExpr] {
+    if depth > 16 || !eid.is_some() { return None }
+    match extract_len_target_name_in_env(arena, eid, env) {
+        Some(ak) => {
+            if ak == "result" && !allow_result { return None }
+            if !env.is_mutated(key_root_ident(ak)) {
+                match env.get_sym_len_lin(ak) {
+                    Some(sl) => { return Some(sl) }
+                    None => {}
+                }
+            }
+            return Some(LinExpr.var_term("#len:" ++ ak))
+        }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    match en.kind {
+        syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+            Some(v) => Some(LinExpr.constant(v))
+            None => None
+        }
+        syntax.ExprKind.ExIdent => {
+            if en.text == "result" {
+                return if allow_result { Some(LinExpr.var_term("$result")) } else { None }
+            }
+            if list_has_text(env.ext.non_int_vars, en.text) { return None }
+            if !env.is_mutated(en.text) {
+                match env.get_sym_lin(en.text) {
+                    Some(sl) => { return Some(sl) }
+                    None => {}
+                }
+            }
+            Some(LinExpr.var_term(en.text))
+        }
+        syntax.ExprKind.ExField => match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if env.field_is_non_int(fp.key, fp.root) {
+                    return None
+                }
+                if !env.is_path_mutated(fp.root, fp.key) {
+                    match env.get_sym_lin(fp.key) {
+                        Some(sl) => { return Some(sl) }
+                        None => {}
+                    }
+                }
+                Some(LinExpr.var_term(fp.key))
+            }
+            None => None
+        }
+        syntax.ExprKind.ExOld => if en.args.len() == 1 {
+            let oenv = env.old_state_env()
+            match container_len_to_lin(arena, en.args[0], oenv, v_inc(depth), true) {
+                Some(cl) => Some(cl)
+                None => expr_to_lin(arena, en.args[0], oenv, None, false, v_inc(depth))
+            }
+        } else { None }
+        syntax.ExprKind.ExMethodCall => {
+            if (en.text == "raw" && en.args.len() == 0 && env.allows_raw_identity(arena, en.lhs))
+                || (en.text == "tag" && en.args.len() == 0) {
+                expr_to_cur_state_lin(arena, en.lhs, env, allow_result, v_inc(depth))
+            } else if en.text == "from" && en.args.len() == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
+                expr_to_cur_state_lin(arena, en.args[0], env, allow_result, v_inc(depth))
+            } else { None }
+        }
+        syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match expr_to_cur_state_lin(arena, en.lhs, env, allow_result, v_inc(depth)) {
+                Some(inner) => inner.neg()
+                None => None
+            }
+        } else { None }
+        syntax.ExprKind.ExBinary => {
+            let la = expr_to_cur_state_lin(arena, en.lhs, env, allow_result, v_inc(depth))
+            let rb = expr_to_cur_state_lin(arena, en.rhs, env, allow_result, v_inc(depth))
+            match la {
+                Some(a) => match rb {
+                    Some(b) => {
+                        if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return a.add(b) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return a.sub(b) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return a.mul_in_env(b, env) }
+                        None
+                    }
+                    None => None
+                }
+                None => None
+            }
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExCast | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+            | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+            | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// True iff `lin` contains any mutated non-`#len:` scalar or field term (disallowed in `ensures`
+/// because `l0_contracts.taut` binds entry-state parameter symbols via `active_entry_env`).
+pure fn lin_has_mutated_scalar_term(lin LinExpr, env L0Env) Bool {
+    var i = 0
+    while i < lin.terms.len() {
+        let nm = lin.terms[i].name
+        if !nm.starts_with("#len:") && !nm.starts_with("#old_len:") && !nm.starts_with("old(")
+            && nm != "$result" && !nm.starts_with("$result.") {
+            if env.is_mutated(nm) || env.is_path_mutated(key_root_ident(nm), nm) {
+                return true
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// 3-tier linear extractor for contract expressions (`expr_to_lin` -> `expr_to_lin_with_len_ex` -> `expr_to_cur_state_lin`).
+/// Under `allow_result == true` (`ensures`), fails closed on any mutated scalar/field term so shadowed or
+/// mutated parameters can NEVER be conflated with `active_entry_env` bindings!
+pub pure fn expr_to_lin_for_contract(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    lin_env L0Env,
+    ret_lin_opt Option[LinExpr],
+    allow_result Bool
+) Option[LinExpr] {
+    match expr_to_lin(arena, eid, lin_env, ret_lin_opt, allow_result, 0) {
+        Some(v) => Some(v)
+        None => match expr_to_lin_with_len_ex(arena, eid, lin_env, allow_result, 0) {
+            Some(v2) => Some(v2)
+            None => match expr_to_cur_state_lin(arena, eid, lin_env, allow_result, 0) {
+                Some(v3) => if allow_result && lin_has_mutated_scalar_term(v3, lin_env) { None } else { Some(v3) }
+                None => None
+            }
+        }
+    }
+}
+
+/// Seeds `name == len(aname)` into `eq_len`, bidirectional `local_rel_le`, and `lin_le_facts`.
+pub pure fn seed_eq_len_with_lin_facts(name Text, aname Text, inout env L0Env) {
+    env.add_eq_len(name, aname)
+    if name.is_empty() || aname.is_empty() || name.starts_with("#") { return }
+    let lk = "#len:" ++ aname
+    env.add_local_rel_le(name, lk, 0)
+    env.add_local_rel_le(lk, name, 0)
+    match LinExpr.var_term(name).sub(LinExpr.var_term(lk)) {
+        Some(d) => {
+            env.add_lin_le_fact(d)
+            match d.neg() { Some(nd) => { env.add_lin_le_fact(nd) }, None => {} }
+        }
+        None => {}
+    }
+}
+
+/// Rewrites `#len:result` -> `#len:<ret_arr>` and `#len:result.<f>` -> `#len:$result.<f>`
+/// maintaining canonical sorted term order via `LinExpr.add`.
+pure fn rewrite_lin_result_keys(
+    diff LinExpr,
+    arena syntax.AstArena,
+    ret_eid syntax.ExprId,
+    allow_result Bool,
+    env L0Env
+) LinExpr {
+    if !allow_result { return diff }
+    let ret_arr = if ret_eid.is_some() { expr_arr_key_in_env(arena, ret_eid, env) ?? "" } else { "" }
+    var acc = LinExpr.constant(diff.const_val)
+    var i = 0
+    while i < diff.terms.len() {
+        let t = diff.terms[i]
+        let nm = if t.name == "#len:result" && !ret_arr.is_empty() && ret_arr != "result" {
+            "#len:" ++ ret_arr
+        } else if t.name.starts_with("#len:result.") && t.name.len() > 12 {
+            "#len:$result." ++ t.name[12..t.name.len()]
+        } else { t.name }
+        match acc.add(LinExpr { const_val = 0, terms = [LinTerm { name = nm, coeff = t.coeff }] }) {
+            Some(next) => { acc = next }
+            None => { return diff }
+        }
+        i = v_inc(i)
+    }
+    acc
+}
+
+/// Tightest upper bound on `lhs - rhs` via 3-hop `rel_le ∪ local_rel_le` plus `eq_len` target aliasing
+/// (if `rhs == "#len:<arr>"` and `eq_len(v, arr)`, `lhs - v` is mathematically identical to `lhs - #len:<arr>`).
+pure fn best_rel_le_3hop_eq_len(env L0Env, lhs Text, rhs Text) Option[Int] {
+    var best = env.best_rel_le_3hop(lhs, rhs)
+    if rhs.starts_with("#len:") && rhs.len() > 5 {
+        let arr = rhs[5..rhs.len()]
+        var i = 0
+        while i < env.eq_len.len() {
+            if env.eq_len[i].arr_var == arr && !env.eq_len[i].idx_var.starts_with("#") {
+                match env.best_rel_le_3hop(lhs, env.eq_len[i].idx_var) {
+                    Some(d) => {
+                        best = match best {
+                            Some(b) => Some(if d < b { d } else { b })
+                            None => Some(d)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+    if lhs.starts_with("#len:") && lhs.len() > 5 {
+        let arr = lhs[5..lhs.len()]
+        var i = 0
+        while i < env.eq_len.len() {
+            if env.eq_len[i].arr_var == arr && !env.eq_len[i].idx_var.starts_with("#") {
+                match env.best_rel_le_3hop(env.eq_len[i].idx_var, rhs) {
+                    Some(d) => {
+                        best = match best {
+                            Some(b) => Some(if d < b { d } else { b })
+                            None => Some(d)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+    best
+}
+
+/// Verifies linear comparison `diff op 0` against `env.ext.lin_le_facts` & 3-hop `local_rel_le`
+/// (normalizing unmutated `old(...)`, rewriting `#len:result[.field]`, and checking 2-fact Farkas sums).
+pub pure fn check_lin_fact_cmp(
+    arena syntax.AstArena,
+    ret_eid syntax.ExprId,
+    allow_result Bool,
+    env L0Env,
+    diff LinExpr,
+    op_tag UInt8
+) Option[AtomicCheckRes] {
+    let rdiff = rewrite_lin_result_keys(diff, arena, ret_eid, allow_result, env)
+    let ndiff = rdiff.normalize_unmut_old_terms(env)
+    match ndiff.as_diff_pair() {
+        Some(dp) => {
+            match check_rel_diff_pair(env, dp, op_tag) {
+                Some(rr) => { return Some(rr) }
+                None => {}
+            }
+            match env.check_rel_diff_pair_3hop(dp, op_tag) {
+                Some(rr3) => { return Some(rr3) }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    match rdiff.verify_le_sum_or_fact(op_tag, env) {
+        Some(sr) => { return Some(sr) }
+        None => {}
+    }
+    match ndiff.verify_le_sum_or_fact(op_tag, env) {
+        Some(sr2) => { return Some(sr2) }
+        None => {}
+    }
+    if env.ext.lin_le_facts.len() == 0 { return None }
+    if op_tag == syntax.BinOpKind.BinEq.tag() {
+        if env.proves_lin_eq_zero_via_facts(diff) || env.proves_lin_eq_zero_via_facts(rdiff)
+            || env.proves_lin_eq_zero_via_facts(ndiff) {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear equality proved via lin_le_facts", false))
+        }
+    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+        if env.proves_lin_le_via_facts(diff) || env.proves_lin_le_via_facts(rdiff)
+            || env.proves_lin_le_via_facts(ndiff) {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear <= proved via lin_le_facts", false))
+        }
+    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+        let ok = match ndiff.add(LinExpr.constant(1)) {
+            Some(d1) => env.proves_lin_le_via_facts(d1)
+            None => false
+        }
+        if ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear < proved via lin_le_facts", false))
+        }
+    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+        let ok = match ndiff.neg() {
+            Some(neg) => env.proves_lin_le_via_facts(neg)
+            None => false
+        }
+        if ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear >= proved via lin_le_facts", false))
+        }
+    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+        let ok = match ndiff.neg() {
+            Some(neg) => match neg.add(LinExpr.constant(1)) {
+                Some(d1) => env.proves_lin_le_via_facts(d1)
+                None => false
+            }
+            None => false
+        }
+        if ok {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear > proved via lin_le_facts", false))
+        }
+    }
+    None
+}
+
+pure fn len_pair_fact_key(a Text, b Text) Text {
+    if a <= b { "$lpair:" ++ a ++ "," ++ b } else { "$lpair:" ++ b ++ "," ++ a }
+}
+
+/// Records `lname != len(aname)` AND bridges `eq_len(lname, other)` => `len(other) != len(aname)`.
+pub pure fn refine_idx_ne_len_bridge(aname Text, lname Text, inout env L0Env) {
+    refine_idx_ne_len(aname, lname, env)
+    var i = 0
+    while i < env.eq_len.len() {
+        if env.eq_len[i].idx_var == lname && env.eq_len[i].arr_var != aname
+            && !env.eq_len[i].arr_var.is_empty() {
+            env.set_bool_fact(len_pair_fact_key(env.eq_len[i].arr_var, aname), false)
+        }
+        i = v_inc(i)
+    }
+}
+
+/// Refines `env` from a proven-integer linear comparison using current-state terms (for empty subst)
+/// or capture-avoiding substituted terms (for helper unfolding).
+pub pure fn refine_subst_or_cur_lin_cmp(
+    arena syntax.AstArena,
+    lhs_eid syntax.ExprId,
+    rhs_eid syntax.ExprId,
+    eff_snames List[Text],
+    eff_sexprs List[syntax.ExprId],
+    op_tag UInt8,
+    inout env L0Env
+) {
+    let ll_opt = if eff_snames.len() == 0 {
+        expr_to_cur_state_lin(arena, lhs_eid, env, false, 0)
+    } else { eval_subst_lin(arena, lhs_eid, eff_snames, eff_sexprs, env, 0) }
+    let rl_opt = if eff_snames.len() == 0 {
+        expr_to_cur_state_lin(arena, rhs_eid, env, false, 0)
+    } else { eval_subst_lin(arena, rhs_eid, eff_snames, eff_sexprs, env, 0) }
+    match ll_opt {
+        Some(ll) => match rl_opt {
+            Some(rl) => match ll.sub(rl) {
+                Some(diff) => if diff.terms.len() >= 2 && diff.as_diff_pair().is_none() {
+                    diff.refine_general_cmp(op_tag, env)
+                } else if diff.terms.len() >= 2 { diff.refine_len_diff_pair_facts(op_tag, env) }
+                None => {}
+            }
+            None => {}
+        }
+        None => {}
+    }
+}
+
+/// Discharges `len(a) == len(b)` (Refuted) / `len(a) != len(b)` (Proved) from bridged `$lpair:` facts.
+pub pure fn check_len_pair_ne_pred(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    op_tag UInt8,
+    env L0Env
+) Option[AtomicCheckRes] {
+    if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() { return None }
+    let a1 = match extract_len_target_name_in_env(arena, en.lhs, env) { Some(v) => v, None => { return None } }
+    let a2 = match extract_len_target_name_in_env(arena, en.rhs, env) { Some(v) => v, None => { return None } }
+    if a1 == a2 { return None }
+    if env.get_bool_fact(len_pair_fact_key(a1, a2)) == Some(false) {
+        if op_tag == syntax.BinOpKind.BinNe.tag() {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "len(a) != len(b) proved via eq_len guard", false))
+        }
+        return Some(AtomicCheckRes.refuted("len(a) == len(b) refuted by branch guard"))
+    }
+    None
+}
+
+/// Collects free variable dependencies of `forall k in lo..hi { body }`, filtering out bound `k`.
+pub pure fn collect_forall_var_deps(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    inout out List[Text],
+    depth Int
+) Bool {
+    if en.args.len() != 1 || !en.lhs.is_some() { return true }
+    let u1 = collect_expr_var_deps(arena, en.args[0], out, v_inc(depth))
+    var sub List[Text] = []
+    let u2 = collect_expr_var_deps(arena, unwrap_single_stmt_block_expr(arena, en.lhs), sub, v_inc(depth))
+    var si = 0
+    while si < sub.len() {
+        if sub[si] != en.text && key_root_ident(sub[si]) != en.text && !list_has_text(out, sub[si]) {
+            out.push(sub[si])
+        }
+        si = v_inc(si)
+    }
+    u1 || u2
+}
+
+impl L0Verifier {
+    /// Checks `result.<field>` linear comparisons via pure let-chain symbolic execution.
+    pub pure fn try_check_result_let_chain(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        op_tag UInt8,
+        allow_result Bool,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        let lhs_rf = !expr_is_ident_named(arena, en.lhs, "result") && expr_is_result_or_field(arena, en.lhs)
+        let rhs_rf = !expr_is_ident_named(arena, en.rhs, "result") && expr_is_result_or_field(arena, en.rhs)
+        if allow_result && (lhs_rf || rhs_rf) && self.active_body.len() >= 2 && self.active_body.len() <= 8 {
+            let entry_e = self.active_entry_env.clone_env()
+            match self.try_verify_pure_let_chain_cmp(arena, en.lhs, en.rhs, op_tag, entry_e, types) {
+                Some(cr) => if cr.status.tag() == ClauseStatus.Proved.tag() { return Some(cr) }
+                None => {}
+            }
+        }
+        None
+    }
+}

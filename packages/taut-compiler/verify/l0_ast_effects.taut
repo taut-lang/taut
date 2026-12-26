@@ -720,11 +720,7 @@ pure fn walk_expr_effects_fast(
                 }
                 None => ""
             }
-            let is_builtin_ctor = !callee_nm.is_empty()
-                && ((callee_nm.byte_at(0) >= b'A' && callee_nm.byte_at(0) <= b'Z')
-                || callee_nm.match("Some" | "Ok" | "Err"))
-                && !sorted_text_contains(has_inout, callee_nm)
-            if (callee_nm != "len" || len(en.args) != 1) && !is_builtin_ctor {
+            if !is_pure_val_call_or_ctor(callee_nm, en.args.len(), has_inout) {
                 if !call_is_known_non_inout(callee_nm, non_inout, has_inout, frames, false) {
                     var fsum_opt Option[FnFrameSummary] = None
                     if !callee_nm.is_empty() && len(frames.frames) > 0 {

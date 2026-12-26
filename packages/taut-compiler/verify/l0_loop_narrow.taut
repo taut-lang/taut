@@ -26,7 +26,7 @@ impl L0Verifier {
         self.loop_cont_env = L0Env.new()
         var body_env = in_env.clone_env()
         discard self.eval_expr(arena, st.expr, body_env, types, v_inc(depth))
-        refine_env_from_cond(arena, st.expr, true, body_env, 0)
+        refine_env_from_cond_subst(arena, st.expr, true, [], [], self.active_var_names, [], body_env, 0)
         // Propagate preserved relational bounds `lhs - rhs <= max_diff` (and any active coupled
         // inductive hypothesis `coupled_v <= coupled_u`) onto `lhs` upper bound after guard refinement.
         if !coupled_v.is_empty() && !coupled_u.is_empty() {

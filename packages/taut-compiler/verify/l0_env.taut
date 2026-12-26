@@ -1417,8 +1417,7 @@ impl L0Env {
         out.has_user_raw_override = self.has_user_raw_override || next.has_user_raw_override
         out.nominal_raw_vars = join_text_list_fast(self.nominal_raw_vars, next.nominal_raw_vars)
         out.where_preserved = self.merge_where_preserved(next)
-        out.ext = self.ext.join(next.ext, out.mutated_vars)
-        out.ext.floats = self.ext.floats.widen(next.ext.floats, out.mutated_vars)
+        out.ext = self.ext.widen_ext(next.ext, out.mutated_vars)
         out.unreachable = self.unreachable && next.unreachable
         out
     }

@@ -770,6 +770,7 @@ impl L0Verifier {
         }
         match self.verify_record_proj_callee_or_len_rel(arena, en, op_tag, ens_eval_env, env, ret_eid, allow_result, types) { Some(rp_res) => { return rp_res }, None => {} }
         match check_idx_ne_len_pred(arena, en, op_tag, ens_eval_env) { Some(ne_res) => { return ne_res }, None => {} }
+        match check_len_pair_ne_pred(arena, en, op_tag, ens_eval_env) { Some(lp_res) => { return lp_res }, None => {} }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
         //    (and unfolded pure predicate parameter `p0 op const` when `!allow_result`)
@@ -878,21 +879,11 @@ impl L0Verifier {
             None
         }
         let l_lin_opt = if lin_int_ok {
-            match expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0) {
-                Some(v) => Some(v)
-                None => expr_to_lin_with_len_ex(arena, en.lhs, lin_env, allow_result, 0)
-            }
-        } else {
-            None
-        }
+            expr_to_lin_for_contract(arena, en.lhs, lin_env, ret_lin_opt, allow_result)
+        } else { None }
         let r_lin_opt = if lin_int_ok {
-            match expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0) {
-                Some(v) => Some(v)
-                None => expr_to_lin_with_len_ex(arena, en.rhs, lin_env, allow_result, 0)
-            }
-        } else {
-            None
-        }
+            expr_to_lin_for_contract(arena, en.rhs, lin_env, ret_lin_opt, allow_result)
+        } else { None }
         match l_lin_opt {
             Some(ll) => match r_lin_opt {
                 Some(rl) => match ll.sub(rl) {
@@ -1009,24 +1000,27 @@ impl L0Verifier {
                                 }
                                 if dp.lhs.starts_with("old(len(") && dp.lhs.ends_with("))") && dp.lhs.len() > 10 {
                                     let arr = dp.lhs[8..(dp.lhs.len() - 2)]
-                                    if !lin_env.is_path_mutated(key_root_ident(arr), arr) {
-                                        if lin_env.has_eq_len(dp.rhs, arr) {
-                                            return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
-                                        }
+                                    if !lin_env.is_path_mutated(key_root_ident(arr), arr)
+                                        && lin_env.has_eq_len(dp.rhs, arr) {
+                                        return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
                                     }
                                 }
                             }
                             None => {}
                         }
-                        let fact_env = if allow_result && diff.mentions_any(lin_env.mutated_vars) {
+                        let fact_env = if allow_result
+                            && diff.mentions_mutated_byval_param(
+                            lin_env,
+                            self.active_all_params,
+                            self.active_inout_params
+                        ) {
                             self.active_entry_env
-                        } else {
-                            lin_env
-                        }
+                        } else { lin_env }
                         match diff.verify_le_sum_or_fact(op_tag, fact_env) {
                             Some(lr) => { return lr }
                             None => {}
                         }
+                        match check_lin_fact_cmp(arena, ret_eid, allow_result, fact_env, diff, op_tag) { Some(fr) => { return fr }, None => {} }
                         match check_lin_le_3term_monotone(fact_env, diff, op_tag) { Some(mr) => { return mr }, None => {} }
                         let d_iv = diff.eval_interval(env_with_res)
                         let iv_res = eval_diff_against_zero(d_iv, op_tag)
@@ -1066,7 +1060,7 @@ impl L0Verifier {
                             match diff.single_term() {
                                 Some(st) => {
                                     if st.coeff != 0 && st.name != "$result"
-                                        && !st.name.starts_with("old(len(")
+                                        && !st.name.starts_with("old(len(") && !st.name.starts_with("#len:")
                                         && !stmt_list_has_control_guard(arena, self.active_body, 0) {
                                         let place = strip_old_wrapper(st.name)
                                         if !self.requires_mentions_place(arena, place) {
@@ -1091,10 +1085,14 @@ impl L0Verifier {
             None => {}
         }
 
-        // 3b. Direct flow-sensitive `local_rel_le` fallback for mutated loop variables (`p >= pos`)
+        // 3b. Direct flow-sensitive `local_rel_le` & pure let-chain fallback for `result.<field>` bounds
         if lin_int_ok {
             match self.check_direct_local_rel_pred(arena, en.lhs, en.rhs, op_tag, lin_env, ret_eid, allow_result) {
                 Some(lr_res) => { return lr_res }
+                None => {}
+            }
+            match self.try_check_result_let_chain(arena, en, op_tag, allow_result, types) {
+                Some(cr) => { return cr }
                 None => {}
             }
         }

@@ -758,6 +758,8 @@ pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text
     if short_trait == "Neg" { return mname == "neg" }
     if short_trait == "Index" { return mname == "index" }
     if short_trait == "ListKey" { return mname.match("to_index" | "from_index") }
+    if short_trait == "Iterator" { return mname == "next" }
+    if short_trait == "StateMachine" { return mname == "step" }
     if short_trait == "Bitwise" {
         return mname.match(
             "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
@@ -793,6 +795,8 @@ pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) Bool {
             "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
     ))
         || (mod_nm == "types" && fn_nm.match("clamp_non_neg" | "signum_int" | "parse_hex_digit_raw"))
+        || (mod_nm == "time" && fn_nm.match("unix_secs_to_datetime" | "format_rfc3339"))
+        || (mod_nm == "json" && fn_nm == "escape_string")
 }
 
 /// Pure zero-heap stdlib intrinsics (`!io`, `!heap_alloc`).
@@ -836,7 +840,7 @@ pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) Bool {
         | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
         | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
         | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range"
-        | "push_line"
+        | "push_line" | "weekday"
     ) {
         return true
     }

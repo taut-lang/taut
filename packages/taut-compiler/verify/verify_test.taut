@@ -8207,3 +8207,528 @@ pub fn bad_old_alias(inout x Int) Int ensures old(x) == result {
 """
     testing.assert_true(!PureVerifier.check_source(r5_neg_old, false).ok, "Std95 L0 NEG 5g: old(x) == result via post-mutation alias MUST fail closed")
 }
+
+@test
+fn test_std98_widen_and_variadic_controls() {
+    // 1. Sound `widen_local_rel_le` / `L0EnvExt.widen_ext`:
+    //    NEG 1a: Nested unbounded loop MUST widen growing `j - base` to Top and refute trailing `assert false` (E0414)!
+    let s98_widen_neg = """
+pub pure fn nested_unbounded() {
+    var i = 63
+    while i >= 32 {
+        let base = 0
+        let limit = i - 12
+        var j = base
+        while j < limit { j += 1 }
+        i -= 1
+    }
+    assert false
+}
+"""
+    let r_wn1 = PureVerifier.check_source(s98_widen_neg, false)
+    testing.assert_true(!r_wn1.ok && r_wn1.has_code(DiagCode.E0414), "Std98 NEG 1a: nested unbounded loop MUST widen local_rel_le and refute assert false (E0414)")
+
+    //    NEG 1b: Finite unroll bound `j <= base + 3` MUST NOT survive unbounded loop widening!
+    let s98_widen_neg2 = """
+pub pure fn bad_finite_unroll(n Int) Int
+    requires n >= 0
+    ensures result <= 3
+{
+    let base = 0
+    var j = base
+    while j < n { j += 1 }
+    ghost { assert j <= base + 3 }
+    j
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_widen_neg2, false).ok, "Std98 NEG 1b: j <= base + 3 MUST NOT survive unbounded loop widening")
+
+    // 2. Variadic `...rest T` & overload resolution (`overload_variadic.taut`):
+    //    POS 2: Variadic calls with 0, 1, 3 args + overloaded arity dispatch pass!
+    let s98_var_pos = """
+pub pure fn sum_variadic(first Int, ...rest Int) Int {
+    var acc = first
+    var i = 0
+    while i < len(rest) { acc = wrapping { acc + rest[i] }; i += 1 }
+    acc
+}
+pub pure fn ov_fn(a Int) Int { a }
+pub pure fn ov_fn(a Int, b Int) Int { wrapping { a + b } }
+pub pure fn test_var_ok() Int {
+    let a = sum_variadic(1)
+    let b = sum_variadic(1, 2, 3, 4)
+    let c = ov_fn(a)
+    let d = ov_fn(b, c)
+    d
+}
+"""
+    let r_vp = PureVerifier.check_source(s98_var_pos, false)
+    testing.assert_true(r_vp.ok, "Std98 POS 2: variadic + overload resolution MUST pass: " ++ PureVerifier.format_human(r_vp))
+
+    //    NEG 2: Wrong variadic element type MUST fail with E0205!
+    let s98_var_neg = """
+pub pure fn sum_variadic(first Int, ...rest Int) Int { first }
+pub pure fn test_var_bad() Int { sum_variadic(1, "oops") }
+"""
+    let r_vn = PureVerifier.check_source(s98_var_neg, false)
+    testing.assert_true(!r_vn.ok && r_vn.has_code(DiagCode.E0205), "Std98 NEG 2: mismatched variadic element type MUST fail with E0205")
+}
+
+@test
+fn test_std98_forall_induction_controls() {
+    // 3. Bounded `forall` induction & `ExForall` free-var dep tracking (`l0_quantifier_proof.taut`):
+    //    POS 3: `list_all_in_range`, `list_clamp_all`, `list_is_nondecreasing`, `_bytes_eq_verified`!
+    let s98_fa_pos = """
+pub pure fn my_all_in_range(xs List[Int], lo Int, hi Int) Bool
+    ensures result => (forall k in 0..len(xs) { lo <= xs[k] && xs[k] <= hi })
+{
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant forall k in 0..i { lo <= xs[k] && xs[k] <= hi }
+    {
+        if xs[i] < lo || xs[i] > hi { return false }
+        i += 1
+    }
+    true
+}
+pub pure fn my_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
+    requires lo <= hi
+    ensures len(result) == len(xs)
+    ensures forall k in 0..len(result) { lo <= result[k] && result[k] <= hi }
+{
+    let n = len(xs)
+    var out = List.filled(n, lo)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(out) == n
+        invariant forall k in 0..n { lo <= out[k] && out[k] <= hi }
+    {
+        let v = xs[i]
+        let clamped = if v < lo { lo } else if v > hi { hi } else { v }
+        out[i] = clamped
+        i += 1
+    }
+    out
+}
+pub pure fn my_nondec(xs List[Int]) Bool
+    ensures result => (forall k in 0..len(xs) - 1 { xs[k] <= xs[k + 1] })
+{
+    let n = len(xs)
+    if n <= 1 { return true }
+    var i = 0
+    while i < n - 1
+        invariant 0 <= i && i <= n - 1
+        invariant forall k in 0..i { xs[k] <= xs[k + 1] }
+    {
+        if xs[i] > xs[i + 1] { return false }
+        i += 1
+    }
+    true
+}
+pub pure fn my_bytes_eq(a Bytes, b Bytes) Bool
+    ensures result == (len(a) == len(b) && forall k in 0..len(a) { bytes_get(a, k) == bytes_get(b, k) })
+{
+    let n = len(a)
+    if n != len(b) { return false }
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(a) && n == len(b)
+        invariant forall k in 0..i { bytes_get(a, k) == bytes_get(b, k) }
+    {
+        if bytes_get(a, i) != bytes_get(b, i) { return false }
+        i += 1
+    }
+    true
+}
+"""
+    let r_fap = PureVerifier.check_source(s98_fa_pos, false)
+    testing.assert_true(r_fap.ok, "Std98 POS 3: bounded forall inductions MUST pass: " ++ PureVerifier.format_human(r_fap))
+
+    //    NEG 3a: Missing upper-bound guard in `all_in_range` MUST fail!
+    let s98_fa_neg1 = """
+pub pure fn bad_all_in_range(xs List[Int], lo Int, hi Int) Bool
+    ensures result => (forall k in 0..len(xs) { lo <= xs[k] && xs[k] <= hi })
+{
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant forall k in 0..i { lo <= xs[k] && xs[k] <= hi }
+    {
+        if xs[i] < lo { return false }
+        i += 1
+    }
+    true
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_fa_neg1, false).ok, "Std98 NEG 3a: missing xs[i] > hi guard MUST fail forall ensures")
+
+    //    NEG 3b: `clamp_all` missing `requires lo <= hi` MUST fail!
+    let s98_fa_neg2 = """
+pub pure fn bad_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
+    ensures len(result) == len(xs)
+    ensures forall k in 0..len(result) { lo <= result[k] && result[k] <= hi }
+{
+    let n = len(xs)
+    var out = List.filled(n, lo)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(out) == n
+        invariant forall k in 0..n { lo <= out[k] && out[k] <= hi }
+    {
+        let v = xs[i]
+        let clamped = if v < lo { lo } else if v > hi { hi } else { v }
+        out[i] = clamped
+        i += 1
+    }
+    out
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_fa_neg2, false).ok, "Std98 NEG 3b: clamp_all without requires lo <= hi MUST fail closed")
+
+    //    NEG 3c: `nondec` off-by-one `while i < n` accessing `xs[i + 1]` MUST fail bounds E0410!
+    let s98_fa_neg3 = """
+pub pure fn bad_nondec(xs List[Int]) Bool {
+    let n = len(xs)
+    var i = 0
+    while i < n {
+        if xs[i] > xs[i + 1] { return false }
+        i += 1
+    }
+    true
+}
+"""
+    let r_fn3 = PureVerifier.check_source(s98_fa_neg3, false)
+    testing.assert_true(!r_fn3.ok && r_fn3.has_code(DiagCode.E0410), "Std98 NEG 3c: off-by-one xs[i + 1] under i < n MUST fail E0410")
+}
+
+@test
+fn test_std98_loop_invariants_and_3hop_controls() {
+    // 4. Simultaneous Hoare-logic loop invariants, `eval_while_step_once` subst refinement,
+    //    3-hop `local_rel_le` + `eq_len`, affine shifts, & `seed_loop_exit_negated_cmp_lin_facts`:
+    //    POS 4: `list_slice`, `dedup`, `parse_args` (`i += 2` + record field len), `Slice.to_list`!
+    let s98_loop_pos = """
+pub pure fn my_list_slice(xs List[Int], lo Int, hi Int) List[Int]
+    requires 0 <= lo && lo <= hi && hi <= len(xs)
+    ensures len(result) == hi - lo
+{
+    var out List[Int] = []
+    var i = lo
+    while i < hi
+        invariant lo <= i && i <= hi && 0 <= lo && hi <= len(xs)
+        invariant len(out) == i - lo
+    {
+        out.push(xs[i])
+        i += 1
+    }
+    out
+}
+pub pure fn my_dedup(xs List[Int]) List[Int]
+    ensures len(result) <= len(xs)
+    ensures len(xs) == 0 || len(result) >= 1
+{
+    let n = len(xs)
+    var out List[Int] = []
+    if n == 0 { return out }
+    var prev = xs[0]
+    out.push(prev)
+    var kept = 1
+    var i = 1
+    while i < n
+        invariant 1 <= i && i <= n && n == len(xs)
+        invariant 1 <= kept && kept <= i && kept <= len(xs)
+        invariant len(out) == kept && len(out) >= 1 && len(out) <= len(xs)
+    {
+        let cur = xs[i]
+        if !(cur == prev) {
+            out.push(cur)
+            prev = cur
+            kept += 1
+        }
+        i += 1
+    }
+    out
+}
+pub record MiniParsed { pub items List[Int] }
+pub pure fn my_parse_step2(argv List[Int]) MiniParsed
+    ensures len(result.items) <= len(argv)
+{
+    var items List[Int] = []
+    let n = len(argv)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(argv) && len(items) <= i
+    {
+        let tok = argv[i]
+        if tok == 1 && i + 1 < n {
+            discard argv[i + 1]
+            i += 2
+            continue
+        }
+        items.push(tok)
+        i += 1
+    }
+    MiniParsed { items = items }
+}
+pub record MiniSlice {
+    pub owner List[Int]
+    pub start Int
+    pub count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl MiniSlice {
+    pub pure fn to_list(self) List[Int]
+        ensures len(result) == self.count
+    {
+        var out List[Int] = []
+        var i = 0
+        while i < self.count
+            invariant 0 <= i && i <= self.count && len(out) == i
+        {
+            out.push(self.owner[self.start + i])
+            i += 1
+        }
+        out
+    }
+}
+"""
+    let r_lp = PureVerifier.check_source(s98_loop_pos, false)
+    testing.assert_true(r_lp.ok, "Std98 POS 4: simultaneous loop invariants + 3-hop + Slice.to_list MUST pass: " ++ PureVerifier.format_human(r_lp))
+
+    //    NEG 4a: `list_slice` off-by-one `ensures len(result) == hi - lo + 1` MUST fail!
+    let s98_loop_neg1 = """
+pub pure fn bad_list_slice(xs List[Int], lo Int, hi Int) List[Int]
+    requires 0 <= lo && lo <= hi && hi <= len(xs)
+    ensures len(result) == hi - lo + 1
+{
+    var out List[Int] = []
+    var i = lo
+    while i < hi
+        invariant lo <= i && i <= hi && 0 <= lo && hi <= len(xs)
+        invariant len(out) == i - lo
+    {
+        out.push(xs[i])
+        i += 1
+    }
+    out
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_loop_neg1, false).ok, "Std98 NEG 4a: off-by-one list_slice ensures MUST fail closed")
+
+    //    NEG 4b: `parse_step2` doing `i += 2` WITHOUT `i + 1 < n` guard MUST fail!
+    let s98_loop_neg2 = """
+pub pure fn bad_step2(argv List[Int]) List[Int]
+    ensures len(result) <= len(argv)
+{
+    var items List[Int] = []
+    let n = len(argv)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(argv) && len(items) <= i
+    {
+        if argv[i] == 1 {
+            discard argv[i + 1]
+            i += 2
+            continue
+        }
+        items.push(argv[i])
+        i += 1
+    }
+    items
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_loop_neg2, false).ok, "Std98 NEG 4b: unguarded i += 2 + argv[i + 1] MUST fail closed")
+
+    //    NEG 4c: `MiniSlice` mutating `self.start += 1` inside loop MUST fail bounds E0410!
+    let s98_loop_neg3 = """
+pub record MiniSlice {
+    pub owner List[Int]
+    pub start Int
+    pub count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl MiniSlice {
+    pub pure fn bad_mut_start(inout self) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        while i < self.count
+            invariant 0 <= i && i <= self.count
+        {
+            self.start += 1
+            out.push(self.owner[self.start + i])
+            i += 1
+        }
+        out
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_loop_neg3, false).ok, "Std98 NEG 4c: mutating self.start in loop MUST fail closed")
+}
+
+@test
+fn test_std98_record_where_and_span_field_controls() {
+    // 5. Record `where` preservation (`FixedVec.pop`, `Store.remove` monotone assignment):
+    //    POS 5: Both preserve their record `where` invariants!
+    let s98_rec_pos = """
+pub record MiniFixedVec {
+    pub data List[Int]
+    pub count Int
+    where count >= 0 && count <= len(data)
+}
+impl MiniFixedVec {
+    pub pure fn pop(inout self) Option[Int]
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 { return None }
+        let last_idx = self.count - 1
+        let v = self.data[last_idx]
+        self.count = last_idx
+        Some(v)
+    }
+}
+pub record MiniGenStore {
+    pub cur_gen Int
+    pub max_gen Int
+    where cur_gen >= 0 && cur_gen <= max_gen
+}
+impl MiniGenStore {
+    pub pure fn bump(inout self, g Int)
+        requires g >= self.cur_gen
+        ensures self.max_gen >= old(self.max_gen)
+    {
+        if g > self.max_gen {
+            self.max_gen = g
+        }
+    }
+}
+"""
+    let r_rp = PureVerifier.check_source(s98_rec_pos, false)
+    testing.assert_true(r_rp.ok, "Std98 POS 5: FixedVec.pop & monotone max_gen where preservation MUST pass: " ++ PureVerifier.format_human(r_rp))
+
+    //    NEG 5a: `MiniFixedVec.bad_pop` missing `self.count == 0` guard MUST fail!
+    let s98_rec_neg1 = """
+pub record MiniFixedVec {
+    pub data List[Int]
+    pub count Int
+    where count >= 0 && count <= len(data)
+}
+impl MiniFixedVec {
+    pub pure fn bad_pop(inout self) Int {
+        let last_idx = self.count - 1
+        let v = self.data[last_idx]
+        self.count = last_idx
+        v
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_rec_neg1, false).ok, "Std98 NEG 5a: pop without count == 0 guard MUST fail bounds/where")
+
+    //    NEG 5b: `MiniGenStore.bad_bump` decreasing `max_gen` MUST fail!
+    let s98_rec_neg2 = """
+pub record MiniGenStore {
+    pub cur_gen Int
+    pub max_gen Int
+    where cur_gen >= 0 && cur_gen <= max_gen
+}
+impl MiniGenStore {
+    pub pure fn bad_bump(inout self, g Int)
+        ensures self.max_gen >= old(self.max_gen)
+    {
+        self.max_gen = g
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_rec_neg2, false).ok, "Std98 NEG 5b: non-monotone max_gen assign MUST fail where/ensures")
+
+    // 6. `Span` `.len` `Int` scalar tags, `copy_field_binding_with_tags`, `ExField` `int_scalar_vars`
+    //    exemption, & 3-hop `check_local_rel_le_contradiction` (`Cursor.as_span` pattern + Float NaN NEG!):
+    //    POS 6: `MiniCursor.as_span` proves both conditional `result.len == ...` and `result.len >= 0`!
+    let s98_span_pos = """
+pub record Span[T] { pub len Int, where len >= 0 }
+impl[T] Span[T] {
+    pub pure fn empty() Span[T] ensures result.len == 0 { Span { len = 0 } }
+    @mem.borrows(b)
+    pub pure fn from_bytes(b Bytes) Span[UInt8] ensures result.len == bytes_len(b) && result.len >= 0 {
+        Span { len = bytes_len(b) }
+    }
+    pub pure fn len(self) Int ensures result == self.len && result >= 0 { self.len }
+    @mem.borrows(self)
+    pub pure fn subspan(self, start Int, count Int) Span[T]
+        requires start >= 0 && count >= 0
+        ensures result.len == count
+    {
+        Span { len = count }
+    }
+}
+pub record MiniCursor { pub data Bytes, pub pos Int, where pos >= 0 }
+impl MiniCursor {
+    @mem.borrows(self)
+    pub fn as_span(self) Span[UInt8]
+        ensures result.len == (if self.pos >= bytes_len(self.data) { 0 } else { bytes_len(self.data) - self.pos })
+        ensures result.len >= 0
+    {
+        let full = Span[UInt8].from_bytes(self.data)
+        let total = full.len()
+        if self.pos >= total {
+            Span[UInt8].empty()
+        } else {
+            full.subspan(self.pos, total - self.pos)
+        }
+    }
+}
+"""
+    let r_sp = PureVerifier.check_source(s98_span_pos, false)
+    testing.assert_true(r_sp.ok, "Std98 POS 6: MiniCursor.as_span MUST prove conditional result.len ensures: " ++ PureVerifier.format_human(r_sp))
+
+    //    NEG 6a: Off-by-one subspan length `total - self.pos - 1` MUST fail `ensures`!
+    let s98_span_neg1 = """
+pub record Span[T] { pub len Int, where len >= 0 }
+impl[T] Span[T] {
+    pub pure fn empty() Span[T] ensures result.len == 0 { Span { len = 0 } }
+    @mem.borrows(b)
+    pub pure fn from_bytes(b Bytes) Span[UInt8] ensures result.len == bytes_len(b) && result.len >= 0 {
+        Span { len = bytes_len(b) }
+    }
+    pub pure fn len(self) Int ensures result == self.len && result >= 0 { self.len }
+    @mem.borrows(self)
+    pub pure fn subspan(self, start Int, count Int) Span[T]
+        requires start >= 0 && count >= 0
+        ensures result.len == count
+    {
+        Span { len = count }
+    }
+}
+pub record MiniCursor { pub data Bytes, pub pos Int, where pos >= 0 }
+impl MiniCursor {
+    @mem.borrows(self)
+    pub fn bad_as_span(self) Span[UInt8]
+        ensures result.len == (if self.pos >= bytes_len(self.data) { 0 } else { bytes_len(self.data) - self.pos })
+    {
+        let full = Span[UInt8].from_bytes(self.data)
+        let total = full.len()
+        if self.pos >= total {
+            Span[UInt8].empty()
+        } else {
+            full.subspan(self.pos, total - self.pos - 1)
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_span_neg1, false).ok, "Std98 NEG 6a: off-by-one subspan length MUST fail ensures")
+
+    //    NEG 6b: Float field `p.x` on a record MUST NEVER be treated as integer scalar (NaN soundness)!
+    let s98_span_neg2 = """
+pub record FloatRec { pub x Float, pub len Int }
+pub pure fn bad_float_field(r FloatRec) Bool
+    ensures result == true
+{
+    if r.x < 1.0 { return true }
+    r.x >= 1.0
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_span_neg2, false).ok, "Std98 NEG 6b: Float field r.x trichotomy MUST fail closed for NaN")
+}

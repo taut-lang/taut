@@ -1,0 +1,1044 @@
+// packages/taut-compiler/verify/l0_quantifier_proof.taut
+// Sound Bounded Universal Quantifier Verification & Point-Write Preservation Engine:
+//   - Range element-bounds facts: `forall k in lo..hi { elo <= arr[k] && arr[k] <= ehi }`
+//   - Adjacent monotonicity facts: `forall k in lo..hi { arr[k] <= arr[k + 1] }`
+//   - Ascending `forall k in lo..i { a[k] == b[k] }` loop-invariant induction
+//   - `List.filled` / `list_filled` universal initialization seeding & sound point-write preservation
+//     on `arr[i] = rhs` (retained ONLY when `elo <= rhs <= ehi` is statically proved in `env`)
+//   - Atomically invalidated via `L0EnvExt.clear_for_key`, intersected in `join`, committed in block scopes
+
+import std.text
+import taut_compiler.syntax
+
+pub enum QuantRangeKind {
+    QKindRangeBounds
+    QKindNonDec
+}
+
+impl QuantRangeKind {
+    pub pure fn tag(self) Int {
+        match self {
+            QuantRangeKind.QKindRangeBounds => 0
+            QuantRangeKind.QKindNonDec => 1
+        }
+    }
+}
+
+pub record QuantRangeFact {
+    pub kind    QuantRangeKind
+    pub arr     Text
+    pub lo_lin  LinExpr
+    pub hi_lin  LinExpr
+    pub elem_lo LinExpr
+    pub elem_hi LinExpr
+}
+
+pub record QuantElemBoundFact {
+    pub arr      Text
+    pub idx_var  Text
+    pub is_upper Bool
+    pub bound    LinExpr
+}
+
+pub record QuantNonDecStepFact {
+    pub arr     Text
+    pub idx_var Text
+}
+
+pub record QuantRangeState {
+    pub range_facts  List[QuantRangeFact]
+    pub elem_bounds  List[QuantElemBoundFact]
+    pub nondec_steps List[QuantNonDecStepFact]
+}
+
+pure fn quant_range_fact_eq(a QuantRangeFact, b QuantRangeFact) Bool {
+    a.kind.tag() == b.kind.tag()
+        && a.arr == b.arr
+        && lin_eq_exact(a.lo_lin, b.lo_lin)
+        && lin_eq_exact(a.hi_lin, b.hi_lin)
+        && lin_eq_exact(a.elem_lo, b.elem_lo)
+        && lin_eq_exact(a.elem_hi, b.elem_hi)
+}
+
+pure fn quant_elem_bound_eq(a QuantElemBoundFact, b QuantElemBoundFact) Bool {
+    a.arr == b.arr && a.idx_var == b.idx_var && a.is_upper == b.is_upper
+        && lin_eq_exact(a.bound, b.bound)
+}
+
+impl QuantRangeState {
+    pub pure fn new() QuantRangeState {
+        QuantRangeState { range_facts = [], elem_bounds = [], nondec_steps = [] }
+    }
+
+    pub pure fn has_any(self) Bool {
+        self.range_facts.len() > 0 || self.elem_bounds.len() > 0 || self.nondec_steps.len() > 0
+    }
+
+    pub pure fn add_range_fact(inout self, f QuantRangeFact) {
+        if self.range_facts.len() >= 16 { return }
+        var i = 0
+        while i < self.range_facts.len() {
+            if quant_range_fact_eq(self.range_facts[i], f) { return }
+            i = v_inc(i)
+        }
+        self.range_facts.push(f)
+    }
+
+    pub pure fn add_elem_bound(inout self, arr Text, idx_var Text, is_upper Bool, bound LinExpr) {
+        if self.elem_bounds.len() >= 24 || arr.is_empty() || idx_var.is_empty() { return }
+        let cand = QuantElemBoundFact { arr, idx_var, is_upper, bound }
+        var i = 0
+        while i < self.elem_bounds.len() {
+            if quant_elem_bound_eq(self.elem_bounds[i], cand) { return }
+            i = v_inc(i)
+        }
+        self.elem_bounds.push(cand)
+    }
+
+    pub pure fn add_nondec_step(inout self, arr Text, idx_var Text) {
+        if self.nondec_steps.len() >= 16 || arr.is_empty() || idx_var.is_empty() { return }
+        var i = 0
+        while i < self.nondec_steps.len() {
+            if self.nondec_steps[i].arr == arr && self.nondec_steps[i].idx_var == idx_var { return }
+            i = v_inc(i)
+        }
+        self.nondec_steps.push(QuantNonDecStepFact { arr, idx_var })
+    }
+
+    pub pure fn has_nondec_step(self, arr Text, idx_var Text) Bool {
+        var i = 0
+        while i < self.nondec_steps.len() {
+            if self.nondec_steps[i].arr == arr && self.nondec_steps[i].idx_var == idx_var { return true }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Atomically scrubs every quantifier fact overlapping `target` (element writes ALWAYS scrub
+    /// facts on `arr` unless explicitly re-proved by `preserve_qrange_on_index_assign`!).
+    pub pure fn clear_for_key(
+        inout self,
+        target Text,
+        reset_own_binding Bool,
+        reset_own_len Bool,
+        reset_nested Bool
+    ) {
+        if !self.has_any() { return }
+        if self.range_facts.len() > 0 {
+            var kept List[QuantRangeFact] = []
+            var i = 0
+            while i < self.range_facts.len() {
+                let rf = self.range_facts[i]
+                let hit = env_key_overlaps(rf.arr, target)
+                    || rf.lo_lin.hit_by_clear(target, reset_own_binding, reset_own_len, reset_nested)
+                    || rf.hi_lin.hit_by_clear(target, reset_own_binding, reset_own_len, reset_nested)
+                    || rf.elem_lo.hit_by_clear(target, reset_own_binding, reset_own_len, reset_nested)
+                    || rf.elem_hi.hit_by_clear(target, reset_own_binding, reset_own_len, reset_nested)
+                if !hit { kept.push(rf) }
+                i = v_inc(i)
+            }
+            self.range_facts = kept
+        }
+        if self.elem_bounds.len() > 0 {
+            var kept_eb List[QuantElemBoundFact] = []
+            var i = 0
+            while i < self.elem_bounds.len() {
+                let eb = self.elem_bounds[i]
+                let hit = env_key_overlaps(eb.arr, target) || env_key_overlaps(eb.idx_var, target)
+                    || eb.bound.hit_by_clear(target, reset_own_binding, reset_own_len, reset_nested)
+                if !hit { kept_eb.push(eb) }
+                i = v_inc(i)
+            }
+            self.elem_bounds = kept_eb
+        }
+        if self.nondec_steps.len() > 0 {
+            var kept_nd List[QuantNonDecStepFact] = []
+            var i = 0
+            while i < self.nondec_steps.len() {
+                let nd = self.nondec_steps[i]
+                if !env_key_overlaps(nd.arr, target) && !env_key_overlaps(nd.idx_var, target) {
+                    kept_nd.push(nd)
+                }
+                i = v_inc(i)
+            }
+            self.nondec_steps = kept_nd
+        }
+    }
+
+    pub pure fn join(self, other QuantRangeState, mutated List[Text]) QuantRangeState {
+        if !self.has_any() || !other.has_any() { return QuantRangeState.new() }
+        var out_rf List[QuantRangeFact] = []
+        var i = 0
+        while i < self.range_facts.len() {
+            let rf = self.range_facts[i]
+            var j = 0
+            while j < other.range_facts.len() {
+                if quant_range_fact_eq(other.range_facts[j], rf) {
+                    out_rf.push(rf)
+                    break
+                }
+                j = v_inc(j)
+            }
+            i = v_inc(i)
+        }
+        var out_eb List[QuantElemBoundFact] = []
+        i = 0
+        while i < self.elem_bounds.len() {
+            let eb = self.elem_bounds[i]
+            if !text_list_hits_key(mutated, eb.arr) && !text_list_hits_key(mutated, eb.idx_var)
+                && !eb.bound.mentions_any_root(mutated) {
+                var j = 0
+                while j < other.elem_bounds.len() {
+                    if quant_elem_bound_eq(other.elem_bounds[j], eb) {
+                        out_eb.push(eb)
+                        break
+                    }
+                    j = v_inc(j)
+                }
+            }
+            i = v_inc(i)
+        }
+        var out_nd List[QuantNonDecStepFact] = []
+        i = 0
+        while i < self.nondec_steps.len() {
+            let nd = self.nondec_steps[i]
+            if !text_list_hits_key(mutated, nd.arr) && !text_list_hits_key(mutated, nd.idx_var) {
+                var j = 0
+                while j < other.nondec_steps.len() {
+                    if other.nondec_steps[j].arr == nd.arr && other.nondec_steps[j].idx_var == nd.idx_var {
+                        out_nd.push(nd)
+                        break
+                    }
+                    j = v_inc(j)
+                }
+            }
+            i = v_inc(i)
+        }
+        QuantRangeState { range_facts = out_rf, elem_bounds = out_eb, nondec_steps = out_nd }
+    }
+
+    pub pure fn commit_from_block(
+        inout self,
+        child QuantRangeState,
+        local_decls List[Text],
+        all_outer_muts List[Text]
+    ) {
+        var i = 0
+        while i < child.range_facts.len() {
+            let rf = child.range_facts[i]
+            if !list_has_text(local_decls, key_root_ident(rf.arr))
+                && !rf.lo_lin.mentions_any_root(local_decls)
+                && !rf.hi_lin.mentions_any_root(local_decls)
+                && !rf.elem_lo.mentions_any_root(local_decls)
+                && !rf.elem_hi.mentions_any_root(local_decls) {
+                self.add_range_fact(rf)
+            }
+            i = v_inc(i)
+        }
+        i = 0
+        while i < child.elem_bounds.len() {
+            let eb = child.elem_bounds[i]
+            if !list_has_text(local_decls, key_root_ident(eb.arr))
+                && !list_has_text(local_decls, key_root_ident(eb.idx_var))
+                && !text_list_hits_key(all_outer_muts, eb.arr)
+                && !text_list_hits_key(all_outer_muts, eb.idx_var)
+                && !eb.bound.mentions_any_root(local_decls) && !eb.bound.mentions_any_root(all_outer_muts) {
+                self.add_elem_bound(eb.arr, eb.idx_var, eb.is_upper, eb.bound)
+            }
+            i = v_inc(i)
+        }
+        i = 0
+        while i < child.nondec_steps.len() {
+            let nd = child.nondec_steps[i]
+            if !list_has_text(local_decls, key_root_ident(nd.arr))
+                && !list_has_text(local_decls, key_root_ident(nd.idx_var))
+                && !text_list_hits_key(all_outer_muts, nd.arr)
+                && !text_list_hits_key(all_outer_muts, nd.idx_var) {
+                self.add_nondec_step(nd.arr, nd.idx_var)
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+/// Extracts `(bvar, lo_lin, hi_lin, body_eid)` from `forall bvar in lo..hi { body }`.
+pure fn extract_forall_parts(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[(Text, LinExpr, LinExpr, syntax.ExprId)] {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExForall.tag() || en.args.len() != 1 || en.arg_names.len() != 1 {
+        return None
+    }
+    let raw_bn = en.arg_names[0]
+    let bvar = if raw_bn.ends_with(" in") && raw_bn.len() > 3 { raw_bn[0..(raw_bn.len() - 3)] } else { raw_bn }
+    if bvar.is_empty() { return None }
+    let rng = match arena_get_expr(arena, en.args[0]) { Some(r) => r, None => { return None } }
+    if rng.kind.tag() != syntax.ExprKind.ExRange.tag() || rng.flag { return None }
+    let lo_lin = match expr_to_lin_or_len(arena, rng.lhs, env) {
+        Some(l) => l
+        None => match expr_to_cur_state_lin(arena, rng.lhs, env, true, 0) { Some(l2) => l2, None => { return None } }
+    }
+    let hi_lin = match expr_to_lin_or_len(arena, rng.rhs, env) {
+        Some(h) => h
+        None => match expr_to_cur_state_lin(arena, rng.rhs, env, true, 0) { Some(h2) => h2, None => { return None } }
+    }
+    let body_eid = unwrap_single_stmt_block_expr(arena, en.lhs)
+    if !body_eid.is_some() { return None }
+    Some((bvar, lo_lin, hi_lin, body_eid))
+}
+
+/// Extracts unexpanded AST linear form of `hi` from `forall k in lo..hi { ... }` (e.g. `i` even when `i == 0`).
+pure fn extract_forall_raw_hi(arena syntax.AstArena, eid syntax.ExprId) Option[LinExpr] {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExForall.tag() || en.args.len() != 1 { return None }
+    let rng = match arena_get_expr(arena, en.args[0]) { Some(r) => r, None => { return None } }
+    if rng.kind.tag() != syntax.ExprKind.ExRange.tag() || rng.flag { return None }
+    expr_to_lin(arena, rng.rhs, L0Env.new(), None, false, 0)
+}
+
+/// Extracts a single `bound <= arr[bvar]` (`is_upper = false`) or `arr[bvar] <= bound` (`is_upper = true`)
+/// comparison from `cmp_eid` (strictly requiring `bound` independent of `bvar`!).
+pure fn extract_elem_bound_cmp(
+    arena syntax.AstArena,
+    cmp_eid syntax.ExprId,
+    bvar Text,
+    env L0Env
+) Option[(Text, Bool, LinExpr)] {
+    let cn = match arena_get_expr(arena, unwrap_single_stmt_block_expr(arena, cmp_eid)) {
+        Some(n) => n
+        None => { return None }
+    }
+    if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
+    let op = cn.bin_op.tag()
+    if op == syntax.BinOpKind.BinLe.tag() {
+        match extract_array_elem_key(arena, cn.rhs, env) {
+            Some((arr, idx)) => if idx == bvar {
+                match expr_to_lin_or_len(arena, cn.lhs, env) {
+                    Some(bl) => if !bl.mentions_any_root([bvar]) { return Some((arr, false, bl)) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        match extract_array_elem_key(arena, cn.lhs, env) {
+            Some((arr, idx)) => if idx == bvar {
+                match expr_to_lin_or_len(arena, cn.rhs, env) {
+                    Some(bl) => if !bl.mentions_any_root([bvar]) { return Some((arr, true, bl)) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if op == syntax.BinOpKind.BinGe.tag() {
+        match extract_array_elem_key(arena, cn.lhs, env) {
+            Some((arr, idx)) => if idx == bvar {
+                match expr_to_lin_or_len(arena, cn.rhs, env) {
+                    Some(bl) => if !bl.mentions_any_root([bvar]) { return Some((arr, false, bl)) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        match extract_array_elem_key(arena, cn.rhs, env) {
+            Some((arr, idx)) => if idx == bvar {
+                match expr_to_lin_or_len(arena, cn.lhs, env) {
+                    Some(bl) => if !bl.mentions_any_root([bvar]) { return Some((arr, true, bl)) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Matches `forall k in lo..hi { elo <= arr[k] && arr[k] <= ehi }` (either conjunct order).
+pure fn extract_forall_range_bounds(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[(Text, LinExpr, LinExpr, LinExpr, LinExpr)] {
+    let (bvar, lo_lin, hi_lin, body_eid) = match extract_forall_parts(arena, eid, env) {
+        Some(p) => p
+        None => { return None }
+    }
+    let bn = match arena_get_expr(arena, body_eid) { Some(n) => n, None => { return None } }
+    if bn.kind.tag() != syntax.ExprKind.ExBinary.tag() || bn.bin_op.tag() != syntax.BinOpKind.BinAnd.tag() {
+        return None
+    }
+    let c1 = match extract_elem_bound_cmp(arena, bn.lhs, bvar, env) { Some(v) => v, None => { return None } }
+    let c2 = match extract_elem_bound_cmp(arena, bn.rhs, bvar, env) { Some(v) => v, None => { return None } }
+    if c1.0 != c2.0 || c1.1 == c2.1 { return None }
+    let elo = if !c1.1 { c1.2 } else { c2.2 }
+    let ehi = if c1.1 { c1.2 } else { c2.2 }
+    Some((c1.0, lo_lin, hi_lin, elo, ehi))
+}
+
+/// Extracts `(arr, idx_var)` from `arr[idx_var + 1]` or `arr[1 + idx_var]`.
+pure fn extract_array_elem_plus_one(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[(Text, Text)] {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() != syntax.ExprKind.ExIndex.tag() { return None }
+    let arr = match expr_arr_key_in_env(arena, en.lhs, env) { Some(k) => k, None => { return None } }
+    match extract_var_plus_const(arena, en.rhs, env) {
+        Some((v, k)) => if k == 1 { return Some((arr, v)) }
+        None => {}
+    }
+    None
+}
+
+/// Matches `forall k in lo..hi { arr[k] <= arr[k + 1] }`.
+pure fn extract_forall_nondec(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[(Text, LinExpr, LinExpr)] {
+    let (bvar, lo_lin, hi_lin, body_eid) = match extract_forall_parts(arena, eid, env) {
+        Some(p) => p
+        None => { return None }
+    }
+    let bn = match arena_get_expr(arena, body_eid) { Some(n) => n, None => { return None } }
+    if bn.kind.tag() != syntax.ExprKind.ExBinary.tag() || bn.bin_op.tag() != syntax.BinOpKind.BinLe.tag() {
+        return None
+    }
+    let le = match extract_array_elem_key(arena, bn.lhs, env) { Some(p) => p, None => { return None } }
+    let re = match extract_array_elem_plus_one(arena, bn.rhs, env) { Some(p) => p, None => { return None } }
+    if le.0 != re.0 || le.1 != bvar || re.1 != bvar { return None }
+    Some((le.0, lo_lin, hi_lin))
+}
+
+/// Records elementwise range bounds (`arr[i] >= elo`, `arr[i] <= ehi`) and adjacent monotonicity
+/// (`arr[i] <= arr[i + 1]`) from conditional guards strictly on proven integer element arrays.
+pure fn refine_quant_elem_cond(
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    op_tag UInt8,
+    inout env L0Env
+) {
+    if op_tag != syntax.BinOpKind.BinLe.tag() && op_tag != syntax.BinOpKind.BinGe.tag()
+        && op_tag != syntax.BinOpKind.BinLt.tag() && op_tag != syntax.BinOpKind.BinGt.tag() {
+        return
+    }
+    // Adjacent step `arr[i] <= arr[i + 1]` (or `arr[i + 1] >= arr[i]`) on integer element arrays
+    if op_tag == syntax.BinOpKind.BinLe.tag() {
+        match extract_array_elem_key(arena, lhs, env) {
+            Some((arr_l, idx_l)) => if list_has_text(env.ext.int_elem_arrs, arr_l) {
+                match extract_array_elem_plus_one(arena, rhs, env) {
+                    Some((arr_r, idx_r)) => if arr_l == arr_r && idx_l == idx_r {
+                        env.ext.qrange.add_nondec_step(arr_l, idx_l)
+                        return
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+        match extract_array_elem_plus_one(arena, lhs, env) {
+            Some((arr_l, idx_l)) => if list_has_text(env.ext.int_elem_arrs, arr_l) {
+                match extract_array_elem_key(arena, rhs, env) {
+                    Some((arr_r, idx_r)) => if arr_l == arr_r && idx_l == idx_r {
+                        env.ext.qrange.add_nondec_step(arr_l, idx_l)
+                        return
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    // Single-element lower/upper bound on integer element array: `arr[i] >= bound` / `arr[i] <= bound`
+    match extract_array_elem_key(arena, lhs, env) {
+        Some((arr, idx)) => if list_has_text(env.ext.int_elem_arrs, arr)
+            && expr_is_proven_int_in_env(arena, rhs, env, 0) {
+            match expr_to_lin_or_len(arena, rhs, env) {
+                Some(bl) => {
+                    if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.ext.qrange.add_elem_bound(arr, idx, false, bl)
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.ext.qrange.add_elem_bound(arr, idx, true, bl)
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        match bl.add(LinExpr.constant(1)) {
+                            Some(b1) => { env.ext.qrange.add_elem_bound(arr, idx, false, b1) }
+                            None => {}
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        match bl.sub(LinExpr.constant(1)) {
+                            Some(b1) => { env.ext.qrange.add_elem_bound(arr, idx, true, b1) }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    match extract_array_elem_key(arena, rhs, env) {
+        Some((arr, idx)) => if list_has_text(env.ext.int_elem_arrs, arr)
+            && expr_is_proven_int_in_env(arena, lhs, env, 0) {
+            match expr_to_lin_or_len(arena, lhs, env) {
+                Some(bl) => {
+                    if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.ext.qrange.add_elem_bound(arr, idx, false, bl)
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.ext.qrange.add_elem_bound(arr, idx, true, bl)
+                    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        match bl.add(LinExpr.constant(1)) {
+                            Some(b1) => { env.ext.qrange.add_elem_bound(arr, idx, false, b1) }
+                            None => {}
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        match bl.sub(LinExpr.constant(1)) {
+                            Some(b1) => { env.ext.qrange.add_elem_bound(arr, idx, true, b1) }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+}
+
+/// Seeds `forall k in 0..n { v <= name[k] && name[k] <= v }` on `List.filled(n, v)` / `list_filled(n, v)`
+/// when `v` is a proven discrete integer expression (sound for all `n >= 0`; vacuously true for `n <= 0`).
+pure fn seed_filled_quant_range(
+    arena syntax.AstArena,
+    name Text,
+    init_eid syntax.ExprId,
+    inout env L0Env
+) {
+    let en = match arena_get_expr(arena, init_eid) { Some(n) => n, None => { return } }
+    var n_eid = syntax.ExprId.none()
+    var v_eid = syntax.ExprId.none()
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+        && en.text == "filled" && en.args.len() == 2 && expr_is_ident_named(arena, en.lhs, "List") {
+        n_eid = en.args[0]
+        v_eid = en.args[1]
+    } else if en.kind.tag() == syntax.ExprKind.ExCall.tag()
+        && en.args.len() == 2 && expr_is_ident_named(arena, en.lhs, "list_filled") {
+        n_eid = en.args[0]
+        v_eid = en.args[1]
+    } else {
+        return
+    }
+    if !expr_is_proven_int_in_env(arena, v_eid, env, 0) { return }
+    let v_lin = match expr_to_lin(arena, v_eid, env, None, false, 0) { Some(l) => l, None => { return } }
+    let n_lin = expr_to_lin_or_len(arena, n_eid, env) ?? LinExpr.var_term("#len:" ++ name)
+    env.ext.qrange.add_range_fact(QuantRangeFact {
+            kind = QuantRangeKind.QKindRangeBounds,
+            arr = name,
+            lo_lin = LinExpr.constant(0),
+            hi_lin = n_lin,
+            elem_lo = v_lin,
+            elem_hi = v_lin
+    })
+}
+
+/// Sound point-write preservation: on `base[idx] = rhs`, collects any `QKindRangeBounds` facts on `base`
+/// whose `[elem_lo, elem_hi]` bounds are statically proved to contain `rhs` in `env`.
+/// Always drops `QKindNonDec` (point write can break adjacent order) and drops any unproved bound!
+pure fn preserve_qrange_on_index_assign(
+    arena syntax.AstArena,
+    base Text,
+    rhs_eid syntax.ExprId,
+    assign_op syntax.AssignOpKind,
+    env L0Env
+) List[QuantRangeFact] {
+    var kept List[QuantRangeFact] = []
+    if assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() || env.ext.qrange.range_facts.len() == 0 {
+        return kept
+    }
+    if !expr_is_proven_int_in_env(arena, rhs_eid, env, 0) {
+        return kept
+    }
+    let rhs_lin = match expr_to_lin(arena, rhs_eid, env, None, false, 0) {
+        Some(l) => l
+        None => match expr_to_cur_state_lin(arena, rhs_eid, env, false, 0) {
+            Some(l2) => l2
+            None => match extract_ident_or_raw_in_env(arena, rhs_eid, env) {
+                Some(nm) => LinExpr.var_term(nm)
+                None => { return kept }
+            }
+        }
+    }
+    var i = 0
+    while i < env.ext.qrange.range_facts.len() {
+        let rf = env.ext.qrange.range_facts[i]
+        if rf.kind.tag() == QuantRangeKind.QKindRangeBounds.tag() && rf.arr == base {
+            if rf.elem_lo.le_in_env(rhs_lin, env) && rhs_lin.le_in_env(rf.elem_hi, env) {
+                kept.push(rf)
+            }
+        }
+        i = v_inc(i)
+    }
+    kept
+}
+
+/// Checks if `env.ext.qrange.elem_bounds` proves `elo <= arr[idx] <= ehi` in `env`.
+pure fn env_proves_elem_in_range(
+    arr Text,
+    idx_var Text,
+    elo LinExpr,
+    ehi LinExpr,
+    env L0Env
+) Bool {
+    var has_lo = false
+    var has_hi = false
+    var i = 0
+    while i < env.ext.qrange.elem_bounds.len() {
+        let eb = env.ext.qrange.elem_bounds[i]
+        if eb.arr == arr && eb.idx_var == idx_var {
+            if !eb.is_upper && elo.le_in_env(eb.bound, env) { has_lo = true }
+            if eb.is_upper && eb.bound.le_in_env(ehi, env) { has_hi = true }
+        }
+        i = v_inc(i)
+    }
+    has_lo && has_hi
+}
+
+/// Resolves `arr_name` / `hi_lin` when checking a postcondition `ensures forall ...` mentioning `result`.
+pure fn resolve_forall_result_arr(
+    arena syntax.AstArena,
+    raw_arr Text,
+    ret_eid syntax.ExprId,
+    allow_result Bool,
+    env L0Env
+) Text {
+    if allow_result && raw_arr == "result" && ret_eid.is_some() {
+        return expr_arr_key_in_env(arena, ret_eid, env) ?? raw_arr
+    }
+    raw_arr
+}
+
+pure fn rewrite_lin_result_len(lin LinExpr, ret_arr Text, env L0Env) LinExpr {
+    if ret_arr.is_empty() || ret_arr == "result" { return lin }
+    var nterms List[LinTerm] = []
+    var i = 0
+    while i < lin.terms.len() {
+        let t = lin.terms[i]
+        if t.name == "#len:result" {
+            var rep_name = "#len:" ++ ret_arr
+            var eqi = 0
+            while eqi < env.eq_len.len() {
+                if env.eq_len[eqi].arr_var == ret_arr && !env.eq_len[eqi].idx_var.starts_with("#") {
+                    rep_name = env.eq_len[eqi].idx_var
+                    break
+                }
+                eqi = v_inc(eqi)
+            }
+            nterms.push(LinTerm { name = rep_name, coeff = t.coeff })
+        } else {
+            nterms.push(t)
+        }
+        i = v_inc(i)
+    }
+    LinExpr { const_val = lin.const_val, terms = nterms }
+}
+
+pure fn env_proves_quant_range_bounds(
+    arr Text,
+    lo_lin LinExpr,
+    hi_lin LinExpr,
+    elo LinExpr,
+    ehi LinExpr,
+    env L0Env
+) Bool {
+    if hi_lin.le_in_env(lo_lin, env) { return true }
+    var i = 0
+    while i < env.ext.qrange.range_facts.len() {
+        let rf = env.ext.qrange.range_facts[i]
+        if rf.kind.tag() == QuantRangeKind.QKindRangeBounds.tag() && rf.arr == arr {
+            if rf.lo_lin.le_in_env(lo_lin, env) && hi_lin.le_in_env(rf.hi_lin, env)
+                && elo.le_in_env(rf.elem_lo, env) && rf.elem_hi.le_in_env(ehi, env) {
+                return true
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn env_proves_quant_nondec(
+    arr Text,
+    lo_lin LinExpr,
+    hi_lin LinExpr,
+    env L0Env
+) Bool {
+    if hi_lin.le_in_env(lo_lin, env) { return true }
+    var i = 0
+    while i < env.ext.qrange.range_facts.len() {
+        let rf = env.ext.qrange.range_facts[i]
+        if rf.kind.tag() == QuantRangeKind.QKindNonDec.tag() && rf.arr == arr {
+            if rf.lo_lin.le_in_env(lo_lin, env) && hi_lin.le_in_env(rf.hi_lin, env) {
+                return true
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Predicate verifier hook for `forall k in lo..hi { elo <= arr[k] && arr[k] <= ehi }`
+/// and `forall k in lo..hi { arr[k] <= arr[k + 1] }`.
+pure fn verify_quant_forall_pred(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    polarity Bool,
+    ret_eid syntax.ExprId,
+    allow_result Bool,
+    env L0Env
+) Option[AtomicCheckRes] {
+    if !polarity { return None }
+    let ret_arr = if allow_result && ret_eid.is_some() {
+        expr_arr_key_in_env(arena, ret_eid, env) ?? ""
+    } else { "" }
+    match extract_forall_range_bounds(arena, eid, env) {
+        Some((raw_arr, lo_l, hi_l, elo, ehi)) => {
+            let arr = resolve_forall_result_arr(arena, raw_arr, ret_eid, allow_result, env)
+            let lo_r = rewrite_lin_result_len(lo_l, ret_arr, env)
+            let hi_r = rewrite_lin_result_len(hi_l, ret_arr, env)
+            if env_proves_quant_range_bounds(arr, lo_r, hi_r, elo, ehi, env) {
+                return Some(AtomicCheckRes.proved(
+                        ProofTier.TierL0Interval,
+                        "bounded universal element range invariant proved",
+                        false
+                ))
+            }
+            return Some(AtomicCheckRes.unsupported("bounded forall element range unproved by L0"))
+        }
+        None => {}
+    }
+    match extract_forall_nondec(arena, eid, env) {
+        Some((raw_arr, lo_l, hi_l)) => {
+            let arr = resolve_forall_result_arr(arena, raw_arr, ret_eid, allow_result, env)
+            let lo_r = rewrite_lin_result_len(lo_l, ret_arr, env)
+            let hi_r = rewrite_lin_result_len(hi_l, ret_arr, env)
+            if env_proves_quant_nondec(arr, lo_r, hi_r, env) {
+                return Some(AtomicCheckRes.proved(
+                        ProofTier.TierL0Interval,
+                        "bounded universal monotonicity invariant proved",
+                        false
+                ))
+            }
+            return Some(AtomicCheckRes.unsupported("bounded forall monotonicity unproved by L0"))
+        }
+        None => {}
+    }
+    None
+}
+
+/// Checks if the last statement of `st.body` is exact top-level `ctr += 1` / `ctr = ctr + 1`
+/// and prefix has zero `continue`/unknown/ctr mutations; returns `Some(prefix)` if valid.
+pure fn split_ascending_unit_step_body(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    ctr Text,
+    active_vars List[Text],
+    unit_inc_fns List[Text],
+    frames L0FrameIndex,
+    non_inout List[Text],
+    has_inout List[Text]
+) Option[List[syntax.StmtId]] {
+    let blen = stmts.len()
+    if blen < 1 { return None }
+    let last_sid = stmts[blen - 1]
+    let last_ok = match arena_get_stmt(arena, last_sid) {
+        Some(ls) => ls.kind.tag() == syntax.StmtKind.StAssign.tag()
+            && expr_is_ident_named(arena, ls.lhs, ctr)
+            && ((ls.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag()
+                && match eval_const_int_expr(arena, ls.expr, 0) { Some(c) => c == 1, None => false })
+            || (ls.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                && match_guarded_unit_inc_expr(arena, ls.expr, ctr, active_vars, unit_inc_fns, false)))
+        None => false
+    }
+    if !last_ok { return None }
+    var prefix List[syntax.StmtId] = []
+    var pi = 0
+    while pi < blen - 1 {
+        prefix.push(stmts[pi])
+        pi = v_inc(pi)
+    }
+    let pref_eff = summarize_stmts_effects_indexed(arena, prefix, frames, non_inout, has_inout)
+    if pref_eff.has_unknown_node || pref_eff.has_unlabeled_cnt || pref_eff.has_labeled_cnt
+        || pref_eff.may_mutate(ctr) {
+        return None
+    }
+    Some(prefix)
+}
+
+/// Checks whether `eid` is a pure scalar/container-length/byte-element comparison operand
+/// safe for biconditional `result == (...)` decomposition (`bytes_len(a)`, `bytes_get(a, k)`).
+pub pure fn expr_is_pure_bool_operand(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+    expr_is_pure_subst_arg(arena, eid, env, 0)
+        || extract_len_target_name(arena, eid).is_some()
+        || extract_array_elem_key_ext(arena, eid, env).is_some()
+}
+
+impl L0Verifier {
+    /// Sound induction for ascending `forall k in lo..i { a[k] == b[k] }`.
+    pure fn try_verify_forall_arr_eq_asc(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inv_eid syntax.ExprId,
+        arr_a Text,
+        arr_b Text,
+        lo_e LinExpr,
+        hi_e LinExpr,
+        entry_env L0Env,
+        inout loop_env L0Env,
+        body_eff AstEffectSummary,
+        types TypeTable,
+        depth Int
+    ) {
+        let hi_raw = extract_forall_raw_hi(arena, inv_eid) ?? hi_e
+        if !hi_e.le_in_env(lo_e, entry_env)
+            || body_eff.may_mutate(arr_a) || body_eff.may_mutate(arr_b)
+            || lo_e.mentions_any_root(body_eff.writes)
+            || lo_e.mentions_any_root(body_eff.call_arg_roots)
+            || hi_raw.terms.len() != 1 || hi_raw.terms[0].coeff != 1 || hi_raw.const_val != 0 {
+            return
+        }
+        let ctr = hi_raw.terms[0].name
+        match split_ascending_unit_step_body(
+            arena, st.body, ctr, self.active_var_names, self.unit_inc_fns,
+            self.frame_index, self.non_inout_fns, self.has_inout_fns
+        ) {
+            Some(prefix) => {
+                var pref_env = loop_env.clone_env()
+                pref_env.add_range_eq(arr_a, arr_b, lo_e, hi_raw)
+                refine_env_from_cond_subst(
+                    arena, st.expr, true, [], [], self.active_var_names, [], pref_env, 0
+                )
+                let prev_sup = self.suppress_diags
+                self.suppress_diags = true
+                discard self.eval_stmt_list(arena, prefix, pref_env, types, v_inc(depth))
+                self.suppress_diags = prev_sup
+                if pref_env.is_unreachable() || pref_env.has_elem_eq(arr_a, arr_b, ctr) {
+                    loop_env.add_range_eq(arr_a, arr_b, lo_e, hi_raw)
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Sound induction for `forall k in lo..hi { elo <= arr[k] && arr[k] <= ehi }`
+    /// (both ascending `0..i` and full-range point-write preservation `0..n`).
+    pure fn try_verify_forall_range_bounds_inv(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inv_eid syntax.ExprId,
+        arr Text,
+        lo_e LinExpr,
+        hi_e LinExpr,
+        elo LinExpr,
+        ehi LinExpr,
+        entry_env L0Env,
+        inout loop_env L0Env,
+        body_locals List[Text],
+        body_writes List[Text],
+        body_eff AstEffectSummary,
+        types TypeTable,
+        depth Int
+    ) {
+        let hi_raw = extract_forall_raw_hi(arena, inv_eid) ?? hi_e
+        let bounds_unmut = !lo_e.mentions_any_root(body_writes) && !lo_e.mentions_any_root(body_eff.writes)
+            && !elo.mentions_any_root(body_writes) && !elo.mentions_any_root(body_eff.writes)
+            && !ehi.mentions_any_root(body_writes) && !ehi.mentions_any_root(body_eff.writes)
+        if !bounds_unmut { return }
+        if hi_e.le_in_env(lo_e, entry_env)
+            && !body_eff.may_mutate(arr) && !list_has_text(body_writes, key_root_ident(arr))
+            && hi_raw.terms.len() == 1 && hi_raw.terms[0].coeff == 1 && hi_raw.const_val == 0 {
+            let ctr = hi_raw.terms[0].name
+            match split_ascending_unit_step_body(
+                arena, st.body, ctr, self.active_var_names, self.unit_inc_fns,
+                self.frame_index, self.non_inout_fns, self.has_inout_fns
+            ) {
+                Some(prefix) => {
+                    var pref_env = loop_env.clone_env()
+                    let rf = QuantRangeFact {
+                        kind = QuantRangeKind.QKindRangeBounds,
+                        arr, lo_lin = lo_e, hi_lin = hi_raw, elem_lo = elo, elem_hi = ehi
+                    }
+                    pref_env.ext.qrange.add_range_fact(rf)
+                    refine_env_from_cond_subst(
+                        arena, st.expr, true, [], [], self.active_var_names, [], pref_env, 0
+                    )
+                    let prev_sup = self.suppress_diags
+                    self.suppress_diags = true
+                    discard self.eval_stmt_list(arena, prefix, pref_env, types, v_inc(depth))
+                    self.suppress_diags = prev_sup
+                    if pref_env.is_unreachable() || env_proves_elem_in_range(arr, ctr, elo, ehi, pref_env) {
+                        loop_env.ext.qrange.add_range_fact(rf)
+                    }
+                }
+                None => {}
+            }
+            return
+        }
+        if !hi_e.mentions_any_root(body_writes) && !hi_e.mentions_any_root(body_eff.writes)
+            && !stmts_mut_len_rec_precise(
+            arena, st.body, arr, key_root_ident(arr),
+            self.frame_index, self.non_inout_fns, self.has_inout_fns, 0
+        )
+            && env_proves_quant_range_bounds(arr, lo_e, hi_e, elo, ehi, entry_env) {
+            let rf = QuantRangeFact {
+                kind = QuantRangeKind.QKindRangeBounds,
+                arr, lo_lin = lo_e, hi_lin = hi_e, elem_lo = elo, elem_hi = ehi
+            }
+            var cand = loop_env.clone_env()
+            cand.ext.qrange.add_range_fact(rf)
+            let step = self.eval_while_step_once(
+                arena, st, cand, body_locals, body_writes, "", "", types, depth
+            )
+            if !step.0 || env_proves_quant_range_bounds(arr, lo_e, hi_e, elo, ehi, step.1) {
+                loop_env.ext.qrange.add_range_fact(rf)
+            }
+        }
+    }
+
+    /// Sound induction for ascending `forall k in lo..i { arr[k] <= arr[k + 1] }`.
+    pure fn try_verify_forall_nondec_inv(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inv_eid syntax.ExprId,
+        arr Text,
+        lo_e LinExpr,
+        hi_e LinExpr,
+        entry_env L0Env,
+        inout loop_env L0Env,
+        body_writes List[Text],
+        body_eff AstEffectSummary,
+        types TypeTable,
+        depth Int
+    ) {
+        let hi_raw = extract_forall_raw_hi(arena, inv_eid) ?? hi_e
+        if !hi_e.le_in_env(lo_e, entry_env)
+            || body_eff.may_mutate(arr) || list_has_text(body_writes, key_root_ident(arr))
+            || lo_e.mentions_any_root(body_writes) || lo_e.mentions_any_root(body_eff.writes)
+            || hi_raw.terms.len() != 1 || hi_raw.terms[0].coeff != 1 || hi_raw.const_val != 0 {
+            return
+        }
+        let ctr = hi_raw.terms[0].name
+        match split_ascending_unit_step_body(
+            arena, st.body, ctr, self.active_var_names, self.unit_inc_fns,
+            self.frame_index, self.non_inout_fns, self.has_inout_fns
+        ) {
+            Some(prefix) => {
+                var pref_env = loop_env.clone_env()
+                let rf = QuantRangeFact {
+                    kind = QuantRangeKind.QKindNonDec,
+                    arr, lo_lin = lo_e, hi_lin = hi_raw,
+                    elem_lo = LinExpr.constant(0), elem_hi = LinExpr.constant(0)
+                }
+                pref_env.ext.qrange.add_range_fact(rf)
+                refine_env_from_cond_subst(
+                    arena, st.expr, true, [], [], self.active_var_names, [], pref_env, 0
+                )
+                let prev_sup = self.suppress_diags
+                self.suppress_diags = true
+                discard self.eval_stmt_list(arena, prefix, pref_env, types, v_inc(depth))
+                self.suppress_diags = prev_sup
+                if pref_env.is_unreachable() || pref_env.ext.qrange.has_nondec_step(arr, ctr) {
+                    loop_env.ext.qrange.add_range_fact(rf)
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Dispatcher for ascending & full-range `ExForall` loop invariants. Returns `true` iff handled.
+    pure fn try_verify_forall_loop_invariant_ext(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inv_eid syntax.ExprId,
+        entry_env L0Env,
+        inout loop_env L0Env,
+        body_locals List[Text],
+        body_writes List[Text],
+        body_eff AstEffectSummary,
+        types TypeTable,
+        depth Int
+    ) Bool {
+        match extract_forall_arr_eq(arena, inv_eid, entry_env) {
+            Some((arr_a, arr_b, lo_e, hi_e)) => {
+                self.try_verify_forall_arr_eq_asc(
+                    arena, st, inv_eid, arr_a, arr_b, lo_e, hi_e, entry_env, loop_env, body_eff, types, depth
+                )
+                return true
+            }
+            None => {}
+        }
+        match extract_forall_range_bounds(arena, inv_eid, entry_env) {
+            Some((arr, lo_e, hi_e, elo, ehi)) => {
+                self.try_verify_forall_range_bounds_inv(
+                    arena, st, inv_eid, arr, lo_e, hi_e, elo, ehi,
+                    entry_env, loop_env, body_locals, body_writes, body_eff, types, depth
+                )
+                return true
+            }
+            None => {}
+        }
+        match extract_forall_nondec(arena, inv_eid, entry_env) {
+            Some((arr, lo_e, hi_e)) => {
+                self.try_verify_forall_nondec_inv(
+                    arena, st, inv_eid, arr, lo_e, hi_e, entry_env, loop_env, body_writes, body_eff, types, depth
+                )
+                return true
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// Checks whether a bounded `ExForall` (`forall k in lo..hi { body }`) is a pure boolean expression
+    /// safe for biconditional `result == (...)` decomposition (enables `_bytes_eq_verified`).
+    pub pure fn expr_forall_is_pure_bool(
+        self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) Bool {
+        if en.args.len() != 1 || !en.lhs.is_some() { return false }
+        let rng = match arena_get_expr(arena, en.args[0]) { Some(r) => r, None => { return false } }
+        if rng.kind.tag() != syntax.ExprKind.ExRange.tag() { return false }
+        if !expr_is_pure_bool_operand(arena, rng.lhs, env)
+            || !expr_is_pure_bool_operand(arena, rng.rhs, env) {
+            return false
+        }
+        let body_e = unwrap_single_stmt_block_expr(arena, en.lhs)
+        self.expr_is_pure_bool_checkable(arena, body_e, env, types, v_inc(depth))
+    }
+}
+
+/// Pure call helper for `expr_is_pure_subst_arg` (supports `len`/`bytes_len` and `bytes_get`/`byte_at`).
+pub pure fn expr_call_is_pure_subst_arg(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    env L0Env,
+    depth Int
+) Bool {
+    match arena_get_expr(arena, en.lhs) {
+        Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+            && ((cn.text.match("len" | "bytes_len" | "slice_len" | "str_len" | "list_len")
+                && en.args.len() == 1 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth)))
+            || (cn.text.match("bytes_get" | "byte_at" | "slice_get")
+                && en.args.len() == 2 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth))
+                && expr_is_pure_subst_arg(arena, en.args[1], env, v_inc(depth))))
+        None => false
+    }
+}

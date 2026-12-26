@@ -422,6 +422,7 @@ impl L0Verifier {
             record_assign_bool_facts(arena, st.name, st.expr, pre_bind_env, env, false)
             self.apply_last_call_rels_to_target(st.expr, st.name, env)
             self.seed_binding_lengths(arena, st.name, st.expr, env)
+            self.seed_var_offset_eq_len_rels(arena, st.name, st.expr, env)
             self.seed_nonneg_add_rels(arena, st.name, st.expr, env, types)
             self.seed_record_lit_fields(arena, st.name, st.expr, pre_bind_env, env, types, 0)
             self.seed_callee_ensures_to_var(arena, st.name, st.expr, pre_bind_env, env, types)
@@ -443,7 +444,12 @@ impl L0Verifier {
                     bound_ty_name = narrow_inf
                     self.set_active_var_ty(st.name, narrow_inf)
                 } else {
-                    let inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                    let raw_inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                    let inf_tid = if raw_inf_tid.raw() > 0 && types.get(raw_inf_tid).name != "Any" {
+                        raw_inf_tid
+                    } else {
+                        self.infer_match_expr_ty_id(arena, st.expr, types)
+                    }
                     let inf_ty = types.get(inf_tid)
                     if !inf_ty.name.is_empty() && inf_ty.name != "Any" {
                         bound_ty_name = inf_ty.name
@@ -482,6 +488,16 @@ impl L0Verifier {
                                     filled_elem = fel_tn
                                 }
                                 "List"
+                            }
+                            else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && ie.text.match("empty" | "from_bytes" | "from_raw")
+                                && expr_type_head_name(arena, ie.lhs).match("Span" | "MutSpan") {
+                                expr_type_head_name(arena, ie.lhs)
+                            }
+                            else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && ie.text == "subspan" && ie.args.len() == 2
+                                && self.infer_l0_ty_name(arena, ie.lhs, types, 0).match("Span" | "MutSpan") {
+                                self.infer_l0_ty_name(arena, ie.lhs, types, 0)
                             }
                             else if self.is_float_expr(arena, st.expr, types, 0) { "Float" }
                             else {

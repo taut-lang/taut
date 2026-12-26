@@ -166,11 +166,7 @@ impl Resolver {
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
-            let pty = if p.name == "self" && !owner.is_empty() {
-                self.types.lookup_named_type(owner)
-            } else {
-                self.resolve_ast_type_in_resolver(arena, p.ty)
-            }
+            let pty = self.resolve_fn_param_ty_with_variadic(arena, p, owner)
             if p.has_def && p.def_expr.is_some() {
                 match find_circular_param_default_ref(arena, d.params, pi, p.def_expr) {
                     Some(bad_nm) => {
@@ -1171,7 +1167,7 @@ impl LinExpr {
                 neg_n,
                 c
             ) = if t0.coeff > 0 { (t0.name, t1.name, t0.coeff) } else { (t1.name, t0.name, t1.coeff) }
-            match env.best_diff_le(pos_n, neg_n) {
+            match env.best_local_or_rel_le(pos_n, neg_n) {
                 Some(d) => match v_checked_mul(c, d) {
                     Some(cd) => match v_checked_add(cd, self.const_val) {
                         Some(ub) => { if ub <= 0 { return true } }

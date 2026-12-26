@@ -195,9 +195,9 @@ pure fn refine_env_from_cond(
                             env.set(lname, env.get(lname).refine_gt(l_iv.lo))
                         }
                         env.add_local_rel_le("#len:" ++ aname, lname, -1)
-                        refine_idx_ne_len(aname, lname, env)
+                        refine_idx_ne_len_bridge(aname, lname, env)
                     } else if op_tag == syntax.BinOpKind.BinNe.tag() {
-                        refine_idx_ne_len(aname, lname, env)
+                        refine_idx_ne_len_bridge(aname, lname, env)
                     }
                     return
                 }
@@ -333,9 +333,9 @@ pure fn refine_env_from_cond(
                             env.set(rname, env.get(rname).refine_gt(l_iv.lo))
                         }
                         env.add_local_rel_le("#len:" ++ aname, rname, -1)
-                        refine_idx_ne_len(aname, rname, env)
+                        refine_idx_ne_len_bridge(aname, rname, env)
                     } else if op_tag == syntax.BinOpKind.BinNe.tag() {
-                        refine_idx_ne_len(aname, rname, env)
+                        refine_idx_ne_len_bridge(aname, rname, env)
                     }
                     return
                 }
@@ -428,7 +428,7 @@ pure fn refine_env_from_cond(
                             if env.eq_len[eqi].idx_var == lname {
                                 let av = env.eq_len[eqi].arr_var
                                 env.add_local_rel_le("#len:" ++ av, rname, -1)
-                                refine_idx_ne_len(av, rname, env)
+                                refine_idx_ne_len_bridge(av, rname, env)
                             }
                             eqi = v_inc(eqi)
                         }
@@ -459,7 +459,7 @@ pure fn refine_env_from_cond(
                             if env.eq_len[eqi].idx_var == rname {
                                 let av = env.eq_len[eqi].arr_var
                                 env.add_local_rel_le("#len:" ++ av, lname, -1)
-                                refine_idx_ne_len(av, lname, env)
+                                refine_idx_ne_len_bridge(av, lname, env)
                             }
                             eqi = v_inc(eqi)
                         }
@@ -475,11 +475,11 @@ pure fn refine_env_from_cond(
                             eqi = v_inc(eqi)
                         }
                     } else if op_tag == syntax.BinOpKind.BinNe.tag() {
-                        var eqi = 0; let n_eq3 = len(env.eq_len)
-                        while eqi < n_eq3 && eqi < len(env.eq_len) {
-                            let av = env.eq_len[eqi].arr_var
-                            if env.eq_len[eqi].idx_var == rname { refine_idx_ne_len(av, lname, env) }
-                            if env.eq_len[eqi].idx_var == lname { refine_idx_ne_len(av, rname, env) }
+                        var eqi = 0; let n_eq3 = env.eq_len.len()
+                        while eqi < n_eq3 && eqi < env.eq_len.len() {
+                            let eqr = env.eq_len[eqi]
+                            if eqr.idx_var == rname { refine_idx_ne_len_bridge(eqr.arr_var, lname, env) }
+                            if eqr.idx_var == lname { refine_idx_ne_len_bridge(eqr.arr_var, rname, env) }
                             eqi = v_inc(eqi)
                         }
                         match env.best_diff_le(lname, rname) {

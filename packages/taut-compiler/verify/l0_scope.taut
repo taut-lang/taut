@@ -879,8 +879,7 @@ impl L0Env {
         var lfi = 0
         while lfi < len(child.ext.lin_le_facts) {
             let lf = child.ext.lin_le_facts[lfi]
-            if !lf.lin.mentions_any_root(local_decls)
-                && !lf.lin.mentions_any_root(all_outer_muts) {
+            if !lf.lin.mentions_any_root(local_decls) {
                 self.add_lin_le_fact(lf.lin)
             }
             lfi = v_inc(lfi)
@@ -900,6 +899,7 @@ impl L0Env {
         }
         self.ext.views.commit_from_block(child.ext.views, local_decls, all_outer_muts)
         self.ext.span_snaps.commit_from_block(child.ext.span_snaps, local_decls, all_outer_muts)
+        self.ext.qrange.commit_from_block(child.ext.qrange, local_decls, all_outer_muts)
         var svi = 0
         let n_sv = len(self.ext.views.entries)
         while svi < n_sv && svi < len(self.ext.views.entries) {
