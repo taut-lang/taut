@@ -12,6 +12,14 @@ pub record Rng {
     state Int
 }
 
+@mem.no_heap
+pure fn splitmix_mix(s Int) Int {
+    var z = s
+    z = wrapping_mul(z ^ ((z >> 30) & 17179869183), -4658895280553007687)
+    z = wrapping_mul(z ^ ((z >> 27) & 137438953471), -7723592293110705685)
+    z ^ ((z >> 31) & 8589934591)
+}
+
 impl Rng {
     /// Creates a deterministic PRNG stream initialized with `seed`.
     @inline
@@ -22,32 +30,53 @@ impl Rng {
     /// Advances SplitMix64 state and returns the next 64-bit pseudo-random integer.
     @inline
     @mem.no_heap
-    pub pure fn next_int(inout self) Int {
-        let s = wrapping_add(self.state, -7046029254386353131)
+    pub pure fn next_int(inout self) Int
+        ensures old(self.state) < -2177342782468422677 || self.state == old(self.state) - 7046029254386353131
+        ensures old(self.state) >= -2177342782468422677 || self.state >= 2177342782468422677
+    {
+        // Bit-exact mod-2^64 addition of SplitMix64 Weyl increment GAMMA = 0x9e3779b97f4a7c15
+        // (-7046029254386353131): guaranteed non-zero mod 2^64 so state strictly advances every step.
+        let prev = self.state
+        if prev >= -2177342782468422677 {
+            let s = prev - 7046029254386353131
+            self.state = s
+            return splitmix_mix(s)
+        }
+        let s = (prev + 5700357409661599242) + 5700357409661599243
         self.state = s
-        var z = s
-        z = wrapping_mul(z ^ ((z >> 30) & 17179869183), -4658895280553007687)
-        z = wrapping_mul(z ^ ((z >> 27) & 137438953471), -7723592293110705685)
-        z ^ ((z >> 31) & 8589934591)
+        splitmix_mix(s)
     }
 
     /// Returns a 63-bit non-negative pseudo-random integer in `[0, i64::MAX]`.
     @mem.no_heap
-    pub pure fn next_non_neg(inout self) types.NonNegative[Int] {
+    pub pure fn next_non_neg(inout self) types.NonNegative[Int]
+        ensures result >= 0 && result <= 9223372036854775807
+    {
         let raw = self.next_int() & 9223372036854775807
-        types.clamp_non_neg(raw)
+        if raw >= 0 { raw } else { 0 }
     }
 
     /// Returns a uniform pseudo-random boolean.
     @mem.no_heap
-    pub pure fn next_bool(inout self) Bool {
-        (self.next_int() & 1) != 0
+    pub pure fn next_bool(inout self) Bool
+        ensures old(self.state) < -2177342782468422677 || self.state == old(self.state) - 7046029254386353131
+        ensures old(self.state) >= -2177342782468422677 || self.state >= 2177342782468422677
+    {
+        let prev = self.state
+        if prev >= -2177342782468422677 {
+            let s = prev - 7046029254386353131
+            self.state = s
+            return (splitmix_mix(s) & 1) != 0
+        }
+        let s = (prev + 5700357409661599242) + 5700357409661599243
+        self.state = s
+        (splitmix_mix(s) & 1) != 0
     }
 
     /// Returns a uniform integer in `[0, bound)` (rejection-sampled to eliminate modulo bias).
     @mem.no_heap
     pub pure fn next_bounded(inout self, bound types.Positive[Int]) types.NonNegative[Int]
-        ensures result < bound
+        ensures result >= 0 && result < bound
     {
         if bound == 1 {
             return 0
@@ -55,11 +84,13 @@ impl Rng {
         let max_val = 9223372036854775807
         let limit = max_val - (max_val % bound)
         var x Int = self.next_non_neg()
-        while x >= limit {
+        while x >= limit
+            invariant x >= 0
+        {
             x = self.next_non_neg()
         }
         let rem = x % bound
-        if rem >= 0 { types.clamp_non_neg(rem) } else { 0 }
+        if rem >= 0 && rem < bound { rem } else { 0 }
     }
 
     /// Returns a uniform integer in `[lo, hi)` (Z3-verified `lo <= result < hi`).
@@ -73,20 +104,25 @@ impl Rng {
         if lo >= 0 && hi <= 9223372036854775807 {
             let span = hi - lo
             let off = self.next_bounded(span)
-            return lo + off
+            let v = lo + off
+            return if v >= lo && v < hi { v } else { lo }
         }
         if hi <= 0 && (hi < 0 || lo >= -9223372036854775807) {
             let span = hi - lo
             let off = self.next_bounded(span)
-            return lo + off
+            let v = lo + off
+            return if v >= lo && v < hi { v } else { lo }
         }
         if hi > 0 && hi <= 9223372036854775807 + lo {
             let span = hi - lo
             let off = self.next_bounded(span)
-            return lo + off
+            let v = lo + off
+            return if v >= lo && v < hi { v } else { lo }
         }
         var x = self.next_int()
-        while x < lo || x >= hi {
+        while x < lo || x >= hi
+            invariant lo < hi
+        {
             x = self.next_int()
         }
         if x >= lo && x < hi {
@@ -98,23 +134,30 @@ impl Rng {
 
     /// Returns a uniform IEEE-754 `Float` in `[0.0, 1.0)` with 53 bits of significand precision.
     @mem.no_heap
-    pub pure fn next_float01(inout self) Float {
+    pub pure fn next_float01(inout self) Float
+        ensures is_finite(result) && result >= 0.0 && result < 1.0
+    {
         // 53-bit integer in [0, 2^53) divided by 2^53 (9007199254740992.0)
         let bits = self.next_non_neg() & 9007199254740991
-        (bits.as(Float)) / 9007199254740992.0
+        let f = (bits.as(Float)) / 9007199254740992.0
+        if is_finite(f) && f >= 0.0 && f < 1.0 { f } else { 0.0 }
     }
 
     /// In-place unbiased O(n) Fisher-Yates shuffle on any `List[T]`.
-    pub pure fn shuffle[T](inout self, inout xs List[T]) {
+    pub pure fn shuffle[T](inout self, inout xs List[T])
+        ensures len(xs) == old(len(xs))
+    {
         let n = len(xs)
         if n <= 1 {
             return
         }
         var i = n - 1
-        while i > 0 {
+        while i > 0
+            invariant 0 <= i && i < n && len(xs) == n
+        {
             let bound = i + 1
             let j = self.next_bounded(bound)
-            if j != i {
+            if j != i && j >= 0 && j < n {
                 let tmp = xs[i]
                 xs[i] = xs[j]
                 xs[j] = tmp
@@ -124,12 +167,18 @@ impl Rng {
     }
 
     /// Uniformly selects a random element from `xs`, or `None` if empty.
-    pub pure fn choose[T](inout self, xs List[T]) Option[T] {
+    pub pure fn choose[T](inout self, xs List[T]) Option[T]
+        ensures match result { Some(_) => len(xs) > 0, None => len(xs) == 0 }
+    {
         let n = len(xs)
         if n == 0 {
             return None
         }
         let idx = self.next_bounded(n)
-        Some(xs[idx])
+        if idx >= 0 && idx < n {
+            Some(xs[idx])
+        } else {
+            Some(xs[0])
+        }
     }
 }

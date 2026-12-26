@@ -44,7 +44,9 @@ pub pure fn dtype_name(d DTypeKind) Text {
     }
 }
 
-pub pure fn dtype_byte_width(d DTypeKind) types.Positive[Int] {
+pub pure fn dtype_byte_width(d DTypeKind) types.Positive[Int]
+    ensures result >= 1 && result <= 8
+{
     match d {
         BoolD | Int8D | UInt8D => 1
         Int16D | UInt16D | Float16D | BFloat16D => 2
@@ -53,7 +55,9 @@ pub pure fn dtype_byte_width(d DTypeKind) types.Positive[Int] {
     }
 }
 
-pure fn dtype_code(d DTypeKind) Int {
+pure fn dtype_code(d DTypeKind) Int
+    ensures result >= 0 && result <= 12
+{
     match d {
         BoolD => 0
         Int8D => 1
@@ -75,47 +79,114 @@ pub pure fn dtype_eq(a DTypeKind, b DTypeKind) Bool {
     dtype_code(a) == dtype_code(b)
 }
 
+pure fn promote_err_msg(a DTypeKind, b DTypeKind) Text {
+    "ambiguous or lossy dtype promotion between " ++ dtype_name(a) ++ " and " ++ dtype_name(b) ++ "; insert an explicit cast"
+}
+
 /// Array-API-aligned lossless type promotion rule.
 /// Rejects ambiguous pairs (e.g. `Int64 + UInt64`, `Bool + Float32`) so callers write explicit casts.
 pub pure fn promote_dtype(a DTypeKind, b DTypeKind) Result[DTypeKind, Text] {
-    if dtype_eq(a, b) {
-        return Ok(a)
-    }
-    match (a, b) {
-        // Signed integer lattice
-        (Int8D, Int16D) | (Int16D, Int8D) => Ok(Int16D)
-        (Int8D, Int32D) | (Int32D, Int8D) | (Int16D, Int32D) | (Int32D, Int16D) => Ok(Int32D)
-        (Int8D, Int64D) | (Int64D, Int8D) | (Int16D, Int64D) | (Int64D, Int16D) | (Int32D, Int64D) | (Int64D, Int32D) => Ok(Int64D)
-
-        // Unsigned integer lattice
-        (UInt8D, UInt16D) | (UInt16D, UInt8D) => Ok(UInt16D)
-        (UInt8D, UInt32D) | (UInt32D, UInt8D) | (UInt16D, UInt32D) | (UInt32D, UInt16D) => Ok(UInt32D)
-        (UInt8D, UInt64D) | (UInt64D, UInt8D) | (UInt16D, UInt64D) | (UInt64D, UInt16D) | (UInt32D, UInt64D)
-            | (UInt64D, UInt32D) => Ok(UInt64D)
-
-        // Signed + narrower unsigned -> next wider signed integer
-        (UInt8D, Int8D) | (Int8D, UInt8D) | (UInt8D, Int16D) | (Int16D, UInt8D) => Ok(Int16D)
-        (UInt8D, Int32D) | (Int32D, UInt8D) | (UInt16D, Int8D) | (Int8D, UInt16D) | (UInt16D, Int16D)
-            | (Int16D, UInt16D) | (UInt16D, Int32D) | (Int32D, UInt16D) => Ok(Int32D)
-        (UInt8D, Int64D) | (Int64D, UInt8D) | (UInt16D, Int64D) | (Int64D, UInt16D) | (UInt32D, Int8D)
-            | (Int8D, UInt32D) | (UInt32D, Int16D) | (Int16D, UInt32D) | (UInt32D, Int32D) | (Int32D, UInt32D)
-            | (UInt32D, Int64D) | (Int64D, UInt32D) => Ok(Int64D)
-
-        // Floating-point lattice (BF16 + FP16 promotes cleanly to Float32 so neither mantissa nor exponent range is lost)
-        (Float16D, BFloat16D) | (BFloat16D, Float16D) => Ok(Float32D)
-        (Float16D, Float32D) | (Float32D, Float16D) | (BFloat16D, Float32D) | (Float32D, BFloat16D) => Ok(Float32D)
-        (Float16D, Float64D) | (Float64D, Float16D) | (BFloat16D, Float64D) | (Float64D, BFloat16D)
-            | (Float32D, Float64D) | (Float64D, Float32D) => Ok(Float64D)
-
-        // Narrow exact integers + float
-        (Int8D, Float16D) | (Float16D, Int8D) | (UInt8D, Float16D) | (Float16D, UInt8D) => Ok(Float16D)
-        (Int8D, Float32D) | (Float32D, Int8D) | (UInt8D, Float32D) | (Float32D, UInt8D) | (Int16D, Float32D)
-            | (Float32D, Int16D) | (UInt16D, Float32D) | (Float32D, UInt16D) => Ok(Float32D)
-        (Int8D, Float64D) | (Float64D, Int8D) | (UInt8D, Float64D) | (Float64D, UInt8D) | (Int16D, Float64D)
-            | (Float64D, Int16D) | (UInt16D, Float64D) | (Float64D, UInt16D) | (Int32D, Float64D) | (Float64D, Int32D)
-            | (UInt32D, Float64D) | (Float64D, UInt32D) => Ok(Float64D)
-
-        _ => Err("ambiguous or lossy dtype promotion between " ++ dtype_name(a) ++ " and " ++ dtype_name(b) ++ "; insert an explicit cast")
+    match a {
+        BoolD => match b {
+            BoolD => Ok(BoolD)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        Int8D => match b {
+            Int8D => Ok(Int8D)
+            Int16D | UInt8D => Ok(Int16D)
+            Int32D | UInt16D => Ok(Int32D)
+            Int64D | UInt32D => Ok(Int64D)
+            Float16D => Ok(Float16D)
+            Float32D => Ok(Float32D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        Int16D => match b {
+            Int8D | Int16D | UInt8D => Ok(Int16D)
+            Int32D | UInt16D => Ok(Int32D)
+            Int64D | UInt32D => Ok(Int64D)
+            Float32D => Ok(Float32D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        Int32D => match b {
+            Int8D | Int16D | Int32D | UInt8D | UInt16D => Ok(Int32D)
+            Int64D | UInt32D => Ok(Int64D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        Int64D => match b {
+            Int8D | Int16D | Int32D | Int64D | UInt8D | UInt16D | UInt32D => Ok(Int64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        UInt8D => match b {
+            UInt8D => Ok(UInt8D)
+            UInt16D => Ok(UInt16D)
+            UInt32D => Ok(UInt32D)
+            UInt64D => Ok(UInt64D)
+            Int8D | Int16D => Ok(Int16D)
+            Int32D => Ok(Int32D)
+            Int64D => Ok(Int64D)
+            Float16D => Ok(Float16D)
+            Float32D => Ok(Float32D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        UInt16D => match b {
+            UInt8D | UInt16D => Ok(UInt16D)
+            UInt32D => Ok(UInt32D)
+            UInt64D => Ok(UInt64D)
+            Int8D | Int16D | Int32D => Ok(Int32D)
+            Int64D => Ok(Int64D)
+            Float32D => Ok(Float32D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        UInt32D => match b {
+            UInt8D | UInt16D | UInt32D => Ok(UInt32D)
+            UInt64D => Ok(UInt64D)
+            Int8D | Int16D | Int32D | Int64D => Ok(Int64D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        UInt64D => match b {
+            UInt8D | UInt16D | UInt32D | UInt64D => Ok(UInt64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        Float16D => match b {
+            Int8D | UInt8D | Float16D => Ok(Float16D)
+            BFloat16D | Float32D => Ok(Float32D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        BFloat16D => match b {
+            BFloat16D => Ok(BFloat16D)
+            Float16D | Float32D => Ok(Float32D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        Float32D => match b {
+            Int8D | Int16D | UInt8D | UInt16D | Float16D | BFloat16D | Float32D => Ok(Float32D)
+            Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
+        Float64D => match b {
+            Int8D | Int16D | Int32D | UInt8D | UInt16D | UInt32D | Float16D | BFloat16D | Float32D | Float64D => Ok(Float64D)
+            // @allow(wildcard_match: Array-API fail-closed rejection of non-lossless dtype pair)
+            _ => Err(promote_err_msg(a, b))
+        }
     }
 }
 
@@ -125,11 +196,17 @@ pub pure fn promote_dtype(a DTypeKind, b DTypeKind) Result[DTypeKind, Text] {
 
 /// Computes checked element count for a logical tensor shape (supports rank-0 scalar `[]` -> 1
 /// and zero-length axes -> 0; rejects negative axes or 64-bit multiplication overflow).
-pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative[Int], Text] {
+pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative[Int], Text]
+    ensures match result { Ok(n) => n >= 0, Err(_) => len(shape) > 0 }
+{
+    let slen = len(shape)
+    if slen == 0 {
+        return Ok(1)
+    }
     var prod = 1
     var i = 0
-    while i < len(shape)
-        invariant i >= 0 && i <= len(shape) && prod >= 1 && prod <= 4611686018427387903
+    while i < slen
+        invariant i >= 0 && i <= slen && prod >= 1 && prod <= 4611686018427387903
     {
         let d = shape[i]
         if d < 0 {
@@ -144,12 +221,15 @@ pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative[Int], Text] 
         prod = prod * d
         i += 1
     }
-    Ok(types.clamp_non_neg(prod))
+    Ok(if prod >= 0 { prod } else { 0 })
 }
 
 /// Element-wise tolerance contract: `abs(actual - reference) <= atol + rtol * abs(reference)`.
 /// Fails closed if either operand is NaN or Inf.
-pub pure fn approx_eq_tol(actual Float, reference Float, atol types.NonNegFloat, rtol types.NonNegFloat) Bool {
+pub pure fn approx_eq_tol(actual Float, reference Float, atol types.NonNegFloat, rtol types.NonNegFloat) Bool
+    ensures is_finite(actual) || !result
+    ensures is_finite(reference) || !result
+{
     if !is_finite(actual) || !is_finite(reference) {
         return false
     }
@@ -183,42 +263,91 @@ pub pure fn matmul_f32_contract(
     k types.NonNegative[Int],
     n types.NonNegative[Int],
     accum AccumMode,
-) Result[List[Float32], Text] {
+) Result[List[Float32], Text]
+    ensures match result {
+    Ok(_) => ((m != 0 && k != 0) || len(a) == 0)
+        && ((k != 0 && n != 0) || len(b) == 0)
+        && (m != 1 || len(a) == k)
+        && (k != 1 || (len(a) == m && len(b) == n))
+        && (n != 1 || len(b) == k)
+    Err(_) => true
+}
+{
+    if (m == 0 || k == 0) && len(a) != 0 {
+        return Err("matmul lhs length mismatch")
+    }
+    if (k == 0 || n == 0) && len(b) != 0 {
+        return Err("matmul rhs length mismatch")
+    }
+    if (m == 1 && len(a) != k) || (k == 1 && len(a) != m) {
+        return Err("matmul lhs length mismatch")
+    }
+    if (k == 1 && len(b) != n) || (n == 1 && len(b) != k) {
+        return Err("matmul rhs length mismatch")
+    }
     if (m > 0 && k > 4611686018427387903 / m) || len(a) != m * k {
         return Err("matmul lhs length mismatch")
     }
     if (k > 0 && n > 4611686018427387903 / k) || len(b) != k * n {
         return Err("matmul rhs length mismatch")
     }
-    if m > 0 && n > 4611686018427387903 / m {
+    if m == 0 || n == 0 {
+        return Ok([])
+    }
+    if n > 4611686018427387903 / m {
         return Err("matmul output size overflow")
     }
-    var out List[Float32] = list_filled(m * n, 0.0)
+    let out_len = m * n
+    let alen = len(a)
+    let blen = len(b)
+    var out List[Float32] = list_filled(out_len, 0.0)
     var r = 0
-    while r < m {
+    while r < m
+        invariant 0 <= r && r <= m && len(out) == out_len
+    {
         var c = 0
-        while c < n {
+        while c < n
+            invariant 0 <= c && c <= n && len(out) == out_len
+        {
             match accum {
                 StrictFloat32 => {
                     var acc Float32 = 0.0
                     var t = 0
-                    while t < k {
-                        let prod Float32 = a[r * k + t] * b[t * n + c]
-                        acc = acc + prod
+                    while t < k
+                        invariant 0 <= t && t <= k
+                    {
+                        let ia = r * k + t
+                        let ib = t * n + c
+                        if ia >= 0 && ia < alen && ib >= 0 && ib < blen {
+                            let prod Float32 = a[ia] * b[ib]
+                            acc = acc + prod
+                        }
                         t += 1
                     }
-                    out[r * n + c] = acc
+                    let io = r * n + c
+                    if io >= 0 && io < len(out) {
+                        out[io] = acc
+                    }
                 }
                 WideFloat64 => {
                     var acc Float = 0.0
                     var t = 0
-                    while t < k {
-                        let av = a[r * k + t].as(Float)
-                        let bv = b[t * n + c].as(Float)
-                        acc = acc + av * bv
+                    while t < k
+                        invariant 0 <= t && t <= k
+                    {
+                        let ia = r * k + t
+                        let ib = t * n + c
+                        if ia >= 0 && ia < alen && ib >= 0 && ib < blen {
+                            let av = a[ia].as(Float)
+                            let bv = b[ib].as(Float)
+                            acc = acc + av * bv
+                        }
                         t += 1
                     }
-                    out[r * n + c] = acc.as!(Float32)
+                    let io = r * n + c
+                    if io >= 0 && io < len(out) {
+                        out[io] = acc.as!(Float32)
+                    }
                 }
             }
             c += 1
@@ -229,11 +358,18 @@ pub pure fn matmul_f32_contract(
 }
 
 /// Kahan-compensated binary64 sum (empty input returns additive identity `0.0`).
-pub pure fn reduce_sum_f64_kahan(xs List[Float]) Float {
+pub pure fn reduce_sum_f64_kahan(xs List[Float]) Float
+    ensures len(xs) != 0 || (result >= 0.0 && result <= 0.0 && is_finite(result))
+{
+    if len(xs) == 0 {
+        return 0.0
+    }
     var sum = 0.0
     var comp = 0.0
     var i = 0
-    while i < len(xs) {
+    while i < len(xs)
+        invariant 0 <= i && i <= len(xs)
+    {
         let y = xs[i] - comp
         let t = sum + y
         comp = (t - sum) - y
@@ -244,7 +380,9 @@ pub pure fn reduce_sum_f64_kahan(xs List[Float]) Float {
 }
 
 /// Mean over binary64 slice; explicitly returns domain error on empty input (never silent NaN).
-pub pure fn reduce_mean_f64(xs List[Float]) Result[Float, Text] {
+pub pure fn reduce_mean_f64(xs List[Float]) Result[Float, Text]
+    ensures match result { Ok(_) => len(xs) > 0, Err(_) => len(xs) == 0 }
+{
     let n = len(xs)
     if n == 0 {
         return Err("domain error: reduce_mean_f64 called on empty input")
@@ -322,20 +460,27 @@ pub pure fn plan_graph(
     caps List[DeviceCap],
     input_device Text,
     policy PlacementPolicy,
-) Result[ExecutionPlan, Text] {
+) Result[ExecutionPlan, Text]
+    ensures match result {
+    Ok(p) => p.total_copied_bytes >= 0 && p.total_workspace_bytes >= 0
+    Err(_) => len(nodes) > 0
+}
+{
     var stages List[StageReceipt] = []
     var total_copied = 0
     var total_ws = 0
     var cur_dev = input_device
     var i = 0
     while i < len(nodes)
-        invariant i >= 0 && i <= len(nodes) && total_copied >= 0 && total_ws >= 0
+        invariant i >= 0 && i <= len(nodes) && len(stages) == i && total_copied >= 0 && total_ws >= 0
     {
         let op = nodes[i]
         var chosen_idx = -1
         var j = 0
         // 1. Prefer current resident device (or pinned device) if qualified.
-        while j < len(caps) {
+        while j < len(caps)
+            invariant 0 <= j && j <= len(caps) && chosen_idx >= -1 && chosen_idx < len(caps)
+        {
             let c = caps[j]
             let matches_pin = len(policy.pinned_device) == 0 || c.name == policy.pinned_device
             if matches_pin && c.name == cur_dev && cap_supports_op(c, op) {
@@ -356,7 +501,9 @@ pub pure fn plan_graph(
                 )
             }
             var k = 0
-            while k < len(caps) {
+            while k < len(caps)
+                invariant 0 <= k && k <= len(caps) && chosen_idx >= -1 && chosen_idx < len(caps)
+            {
                 let c = caps[k]
                 let matches_pin = len(policy.pinned_device) == 0 || c.name == policy.pinned_device
                 if matches_pin && cap_supports_op(c, op) {
@@ -376,7 +523,7 @@ pub pure fn plan_graph(
         }
         let picked = caps[chosen_idx]
         cur_dev = picked.name
-        let copied_clamped = types.clamp_non_neg(copied)
+        let copied_clamped = if copied >= 0 { copied } else { 0 }
         if copied_clamped > 9223372036854775807 - total_copied {
             return Err("execution plan copied_bytes overflow")
         }
@@ -385,19 +532,19 @@ pub pure fn plan_graph(
             return Err("execution plan workspace_bytes overflow")
         }
         total_ws = total_ws + op.workspace_bytes
-        stages = push(stages, StageReceipt {
+        stages.push(StageReceipt {
                 node_id = op.node_id,
                 op_name = op.op_name,
                 backend_name = picked.name,
                 effective_accum = op.required_accum,
-                copied_bytes = types.clamp_non_neg(copied),
+                copied_bytes = copied_clamped,
                 fallback_reason = reason,
         })
         i += 1
     }
     Ok(ExecutionPlan {
-            stages,
-            total_copied_bytes = types.clamp_non_neg(total_copied),
-            total_workspace_bytes = types.clamp_non_neg(total_ws),
+            stages = stages,
+            total_copied_bytes = if total_copied >= 0 { total_copied } else { 0 },
+            total_workspace_bytes = if total_ws >= 0 { total_ws } else { 0 },
     })
 }

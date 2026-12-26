@@ -55,7 +55,9 @@ pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int)
     } else {
         out = bytes_push(out, mbit | 127)
         var sh = 56
-        while sh >= 0 {
+        while sh >= 0
+            invariant sh >= -8 && sh <= 56
+        {
             out = bytes_push(out, (plen >> sh) & 255)
             sh -= 8
         }
@@ -72,7 +74,9 @@ pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int)
     }
     let mask_arr = [m0, m1, m2, m3]
     var i = 0
-    while i < plen {
+    while i < plen
+        invariant 0 <= i && i <= plen && len(mask_arr) == 4
+    {
         let raw_b = bytes_get(pbytes, i).as(Int)
         let b = if masked { raw_b ^ mask_arr[i & 3] } else { raw_b }
         out = bytes_push(out, b)
@@ -82,7 +86,12 @@ pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int)
 }
 
 /// Decodes an RFC 6455 WebSocket frame from `buf` starting at byte offset `start`.
-pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
+pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text]
+    ensures match result {
+    Ok(f) => start >= 0 && f.opcode >= 0 && f.opcode <= 15 && f.consumed >= 2 && f.consumed <= len(buf)
+    Err(_) => true
+}
+{
     let blen = buf.len()
     if start < 0 || start > blen || blen - start < 2 {
         return Err("incomplete websocket frame header")
@@ -104,10 +113,16 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
         if blen - pos < 8 {
             return Err("incomplete 64-bit websocket length")
         }
-        plen = 0
-        var k = 0
-        while k < 8 {
-            plen = (plen << 8) | (bytes_get(buf, pos + k).as(Int))
+        let msb = bytes_get(buf, pos).as(Int)
+        if msb >= 128 {
+            return Err("invalid negative websocket payload length")
+        }
+        plen = msb
+        var k = 1
+        while k < 8
+            invariant 1 <= k && k <= 8 && pos >= start + 2 && blen - pos >= 8 && blen == buf.len()
+        {
+            plen = wrapping { (plen << 8) | (bytes_get(buf, pos + k).as(Int)) }
             k += 1
         }
         if plen < 0 {
@@ -115,7 +130,7 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
         }
         pos += 8
     }
-    if pos < start || pos > blen {
+    if pos < start + 2 || pos > blen {
         return Err("incomplete websocket header")
     }
     var mask_arr = [0, 0, 0, 0]
@@ -129,22 +144,29 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
         mask_arr[3] = bytes_get(buf, pos + 3).as(Int)
         pos += 4
     }
-    if pos < start || pos > blen || blen - pos < plen {
+    if pos < start + 2 || pos > blen || plen < 0 || blen - pos < plen {
         return Err("incomplete websocket payload")
     }
     var out = bytes_new(plen)
     var i = 0
-    while i < plen {
+    while i < plen
+        invariant 0 <= i && i <= plen && len(mask_arr) == 4
+        invariant pos >= start + 2 && pos <= blen && plen <= blen - pos && blen == buf.len()
+    {
         let rb = bytes_get(buf, pos + i).as(Int)
         let b = if masked { rb ^ mask_arr[i & 3] } else { rb }
         out = bytes_push(out, b)
         i += 1
+    }
+    let consumed = (pos - start) + plen
+    if consumed < 2 || consumed > blen || consumed > blen - start {
+        return Err("invalid websocket frame size")
     }
     Ok(WsFrame {
             fin
             opcode
             masked
             payload = bytes_to_text(out)
-            consumed = (pos + plen) - start
+            consumed
     })
 }

@@ -46,6 +46,17 @@ impl L0Verifier {
                 }
             }
             ExUnary => {
+                if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                            match parse_int_lit("-" ++ ln.text) {
+                                Some(v) => { return Interval.point(v) }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
                 let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 match self.l0_eval_alg_unary(arena, eid, en, types) { Some(aiv) => { return aiv } None => {} }
                 if en.un_op.tag() == syntax.UnOpKind.UnBitNot.tag() {
@@ -246,6 +257,13 @@ impl L0Verifier {
                     }
                 } else if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
                     self.check_narrow_div_overflow(arena, eid, a, b, types, en.span)
+                } else if en.bin_op.match(syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr |
+                    syntax.BinOpKind.BinBitXor) {
+                    let nh = self.infer_narrow_int_head(arena, en.lhs, types, 0)
+                    let nh_r = self.infer_narrow_int_head(arena, en.rhs, types, 0)
+                    if is_narrow_int_type_head(nh) && nh == nh_r {
+                        res_iv = res_iv.intersect(int_width_bounds_for_head(nh))
+                    }
                 } else if en.bin_op.tag() == syntax.BinOpKind.BinShl.tag() {
                     let nh = self.infer_narrow_int_head(arena, en.lhs, types, 0)
                     let nbits = L0Verifier.exact_int_bits_for_proof(nh)
@@ -1281,6 +1299,9 @@ impl L0Verifier {
                         let lv = env.get_len(ak)
                         lit_env.set_len(fnm, lv)
                         lit_env.set_len(sfn, lv)
+                        let ak_len_lin = LinExpr.var_term("$arg:#len:" ++ ak)
+                        lit_env.set_sym_lin("#len:" ++ fnm, ak_len_lin)
+                        lit_env.set_sym_lin("#len:" ++ sfn, ak_len_lin)
                         var ni = 0
                         while ni < len(env.ne_consts) {
                             if env.ne_consts[ni].name == ak {
@@ -1294,9 +1315,13 @@ impl L0Verifier {
                         Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExList.tag() {
                             lit_env.set_len(fnm, Interval.point(len(fe.args)))
                             lit_env.set_len(sfn, Interval.point(len(fe.args)))
+                            lit_env.set_sym_lin("#len:" ++ fnm, LinExpr.constant(len(fe.args)))
+                            lit_env.set_sym_lin("#len:" ++ sfn, LinExpr.constant(len(fe.args)))
                         } else if fe.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
                             lit_env.set_len(fnm, Interval.point(fe.text.len()))
                             lit_env.set_len(sfn, Interval.point(fe.text.len()))
+                            lit_env.set_sym_lin("#len:" ++ fnm, LinExpr.constant(fe.text.len()))
+                            lit_env.set_sym_lin("#len:" ++ sfn, LinExpr.constant(fe.text.len()))
                         }
                         None => {}
                     }

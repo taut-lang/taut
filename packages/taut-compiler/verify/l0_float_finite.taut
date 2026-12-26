@@ -848,6 +848,12 @@ impl L0Verifier {
                 }
             }
         }
+        if allow_result && ret_eid.is_some() {
+            match resolve_result_float_subexpr(arena, arg_eid, ret_eid) {
+                Some(sub_eid) => { return self.eval_float_expr(arena, sub_eid, env, types, FloatFmt.FmtNone, 0) }
+                None => {}
+            }
+        }
         self.eval_float_expr(arena, arg_eid, env, types, FloatFmt.FmtNone, 0)
     }
 

@@ -17,10 +17,14 @@ pub record CliArgs {
     positionals List[Text]
 }
 
-pure fn args_wants_value(name Text, value_flags List[Text]) Bool {
+pure fn args_wants_value(name Text, value_flags List[Text]) Bool
+    ensures !result || len(value_flags) > 0
+{
     let n = len(value_flags)
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if value_flags[i] == name {
             return true
         }
@@ -169,11 +173,16 @@ impl CliArgs {
         self.positionals
     }
 
-    pub pure fn positional_count(self) types.NonNegative[Int] {
-        types.clamp_non_neg(len(self.positionals))
+    pub pure fn positional_count(self) types.NonNegative[Int]
+        ensures result == len(self.positionals)
+    {
+        len(self.positionals)
     }
 
-    pub pure fn flag_count(self) types.NonNegative[Int] {
-        self.flags.len()
+    pub pure fn flag_count(self) types.NonNegative[Int]
+        ensures result >= 0
+    {
+        let c Int = self.flags.len()
+        if c < 0 { 0 } else { c }
     }
 }

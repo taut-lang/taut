@@ -27,6 +27,7 @@ impl ListKey for Int {
 
     pub pure fn from_index(idx Int) Int
         requires idx >= 0
+        ensures result == idx && result >= 0
     {
         idx
     }
@@ -45,7 +46,9 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Creates an empty `TypedList[K, V]` reserving logical capacity hint `cap`.
-    pub pure fn with_capacity(cap types.NonNegative[Int]) TypedList[K, V] {
+    pub pure fn with_capacity(cap types.NonNegative[Int]) TypedList[K, V]
+        ensures len(result.items) == 0
+    {
         discard cap
         let empty List[V] = []
         TypedList { items = empty }
@@ -57,17 +60,23 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative[Int] {
+    pub pure fn len(self) types.NonNegative[Int]
+        ensures result == len(self.items)
+    {
         len(self.items)
     }
 
     @inline
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) Bool
+        ensures result == (len(self.items) == 0)
+    {
         len(self.items) == 0
     }
 
     /// Appends `val` and returns its newly assigned nominal key `K`.
-    pub fn push(inout self, val V) K {
+    pub fn push(inout self, val V) K
+        ensures len(self.items) == old(len(self.items)) + 1
+    {
         let idx = len(self.items)
         self.items.push(val)
         K.from_index(idx)
@@ -87,7 +96,12 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Bounds-checked safe read by nominal key `k`.
-    pub pure fn get_opt(self, k K) Option[V] {
+    pub pure fn get_opt(self, k K) Option[V]
+        ensures match result {
+        Some(_) => len(self.items) > 0
+        None => true
+    }
+    {
         let idx = k.to_index()
         if idx < 0 || idx >= len(self.items) {
             return None
@@ -101,7 +115,10 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Bounds-checked overwrite returning `true` when `k` is in range.
-    pub fn try_set(inout self, k K, val V) Bool {
+    pub fn try_set(inout self, k K, val V) Bool
+        ensures len(self.items) == old(len(self.items))
+        ensures !result || len(self.items) > 0
+    {
         let idx = k.to_index()
         if idx < 0 || idx >= len(self.items) {
             return false
@@ -111,7 +128,9 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Removes and returns the last element, or `None` if empty.
-    pub fn pop(inout self) Option[V] {
+    pub fn pop(inout self) Option[V]
+        ensures old(len(self.items)) > 0 || len(self.items) == 0
+    {
         if len(self.items) == 0 {
             return None
         }
@@ -119,8 +138,16 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Removes all elements while preserving the underlying list allocation when unique.
-    pub fn clear(inout self) {
-        self.items = list_clear(self.items)
+    pub fn clear(inout self)
+        ensures len(self.items) == 0
+    {
+        let c = list_clear(self.items)
+        if len(c) == 0 {
+            self.items = c
+        } else {
+            let empty List[V] = []
+            self.items = empty
+        }
     }
 
     /// Returns a value-semantic view of the underlying `List[V]`.

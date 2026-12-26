@@ -142,15 +142,21 @@ impl Int {
 }
 
 impl Text {
-    pub pure fn len(self) types.NonNegative[Int] {
+    pub pure fn len(self) types.NonNegative[Int]
+        ensures result == len(self) && result >= 0
+    {
         len(self)
     }
 
-    pub pure fn byte_len(self) types.NonNegative[Int] {
+    pub pure fn byte_len(self) types.NonNegative[Int]
+        ensures result == len(self) && result >= 0
+    {
         len(self)
     }
 
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) Bool
+        ensures result == (len(self) == 0)
+    {
         len(self) == 0
     }
 
@@ -165,11 +171,15 @@ impl Text {
     }
 
     pub pure fn slice_range(self, r types.SliceRange) Text {
-        str_slice_checked(self, r.start, r.end)
+        let s_ok = if r.start >= 0 { r.start } else { 0 }
+        let e_ok = if r.end >= s_ok { r.end } else { s_ok }
+        str_slice_checked(self, s_ok, e_ok)
     }
 
     @verify.checkfree
-    pub pure fn starts_with(self, prefix Text) Bool {
+    pub pure fn starts_with(self, prefix Text) Bool
+        ensures !result || len(prefix) <= len(self)
+    {
         let slen = len(self)
         let plen = len(prefix)
         if plen > slen {
@@ -188,7 +198,9 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn ends_with(self, suffix Text) Bool {
+    pub pure fn ends_with(self, suffix Text) Bool
+        ensures !result || len(suffix) <= len(self)
+    {
         let slen = len(self)
         let xlen = len(suffix)
         if xlen > slen {
@@ -207,7 +219,12 @@ impl Text {
         true
     }
 
-    pub pure fn strip_prefix(self, prefix Text) Option[Text] {
+    pub pure fn strip_prefix(self, prefix Text) Option[Text]
+        ensures match result {
+        Some(_) => len(prefix) <= len(self)
+        None => true
+    }
+    {
         if !self.starts_with(prefix) {
             return None
         }
@@ -222,64 +239,96 @@ impl Text {
     pub pure fn trim(self) Text {
         let n = len(self)
         var start = 0
-        while start < n && types.is_space_byte(byte_at(self, start)) {
+        while start < n && types.is_space_byte(byte_at(self, start))
+            invariant 0 <= start && start <= n
+        {
             start += 1
         }
         var end = n
-        while end > start && types.is_space_byte(byte_at(self, end - 1)) {
+        while end > start && types.is_space_byte(byte_at(self, end - 1))
+            invariant start <= end && end <= n
+        {
             end -= 1
         }
-        let s_ok = types.clamp_non_neg(start)
-        let e_ok = types.clamp_non_neg(end)
+        let s_ok = if start >= 0 { start } else { 0 }
+        let e_ok = if end >= s_ok { end } else { s_ok }
         if s_ok > e_ok {
             return ""
         }
         str_slice_checked(self, s_ok, e_ok)
     }
 
-    pub pure fn find_byte(self, target Int) Option[types.NonNegative[Int]] {
+    pub pure fn find_byte(self, target Int) Option[types.NonNegative[Int]]
+        ensures match result {
+        Some(idx) => idx >= 0 && idx < len(self)
+        None => true
+    }
+    {
         let slen = len(self)
         var i = 0
-        while i >= 0 && slen - i >= 16 {
+        while i >= 0 && slen - i >= 16
+            invariant 0 <= i && i <= slen
+        {
             let m = simd_bytes_cmpeq_mask16(self, i, target)
             if m != 0 {
                 let off = ctz(m)
                 if off >= 0 && off < 16 {
-                    return Some(types.clamp_non_neg(i + off))
+                    let found = i + off
+                    if found >= 0 && found < slen {
+                        return Some(found)
+                    }
                 }
             }
             i += 16
         }
-        while i < slen {
+        while i < slen
+            invariant 0 <= i && i <= slen
+        {
             if byte_at(self, i) == target {
-                return Some(types.clamp_non_neg(i))
+                return Some(i)
             }
             i += 1
         }
         None
     }
 
-    pub pure fn count_byte(self, target Int) types.NonNegative[Int] {
+    pub pure fn count_byte(self, target Int) types.NonNegative[Int]
+        ensures result >= 0 && result <= len(self)
+    {
         let slen = len(self)
         var i = 0
         var total = 0
-        while slen - i >= 16 {
+        while slen - i >= 16
+            invariant 0 <= i && i <= slen && 0 <= total
+        {
             let m = simd_bytes_cmpeq_mask16(self, i, target)
             if m != 0 {
                 let pc = popcnt(m)
-                if pc > 0 && total <= slen - pc {
-                    total += pc
+                if pc > 0 {
+                    if pc <= slen && total <= slen - pc {
+                        let next_t = total + pc
+                        if next_t <= slen {
+                            total = next_t
+                        }
+                    }
                 }
             }
             i += 16
         }
-        while i < slen {
-            if byte_at(self, i) == target && total < slen {
-                total += 1
+        while i < slen
+            invariant 0 <= i && i <= slen && 0 <= total
+        {
+            if byte_at(self, i) == target {
+                if total < slen {
+                    total += 1
+                }
             }
             i += 1
         }
-        types.clamp_non_neg(total)
+        if total > slen {
+            return slen
+        }
+        total
     }
 
     @verify.checkfree
@@ -299,7 +348,12 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn find_from(self, needle Text, start types.NonNegative[Int]) Option[types.NonNegative[Int]] {
+    pub pure fn find_from(self, needle Text, start types.NonNegative[Int]) Option[types.NonNegative[Int]]
+        ensures match result {
+        Some(idx) => idx >= 0 && idx <= len(self)
+        None => len(needle) > 0
+    }
+    {
         let slen = len(self)
         let nlen = len(needle)
         if nlen == 0 {
@@ -327,11 +381,11 @@ impl Text {
                     break
                 }
                 let cand = i + off
-                if cand > limit {
+                if cand < 0 || cand > limit {
                     return None
                 }
-                if self.matches_tail(needle, cand, nlen) {
-                    return Some(types.clamp_non_neg(cand))
+                if cand + nlen <= slen && self.matches_tail(needle, cand, nlen) {
+                    return Some(cand)
                 }
                 m = m & (m - 1)
             }
@@ -341,8 +395,8 @@ impl Text {
             invariant 0 <= i && i <= slen
         {
             if byte_at(self, i) == first {
-                if self.matches_tail(needle, i, nlen) {
-                    return Some(types.clamp_non_neg(i))
+                if i + nlen <= slen && self.matches_tail(needle, i, nlen) {
+                    return Some(i)
                 }
             }
             i += 1
@@ -351,13 +405,23 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn find(self, needle Text) Option[types.NonNegative[Int]] {
+    pub pure fn find(self, needle Text) Option[types.NonNegative[Int]]
+        ensures match result {
+        Some(idx) => idx >= 0 && idx <= len(self)
+        None => len(needle) > 0
+    }
+    {
         self.find_from(needle, 0)
     }
 
     @verify.checkfree
-    pub pure fn contains(self, needle Text) Bool {
-        self.find(needle).is_some()
+    pub pure fn contains(self, needle Text) Bool
+        ensures len(needle) != 0 || result
+    {
+        match self.find(needle) {
+            Some(_) => true
+            None => false
+        }
     }
 
     pub pure fn replace_first(self, target Text, replacement Text) Text {
@@ -408,7 +472,8 @@ impl Text {
         if len(self) <= max_bytes {
             return self
         }
-        str_slice_checked(self, 0, max_bytes) ++ "\n... (truncated, total " ++ len(self).to_text() ++ " bytes)"
+        let lim = if max_bytes >= 0 { max_bytes } else { 0 }
+        str_slice_checked(self, 0, lim) ++ "\n... (truncated, total " ++ len(self).to_text() ++ " bytes)"
     }
 
     pub pure fn parse_int(self) Result[Int, Text] {
@@ -469,7 +534,12 @@ impl Text {
         Float.parse(self)
     }
 
-    pub pure fn strip_suffix(self, suffix Text) Option[Text] {
+    pub pure fn strip_suffix(self, suffix Text) Option[Text]
+        ensures match result {
+        Some(_) => len(suffix) <= len(self)
+        None => true
+    }
+    {
         if !self.ends_with(suffix) {
             return None
         }
@@ -478,38 +548,45 @@ impl Text {
         if xlen > slen {
             return None
         }
-        Some(str_slice_checked(self, 0, types.clamp_non_neg(slen - xlen)))
+        Some(str_slice_checked(self, 0, slen - xlen))
     }
 
     pub pure fn trim_start(self) Text {
         let n = len(self)
         var start = 0
-        while start < n && types.is_space_byte(byte_at(self, start)) {
+        while start < n && types.is_space_byte(byte_at(self, start))
+            invariant 0 <= start && start <= n
+        {
             start += 1
         }
-        let s_ok = types.clamp_non_neg(start)
-        let e_ok = types.clamp_non_neg(n)
-        if s_ok > e_ok {
+        if start > n {
             return ""
         }
-        str_slice_checked(self, s_ok, e_ok)
+        str_slice_checked(self, start, n)
     }
 
     pub pure fn trim_end(self) Text {
         let n = len(self)
         var end = n
-        while end > 0 && types.is_space_byte(byte_at(self, end - 1)) {
+        while end > 0 && types.is_space_byte(byte_at(self, end - 1))
+            invariant 0 <= end && end <= n
+        {
             end -= 1
         }
-        str_slice_checked(self, 0, types.clamp_non_neg(end))
+        str_slice_checked(self, 0, end)
     }
 
     /// Finds the last occurrence of `needle` in `self`.
-    pub pure fn rfind(self, needle Text) Option[types.NonNegative[Int]] {
+    pub pure fn rfind(self, needle Text) Option[types.NonNegative[Int]]
+        ensures match result {
+        Some(idx) => idx >= 0 && idx <= len(self)
+        None => len(needle) > 0
+    }
+    {
         let slen = len(self)
         let nlen = len(needle)
         if nlen == 0 {
-            return Some(types.clamp_non_neg(slen))
+            return Some(slen)
         }
         if nlen > slen {
             return None
@@ -517,11 +594,15 @@ impl Text {
         let first = byte_at(needle, 0)
         let limit = slen - nlen
         var i = limit
-        while i >= 0 && i <= limit {
+        while i >= 0 && i <= limit
+            invariant -1 <= i && i <= limit
+        {
             if byte_at(self, i) == first {
                 var matched = true
                 var j = 1
-                while j < nlen {
+                while j < nlen
+                    invariant 1 <= j && j <= nlen
+                {
                     if byte_at(self, i + j) != byte_at(needle, j) {
                         matched = false
                         break
@@ -529,7 +610,7 @@ impl Text {
                     j += 1
                 }
                 if matched {
-                    return Some(types.clamp_non_neg(i))
+                    return Some(i)
                 }
             }
             i -= 1
@@ -538,7 +619,9 @@ impl Text {
     }
 
     /// Splits `self` by delimiter `sep` into a `List[Text]`.
-    pub pure fn split(self, sep Text) List[Text] {
+    pub pure fn split(self, sep Text) List[Text]
+        ensures len(result) >= 1
+    {
         var out List[Text] = []
         let slen = len(self)
         let dlen = len(sep)
@@ -547,28 +630,34 @@ impl Text {
             return out
         }
         var pos = 0
-        while pos <= slen {
-            let p_ok = types.clamp_non_neg(pos)
-            match self.find_from(sep, p_ok) {
+        while pos <= slen
+            invariant 0 <= pos && pos <= slen + 1
+        {
+            match self.find_from(sep, pos) {
                 None => {
-                    out = push(out, self[p_ok..slen])
-                    break
+                    out = push(out, self[pos..slen])
+                    return out
                 }
                 Some(idx) => {
-                    out = push(out, self[p_ok..idx])
+                    out = push(out, self[pos..idx])
                     if idx <= slen - dlen {
                         pos = idx + dlen
                     } else {
-                        break
+                        return out
                     }
                 }
             }
+        }
+        if len(out) == 0 {
+            out = push(out, "")
         }
         out
     }
 
     /// Splits `self` into lines (handling both `\n` and `\r\n`, omitting a single trailing empty line).
-    pub pure fn lines(self) List[Text] {
+    pub pure fn lines(self) List[Text]
+        ensures len(self) != 0 || len(result) == 0
+    {
         var out List[Text] = []
         let n = len(self)
         if n == 0 {
@@ -576,7 +665,9 @@ impl Text {
         }
         var start = 0
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             if byte_at(self, i) == b'\n' {
                 let end = if i > start && byte_at(self, i - 1) == b'\r' { i - 1 } else { i }
                 out = push(out, self[start..end])

@@ -520,7 +520,9 @@ impl EffectAnalyzer {
                         && ((((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
                             || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
                         || (recv.text.match("Wrapping" | "Saturating" | "ModInt")
-                            && mname.match("new" | "from_bits" | "try_from"))) {
+                            && mname.match("new" | "from_bits" | "try_from"))
+                        || (recv.text.match("types" | "core")
+                            && effect_is_pure_std_zero_heap_intrinsic(mname))) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -1223,11 +1225,13 @@ impl EffectAnalyzer {
             return res
         }
         if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")
-            || effect_is_zero_heap_atomic_intrinsic(cname) {
+            || effect_is_zero_heap_atomic_intrinsic(cname)
+            || effect_is_pure_std_zero_heap_intrinsic(cname) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             return res
         }
-        if cname.match("panic" | "unreachable" | "assert" | "byte_at") {
+        if cname.match("panic" | "unreachable" | "assert" | "byte_at")
+            || effect_is_pure_std_trap_intrinsic(cname) {
             res.mask.may_trap = true
             return res
         }
@@ -1238,7 +1242,7 @@ impl EffectAnalyzer {
         if cname.match(
             "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
             | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
-        ) {
+        ) || effect_is_pure_std_heap_intrinsic(cname) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             res.mask.heap_alloc = true
             return res

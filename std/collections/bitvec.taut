@@ -23,7 +23,8 @@ pure fn bitvec_word_count(nbits types.NonNegative[Int]) types.NonNegative[Int]
     if nbits == 0 {
         return 0
     }
-    types.clamp_non_neg(((nbits - 1) / 64) + 1)
+    let w = ((nbits - 1) / 64) + 1
+    if w < 1 { 1 } else { w }
 }
 
 @mem.no_heap
@@ -36,12 +37,16 @@ pure fn bitvec_tail_mask(nbits types.NonNegative[Int]) Int {
 }
 
 impl BitVec {
-    pub pure fn new() BitVec {
+    pub pure fn new() BitVec
+        ensures result.nbits == 0 && len(result.words) == 0
+    {
         let ew List[Int] = []
         BitVec { words = ew, nbits = 0 }
     }
 
-    pub pure fn with_bits(nbits types.NonNegative[Int]) BitVec {
+    pub pure fn with_bits(nbits types.NonNegative[Int]) BitVec
+        ensures result.nbits == nbits
+    {
         let wc = bitvec_word_count(nbits)
         let ws = if wc == 0 {
             let ew List[Int] = []
@@ -52,11 +57,17 @@ impl BitVec {
         BitVec { words = ws, nbits }
     }
 
-    pub pure fn filled(nbits types.NonNegative[Int], value Bool) BitVec {
+    pub pure fn filled(nbits types.NonNegative[Int], value Bool) BitVec
+        ensures result.nbits == nbits
+    {
+        if nbits == 0 {
+            let ew List[Int] = []
+            return BitVec { words = ew, nbits = 0 }
+        }
         let wc = bitvec_word_count(nbits)
         if wc == 0 {
             let ew List[Int] = []
-            return BitVec { words = ew, nbits = 0 }
+            return BitVec { words = ew, nbits }
         }
         if !value {
             return BitVec { words = list_filled(wc, 0), nbits }
@@ -81,7 +92,9 @@ impl BitVec {
     }
 
     @mem.no_cow
-    pub pure fn get(self, idx types.NonNegative[Int]) Bool {
+    pub pure fn get(self, idx types.NonNegative[Int]) Bool
+        ensures !result || idx < self.nbits
+    {
         if idx >= self.nbits {
             return false
         }
@@ -93,7 +106,10 @@ impl BitVec {
         ((self.words[wi] >> bi) & 1) != 0
     }
 
-    pub pure fn set(inout self, idx types.NonNegative[Int]) {
+    pub pure fn set(inout self, idx types.NonNegative[Int])
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         if idx >= self.nbits {
             return
         }
@@ -104,7 +120,10 @@ impl BitVec {
         }
     }
 
-    pub pure fn clear_bit(inout self, idx types.NonNegative[Int]) {
+    pub pure fn clear_bit(inout self, idx types.NonNegative[Int])
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         if idx >= self.nbits {
             return
         }
@@ -116,7 +135,10 @@ impl BitVec {
         }
     }
 
-    pub pure fn toggle(inout self, idx types.NonNegative[Int]) {
+    pub pure fn toggle(inout self, idx types.NonNegative[Int])
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         if idx >= self.nbits {
             return
         }
@@ -127,12 +149,15 @@ impl BitVec {
         }
     }
 
-    pub pure fn push_bit(inout self, val Bool) {
+    pub pure fn push_bit(inout self, val Bool)
+        ensures self.nbits >= old(self.nbits)
+        ensures len(self.words) >= old(len(self.words))
+    {
         let idx = self.nbits
         let wi = idx / 64
         let bi = idx % 64
         if wi >= len(self.words) {
-            self.words = push(self.words, 0)
+            self.words.push(0)
         }
         if val && wi < len(self.words) {
             self.words[wi] = self.words[wi] | (1 << bi)
@@ -144,29 +169,44 @@ impl BitVec {
 
     /// Counts all set bits in O(nbits / 64) using hardware `popcnt`.
     @mem.no_cow
-    pub pure fn count_ones(self) types.NonNegative[Int] {
+    pub pure fn count_ones(self) types.NonNegative[Int]
+        ensures result >= 0
+        ensures len(self.words) > 0 || result == 0
+    {
         let wc = len(self.words)
+        if wc == 0 {
+            return 0
+        }
         var total = 0
         var i = 0
         while i < wc
             invariant 0 <= i && i <= wc
         {
-            total = wrapping_add(total, math.bit_count(self.words[i]))
+            let cnt Int = math.bit_count(self.words[i])
+            total = wrapping_add(total, cnt)
             i += 1
         }
-        types.clamp_non_neg(total)
+        if total < 0 { 0 } else { total }
     }
 
     @mem.no_cow
     pub pure fn count_zeros(self) types.NonNegative[Int]
+        ensures result >= 0
         ensures result <= self.nbits
     {
-        let ones = self.count_ones()
-        if ones >= self.nbits { 0 } else { types.clamp_non_neg(self.nbits - ones) }
+        let ones Int = self.count_ones()
+        let ones_nn = if ones < 0 { 0 } else { ones }
+        if ones_nn >= self.nbits {
+            return 0
+        }
+        let rem = self.nbits - ones_nn
+        if rem < 0 { 0 } else if rem > self.nbits { self.nbits } else { rem }
     }
 
     @mem.no_cow
-    pub pure fn any(self) Bool {
+    pub pure fn any(self) Bool
+        ensures !result || len(self.words) > 0
+    {
         let wc = len(self.words)
         var i = 0
         while i < wc
@@ -181,13 +221,23 @@ impl BitVec {
     }
 
     @mem.no_cow
-    pub pure fn all(self) Bool {
+    pub pure fn all(self) Bool
+        ensures !(self.nbits == 0 && len(self.words) == 0) || result
+    {
+        if self.nbits == 0 && len(self.words) == 0 {
+            return true
+        }
         self.count_ones() == self.nbits
     }
 
     /// Returns index of the first set bit in O(nbits / 64) using hardware `ctz`, or `None`.
     @mem.no_cow
-    pub pure fn first_set(self) Option[types.NonNegative[Int]] {
+    pub pure fn first_set(self) Option[types.NonNegative[Int]]
+        ensures match result {
+        Some(idx) => idx >= 0 && idx < self.nbits
+        None => true
+    }
+    {
         let wc = len(self.words)
         var i = 0
         while i < wc
@@ -195,11 +245,11 @@ impl BitVec {
         {
             let w = self.words[i]
             if w != 0 {
-                let tz = math.trailing_zeros(w)
+                let tz Int = math.trailing_zeros(w)
                 if i <= 144115188075855871 && tz >= 0 && tz < 64 {
                     let idx = i * 64 + tz
-                    if idx < self.nbits {
-                        return Some(types.clamp_non_neg(idx))
+                    if idx >= 0 && idx < self.nbits {
+                        return Some(idx)
                     }
                 }
                 return None
@@ -209,14 +259,17 @@ impl BitVec {
         None
     }
 
-    pub pure fn set_all(inout self) {
+    pub pure fn set_all(inout self)
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         let wc = len(self.words)
         if wc == 0 {
             return
         }
         var i = 0
         while i < wc
-            invariant 0 <= i && i <= wc
+            invariant 0 <= i && i <= wc && len(self.words) == wc
         {
             self.words[i] = -1
             i += 1
@@ -224,25 +277,31 @@ impl BitVec {
         self.words[wc - 1] = bitvec_tail_mask(self.nbits)
     }
 
-    pub pure fn clear_all(inout self) {
+    pub pure fn clear_all(inout self)
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         let wc = len(self.words)
         var i = 0
         while i < wc
-            invariant 0 <= i && i <= wc
+            invariant 0 <= i && i <= wc && len(self.words) == wc
         {
             self.words[i] = 0
             i += 1
         }
     }
 
-    pub pure fn not_in_place(inout self) {
+    pub pure fn not_in_place(inout self)
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         let wc = len(self.words)
         if wc == 0 {
             return
         }
         var i = 0
         while i < wc
-            invariant 0 <= i && i <= wc
+            invariant 0 <= i && i <= wc && len(self.words) == wc
         {
             self.words[i] = self.words[i] ^ -1
             i += 1
@@ -250,12 +309,15 @@ impl BitVec {
         self.words[wc - 1] = self.words[wc - 1] & bitvec_tail_mask(self.nbits)
     }
 
-    pub pure fn and_with(inout self, other BitVec) {
+    pub pure fn and_with(inout self, other BitVec)
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         let wc = len(self.words)
         let owc = len(other.words)
         var i = 0
         while i < wc
-            invariant 0 <= i && i <= wc
+            invariant 0 <= i && i <= wc && len(self.words) == wc
         {
             if i < owc {
                 self.words[i] = self.words[i] & other.words[i]
@@ -266,7 +328,10 @@ impl BitVec {
         }
     }
 
-    pub pure fn or_with(inout self, other BitVec) {
+    pub pure fn or_with(inout self, other BitVec)
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         let wc = len(self.words)
         if wc == 0 {
             return
@@ -275,15 +340,20 @@ impl BitVec {
         let lim = if wc < owc { wc } else { owc }
         var i = 0
         while i < lim
-            invariant 0 <= i && i <= lim
+            invariant 0 <= i && i <= lim && len(self.words) == wc
         {
-            self.words[i] = self.words[i] | other.words[i]
+            if i < len(other.words) {
+                self.words[i] = self.words[i] | other.words[i]
+            }
             i += 1
         }
         self.words[wc - 1] = self.words[wc - 1] & bitvec_tail_mask(self.nbits)
     }
 
-    pub pure fn xor_with(inout self, other BitVec) {
+    pub pure fn xor_with(inout self, other BitVec)
+        ensures self.nbits == old(self.nbits)
+        ensures len(self.words) == old(len(self.words))
+    {
         let wc = len(self.words)
         if wc == 0 {
             return
@@ -292,29 +362,36 @@ impl BitVec {
         let lim = if wc < owc { wc } else { owc }
         var i = 0
         while i < lim
-            invariant 0 <= i && i <= lim
+            invariant 0 <= i && i <= lim && len(self.words) == wc
         {
-            self.words[i] = self.words[i] ^ other.words[i]
+            if i < len(other.words) {
+                self.words[i] = self.words[i] ^ other.words[i]
+            }
             i += 1
         }
         self.words[wc - 1] = self.words[wc - 1] & bitvec_tail_mask(self.nbits)
     }
 
     /// Returns all set bit indices in ascending order using `w & (w - 1)` bit-clearing.
-    pub pure fn to_indices(self) List[Int] {
+    pub pure fn to_indices(self) List[Int]
+        ensures len(self.words) > 0 || len(result) == 0
+    {
         var out List[Int] = []
         let wc = len(self.words)
         var i = 0
         while i < wc
             invariant 0 <= i && i <= wc
+            invariant wc > 0 || len(out) == 0
         {
             var w = self.words[i]
-            while w != 0 {
-                let tz = math.trailing_zeros(w)
+            while w != 0
+                invariant wc > 0 || len(out) == 0
+            {
+                let tz Int = math.trailing_zeros(w)
                 if i <= 144115188075855871 && tz >= 0 && tz < 64 {
                     let idx = i * 64 + tz
                     if idx < self.nbits {
-                        out = push(out, idx)
+                        out.push(idx)
                     }
                 }
                 w = w & wrapping_sub(w, 1)

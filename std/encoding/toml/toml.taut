@@ -24,7 +24,9 @@ pure fn toml_strip_comment(line Text) Text {
     var in_sq = false
     var esc = false
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = byte_at(line, i)
         if in_dq {
             if esc {
@@ -165,7 +167,9 @@ pure fn toml_unescape_basic(raw Text) Result[Text, Text] {
     }
     let b = buf_new()
     var i = 1
-    while i < n - 1 {
+    while i < n - 1
+        invariant 1 <= i && i <= n
+    {
         let ch = byte_at(raw, i)
         if ch == b'\\' {
             if i + 1 >= n - 1 {
@@ -212,7 +216,9 @@ pure fn toml_strip_underscores(s Text) Text {
     let n = len(s)
     let b = buf_new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = byte_at(s, i)
         if ch != b'_' {
             buf_push_byte(b, ch)
@@ -452,7 +458,10 @@ impl TomlDoc {
 pure fn toml_push_escaped(inout b builder.TextBuilder, s Text) {
     b.push_byte(34)
     let n = len(s)
-    for i in 0..n {
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = byte_at(s, i)
         if ch == b'"' { b.push("\\\"") }
         else if ch == b'\\' { b.push("\\\\") }
@@ -460,6 +469,7 @@ pure fn toml_push_escaped(inout b builder.TextBuilder, s Text) {
         else if ch == b'\r' { b.push("\\r") }
         else if ch == b'\t' { b.push("\\t") }
         else { b.push_byte(ch) }
+        i += 1
     }
     b.push_byte(34)
 }
@@ -472,7 +482,9 @@ pub record TomlSerializer {
 }
 
 impl TomlSerializer {
-    pub pure fn new() TomlSerializer {
+    pub pure fn new() TomlSerializer
+        ensures result.depth == 0 && len(result.need_sep) == 0
+    {
         TomlSerializer {
             b = builder.TextBuilder.new(),
             depth = 0,
@@ -485,27 +497,34 @@ impl TomlSerializer {
         self.b.finish()
     }
 
-    pure fn flush_pending_key(inout self) {
-        if let Some(k) = self.pending_key {
-            self.pending_key = None
-            let d = len(self.need_sep)
-            if d > 0 {
-                if self.need_sep[d - 1] {
-                    if self.depth == 1 {
-                        self.b.push_byte(10)
+    pure fn flush_pending_key(inout self)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
+        match self.pending_key {
+            Some(k) => {
+                self.pending_key = None
+                let d = len(self.need_sep)
+                if d > 0 {
+                    if self.need_sep[d - 1] {
+                        if self.depth == 1 {
+                            self.b.push_byte(10)
+                        } else {
+                            self.b.push(", ")
+                        }
                     } else {
-                        self.b.push(", ")
+                        self.need_sep[d - 1] = true
                     }
-                } else {
-                    self.need_sep[d - 1] = true
                 }
+                self.b.push(k)
+                self.b.push(" = ")
             }
-            self.b.push(k)
-            self.b.push(" = ")
+            None => {}
         }
     }
 
-    pure fn pop_sep(inout self) {
+    pure fn pop_sep(inout self)
+        ensures self.depth == old(self.depth)
+    {
         if len(self.need_sep) > 0 {
             discard self.need_sep.pop()
         }
@@ -513,26 +532,37 @@ impl TomlSerializer {
 }
 
 impl serde.Serializer for TomlSerializer {
-    pub pure fn emit_null(inout self) {
+    pub pure fn emit_null(inout self)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         // TOML omits keys whose value is `Option.None`!
-        if let Some(_) = self.pending_key {
-            self.pending_key = None
-        } else {
-            self.b.push("\"\"")
+        match self.pending_key {
+            Some(_) => {
+                self.pending_key = None
+            }
+            None => {
+                self.b.push("\"\"")
+            }
         }
     }
 
-    pub pure fn emit_bool(inout self, v Bool) {
+    pub pure fn emit_bool(inout self, v Bool)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         self.flush_pending_key()
         if v { self.b.push("true") } else { self.b.push("false") }
     }
 
-    pub pure fn emit_int(inout self, v Int) {
+    pub pure fn emit_int(inout self, v Int)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         self.flush_pending_key()
         self.b.push_int(v)
     }
 
-    pub pure fn emit_float(inout self, v Float) {
+    pub pure fn emit_float(inout self, v Float)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         self.flush_pending_key()
         let s = Text.from_float(v)
         self.b.push(s)
@@ -541,23 +571,33 @@ impl serde.Serializer for TomlSerializer {
         }
     }
 
-    pub pure fn emit_text(inout self, v Text) {
+    pub pure fn emit_text(inout self, v Text)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         self.flush_pending_key()
         toml_push_escaped(self.b, v)
     }
 
-    pub pure fn emit_bytes(inout self, v Bytes) {
+    pub pure fn emit_bytes(inout self, v Bytes)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         self.flush_pending_key()
         self.b.push_byte(91)
         let n = v.len()
-        for i in 0..n {
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n && self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+        {
             if i > 0 { self.b.push(", ") }
             self.b.push_int(bytes_get(v, i).as(Int))
+            i += 1
         }
         self.b.push_byte(93)
     }
 
-    pub pure fn begin_record(inout self, name Text, field_count Int) {
+    pub pure fn begin_record(inout self, name Text, field_count Int)
+        ensures len(self.need_sep) == old(len(self.need_sep)) + 1
+    {
         self.flush_pending_key()
         if self.depth < 9223372036854775807 {
             self.depth += 1
@@ -565,16 +605,21 @@ impl serde.Serializer for TomlSerializer {
         if self.depth > 1 {
             self.b.push("{ ")
         }
-        self.need_sep = push(self.need_sep, false)
+        self.need_sep.push(false)
     }
 
-    pub pure fn record_field(inout self, key Text) {
+    pub pure fn record_field(inout self, key Text)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         self.pending_key = Some(key)
     }
 
-    pub pure fn end_record(inout self) {
+    pub pure fn end_record(inout self)
+        ensures self.depth <= old(self.depth)
+    {
         self.pending_key = None
-        if self.depth > 1 {
+        let d0 = self.depth
+        if d0 > 1 {
             self.b.push(" }")
         } else {
             let d = len(self.need_sep)
@@ -582,22 +627,28 @@ impl serde.Serializer for TomlSerializer {
                 self.b.push_byte(10)
             }
         }
-        if self.depth > 0 {
-            self.depth -= 1
+        if d0 > 0 {
+            self.depth = d0 - 1
+            self.pop_sep()
+            return
         }
         self.pop_sep()
     }
 
-    pub pure fn begin_seq(inout self, count Int) {
+    pub pure fn begin_seq(inout self, count Int)
+        ensures len(self.need_sep) == old(len(self.need_sep)) + 1
+    {
         self.flush_pending_key()
         if self.depth < 9223372036854775807 {
             self.depth += 1
         }
         self.b.push_byte(91)
-        self.need_sep = push(self.need_sep, false)
+        self.need_sep.push(false)
     }
 
-    pub pure fn seq_elem(inout self) {
+    pub pure fn seq_elem(inout self)
+        ensures self.depth == old(self.depth) && len(self.need_sep) == old(len(self.need_sep))
+    {
         let d = len(self.need_sep)
         if d > 0 {
             if self.need_sep[d - 1] {
@@ -608,15 +659,22 @@ impl serde.Serializer for TomlSerializer {
         }
     }
 
-    pub pure fn end_seq(inout self) {
+    pub pure fn end_seq(inout self)
+        ensures self.depth <= old(self.depth)
+    {
         self.b.push_byte(93)
-        if self.depth > 0 {
-            self.depth -= 1
+        let d0 = self.depth
+        if d0 > 0 {
+            self.depth = d0 - 1
+            self.pop_sep()
+            return
         }
         self.pop_sep()
     }
 
-    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool) {
+    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool)
+        ensures len(self.need_sep) == old(len(self.need_sep))
+    {
         self.flush_pending_key()
         if self.depth < 9223372036854775807 {
             self.depth += 1
@@ -630,7 +688,9 @@ impl serde.Serializer for TomlSerializer {
         }
     }
 
-    pub pure fn end_variant(inout self, has_payload Bool) {
+    pub pure fn end_variant(inout self, has_payload Bool)
+        ensures len(self.need_sep) == old(len(self.need_sep))
+    {
         self.b.push(" }")
         if self.depth > 0 {
             self.depth -= 1
@@ -692,7 +752,9 @@ pub record TomlDeserializer {
 }
 
 impl TomlDeserializer {
-    pub pure fn new(doc TomlDoc) TomlDeserializer {
+    pub pure fn new(doc TomlDoc) TomlDeserializer
+        ensures len(result.frames) == 0 && len(result.variant_frame_depths) == 0 && len(result.variant_values_state) == 0
+    {
         TomlDeserializer {
             frames = [],
             cur_doc = doc,
@@ -713,7 +775,10 @@ impl TomlDeserializer {
         }
     }
 
-    pure fn pop_frame(inout self) {
+    pure fn pop_frame(inout self)
+        ensures len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+        && len(self.variant_values_state) == old(len(self.variant_values_state))
+    {
         if len(self.frames) > 0 {
             discard self.frames.pop()
         }
@@ -738,7 +803,11 @@ impl TomlDeserializer {
         st == 1 || st == 2 || st == 3
     }
 
-    pure fn set_values_state(inout self, st Int) {
+    pure fn set_values_state(inout self, st Int)
+        ensures len(self.frames) == old(len(self.frames))
+        && len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+        && len(self.variant_values_state) == old(len(self.variant_values_state))
+    {
         let d = len(self.variant_values_state)
         if d > 0 {
             self.variant_values_state[d - 1] = st
@@ -755,11 +824,16 @@ impl TomlDeserializer {
 }
 
 impl serde.Deserializer for TomlDeserializer {
-    pub pure fn is_next_null(inout self) Bool {
+    pub pure fn is_next_null(inout self) Bool
+        ensures !result
+    {
         false
     }
 
-    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError]
+        ensures len(self.frames) == old(len(self.frames))
+        && len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
@@ -769,7 +843,10 @@ impl serde.Deserializer for TomlDeserializer {
         Err(serde.serde_err(0, f"invalid TOML bool: {s}"))
     }
 
-    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError]
+        ensures len(self.frames) == old(len(self.frames))
+        && len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
@@ -780,7 +857,10 @@ impl serde.Deserializer for TomlDeserializer {
         }
     }
 
-    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError]
+        ensures len(self.frames) == old(len(self.frames))
+        && len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
@@ -791,7 +871,10 @@ impl serde.Deserializer for TomlDeserializer {
         }
     }
 
-    pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+    pub pure fn expect_text(inout self) Result[Text, serde.SerdeError]
+        ensures len(self.frames) == old(len(self.frames))
+        && len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
@@ -802,13 +885,17 @@ impl serde.Deserializer for TomlDeserializer {
         }
     }
 
-    pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+    pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError]
+        ensures len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
         discard self.begin_seq()?
         var out = bytes_new(16)
-        while self.next_seq_elem()? {
+        while self.next_seq_elem()?
+            invariant len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+        {
             let bv = self.expect_int()?
             if bv < 0 || bv > 255 {
                 return Err(serde.serde_err(0, "TOML byte out of range"))
@@ -818,7 +905,10 @@ impl serde.Deserializer for TomlDeserializer {
         Ok(out)
     }
 
-    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError]
+        ensures len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+        && len(self.variant_values_state) == old(len(self.variant_values_state))
+    {
         let vst = self.cur_values_state()
         if vst == 1 {
             self.set_values_state(2)
@@ -838,7 +928,7 @@ impl serde.Deserializer for TomlDeserializer {
                     }
                     let sub_doc = TomlDoc { entries = sub_entries }
                     let ks = toml_immediate_children(sub_doc, "")
-                    self.frames = push(self.frames, TomlFrame {
+                    self.frames.push(TomlFrame {
                             is_seq = false,
                             doc = sub_doc,
                             prefix = "",
@@ -852,21 +942,23 @@ impl serde.Deserializer for TomlDeserializer {
                 }
                 return Err(serde.serde_err(0, "expected TOML inline table for nested record"))
             }
-            None => {
-                let ks = toml_immediate_children(self.cur_doc, self.cur_key)
-                self.frames = push(self.frames, TomlFrame {
-                        is_seq = false,
-                        doc = self.cur_doc,
-                        prefix = self.cur_key,
-                        keys = ks,
-                        idx = 0,
-                })
-                return Ok(len(ks))
-            }
+            None => {}
         }
+        let ks = toml_immediate_children(self.cur_doc, self.cur_key)
+        self.frames.push(TomlFrame {
+                is_seq = false,
+                doc = self.cur_doc,
+                prefix = self.cur_key,
+                keys = ks,
+                idx = 0,
+        })
+        Ok(len(ks))
     }
 
-    pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+    pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError]
+        ensures len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+        && len(self.variant_values_state) == old(len(self.variant_values_state))
+    {
         let vst = self.cur_values_state()
         if vst == 2 {
             self.set_values_state(3)
@@ -878,7 +970,7 @@ impl serde.Deserializer for TomlDeserializer {
         let d = len(self.frames)
         if d == 0 { return Ok(None) }
         let fr = self.frames[d - 1]
-        if fr.idx >= len(fr.keys) {
+        if fr.idx < 0 || fr.idx >= len(fr.keys) {
             self.pop_frame()
             let nd = len(self.frames)
             if nd > 0 {
@@ -896,14 +988,19 @@ impl serde.Deserializer for TomlDeserializer {
         Ok(Some(k))
     }
 
-    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError]
+        ensures len(self.frames) == old(len(self.frames))
+        && len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
         Ok(true)
     }
 
-    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError]
+        ensures len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         let vst = self.cur_values_state()
         if vst == 3 {
             self.set_values_state(4)
@@ -917,7 +1014,7 @@ impl serde.Deserializer for TomlDeserializer {
         }
         let inner = s[1..n - 1].trim()
         let parts = if len(inner) == 0 { [] } else { toml_split_top_commas(inner) }
-        self.frames = push(self.frames, TomlFrame {
+        self.frames.push(TomlFrame {
                 is_seq = true,
                 doc = self.cur_doc,
                 prefix = self.cur_key,
@@ -927,14 +1024,16 @@ impl serde.Deserializer for TomlDeserializer {
         Ok(len(parts))
     }
 
-    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError]
+        ensures len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
         let d = len(self.frames)
         if d == 0 { return Ok(false) }
         let fr = self.frames[d - 1]
-        if fr.idx >= len(fr.keys) {
+        if fr.idx < 0 || fr.idx >= len(fr.keys) {
             self.pop_frame()
             self.cur_raw = None
             return Ok(false)
@@ -945,12 +1044,20 @@ impl serde.Deserializer for TomlDeserializer {
         Ok(true)
     }
 
-    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
+        ensures match result {
+        Ok(_) => len(self.variant_frame_depths) == old(len(self.variant_frame_depths)) + 1
+        Err(_) => true
+    }
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
         discard self.begin_record()?
         let d = len(self.frames)
+        if d == 0 {
+            return Err(serde.serde_err(0, "missing TOML frame for variant"))
+        }
         let fr = self.frames[d - 1]
         let tpath = toml_join_key(fr.prefix, tag_key)
         let tag = match fr.doc.get_str(tpath) {
@@ -969,20 +1076,20 @@ impl serde.Deserializer for TomlDeserializer {
             self.cur_doc = fr.doc
             self.cur_key = vpath
             self.cur_raw = None
-            self.variant_frame_depths = push(self.variant_frame_depths, d)
-            self.variant_values_state = push(self.variant_values_state, 0)
+            self.variant_frame_depths.push(d)
+            self.variant_values_state.push(0)
             return Ok((tag, true))
         }
         if has_vals {
             self.cur_doc = fr.doc
             self.cur_key = vspath
             self.cur_raw = None
-            self.variant_frame_depths = push(self.variant_frame_depths, d)
-            self.variant_values_state = push(self.variant_values_state, 1)
+            self.variant_frame_depths.push(d)
+            self.variant_values_state.push(1)
             return Ok((tag, true))
         }
-        self.variant_frame_depths = push(self.variant_frame_depths, d)
-        self.variant_values_state = push(self.variant_values_state, 0)
+        self.variant_frame_depths.push(d)
+        self.variant_values_state.push(0)
         Ok((tag, false))
     }
 

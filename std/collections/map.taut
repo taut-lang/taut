@@ -175,7 +175,9 @@ pub fn map_random_seed() Int {
 }
 
 impl[K ops.Hash + ops.Eq, V] Map[K, V] {
-    pub pure fn new() Map[K, V] {
+    pub pure fn new() Map[K, V]
+        ensures result.count == 0 && result.used == 0 && len(result.keys) == 0 && len(result.vals) == 0
+    {
         let empty_buckets List[Int32] = []
         let empty_keys List[K] = []
         let empty_vals List[V] = []
@@ -193,7 +195,9 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     }
 
     /// Creates a HashDoS-hardened `Map` with an explicit secret key `seed`.
-    pub pure fn with_seed(seed Int) Map[K, V] {
+    pub pure fn with_seed(seed Int) Map[K, V]
+        ensures result.count == 0 && result.used == 0 && len(result.keys) == 0 && len(result.vals) == 0
+    {
         let empty_buckets List[Int32] = []
         let empty_keys List[K] = []
         let empty_vals List[V] = []

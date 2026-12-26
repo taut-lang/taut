@@ -6,6 +6,7 @@
 
 import std.core as types
 import std.core as ops
+import std.text as builder
 
 pure fn b64_enc_char(v Int, url_safe Bool) Int
     requires 0 <= v && v <= 63
@@ -85,7 +86,10 @@ comptime {
 
 pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     let n = data.len()
-    let b = buf_new()
+    if n == 0 {
+        return ""
+    }
+    var b = builder.TextBuilder.new()
     var i = 0
     while i < n - 2
         invariant 0 <= i && i <= n
@@ -94,35 +98,37 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
         let x1 = (bytes_get(data, i + 1).as(Int)) & 255
         let x2 = (bytes_get(data, i + 2).as(Int)) & 255
         let triple = b64_pack_triple(x0, x1, x2)
-        buf_push_byte(b, b64_enc_char((triple >> 18) & 63, url_safe))
-        buf_push_byte(b, b64_enc_char((triple >> 12) & 63, url_safe))
-        buf_push_byte(b, b64_enc_char((triple >> 6) & 63, url_safe))
-        buf_push_byte(b, b64_enc_char(triple & 63, url_safe))
+        b.push_byte(b64_enc_char((triple >> 18) & 63, url_safe))
+        b.push_byte(b64_enc_char((triple >> 12) & 63, url_safe))
+        b.push_byte(b64_enc_char((triple >> 6) & 63, url_safe))
+        b.push_byte(b64_enc_char(triple & 63, url_safe))
         i += 3
     }
     let rem = n - i
     if rem == 1 {
         let x0 = bytes_get(data, i).as(Int)
-        buf_push_byte(b, b64_enc_char((x0 >> 2) & 63, url_safe))
-        buf_push_byte(b, b64_enc_char((x0 & 3) << 4, url_safe))
+        b.push_byte(b64_enc_char((x0 >> 2) & 63, url_safe))
+        b.push_byte(b64_enc_char((x0 & 3) << 4, url_safe))
         if pad {
-            buf_push_byte(b, 61)
-            buf_push_byte(b, 61)
+            b.push_byte(61)
+            b.push_byte(61)
         }
     } else if rem == 2 {
         let x0 = bytes_get(data, i).as(Int)
         let x1 = bytes_get(data, i + 1).as(Int)
-        buf_push_byte(b, b64_enc_char((x0 >> 2) & 63, url_safe))
-        buf_push_byte(b, b64_enc_char(((x0 & 3) << 4) | ((x1 >> 4) & 15), url_safe))
-        buf_push_byte(b, b64_enc_char((x1 & 15) << 2, url_safe))
+        b.push_byte(b64_enc_char((x0 >> 2) & 63, url_safe))
+        b.push_byte(b64_enc_char(((x0 & 3) << 4) | ((x1 >> 4) & 15), url_safe))
+        b.push_byte(b64_enc_char((x1 & 15) << 2, url_safe))
         if pad {
-            buf_push_byte(b, 61)
+            b.push_byte(61)
         }
     }
-    buf_finish(b)
+    b.finish()
 }
 
-pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, Text] {
+pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, Text]
+    ensures match result { Ok(_) => true, Err(_) => len(s) > 0 }
+{
     let n = len(s)
     if n == 0 {
         return Ok(bytes_new(0))
@@ -200,15 +206,33 @@ pub pure fn base64_encode(data Bytes) Text {
     b64_encode_impl(data, false, true)
 }
 
-pub pure fn base64_encode_text(s Text) Text {
+pub pure fn base64_encode_text(s Text) Text
+    ensures len(s) != 0 || len(result) == 0
+{
+    if len(s) == 0 {
+        return s
+    }
     b64_encode_impl(text_to_bytes(s), false, true)
 }
 
-pub pure fn base64_decode(s Text) Result[Bytes, Text] {
-    b64_decode_impl(s, false, true)
+pub pure fn base64_decode(s Text) Result[Bytes, Text]
+    ensures match result { Ok(_) => true, Err(_) => len(s) > 0 }
+{
+    if len(s) == 0 {
+        return Ok(bytes_new(0))
+    }
+    match b64_decode_impl(s, false, true) {
+        Ok(bs) => Ok(bs)
+        Err(e) => Err(e)
+    }
 }
 
-pub pure fn base64_decode_text(s Text) Result[Text, Text] {
+pub pure fn base64_decode_text(s Text) Result[Text, Text]
+    ensures match result { Ok(_) => true, Err(_) => len(s) > 0 }
+{
+    if len(s) == 0 {
+        return Ok(s)
+    }
     match base64_decode(s) {
         Ok(bs) => Ok(bytes_to_text(bs))
         Err(e) => Err(e)
@@ -223,6 +247,14 @@ pub pure fn base64_url_encode_no_pad(data Bytes) Text {
     b64_encode_impl(data, true, false)
 }
 
-pub pure fn base64_url_decode(s Text) Result[Bytes, Text] {
-    b64_decode_impl(s, true, false)
+pub pure fn base64_url_decode(s Text) Result[Bytes, Text]
+    ensures match result { Ok(_) => true, Err(_) => len(s) > 0 }
+{
+    if len(s) == 0 {
+        return Ok(bytes_new(0))
+    }
+    match b64_decode_impl(s, true, false) {
+        Ok(bs) => Ok(bs)
+        Err(e) => Err(e)
+    }
 }

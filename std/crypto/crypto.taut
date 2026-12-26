@@ -387,12 +387,22 @@ pub pure fn jwt_sign_hs256(payload_json Text, secret Text) Text {
 }
 
 /// RFC 7519 JWT HS256 Verifier: constant-time HMAC verification returning decoded payload JSON.
-pub pure fn jwt_verify_hs256(token Text, secret Text) Result[Text, Text] {
+pub pure fn jwt_verify_hs256(token Text, secret Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(token) >= 5
+    Err(_) => true
+}
+{
     let n = len(token)
+    if n < 5 {
+        return Err("malformed JWT: expected header.payload.signature")
+    }
     var dot1 = -1
     var dot2 = -1
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if byte_at(token, i) == 46 {
             if dot1 < 0 {
                 dot1 = i

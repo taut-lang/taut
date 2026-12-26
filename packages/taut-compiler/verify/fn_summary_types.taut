@@ -700,11 +700,12 @@ pure fn unwrap_underlying_int_head_tid(
     if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
         return ""
     }
-    if tn.name.match("Positive" | "NonNegative" | "NonZero" | "Finite" | "UnitInterval")
+    let bnm = strip_mod_qual_name(tn.name)
+    if bnm.match("Positive" | "NonNegative" | "NonZero" | "Finite" | "UnitInterval")
         && len(tn.args) >= 1 {
         return unwrap_underlying_int_head_tid(arena, types, tn.args[0], v_inc(depth))
     }
-    unwrap_underlying_int_head_name(arena, types, tn.name, v_inc(depth))
+    unwrap_underlying_int_head_name(arena, types, bnm, v_inc(depth))
 }
 
 /// Validates and maps call arguments (positional + named) onto formal parameter indices `0..len(pnames)`.
@@ -1170,7 +1171,7 @@ pure fn summary_ast_type_head(arena syntax.AstArena, tid syntax.TypeId) Text {
     }
     let tn = arena.types[idx]
     if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
-        return tn.name
+        return strip_mod_qual_name(tn.name)
     }
     ""
 }

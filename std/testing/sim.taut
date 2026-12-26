@@ -53,7 +53,11 @@ pub record SimCluster {
 
 impl SimCluster {
     /// Creates a deterministic virtual network cluster from `seed` and fault configuration.
-    pub fn new(seed Int, faults SimFaultConfig) SimCluster {
+    pub fn new(seed Int, faults SimFaultConfig) SimCluster
+        ensures result.clock == 0 && result.next_id == 1
+        ensures result.partition_a == -1 && result.partition_b == -1
+        ensures len(result.queue) == 0 && result.dropped == 0 && result.duplicated == 0 && result.delivered == 0
+    {
         SimCluster {
             rng = rng.Rng.from_seed(seed),
             faults = faults,
@@ -89,13 +93,17 @@ impl SimCluster {
     }
 
     /// Cuts bidirectional connectivity between `node_a` and `node_b` until `heal()` is called.
-    pub fn partition(inout self, node_a Int, node_b Int) {
+    pub fn partition(inout self, node_a Int, node_b Int)
+        ensures self.partition_a == node_a && self.partition_b == node_b
+    {
         self.partition_a = node_a
         self.partition_b = node_b
     }
 
     /// Restores full connectivity across all simulated nodes.
-    pub fn heal(inout self) {
+    pub fn heal(inout self)
+        ensures self.partition_a == -1 && self.partition_b == -1
+    {
         self.partition_a = -1
         self.partition_b = -1
     }
@@ -106,25 +114,37 @@ impl SimCluster {
             (src == self.partition_b && dst == self.partition_a))
     }
 
-    pure fn sat_add(a Int, b Int) Int {
+    pure fn sat_add(a Int, b Int) Int
+        ensures b < 0 || result >= a
+    {
         if b > 0 {
             if a > 9223372036854775807 - b { 9223372036854775807 } else { a + b }
         } else if b < 0 {
-            if a < -9223372036854775808 - b { -9223372036854775808 } else { a + b }
+            if a < -9223372036854775807 - 1 - b { -9223372036854775807 - 1 } else { a + b }
         } else {
             a
         }
     }
 
     /// Sends a message over the deterministic fault-injecting virtual network.
-    pub fn send(inout self, src Int, dst Int, kind Int, payload Int) {
+    pub fn send(inout self, src Int, dst Int, kind Int, payload Int)
+        ensures self.clock == old(self.clock)
+        ensures self.dropped >= old(self.dropped) && self.delivered == old(self.delivered)
+    {
+        let drop0 = self.dropped
         if self.is_partitioned(src, dst) {
-            self.dropped = SimCluster.sat_add(self.dropped, 1)
+            if drop0 < 9223372036854775807 {
+                self.dropped = drop0 + 1
+                return
+            }
             return
         }
         let roll_drop = self.rng.next_bounded(100)
         if roll_drop < self.faults.drop_pct {
-            self.dropped = SimCluster.sat_add(self.dropped, 1)
+            if drop0 < 9223372036854775807 {
+                self.dropped = drop0 + 1
+                return
+            }
             return
         }
         let delay = if self.faults.max_delay > 0 {
@@ -138,7 +158,9 @@ impl SimCluster {
             0
         }
         let pid = self.next_id
-        self.next_id = SimCluster.sat_add(self.next_id, 1)
+        if pid < 9223372036854775807 {
+            self.next_id = pid + 1
+        }
         let first_deliver = SimCluster.sat_add(self.clock, delay)
         self.queue.push(SimPacket {
                 id = pid,
@@ -160,7 +182,10 @@ impl SimCluster {
             } else {
                 1
             }
-            self.duplicated = SimCluster.sat_add(self.duplicated, 1)
+            let dup0 = self.duplicated
+            if dup0 < 9223372036854775807 {
+                self.duplicated = dup0 + 1
+            }
             self.queue.push(SimPacket {
                     id = pid,
                     src = src,
@@ -173,7 +198,16 @@ impl SimCluster {
     }
 
     /// Advances the virtual clock to the earliest queued deliverable packet and returns it.
-    pub fn step(inout self) Option[SimPacket] {
+    pub fn step(inout self) Option[SimPacket]
+        ensures self.clock >= old(self.clock)
+        ensures self.dropped >= old(self.dropped)
+        ensures self.delivered >= old(self.delivered)
+        ensures self.duplicated == old(self.duplicated)
+        ensures self.next_id == old(self.next_id)
+    {
+        let c0 = self.clock
+        let drop0 = self.dropped
+        let del0 = self.delivered
         let n = self.queue.len()
         if n == 0 {
             return None
@@ -182,8 +216,8 @@ impl SimCluster {
         var best_time = self.queue[0].deliver_at
         var i = 1
         while i < n
-            invariant 1 <= i && i <= n
-            invariant 0 <= best_idx && best_idx < i
+            invariant 1 <= i && i <= n && len(self.queue) == n
+            invariant 0 <= best_idx && best_idx < i && best_idx < len(self.queue)
         {
             let cur_time = self.queue[i].deliver_at
             if cur_time < best_time {
@@ -192,21 +226,44 @@ impl SimCluster {
             }
             i += 1
         }
-        let pkt = self.queue[best_idx]
-        // Swap-remove in O(1) while preserving deterministic behavior
-        let last_idx = n - 1
-        if best_idx < last_idx {
-            self.queue[best_idx] = self.queue[last_idx]
-        }
-        discard self.queue.pop()
-        if pkt.deliver_at > self.clock {
-            self.clock = pkt.deliver_at
-        }
-        if self.is_partitioned(pkt.src, pkt.dst) {
-            self.dropped = SimCluster.sat_add(self.dropped, 1)
+        if best_idx < 0 || best_idx >= len(self.queue) {
             return None
         }
-        self.delivered = SimCluster.sat_add(self.delivered, 1)
+        let pkt = self.queue[best_idx]
+        // Swap-remove in O(1) while preserving deterministic behavior
+        var q = self.queue
+        let last_idx = n - 1
+        if best_idx < last_idx {
+            q[best_idx] = q[last_idx]
+        }
+        discard q.pop()
+        self.queue = q
+        if pkt.deliver_at > c0 {
+            self.clock = pkt.deliver_at
+            if self.is_partitioned(pkt.src, pkt.dst) {
+                if drop0 < 9223372036854775807 {
+                    self.dropped = drop0 + 1
+                    return None
+                }
+                return None
+            }
+            if del0 < 9223372036854775807 {
+                self.delivered = del0 + 1
+                return Some(pkt)
+            }
+            return Some(pkt)
+        }
+        if self.is_partitioned(pkt.src, pkt.dst) {
+            if drop0 < 9223372036854775807 {
+                self.dropped = drop0 + 1
+                return None
+            }
+            return None
+        }
+        if del0 < 9223372036854775807 {
+            self.delivered = del0 + 1
+            return Some(pkt)
+        }
         Some(pkt)
     }
 }

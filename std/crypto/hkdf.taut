@@ -159,7 +159,12 @@ pub pure fn hkdf_sha256_extract(salt Bytes, ikm Bytes) Bytes {
 
 /// RFC 5869 §2.3 HKDF-SHA256-Expand: expands `prk` (at least 32 bytes) and `info` into `out_len`
 /// bytes of output keying material (`0 <= out_len <= 255 * 32 = 8160`).
-pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes, CryptoError] {
+pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => len(prk) >= 32 && out_len >= 0 && out_len <= 8160
+    Err(_) => len(prk) < 32 || out_len < 0 || out_len > 8160
+}
+{
     if prk.len() < 32 {
         return Err(CryptoError.InvalidKeyLength("HKDF-SHA256 PRK must be at least 32 bytes"))
     }
@@ -175,7 +180,9 @@ pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes,
     let info_len = info.len()
     let block_cap = if info_len <= 9223372036854775807 - 33 { info_len + 33 } else { info_len }
     var counter = 1
-    while counter <= blocks {
+    while counter <= blocks
+        invariant 1 <= counter && counter <= blocks + 1
+    {
         var inp = bytes_new(block_cap)
         inp = bytes_append(inp, prev)
         inp = bytes_append(inp, info)
@@ -190,7 +197,18 @@ pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes,
 }
 
 /// RFC 5869 HKDF-SHA256 one-shot Extract-and-Expand key derivation.
-pub pure fn hkdf_sha256_derive(salt Bytes, ikm Bytes, info Bytes, out_len Int) Result[Bytes, CryptoError] {
+pub pure fn hkdf_sha256_derive(salt Bytes, ikm Bytes, info Bytes, out_len Int) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => out_len >= 0 && out_len <= 8160
+    Err(_) => true
+}
+{
+    if out_len < 0 || out_len > 8160 {
+        return Err(CryptoError.InvalidInput("HKDF-SHA256 output length must be in 0..=8160"))
+    }
     let prk = hkdf_sha256_extract(salt, ikm)
-    hkdf_sha256_expand(prk, info, out_len)
+    match hkdf_sha256_expand(prk, info, out_len) {
+        Ok(okm) => Ok(okm)
+        Err(e) => Err(e)
+    }
 }

@@ -32,25 +32,31 @@ pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
     init[2] = 2036477234
     init[3] = 1797285236
     var ki = 0
-    while ki < 8 {
+    while ki < 8
+        invariant 0 <= ki && ki <= 8 && len(init) == 16
+    {
         init[4 + ki] = bytes_read_u32_le(key, ki * 4).as(Int)
         ki += 1
     }
     init[12] = cr_u32(counter)
     var ni = 0
-    while ni < 3 {
+    while ni < 3
+        invariant 0 <= ni && ni <= 3 && len(init) == 16
+    {
         init[13 + ni] = bytes_read_u32_le(nonce, ni * 4).as(Int)
         ni += 1
     }
     var w List[Int] = list_filled(16, 0)
     var ci = 0
-    while ci < 16 {
+    while ci < 16
+        invariant 0 <= ci && ci <= 16 && len(init) == 16 && len(w) == 16
+    {
         w[ci] = init[ci]
         ci += 1
     }
     var r = 0
     while r < 10
-        invariant len(w) == 16
+        invariant 0 <= r && r <= 10 && len(w) == 16 && len(init) == 16
     {
         chacha_qr(w, 0, 4, 8, 12)
         chacha_qr(w, 1, 5, 9, 13)
@@ -64,7 +70,9 @@ pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
     }
     var out = bytes_new(64)
     var oi = 0
-    while oi < 16 {
+    while oi < 16
+        invariant 0 <= oi && oi <= 16 && len(w) == 16 && len(init) == 16
+    {
         let word = wrapping { cr_u32(w[oi] + init[oi]) }
         out = bytes_push_u32_le(out, word)
         oi += 1
@@ -73,7 +81,12 @@ pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
 }
 
 /// Applies the RFC 8439 ChaCha20 keystream starting at `counter` to `data` (XOR).
-pub pure fn chacha20_xor(key Bytes, counter Int, nonce Bytes, data Bytes) Result[Bytes, CryptoError] {
+pub pure fn chacha20_xor(key Bytes, counter Int, nonce Bytes, data Bytes) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => len(key) == 32 && len(nonce) == 12 && counter >= 0 && counter <= 4294967295
+    Err(_) => true
+}
+{
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("ChaCha20 key must be exactly 32 bytes"))
     }
@@ -91,25 +104,34 @@ pub pure fn chacha20_xor(key Bytes, counter Int, nonce Bytes, data Bytes) Result
     var out = bytes_new(n)
     var off = 0
     var ctr = counter
-    while off >= 0 && off < n {
+    while off < n
+        invariant 0 <= off && off <= n
+    {
         let ks = chacha20_block(key, ctr, nonce)
         let rem = n - off
         let chunk = if rem < 64 { rem } else { 64 }
         var j = 0
-        while j < chunk {
-            let db = bytes_get(data, wrapping_add(off, j)).as(Int)
+        while j < chunk
+            invariant 0 <= j && j <= chunk
+        {
+            let db = bytes_get(data, off + j).as(Int)
             let kb = bytes_get(ks, j).as(Int)
             out = bytes_push(out, (db ^ kb).as!(UInt8))
             j += 1
         }
-        off = wrapping_add(off, chunk)
+        off += chunk
         ctr = wrapping_add(ctr, 1)
     }
     Ok(out)
 }
 
 /// Computes the 16-byte RFC 8439 §2.5 Poly1305 one-time authenticator for `msg` under 32-byte `key`.
-pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError] {
+pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => len(key) == 32
+    Err(_) => true
+}
+{
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("Poly1305 one-time key must be exactly 32 bytes"))
     }
@@ -137,14 +159,18 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError] {
 
     let n = msg.len()
     var off = 0
-    while off >= 0 && off < n {
+    while off < n
+        invariant 0 <= off && off <= n
+    {
         let rem = n - off
         let is_full = rem >= 16
         let take = if is_full { 16 } else { rem }
         var blk = bytes_filled(16, 0.as(UInt8))
         var bi = 0
-        while bi < take {
-            blk = bytes_set(blk, bi, bytes_get(msg, wrapping_add(off, bi)))
+        while bi < take
+            invariant 0 <= bi && bi <= take
+        {
+            blk = bytes_set(blk, bi, bytes_get(msg, off + bi))
             bi += 1
         }
         if !is_full {
@@ -188,7 +214,7 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError] {
             h0 = h0 & 67108863
             h1 = h1 + c
         }
-        off = wrapping_add(off, take)
+        off += take
     }
 
     wrapping {
@@ -258,13 +284,17 @@ pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, 
     var mac_in = bytes_new(0)
     mac_in = bytes_append(mac_in, aad)
     var i = 0
-    while i < apad {
+    while i < apad
+        invariant 0 <= i && i <= apad
+    {
         mac_in = bytes_push(mac_in, 0.as(UInt8))
         i += 1
     }
     mac_in = bytes_append(mac_in, ciphertext)
     var j = 0
-    while j < cpad {
+    while j < cpad
+        invariant 0 <= j && j <= cpad
+    {
         mac_in = bytes_push(mac_in, 0.as(UInt8))
         j += 1
     }
@@ -276,7 +306,12 @@ pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, 
 /// RFC 8439 §2.8 ChaCha20-Poly1305 AEAD seal.
 /// Encrypts `plaintext` with 32-byte `key` and 12-byte `nonce`, authenticating `aad` and ciphertext.
 /// Returns `ciphertext || 16-byte tag`.
-pub pure fn chacha20_poly1305_seal(key Bytes, nonce Bytes, aad Bytes, plaintext Bytes) Result[Bytes, CryptoError] {
+pub pure fn chacha20_poly1305_seal(key Bytes, nonce Bytes, aad Bytes, plaintext Bytes) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => len(key) == 32 && len(nonce) == 12
+    Err(_) => true
+}
+{
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("ChaCha20-Poly1305 key must be exactly 32 bytes"))
     }
@@ -302,7 +337,12 @@ pub pure fn chacha20_poly1305_open(
     nonce Bytes,
     aad Bytes,
     ciphertext_and_tag Bytes
-) Result[Bytes, CryptoError] {
+) Result[Bytes, CryptoError]
+    ensures match result {
+    Ok(_) => len(key) == 32 && len(nonce) == 12 && len(ciphertext_and_tag) >= 16
+    Err(_) => true
+}
+{
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("ChaCha20-Poly1305 key must be exactly 32 bytes"))
     }
@@ -322,5 +362,8 @@ pub pure fn chacha20_poly1305_open(
     if !ct_eq_bytes(tag, expected) {
         return Err(CryptoError.AuthenticationFailed("ChaCha20-Poly1305 authentication tag mismatch"))
     }
-    chacha20_xor(key, 1, nonce, ciphertext)
+    match chacha20_xor(key, 1, nonce, ciphertext) {
+        Ok(pt) => Ok(pt)
+        Err(e) => Err(e)
+    }
 }

@@ -17,7 +17,9 @@ pub alias SocketFd = os_net.SocketFd
 pub alias Port = os_net.Port
 
 impl ReactorHandle {
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) Bool
+        ensures result == (self.raw() >= 0)
+    {
         self.raw() >= 0
     }
 }
@@ -27,8 +29,13 @@ pub record Reactor {
     open_state AtomicInt
 }
 
-pub fn reactor_open() Result[Reactor, Text] {
-    let fd = reactor_new()
+pub fn reactor_open() Result[Reactor, Text]
+    ensures match result {
+    Ok(r) => r.fd.raw() >= 0
+    Err(_) => true
+}
+{
+    let fd Int = reactor_new()
     if fd < 0 {
         Err("failed to create OS reactor (kqueue/epoll/WSAPoll)")
     } else {
@@ -36,32 +43,46 @@ pub fn reactor_open() Result[Reactor, Text] {
     }
 }
 
-pub pure fn event_token(packed Int) Int {
+pub pure fn event_token(packed Int) Int
+    ensures packed < 0 || result >= 0
+{
     packed >> 8
 }
 
-pub pure fn event_flags(packed Int) Int {
+pub pure fn event_flags(packed Int) Int
+    ensures result >= 0 && result <= 255
+{
     packed & 255
 }
 
-pub pure fn event_is_readable(packed Int) Bool {
+pub pure fn event_is_readable(packed Int) Bool
+    ensures packed != 0 || !result
+{
     (packed & EVENT_READ) != 0
 }
 
-pub pure fn event_is_writable(packed Int) Bool {
+pub pure fn event_is_writable(packed Int) Bool
+    ensures packed != 0 || !result
+{
     (packed & EVENT_WRITE) != 0
 }
 
-pub pure fn event_is_eof(packed Int) Bool {
+pub pure fn event_is_eof(packed Int) Bool
+    ensures packed != 0 || !result
+{
     (packed & EVENT_EOF) != 0
 }
 
 impl Reactor {
-    pub fn invalid() Reactor {
+    pub fn invalid() Reactor
+        ensures result.fd.raw() == -1
+    {
         Reactor { fd = ReactorHandle.from(-1), open_state = atomic_new(0) }
     }
 
-    pub pure fn handle(self) ReactorHandle {
+    pub pure fn handle(self) ReactorHandle
+        ensures result.raw() == self.fd.raw()
+    {
         self.fd
     }
 

@@ -17,7 +17,7 @@ pure fn upper_hex(n Int) Int
     if n < 10 { 48 + n } else { 55 + n }
 }
 
-pure fn hex_nibble(c Int) Int
+pure fn url_hex_nibble(c Int) Int
     ensures -1 <= result && result <= 15
 {
     if c >= b'0' && c <= b'9' { return c - 48 }
@@ -29,7 +29,7 @@ pure fn hex_nibble(c Int) Int
 comptime {
     var k = 0
     while k < 16 {
-        assert hex_nibble(upper_hex(k)) == k
+        assert url_hex_nibble(upper_hex(k)) == k
         k += 1
     }
     assert is_unreserved_url_byte(65)
@@ -37,8 +37,13 @@ comptime {
 }
 
 /// RFC 3986 percent-encodes arbitrary UTF-8 `Text` (keeps `A-Z a-z 0-9 - . _ ~`).
-pub pure fn url_encode(s Text) Text {
+pub pure fn url_encode(s Text) Text
+    ensures len(s) != 0 || len(result) == 0
+{
     let n = len(s)
+    if n == 0 {
+        return s
+    }
     var tb = builder.TextBuilder.new()
     var i = 0
     while i < n
@@ -58,8 +63,13 @@ pub pure fn url_encode(s Text) Text {
 }
 
 /// Decodes RFC 3986 `%XX` sequences (and `+` as space when `plus_as_space` is true).
-pub pure fn url_decode(s Text, plus_as_space Bool) Result[Text, Text] {
+pub pure fn url_decode(s Text, plus_as_space Bool) Result[Text, Text]
+    ensures match result { Ok(_) => true, Err(_) => len(s) > 0 }
+{
     let n = len(s)
+    if n == 0 {
+        return Ok(s)
+    }
     var tb = builder.TextBuilder.new()
     var i = 0
     while i < n
@@ -71,8 +81,8 @@ pub pure fn url_decode(s Text, plus_as_space Bool) Result[Text, Text] {
                 tb.finish()
                 return Err("truncated percent-encoding in URL")
             }
-            let hi = hex_nibble(byte_at(s, i + 1))
-            let lo = hex_nibble(byte_at(s, i + 2))
+            let hi = url_hex_nibble(byte_at(s, i + 1))
+            let lo = url_hex_nibble(byte_at(s, i + 2))
             if hi < 0 || lo < 0 {
                 tb.finish()
                 return Err("invalid hex digit in URL percent-encoding")
@@ -96,7 +106,9 @@ pub record QueryPair {
 }
 
 /// Parses `application/x-www-form-urlencoded` query string (`a=1&b=hello+world`).
-pub pure fn query_parse(q Text) Result[List[QueryPair], Text] {
+pub pure fn query_parse(q Text) Result[List[QueryPair], Text]
+    ensures match result { Ok(_) => true, Err(_) => len(q) > 0 }
+{
     var out List[QueryPair] = []
     let n = len(q)
     if n == 0 {
@@ -133,15 +145,18 @@ pub pure fn query_parse(q Text) Result[List[QueryPair], Text] {
 
 /// Encodes `List[QueryPair]` into RFC 3986 query string.
 pub pure fn query_encode(pairs List[QueryPair]) Text {
+    let n = len(pairs)
     var tb = builder.TextBuilder.new()
     var i = 0
-    while i < len(pairs) {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if i > 0 {
             tb.push_byte(38) // '&'
         }
-        tb.push_str(url_encode(pairs[i].key))
+        tb.push(url_encode(pairs[i].key))
         tb.push_byte(61) // '='
-        tb.push_str(url_encode(pairs[i].value))
+        tb.push(url_encode(pairs[i].value))
         i += 1
     }
     tb.finish()

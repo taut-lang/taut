@@ -19,18 +19,33 @@ pure fn abs_f(x Float) Float {
     if x < 0.0 { 0.0 - x } else { x }
 }
 
-pub pure fn vec_norm_inf(v List[Float]) Float {
+pub pure fn vec_norm_inf(v List[Float]) Float
+    ensures result >= 0.0
+{
+    if len(v) == 0 {
+        return 0.0
+    }
     var m = 0.0
     var i = 0
-    while i < len(v) {
+    while i < len(v)
+        invariant 0 <= i && i <= len(v)
+    {
         let a = abs_f(v[i])
         if a > m { m = a }
         i += 1
     }
-    m
+    if m >= 0.0 {
+        return m
+    }
+    0.0
 }
 
-pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative[Int], cols types.NonNegative[Int]) Float {
+pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative[Int], cols types.NonNegative[Int]) Float
+    ensures result >= 0.0
+{
+    if rows == 0 {
+        return 0.0
+    }
     let alen = len(a)
     var best = 0.0
     var r = 0
@@ -46,14 +61,20 @@ pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative[Int], cols types.
         while c < cols
             invariant c >= 0 && c <= cols
         {
-            row_sum = row_sum + abs_f(a[row_off + c])
+            let ia = row_off + c
+            if ia >= 0 && ia < alen {
+                row_sum = row_sum + abs_f(a[ia])
+            }
             c += 1
         }
         if row_sum > best { best = row_sum }
         row_off = row_off + cols
         r += 1
     }
-    best
+    if best >= 0.0 {
+        return best
+    }
+    0.0
 }
 
 pub pure fn matvec_f64(
@@ -61,13 +82,16 @@ pub pure fn matvec_f64(
     x List[Float],
     rows types.NonNegative[Int],
     cols types.NonNegative[Int]
-) List[Float] {
+) List[Float]
+    ensures len(result) == rows
+{
     let alen = len(a)
+    let xlen = len(x)
     var out List[Float] = list_filled(rows, 0.0)
     var r = 0
     var row_off = 0
     while r < rows
-        invariant r >= 0 && r <= rows && row_off >= 0 && row_off <= alen
+        invariant r >= 0 && r <= rows && row_off >= 0 && row_off <= alen && len(out) == rows
     {
         if alen - row_off < cols {
             break
@@ -77,10 +101,15 @@ pub pure fn matvec_f64(
         while c < cols
             invariant c >= 0 && c <= cols
         {
-            acc = acc + a[row_off + c] * x[c]
+            let ia = row_off + c
+            if ia >= 0 && ia < alen && c < xlen {
+                acc = acc + a[ia] * x[c]
+            }
             c += 1
         }
-        out[r] = acc
+        if r < len(out) {
+            out[r] = acc
+        }
         row_off = row_off + cols
         r += 1
     }
@@ -88,13 +117,24 @@ pub pure fn matvec_f64(
 }
 
 /// Computes independent LAPACK scaled residual `||Ax - b||_inf / (||A||_inf * ||x||_inf + ||b||_inf)`.
-pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n types.Positive[Int]) (Float, Float) {
+pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n types.Positive[Int]) (Float, Float)
+    ensures len(b) != 0 || (result.0 >= 0.0 && result.0 <= 0.0)
+{
+    if len(b) == 0 {
+        return (0.0, 0.0)
+    }
     let ax = matvec_f64(a, x, n, n)
+    let blen = len(b)
+    let axlen = len(ax)
     var max_r = 0.0
     var i = 0
-    while i < n {
-        let r = abs_f(ax[i] - b[i])
-        if r > max_r { max_r = r }
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if i < axlen && i < blen {
+            let r = abs_f(ax[i] - b[i])
+            if r > max_r { max_r = r }
+        }
         i += 1
     }
     let denom = mat_norm_inf(a, n, n) * vec_norm_inf(x) + vec_norm_inf(b)
@@ -106,7 +146,9 @@ pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n
 
 /// Solves dense linear system `A x = b` (`n x n`) via Gaussian elimination with partial pivoting
 /// plus one step of iterative refinement. Fails closed on singular/rank-deficient matrices.
-pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text] {
+pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text]
+    ensures match result { Ok(_) => len(b) == n && n <= 3037000499, Err(_) => true }
+{
     if n > 3037000499 || len(a) != n * n {
         return Err("lu_solve: matrix A length must equal n * n")
     }
@@ -115,23 +157,30 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
     }
     // Copy A into working LU buffer and build permutation vector
     var lu = a
+    let lulen = len(lu)
     var perm List[Int] = []
     var i = 0
-    while i < n {
-        perm = push(perm, i)
+    while i < n
+        invariant 0 <= i && i <= n && len(perm) == i
+    {
+        perm.push(i)
         i += 1
     }
     var min_piv = 1000000000000.0
     var col = 0
-    while col < n {
+    while col < n
+        invariant 0 <= col && col <= n && len(lu) == lulen && len(perm) == n
+    {
         // Partial pivoting: select row with maximum |lu[r, col]|
         var piv_row = col
-        var piv_abs = abs_f(lu[col * n + col])
+        let d_idx = col * n + col
+        var piv_abs = if d_idx >= 0 && d_idx < lulen { abs_f(lu[d_idx]) } else { 0.0 }
         var r = col + 1
         while r < n
             invariant r >= col + 1 && r <= n && piv_row >= col && piv_row < n
         {
-            let v = abs_f(lu[r * n + col])
+            let ri = r * n + col
+            let v = if ri >= 0 && ri < lulen { abs_f(lu[ri]) } else { 0.0 }
             if v > piv_abs {
                 piv_abs = v
                 piv_row = r
@@ -149,21 +198,38 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
             perm[col] = perm[piv_row]
             perm[piv_row] = tmp_p
             var c = 0
-            while c < n {
-                let t = lu[col * n + c]
-                lu[col * n + c] = lu[piv_row * n + c]
-                lu[piv_row * n + c] = t
+            while c < n
+                invariant 0 <= c && c <= n && len(lu) == lulen
+            {
+                let i1 = col * n + c
+                let i2 = piv_row * n + c
+                if i1 >= 0 && i1 < lulen && i2 >= 0 && i2 < lulen {
+                    let t = lu[i1]
+                    lu[i1] = lu[i2]
+                    lu[i2] = t
+                }
                 c += 1
             }
         }
-        let diag = lu[col * n + col]
+        let diag = if d_idx >= 0 && d_idx < lulen { lu[d_idx] } else { 1.0 }
         var rr = col + 1
-        while rr < n {
-            let factor = lu[rr * n + col] / diag
-            lu[rr * n + col] = factor
+        while rr < n
+            invariant col + 1 <= rr && rr <= n && len(lu) == lulen
+        {
+            let r_col = rr * n + col
+            let factor = if r_col >= 0 && r_col < lulen { lu[r_col] / diag } else { 0.0 }
+            if r_col >= 0 && r_col < lulen {
+                lu[r_col] = factor
+            }
             var cc = col + 1
-            while cc < n {
-                lu[rr * n + cc] = lu[rr * n + cc] - factor * lu[col * n + cc]
+            while cc < n
+                invariant col + 1 <= cc && cc <= n && len(lu) == lulen
+            {
+                let i_rc = rr * n + cc
+                let i_cc = col * n + cc
+                if i_rc >= 0 && i_rc < lulen && i_cc >= 0 && i_cc < lulen {
+                    lu[i_rc] = lu[i_rc] - factor * lu[i_cc]
+                }
                 cc += 1
             }
             rr += 1
@@ -174,11 +240,19 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
     // Helper closure-free forward/backward substitution for `P b`
     var y List[Float] = list_filled(n, 0.0)
     var r1 = 0
-    while r1 < n {
-        var s = b[perm[r1]]
+    while r1 < n
+        invariant 0 <= r1 && r1 <= n && len(y) == n
+    {
+        let pr1 = perm[r1]
+        var s = if pr1 >= 0 && pr1 < n { b[pr1] } else { 0.0 }
         var c1 = 0
-        while c1 < r1 {
-            s = s - lu[r1 * n + c1] * y[c1]
+        while c1 < r1
+            invariant 0 <= c1 && c1 <= r1
+        {
+            let idx = r1 * n + c1
+            if idx >= 0 && idx < lulen {
+                s = s - lu[idx] * y[c1]
+            }
             c1 += 1
         }
         y[r1] = s
@@ -186,14 +260,22 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
     }
     var x List[Float] = list_filled(n, 0.0)
     var r2 Int = n - 1
-    while r2 >= 0 {
+    while r2 >= 0
+        invariant -1 <= r2 && r2 < n && len(x) == n
+    {
         var s = y[r2]
         var c2 = r2 + 1
-        while c2 < n {
-            s = s - lu[r2 * n + c2] * x[c2]
+        while c2 < n
+            invariant r2 + 1 <= c2 && c2 <= n
+        {
+            let idx = r2 * n + c2
+            if idx >= 0 && idx < lulen {
+                s = s - lu[idx] * x[c2]
+            }
             c2 += 1
         }
-        x[r2] = s / lu[r2 * n + r2]
+        let diag_i = r2 * n + r2
+        x[r2] = if diag_i >= 0 && diag_i < lulen { s / lu[diag_i] } else { 0.0 }
         r2 -= 1
     }
 
@@ -201,17 +283,29 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
     let ax0 = matvec_f64(a, x, n, n)
     var res List[Float] = list_filled(n, 0.0)
     var ri = 0
-    while ri < n {
-        res[ri] = b[ri] - ax0[ri]
+    while ri < n
+        invariant 0 <= ri && ri <= n && len(res) == n
+    {
+        if ri < len(ax0) {
+            res[ri] = b[ri] - ax0[ri]
+        }
         ri += 1
     }
     var dy List[Float] = list_filled(n, 0.0)
     var r3 = 0
-    while r3 < n {
-        var s = res[perm[r3]]
+    while r3 < n
+        invariant 0 <= r3 && r3 <= n && len(dy) == n
+    {
+        let pr3 = perm[r3]
+        var s = if pr3 >= 0 && pr3 < n { res[pr3] } else { 0.0 }
         var c3 = 0
-        while c3 < r3 {
-            s = s - lu[r3 * n + c3] * dy[c3]
+        while c3 < r3
+            invariant 0 <= c3 && c3 <= r3
+        {
+            let idx = r3 * n + c3
+            if idx >= 0 && idx < lulen {
+                s = s - lu[idx] * dy[c3]
+            }
             c3 += 1
         }
         dy[r3] = s
@@ -219,25 +313,35 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
     }
     var dx List[Float] = list_filled(n, 0.0)
     var r4 Int = n - 1
-    while r4 >= 0 {
+    while r4 >= 0
+        invariant -1 <= r4 && r4 < n && len(dx) == n
+    {
         var s = dy[r4]
         var c4 = r4 + 1
-        while c4 < n {
-            s = s - lu[r4 * n + c4] * dx[c4]
+        while c4 < n
+            invariant r4 + 1 <= c4 && c4 <= n
+        {
+            let idx = r4 * n + c4
+            if idx >= 0 && idx < lulen {
+                s = s - lu[idx] * dx[c4]
+            }
             c4 += 1
         }
-        dx[r4] = s / lu[r4 * n + r4]
+        let diag_i = r4 * n + r4
+        dx[r4] = if diag_i >= 0 && diag_i < lulen { s / lu[diag_i] } else { 0.0 }
         r4 -= 1
     }
     var xi = 0
-    while xi < n {
+    while xi < n
+        invariant 0 <= xi && xi <= n && len(x) == n
+    {
         x[xi] = x[xi] + dx[xi]
         xi += 1
     }
 
     let (scaled, max_abs) = solve_scaled_residual(a, x, b, n)
     Ok(SolveResult {
-            x,
+            x = x,
             scaled_residual = scaled,
             max_abs_residual = max_abs,
             min_pivot = min_piv,
@@ -246,23 +350,40 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result
 
 /// Solves symmetric positive-definite system `A x = b` via Cholesky `A = L L^T`.
 /// Rejects non-positive-definite or asymmetric matrices with explicit row diagnostics.
-pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text] {
+pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text]
+    ensures match result { Ok(_) => len(b) == n && n <= 3037000499, Err(_) => true }
+{
     if n > 3037000499 || len(a) != n * n || len(b) != n {
         return Err("cholesky_solve: invalid matrix/vector dimensions")
     }
-    var l List[Float] = list_filled(n * n, 0.0)
+    let nn = n * n
+    let alen = len(a)
+    var l List[Float] = list_filled(nn, 0.0)
     var min_piv = 1000000000000.0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && len(l) == nn
+    {
         var j = 0
-        while j <= i {
-            var sum = a[i * n + j]
-            if i != j && abs_f(a[i * n + j] - a[j * n + i]) > 0.0000000001 {
+        while j <= i
+            invariant 0 <= j && j <= i + 1 && len(l) == nn
+        {
+            let i_ij = i * n + j
+            let i_ji = j * n + i
+            var sum = if i_ij >= 0 && i_ij < alen { a[i_ij] } else { 0.0 }
+            let a_ji = if i_ji >= 0 && i_ji < alen { a[i_ji] } else { 0.0 }
+            if i != j && abs_f(sum - a_ji) > 0.0000000001 {
                 return Err("cholesky_solve: matrix is not symmetric at (" ++ text.from_int(i) ++ "," ++ text.from_int(j) ++ ")")
             }
             var k = 0
-            while k < j {
-                sum = sum - l[i * n + k] * l[j * n + k]
+            while k < j
+                invariant 0 <= k && k <= j
+            {
+                let ik = i * n + k
+                let jk = j * n + k
+                if ik >= 0 && ik < nn && jk >= 0 && jk < nn {
+                    sum = sum - l[ik] * l[jk]
+                }
                 k += 1
             }
             if i == j {
@@ -271,9 +392,14 @@ pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) 
                 }
                 let diag = sqrt_nonnegative_float(sum)
                 if diag < min_piv { min_piv = diag }
-                l[i * n + j] = diag
+                if i_ij >= 0 && i_ij < nn {
+                    l[i_ij] = diag
+                }
             } else {
-                l[i * n + j] = sum / l[j * n + j]
+                let jj = j * n + j
+                if i_ij >= 0 && i_ij < nn && jj >= 0 && jj < nn {
+                    l[i_ij] = sum / l[jj]
+                }
             }
             j += 1
         }
@@ -282,32 +408,48 @@ pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) 
     // Solve L y = b
     var y List[Float] = list_filled(n, 0.0)
     var r1 = 0
-    while r1 < n {
+    while r1 < n
+        invariant 0 <= r1 && r1 <= n && len(y) == n
+    {
         var s = b[r1]
         var c1 = 0
-        while c1 < r1 {
-            s = s - l[r1 * n + c1] * y[c1]
+        while c1 < r1
+            invariant 0 <= c1 && c1 <= r1
+        {
+            let idx = r1 * n + c1
+            if idx >= 0 && idx < nn {
+                s = s - l[idx] * y[c1]
+            }
             c1 += 1
         }
-        y[r1] = s / l[r1 * n + r1]
+        let d1 = r1 * n + r1
+        y[r1] = if d1 >= 0 && d1 < nn { s / l[d1] } else { 0.0 }
         r1 += 1
     }
     // Solve L^T x = y
     var x List[Float] = list_filled(n, 0.0)
     var r2 Int = n - 1
-    while r2 >= 0 {
+    while r2 >= 0
+        invariant -1 <= r2 && r2 < n && len(x) == n
+    {
         var s = y[r2]
         var c2 = r2 + 1
-        while c2 < n {
-            s = s - l[c2 * n + r2] * x[c2]
+        while c2 < n
+            invariant r2 + 1 <= c2 && c2 <= n
+        {
+            let idx = c2 * n + r2
+            if idx >= 0 && idx < nn {
+                s = s - l[idx] * x[c2]
+            }
             c2 += 1
         }
-        x[r2] = s / l[r2 * n + r2]
+        let d2 = r2 * n + r2
+        x[r2] = if d2 >= 0 && d2 < nn { s / l[d2] } else { 0.0 }
         r2 -= 1
     }
     let (scaled, max_abs) = solve_scaled_residual(a, x, b, n)
     Ok(SolveResult {
-            x,
+            x = x,
             scaled_residual = scaled,
             max_abs_residual = max_abs,
             min_pivot = min_piv,

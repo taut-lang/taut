@@ -893,3 +893,170 @@ impl L0Verifier {
         }
     }
 }
+
+/// Resolves `result.<field>` on a returned `ExRecordLit` or `result.<idx>` on a returned `ExTuple`
+/// for IEEE-754 float contract verification.
+pure fn resolve_result_float_subexpr(
+    arena syntax.AstArena,
+    arg_eid syntax.ExprId,
+    ret_eid syntax.ExprId
+) Option[syntax.ExprId] {
+    let ae = match arena_get_expr(arena, arg_eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if !ae.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx)
+        || !expr_is_ident_named(arena, ae.lhs, "result") {
+        return None
+    }
+    let re = match arena_get_expr(arena, ret_eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if re.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+        var i = 0
+        while i < len(re.arg_names) && i < len(re.args) {
+            if re.arg_names[i] == ae.text {
+                return Some(re.args[i])
+            }
+            i = v_inc(i)
+        }
+        return None
+    }
+    if re.kind.tag() == syntax.ExprKind.ExTuple.tag() {
+        match parse_int_lit(ae.text) {
+            Some(ti) => {
+                if ti >= 0 && ti < len(re.args) {
+                    return Some(re.args[ti])
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Maps a record `where` length target (`owner`, `self.owner`) to its prefixed field path.
+pure fn map_where_len_target(raw_arr Text, prefix Text, rec_fields List[Text]) Text {
+    if raw_arr == "self" {
+        return prefix
+    }
+    if raw_arr.starts_with("self.") {
+        return prefix ++ text_tail_from(raw_arr, 4)
+    }
+    if list_has_text(rec_fields, key_root_ident(raw_arr)) {
+        return prefix ++ "." ++ raw_arr
+    }
+    ""
+}
+
+/// Converts a linear record `where` sub-expression over fields and `len(field)` into a prefixed `LinExpr`.
+pure fn where_expr_to_prefixed_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    rec_fields List[Text],
+    depth Int
+) Option[LinExpr] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        match parse_int_lit(en.text) {
+            Some(v) => { return Some(LinExpr.constant(v)) }
+            None => { return None }
+        }
+    }
+    match extract_len_target_name(arena, eid) {
+        Some(raw_arr) => {
+            let mapped = map_where_len_target(raw_arr, prefix, rec_fields)
+            if !mapped.is_empty() {
+                return Some(LinExpr.var_term("#len:" ++ mapped))
+            }
+            return None
+        }
+        None => {}
+    }
+    match resolve_where_field_key(arena, eid, prefix, rec_fields) {
+        Some(fkey) => { return Some(LinExpr.var_term(fkey)) }
+        None => {}
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let l_opt = where_expr_to_prefixed_lin(arena, en.lhs, prefix, rec_fields, v_inc(depth))
+        let r_opt = where_expr_to_prefixed_lin(arena, en.rhs, prefix, rec_fields, v_inc(depth))
+        match l_opt {
+            Some(ll) => match r_opt {
+                Some(rl) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                        return ll.add(rl)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                        return ll.sub(rl)
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Seeds linear/container-length inequalities from record `where` clauses (e.g. `off <= len(data)`,
+/// `start + count <= len(owner)`, `len <= len(data) - off`) into `env`.
+pure fn refine_record_where_linear_len(
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    op_tag UInt8,
+    prefix Text,
+    rec_fields List[Text],
+    inout env L0Env
+) {
+    let is_le = op_tag == syntax.BinOpKind.BinLe.tag()
+    let is_lt = op_tag == syntax.BinOpKind.BinLt.tag()
+    let is_ge = op_tag == syntax.BinOpKind.BinGe.tag()
+    let is_gt = op_tag == syntax.BinOpKind.BinGt.tag()
+    if !is_le && !is_lt && !is_ge && !is_gt {
+        return
+    }
+    match resolve_where_field_key(arena, lhs, prefix, rec_fields) {
+        Some(fkey) => match extract_len_target_name(arena, rhs) {
+            Some(raw_arr) => {
+                let mapped = map_where_len_target(raw_arr, prefix, rec_fields)
+                if !mapped.is_empty() {
+                    if is_lt { env.add_lt_len(fkey, mapped) }
+                    else if is_le { env.add_le_len(fkey, mapped) }
+                }
+            }
+            None => {}
+        }
+        None => {}
+    }
+    match where_expr_to_prefixed_lin(arena, lhs, prefix, rec_fields, 0) {
+        Some(ll) => match where_expr_to_prefixed_lin(arena, rhs, prefix, rec_fields, 0) {
+            Some(rl) => {
+                let d_opt = if is_le || is_lt { ll.sub(rl) } else { rl.sub(ll) }
+                match d_opt {
+                    Some(d) => {
+                        if is_lt || is_gt {
+                            match d.add(LinExpr.constant(1)) {
+                                Some(ds) => { env.add_lin_le_fact(ds) }
+                                None => {}
+                            }
+                        } else {
+                            env.add_lin_le_fact(d)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        None => {}
+    }
+}

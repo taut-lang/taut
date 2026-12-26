@@ -393,6 +393,23 @@ impl Resolver {
                         if d.target_name == "Pod" || d.target_name.ends_with(".Pod") {
                             self.check_pod_impl_d80(d)
                         }
+                        let impl_mark = len(self.syms.entries)
+                        let impl_sc = self.syms.enter_scope()
+                        var tpi = 0
+                        while tpi < len(d.type_params) {
+                            let tp_nm = d.type_params[tpi]
+                            if !tp_nm.is_empty() {
+                                discard self.syms.insert(
+                                    impl_sc,
+                                    SymKind.SymParam,
+                                    tp_nm,
+                                    self.types.ty_unknown(),
+                                    false,
+                                    false
+                                )
+                            }
+                            tpi = v_inc(tpi)
+                        }
                         var mi = 0
                         while mi < len(d.methods) {
                             match arena_get_decl(arena, d.methods[mi]) {
@@ -405,6 +422,7 @@ impl Resolver {
                             }
                             mi = v_inc(mi)
                         }
+                        self.syms.truncate_to(impl_mark)
                     }
                 }
                 None => {}
@@ -734,6 +752,14 @@ impl Resolver {
     pure fn check_fn_body(inout self, arena syntax.AstArena, owner Text, d syntax.DeclNode) {
         let mark = len(self.syms.entries)
         let sc = self.syms.enter_scope()
+        var tpi = 0
+        while tpi < len(d.type_params) {
+            let tp_nm = d.type_params[tpi]
+            if !tp_nm.is_empty() {
+                discard self.syms.insert(sc, SymKind.SymParam, tp_nm, self.types.ty_unknown(), false, false)
+            }
+            tpi = v_inc(tpi)
+        }
         self.check_fn_param_defaults_scope(arena, owner, d, sc)
         if len(d.body) == 0 {
             self.syms.truncate_to(mark)

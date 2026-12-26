@@ -786,10 +786,12 @@ impl L0Verifier {
                             if !fb.is_top() && !fb.empty {
                                 env.set(fk, fb)
                             }
-                            if p.is_inout && fty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) {
+                            if fty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) {
                                 env.set_len(fk, Interval.alloc_len())
-                                env.add_eq_len("#old_len:" ++ fk, fk)
-                                env.add_le_len("#old_len:" ++ fk, fk)
+                                if p.is_inout {
+                                    env.add_eq_len("#old_len:" ++ fk, fk)
+                                    env.add_le_len("#old_len:" ++ fk, fk)
+                                }
                             }
                             rfi = v_inc(rfi)
                         }
@@ -1088,7 +1090,7 @@ impl L0Verifier {
         }
         let tn = arena.types[idx]
         if tn.kind.match(syntax.TypeKind.TyNamed | syntax.TypeKind.TyDyn) {
-            return tn.name
+            return strip_mod_qual_name(tn.name)
         }
         ""
     }

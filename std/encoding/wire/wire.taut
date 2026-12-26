@@ -55,7 +55,9 @@ pub record WireSerializer {
 }
 
 impl WireSerializer {
-    pub pure fn new() WireSerializer {
+    pub pure fn new() WireSerializer
+        ensures len(result.rec_count_offs) == 0 && len(result.rec_field_cnts) == 0
+    {
         WireSerializer {
             buf = bytes_new(64),
             rec_count_offs = [],
@@ -69,45 +71,69 @@ impl WireSerializer {
 }
 
 impl serde.Serializer for WireSerializer {
-    pub pure fn emit_null(inout self) {
+    pub pure fn emit_null(inout self)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_NULL)
     }
 
-    pub pure fn emit_bool(inout self, v Bool) {
+    pub pure fn emit_bool(inout self, v Bool)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_BOOL)
         self.buf = bytes_push(self.buf, if v { 1 } else { 0 })
     }
 
-    pub pure fn emit_int(inout self, v Int) {
+    pub pure fn emit_int(inout self, v Int)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_INT)
         push_u64_le(self.buf, v)
     }
 
-    pub pure fn emit_float(inout self, v Float) {
+    pub pure fn emit_float(inout self, v Float)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_FLOAT)
         push_u64_le(self.buf, f64_to_bits(v))
     }
 
-    pub pure fn emit_text(inout self, v Text) {
+    pub pure fn emit_text(inout self, v Text)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_TEXT)
         push_str_bytes(self.buf, v)
     }
 
-    pub pure fn emit_bytes(inout self, v Bytes) {
+    pub pure fn emit_bytes(inout self, v Bytes)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_BYTES)
         push_u32_le(self.buf, v.len())
         self.buf = bytes_append(self.buf, v)
     }
 
-    pub pure fn begin_record(inout self, name Text, field_count Int) {
+    pub pure fn begin_record(inout self, name Text, field_count Int)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs)) + 1
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts)) + 1
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_RECORD)
         let off = self.buf.len()
         push_u32_le(self.buf, 0)
-        self.rec_count_offs = push(self.rec_count_offs, off)
-        self.rec_field_cnts = push(self.rec_field_cnts, 0)
+        self.rec_count_offs.push(off)
+        self.rec_field_cnts.push(0)
     }
 
-    pub pure fn record_field(inout self, key Text) {
+    pub pure fn record_field(inout self, key Text)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         let d = len(self.rec_field_cnts)
         if d > 0 {
             let cur = self.rec_field_cnts[d - 1]
@@ -118,7 +144,7 @@ impl serde.Serializer for WireSerializer {
 
     pub pure fn end_record(inout self) {
         let d = len(self.rec_count_offs)
-        if d > 0 {
+        if d > 0 && d <= len(self.rec_field_cnts) {
             let off = self.rec_count_offs[d - 1]
             let cnt = self.rec_field_cnts[d - 1]
             self.buf = bytes_write_u32_le(self.buf, off, cnt)
@@ -127,22 +153,43 @@ impl serde.Serializer for WireSerializer {
         }
     }
 
-    pub pure fn begin_seq(inout self, count Int) {
+    pub pure fn begin_seq(inout self, count Int)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_SEQ)
         push_u32_le(self.buf, count)
     }
 
-    pub pure fn seq_elem(inout self) {}
+    pub pure fn seq_elem(inout self)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
+        return
+    }
 
-    pub pure fn end_seq(inout self) {}
+    pub pure fn end_seq(inout self)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
+        return
+    }
 
-    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool) {
+    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
         self.buf = bytes_push(self.buf, WIRE_TAG_VARIANT)
         push_str_bytes(self.buf, variant)
         self.buf = bytes_push(self.buf, if has_payload { 1 } else { 0 })
     }
 
-    pub pure fn end_variant(inout self, has_payload Bool) {}
+    pub pure fn end_variant(inout self, has_payload Bool)
+        ensures len(self.rec_count_offs) == old(len(self.rec_count_offs))
+        && len(self.rec_field_cnts) == old(len(self.rec_field_cnts))
+    {
+        return
+    }
 }
 
 pub record WireDeserializer {
@@ -156,7 +203,11 @@ pub record WireDeserializer {
 }
 
 impl WireDeserializer {
-    pub pure fn new(raw Bytes) WireDeserializer {
+    pub pure fn new(raw Bytes) WireDeserializer
+        ensures result.pos == 0 && len(result.rem_stack) == 0 && len(result.variant_resume) == 0
+        ensures len(result.variant_payload_end) == 0 && len(result.variant_rem_depths) == 0
+        && len(result.variant_values_state) == 0
+    {
         WireDeserializer {
             raw,
             pos = 0,
@@ -168,17 +219,28 @@ impl WireDeserializer {
         }
     }
 
-    pure fn read_u8(inout self) Result[Int, serde.SerdeError] {
+    pure fn read_u8(inout self) Result[Int, serde.SerdeError]
+        ensures match result {
+        Ok(b) => b >= 0 && b <= 255 && self.pos == old(self.pos) + 1
+            && len(self.variant_resume) == old(len(self.variant_resume))
+        Err(_) => self.pos == old(self.pos) && len(self.variant_resume) == old(len(self.variant_resume))
+    }
+    {
         let rlen = bytes_len(self.raw)
         if self.pos < 0 || self.pos >= rlen {
             return Err(serde.serde_err(self.pos, "unexpected end of wire input"))
         }
-        let b = bytes_get(self.raw, self.pos).as(Int)
+        let b = (bytes_get(self.raw, self.pos).as(Int)) & 255
         self.pos += 1
         Ok(b)
     }
 
-    pure fn read_u32(inout self) Result[Int, serde.SerdeError] {
+    pure fn read_u32(inout self) Result[Int, serde.SerdeError]
+        ensures match result {
+        Ok(_) => self.pos == old(self.pos) + 4 && len(self.variant_resume) == old(len(self.variant_resume))
+        Err(_) => self.pos == old(self.pos) && len(self.variant_resume) == old(len(self.variant_resume))
+    }
+    {
         let rlen = bytes_len(self.raw)
         if self.pos < 0 || self.pos > rlen || rlen - self.pos < 4 {
             return Err(serde.serde_err(self.pos, "unexpected end of wire u32"))
@@ -188,7 +250,12 @@ impl WireDeserializer {
         Ok(v)
     }
 
-    pure fn read_i64(inout self) Result[Int, serde.SerdeError] {
+    pure fn read_i64(inout self) Result[Int, serde.SerdeError]
+        ensures match result {
+        Ok(_) => self.pos == old(self.pos) + 8 && len(self.variant_resume) == old(len(self.variant_resume))
+        Err(_) => self.pos == old(self.pos) && len(self.variant_resume) == old(len(self.variant_resume))
+    }
+    {
         let rlen = bytes_len(self.raw)
         if self.pos < 0 || self.pos > rlen || rlen - self.pos < 8 {
             return Err(serde.serde_err(self.pos, "unexpected end of wire i64"))
@@ -198,7 +265,9 @@ impl WireDeserializer {
         Ok(v)
     }
 
-    pure fn read_str_raw(inout self) Result[Text, serde.SerdeError] {
+    pure fn read_str_raw(inout self) Result[Text, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         let slen = self.read_u32()?
         let rlen = bytes_len(self.raw)
         if self.pos < 0 || self.pos > rlen || slen < 0 || slen > rlen - self.pos {
@@ -210,7 +279,9 @@ impl WireDeserializer {
         Ok(s)
     }
 
-    pure fn pop_rem(inout self) {
+    pure fn pop_rem(inout self)
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if len(self.rem_stack) > 0 {
             discard self.rem_stack.pop()
         }
@@ -268,18 +339,23 @@ impl WireDeserializer {
 }
 
 impl serde.Deserializer for WireDeserializer {
-    pub pure fn is_next_null(inout self) Bool {
+    pub pure fn is_next_null(inout self) Bool
+        ensures !result || self.pos == old(self.pos) + 1
+        ensures result || self.pos == old(self.pos)
+    {
         if self.is_values_blocked() {
             return false
         }
-        if self.pos < self.raw.len() && (bytes_get(self.raw, self.pos).as(Int)) == WIRE_TAG_NULL {
+        if self.pos >= 0 && self.pos < self.raw.len() && (bytes_get(self.raw, self.pos).as(Int)) == WIRE_TAG_NULL {
             self.pos += 1
             return true
         }
         false
     }
 
-    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -291,7 +367,9 @@ impl serde.Deserializer for WireDeserializer {
         Ok(b != 0)
     }
 
-    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -299,10 +377,13 @@ impl serde.Deserializer for WireDeserializer {
         if tag != WIRE_TAG_INT {
             return Err(serde.serde_err(self.pos, "expected wire int"))
         }
-        self.read_i64()
+        let v = self.read_i64()?
+        Ok(v)
     }
 
-    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -318,7 +399,9 @@ impl serde.Deserializer for WireDeserializer {
         Err(serde.serde_err(self.pos, "expected wire float"))
     }
 
-    pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+    pub pure fn expect_text(inout self) Result[Text, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -326,10 +409,13 @@ impl serde.Deserializer for WireDeserializer {
         if tag != WIRE_TAG_TEXT {
             return Err(serde.serde_err(self.pos, "expected wire text"))
         }
-        self.read_str_raw()
+        let s = self.read_str_raw()?
+        Ok(s)
     }
 
-    pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+    pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -350,7 +436,9 @@ impl serde.Deserializer for WireDeserializer {
         Ok(out)
     }
 
-    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         let vst = self.cur_values_state()
         if vst == 1 {
             self.set_values_state(2)
@@ -364,11 +452,13 @@ impl serde.Deserializer for WireDeserializer {
             return Err(serde.serde_err(self.pos, "expected wire record"))
         }
         let cnt = self.read_u32()?
-        self.rem_stack = push(self.rem_stack, cnt)
+        self.rem_stack.push(cnt)
         Ok(cnt)
     }
 
-    pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+    pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         let vst = self.cur_values_state()
         if vst == 2 {
             self.set_values_state(3)
@@ -390,7 +480,9 @@ impl serde.Deserializer for WireDeserializer {
         Ok(Some(self.read_str_raw()?))
     }
 
-    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -417,16 +509,24 @@ impl serde.Deserializer for WireDeserializer {
         }
         if tag == WIRE_TAG_RECORD {
             let cnt = self.read_u32()?
-            for _ in 0..cnt {
+            var ri = 0
+            while ri < cnt
+                invariant 0 <= ri && len(self.variant_resume) == old(len(self.variant_resume))
+            {
                 discard self.read_str_raw()?
                 discard self.skip_value()?
+                ri += 1
             }
             return Ok(true)
         }
         if tag == WIRE_TAG_SEQ {
             let cnt = self.read_u32()?
-            for _ in 0..cnt {
+            var si = 0
+            while si < cnt
+                invariant 0 <= si && len(self.variant_resume) == old(len(self.variant_resume))
+            {
                 discard self.skip_value()?
+                si += 1
             }
             return Ok(true)
         }
@@ -434,14 +534,17 @@ impl serde.Deserializer for WireDeserializer {
             discard self.read_str_raw()?
             let hp = self.read_u8()?
             if hp != 0 {
-                return self.skip_value()
+                discard self.skip_value()?
+                return Ok(true)
             }
             return Ok(true)
         }
         Err(serde.serde_err(self.pos, "unknown wire tag"))
     }
 
-    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         let vst = self.cur_values_state()
         if vst == 3 {
             self.set_values_state(4)
@@ -453,11 +556,13 @@ impl serde.Deserializer for WireDeserializer {
             return Err(serde.serde_err(self.pos, "expected wire seq"))
         }
         let cnt = self.read_u32()?
-        self.rem_stack = push(self.rem_stack, cnt)
+        self.rem_stack.push(cnt)
         Ok(cnt)
     }
 
-    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError]
+        ensures len(self.variant_resume) == old(len(self.variant_resume))
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -474,7 +579,12 @@ impl serde.Deserializer for WireDeserializer {
         Ok(true)
     }
 
-    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
+        ensures match result {
+        Ok(_) => len(self.variant_resume) == old(len(self.variant_resume)) + 1
+        Err(_) => true
+    }
+    {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
@@ -486,17 +596,17 @@ impl serde.Deserializer for WireDeserializer {
                 let pstart = self.pos
                 discard self.skip_value()?
                 let pend = self.pos
-                self.variant_resume = push(self.variant_resume, pend)
-                self.variant_payload_end = push(self.variant_payload_end, pend)
-                self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
-                self.variant_values_state = push(self.variant_values_state, 0)
+                self.variant_resume.push(pend)
+                self.variant_payload_end.push(pend)
+                self.variant_rem_depths.push(len(self.rem_stack))
+                self.variant_values_state.push(0)
                 self.pos = pstart
                 return Ok((vname, true))
             }
-            self.variant_resume = push(self.variant_resume, -1)
-            self.variant_payload_end = push(self.variant_payload_end, -1)
-            self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
-            self.variant_values_state = push(self.variant_values_state, 0)
+            self.variant_resume.push(-1)
+            self.variant_payload_end.push(-1)
+            self.variant_rem_depths.push(len(self.rem_stack))
+            self.variant_values_state.push(0)
             return Ok((vname, false))
         }
         if tag == WIRE_TAG_RECORD {
@@ -510,7 +620,9 @@ impl serde.Deserializer for WireDeserializer {
             var payload_end = -1
             var is_values = false
             var fi = 0
-            while fi < cnt {
+            while fi < cnt
+                invariant 0 <= fi && len(self.variant_resume) == old(len(self.variant_resume))
+            {
                 let fk = self.read_str_raw()?
                 if fk == tag_key {
                     if has_tag {
@@ -541,23 +653,25 @@ impl serde.Deserializer for WireDeserializer {
                 return Err(serde.serde_err(self.pos, "missing tag field in wire enum"))
             }
             if payload_start < 0 {
-                self.variant_resume = push(self.variant_resume, -1)
-                self.variant_payload_end = push(self.variant_payload_end, -1)
-                self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
-                self.variant_values_state = push(self.variant_values_state, 0)
+                self.variant_resume.push(-1)
+                self.variant_payload_end.push(-1)
+                self.variant_rem_depths.push(len(self.rem_stack))
+                self.variant_values_state.push(0)
                 return Ok((vname, false))
             }
-            self.variant_resume = push(self.variant_resume, self.pos)
-            self.variant_payload_end = push(self.variant_payload_end, payload_end)
-            self.variant_rem_depths = push(self.variant_rem_depths, len(self.rem_stack))
-            self.variant_values_state = push(self.variant_values_state, if is_values { 1 } else { 0 })
+            self.variant_resume.push(self.pos)
+            self.variant_payload_end.push(payload_end)
+            self.variant_rem_depths.push(len(self.rem_stack))
+            self.variant_values_state.push(if is_values { 1 } else { 0 })
             self.pos = payload_start
             return Ok((vname, true))
         }
         Err(serde.serde_err(self.pos, "expected wire variant"))
     }
 
-    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
+    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError]
+        ensures len(self.rem_stack) == old(len(self.rem_stack))
+    {
         let resume = self.pop_resume()
         let payload_end = self.pop_payload_end()
         let expected_rem_depth = self.pop_rem_depth()

@@ -61,7 +61,12 @@ pub pure fn h2_encode_frame(
 }
 
 /// Decodes one RFC 9113 HTTP/2 frame starting at `offset` in `buf`.
-pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative[Int]) Result[H2Frame, Text] {
+pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative[Int]) Result[H2Frame, Text]
+    ensures match result {
+    Ok(f) => f.frame_type >= 0 && f.frame_type <= 255 && f.flags >= 0 && f.flags <= 255 && f.consumed >= 9
+    Err(_) => true
+}
+{
     let n = buf.len()
     if offset > n || n - offset < 9 {
         return Err("http2: incomplete 9-byte frame header")
@@ -78,9 +83,9 @@ pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative[Int]) Result[H2F
     Ok(H2Frame {
             frame_type = ftype,
             flags,
-            stream_id = types.clamp_non_neg(sid),
+            stream_id = if sid >= 0 { sid } else { 0 },
             payload,
-            consumed = types.clamp_non_neg(9 + plen),
+            consumed = 9 + plen,
     })
 }
 
@@ -169,7 +174,9 @@ pub pure fn hpack_table_new(max_bytes types.NonNegative[Int]) HpackTable {
 }
 
 /// Evicts oldest entries (tail) until `current_bytes <= new_max`, then inserts `h` at index 0 (if it fits).
-pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable {
+pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable
+    ensures result.current_bytes >= 0 && result.current_bytes <= tbl.max_bytes && result.max_bytes == tbl.max_bytes
+{
     let esz = hpack_entry_size(h)
     if esz > tbl.max_bytes {
         return HpackTable { entries = [], current_bytes = 0, max_bytes = tbl.max_bytes }
@@ -179,7 +186,7 @@ pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable {
     var used = esz
     var i = 0
     while i < len(tbl.entries)
-        invariant used >= 0 && used <= tbl.max_bytes
+        invariant 0 <= i && i <= len(tbl.entries) && used >= 0 && used <= tbl.max_bytes
     {
         let cur = tbl.entries[i]
         let csz = hpack_entry_size(cur)
@@ -191,7 +198,7 @@ pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable {
         }
         i += 1
     }
-    HpackTable { entries = kept, current_bytes = types.clamp_non_neg(used), max_bytes = tbl.max_bytes }
+    HpackTable { entries = kept, current_bytes = used, max_bytes = tbl.max_bytes }
 }
 
 /// RFC 7541 Appendix A Static Table (61 standard entries).
@@ -228,7 +235,9 @@ pub pure fn hpack_static_lookup(idx types.Positive[Int]) Option[H2Header] {
     }
 }
 
-pub pure fn hpack_static_find_exact(name Text, value Text) Int {
+pub pure fn hpack_static_find_exact(name Text, value Text) Int
+    ensures result >= 0 && result <= 14
+{
     if name == ":method" && value == "GET" { return 2 }
     if name == ":method" && value == "POST" { return 3 }
     if name == ":path" && value == "/" { return 4 }
@@ -288,7 +297,12 @@ pub pure fn hpack_read_int(
     buf Bytes,
     off types.NonNegative[Int],
     prefix_bits Int where self >= 4 && self <= 8
-) Result[HpackIntDecoded, Text] {
+) Result[HpackIntDecoded, Text]
+    ensures match result {
+    Ok(d) => d.value >= 0 && d.next > off && d.next <= buf.len()
+    Err(_) => true
+}
+{
     let n = buf.len()
     if off >= n {
         return Err("hpack: unexpected EOF reading integer")
@@ -296,13 +310,13 @@ pub pure fn hpack_read_int(
     let max_prefix = (1 << prefix_bits) - 1
     let first = (bytes_get(buf, off).as(Int)) & max_prefix
     if first < max_prefix {
-        return Ok(HpackIntDecoded { value = types.clamp_non_neg(first), next = off + 1 })
+        return Ok(HpackIntDecoded { value = if first >= 0 { first } else { 0 }, next = off + 1 })
     }
     var val = max_prefix
     var shift = 0
     var pos = off + 1
     while pos < n && shift <= 28
-        invariant val >= 0 && shift >= 0 && pos >= 0 && pos <= n
+        invariant val >= 0 && shift >= 0 && pos > off && pos <= n
     {
         let b = bytes_get(buf, pos).as(Int)
         let term = (b & 127) << shift
@@ -312,7 +326,7 @@ pub pure fn hpack_read_int(
         val = val + term
         pos += 1
         if (b & 128) == 0 {
-            return Ok(HpackIntDecoded { value = types.clamp_non_neg(val), next = types.clamp_non_neg(pos) })
+            return Ok(HpackIntDecoded { value = val, next = pos })
         }
         shift += 7
     }
@@ -320,7 +334,8 @@ pub pure fn hpack_read_int(
 }
 
 pub pure fn hpack_push_str(buf Bytes, s Text) Bytes {
-    let out = hpack_push_int(buf, types.clamp_non_neg(len(s)), 7, 0)
+    let sl = len(s)
+    let out = hpack_push_int(buf, if sl >= 0 { sl } else { 0 }, 7, 0)
     bytes_push_text(out, s)
 }
 
@@ -329,7 +344,12 @@ pub record HpackStrDecoded {
     pub next types.NonNegative[Int]
 }
 
-pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackStrDecoded, Text] {
+pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackStrDecoded, Text]
+    ensures match result {
+    Ok(d) => d.next > off && d.next <= buf.len()
+    Err(_) => true
+}
+{
     let n = buf.len()
     if off >= n {
         return Err("hpack: unexpected EOF reading string")
@@ -343,12 +363,12 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackSt
         Ok(ld) => {
             let start = ld.next
             let slen = ld.value
-            if start > n || slen > n - start {
+            if start <= off || start > n || slen > n - start {
                 return Err("hpack: truncated string payload")
             }
             Ok(HpackStrDecoded {
                     text = bytes_slice_to_text(buf, start, start + slen),
-                    next = types.clamp_non_neg(start + slen),
+                    next = start + slen,
             })
         }
     }
@@ -364,16 +384,20 @@ pub pure fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEn
     var cur_tbl = tbl
     var out = bytes_new(64)
     var i = 0
-    while i < len(headers) {
+    while i < len(headers)
+        invariant 0 <= i && i <= len(headers)
+    {
         let h = headers[i]
         let s_idx = hpack_static_find_exact(h.name, h.value)
         if s_idx > 0 {
-            out = hpack_push_int(out, types.clamp_non_neg(s_idx), 7, 128)
+            out = hpack_push_int(out, s_idx, 7, 128)
         } else {
             // Check dynamic table for exact match
             var d_match = 0
             var d = 0
-            while d < len(cur_tbl.entries) {
+            while d < len(cur_tbl.entries)
+                invariant 0 <= d && d <= len(cur_tbl.entries) && d_match >= 0
+            {
                 let ent = cur_tbl.entries[d]
                 if ent.name == h.name && ent.value == h.value {
                     if d <= 9223372036854775807 - 62 {
@@ -384,7 +408,7 @@ pub pure fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEn
                 d += 1
             }
             if d_match > 0 {
-                out = hpack_push_int(out, types.clamp_non_neg(d_match), 7, 128)
+                out = hpack_push_int(out, d_match, 7, 128)
             } else {
                 // Literal Header Field with Incremental Indexing — New Name (0x40)
                 out = bytes_push(out, 64)
@@ -404,12 +428,19 @@ pub record HpackDecodeResult {
 }
 
 /// Decodes an RFC 7541 HPACK header block, updating the receiver dynamic table in lockstep.
-pub pure fn hpack_decode_headers(tbl HpackTable, block Bytes) Result[HpackDecodeResult, Text] {
+pub pure fn hpack_decode_headers(tbl HpackTable, block Bytes) Result[HpackDecodeResult, Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => len(block) > 0
+}
+{
     var cur_tbl = tbl
     var headers List[H2Header] = []
     let n = block.len()
     var pos types.NonNegative[Int] = 0
-    while pos < n {
+    while pos < n
+        invariant pos >= 0
+    {
         let b = bytes_get(block, pos).as(Int)
         if (b & 128) != 0 {
             // Indexed Header Field (RFC 7541 §6.1)
@@ -542,10 +573,14 @@ pub pure fn h2_conn_new() H2Connection {
     }
 }
 
-pub pure fn h2_count_active_streams(streams List[H2Stream]) types.NonNegative[Int] {
+pub pure fn h2_count_active_streams(streams List[H2Stream]) types.NonNegative[Int]
+    ensures result >= 0 && result <= len(streams)
+{
     var active types.NonNegative[Int] = 0
     var i = 0
-    while i < len(streams) {
+    while i < len(streams)
+        invariant 0 <= i && i <= len(streams) && active >= 0 && active <= i
+    {
         let is_open = match streams[i].state {
             StreamOpen => true
             StreamHalfClosedRemote => true
@@ -578,7 +613,12 @@ pub record H2StepResult {
 
 /// Processes a single incoming RFC 9113 HTTP/2 frame on `conn`, enforcing stream states,
 /// HPACK dynamic table updates, flow-control windows, SETTINGS ACK, PING ACK, and GOAWAY.
-pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2StepResult, Text] {
+pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2StepResult, Text]
+    ensures match result {
+    Ok(r) => r.completed_sid == 0 || r.completed_sid == frame.stream_id
+    Err(_) => true
+}
+{
     if frame.frame_type == H2_FRAME_SETTINGS {
         if frame.stream_id != 0 {
             return Err("http2: SETTINGS frame must use stream 0")
@@ -655,7 +695,9 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         }
         var updated List[H2Stream] = []
         var i = 0
-        while i < len(conn.streams) {
+        while i < len(conn.streams)
+            invariant 0 <= i && i <= len(conn.streams)
+        {
             let st = conn.streams[i]
             if st.id == frame.stream_id {
                 if st.send_window > H2_MAX_WINDOW_SIZE - inc {
@@ -716,7 +758,9 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         var found = false
         var updated List[H2Stream] = []
         var i = 0
-        while i < len(conn.streams) {
+        while i < len(conn.streams)
+            invariant 0 <= i && i <= len(conn.streams)
+        {
             let st = conn.streams[i]
             if st.id == frame.stream_id {
                 found = true
@@ -754,7 +798,9 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
     if frame.frame_type == H2_FRAME_RST_STREAM {
         var updated List[H2Stream] = []
         var i = 0
-        while i < len(conn.streams) {
+        while i < len(conn.streams)
+            invariant 0 <= i && i <= len(conn.streams)
+        {
             let st = conn.streams[i]
             if st.id == frame.stream_id {
                 updated = push(updated, H2Stream { ..st, state = StreamClosed })
@@ -777,7 +823,12 @@ pub pure fn h2_conn_encode_response(
     stream_id types.Positive[Int],
     headers List[H2Header],
     body Bytes,
-) Result[H2StepResult, Text] {
+) Result[H2StepResult, Text]
+    ensures match result {
+    Ok(r) => r.completed_sid == stream_id && body.len() <= conn.conn_send_window
+    Err(_) => true
+}
+{
     let blen = body.len()
     if blen > conn.conn_send_window {
         return Err("http2: response exceeds connection send window")
@@ -792,7 +843,9 @@ pub pure fn h2_conn_encode_response(
     }
     var updated List[H2Stream] = []
     var i = 0
-    while i < len(conn.streams) {
+    while i < len(conn.streams)
+        invariant 0 <= i && i <= len(conn.streams)
+    {
         let st = conn.streams[i]
         if st.id == stream_id {
             if blen > st.send_window {

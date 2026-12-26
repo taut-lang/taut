@@ -7,10 +7,17 @@
 import std.core as types
 import std.core as ops
 
-pub pure fn is_sorted[T ops.Ord](xs List[T]) Bool {
+pub pure fn is_sorted[T ops.Ord](xs List[T]) Bool
+    ensures len(xs) > 1 || result
+{
     let n = len(xs)
+    if n <= 1 {
+        return true
+    }
     var i = 1
-    while i < n {
+    while i < n
+        invariant 1 <= i && i <= n
+    {
         if xs[i - 1].cmp(xs[i]) > 0 {
             return false
         }
@@ -19,10 +26,17 @@ pub pure fn is_sorted[T ops.Ord](xs List[T]) Bool {
     true
 }
 
-pub pure fn is_sorted_by[T](xs List[T], cmp fn(T, T) Int) Bool {
+pub pure fn is_sorted_by[T](xs List[T], cmp fn(T, T) Int) Bool
+    ensures len(xs) > 1 || result
+{
     let n = len(xs)
+    if n <= 1 {
+        return true
+    }
     var i = 1
-    while i < n {
+    while i < n
+        invariant 1 <= i && i <= n
+    {
         if cmp(xs[i - 1], xs[i]) > 0 {
             return false
         }
@@ -34,7 +48,9 @@ pub pure fn is_sorted_by[T](xs List[T], cmp fn(T, T) Int) Bool {
 /// First index `i` in sorted `xs` where `xs[i] >= target`, or `len(xs)` if all elements are `< target`.
 /// Uses branchless `size -= half` reduction (`csel`, zero branch mispredictions) with Z3-verified bounds elision.
 @inline
-pub pure fn lower_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int] {
+pub pure fn lower_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int]
+    ensures result >= 0 && result <= len(xs)
+{
     let n = len(xs)
     var base = 0
     var size = n
@@ -43,22 +59,24 @@ pub pure fn lower_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int] 
     {
         let half = size / 2
         let mid = base + half
-        let c = xs[mid].cmp(target)
+        let c = if mid >= 0 && mid < n { xs[mid].cmp(target) } else { 0 }
         if c < 0 {
             base = mid
         }
         size -= half
     }
-    if size == 1 && base < n && xs[base].cmp(target) < 0 {
+    if size == 1 && base >= 0 && base < n && xs[base].cmp(target) < 0 {
         base += 1
     }
-    types.clamp_non_neg(base)
+    if base < 0 { 0 } else if base > n { n } else { base }
 }
 
 /// First index `i` in sorted `xs` where `xs[i] > target`, or `len(xs)` if all elements are `<= target`.
 /// Uses branchless `size -= half` reduction (`csel`, zero branch mispredictions) with Z3-verified bounds elision.
 @inline
-pub pure fn upper_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int] {
+pub pure fn upper_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int]
+    ensures result >= 0 && result <= len(xs)
+{
     let n = len(xs)
     var base = 0
     var size = n
@@ -67,28 +85,38 @@ pub pure fn upper_bound[T ops.Ord](xs List[T], target T) types.NonNegative[Int] 
     {
         let half = size / 2
         let mid = base + half
-        let c = xs[mid].cmp(target)
+        let c = if mid >= 0 && mid < n { xs[mid].cmp(target) } else { 1 }
         if c <= 0 {
             base = mid
         }
         size -= half
     }
-    if size == 1 && base < n && xs[base].cmp(target) <= 0 {
+    if size == 1 && base >= 0 && base < n && xs[base].cmp(target) <= 0 {
         base += 1
     }
-    types.clamp_non_neg(base)
+    if base < 0 { 0 } else if base > n { n } else { base }
 }
 
 /// Exact O(log n) binary search on ascending sorted `xs`.
-pub pure fn binary_search[T ops.Ord](xs List[T], target T) Option[types.NonNegative[Int]] {
+pub pure fn binary_search[T ops.Ord](xs List[T], target T) Option[types.NonNegative[Int]]
+    ensures match result {
+    Some(idx) => idx >= 0 && idx < len(xs)
+    None => true
+}
+{
     let n = len(xs)
     var lo = 0
     var hi = n
-    while lo >= 0 && lo < hi && hi <= n {
-        let mid = lo + ((hi - lo) >> 1)
+    while lo >= 0 && lo < hi && hi <= n
+        invariant 0 <= lo && lo <= hi && hi <= n
+    {
+        let mid = lo + (hi - lo) / 2
+        if mid < 0 || mid >= n {
+            break
+        }
         let c = xs[mid].cmp(target)
         if c == 0 {
-            return Some(types.clamp_non_neg(mid))
+            return Some(mid)
         }
         if c < 0 {
             lo = mid + 1
@@ -100,19 +128,25 @@ pub pure fn binary_search[T ops.Ord](xs List[T], target T) Option[types.NonNegat
 }
 
 /// Removes consecutive duplicate elements from `xs` (combine with `sort` for full deduplication).
-pub pure fn dedup[T ops.Eq](xs List[T]) List[T] {
+pub pure fn dedup[T ops.Eq](xs List[T]) List[T]
+    ensures len(result) <= len(xs)
+    ensures len(xs) == 0 || len(result) >= 1
+{
     let n = len(xs)
     var out List[T] = []
     if n == 0 {
         return out
     }
     var prev = xs[0]
-    out = push(out, prev)
+    out.push(prev)
     var i = 1
-    while i < n {
+    while i < n
+        invariant 1 <= i && i <= n
+        invariant 1 <= len(out) && len(out) <= i
+    {
         let cur = xs[i]
         if !(cur == prev) {
-            out = push(out, cur)
+            out.push(cur)
             prev = cur
         }
         i += 1
@@ -120,35 +154,56 @@ pub pure fn dedup[T ops.Eq](xs List[T]) List[T] {
     out
 }
 
-pub pure fn contains_item[T ops.Eq](xs List[T], target T) Bool {
-    for x in xs {
-        if x == target {
+pub pure fn contains_item[T ops.Eq](xs List[T], target T) Bool
+    ensures !result || len(xs) > 0
+{
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if xs[i] == target {
             return true
         }
+        i += 1
     }
     false
 }
 
-pub pure fn index_of_item[T ops.Eq](xs List[T], target T) Option[types.NonNegative[Int]] {
+pub pure fn index_of_item[T ops.Eq](xs List[T], target T) Option[types.NonNegative[Int]]
+    ensures match result {
+    Some(idx) => idx >= 0 && idx < len(xs)
+    None => true
+}
+{
     let n = len(xs)
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if xs[i] == target {
-            return Some(types.clamp_non_neg(i))
+            return Some(i)
         }
         i += 1
     }
     None
 }
 
-pub pure fn min_item[T ops.Ord](xs List[T]) Option[T] {
+pub pure fn min_item[T ops.Ord](xs List[T]) Option[T]
+    ensures match result {
+    Some(_) => len(xs) > 0
+    None => len(xs) == 0
+}
+{
     let n = len(xs)
     if n == 0 {
         return None
     }
     var best = xs[0]
     var i = 1
-    while i < n {
+    while i < n
+        invariant 1 <= i && i <= n
+    {
         if xs[i].cmp(best) < 0 {
             best = xs[i]
         }
@@ -157,14 +212,21 @@ pub pure fn min_item[T ops.Ord](xs List[T]) Option[T] {
     Some(best)
 }
 
-pub pure fn max_item[T ops.Ord](xs List[T]) Option[T] {
+pub pure fn max_item[T ops.Ord](xs List[T]) Option[T]
+    ensures match result {
+    Some(_) => len(xs) > 0
+    None => len(xs) == 0
+}
+{
     let n = len(xs)
     if n == 0 {
         return None
     }
     var best = xs[0]
     var i = 1
-    while i < n {
+    while i < n
+        invariant 1 <= i && i <= n
+    {
         if xs[i].cmp(best) > 0 {
             best = xs[i]
         }
@@ -188,7 +250,7 @@ pub pure fn list_map[T, U](xs List[T], f fn(T) U) List[U]
         invariant 0 <= i && i <= n
         invariant len(out) == i
     {
-        out = push(out, f(xs[i]))
+        out.push(f(xs[i]))
         i += 1
     }
     out
@@ -209,7 +271,7 @@ pub pure fn list_filter[T](xs List[T], pred fn(T) Bool) List[T]
     {
         let keep = pred(xs[i])
         if keep {
-            out = push(out, xs[i])
+            out.push(xs[i])
             kept += 1
         }
         i += 1
@@ -228,7 +290,7 @@ pub pure fn list_slice[T](xs List[T], lo Int, hi Int) List[T]
         invariant lo <= i && i <= hi
         invariant len(out) == i - lo
     {
-        out = push(out, xs[i])
+        out.push(xs[i])
         i += 1
     }
     out
