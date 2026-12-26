@@ -97,6 +97,7 @@ impl KbcPkgMerger {
     pure fn is_dedup_helper_fn(name Text) Bool {
         name.starts_with("__mir_")
             || name.starts_with("__taut_")
+            || name.starts_with("taut_rt_")
             || name.starts_with("Text__")
             || name.starts_with("TextBuilder__")
             || name.starts_with("Io__")
@@ -723,14 +724,15 @@ impl KbcFnBuf {
         lst_mty MirType,
         off64 Int,
         n_lanes Int,
-        proved_safe Bool
+        proved_safe Bool,
+        cached_dat Int
     ) Int {
         let lp = KbcEmitter.coerce_val_mir(self, lst_v, lst_ty, lst_mty, K_TY_PTR)
         if !proved_safe {
             let cur_len = self.emit_buf_len_inline(lp)
             self.emit_range_bounds_check(cur_len, off64, n_lanes)
         }
-        self.emit_list_elem_addr(lp, off64)
+        self.emit_list_elem_addr_cached(lp, off64, if lst_mty.is_packed_f32_list() { 2 } else { 3 }, cached_dat)
     }
 
     /// Exact branchless 8-lane unsigned byte `<` bitmask (`bits 0..7`, zero inter-lane carries).
@@ -914,6 +916,7 @@ pure fn kbc_emit_mir_intrin(
     m2k_mty List[MirType],
     const_has List[Bool],
     const_vals List[Int],
+    list_dat_v List[Int],
     rt KbcRtSyms
 ) Result[Int, Text] {
     let Some(kind) = MirIntrinKind.from_code(ins.imm_int) else {
@@ -983,18 +986,8 @@ pure fn kbc_emit_mir_intrin(
         }
         MirIntrinKind.MiSimdF32x4Load => {
             let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
-            let base = fb.emit_list_ptr_checked_n(v0, t0, mt0, off64, 4, ins.proved_safe)
-            let o8 = fb.const_int(K_TY_I64, 8)
-            let o16 = fb.const_int(K_TY_I64, 16)
-            let o24 = fb.const_int(K_TY_I64, 24)
-            let p1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o8, MK_A0_A1_VID)
-            let p2 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o16, MK_A0_A1_VID)
-            let p3 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o24, MK_A0_A1_VID)
-            let f0 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, base, 0, MK_A0_VID)
-            let f1 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, p1, 0, MK_A0_VID)
-            let f2 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, p2, 0, MK_A0_VID)
-            let f3 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, p3, 0, MK_A0_VID)
-            fb.emit_v128_pack_4x32(f0, f1, f2, f3)
+            let base = fb.emit_list_ptr_checked_n(v0, t0, mt0, off64, 4, ins.proved_safe, kbc_map_dat(list_dat_v, r0))
+            fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [base])
         }
         MirIntrinKind.MiSimdF32x4Lane => {
             let (hc, cv) = kbc_intrin_const_arg(ins, 1, const_has, const_vals)
@@ -1062,7 +1055,7 @@ pure fn kbc_emit_mir_intrin(
         }
         MirIntrinKind.MiSimdF64x2Load => {
             let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
-            let base = fb.emit_list_ptr_checked_n(v0, t0, mt0, off64, 2, ins.proved_safe)
+            let base = fb.emit_list_ptr_checked_n(v0, t0, mt0, off64, 2, ins.proved_safe, kbc_map_dat(list_dat_v, r0))
             fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [base])
         }
         MirIntrinKind.MiSimdF64x2Lane => {

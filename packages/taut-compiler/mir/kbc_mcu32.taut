@@ -508,7 +508,7 @@ pure fn kbc_append_hosted_blobs_and_trailers(
     has_wave7 Bool
 ) Result[Bool, Text] {
     let data_blob_end = len(m.strings) + len(m.data_blobs)
-    let base_blobs = mir_inc(data_blob_end)
+    let base_blobs = data_blob_end + 2
     let total_blobs = if has_os { base_blobs + KBC_OS_DATA_BLOB_COUNT } else { base_blobs }
     discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc string count")?
     var blob_secs List[Text] = []
@@ -531,6 +531,8 @@ pure fn kbc_append_hosted_blobs_and_trailers(
         dbi = mir_inc(dbi)
     }
     discard kbc_append_unit_enum_blob(kbc)?
+    blob_secs.push("")
+    discard kbc_append_cli_args_blob(kbc)?
     blob_secs.push("")
     if has_os {
         discard kbc_append_os_data_blobs(kbc)?
@@ -582,6 +584,11 @@ impl MirType {
     pub pure fn is_v128(self) Bool {
         self.kind.tag() == MirTypeKind.MtPtr.tag()
             && self.name.match("V128" | "Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
+    }
+
+    /// Returns `true` iff `self` is a concrete `List[Float32]` stored with contiguous 4-byte elements.
+    pub pure fn is_packed_f32_list(self) Bool {
+        self.kind.tag() == MirTypeKind.MtList.tag() && self.elem_name.match("Float32" | "Float16" | "BFloat16")
     }
 
     pub pure fn v128() MirType {

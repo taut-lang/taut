@@ -1245,7 +1245,7 @@ impl AstLowerer {
         // Instance method on a place or rvalue: enforce MVS CoW uniqueness on mutating containers & `inout self`!
         let place_ty = self.infer_place_type(e.lhs, 0)
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
-            && (e.text == "push" || e.text == "pop"))
+            && e.text.match("push" | "pop" | "set"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
             && e.text.match("push" | "set" | "set_byte" | "append" | "push_text" | "store_v128" | "store_u8x16"))
         if is_cow_container_place {
@@ -1294,7 +1294,7 @@ impl AstLowerer {
             let dargs = self.lower_expr_list(e.args, depth)?
             return self.lower_dyn_method_call(recv, rty.name, e.text, dargs)
         }
-        let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && (e.text == "push" || e.text == "pop"))
+        let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && e.text.match("push" | "pop" | "set"))
             || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
             && e.text.match("push" | "set" | "set_byte" | "append" | "push_text"))
         if is_cow_rval {

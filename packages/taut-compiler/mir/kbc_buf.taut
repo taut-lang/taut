@@ -785,60 +785,6 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Result[Bytes, Text]
     Ok(out)
 }
 
-/// Builds a self-contained decimal integer printer `__taut_print_int(val: i64, nl: i64)`
-/// backed purely by non-variadic libc `putchar(i32) -> i32`.
-pure fn build_print_int_helper(putchar_idx Int, self_idx Int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__taut_print_int", [K_TY_I64, K_TY_I64], [])
-    let v_in = 0
-    let v_nl = 1
-    let bb_neg = fb.alloc_bb()
-    let bb_pos = fb.alloc_bb()
-    let v_abs = fb.add_bb_param(bb_pos, K_TY_I64)
-    let bb_rec = fb.alloc_bb()
-    let bb_dig = fb.alloc_bb()
-    let bb_nl = fb.alloc_bb()
-    let bb_done = fb.alloc_bb()
-
-    let zero0 = fb.const_int(K_TY_I64, 0)
-    let is_neg = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_in, zero0, MK_A0_A1_VID)
-    fb.emit_br(is_neg, bb_neg, [], bb_pos, [v_in])
-
-    fb.switch_to(bb_neg)
-    let dash = fb.const_int(K_TY_I32, 45)
-    discard fb.emit_call(putchar_idx, K_TY_I32, [dash])
-    let neg_v = fb.emit(K_OP_NEG, K_FLAG_NONE, K_TY_I64, 0, v_in, 0, MK_A0_VID)
-    fb.emit_jmp(bb_pos, [neg_v])
-
-    fb.switch_to(bb_pos)
-    let ten = fb.const_int(K_TY_I64, 10)
-    let ge10 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, v_abs, ten, MK_A0_A1_VID)
-    fb.emit_br(ge10, bb_rec, [], bb_dig, [])
-
-    fb.switch_to(bb_rec)
-    let q = fb.emit(K_OP_SDIV, K_FLAG_NONE, K_TY_I64, 0, v_abs, ten, MK_A0_A1_VID)
-    let z_nl = fb.const_int(K_TY_I64, 0)
-    discard fb.emit_call(self_idx, K_TY_VOID, [q, z_nl])
-    fb.emit_jmp(bb_dig, [])
-
-    fb.switch_to(bb_dig)
-    let rem = fb.emit(K_OP_SREM, K_FLAG_NONE, K_TY_I64, 0, v_abs, ten, MK_A0_A1_VID)
-    let zch = fb.const_int(K_TY_I64, 48)
-    let ch64 = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, rem, zch, MK_A0_A1_VID)
-    let ch32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, ch64, 0, MK_A0_VID)
-    discard fb.emit_call(putchar_idx, K_TY_I32, [ch32])
-    let want_nl = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, v_nl, zero0, MK_A0_A1_VID)
-    fb.emit_br(want_nl, bb_nl, [], bb_done, [])
-
-    fb.switch_to(bb_nl)
-    let nl32 = fb.const_int(K_TY_I32, 10)
-    discard fb.emit_call(putchar_idx, K_TY_I32, [nl32])
-    fb.emit_jmp(bb_done, [])
-
-    fb.switch_to(bb_done)
-    fb.emit_ret([])
-    fb
-}
-
 pure fn kbc_width_ty(w MirIntWidth, ctx Text) Result[Int, Text] {
     match w {
         MirIntWidth.W8 => Ok(K_TY_I8)
@@ -1016,11 +962,21 @@ impl KbcFnBuf {
     }
 
     /// Inline typed load of `lst[idx]` from a 40-byte List header (skips bounds check ONLY when `proved_safe`).
-    pure fn emit_list_get_typed(inout self, ptr_vid Int, idx64 Int, kty Int, proved_safe Bool) Int {
+    /// Concrete `List[Float32]` uses contiguous 4-byte (`shl #2`) stride for NEON/AVX2 AutoVec!
+    pure fn emit_list_get_typed(
+        inout self,
+        ptr_vid Int,
+        idx64 Int,
+        kty Int,
+        is_packed_f32 Bool,
+        proved_safe Bool,
+        cached_dat Int
+    ) Int {
         if !proved_safe {
             self.emit_buf_bounds_check(ptr_vid, idx64)
         }
-        let eptr = self.emit_list_elem_addr(ptr_vid, idx64)
+        let sh = if is_packed_f32 || kty == K_TY_F32 { 2 } else { 3 }
+        let eptr = self.emit_list_elem_addr_cached(ptr_vid, idx64, sh, cached_dat)
         if kty == K_TY_F32 {
             self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, eptr, 0, MK_A0_VID)
         } else if kty == K_TY_F64 {
@@ -1032,6 +988,7 @@ impl KbcFnBuf {
     }
 
     /// Inline typed store `lst[idx] = val` for non-RC scalar/Text lists (skips bounds check ONLY when `proved_safe`).
+    /// Concrete `List[Float32]` uses contiguous 4-byte (`shl #2`) stride for NEON/AVX2 AutoVec!
     pure fn emit_list_set_inline_typed(
         inout self,
         ptr_vid Int,
@@ -1039,14 +996,18 @@ impl KbcFnBuf {
         val_vid Int,
         val_ty Int,
         val_mty MirType,
-        proved_safe Bool
+        is_packed_f32 Bool,
+        proved_safe Bool,
+        cached_dat Int
     ) {
         if !proved_safe {
             self.emit_buf_bounds_check(ptr_vid, idx64)
         }
-        let eptr = self.emit_list_elem_addr(ptr_vid, idx64)
-        if val_ty == K_TY_F32 {
-            discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, eptr, val_vid, MK_A0_A1_VID)
+        let use_f32 = is_packed_f32 || val_ty == K_TY_F32
+        let eptr = self.emit_list_elem_addr_cached(ptr_vid, idx64, if use_f32 { 2 } else { 3 }, cached_dat)
+        if use_f32 {
+            let fv = kbc_coerce_to_float_kty(self, val_vid, val_ty, val_mty, K_TY_F32)
+            discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, eptr, fv, MK_A0_A1_VID)
         } else if val_ty == K_TY_F64 {
             discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, eptr, val_vid, MK_A0_A1_VID)
         } else {
@@ -1106,14 +1067,29 @@ impl KbcFnBuf {
         self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
     }
 
-    /// Computes element pointer `&lst[idx]` from a 40-byte List header (`dat + (idx << 3)`).
-    pure fn emit_list_elem_addr(inout self, lp Int, idx64 Int) Int {
+    /// Loads backing buffer pointer `lp->data` (`off 32`) from a 40-byte List header.
+    pure fn emit_list_data_ptr(inout self, lp Int) Int {
         let off32 = self.const_int(K_TY_I64, 32)
         let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, off32, MK_A0_A1_VID)
-        let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-        let sh3 = self.const_int(K_TY_I64, 3)
-        let boff = self.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, sh3, MK_A0_A1_VID)
+        self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+    }
+
+    /// Computes element pointer `&lst[idx]` using preloaded `cached_dat` when `>= 0` (else loads `lp + 32`).
+    pure fn emit_list_elem_addr_cached(inout self, lp Int, idx64 Int, shift_bits Int, cached_dat Int) Int {
+        let dat = if cached_dat >= 0 { cached_dat } else { self.emit_list_data_ptr(lp) }
+        let sh = self.const_int(K_TY_I64, shift_bits)
+        let boff = self.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, sh, MK_A0_A1_VID)
         self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+    }
+
+    /// Computes element pointer `&lst[idx]` from a 40-byte List header (`dat + (idx << shift_bits)`).
+    pure fn emit_list_elem_addr_shift(inout self, lp Int, idx64 Int, shift_bits Int) Int {
+        self.emit_list_elem_addr_cached(lp, idx64, shift_bits, -1)
+    }
+
+    /// Computes 8-byte element pointer `&lst[idx]` from a 40-byte List header (`dat + (idx << 3)`).
+    pure fn emit_list_elem_addr(inout self, lp Int, idx64 Int) Int {
+        self.emit_list_elem_addr_shift(lp, idx64, 3)
     }
 }
 

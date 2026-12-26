@@ -1117,3 +1117,280 @@ impl MirModule {
         }
     }
 }
+
+impl AstLowerer {
+    /// Lowers `xs.slice(lo, hi)` (and `xs[lo..hi]` / `xs[lo..=hi]`) on `List[T]` into a clamped
+    /// fresh `List[T]` copy preserving concrete `List[Float32]` packed storage and RC element counts.
+    pure fn lower_list_slice(inout self, recv MirValId, rty MirType, lo_v MirValId, hi_v MirValId) MirValId {
+        let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
+        let slen = self.fresh_val(MirType.int64())
+        var ln = MirInst.make(slen, MirOpKind.OpListLen, MirType.int64())
+        ln.a0 = recv
+        self.emit_inst(ln)
+
+        let z0 = self.emit_const_int(0)
+        let lo_neg = self.fresh_val(MirType.bool_ty())
+        var c_lo = MirInst.make_int_cmp(lo_neg, MirOpKind.OpLt, MirType.int64())
+        c_lo.a0 = lo_v
+        c_lo.a1 = z0
+        self.emit_inst(c_lo)
+        let bb_hi = self.fresh_block("lsl_hi")
+        let lo_c = self.cur_fn.add_block_param(bb_hi, MirType.int64())
+        while len(self.val_tys) <= lo_c.raw() { self.val_tys.push(MirType.int64()) }
+        self.val_tys[lo_c.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(lo_neg, bb_hi, [z0], bb_hi, [lo_v]))
+
+        self.cur_bb = bb_hi
+        let hi_gt = self.fresh_val(MirType.bool_ty())
+        var c_hi = MirInst.make_int_cmp(hi_gt, MirOpKind.OpGt, MirType.int64())
+        c_hi.a0 = hi_v
+        c_hi.a1 = slen
+        self.emit_inst(c_hi)
+        let bb_init = self.fresh_block("lsl_init")
+        let hi_c = self.cur_fn.add_block_param(bb_init, MirType.int64())
+        while len(self.val_tys) <= hi_c.raw() { self.val_tys.push(MirType.int64()) }
+        self.val_tys[hi_c.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(hi_gt, bb_init, [slen], bb_init, [hi_v]))
+
+        self.cur_bb = bb_init
+        let out_raw = self.fresh_val(rty)
+        self.emit_inst(MirInst.make(out_raw, MirOpKind.OpListNew, rty))
+        let tmp_lid = self.cur_fn.add_local_ext("__lslice_" ++ text.from_int(out_raw.raw()), rty, true, false)
+        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, rty)
+        st.local_id = tmp_lid
+        st.a0 = out_raw
+        self.emit_inst(st)
+        let addr = self.fresh_val(MirType.ptr_ty())
+        var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+        la.local_id = tmp_lid
+        self.emit_inst(la)
+        let out_u = self.fresh_val(rty)
+        var cw = MirInst.make(out_u, MirOpKind.OpCowEnsureUnique, rty)
+        cw.a0 = addr
+        self.emit_inst(cw)
+
+        let bb_loop = self.fresh_block("lsl_loop")
+        let bb_body = self.fresh_block("lsl_body")
+        let bb_done = self.fresh_block("lsl_done")
+        let iv = self.cur_fn.add_block_param(bb_loop, MirType.int64())
+        while len(self.val_tys) <= iv.raw() { self.val_tys.push(MirType.int64()) }
+        self.val_tys[iv.raw()] = MirType.int64()
+        self.emit_term(MirTerm.jump(bb_loop, [lo_c]))
+
+        self.cur_bb = bb_loop
+        let more = self.fresh_val(MirType.bool_ty())
+        var lcmp = MirInst.make_int_cmp(more, MirOpKind.OpLt, MirType.int64())
+        lcmp.a0 = iv
+        lcmp.a1 = hi_c
+        self.emit_inst(lcmp)
+        self.emit_term(MirTerm.branch(more, bb_body, [], bb_done, []))
+
+        self.cur_bb = bb_body
+        let ev = self.fresh_val(ety)
+        var g = MirInst.make(ev, MirOpKind.OpListGet, ety)
+        g.a0 = recv
+        g.a1 = iv
+        g.proved_safe = true
+        self.emit_inst(g)
+        var ps = MirInst.make_guarded(MirValId.none(), MirOpKind.OpListPush, MirType.unit(), MirCowGuard.CgGuarded)
+        ps.a0 = out_u
+        ps.a1 = ev
+        self.emit_inst(ps)
+        let one = self.emit_const_int(1)
+        let nxt = self.fresh_val(MirType.int64())
+        var inc = MirInst.make(nxt, MirOpKind.OpAdd, MirType.int64())
+        inc.a0 = iv
+        inc.a1 = one
+        self.emit_inst(inc)
+        self.emit_term(MirTerm.jump(bb_loop, [nxt]))
+
+        self.cur_bb = bb_done
+        let res = self.fresh_val(rty)
+        var ld = MirInst.make(res, MirOpKind.OpLocalLoad, rty)
+        ld.local_id = tmp_lid
+        self.emit_inst(ld)
+        res
+    }
+
+    /// Lowers `List[T]` built-in methods `get(i)`, `set(i, v)`, `clone()`, and `slice(lo, hi)`.
+    pure fn try_lower_list_extra_method(
+        inout self,
+        eid syntax.ExprId,
+        recv MirValId,
+        rty MirType,
+        method_name Text,
+        arg_vals List[MirValId],
+        cow_guard MirCowGuard
+    ) MirValId {
+        let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
+        if method_name == "get" && len(arg_vals) == 1 {
+            let dst = self.fresh_val(ety)
+            var ins = MirInst.make(dst, MirOpKind.OpListGet, ety)
+            ins.a0 = recv
+            ins.a1 = arg_vals[0]
+            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+            self.emit_inst(ins)
+            return dst
+        }
+        if method_name == "set" && len(arg_vals) == 2 {
+            let val_v = if ety.kind.is_int() {
+                self.coerce_mir_int(arg_vals[1], ety)
+            } else if ety.is_float() {
+                self.coerce_mir_float(arg_vals[1], ety)
+            } else {
+                arg_vals[1]
+            }
+            var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpListSet, MirType.unit(), cow_guard)
+            ins.a0 = recv
+            ins.a1 = arg_vals[0]
+            ins.args = [val_v]
+            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+            self.emit_inst(ins)
+            return self.emit_const_unit()
+        }
+        if method_name == "clone" && len(arg_vals) == 0 {
+            let dst = self.fresh_val(rty)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, rty)
+            cp.a0 = recv
+            self.emit_inst(cp)
+            return dst
+        }
+        if method_name == "slice" && len(arg_vals) == 2 {
+            return self.lower_list_slice(recv, rty, arg_vals[0], arg_vals[1])
+        }
+        MirValId.none()
+    }
+}
+
+/// Sound preloading plan for loop-invariant `List[T]` backing-buffer pointers (`hdr + 32`).
+record MirListDatPlan {
+    preload_param List[Bool]
+    param_of_val  List[Int]
+    preload_cow   List[Bool]
+}
+
+/// Computes which `List[T]` params and `OpCowEnsureUnique` values have provably immutable
+/// backing `data` pointers (`hdr + 32`, never reallocated by `OpListPush`) so `KbcEmitter`
+/// preloads `dat` ONCE in `bb0` / loop preheaders — unblocking Kova `#93` unit-stride AutoVec!
+pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
+    let np = len(mf.params)
+    let nl = len(mf.locals)
+    let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+    var preload_param = List.filled(if np > 0 { np } else { 1 }, false)
+    var param_of_val = List.filled(cap, -1)
+    var preload_cow = List.filled(cap, false)
+    var store_cnt = List.filled(if nl > 0 { nl } else { 1 }, 0)
+    var has_addr = List.filled(if nl > 0 { nl } else { 1 }, false)
+    var loc_param = List.filled(if nl > 0 { nl } else { 1 }, -1)
+    var is_cow_list = List.filled(cap, false)
+    var cow_unsafe = List.filled(cap, false)
+    var val_uses_dat = List.filled(cap, false)
+    var has_any_push = false
+
+    var bi = 0
+    while bi < len(mf.blocks) {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < len(blk.insts) {
+            let ins = blk.insts[ii]
+            let op_tag = ins.op.tag()
+            if op_tag == MirOpKind.OpListPush.tag() {
+                has_any_push = true
+            }
+            if ins.op.uses_local_slot() {
+                let lid = ins.local_id.raw()
+                if lid >= 0 && lid < nl {
+                    if op_tag == MirOpKind.OpLocalStore.tag() {
+                        store_cnt[lid] = mir_inc(store_cnt[lid])
+                        if bi == 0 && ins.a0.is_some() {
+                            var pi = 0
+                            while pi < np {
+                                if !mf.params[pi].is_inout
+                                    && mf.params[pi].ty.kind.tag() == MirTypeKind.MtList.tag()
+                                    && mf.params[pi].val.raw() == ins.a0.raw() {
+                                    loc_param[lid] = pi
+                                    break
+                                }
+                                pi = mir_inc(pi)
+                            }
+                        }
+                    } else if op_tag == MirOpKind.OpLocalAddr.tag() {
+                        has_addr[lid] = true
+                    }
+                }
+            }
+            if op_tag == MirOpKind.OpCowEnsureUnique.tag()
+                && ins.ty.kind.tag() == MirTypeKind.MtList.tag()
+                && ins.dst.is_some() && ins.dst.raw() < cap {
+                is_cow_list[ins.dst.raw()] = true
+            }
+            if op_tag == MirOpKind.OpListGet.tag()
+                || op_tag == MirOpKind.OpListSet.tag()
+                || op_tag == MirOpKind.OpListElemAddr.tag() {
+                let ar = ins.a0.raw()
+                if ins.a0.is_some() && ar >= 0 && ar < cap { val_uses_dat[ar] = true }
+            } else if op_tag == MirOpKind.OpIntrin.tag() && len(ins.args) > 0 {
+                let ar = ins.args[0].raw()
+                if ins.args[0].is_some() && ar >= 0 && ar < cap { val_uses_dat[ar] = true }
+            }
+            if op_tag == MirOpKind.OpListPush.tag() || op_tag == MirOpKind.OpCall.tag()
+                || op_tag == MirOpKind.OpLocalStore.tag() || op_tag == MirOpKind.OpFieldSet.tag() {
+                if ins.a0.is_some() && ins.a0.raw() < cap { cow_unsafe[ins.a0.raw()] = true }
+                if ins.a1.is_some() && ins.a1.raw() < cap { cow_unsafe[ins.a1.raw()] = true }
+                var ai = 0
+                while ai < len(ins.args) {
+                    if ins.args[ai].is_some() && ins.args[ai].raw() < cap { cow_unsafe[ins.args[ai].raw()] = true }
+                    ai = mir_inc(ai)
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+
+    var vi = 0
+    while vi < cap {
+        if is_cow_list[vi] && !cow_unsafe[vi] && val_uses_dat[vi] {
+            preload_cow[vi] = true
+        }
+        vi = mir_inc(vi)
+    }
+    if !has_any_push {
+        var pi = 0
+        while pi < np {
+            if !mf.params[pi].is_inout && mf.params[pi].ty.kind.tag() == MirTypeKind.MtList.tag() {
+                let pvr = mf.params[pi].val.raw()
+                if pvr >= 0 && pvr < cap {
+                    param_of_val[pvr] = pi
+                    if val_uses_dat[pvr] { preload_param[pi] = true }
+                }
+            }
+            pi = mir_inc(pi)
+        }
+        bi = 0
+        while bi < len(mf.blocks) {
+            let blk = mf.blocks[bi]
+            var ii = 0
+            while ii < len(blk.insts) {
+                let ins = blk.insts[ii]
+                if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() && ins.dst.raw() < cap {
+                    let lid = ins.local_id.raw()
+                    if lid >= 0 && lid < nl && loc_param[lid] >= 0 && store_cnt[lid] == 1 && !has_addr[lid] {
+                        let p_idx = loc_param[lid]
+                        param_of_val[ins.dst.raw()] = p_idx
+                        if val_uses_dat[ins.dst.raw()] && p_idx < len(preload_param) {
+                            preload_param[p_idx] = true
+                        }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+    }
+    MirListDatPlan { preload_param = preload_param, param_of_val = param_of_val, preload_cow = preload_cow }
+}
+
+pure fn kbc_map_dat(vmap List[Int], v Int) Int {
+    if v >= 0 && v < len(vmap) { vmap[v] } else { -1 }
+}

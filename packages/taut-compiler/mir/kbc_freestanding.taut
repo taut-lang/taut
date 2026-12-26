@@ -165,7 +165,11 @@ impl KbcRtSyms {
             list_cow_idx = -1
             bytes_cow_idx = -1
             rc_dec_cold_idx = -1
+            save_args_idx = -1
+            saved_argc_idx = -1
+            saved_argv_idx = -1
             unit_enum_blob = unit_enum_blob
+            cli_args_blob = -1
         }
     }
 }
@@ -913,7 +917,7 @@ pure fn emit_freestanding_inst(
             | MirOpKind.OpFloatParse | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
             Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.op.name())
         }
-        MirOpKind.OpIntrin => kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, rt)
+        MirOpKind.OpIntrin => kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, [], rt)
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstUnit
             | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
             | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
@@ -997,4 +1001,285 @@ pure fn mir_check_freestanding_target_ty(
             | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes
             | MirTypeKind.MtDyn | MirTypeKind.MtClosure => Ok(true)
     }
+}
+
+// ============================================================================
+// Canonical KBC v1 Wire Schema Parity Lock (`A-10` Pillar 2)
+// Locked to `taut-kit/kova_sdk/kbc_schema.taut` (`kova/ir/{types,intrin,binary}.taut`).
+// ============================================================================
+
+/// Canonical `.kbc` v1 wire schema identifier locked to `kova_sdk/kbc_schema.taut`.
+pub const KBC_WIRE_SCHEMA_ID Text = "kbc-v1-wire-schema-2026-04-intrin120"
+
+/// Golden SHA-256 digest of `kova_sdk/kbc_schema.taut::kbc_schema_descriptor()`.
+pub const KBC_WIRE_SCHEMA_SHA256 Text = "31a64dfa311098af6c04072cfa44f73ab56b1334c4fc808285fc4f1f5b18fdf4"
+
+/// Fail-closed verification of a single KBC wire tag entry against its canonical schema value.
+pub pure fn kbc_verify_wire_tag_entry(kind Text, actual Int, expected Int, name Text) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n == 1 && actual == expected
+    Err(_) => actual != expected
+}
+{
+    if actual != expected {
+        return Err(
+            "KBC wire schema drift (" ++ kind ++ " `" ++ name ++ "`): emitted tag "
+            ++ text.from_int(actual) ++ ", canonical tag is " ++ text.from_int(expected)
+        )
+    }
+    Ok(1)
+}
+
+/// Canonical `.kbc` v1 tag value for every `KbcFcmpPred` variant (0 `_ =>` wildcards).
+pure fn kbc_canonical_fcmp_tag(p KbcFcmpPred) Int {
+    match p {
+        KbcFcmpPred.Oeq => 0
+        KbcFcmpPred.One => 1
+        KbcFcmpPred.Olt => 2
+        KbcFcmpPred.Ole => 3
+        KbcFcmpPred.Ogt => 4
+        KbcFcmpPred.Oge => 5
+    }
+}
+
+/// Canonical `.kbc` v1 tag value for every `KbcSimdOp` variant (0 `_ =>` wildcards).
+pure fn kbc_canonical_simd_op_tag(op KbcSimdOp) Int {
+    match op {
+        KbcSimdOp.OpSelect => 31
+        KbcSimdOp.OpV128SplatI32 => 80
+        KbcSimdOp.OpV128AddI32 => 81
+        KbcSimdOp.OpV128MulI32 => 82
+        KbcSimdOp.OpV128AddF32 => 83
+        KbcSimdOp.OpV128ExtractI32 => 84
+    }
+}
+
+/// Canonical `.kbc` v1 tag value for every `KbcIntrinId` variant (0 `_ =>` wildcards).
+pure fn kbc_canonical_intrin_tag(id KbcIntrinId) Int {
+    match id {
+        KbcIntrinId.Clz => 10
+        KbcIntrinId.Ctz => 11
+        KbcIntrinId.Popcnt => 12
+        KbcIntrinId.Bitrev => 13
+        KbcIntrinId.Bswap => 14
+        KbcIntrinId.Rotl => 15
+        KbcIntrinId.Rotr => 16
+        KbcIntrinId.Fma => 30
+        KbcIntrinId.Fmin => 38
+        KbcIntrinId.Fmax => 39
+        KbcIntrinId.AesEnc => 53
+        KbcIntrinId.AesEncLast => 54
+        KbcIntrinId.AesDec => 55
+        KbcIntrinId.AesDecLast => 56
+        KbcIntrinId.AesImc => 57
+        KbcIntrinId.ClmulLo => 58
+        KbcIntrinId.ClmulHi => 59
+        KbcIntrinId.V128Load => 63
+        KbcIntrinId.V128Store => 64
+        KbcIntrinId.V128SubI32 => 65
+        KbcIntrinId.V128And => 66
+        KbcIntrinId.V128Or => 67
+        KbcIntrinId.V128Xor => 68
+        KbcIntrinId.V128AddI64 => 69
+        KbcIntrinId.V128AddF64 => 70
+        KbcIntrinId.V128MulF32 => 71
+        KbcIntrinId.V128MulF64 => 72
+        KbcIntrinId.V128FmaF32 => 73
+        KbcIntrinId.V128CmpeqMask16 => 76
+        KbcIntrinId.V128SplatF64 => 77
+        KbcIntrinId.V128SubF64 => 78
+        KbcIntrinId.V128ReduceAddI32 => 85
+        KbcIntrinId.V128ReduceAddF64 => 86
+        KbcIntrinId.V128SminI32 => 89
+        KbcIntrinId.V128SmaxI32 => 90
+        KbcIntrinId.V128Bitselect => 93
+        KbcIntrinId.V128ReduceAddI64 => 97
+        KbcIntrinId.V128SplatI8 => 98
+        KbcIntrinId.V128SplatI64 => 99
+        KbcIntrinId.V128FmaF64 => 100
+        KbcIntrinId.V128UsumU8I64 => 103
+        KbcIntrinId.V128ExtractF64Lo => 104
+        KbcIntrinId.V128ExtractF64Hi => 105
+    }
+}
+
+pure fn kbc_verify_wire_table_list(kind Text, entries List[(Int, Int, Text)]) Result[Int, Text] {
+    var checked = 0
+    var i = 0
+    while i < len(entries) {
+        let (act, exp, nm) = entries[i]
+        discard kbc_verify_wire_tag_entry(kind, act, exp, nm)?
+        checked = mir_inc(checked)
+        i = mir_inc(i)
+    }
+    Ok(checked)
+}
+
+pure fn kbc_verify_mir_wire_intrin_tags() Result[Int, Text] {
+    let intrs = [
+        KbcIntrinId.Clz, KbcIntrinId.Ctz, KbcIntrinId.Popcnt, KbcIntrinId.Bitrev, KbcIntrinId.Bswap,
+        KbcIntrinId.Rotl, KbcIntrinId.Rotr, KbcIntrinId.Fma, KbcIntrinId.Fmin, KbcIntrinId.Fmax,
+        KbcIntrinId.AesEnc, KbcIntrinId.AesEncLast, KbcIntrinId.AesDec, KbcIntrinId.AesDecLast,
+        KbcIntrinId.AesImc, KbcIntrinId.ClmulLo, KbcIntrinId.ClmulHi, KbcIntrinId.V128Load,
+        KbcIntrinId.V128Store, KbcIntrinId.V128SubI32, KbcIntrinId.V128And, KbcIntrinId.V128Or,
+        KbcIntrinId.V128Xor, KbcIntrinId.V128AddI64, KbcIntrinId.V128AddF64, KbcIntrinId.V128MulF32,
+        KbcIntrinId.V128MulF64, KbcIntrinId.V128FmaF32, KbcIntrinId.V128CmpeqMask16, KbcIntrinId.V128SplatF64,
+        KbcIntrinId.V128SubF64, KbcIntrinId.V128ReduceAddI32, KbcIntrinId.V128ReduceAddF64,
+        KbcIntrinId.V128SminI32, KbcIntrinId.V128SmaxI32, KbcIntrinId.V128Bitselect,
+        KbcIntrinId.V128ReduceAddI64, KbcIntrinId.V128SplatI8, KbcIntrinId.V128SplatI64,
+        KbcIntrinId.V128FmaF64, KbcIntrinId.V128UsumU8I64, KbcIntrinId.V128ExtractF64Lo,
+        KbcIntrinId.V128ExtractF64Hi,
+    ]
+    var checked = 0
+    var i = 0
+    while i < len(intrs) {
+        let id = intrs[i]
+        let actual = id.tag().as(Int)
+        let expected = kbc_canonical_intrin_tag(id)
+        discard kbc_verify_wire_tag_entry("intrin", actual, expected, "KbcIntrinId#" ++ text.from_int(i))?
+        checked = mir_inc(checked)
+        i = mir_inc(i)
+    }
+    Ok(checked)
+}
+
+/// Fail-closed verification that EVERY `.kbc` v1 header constant, type tag, flag, predicate,
+/// opcode, and intrinsic ID emitted by `packages/taut-compiler/mir/` matches canonical
+/// `KBC_WIRE_SCHEMA_ID` (`kbc-v1-wire-schema-2026-04-intrin120`) with zero silent drift.
+pub pure fn kbc_verify_mir_wire_schema_parity(expected_schema_id Text, expected_sha256 Text) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n >= 120
+    Err(_) => true
+}
+{
+    if expected_schema_id != KBC_WIRE_SCHEMA_ID {
+        return Err(
+            "KBC wire schema ID drift: expected `" ++ expected_schema_id
+            ++ "`, canonical is `" ++ KBC_WIRE_SCHEMA_ID ++ "`"
+        )
+    }
+    if expected_sha256 != KBC_WIRE_SCHEMA_SHA256 {
+        return Err(
+            "KBC wire schema digest drift: expected `" ++ expected_sha256
+            ++ "`, canonical is `" ++ KBC_WIRE_SCHEMA_SHA256 ++ "`"
+        )
+    }
+    let n_hdr = kbc_verify_wire_table_list("header", [
+            (KBC_MAGIC_VAL, 0x0043424B, "KBC_MAGIC_VAL"),
+            (KBC_VERSION_VAL, 1, "KBC_VERSION_VAL"),
+            (KBC_FLAG_EXT_META, 1, "KBC_FLAG_EXT_META"),
+            (KBC_FLAG_WAVE7_META, 8, "KBC_FLAG_WAVE7_META"),
+            (K_CC_C, 1, "K_CC_C"),
+            (K_FLAG_NONE, 0, "K_FLAG_NONE"),
+            (K_FLAG_NSW, 2, "K_FLAG_NSW"),
+            (K_FLAG_NUW, 4, "K_FLAG_NUW"),
+            (K_FLAG_OVF, 8, "K_FLAG_OVF"),
+            (K_FLAG_NOESCAPE, 64, "K_FLAG_NOESCAPE"),
+            (K_FLAG_VOLATILE, 128, "K_FLAG_VOLATILE"),
+    ])?
+    let n_ty = kbc_verify_wire_table_list("type", [
+            (K_TY_VOID, 0, "K_TY_VOID"), (K_TY_I1, 1, "K_TY_I1"), (K_TY_I8, 2, "K_TY_I8"),
+            (K_TY_I16, 3, "K_TY_I16"), (K_TY_I32, 4, "K_TY_I32"), (K_TY_I64, 5, "K_TY_I64"),
+            (K_TY_F32, 8, "K_TY_F32"), (K_TY_F64, 9, "K_TY_F64"), (K_TY_PTR, 10, "K_TY_PTR"),
+            (K_TY_V128, 16, "K_TY_V128"),
+    ])?
+    let n_pred = kbc_verify_wire_table_list("pred", [
+            (K_ICMP_EQ, 0, "EQ"), (K_ICMP_NE, 1, "NE"), (K_ICMP_SLT, 2, "SLT"),
+            (K_ICMP_SLE, 3, "SLE"), (K_ICMP_SGT, 4, "SGT"), (K_ICMP_SGE, 5, "SGE"),
+            (K_ICMP_ULT, 6, "ULT"), (K_ICMP_ULE, 7, "ULE"), (K_ICMP_UGT, 8, "UGT"),
+            (K_ICMP_UGE, 9, "UGE"),
+            (KbcFcmpPred.Oeq.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Oeq), "OEQ"),
+            (KbcFcmpPred.One.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.One), "ONE"),
+            (KbcFcmpPred.Olt.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Olt), "OLT"),
+            (KbcFcmpPred.Ole.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Ole), "OLE"),
+            (KbcFcmpPred.Ogt.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Ogt), "OGT"),
+            (KbcFcmpPred.Oge.tag().as(Int), kbc_canonical_fcmp_tag(KbcFcmpPred.Oge), "OGE"),
+    ])?
+    let n_op = kbc_verify_wire_table_list("opcode", [
+            (K_OP_PARAM, 1, "PARAM"), (K_OP_CONST_INT, 2, "CONST_INT"),
+            (KbcFloatExtOp.ConstFloat.tag().as(Int), 3, "CONST_FLOAT"),
+            (K_OP_ADD, 10, "ADD"), (K_OP_SUB, 11, "SUB"), (K_OP_MUL, 12, "MUL"),
+            (K_OP_SDIV, 13, "SDIV"), (K_OP_UDIV, 14, "UDIV"), (K_OP_SREM, 15, "SREM"),
+            (K_OP_UREM, 16, "UREM"), (K_OP_NEG, 17, "NEG"), (K_OP_AND, 20, "AND"),
+            (K_OP_OR, 21, "OR"), (K_OP_XOR, 22, "XOR"), (K_OP_SHL, 23, "SHL"),
+            (K_OP_LSHR, 24, "LSHR"), (K_OP_ASHR, 25, "ASHR"), (K_OP_ICMP, 30, "ICMP"),
+            (KbcSimdOp.OpSelect.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpSelect), "SELECT"),
+            (K_OP_ZEXT, 35, "ZEXT"), (K_OP_SEXT, 36, "SEXT"), (K_OP_TRUNC, 37, "TRUNC"),
+            (K_OP_STACK_SLOT, 40, "STACK_SLOT"), (K_OP_PTR_ADD, 41, "PTR_ADD"),
+            (K_OP_LOAD, 42, "LOAD"), (K_OP_STORE, 43, "STORE"), (K_OP_SYM_ADDR, 45, "SYM_ADDR"),
+            (K_OP_CALL, 50, "CALL"), (K_OP_JMP, 60, "JMP"), (K_OP_BR, 61, "BR"),
+            (K_OP_RET, 64, "RET"), (K_OP_TRAP, 65, "TRAP"), (K_OP_UNREACH, 66, "UNREACH"),
+            (K_OP_FADD, 70, "FADD"), (K_OP_FSUB, 71, "FSUB"), (K_OP_FMUL, 72, "FMUL"),
+            (K_OP_FDIV, 73, "FDIV"), (K_OP_FNEG, 74, "FNEG"),
+            (KbcFloatExtOp.Fcmp.tag().as(Int), 75, "FCMP"),
+            (K_OP_SITOFP, 76, "SITOFP"), (K_OP_FPTOSI, 77, "FPTOSI"),
+            (K_OP_FEXT, 78, "FEXT"), (K_OP_FTRUNC, 79, "FTRUNC"),
+            (KbcSimdOp.OpV128SplatI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128SplatI32), "V128_SPLAT_I32"),
+            (KbcSimdOp.OpV128AddI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128AddI32), "V128_ADD_I32"),
+            (KbcSimdOp.OpV128MulI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128MulI32), "V128_MUL_I32"),
+            (KbcSimdOp.OpV128AddF32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128AddF32), "V128_ADD_F32"),
+            (KbcSimdOp.OpV128ExtractI32.tag().as(Int), kbc_canonical_simd_op_tag(KbcSimdOp.OpV128ExtractI32), "V128_EXTRACT_I32"),
+            (K_OP_UITOFP, 85, "UITOFP"), (K_OP_FPTOUI, 86, "FPTOUI"),
+            (K_OP_BITCAST, 87, "BITCAST"), (K_OP_INTRIN, 96, "INTRIN"),
+    ])?
+    let n_in = kbc_verify_mir_wire_intrin_tags()?
+    let total = n_hdr + n_ty + n_pred + n_op + n_in
+    if total >= 120 {
+        return Ok(total)
+    }
+    Err("KBC wire schema parity check incomplete (< 120 verified tags)")
+}
+
+/// Builds a self-contained decimal integer printer `__taut_print_int(val: i64, nl: i64)`
+/// backed purely by non-variadic libc `putchar(i32) -> i32`.
+pure fn build_print_int_helper(putchar_idx Int, self_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__taut_print_int", [K_TY_I64, K_TY_I64], [])
+    let v_in = 0
+    let v_nl = 1
+    let bb_neg = fb.alloc_bb()
+    let bb_pos = fb.alloc_bb()
+    let v_abs = fb.add_bb_param(bb_pos, K_TY_I64)
+    let bb_rec = fb.alloc_bb()
+    let bb_dig = fb.alloc_bb()
+    let bb_nl = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+
+    let zero0 = fb.const_int(K_TY_I64, 0)
+    let is_neg = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_in, zero0, MK_A0_A1_VID)
+    fb.emit_br(is_neg, bb_neg, [], bb_pos, [v_in])
+
+    fb.switch_to(bb_neg)
+    let dash = fb.const_int(K_TY_I32, 45)
+    discard fb.emit_call(putchar_idx, K_TY_I32, [dash])
+    let neg_v = fb.emit(K_OP_NEG, K_FLAG_NONE, K_TY_I64, 0, v_in, 0, MK_A0_VID)
+    fb.emit_jmp(bb_pos, [neg_v])
+
+    fb.switch_to(bb_pos)
+    let ten = fb.const_int(K_TY_I64, 10)
+    let ge10 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, v_abs, ten, MK_A0_A1_VID)
+    fb.emit_br(ge10, bb_rec, [], bb_dig, [])
+
+    fb.switch_to(bb_rec)
+    let q = fb.emit(K_OP_SDIV, K_FLAG_NONE, K_TY_I64, 0, v_abs, ten, MK_A0_A1_VID)
+    let z_nl = fb.const_int(K_TY_I64, 0)
+    discard fb.emit_call(self_idx, K_TY_VOID, [q, z_nl])
+    fb.emit_jmp(bb_dig, [])
+
+    fb.switch_to(bb_dig)
+    let rem = fb.emit(K_OP_SREM, K_FLAG_NONE, K_TY_I64, 0, v_abs, ten, MK_A0_A1_VID)
+    let zch = fb.const_int(K_TY_I64, 48)
+    let ch64 = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, rem, zch, MK_A0_A1_VID)
+    let ch32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, ch64, 0, MK_A0_VID)
+    discard fb.emit_call(putchar_idx, K_TY_I32, [ch32])
+    let want_nl = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, v_nl, zero0, MK_A0_A1_VID)
+    fb.emit_br(want_nl, bb_nl, [], bb_done, [])
+
+    fb.switch_to(bb_nl)
+    let nl32 = fb.const_int(K_TY_I32, 10)
+    discard fb.emit_call(putchar_idx, K_TY_I32, [nl32])
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([])
+    fb
 }

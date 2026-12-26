@@ -1321,20 +1321,20 @@ pub fn rt_arena_alloc_obj_abi(st ArenaStatePtr, tag Int, lu Int, cap Int) Int {
 }
 
 @mem.no_heap
-@ffi.export("taut_rt_set_args")
-pub fn rt_set_args(argc Int32, argv Int) {
+@ffi.export("taut_rt_save_args_abi")
+pub fn rt_save_args_abi(argc Int32, argv Ptr[CStr]) {
     let ac = argc.as(Int)
-    if ac > 0 && argv != 0 {
-        unsafe {
-            g_rt_saved_argc = ac
-            g_rt_saved_argv = argv
-        }
-    } else {
-        unsafe {
-            g_rt_saved_argc = 0
-            g_rt_saved_argv = 0
-        }
+    let av = argv.as(Int)
+    unsafe {
+        g_rt_saved_argc = if ac > 0 && av != 0 { ac } else { 0 }
+        g_rt_saved_argv = if ac > 0 && av != 0 { av } else { 0 }
     }
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_set_args")
+pub fn rt_set_args(argc Int32, argv Ptr[CStr]) {
+    rt_save_args_abi(argc, argv)
 }
 
 @mem.no_heap

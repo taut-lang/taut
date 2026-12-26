@@ -295,7 +295,8 @@ impl AstLowerer {
         let base = self.lower_expr(e.lhs, mir_inc(depth))?
         let bty = self.val_type(base)
         // Check range slice `s[lo..hi]` / `s[lo..=hi]` parsed as `ExIndex(_, ExRange)`
-        if e.rhs.is_some() && bty.kind.tag() == MirTypeKind.MtText.tag() {
+        if e.rhs.is_some()
+            && (bty.kind.tag() == MirTypeKind.MtText.tag() || bty.kind.tag() == MirTypeKind.MtList.tag()) {
             let ridx = e.rhs.raw() - 1
             if ridx >= 0 && ridx < len(self.arena.exprs) {
                 let rn = self.arena.exprs[ridx]
@@ -318,6 +319,9 @@ impl AstLowerer {
                         ains.a1 = one
                         self.emit_inst(ains)
                         hi_v = hi1
+                    }
+                    if bty.kind.tag() == MirTypeKind.MtList.tag() {
+                        return Ok(self.lower_list_slice(base, bty, lo_v, hi_v))
                     }
                     let dst = self.fresh_val(MirType.text_ty())
                     var sins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
@@ -349,11 +353,7 @@ impl AstLowerer {
             self.emit_inst(ins)
             return Ok(dst)
         }
-        let ety = if !bty.elem_name.is_empty() {
-            self.resolve_type_name(bty.elem_name, 0)
-        } else {
-            MirType.int64()
-        }
+        let ety = if !bty.elem_name.is_empty() { self.resolve_type_name(bty.elem_name, 0) } else { MirType.int64() }
         let dst = self.fresh_val(ety)
         var ins = MirInst.make(dst, MirOpKind.OpListGet, ety)
         ins.a0 = base
@@ -876,6 +876,8 @@ impl AstLowerer {
                 self.emit_inst(cmp)
                 return Ok(dst)
             }
+            let lx = self.try_lower_list_extra_method(eid, recv, rty, method_name, arg_vals, cow_guard)
+            if lx.is_some() { return Ok(lx) }
         }
         if rty.name == "TextBuilder" {
             if method_name == "push" && len(arg_vals) == 1 {
@@ -1210,16 +1212,11 @@ impl AstLowerer {
                 self.emit_term(MirTerm.branch(ge, init_bb, [], merge_bb, [fval]))
 
                 self.cur_bb = init_bb
-                let base_v = if method_name == "ends_with" {
-                    let sv = self.fresh_val(MirType.int64())
-                    var sub_i = MirInst.make(sv, MirOpKind.OpSub, MirType.int64())
-                    sub_i.a0 = slen
-                    sub_i.a1 = nlen
-                    self.emit_inst(sub_i)
-                    sv
-                } else {
-                    self.emit_const_int(0)
-                }
+                let base_v = self.fresh_val(MirType.int64())
+                var sub_i = MirInst.make(base_v, MirOpKind.OpSub, MirType.int64())
+                sub_i.a0 = slen
+                sub_i.a1 = nlen
+                self.emit_inst(sub_i)
                 let z0 = self.emit_const_int(0)
                 self.emit_term(MirTerm.jump(loop_bb, [z0]))
 
