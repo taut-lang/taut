@@ -323,7 +323,14 @@ impl TcpStream {
         }
     }
 
-    pub fn read(self, max_bytes Int) Bytes {
+    pub fn read(self, max_bytes Int) Bytes
+        ensures self.fd >= 0 || len(result) == 0
+        ensures max_bytes > 0 || len(result) == 0
+    {
+        if self.fd < 0 || max_bytes <= 0 {
+            let empty = Bytes.new(0)
+            return empty
+        }
         net_read(self.fd, max_bytes)
     }
 
@@ -455,7 +462,14 @@ impl TcpStream {
 }
 
 impl ops.ByteReader for TcpStream {
-    fn read_bytes(self, max_bytes Int) Bytes {
+    fn read_bytes(self, max_bytes Int) Bytes
+        ensures self.fd >= 0 || len(result) == 0
+        ensures max_bytes > 0 || len(result) == 0
+    {
+        if self.fd < 0 || max_bytes <= 0 {
+            let empty = Bytes.new(0)
+            return empty
+        }
         self.read(max_bytes)
     }
 }
@@ -829,7 +843,14 @@ impl UnixStream {
         }
     }
 
-    pub fn read(self, max_bytes Int) Bytes {
+    pub fn read(self, max_bytes Int) Bytes
+        ensures self.fd >= 0 || len(result) == 0
+        ensures max_bytes > 0 || len(result) == 0
+    {
+        if self.fd < 0 || max_bytes <= 0 {
+            let empty = Bytes.new(0)
+            return empty
+        }
         net_read(self.fd, max_bytes)
     }
 
@@ -913,7 +934,14 @@ impl UnixStream {
 }
 
 impl ops.ByteReader for UnixStream {
-    fn read_bytes(self, max_bytes Int) Bytes {
+    fn read_bytes(self, max_bytes Int) Bytes
+        ensures self.fd >= 0 || len(result) == 0
+        ensures max_bytes > 0 || len(result) == 0
+    {
+        if self.fd < 0 || max_bytes <= 0 {
+            let empty = Bytes.new(0)
+            return empty
+        }
         self.read(max_bytes)
     }
 }
@@ -1113,7 +1141,14 @@ pub fn raw_set_reuseport(fd Int, on Bool) Bool {
     unsafe { taut_net_set_reuseport(fd, if on { 1 } else { 0 }) != 0 }
 }
 
-pub fn raw_read(fd Int, max_bytes Int) Bytes {
+pub fn raw_read(fd Int, max_bytes Int) Bytes
+    ensures fd >= 0 || len(result) == 0
+    ensures max_bytes > 0 || len(result) == 0
+{
+    if fd < 0 || max_bytes <= 0 {
+        let empty = Bytes.new(0)
+        return empty
+    }
     net_read(fd, max_bytes)
 }
 

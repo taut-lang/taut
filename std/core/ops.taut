@@ -427,6 +427,7 @@ impl UnsignedInt for {ty} {{}}
                     let b = row.5
                     let a_v = if ty == "Float32" { "v.as(Float)" } else { "v" }
                     let ty_lim = if ty == "Float32" { "1000000.0f32" } else { "1e15" }
+                    let fin_chk = if ty == "Float32" { "self >= -3.4028235e38f32 && self <= 3.4028235e38f32" } else { "is_finite(self)" }
                     buf_push_str(out, f"""
 impl PartialEq for {ty} {{
     pub pure fn eq(self, other {ty}) Bool {{ self == other }}
@@ -493,9 +494,11 @@ impl Signed for {ty} {{
     }}
     pub pure fn is_negative(self) Bool {{ self < {z} }}
     pub pure fn signum(self) {ty}
-        ensures !is_finite({a}) || (is_finite(result) && result >= {neg1} && result <= {o})
+        ensures !is_finite(self) || is_finite(result)
+        ensures !is_finite(self) || result >= {neg1}
+        ensures !is_finite(self) || result <= {o}
     {{
-        if is_finite({a}) {{
+        if {fin_chk} {{
             if self < {z} {{ return {neg1} }}
             if self > {z} {{ return {o} }}
             return {z}
@@ -508,15 +511,15 @@ impl Signed for {ty} {{
 }}
 impl Floating for {ty} {{
     pub pure fn is_nan(self) Bool
-        ensures !is_finite({a}) || !result
+        ensures !is_finite(self) || !result
     {{
-        if is_finite({a}) {{ return false }}
+        if {fin_chk} {{ return false }}
         float_is_nan({a})
     }}
     pub pure fn is_infinite(self) Bool
-        ensures !is_finite({a}) || !result
+        ensures !is_finite(self) || !result
     {{
-        if is_finite({a}) {{ return false }}
+        if {fin_chk} {{ return false }}
         !is_finite({a}) && !float_is_nan({a})
     }}
     pub pure fn is_finite(self) Bool
@@ -859,16 +862,16 @@ impl Pod for {ty} {{}}
 
                 impl Float32 {
                     pub pure fn is_nan(self) Bool
-                        ensures !is_finite(self.as(Float)) || !result
+                        ensures !is_finite(self) || !result
                     {
-                        if is_finite(self.as(Float)) { return false }
+                        if self >= -3.4028235e38f32 && self <= 3.4028235e38f32 { return false }
                         float_is_nan(self.as(Float))
                     }
 
                     pub pure fn is_infinite(self) Bool
-                        ensures !is_finite(self.as(Float)) || !result
+                        ensures !is_finite(self) || !result
                     {
-                        if is_finite(self.as(Float)) { return false }
+                        if self >= -3.4028235e38f32 && self <= 3.4028235e38f32 { return false }
                         let f = self.as(Float)
                         !is_finite(f) && !float_is_nan(f)
                     }
@@ -900,9 +903,9 @@ impl Pod for {ty} {{}}
                     }
 
                     pub pure fn trunc_as_int(self) Option[Int]
-                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                        ensures match result { Some(_) => is_finite(self), None => true }
                     {
-                        if !is_finite(self.as(Float)) { return None }
+                        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
                         match self.as(Float).trunc_as_int() {
                             Some(v) => Some(v)
                             None => None
@@ -910,9 +913,9 @@ impl Pod for {ty} {{}}
                     }
 
                     pub pure fn floor_as_int(self) Option[Int]
-                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                        ensures match result { Some(_) => is_finite(self), None => true }
                     {
-                        if !is_finite(self.as(Float)) { return None }
+                        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
                         match self.as(Float).floor_as_int() {
                             Some(v) => Some(v)
                             None => None
@@ -920,9 +923,9 @@ impl Pod for {ty} {{}}
                     }
 
                     pub pure fn ceil_as_int(self) Option[Int]
-                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                        ensures match result { Some(_) => is_finite(self), None => true }
                     {
-                        if !is_finite(self.as(Float)) { return None }
+                        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
                         match self.as(Float).ceil_as_int() {
                             Some(v) => Some(v)
                             None => None
@@ -930,9 +933,9 @@ impl Pod for {ty} {{}}
                     }
 
                     pub pure fn round_as_int(self) Option[Int]
-                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                        ensures match result { Some(_) => is_finite(self), None => true }
                     {
-                        if !is_finite(self.as(Float)) { return None }
+                        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
                         match self.as(Float).round_as_int() {
                             Some(v) => Some(v)
                             None => None
@@ -1231,7 +1234,8 @@ impl Pod for {ty} {{}}
                             invariant 0 <= i && i <= n && n == len(self) && len(out) == i
                         {
                             let idx = n - 1 - i
-                            out.push(self[idx])
+                            let elem = if idx >= 0 && idx < len(self) { self[idx] } else { self[i] }
+                            out.push(elem)
                             i += 1
                         }
                         out
@@ -1271,13 +1275,15 @@ impl Pod for {ty} {{}}
                     pub pure fn take(self, count NonNegative[Int]) List[T]
                         ensures len(result) >= 0 && len(result) <= len(self)
                     {
-                        self.slice(0, count)
+                        let res = self.slice(0, count)
+                        res
                     }
 
                     pub pure fn skip(self, count NonNegative[Int]) List[T]
                         ensures len(result) >= 0 && len(result) <= len(self)
                     {
-                        self.slice(count, len(self))
+                        let res = self.slice(count, len(self))
+                        res
                     }
 
                     pub pure fn extend(inout self, other List[T])

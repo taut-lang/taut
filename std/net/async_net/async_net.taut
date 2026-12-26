@@ -210,9 +210,13 @@ pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int
 }
 
 /// Pure Reactor-driven non-blocking TCP read (suspends on `wait_read(fd)` until bytes arrive or timeout).
-pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes {
+pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes
+    ensures fd >= 0 || len(result) == 0
+    ensures max_bytes > 0 || len(result) == 0
+{
     if fd < 0 || max_bytes <= 0 {
-        return bytes_new(0)
+        let empty = Bytes.new(0)
+        return empty
     }
     net_set_nonblocking(fd, true)
     let deadline = sat_deadline(time_now_ms(), timeout_ms)

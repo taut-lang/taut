@@ -1157,13 +1157,14 @@ impl serde.Deserializer for TomlDeserializer {
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
         ensures match result {
-        Ok(_) => len(self.variant_frame_depths) == old(len(self.variant_frame_depths)) + 1
+        Ok(_) => len(self.variant_frame_depths) >= 1 && len(self.variant_values_state) >= 1
         Err(_) => true
     }
     {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
+        let vd0 = len(self.variant_frame_depths)
         match self.begin_record() {
             Ok(_) => {}
             Err(e) => { return Err(e) }

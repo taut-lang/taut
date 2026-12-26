@@ -253,8 +253,11 @@ impl HttpConn {
 }
 
 impl ops.Drop for HttpConn {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == -1
+    {
         if self.fd < 0 {
+            self.fd = -1
             return
         }
         match self.open_state {
@@ -265,9 +268,9 @@ impl ops.Drop for HttpConn {
             }
             None => {
                 net_close(self.fd)
-                self.fd = -1
             }
         }
+        self.fd = -1
     }
 }
 

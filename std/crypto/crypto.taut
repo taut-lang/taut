@@ -5,7 +5,7 @@
 
 import std.text
 import std.text as builder
-import std.encoding.base64
+import std.collections
 
 pure fn cr_u32(x Int) Int
     ensures result >= 0 && result <= 4294967295
@@ -234,7 +234,9 @@ pub pure fn crypto_sha256_hex(msg Text) Text {
     _crypto_sha256_hex_impl(msg)
 }
 
-pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes {
+pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes
+    ensures len(result) == 20
+{
     let orig_len = msg.len()
     let bit_len = wrapping_mul(orig_len, 8)
     let init_cap = if orig_len <= 9223372036854775807 - 72 { orig_len + 72 } else { orig_len }
@@ -318,18 +320,27 @@ pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes {
         }
         off += 64
     }
-    var out = bytes_new(20)
-    out = bytes_push_u32_be(out, h0)
-    out = bytes_push_u32_be(out, h1)
-    out = bytes_push_u32_be(out, h2)
-    out = bytes_push_u32_be(out, h3)
-    out = bytes_push_u32_be(out, h4)
+    let out_len = 20
+    var out = Bytes.new(20)
+    let hs = [h0, h1, h2, h3, h4]
+    var bi = 0
+    while bi < out_len
+        invariant 0 <= bi && bi <= out_len && len(hs) == 5 && len(out) == bi
+    {
+        let hw = hs[bi >> 2]
+        let sh = (3 - (bi & 3)) * 8
+        out.push(((hw >> sh) & 255).as(UInt8))
+        bi += 1
+    }
     out
 }
 
 /// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest.
-pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
-    _crypto_sha1_bytes_impl(msg)
+pub pure fn crypto_sha1_bytes(msg Bytes) Bytes
+    ensures len(result) == 20
+{
+    let out = _crypto_sha1_bytes_impl(msg)
+    out
 }
 
 pure fn _crypto_sha1_hex_impl(msg Text) Text {
@@ -433,20 +444,67 @@ pure fn b64_val_any(c Int) Int {
     -1
 }
 
-/// RFC 4648 Standard Base64 encode (with `=` padding; delegates to `std.encoding.base64`).
-pub pure fn crypto_base64_encode(data Bytes) Text {
-    if len(data) == 0 {
-        return ""
-    }
-    base64.base64_encode(data)
+pure fn cr_b64_char(v Int, url_safe Bool) Int
+    requires 0 <= v && v <= 63
+    ensures 43 <= result && result <= 122
+{
+    if v < 26 { return 65 + v }
+    if v < 52 { return 97 + (v - 26) }
+    if v < 62 { return 48 + (v - 52) }
+    if v == 62 { return if url_safe { 45 } else { 43 } }
+    if url_safe { 95 } else { 47 }
 }
 
-/// RFC 4648 URL-safe Base64URL encode (unpadded, for JWT / OAuth2; delegates to `std.encoding.base64`).
-pub pure fn base64url_encode(data Bytes) Text {
-    if len(data) == 0 {
+pure fn _cr_b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
+    let n = len(data)
+    if n == 0 {
         return ""
     }
-    base64.base64_url_encode_no_pad(data)
+    var b = builder.TextBuilder.new()
+    var i = 0
+    while i < n - 2
+        invariant 0 <= i && i <= n
+    {
+        let x0 = (bytes_get(data, i).as(Int)) & 255
+        let x1 = (bytes_get(data, i + 1).as(Int)) & 255
+        let x2 = (bytes_get(data, i + 2).as(Int)) & 255
+        let triple = (x0 << 16) | (x1 << 8) | x2
+        b.push_byte(cr_b64_char((triple >> 18) & 63, url_safe))
+        b.push_byte(cr_b64_char((triple >> 12) & 63, url_safe))
+        b.push_byte(cr_b64_char((triple >> 6) & 63, url_safe))
+        b.push_byte(cr_b64_char(triple & 63, url_safe))
+        i += 3
+    }
+    let rem = n - i
+    if rem == 1 {
+        let x0 = bytes_get(data, i).as(Int)
+        b.push_byte(cr_b64_char((x0 >> 2) & 63, url_safe))
+        b.push_byte(cr_b64_char((x0 & 3) << 4, url_safe))
+        if pad {
+            b.push_byte(61)
+            b.push_byte(61)
+        }
+    } else if rem == 2 {
+        let x0 = bytes_get(data, i).as(Int)
+        let x1 = bytes_get(data, i + 1).as(Int)
+        b.push_byte(cr_b64_char((x0 >> 2) & 63, url_safe))
+        b.push_byte(cr_b64_char(((x0 & 3) << 4) | ((x1 >> 4) & 15), url_safe))
+        b.push_byte(cr_b64_char((x1 & 15) << 2, url_safe))
+        if pad {
+            b.push_byte(61)
+        }
+    }
+    b.finish()
+}
+
+/// RFC 4648 Standard Base64 encode (with `=` padding).
+pub pure fn crypto_base64_encode(data Bytes) Text {
+    _cr_b64_encode_impl(data, false, true)
+}
+
+/// RFC 4648 URL-safe Base64URL encode (unpadded, for JWT / OAuth2).
+pub pure fn base64url_encode(data Bytes) Text {
+    _cr_b64_encode_impl(data, true, false)
 }
 
 pure fn _base64_decode_any_impl(s Text) Bytes {
@@ -485,13 +543,17 @@ pub pure fn base64_decode_any(s Text) Bytes {
     _base64_decode_any_impl(s)
 }
 
-/// RFC 7519 JWT HS256 Signer: creates `base64url(header).base64url(payload).base64url(hmac_sha256)`.
-pub pure fn jwt_sign_hs256(payload_json Text, secret Text) Text {
+pure fn _jwt_sign_hs256_impl(payload_json Text, secret Text) Text {
     let hdr_b64 = base64url_encode(text_to_bytes("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"))
     let pay_b64 = base64url_encode(text_to_bytes(payload_json))
     let signing_input = hdr_b64 ++ "." ++ pay_b64
     let sig = crypto_hmac_sha256(text_to_bytes(secret), text_to_bytes(signing_input))
     signing_input ++ "." ++ base64url_encode(sig)
+}
+
+/// RFC 7519 JWT HS256 Signer: creates `base64url(header).base64url(payload).base64url(hmac_sha256)`.
+pub pure fn jwt_sign_hs256(payload_json Text, secret Text) Text {
+    _jwt_sign_hs256_impl(payload_json, secret)
 }
 
 /// RFC 7519 JWT HS256 Verifier: constant-time HMAC verification returning decoded payload JSON.

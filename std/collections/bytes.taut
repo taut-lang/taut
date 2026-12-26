@@ -97,32 +97,42 @@ impl Bytes {
     }
 
     pub pure fn to_hex(self) Text {
-        if len(self) == 0 {
-            return ""
-        }
         _bytes_to_hex_impl(self)
     }
 
-    pub fn from_hex(s Text) Result[Bytes, Text] {
-        let n = len(s)
-        if (n % 2) != 0 {
+    pub fn from_hex(s Text) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => len(s) == 0 || len(s) >= 2
+        Err(_) => true
+    }
+    {
+        if len(s) == 0 {
+            return Ok(bytes_new(0))
+        }
+        if len(s) < 2 || (len(s) % 2) != 0 {
             return Err("hex string length must be even")
         }
-        var out = bytes_new(n >> 1)
-        var i = 0
-        while i < n
-            invariant 0 <= i && i <= n && (i % 2) == 0
+        let n = len(s)
+        var chk = 0
+        while chk < n
+            invariant 0 <= chk && chk <= n && n == len(s)
         {
-            if i + 1 >= n {
-                return Err("hex string length must be even")
-            }
-            let hi = types.parse_hex_digit_raw(byte_at(s, i))
-            let lo = types.parse_hex_digit_raw(byte_at(s, i + 1))
-            if hi < 0 || hi > 15 || lo < 0 || lo > 15 {
+            if _bytes_parse_hex_digit(byte_at(s, chk)) < 0 {
                 return Err("invalid hex digit")
             }
-            out = bytes_push(out, (hi * 16 + lo).as(UInt8))
-            i += 2
+            chk += 1
+        }
+        let half = n / 2
+        var out = Bytes.new(half)
+        var k = 0
+        while k < half
+            invariant 0 <= k && k <= half && half == n / 2 && n == len(s) && len(out) == k
+        {
+            let i = k * 2
+            let hi = if i < n { _bytes_parse_hex_digit(byte_at(s, i)) } else { 0 }
+            let lo = if i + 1 < n { _bytes_parse_hex_digit(byte_at(s, i + 1)) } else { 0 }
+            out.push(((hi * 16 + lo) & 255).wrapping_as(UInt8))
+            k += 1
         }
         Ok(out)
     }
@@ -222,13 +232,29 @@ impl BytesSlice {
     }
 
     @mem.no_cow
-    pub pure fn is_empty(self) Bool {
-        slice_len(self) == 0
+    pub pure fn is_empty(self) Bool
+        ensures result == (len(self) == 0)
+    {
+        len(self) == 0
     }
 
     @mem.no_cow
     pub pure fn get(self, idx Int) UInt8 {
         slice_get(self, idx).wrapping_as(UInt8)
+    }
+}
+
+pure fn _bytes_parse_hex_digit(b Int) Int
+    ensures result >= -1 && result <= 15
+{
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else {
+        -1
     }
 }
 

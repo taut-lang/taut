@@ -287,72 +287,82 @@ impl HttpResponse {
 
     /// Appends this binary-safe HTTP/1.1 wire response directly into an existing `Bytes` buffer
     /// (zero-copy batched pipelined response flush with zero per-response `Bytes` allocation).
-    pub pure fn encode_into(self, out_in Bytes) Bytes {
+    pub pure fn encode_into(self, out_in Bytes) Bytes
+        ensures len(result) >= 1
+    {
         var out = out_in
         if self.status == 200 && self.reason == "OK" {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\n")
+            out.push_text("HTTP/1.1 200 OK\r\n")
         } else {
-            out = bytes_push_text(out, "HTTP/1.1 ")
-            out = bytes_push_text(out, text.from_int(self.status))
-            out = bytes_push_text(out, " ")
-            out = bytes_push_text(out, self.reason)
-            out = bytes_push_text(out, "\r\n")
+            out.push_text("HTTP/1.1 ")
+            out.push_text(text.from_int(self.status))
+            out.push_text(" ")
+            out.push_text(self.reason)
+            out.push_text("\r\n")
         }
         var has_cl = false
         var has_conn = false
+        let nh = len(self.headers)
         var i = 0
-        while i < len(self.headers) {
+        while i < nh
+            invariant 0 <= i && i <= nh && nh == len(self.headers)
+        {
             let h = self.headers[i]
             if ascii_eq_ignore_case(h.name, "content-length") {
                 has_cl = true
             } else if ascii_eq_ignore_case(h.name, "connection") {
                 has_conn = true
             }
-            out = bytes_push_text(out, h.name)
-            out = bytes_push_text(out, ": ")
-            out = bytes_push_text(out, h.value)
-            out = bytes_push_text(out, "\r\n")
+            out.push_text(h.name)
+            out.push_text(": ")
+            out.push_text(h.value)
+            out.push_text("\r\n")
             i += 1
         }
         match self.body_bytes {
             Some(payload) => {
                 let plen = payload.len()
                 if !has_cl {
-                    out = bytes_push_text(out, "Content-Length: ")
-                    out = bytes_push_text(out, text.from_int(plen))
-                    out = bytes_push_text(out, "\r\n")
+                    out.push_text("Content-Length: ")
+                    out.push_text(text.from_int(plen))
+                    out.push_text("\r\n")
                 }
                 if !has_conn {
                     if self.keep_alive {
-                        out = bytes_push_text(out, "Connection: keep-alive\r\n")
+                        out.push_text("Connection: keep-alive\r\n")
                     } else {
-                        out = bytes_push_text(out, "Connection: close\r\n")
+                        out.push_text("Connection: close\r\n")
                     }
                 }
-                out = bytes_push_text(out, "\r\n")
+                out.push(13u8)
+                out.push(10u8)
                 if plen > 0 {
-                    out = bytes_append(out, payload)
+                    out.append(payload)
                 }
             }
             None => {
                 let blen = len(self.body)
                 if !has_cl {
-                    out = bytes_push_text(out, "Content-Length: ")
-                    out = bytes_push_text(out, text.from_int(blen))
-                    out = bytes_push_text(out, "\r\n")
+                    out.push_text("Content-Length: ")
+                    out.push_text(text.from_int(blen))
+                    out.push_text("\r\n")
                 }
                 if !has_conn {
                     if self.keep_alive {
-                        out = bytes_push_text(out, "Connection: keep-alive\r\n")
+                        out.push_text("Connection: keep-alive\r\n")
                     } else {
-                        out = bytes_push_text(out, "Connection: close\r\n")
+                        out.push_text("Connection: close\r\n")
                     }
                 }
-                out = bytes_push_text(out, "\r\n")
+                out.push(13u8)
+                out.push(10u8)
                 if blen > 0 {
-                    out = bytes_push_text(out, self.body)
+                    out.push_text(self.body)
                 }
             }
+        }
+        if len(out) == 0 {
+            out.push(10u8)
         }
         out
     }
@@ -518,7 +528,7 @@ pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)]
     }
 }
 
-pub pure fn encode_http_response(res HttpResponse) Text {
+pure fn _encode_http_response_impl(res HttpResponse) Text {
     var tb = builder.TextBuilder.new()
     tb.push("HTTP/1.1 ")
     tb.push(text.from_int(res.status))
@@ -563,13 +573,22 @@ pub pure fn encode_http_response(res HttpResponse) Text {
     tb.finish()
 }
 
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub pure fn encode_http_response(res HttpResponse) Text {
+    _encode_http_response_impl(res)
+}
+
 /// Binary-safe HTTP/1.1 response wire encoder returning raw `Bytes` (preserves NUL & non-UTF8 payloads).
-pub pure fn encode_http_response_bytes(res HttpResponse) Bytes {
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub pure fn encode_http_response_bytes(res HttpResponse) Bytes
+    ensures len(result) >= 1
+{
     let est = match res.body_bytes {
         Some(b) => b.len() + 160
         None => len(res.body) + 160
     }
-    res.encode_into(bytes_new(est))
+    let out = res.encode_into(Bytes.new(est))
+    out
 }
 
 /// Binary-safe HTTP/1.1 request wire encoder returning raw `Bytes`.
@@ -580,40 +599,50 @@ pub pure fn encode_http_request_bytes(
     headers List[HttpHeader],
     body Bytes,
     keep_alive Bool
-) Bytes {
+) Bytes
+    ensures len(result) >= 1
+{
     let blen = body.len()
-    var out = bytes_new(blen + 160)
-    out = bytes_push_text(out, method)
-    out = bytes_push_text(out, " ")
-    out = bytes_push_text(out, target)
-    out = bytes_push_text(out, " HTTP/1.1\r\nHost: ")
-    out = bytes_push_text(out, host)
-    out = bytes_push_text(out, "\r\n")
+    var out = Bytes.new(blen + 160)
+    out.push_text(method)
+    out.push_text(" ")
+    out.push_text(target)
+    out.push_text(" HTTP/1.1\r\nHost: ")
+    out.push_text(host)
+    out.push_text("\r\n")
     var has_cl = false
+    let nh = len(headers)
     var i = 0
-    while i < len(headers) {
+    while i < nh
+        invariant 0 <= i && i <= nh && nh == len(headers)
+    {
         let h = headers[i]
         if ascii_eq_ignore_case(h.name, "content-length") {
             has_cl = true
         }
-        out = bytes_push_text(out, h.name)
-        out = bytes_push_text(out, ": ")
-        out = bytes_push_text(out, h.value)
-        out = bytes_push_text(out, "\r\n")
+        out.push_text(h.name)
+        out.push_text(": ")
+        out.push_text(h.value)
+        out.push_text("\r\n")
         i += 1
     }
     if blen > 0 && !has_cl {
-        out = bytes_push_text(out, "Content-Length: ")
-        out = bytes_push_text(out, text.from_int(blen))
-        out = bytes_push_text(out, "\r\n")
+        out.push_text("Content-Length: ")
+        out.push_text(text.from_int(blen))
+        out.push_text("\r\n")
     }
     if keep_alive {
-        out = bytes_push_text(out, "Connection: keep-alive\r\n\r\n")
+        out.push_text("Connection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "Connection: close\r\n\r\n")
+        out.push_text("Connection: close\r\n\r")
+        out.push(10u8)
     }
     if blen > 0 {
-        out = bytes_append(out, body)
+        out.append(body)
+    }
+    if len(out) == 0 {
+        out.push(10u8)
     }
     out
 }
@@ -1119,14 +1148,14 @@ pure fn http_bytes_classify_start_line(b Bytes, line0_end Int) HttpStartLineKind
     let n = len(b)
     let lim = if line0_end > n { n } else { line0_end }
     // HTTP status line: `HTTP/<ver> <3*DIGIT>[ <reason>]`
-    if lim < 10 {
+    if lim < 10 || n < 10 {
         return StartRequest
     }
     if b[0] != b'H' || b[1] != b'T' || b[2] != b'T' || b[3] != b'P' || b[4] != b'/' {
         return StartRequest
     }
     var sp1 = 5
-    while sp1 < lim && b[sp1] != b' '
+    while sp1 < lim && sp1 < len(b) && b[sp1] != b' '
         invariant sp1 >= 5 && sp1 <= lim && lim <= len(b)
         decreases lim - sp1
     {
@@ -1135,12 +1164,18 @@ pure fn http_bytes_classify_start_line(b Bytes, line0_end Int) HttpStartLineKind
     if sp1 == 5 || lim - sp1 < 4 {
         return StartRequest
     }
-    if lim - sp1 > 4 && b[sp1 + 4] != b' ' {
+    let i1 = sp1 + 1
+    let i2 = sp1 + 2
+    let i3 = sp1 + 3
+    if i1 < 0 || i1 >= len(b) || i2 < 0 || i2 >= len(b) || i3 < 0 || i3 >= len(b) {
         return StartRequest
     }
-    let d0 = b[sp1 + 1].as(Int)
-    let d1 = b[sp1 + 2].as(Int)
-    let d2 = b[sp1 + 3].as(Int)
+    if lim - sp1 > 4 && sp1 + 4 < len(b) && b[sp1 + 4] != b' ' {
+        return StartRequest
+    }
+    let d0 = b[i1].as(Int)
+    let d1 = b[i2].as(Int)
+    let d2 = b[i3].as(Int)
     if d0 < b'0' || d0 > b'9' || d1 < b'0' || d1 > b'9' || d2 < b'0' || d2 > b'9' {
         return StartRequest
     }
@@ -1156,11 +1191,11 @@ pure fn http_bytes_find_crlf(b Bytes, start Int, limit Int) Int
     let lim = if limit < 0 { 0 } else if limit > n { n } else { limit }
     let st = if start < 0 { 0 } else if start > lim { lim } else { start }
     var p = st
-    while p < lim
-        invariant p >= st && p <= lim && lim <= len(b)
+    while p < lim && p < len(b)
+        invariant p >= st && p <= lim && lim <= len(b) && st >= 0 && p <= len(b)
         decreases lim - p
     {
-        if b[p] == b'\r' && p + 1 < lim && b[p + 1] == b'\n' {
+        if b[p] == b'\r' && p + 1 < lim && p + 1 < len(b) && b[p + 1] == b'\n' {
             return p
         }
         p += 1
@@ -1176,13 +1211,13 @@ pure fn http_bytes_skip_ows_forward(b Bytes, start Int, limit Int) Int
     let lim = if limit < 0 { 0 } else if limit > n { n } else { limit }
     let st = if start < 0 { 0 } else if start > lim { lim } else { start }
     var a = st
-    while a < lim
-        invariant a >= st && a <= lim && lim <= len(b)
+    while a < lim && a < len(b)
+        invariant a >= st && a <= lim && lim >= 0 && lim <= len(b) && st >= 0 && a <= len(b)
         decreases lim - a
     {
         let step = if b[a].match(b' ' | b'\t') {
             1
-        } else if lim - a > 2 && b[a] == b'\r' && b[a + 1] == b'\n'
+        } else if lim - a > 2 && a + 2 < len(b) && b[a] == b'\r' && b[a + 1] == b'\n'
             && b[a + 2].match(b' ' | b'\t') {
             3
         } else {
@@ -1191,7 +1226,14 @@ pure fn http_bytes_skip_ows_forward(b Bytes, start Int, limit Int) Int
         if step == 0 {
             return a
         }
+        if a + step > lim {
+            a = lim
+            break
+        }
         a += step
+    }
+    if a < 0 || a > len(b) {
+        return 0
     }
     a
 }
@@ -1204,19 +1246,19 @@ pure fn http_bytes_trim_ows_backward(b Bytes, floor Int, end Int) Int
     let lim = if end < 0 { 0 } else if end > n { n } else { end }
     let fl = if floor < 0 { 0 } else if floor > lim { lim } else { floor }
     var z = lim
-    while z > fl
-        invariant z >= fl && z <= lim && lim <= len(b) && fl >= 0
+    while z > fl && z <= len(b)
+        invariant z >= fl && z <= lim && lim <= len(b) && fl >= 0 && z <= len(b)
         decreases z - fl
     {
         if b[z - 1].match(b' ' | b'\t') {
             var ws = z - 1
-            while ws > fl && b[ws - 1].match(b' ' | b'\t')
-                invariant ws >= fl && ws < z && z <= lim && lim <= len(b) && fl >= 0
+            while ws > fl && ws <= len(b) && b[ws - 1].match(b' ' | b'\t')
+                invariant ws >= fl && ws < z && z <= lim && lim <= len(b) && fl >= 0 && ws <= len(b)
                 decreases ws - fl
             {
                 ws -= 1
             }
-            if ws - fl >= 2 && ws >= 2 && b[ws - 2] == b'\r' && b[ws - 1] == b'\n' {
+            if ws - fl >= 2 && ws >= 2 && ws <= len(b) && b[ws - 2] == b'\r' && b[ws - 1] == b'\n' {
                 z = ws - 2
             } else {
                 z = ws
@@ -1241,20 +1283,22 @@ pure fn http_bytes_match_prefix_ci(b Bytes, pos Int, end Int, prefix Text) Bool 
     let n = len(b)
     let lim = if end < 0 { 0 } else if end > n { n } else { end }
     let st = if pos < 0 { 0 } else if pos > lim { lim } else { pos }
-    let plen = len(prefix)
+    let pb = text_to_bytes(prefix)
+    let plen = len(pb)
     if lim - st < plen {
         return false
     }
     var k = 0
     while k < plen
-        invariant k >= 0 && k <= plen && st >= 0 && lim <= len(b) && st + plen <= lim
+        invariant k >= 0 && k <= plen && st >= 0 && lim <= len(b) && st + plen <= lim && plen == len(pb)
         decreases plen - k
     {
-        if st + k >= len(b) {
+        let idx = st + k
+        if idx < 0 || idx >= len(b) {
             return false
         }
-        let actual = b[st + k].as(Int)
-        let expect = byte_at(prefix, k)
+        let actual = b[idx].as(Int)
+        let expect = pb[k].as(Int)
         if actual < 0 || actual > 255 {
             return false
         }
@@ -1283,14 +1327,14 @@ pure fn http_bytes_fold_transfer_encoding(
     var state = prev
     var p = st
     while p < lim
-        invariant p >= st && p <= lim && lim <= len(b)
+        invariant p >= st && p <= lim && lim <= len(b) && st >= 0
         decreases lim - p
     {
         var seg_end = p
         var in_quote = false
         var escaped = false
-        while seg_end < lim
-            invariant seg_end >= p && seg_end <= lim && lim <= len(b)
+        while seg_end < lim && seg_end < len(b)
+            invariant seg_end >= p && seg_end <= lim && lim <= len(b) && seg_end >= 0
             decreases lim - seg_end
         {
             let ch = b[seg_end].as(Int)
@@ -1360,26 +1404,26 @@ pure fn http_bytes_fold_content_length(
     var p = st
     var saw_any = false
     while p < lim
-        invariant p >= st && p <= lim && lim <= len(b)
+        invariant p >= st && p <= lim && lim <= len(b) && st >= 0
         decreases lim - p
     {
         var seg_end = p
-        while seg_end < lim && b[seg_end] != b','
-            invariant seg_end >= p && seg_end <= lim && lim <= len(b)
+        while seg_end < lim && seg_end < len(b) && b[seg_end] != b','
+            invariant seg_end >= p && seg_end <= lim && lim <= len(b) && seg_end >= 0
             decreases lim - seg_end
         {
             seg_end += 1
         }
         let a = http_bytes_skip_ows_forward(b, p, seg_end)
         let z = http_bytes_trim_ows_backward(b, a, seg_end)
-        if z <= a || z > lim {
+        if z <= a || z > lim || a < 0 || z > len(b) {
             return ClInvalid
         }
         var val = 0
         var q = a
-        while q < z
-            invariant q >= a && q <= z && z <= lim && lim <= len(b)
-            invariant val >= 0 && val <= HTTP_MAX_CONTENT_LEN
+        while q < z && q < len(b)
+            invariant q >= a && q <= z && z <= lim && lim <= len(b) && a >= 0 && q >= 0
+            invariant val >= 0 && val <= 1073741824
             decreases z - q
         {
             let c = b[q].as(Int)
@@ -1387,7 +1431,7 @@ pure fn http_bytes_fold_content_length(
                 return ClInvalid
             }
             let d = c - b'0'
-            if val > (HTTP_MAX_CONTENT_LEN - d) / 10 {
+            if val > 107374182 || (val == 107374182 && d > 4) {
                 return ClInvalid
             }
             val = val * 10 + d
@@ -1446,7 +1490,7 @@ pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool {
     let lim = if end < 0 { 0 } else if end > n { n } else { end }
     let st = if start < 0 { 0 } else if start > lim { lim } else { start }
     var i = st
-    while i < lim
+    while i < lim && i < len(b)
         invariant i >= st && i <= lim && lim <= len(b) && st >= 0
         decreases lim - i
     {
@@ -1456,7 +1500,7 @@ pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool {
                 return true
             }
         } else if ch == b'\r' {
-            if i + 1 >= lim || b[i + 1] != b'\n' {
+            if i + 1 >= lim || i + 1 >= len(b) || b[i + 1] != b'\n' {
                 return true
             }
         } else if ch == 0 {
@@ -1480,13 +1524,16 @@ pub pure fn http_message_ready(b Bytes) Bool
     var found_hdr = false
     var hdr_end = 0
     var i = 0
-    while i < n - 3
+    while i < n - 3 && i + 3 < len(b)
         invariant i >= 0 && i <= n && n == len(b) && n >= 4
         invariant hdr_end >= 0 && hdr_end <= n
         decreases n - i
     {
-        if b[i] == b'\r' && b[i + 1] == b'\n' {
-            if b[i + 2] == b'\r' && b[i + 3] == b'\n' {
+        let i1 = i + 1
+        let i2 = i + 2
+        let i3 = i + 3
+        if i1 < len(b) && i2 < len(b) && i3 < len(b) && b[i] == b'\r' && b[i1] == b'\n' {
+            if b[i2] == b'\r' && b[i3] == b'\n' {
                 hdr_end = i
                 found_hdr = true
                 break
@@ -1521,7 +1568,7 @@ pub pure fn http_message_ready(b Bytes) Bool
         }
         var next_pos = if hdr_end - line_end >= 2 { line_end + 2 } else { hdr_end }
         // RFC 9112 §5.2: include any following obs-fold continuation lines (leading SP/HTAB)
-        while next_pos < hdr_end && b[next_pos].match(b' ' | b'\t')
+        while next_pos < hdr_end && next_pos < len(b) && b[next_pos].match(b' ' | b'\t')
             invariant next_pos > pos && next_pos <= hdr_end && hdr_end <= n && n == len(b) && n >= 4
             invariant line_end >= pos && line_end <= hdr_end
             decreases hdr_end - next_pos

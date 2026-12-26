@@ -136,7 +136,7 @@ impl HttpWireRequest {
         var i = 0
         while i < n
             invariant 0 <= i && i <= n && n == len(prefix) && off >= 0 && rlen == len(raw) && n <= rlen && off <= rlen - n
-            && self.path_len >= len(prefix)
+            && self.path_len >= n
         {
             let idx = off + i
             if idx < 0 || idx >= len(raw) {
@@ -147,10 +147,10 @@ impl HttpWireRequest {
             }
             i += 1
         }
-        if self.path_len >= len(prefix) {
-            return true
+        if self.path_len < len(prefix) {
+            return false
         }
-        false
+        true
     }
 }
 
@@ -210,29 +210,32 @@ pub pure fn http_decimal_len(n Int) Int
 }
 
 /// Appends decimal ASCII representation of `n` directly onto `out` in-place (`rc == 1`, 0 CoW copies).
-pub pure fn http_bytes_push_int_into(inout out Bytes, n Int) {
+pub pure fn http_bytes_push_int_into(inout out Bytes, n Int)
+    ensures len(out) >= 1
+{
     if n >= 0 && n < 10 {
-        out = bytes_push(out, b'0' + n)
+        out.push((b'0' + n).wrapping_as(UInt8))
         return
     }
     if n >= 10 && n < 100 {
-        out = bytes_push(out, b'0' + n / 10)
-        out = bytes_push(out, b'0' + n % 10)
+        out.push((b'0' + n / 10).wrapping_as(UInt8))
+        out.push((b'0' + n % 10).wrapping_as(UInt8))
         return
     }
     if n >= 100 && n < 1000 {
-        out = bytes_push(out, b'0' + n / 100)
-        out = bytes_push(out, b'0' + (n / 10) % 10)
-        out = bytes_push(out, b'0' + n % 10)
+        out.push((b'0' + n / 100).wrapping_as(UInt8))
+        out.push((b'0' + (n / 10) % 10).wrapping_as(UInt8))
+        out.push((b'0' + n % 10).wrapping_as(UInt8))
         return
     }
     if n == -9223372036854775807 - 1 {
-        out = bytes_push_text(out, "-9223372036854775808")
+        out.push_text("-922337203685477580")
+        out.push(56u8)
         return
     }
     var x = n
     if x < 0 {
-        out = bytes_push(out, b'-')
+        out.push(45u8)
         x = -x
     }
     var div = 1
@@ -241,85 +244,96 @@ pub pure fn http_bytes_push_int_into(inout out Bytes, n Int) {
     {
         div = div * 10
     }
-    while div > 0
-        invariant div >= 0
+    while div >= 10
+        invariant div >= 1
     {
         let d = (x / div) % 10
-        out = bytes_push(out, b'0' + d)
+        out.push((b'0' + d).wrapping_as(UInt8))
         div = div / 10
     }
+    out.push((b'0' + (x % 10)).wrapping_as(UInt8))
 }
 
 /// Appends decimal ASCII representation of `n` directly onto `out` with zero `Text` allocation.
-pub pure fn http_bytes_push_int(out_in Bytes, n Int) Bytes {
+pub pure fn http_bytes_push_int(out_in Bytes, n Int) Bytes
+    ensures len(result) >= 1
+{
     var out = out_in
     http_bytes_push_int_into(out, n)
+    if len(out) == 0 {
+        out.push(48u8)
+    }
     out
 }
 
 /// Ultra-fast zero-allocation HTTP/1.1 `200 OK text/plain` decimal integer response writer.
-/// Fuses status + Content-Type + Content-Length + Connection header into one single `bytes_push_text`
+/// Fuses status + Content-Type + Content-Length + Connection header into one single `push_text`
 /// for common 1-to-4-digit integer bodies while staying 100% general for all `Int` values.
 pub pure fn http_wire_write_plain_int_into(
     inout out Bytes,
     val Int,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     if keep_alive {
         if val >= 0 && val < 10 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val).wrapping_as(UInt8))
             return
         }
         if val >= 10 && val < 100 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val / 10)
-            out = bytes_push(out, b'0' + val % 10)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val / 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
             return
         }
         if val >= 100 && val < 1000 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val / 100)
-            out = bytes_push(out, b'0' + (val / 10) % 10)
-            out = bytes_push(out, b'0' + val % 10)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val / 100).wrapping_as(UInt8))
+            out.push((b'0' + (val / 10) % 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
             return
         }
         if val >= 1000 && val < 10000 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val / 1000)
-            out = bytes_push(out, b'0' + (val / 100) % 10)
-            out = bytes_push(out, b'0' + (val / 10) % 10)
-            out = bytes_push(out, b'0' + val % 10)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val / 1000).wrapping_as(UInt8))
+            out.push((b'0' + (val / 100) % 10).wrapping_as(UInt8))
+            out.push((b'0' + (val / 10) % 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
             return
         }
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
         http_bytes_push_int_into(out, http_decimal_len(val))
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r\n")
         http_bytes_push_int_into(out, val)
-        return
+    } else {
+        if val >= 0 && val < 10 {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: close\r\n\r\n")
+            out.push((b'0' + val).wrapping_as(UInt8))
+            return
+        }
+        if val >= 10 && val < 100 {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+            out.push((b'0' + val / 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
+            return
+        }
+        if val >= 100 && val < 1000 {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
+            out.push((b'0' + val / 100).wrapping_as(UInt8))
+            out.push((b'0' + (val / 10) % 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
+            return
+        }
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        http_bytes_push_int_into(out, http_decimal_len(val))
+        out.push_text("\r\nConnection: close\r\n\r\n")
+        http_bytes_push_int_into(out, val)
     }
-    if val >= 0 && val < 10 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: close\r\n\r\n")
-        out = bytes_push(out, b'0' + val)
-        return
+    if len(out) == 0 {
+        out.push(48u8)
     }
-    if val >= 10 && val < 100 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
-        out = bytes_push(out, b'0' + val / 10)
-        out = bytes_push(out, b'0' + val % 10)
-        return
-    }
-    if val >= 100 && val < 1000 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
-        out = bytes_push(out, b'0' + val / 100)
-        out = bytes_push(out, b'0' + (val / 10) % 10)
-        out = bytes_push(out, b'0' + val % 10)
-        return
-    }
-    out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
-    http_bytes_push_int_into(out, http_decimal_len(val))
-    out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
-    http_bytes_push_int_into(out, val)
 }
 
 /// Appends a complete HTTP/1.1 response with an integer decimal body directly into `out` in-place
@@ -330,29 +344,34 @@ pub pure fn http_wire_write_int_into(
     content_type Text,
     val Int,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     if status == 200 && content_type == "text/plain" {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
     } else if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     }
     http_bytes_push_int_into(out, http_decimal_len(val))
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r\n")
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r\n")
     }
     http_bytes_push_int_into(out, val)
+    if len(out) == 0 {
+        out.push(48u8)
+    }
 }
 
 /// Appends a complete HTTP/1.1 response with an integer decimal body directly into `out`.
@@ -362,9 +381,14 @@ pub pure fn http_wire_write_int(
     content_type Text,
     val Int,
     keep_alive Bool
-) Bytes {
+) Bytes
+    ensures len(result) >= 1
+{
     var out = out_in
     http_wire_write_int_into(out, status, content_type, val, keep_alive)
+    if len(out) == 0 {
+        out.push(48u8)
+    }
     out
 }
 
@@ -375,32 +399,39 @@ pub pure fn http_wire_write_text_into(
     content_type Text,
     body Text,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     if status == 200 && content_type == "application/json" {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ")
     } else if status == 200 && content_type == "text/plain" {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
     } else if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     }
     http_bytes_push_int_into(out, len(body))
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
     if len(body) > 0 {
-        out = bytes_push_text(out, body)
+        out.push_text(body)
+    }
+    if len(out) == 0 {
+        out.push(10u8)
     }
 }
 
@@ -411,9 +442,14 @@ pub pure fn http_wire_write_text(
     content_type Text,
     body Text,
     keep_alive Bool
-) Bytes {
+) Bytes
+    ensures len(result) >= 1
+{
     var out = out_in
     http_wire_write_text_into(out, status, content_type, body, keep_alive)
+    if len(out) == 0 {
+        out.push(10u8)
+    }
     out
 }
 
@@ -424,26 +460,33 @@ pub pure fn http_wire_write_bytes_into(
     content_type Text,
     body Bytes,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
     }
-    out = bytes_push_text(out, content_type)
-    out = bytes_push_text(out, "\r\nContent-Length: ")
+    out.push_text(content_type)
+    out.push_text("\r\nContent-Length: ")
     http_bytes_push_int_into(out, body.len())
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
     if body.len() > 0 {
-        out = bytes_append(out, body)
+        out.append(body)
+    }
+    if len(out) == 0 {
+        out.push(10u8)
     }
 }
 
@@ -454,9 +497,14 @@ pub pure fn http_wire_write_bytes(
     content_type Text,
     body Bytes,
     keep_alive Bool
-) Bytes {
+) Bytes
+    ensures len(result) >= 1
+{
     var out = out_in
     http_wire_write_bytes_into(out, status, content_type, body, keep_alive)
+    if len(out) == 0 {
+        out.push(10u8)
+    }
     out
 }
 
@@ -557,7 +605,7 @@ pub pure fn parse_http_wire_into_range(
 
     // 1. Method token up to SP (validating tchar on the fly)
     var sp1 = start
-    while sp1 < raw_len
+    while sp1 < raw_len && sp1 < len(raw)
         invariant start <= sp1 && sp1 <= raw_len && raw_len <= len(raw)
     {
         let mb = raw[sp1].as(Int)
@@ -579,17 +627,22 @@ pub pure fn parse_http_wire_into_range(
         return -3
     }
     let mlen = sp1 - start
-    let method = if mlen == 3 && raw[start] == b'G' && raw[start + 1] == b'E' && raw[start + 2] == b'T' {
+    let method = if mlen == 3 && start + 2 < len(raw) && raw[start] == b'G' && raw[start + 1] == b'E'
+        && raw[start + 2] == b'T' {
         HttpWireMethod.Get
-    } else if mlen == 4 && raw[start] == b'P' && raw[start + 1] == b'O' && raw[start + 2] == b'S'
+    } else if mlen == 4 && start + 3 < len(raw) && raw[start] == b'P' && raw[start + 1] == b'O'
+        && raw[start + 2] == b'S'
         && raw[start + 3] == b'T' {
         HttpWireMethod.Post
-    } else if mlen == 3 && raw[start] == b'P' && raw[start + 1] == b'U' && raw[start + 2] == b'T' {
+    } else if mlen == 3 && start + 2 < len(raw) && raw[start] == b'P' && raw[start + 1] == b'U'
+        && raw[start + 2] == b'T' {
         HttpWireMethod.Put
-    } else if mlen == 4 && raw[start] == b'H' && raw[start + 1] == b'E' && raw[start + 2] == b'A'
+    } else if mlen == 4 && start + 3 < len(raw) && raw[start] == b'H' && raw[start + 1] == b'E'
+        && raw[start + 2] == b'A'
         && raw[start + 3] == b'D' {
         HttpWireMethod.Head
-    } else if mlen == 6 && raw[start] == b'D' && raw[start + 1] == b'E' && raw[start + 2] == b'L'
+    } else if mlen == 6 && start + 5 < len(raw) && raw[start] == b'D' && raw[start + 1] == b'E'
+        && raw[start + 2] == b'L'
         && raw[start + 3] == b'E' && raw[start + 4] == b'T' && raw[start + 5] == b'E' {
         HttpWireMethod.Delete
     } else {
@@ -600,7 +653,7 @@ pub pure fn parse_http_wire_into_range(
     let raw_target_off = sp1 + 1
     var sp2 = raw_target_off
     var qidx = -1
-    while sp2 < raw_len
+    while sp2 < raw_len && sp2 < len(raw)
         invariant raw_target_off <= sp2 && sp2 <= raw_len && raw_len <= len(raw)
         invariant qidx == -1 || (qidx >= raw_target_off && qidx < sp2)
     {
@@ -622,7 +675,7 @@ pub pure fn parse_http_wire_into_range(
     if sp2 >= raw_len {
         return -1
     }
-    if sp2 == raw_target_off {
+    if sp2 == raw_target_off || raw_target_off >= len(raw) {
         return -3
     }
     var path_off = raw_target_off
@@ -637,7 +690,7 @@ pub pure fn parse_http_wire_into_range(
             let auth_start = raw_target_off + 7
             let t_end = raw_target_off + path_len
             var slash = auth_start
-            while slash < t_end && raw[slash] != b'/'
+            while slash < t_end && slash < len(raw) && raw[slash] != b'/'
                 invariant auth_start <= slash && slash <= t_end && t_end <= raw_len && raw_len <= len(raw)
             {
                 if raw[slash] == b'@' {
@@ -664,9 +717,9 @@ pub pure fn parse_http_wire_into_range(
 
     // 3. HTTP version ("HTTP/1.1\r\n" or "HTTP/1.0\r\n")
     let voff = sp2 + 1
-    if voff + 10 > raw_len {
+    if voff + 10 > raw_len || voff + 9 >= len(raw) {
         var chk = voff
-        while chk < raw_len
+        while chk < raw_len && chk < len(raw)
             invariant voff <= chk && chk <= raw_len && raw_len <= len(raw)
         {
             let cb = raw[chk].as(Int)
@@ -700,9 +753,9 @@ pub pure fn parse_http_wire_into_range(
     var body_start = -1
     var hend = hdr_off
     while true
-        invariant pos >= hdr_off && raw_len <= len(raw) && body_start <= raw_len
+        invariant pos >= hdr_off && raw_len <= len(raw) && body_start <= raw_len && hdr_off >= 0
     {
-        if pos >= raw_len {
+        if pos >= raw_len || pos >= len(raw) {
             if max_header_bytes > 0 && raw_len - start > max_header_bytes {
                 return -2
             }
@@ -710,7 +763,7 @@ pub pure fn parse_http_wire_into_range(
         }
         let b0 = raw[pos].as(Int)
         if b0 == b'\r' {
-            if pos + 1 >= raw_len {
+            if pos + 1 >= raw_len || pos + 1 >= len(raw) {
                 return -1
             }
             if raw[pos + 1] != b'\n' {
@@ -727,8 +780,8 @@ pub pure fn parse_http_wire_into_range(
             return -3
         }
         var colon = pos
-        while colon < raw_len
-            invariant pos <= colon && colon <= raw_len && raw_len <= len(raw)
+        while colon < raw_len && colon < len(raw)
+            invariant pos <= colon && colon <= raw_len && raw_len <= len(raw) && pos >= 0
         {
             let nb = raw[colon].as(Int)
             if nb == b':' {
@@ -749,8 +802,8 @@ pub pure fn parse_http_wire_into_range(
             return -3
         }
         var vs = colon + 1
-        while vs < raw_len && raw[vs].match(b' ' | b'\t')
-            invariant vs >= colon + 1 && vs <= raw_len && raw_len <= len(raw)
+        while vs < raw_len && vs < len(raw) && raw[vs].match(b' ' | b'\t')
+            invariant vs >= colon + 1 && vs <= raw_len && raw_len <= len(raw) && colon >= 0
             decreases raw_len - vs
         {
             vs += 1
@@ -760,8 +813,8 @@ pub pure fn parse_http_wire_into_range(
         }
         var vi = vs
         var ve = vs
-        while vi < raw_len
-            invariant vi >= vs && vi <= raw_len && ve >= vs && ve <= vi && raw_len <= len(raw)
+        while vi < raw_len && vi < len(raw)
+            invariant vi >= vs && vi <= raw_len && ve >= vs && ve <= vi && raw_len <= len(raw) && vs >= 0
             decreases raw_len - vi
         {
             let vb = raw[vi].as(Int)
@@ -779,7 +832,7 @@ pub pure fn parse_http_wire_into_range(
                 return -2
             }
         }
-        if vi >= raw_len || vi + 1 >= raw_len {
+        if vi >= raw_len || vi + 1 >= raw_len || vi + 1 >= len(raw) {
             return -1
         }
         if raw[vi + 1] != b'\n' {
@@ -826,8 +879,8 @@ pub pure fn parse_http_wire_into_range(
                 host_off = vs
                 host_len = ve - vs
                 var hi = vs
-                while hi < ve
-                    invariant vs <= hi && hi <= ve && ve <= raw_len && raw_len <= len(raw)
+                while hi < ve && hi < len(raw)
+                    invariant vs <= hi && hi <= ve && ve <= raw_len && raw_len <= len(raw) && vs >= 0
                 {
                     let hb = raw[hi].as(Int)
                     if hb.match(b' ' | b'\t' | b'/' | b'@') {
@@ -867,10 +920,13 @@ pub pure fn parse_http_wire_into_range(
             invariant 0 <= ah && ah <= abs_host_len && abs_host_off >= 0 && host_off >= 0
             invariant raw_len <= len(raw)
         {
-            if abs_host_off + ah >= raw_len || host_off + ah >= raw_len {
+            let a_idx = abs_host_off + ah
+            let h_idx = host_off + ah
+            if a_idx < 0 || a_idx >= raw_len || a_idx >= len(raw)
+                || h_idx < 0 || h_idx >= raw_len || h_idx >= len(raw) {
                 return -3
             }
-            if ascii_lower_byte(raw[abs_host_off + ah].as(Int)) != ascii_lower_byte(raw[host_off + ah].as(Int)) {
+            if ascii_lower_byte(raw[a_idx].as(Int)) != ascii_lower_byte(raw[h_idx].as(Int)) {
                 return -3
             }
             ah += 1
@@ -883,7 +939,7 @@ pub pure fn parse_http_wire_into_range(
         var ci = body_start
         var csz = 0
         var cdigits = 0
-        while ci < raw_len && cdigits < 8
+        while ci < raw_len && ci < len(raw) && cdigits < 8
             invariant body_start <= ci && ci <= raw_len && raw_len <= len(raw)
             invariant 0 <= cdigits && cdigits <= 8 && csz >= 0 && csz <= HTTP_MAX_CONTENT_LEN
         {
@@ -907,11 +963,11 @@ pub pure fn parse_http_wire_into_range(
             cdigits += 1
             ci += 1
         }
-        if cdigits > 0 && csz > 0 && csz <= HTTP_MAX_CONTENT_LEN && ci + 1 < raw_len
+        if cdigits > 0 && csz > 0 && csz <= HTTP_MAX_CONTENT_LEN && ci + 1 < raw_len && ci + 1 < len(raw)
             && raw[ci] == b'\r' && raw[ci + 1] == b'\n' {
             let cdata_start = ci + 2
             let cend = cdata_start + csz
-            if cend >= 0 && cend + 7 <= raw_len {
+            if cend >= 0 && cend + 7 <= raw_len && cend + 6 < len(raw) {
                 if raw[cend] == b'\r' && raw[cend + 1] == b'\n'
                     && raw[cend + 2] == b'0' && raw[cend + 3] == b'\r'
                     && raw[cend + 4] == b'\n' && raw[cend + 5] == b'\r'

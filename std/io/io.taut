@@ -269,7 +269,9 @@ pub record Cursor {
 
 impl Cursor {
     /// Creates a new `Cursor` positioned at byte offset `0`.
-    pub pure fn new(data Bytes) Cursor {
+    pub pure fn new(data Bytes) Cursor
+        ensures result.pos == 0
+    {
         Cursor { data = data, pos = 0 }
     }
 
@@ -303,8 +305,10 @@ impl Cursor {
     }
 
     /// Returns `true` when no unread bytes remain.
-    pub pure fn is_empty(self) Bool {
-        self.remaining() == 0
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.pos >= len(self.data))
+    {
+        self.pos >= len(self.data)
     }
 
     /// Resets the read cursor back to byte offset `0`.
@@ -492,17 +496,23 @@ impl BytesWriter {
     }
 
     /// Returns `true` if no bytes have been written.
-    pub pure fn is_empty(self) Bool {
-        self.buf.len() == 0
+    pub pure fn is_empty(self) Bool
+        ensures result == (len(self.buf) == 0)
+    {
+        len(self.buf) == 0
     }
 
     /// Returns a copy of the accumulated bytes.
-    pub pure fn as_bytes(self) Bytes {
+    pub pure fn as_bytes(self) Bytes
+        ensures len(result) == len(self.buf)
+    {
         self.buf
     }
 
     /// Consumes the writer and returns the accumulated bytes.
-    pub pure fn into_bytes(self) Bytes {
+    pub pure fn into_bytes(self) Bytes
+        ensures len(result) == len(self.buf)
+    {
         self.buf
     }
 

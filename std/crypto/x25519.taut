@@ -241,9 +241,20 @@ pure fn fe_unpack25519(u Bytes) List[Int]
     o
 }
 
-pure fn fe_pack25519(n List[Int]) Bytes {
+pure fn fe_pack25519(n List[Int]) Bytes
+    ensures len(result) == 32
+{
+    let out_len = 32
+    var out = Bytes.new(32)
     if len(n) != 16 {
-        return bytes_new(32)
+        var zi = 0
+        while zi < out_len
+            invariant 0 <= zi && zi <= out_len && len(out) == zi
+        {
+            out.push(0u8)
+            zi += 1
+        }
+        return out
     }
     var t = list_filled(16, 0)
     var i = 0
@@ -278,14 +289,14 @@ pure fn fe_pack25519(n List[Int]) Bytes {
         j += 1
     }
 
-    var out = bytes_new(32)
-    var w = 0
-    while w < 16
-        invariant 0 <= w && w <= 16 && len(t) == 16
+    var wi = 0
+    while wi < out_len
+        invariant 0 <= wi && wi <= out_len && len(t) == 16 && len(out) == wi
     {
-        out = bytes_push(out, (t[w] & 255).as(UInt8))
-        out = bytes_push(out, ((t[w] >> 8) & 255).as(UInt8))
-        w += 1
+        let limb = t[wi >> 1]
+        let bv = if (wi & 1) == 0 { limb & 255 } else { (limb >> 8) & 255 }
+        out.push(bv.as(UInt8))
+        wi += 1
     }
     out
 }

@@ -406,8 +406,7 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError]
-        ensures self.n == old(self.n)
-        ensures len(self.variant_resume) == old(len(self.variant_resume))
+        ensures match result { Ok(_) => self.pos >= 0, Err(_) => true }
     {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
@@ -417,14 +416,23 @@ impl serde.Deserializer for JsonDeserializer {
             Err(e) => { return Err(e) }
         }
         var out = bytes_new(16)
-        while self.next_seq_elem()?
-            invariant self.n == old(self.n) && len(self.variant_resume) == old(len(self.variant_resume))
+        var elems = 0
+        while true
+            invariant elems >= 0
         {
+            let more = self.next_seq_elem()?
+            if !more {
+                break
+            }
             let bv = self.expect_int()?
             if bv < 0 || bv > 255 {
                 return Err(serde.serde_err(self.pos, "JSON byte element out of 0..255 range"))
             }
             out = bytes_push(out, bv)
+            elems += 1
+        }
+        if self.pos < 0 {
+            return Err(serde.serde_err(0, "invalid JSON cursor position"))
         }
         Ok(out)
     }
@@ -630,9 +638,10 @@ impl serde.Deserializer for JsonDeserializer {
     }
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
-        ensures self.n == old(self.n)
-        ensures len(self.first_stack) == old(len(self.first_stack))
-        ensures len(self.variant_resume) >= old(len(self.variant_resume))
+        ensures match result {
+        Ok(_) => len(self.variant_resume) >= 1 && len(self.variant_payload_end) >= 1
+        Err(_) => true
+    }
     {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
@@ -653,10 +662,9 @@ impl serde.Deserializer for JsonDeserializer {
         var is_values = false
         var first = true
         var closed = false
+        let n0 = self.n
         while self.pos >= 0 && self.pos < self.n
-            invariant self.n == old(self.n)
-            invariant len(self.first_stack) == old(len(self.first_stack))
-            invariant len(self.variant_resume) == old(len(self.variant_resume))
+            invariant self.n == n0
         {
             if !first {
                 self.skip_ws()

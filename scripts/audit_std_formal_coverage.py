@@ -43,14 +43,21 @@ CERTIFIED_100_PACKAGES: List[Tuple[str, int]] = [
     ("std/net/http2", 37),
     ("std/math/bigint", 46),
     ("std/time", 58),
+    ("std/crypto", 99),
     ("std/math", 147),
 ]
 
 # Certified 100.0% standalone modules inside multi-file `std/` packages.
 CERTIFIED_100_MODULES: List[Tuple[str, int]] = [
+    ("std/os/fs/dir_root.taut", 9),
+    ("std/net/http/http_async.taut", 11),
+    ("std/encoding/json/parser.taut", 12),
+    ("std/sync/topology.taut", 12),
     ("std/core/types.taut", 14),
     ("std/testing/sim.taut", 14),
+    ("std/net/http/http_server.taut", 15),
     ("std/collections/cyclic_graph.taut", 16),
+    ("std/encoding/json/f64_fmt.taut", 18),
     ("std/collections/bitvec.taut", 24),
     ("std/collections/heap.taut", 26),
 ]
@@ -58,19 +65,18 @@ CERTIFIED_100_MODULES: List[Tuple[str, int]] = [
 # Non-regression floors `(pkg, min_proved)` for partially-verifiable `std/` packages
 # (packages containing OS syscalls, `unsafe` pointer ops, `extern "C"`, or Stage-1 L0 limits).
 PACKAGE_PROVED_FLOORS: List[Tuple[str, int]] = [
-    ("std/core", 515),
-    ("std/collections", 243),
-    ("std/net/http", 136),
-    ("std/encoding/json", 110),
-    ("std/crypto", 85),
-    ("std/os/fs", 88),
-    ("std/os/net", 67),
-    ("std/encoding/toml", 57),
-    ("std/text", 53),
+    ("std/core", 526),
+    ("std/collections", 248),
+    ("std/net/http", 174),
+    ("std/encoding/json", 122),
+    ("std/os/fs", 94),
+    ("std/os/net", 72),
+    ("std/encoding/toml", 58),
+    ("std/text", 56),
     ("std/sync", 48),
     ("std/encoding/wire", 46),
     ("std/io", 33),
-    ("std/net/async_net", 31),
+    ("std/net/async_net", 32),
     ("std/testing", 21),
     ("std/context", 20),
     ("std/freestanding", 17),
@@ -81,13 +87,13 @@ PACKAGE_PROVED_FLOORS: List[Tuple[str, int]] = [
     ("std/os/process", 8),
     ("std/log", 5),
     ("std/os/args", 4),
-    ("std/net/ws", 3),
+    ("std/net/ws", 4),
     ("std/encoding/dotenv", 2),
     ("std/encoding/serde", 1),
 ]
 
-AGGREGATE_MIN_PROVED = 2090
-AGGREGATE_MIN_EXACT_CONTRACTS = 1555
+AGGREGATE_MIN_PROVED = 2188
+AGGREGATE_MIN_EXACT_CONTRACTS = 1636
 
 
 def find_tautc(explicit: str | None) -> str:

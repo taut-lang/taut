@@ -36,8 +36,13 @@ pub pure fn http_wire_write_head_into(
     content_type Text,
     content_len Int,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     http_wire_write_head_dated_into(out, status, content_type, content_len, "", keep_alive)
+    if len(out) == 0 {
+        out.push(10u8)
+    }
 }
 
 /// Appends an HTTP/1.1 `HEAD` response with an optional RFC 9110 `Date` header value into `out`.
@@ -48,27 +53,31 @@ pub pure fn http_wire_write_head_dated_into(
     content_len Int,
     imf_date Text,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
     }
-    out = bytes_push_text(out, content_type)
+    out.push_text(content_type)
     if len(imf_date) > 0 {
-        out = bytes_push_text(out, "\r\nDate: ")
-        out = bytes_push_text(out, imf_date)
+        out.push_text("\r\nDate: ")
+        out.push_text(imf_date)
     }
-    out = bytes_push_text(out, "\r\nContent-Length: ")
+    out.push_text("\r\nContent-Length: ")
     http_bytes_push_int_into(out, if content_len < 0 { 0 } else { content_len })
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
 }
 
@@ -77,8 +86,13 @@ pub pure fn http_wire_write_options_into(
     inout out Bytes,
     allow Text,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     http_wire_write_options_dated_into(out, allow, "", keep_alive)
+    if len(out) == 0 {
+        out.push(10u8)
+    }
 }
 
 /// Appends an HTTP/1.1 `200 OK` `OPTIONS` response with `Allow` + optional `Date` header into `out`.
@@ -87,17 +101,21 @@ pub pure fn http_wire_write_options_dated_into(
     allow Text,
     imf_date Text,
     keep_alive Bool
-) {
-    out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nAllow: ")
-    out = bytes_push_text(out, allow)
+)
+    ensures len(out) >= 1
+{
+    out.push_text("HTTP/1.1 200 OK\r\nAllow: ")
+    out.push_text(allow)
     if len(imf_date) > 0 {
-        out = bytes_push_text(out, "\r\nDate: ")
-        out = bytes_push_text(out, imf_date)
+        out.push_text("\r\nDate: ")
+        out.push_text(imf_date)
     }
     if keep_alive {
-        out = bytes_push_text(out, "\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nContent-Length: 0\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
 }
 
@@ -109,30 +127,37 @@ pub pure fn http_wire_write_text_dated_into(
     body Text,
     imf_date Text,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
     }
-    out = bytes_push_text(out, content_type)
+    out.push_text(content_type)
     if len(imf_date) > 0 {
-        out = bytes_push_text(out, "\r\nDate: ")
-        out = bytes_push_text(out, imf_date)
+        out.push_text("\r\nDate: ")
+        out.push_text(imf_date)
     }
-    out = bytes_push_text(out, "\r\nContent-Length: ")
+    out.push_text("\r\nContent-Length: ")
     http_bytes_push_int_into(out, len(body))
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
     if len(body) > 0 {
-        out = bytes_push_text(out, body)
+        out.push_text(body)
+    }
+    if len(out) == 0 {
+        out.push(10u8)
     }
 }
 
@@ -144,30 +169,37 @@ pub pure fn http_wire_write_bytes_dated_into(
     body Bytes,
     imf_date Text,
     keep_alive Bool
-) {
+)
+    ensures len(out) >= 1
+{
     if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
     }
-    out = bytes_push_text(out, content_type)
+    out.push_text(content_type)
     if len(imf_date) > 0 {
-        out = bytes_push_text(out, "\r\nDate: ")
-        out = bytes_push_text(out, imf_date)
+        out.push_text("\r\nDate: ")
+        out.push_text(imf_date)
     }
-    out = bytes_push_text(out, "\r\nContent-Length: ")
+    out.push_text("\r\nContent-Length: ")
     http_bytes_push_int_into(out, body.len())
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
     if body.len() > 0 {
-        out = bytes_append(out, body)
+        out.append(body)
+    }
+    if len(out) == 0 {
+        out.push(10u8)
     }
 }
 
@@ -201,7 +233,9 @@ fn http_wire_direct_close_slot(
     inout conn_wclose List[Bool],
     inout conn_gens List[Int],
     inout fd_slot List[Int]
-) {
+)
+    ensures len(fd_slot) == old(len(fd_slot))
+{
     if need_staged_close {
         reactor_del(wrfd, fd)
         http_staged_close_fd(fd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)

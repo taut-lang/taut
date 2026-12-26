@@ -177,7 +177,9 @@ fn http_async_close_slot(
     inout conn_wclose List[Bool],
     inout conn_gens List[Int],
     inout fd_slot List[Int]
-) {
+)
+    ensures len(fd_slot) == old(len(fd_slot))
+{
     reactor_del(wrfd, fd)
     if need_staged_close {
         http_staged_close_fd(fd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)

@@ -190,11 +190,21 @@ impl DirRoot {
         self.root_path
     }
 
-    pub fn is_open(self) Bool {
+    pub fn is_open(self) Bool
+        ensures !result || len(self.root_path) > 0
+    {
+        if len(self.root_path) == 0 {
+            return false
+        }
         atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn close(self) Bool {
+    pub fn close(self) Bool
+        ensures !result || len(self.root_path) > 0
+    {
+        if len(self.root_path) == 0 {
+            return false
+        }
         if atomic_swap(self.open_state, 0, 3) != 0 {
             if self.dir_fd.is_valid() {
                 discard close_fd(self.dir_fd.raw())
@@ -353,11 +363,14 @@ impl DirRoot {
 }
 
 impl ops.Drop for DirRoot {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.dir_fd.raw() == -1
+    {
         if atomic_swap(self.open_state, 0, 3) != 0 {
             if self.dir_fd.is_valid() {
                 discard close_fd(self.dir_fd.raw())
             }
         }
+        self.dir_fd = RawFd.from(-1)
     }
 }

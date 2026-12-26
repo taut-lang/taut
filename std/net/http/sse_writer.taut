@@ -568,7 +568,11 @@ impl SseStreamWriter {
 }
 
 impl ops.Drop for SseStreamWriter {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == -1 && !self.owns_fd
+    {
         sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
+        self.fd = -1
+        self.owns_fd = false
     }
 }

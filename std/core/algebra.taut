@@ -530,12 +530,16 @@ pure fn _int_to_ring[T Integer](v Int) T {
     var rem = if neg { wrapping { 0 - v }.wrapping_as(UInt64) } else { v.wrapping_as(UInt64) }
     var acc = T.zero()
     var step = T.one()
-    while rem > 0u64 {
+    var bits = 0
+    while rem > 0u64 && bits < 64
+        invariant 0 <= bits && bits <= 64
+    {
         if (rem & 1u64) != 0u64 {
             acc = wrapping { acc + step }
         }
         step = wrapping { step + step }
         rem = rem >> 1
+        bits += 1
     }
     if neg {
         acc = wrapping { T.zero() - acc }
@@ -652,21 +656,21 @@ impl[T Integer] Mul for Saturating[T] {
         }
         if self.val > z {
             if other.val > z {
-                if self.val > T.max_value() / other.val {
+                if other.val != z && self.val > T.max_value() / other.val {
                     return Saturating { val = T.max_value() }
                 }
             } else {
-                if other.val < T.min_value() / self.val {
+                if self.val != z && other.val < T.min_value() / self.val {
                     return Saturating { val = T.min_value() }
                 }
             }
         } else {
             if other.val > z {
-                if self.val < T.min_value() / other.val {
+                if other.val != z && self.val < T.min_value() / other.val {
                     return Saturating { val = T.min_value() }
                 }
             } else {
-                if self.val < T.max_value() / other.val {
+                if other.val != z && self.val < T.max_value() / other.val {
                     return Saturating { val = T.max_value() }
                 }
             }

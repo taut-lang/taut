@@ -193,19 +193,24 @@ pure fn grisu_pow10_bin_exp(idx Int) Int {
 @inline
 pure fn diy_mul_f(af UInt64, bf UInt64) UInt64 {
     let mask32 = 4294967295u64
-    let a_hi = af >> 32u64
-    let a_lo = af & mask32
-    let b_hi = bf >> 32u64
-    let b_lo = bf & mask32
-    let ac = a_hi.wrapping_mul(b_hi)
-    let bc = a_lo.wrapping_mul(b_hi)
-    let ad = a_hi.wrapping_mul(b_lo)
-    let bd = a_lo.wrapping_mul(b_lo)
-    let tmp = (bd >> 32u64)
-    .wrapping_add(ad & mask32)
-    .wrapping_add(bc & mask32)
-    .wrapping_add(2147483648u64)
-    ac.wrapping_add(ad >> 32u64).wrapping_add(bc >> 32u64).wrapping_add(tmp >> 32u64)
+    let a_hi UInt64 = af >> 32u64
+    let a_lo UInt64 = af & mask32
+    let b_hi UInt64 = bf >> 32u64
+    let b_lo UInt64 = bf & mask32
+    let ac UInt64 = a_hi.wrapping_mul(b_hi)
+    let bc UInt64 = a_lo.wrapping_mul(b_hi)
+    let ad UInt64 = a_hi.wrapping_mul(b_lo)
+    let bd UInt64 = a_lo.wrapping_mul(b_lo)
+    let bd_hi UInt64 = bd >> 32u64
+    let ad_lo UInt64 = ad & mask32
+    let bc_lo UInt64 = bc & mask32
+    let t1 UInt64 = bd_hi.wrapping_add(ad_lo)
+    let t2 UInt64 = t1.wrapping_add(bc_lo)
+    let tmp UInt64 = t2.wrapping_add(2147483648u64)
+    let s1 UInt64 = ac.wrapping_add(ad >> 32u64)
+    let s2 UInt64 = s1.wrapping_add(bc >> 32u64)
+    let out UInt64 = s2.wrapping_add(tmp >> 32u64)
+    out
 }
 
 @inline
@@ -237,30 +242,32 @@ pure fn grisu3_round_weed(
     if wp_w < unit {
         return false
     }
-    let small_dist = wp_w - unit
-    let big_dist = wp_w + unit
-    var rest = rest_in
-    while rest < small_dist && unsafe_interval >= rest && unsafe_interval - rest >= ten_kappa {
-        let next_rest = rest + ten_kappa
-        if next_rest < small_dist || small_dist - rest >= next_rest - small_dist {
+    let small_dist UInt64 = wp_w.wrapping_sub(unit)
+    let big_dist UInt64 = wp_w.wrapping_add(unit)
+    var rest UInt64 = rest_in
+    while rest < small_dist && unsafe_interval >= rest && unsafe_interval.wrapping_sub(rest) >= ten_kappa
+        invariant wp_w >= unit
+    {
+        let next_rest UInt64 = rest.wrapping_add(ten_kappa)
+        if next_rest < small_dist || small_dist.wrapping_sub(rest) >= next_rest.wrapping_sub(small_dist) {
             if digits_val == 0u64 {
                 return false
             }
-            digits_val -= 1u64
+            digits_val = digits_val.wrapping_sub(1u64)
             rest = next_rest
         } else {
             break
         }
     }
-    if rest < big_dist && unsafe_interval >= rest && unsafe_interval - rest >= ten_kappa {
-        let next_rest = rest + ten_kappa
-        if next_rest < big_dist || big_dist - rest > next_rest - big_dist {
+    if rest < big_dist && unsafe_interval >= rest && unsafe_interval.wrapping_sub(rest) >= ten_kappa {
+        let next_rest UInt64 = rest.wrapping_add(ten_kappa)
+        if next_rest < big_dist || big_dist.wrapping_sub(rest) > next_rest.wrapping_sub(big_dist) {
             return false
         }
     }
-    let u2 = unit.wrapping_mul(2u64)
-    let u4 = unit.wrapping_mul(4u64)
-    rest >= u2 && unsafe_interval >= u4 && rest <= unsafe_interval - u4
+    let u2 UInt64 = unit.wrapping_mul(2u64)
+    let u4 UInt64 = unit.wrapping_mul(4u64)
+    rest >= u2 && unsafe_interval >= u4 && rest <= unsafe_interval.wrapping_sub(u4)
 }
 
 pure fn grisu3_try(
@@ -271,14 +278,18 @@ pure fn grisu3_try(
     inout out_len Int,
     inout out_exp10 Int
 ) Bool {
-    var p_f = (sig << 1u64) + 1u64
+    let sig1 UInt64 = sig << 1u64
+    var p_f UInt64 = sig1.wrapping_add(1u64)
     var p_e = exp - 1
     let hi_bit = 9223372036854775808u64
-    while (p_f & hi_bit) == 0u64 {
+    while (p_f & hi_bit) == 0u64
+        invariant p_e <= exp - 1
+    {
         p_f = p_f << 1u64
         p_e -= 1
     }
-    var m_f = if low_closer { (sig << 2u64) - 1u64 } else { (sig << 1u64) - 1u64 }
+    let sig2 UInt64 = sig << 2u64
+    var m_f UInt64 = if low_closer { sig2.wrapping_sub(1u64) } else { sig1.wrapping_sub(1u64) }
     let m_e = if low_closer { exp - 2 } else { exp - 1 }
     let m_sh = m_e - p_e
     if m_sh < 0 || m_sh > 63 {
@@ -304,16 +315,16 @@ pure fn grisu3_try(
     if sm_f < 1u64 || sp_f >= 18446744073709551615u64 || sp_f + 1u64 <= sm_f - 1u64 {
         return false
     }
-    let too_low_f = sm_f - 1u64
-    let too_high_f = sp_f + 1u64
-    var unsafe_interval = too_high_f - too_low_f
+    let too_low_f UInt64 = sm_f.wrapping_sub(1u64)
+    let too_high_f UInt64 = sp_f.wrapping_add(1u64)
+    var unsafe_interval UInt64 = too_high_f.wrapping_sub(too_low_f)
     if too_high_f < sw_f {
         return false
     }
-    let wp_w = too_high_f - sw_f
+    let wp_w UInt64 = too_high_f.wrapping_sub(sw_f)
     let neg_e = (-sw_e).as(UInt64)
-    let one_f = 1u64 << neg_e
-    let one_mask = one_f - 1u64
+    let one_f UInt64 = 1u64 << neg_e
+    let one_mask UInt64 = one_f.wrapping_sub(1u64)
     let int_u = too_high_f >> neg_e
     if int_u > 4294967295u64 {
         return false
@@ -339,7 +350,8 @@ pure fn grisu3_try(
             return false
         }
         if d != 0 || digits_len > 0 {
-            digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d.as(UInt64))
+            let dv10 UInt64 = digits_val.wrapping_mul(10u64)
+            digits_val = dv10.wrapping_add(d.as(UInt64))
             digits_len += 1
         }
         integrals = integrals - d * div
@@ -347,7 +359,8 @@ pure fn grisu3_try(
         if integrals < 0 {
             return false
         }
-        let rest = (integrals.as(UInt64) << neg_e).wrapping_add(fractionals)
+        let int_sh UInt64 = integrals.as(UInt64) << neg_e
+        let rest UInt64 = int_sh.wrapping_add(fractionals)
         if rest < unsafe_interval {
             if digits_len == 0 {
                 return false
@@ -370,7 +383,9 @@ pure fn grisu3_try(
         div = div / 10
     }
     var guard = 0
-    while guard < 24 {
+    while guard < 24
+        invariant 0 <= guard && guard <= 24 && digits_len >= 0
+    {
         guard += 1
         fractionals = fractionals.wrapping_mul(10u64)
         unit = unit.wrapping_mul(10u64)
@@ -380,7 +395,8 @@ pure fn grisu3_try(
             return false
         }
         if d_u != 0u64 || digits_len > 0 {
-            digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d_u)
+            let dv10 UInt64 = digits_val.wrapping_mul(10u64)
+            digits_val = dv10.wrapping_add(d_u)
             digits_len += 1
         }
         fractionals = fractionals & one_mask
@@ -534,7 +550,7 @@ pure fn bi_cmp(a List[Int], b List[Int]) Int {
     while i >= 0
         invariant -1 <= i && i < na && na == len(a) && na == len(b)
     {
-        if a[i] != b[i] {
+        if i < len(a) && i < len(b) && a[i] != b[i] {
             return if a[i] > b[i] { 1 } else { -1 }
         }
         i -= 1
@@ -604,7 +620,9 @@ pure fn dragon4_exact(
     // Estimate floor(log10(sig * 2^exp)) from highest set bit
     var sig_bits = 0
     var tmp_s = sig
-    while tmp_s > 0u64 {
+    while tmp_s > 0u64
+        invariant sig_bits >= 0
+    {
         sig_bits += 1
         tmp_s = tmp_s >> 1u64
     }
@@ -620,7 +638,9 @@ pure fn dragon4_exact(
     }
     var s10 = s
     bi_mul_small(s10, 10)
-    while true {
+    while true
+        invariant sig_bits >= 0
+    {
         let rp = bi_add(r, m_plus)
         let c = bi_cmp(rp, s10)
         if c > 0 || (even && c == 0) {
@@ -632,7 +652,9 @@ pure fn dragon4_exact(
             break
         }
     }
-    while true {
+    while true
+        invariant sig_bits >= 0
+    {
         let rp = bi_add(r, m_plus)
         let c = bi_cmp(rp, s)
         if c < 0 || (!even && c == 0) {
@@ -646,7 +668,9 @@ pure fn dragon4_exact(
     }
     s10 = s
     bi_mul_small(s10, 10)
-    while true {
+    while true
+        invariant sig_bits >= 0
+    {
         let rp = bi_add(r, m_plus)
         let c = bi_cmp(rp, s10)
         if c > 0 || (even && c == 0) {
@@ -661,13 +685,17 @@ pure fn dragon4_exact(
     var digits_val = 0u64
     var digits_len = 0
     var iter = 0
-    while iter < 24 {
+    while iter < 24
+        invariant 0 <= iter && iter <= 24 && digits_len >= 0
+    {
         iter += 1
         bi_mul_small(r, 10)
         bi_mul_small(m_plus, 10)
         bi_mul_small(m_minus, 10)
         var d = 0
-        while bi_cmp(r, s10) >= 0 && d < 10 {
+        while bi_cmp(r, s10) >= 0 && d < 10
+            invariant 0 <= d && d <= 10
+        {
             bi_sub_inplace(r, s10)
             d += 1
         }
@@ -678,7 +706,8 @@ pure fn dragon4_exact(
         let high = cmp_high > 0 || (even && cmp_high == 0)
         if low && !high {
             if d != 0 || digits_len > 0 {
-                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d.as(UInt64))
+                let dv10 UInt64 = digits_val.wrapping_mul(10u64)
+                digits_val = dv10.wrapping_add(d.as(UInt64))
                 digits_len += 1
             } else {
                 k -= 1
@@ -687,7 +716,8 @@ pure fn dragon4_exact(
         } else if high && !low {
             let dp = d + 1
             if dp != 0 || digits_len > 0 {
-                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(dp.as(UInt64))
+                let dv10 UInt64 = digits_val.wrapping_mul(10u64)
+                digits_val = dv10.wrapping_add(dp.as(UInt64))
                 digits_len += 1
             } else {
                 k -= 1
@@ -698,7 +728,8 @@ pure fn dragon4_exact(
             let c2 = bi_cmp(r2, s10)
             let pick = if c2 < 0 || (c2 == 0 && (d % 2) == 0) { d } else { d + 1 }
             if pick != 0 || digits_len > 0 {
-                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(pick.as(UInt64))
+                let dv10 UInt64 = digits_val.wrapping_mul(10u64)
+                digits_val = dv10.wrapping_add(pick.as(UInt64))
                 digits_len += 1
             } else {
                 k -= 1
@@ -706,7 +737,8 @@ pure fn dragon4_exact(
             break
         } else {
             if d != 0 || digits_len > 0 {
-                digits_val = digits_val.wrapping_mul(10u64).wrapping_add(d.as(UInt64))
+                let dv10 UInt64 = digits_val.wrapping_mul(10u64)
+                digits_val = dv10.wrapping_add(d.as(UInt64))
                 digits_len += 1
             } else {
                 k -= 1
@@ -737,7 +769,8 @@ pure fn json_push_u64_digits(b builder.TextBuilder, val UInt64, ndigits Int) {
         let d_u = rem / div
         let d = if d_u <= 9u64 { d_u.as(Int) } else { 9 }
         b.push_byte(48 + d)
-        rem = rem - d_u.wrapping_mul(div)
+        let prod UInt64 = d_u.wrapping_mul(div)
+        rem = rem.wrapping_sub(prod)
         div = div / 10u64
         i += 1
     }
@@ -777,7 +810,12 @@ pure fn json_write_float(b builder.TextBuilder, f Float) {
     if !ok {
         dragon4_exact(sig, exp, low_closer, digits_val, digits_len, exp10)
     }
-    while digits_len > 1 && digits_val % 10u64 == 0u64 {
+    if digits_len < 0 {
+        digits_len = 0
+    }
+    while digits_len > 1 && digits_val % 10u64 == 0u64
+        invariant digits_len >= 0
+    {
         digits_val = digits_val / 10u64
         digits_len -= 1
         exp10 += 1
@@ -787,7 +825,9 @@ pure fn json_write_float(b builder.TextBuilder, f Float) {
         if digits_len <= kk {
             json_push_u64_digits(b, digits_val, digits_len)
             var z = kk - digits_len
-            while z > 0 {
+            while z > 0
+                invariant z >= 0
+            {
                 b.push_byte(48)
                 z -= 1
             }
@@ -795,8 +835,9 @@ pure fn json_write_float(b builder.TextBuilder, f Float) {
         } else {
             let split_div = json_pow10_u64(digits_len - kk)
             if split_div > 0u64 {
-                let hi_part = digits_val / split_div
-                let lo_part = digits_val - hi_part.wrapping_mul(split_div)
+                let hi_part UInt64 = digits_val / split_div
+                let prod UInt64 = hi_part.wrapping_mul(split_div)
+                let lo_part UInt64 = digits_val.wrapping_sub(prod)
                 json_push_u64_digits(b, hi_part, kk)
                 b.push_byte(46)
                 json_push_u64_digits(b, lo_part, digits_len - kk)
@@ -805,7 +846,9 @@ pure fn json_write_float(b builder.TextBuilder, f Float) {
     } else if kk > -5 && kk <= 0 {
         b.push("0.")
         var z = -kk
-        while z > 0 {
+        while z > 0
+            invariant z >= 0
+        {
             b.push_byte(48)
             z -= 1
         }
@@ -818,9 +861,10 @@ pure fn json_write_float(b builder.TextBuilder, f Float) {
         } else {
             let split_div = json_pow10_u64(digits_len - 1)
             if split_div > 0u64 {
-                let d0_u = digits_val / split_div
+                let d0_u UInt64 = digits_val / split_div
                 let d0 = if d0_u <= 9u64 { d0_u.as(Int) } else { 9 }
-                let rest = digits_val - d0_u.wrapping_mul(split_div)
+                let prod UInt64 = d0_u.wrapping_mul(split_div)
+                let rest UInt64 = digits_val.wrapping_sub(prod)
                 b.push_byte(48 + d0)
                 b.push_byte(46)
                 json_push_u64_digits(b, rest, digits_len - 1)

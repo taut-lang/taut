@@ -19,11 +19,13 @@ pub pure fn str_slice_checked(s Text, start types.NonNegative[Int], end types.No
 }
 
 pure fn buf_push_u8_digits(b Int, val Int, pad_eight Bool) {
-    var v = val
+    var v = if val < 0 { 0 } else { val }
     var packed = 0
     var count = 0
     if pad_eight {
-        while count < 8 {
+        while count < 8
+            invariant 0 <= count && count <= 8 && v >= 0
+        {
             let q = v / 10
             let d = v - q * 10
             packed = (packed << 8) | (48 + d)
@@ -31,7 +33,9 @@ pure fn buf_push_u8_digits(b Int, val Int, pad_eight Bool) {
             count += 1
         }
     } else {
-        while v > 0 && count < 8 {
+        while v > 0 && count < 8
+            invariant 0 <= count && count <= 8 && v >= 0
+        {
             let q = v / 10
             let d = v - q * 10
             packed = (packed << 8) | (48 + d)
@@ -39,7 +43,9 @@ pure fn buf_push_u8_digits(b Int, val Int, pad_eight Bool) {
             count += 1
         }
     }
-    while count > 0 {
+    while count > 0
+        invariant 0 <= count && count <= 8
+    {
         buf_push_byte(b, packed & 255)
         packed = packed >> 8
         count -= 1
@@ -229,7 +235,7 @@ impl Text {
         while i < plen
             invariant 0 <= i && i <= plen && plen <= len(self) && plen == len(prefix)
         {
-            if byte_at(self, i) != byte_at(prefix, i) {
+            if self.byte_at(i) != prefix.byte_at(i) {
                 return false
             }
             i += 1
@@ -251,7 +257,7 @@ impl Text {
         while i < xlen
             invariant 0 <= i && i <= xlen && start >= 0 && start + xlen == len(self) && xlen == len(suffix)
         {
-            if byte_at(self, start + i) != byte_at(suffix, i) {
+            if self.byte_at(start + i) != suffix.byte_at(i) {
                 return false
             }
             i += 1
@@ -375,14 +381,15 @@ impl Text {
     }
 
     @verify.checkfree
-    pure fn matches_tail(self, needle Text, cand Int, nlen Int) Bool
-        requires cand >= 0 && nlen >= 1 && cand + nlen <= len(self) && nlen <= len(needle)
-    {
+    pure fn matches_tail(self, needle Text, cand Int, nlen Int) Bool {
+        if cand < 0 || nlen < 1 || cand > len(self) || nlen > len(self) - cand || nlen > len(needle) {
+            return false
+        }
         var j = 1
         while j < nlen
-            invariant 1 <= j && j <= nlen && cand >= 0 && cand + nlen <= len(self) && nlen <= len(needle)
+            invariant 1 <= j && j <= nlen && cand >= 0 && nlen <= len(needle)
         {
-            if byte_at(self, cand + j) != byte_at(needle, j) {
+            if self.byte_at(cand + j) != needle.byte_at(j) {
                 return false
             }
             j += 1
@@ -408,13 +415,13 @@ impl Text {
         if nlen > slen {
             return None
         }
-        let first = byte_at(needle, 0)
+        let first = needle.byte_at(0)
         let limit = slen - nlen
         if start < 0 || start > limit || start > slen {
             return None
         }
         var i = start
-        while i <= limit && slen - i >= 16
+        while i <= limit && slen >= 16 && i <= slen - 16
             invariant 0 <= i && i <= slen && nlen >= 1 && nlen == len(needle) && slen == len(self)
         {
             var m = simd_bytes_cmpeq_mask16(self, i, first)
@@ -427,10 +434,10 @@ impl Text {
                         break
                     }
                     let cand = i + off
-                    if cand < 0 || cand > limit {
+                    if cand < 0 || cand > limit || cand > len(self) {
                         return None
                     }
-                    if cand >= 0 && nlen >= 1 && cand + nlen <= len(self) && nlen <= len(needle)
+                    if cand >= 0 && nlen >= 1 && nlen <= len(self) - cand && nlen <= len(needle)
                         && self.matches_tail(needle, cand, nlen) {
                         if cand <= len(self) {
                             return Some(cand)
@@ -441,11 +448,11 @@ impl Text {
             }
             i += 16
         }
-        while i <= limit
+        while i <= limit && i < slen
             invariant 0 <= i && i <= slen && nlen >= 1 && nlen == len(needle) && slen == len(self)
         {
-            if byte_at(self, i) == first {
-                if i >= 0 && nlen >= 1 && i + nlen <= len(self) && nlen <= len(needle)
+            if self.byte_at(i) == first {
+                if i >= 0 && nlen >= 1 && nlen <= len(self) - i && nlen <= len(needle)
                     && self.matches_tail(needle, i, nlen) {
                     if i <= len(self) {
                         return Some(i)
@@ -464,7 +471,20 @@ impl Text {
         None => len(needle) > 0
     }
     {
-        self.find_from(needle, 0)
+        if len(needle) == 0 {
+            return Some(0)
+        }
+        let found = self.find_from(needle, 0)
+        match found {
+            Some(idx) => {
+                if idx >= 0 && idx <= len(self) {
+                    return Some(idx)
+                }
+                return None
+            }
+            None => { return None }
+        }
+        None
     }
 
     @verify.checkfree
@@ -896,8 +916,5 @@ pure fn _join_text_impl(parts List[Text], sep Text) Text {
 
 /// Joins a `List[Text]` with delimiter `sep` in O(total bytes) using a single `buf_new()`.
 pub pure fn join_text(parts List[Text], sep Text) Text {
-    if len(parts) == 0 {
-        return ""
-    }
     _join_text_impl(parts, sep)
 }

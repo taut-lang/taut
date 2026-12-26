@@ -169,39 +169,20 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
     out
 }
 
-/// Constant-time GF(2^128) multiplication per NIST SP 800-38D §6.3.
-pure fn gcm_gf128_mul(x_hi Int, x_lo Int, y_hi Int, y_lo Int) (Int, Int) {
-    var z_hi = 0
-    var z_lo = 0
-    var v_hi = y_hi
-    var v_lo = y_lo
-    var i = 0
-    while i < 128
-        invariant 0 <= i && i <= 128
-    {
-        let bit = if i < 64 {
-            (x_hi >> (63 - i)) & 1
-        } else {
-            (x_lo >> (127 - i)) & 1
-        }
-        let mask = ct_barrier_int(wrapping { 0 - bit })
-        z_hi = z_hi ^ (v_hi & mask)
-        z_lo = z_lo ^ (v_lo & mask)
-
-        let lsb = v_lo & 1
-        let rmask = ct_barrier_int(wrapping { 0 - lsb })
-        v_lo = cr_shr64(v_lo, 1) | ((v_hi & 1) << 63)
-        v_hi = cr_shr64(v_hi, 1)
-        v_hi = v_hi ^ (GHASH_POLY_R & rmask)
-        i += 1
-    }
-    (z_hi, z_lo)
+record GhashState {
+    hi Int
+    lo Int
 }
 
-pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes) (Int, Int) {
+/// Constant-time GF(2^128) GHASH update over `data` per NIST SP 800-38D §6.3–6.4.
+/// Empty input preserves the GHASH state identically (`(y_hi_in, y_lo_in)`).
+pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes) GhashState
+    ensures len(data) != 0 || result.hi == y_hi_in
+    ensures len(data) != 0 || result.lo == y_lo_in
+{
     let n = len(data)
     if n == 0 {
-        return (y_hi_in, y_lo_in)
+        return GhashState { hi = y_hi_in, lo = y_lo_in }
     }
     var y_hi = y_hi_in
     var y_lo = y_lo_in
@@ -211,7 +192,7 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
     {
         let rem = n - off
         let take = if rem < 16 { rem } else { 16 }
-        var blk = bytes_filled(16, 0.as(UInt8))
+        var blk = bytes_filled(16, 0u8)
         var j = 0
         while j < take
             invariant 0 <= j && j <= take
@@ -219,20 +200,44 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
             blk = bytes_set(blk, j, bytes_get(data, off + j))
             j += 1
         }
-        let b_hi = cr_read_u64_be(blk, 0)
-        let b_lo = cr_read_u64_be(blk, 8)
-        let prod = gcm_gf128_mul(y_hi ^ b_hi, y_lo ^ b_lo, h_hi, h_lo)
-        y_hi = prod.0
-        y_lo = prod.1
+        let x_hi = y_hi ^ cr_read_u64_be(blk, 0)
+        let x_lo = y_lo ^ cr_read_u64_be(blk, 8)
+        var z_hi = 0
+        var z_lo = 0
+        var v_hi = h_hi
+        var v_lo = h_lo
+        var bit_i = 0
+        while bit_i < 128
+            invariant 0 <= bit_i && bit_i <= 128
+        {
+            let bit = if bit_i < 64 {
+                (x_hi >> (63 - bit_i)) & 1
+            } else {
+                (x_lo >> (127 - bit_i)) & 1
+            }
+            let mask = ct_barrier_int(wrapping_sub(0, bit))
+            z_hi = z_hi ^ (v_hi & mask)
+            z_lo = z_lo ^ (v_lo & mask)
+
+            let lsb = v_lo & 1
+            let rmask = ct_barrier_int(wrapping_sub(0, lsb))
+            v_lo = cr_shr64(v_lo, 1) | ((v_hi & 1) << 63)
+            v_hi = cr_shr64(v_hi, 1)
+            v_hi = v_hi ^ (GHASH_POLY_R & rmask)
+            bit_i += 1
+        }
+        y_hi = z_hi
+        y_lo = z_lo
         off += take
     }
-    (y_hi, y_lo)
+    GhashState { hi = y_hi, lo = y_lo }
 }
 
 pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) Bytes
     requires len(rk) == 60
+    ensures len(result) == 16
 {
-    let h = aes256_encrypt_block(rk, bytes_filled(16, 0.as(UInt8)))
+    let h = aes256_encrypt_block(rk, bytes_filled(16, 0u8))
     let h_hi = cr_read_u64_be(h, 0)
     let h_lo = cr_read_u64_be(h, 8)
 
@@ -242,23 +247,27 @@ pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) 
     let ej0 = aes256_encrypt_block(rk, j0)
 
     let after_aad = gcm_ghash_feed(0, 0, h_hi, h_lo, aad)
-    let after_ct = gcm_ghash_feed(after_aad.0, after_aad.1, h_hi, h_lo, ciphertext)
+    let after_ct = gcm_ghash_feed(after_aad.hi, after_aad.lo, h_hi, h_lo, ciphertext)
     let aad_bits = wrapping_mul(aad.len(), 8)
     let ct_bits = wrapping_mul(ciphertext.len(), 8)
-    let final_s = gcm_gf128_mul(after_ct.0 ^ aad_bits, after_ct.1 ^ ct_bits, h_hi, h_lo)
+    var len_blk = bytes_new(16)
+    len_blk = bytes_push_u64_be(len_blk, aad_bits)
+    len_blk = bytes_push_u64_be(len_blk, ct_bits)
+    let final_s = gcm_ghash_feed(after_ct.hi, after_ct.lo, h_hi, h_lo, len_blk)
 
     var s_bytes = bytes_new(16)
-    s_bytes = bytes_push_u64_be(s_bytes, final_s.0)
-    s_bytes = bytes_push_u64_be(s_bytes, final_s.1)
+    s_bytes = bytes_push_u64_be(s_bytes, final_s.hi)
+    s_bytes = bytes_push_u64_be(s_bytes, final_s.lo)
 
-    var tag = bytes_new(16)
+    let tag_len = 16
+    var tag = Bytes.new(16)
     var i = 0
-    while i < 16
-        invariant 0 <= i && i <= 16
+    while i < tag_len
+        invariant 0 <= i && i <= tag_len && len(tag) == i
     {
-        let sb = bytes_get(s_bytes, i).as(Int)
-        let eb = bytes_get(ej0, i).as(Int)
-        tag = bytes_push(tag, (sb ^ eb).as!(UInt8))
+        let sb = s_bytes.get(i).as(Int)
+        let eb = ej0.get(i).as(Int)
+        tag.push(((sb ^ eb) & 255).as(UInt8))
         i += 1
     }
     tag

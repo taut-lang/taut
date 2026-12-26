@@ -76,9 +76,12 @@ impl HttpStream {
 }
 
 impl ops.Drop for HttpStream {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.handle.raw() == 0
+    {
         if self.handle.raw() != 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             sys_http_sse_close(self.handle.raw())
         }
+        self.handle = HttpHandle.from(0)
     }
 }
