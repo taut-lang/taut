@@ -554,7 +554,8 @@ impl MirModule {
                         MirOpKind.OpConstUnit
                     }
                     discard MirModule.validate_inst_int_meta(f.name, ins, a0_ty, a1_ty)?
-                    discard MirModule.validate_inst_cow_guard(f.name, ins, a0_ty, a0_op)?
+                    discard MirModule.validate_float_inst_types(f.name, ins, a0_ty, a1_ty)?
+                    discard MirModule.validate_inst_cow_guard(f, bi, ins, a0_ty, a0_op, def_block, idom, reachable)?
                     discard d84_validate_inst(self, f.name, ins)?
                     cursor2 = mir_inc(cursor2)
                     ii = mir_inc(ii)
@@ -777,14 +778,20 @@ impl MirModule {
     }
 
     /// Fail-closed validation that every MVS-mutating MIR instruction carries a non-droppable
-    /// `MirCowGuard` whose target was detached via `OpCowEnsureUnique` (or is an interior-mutable
-    /// `TextBuilder` / raw `MtPtr` coroutine frame).
+    /// `MirCowGuard` whose target was detached via `OpCowEnsureUnique` (with full dominator and
+    /// uniqueness-region proof for hoisted `CgUnique` `List`/`Bytes` writes) or is an interior-mutable
+    /// `TextBuilder` / raw `MtPtr` coroutine frame.
     pure fn validate_inst_cow_guard(
-        fn_name Text,
+        f MirFunc,
+        use_bi Int,
         ins MirInst,
         a0_ty MirType,
-        a0_op MirOpKind
+        a0_op MirOpKind,
+        def_block List[Int],
+        idom List[Int],
+        reachable List[Bool]
     ) Result[Bool, Text] {
+        let fn_name = f.name
         if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
             let cow_ok = match ins.ty.kind {
                 MirTypeKind.MtRecord | MirTypeKind.MtTuple | MirTypeKind.MtList | MirTypeKind.MtBytes => true
@@ -816,11 +823,13 @@ impl MirModule {
                 let allow_unique = a0_ty.kind.tag() == MirTypeKind.MtPtr.tag()
                     || a0_ty.name == "TextBuilder"
                     || ins.op.tag() == MirOpKind.OpTbPushStr.tag()
-                if !allow_unique {
-                    Err("SSA error in `" ++ fn_name ++ "`: CgUnique mutation `" ++ ins.op.name() ++ "` forbidden on MVS value `" ++ a0_ty.name ++ "`")
-                } else {
-                    Ok(true)
+                if allow_unique {
+                    return Ok(true)
                 }
+                if a0_op.tag() == MirOpKind.OpCowEnsureUnique.tag() && mir_is_cow_hoistable_container_ty(a0_ty) {
+                    return MirModule.verify_hoisted_cow_unique(f, use_bi, ins.a0, def_block, idom, reachable)
+                }
+                Err("SSA error in `" ++ fn_name ++ "`: CgUnique mutation `" ++ ins.op.name() ++ "` forbidden on MVS value `" ++ a0_ty.name ++ "`")
             }
         }
     }
@@ -973,36 +982,6 @@ impl MirModule {
             b.push_line("}")
             fi = mir_inc(fi)
         }
-    }
-}
-
-pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
-    match op {
-        MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
-            | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr => "__mir_list/malloc"
-        MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
-            | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish => "__mir_bytes/malloc"
-        MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTextFromFloat => "malloc"
-        MirOpKind.OpTextLen => "strlen"
-        MirOpKind.OpTextEq => "strcmp"
-        MirOpKind.OpFloatParse => "strtod"
-        MirOpKind.OpPrintInt => "putchar"
-        MirOpKind.OpPrintStr => "puts"
-        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
-            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
-            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
-            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
-            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
-            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
-            | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
-            | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall
-            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpAddOvf
-            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpTrap
-            | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
-            | MirOpKind.OpTextByteAt | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
-            | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
-            | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-            | MirOpKind.OpClosureNew => ""
     }
 }
 

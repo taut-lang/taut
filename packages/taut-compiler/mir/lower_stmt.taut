@@ -66,6 +66,8 @@ impl AstLowerer {
                     let v = if fn_ret_ty.kind.tag() == MirTypeKind.MtDyn.tag()
                         && self.val_type(raw_v).kind.tag() != MirTypeKind.MtDyn.tag() {
                         self.lower_dyn_pack(raw_v, self.val_type(raw_v), fn_ret_ty.name)?
+                    } else if fn_ret_ty.is_float() {
+                        self.coerce_mir_float(raw_v, fn_ret_ty)
                     } else {
                         self.coerce_mir_int(raw_v, fn_ret_ty)
                     }
@@ -202,6 +204,8 @@ impl AstLowerer {
         }
         let store_rhs = if s.ty.is_some() && ty.kind.is_int() {
             self.coerce_mir_int(rhs, ty)
+        } else if s.ty.is_some() && ty.is_float() {
+            self.coerce_mir_float(rhs, ty)
         } else if s.ty.is_some() && ty.kind.tag() == MirTypeKind.MtDyn.tag()
             && self.val_type(rhs).kind.tag() != MirTypeKind.MtDyn.tag() {
             self.lower_dyn_pack(rhs, self.val_type(rhs), ty.name)?
@@ -651,9 +655,11 @@ impl AstLowerer {
         Ok(addr)
     }
 
-    /// Lowers `xs[idx] = val` (including compound `xs[idx] += val`) with mandatory MVS CoW uniqueness guard.
+    /// Lowers `xs[idx] = val` (including compound `xs[idx] += val`) with mandatory MVS CoW uniqueness guard
+    /// and fail-closed `VerifiedHir` `MpfBounds` propagation (`ExprId != 0`).
     pure fn lower_index_assign(
         inout self,
+        lhs_eid syntax.ExprId,
         lhs_node syntax.ExprNode,
         aop syntax.AssignOpKind,
         rhs MirValId,
@@ -670,7 +676,14 @@ impl AstLowerer {
         } else {
             MirType.int64()
         }
-        var final_v = if ety.kind.is_int() { self.coerce_mir_int(rhs, ety) } else { rhs }
+        let bounds_proved = self.expr_has_proved(lhs_eid, MirProvedFlag.MpfBounds.bit())
+        var final_v = if ety.kind.is_int() {
+            self.coerce_mir_int(rhs, ety)
+        } else if ety.is_float() {
+            self.coerce_mir_float(rhs, ety)
+        } else {
+            rhs
+        }
         if aop.tag() != syntax.AssignOpKind.AssignEq.tag() {
             let cur = self.fresh_val(ety)
             var g = MirInst.make(
@@ -680,6 +693,7 @@ impl AstLowerer {
             )
             g.a0 = base
             g.a1 = idx
+            g.proved_safe = bounds_proved
             self.emit_inst(g)
             final_v = self.emit_compound_binop(aop, cur, rhs)
         }
@@ -692,6 +706,7 @@ impl AstLowerer {
         st.a0 = base
         st.a1 = idx
         st.args = [final_v]
+        st.proved_safe = bounds_proved
         self.emit_inst(st)
         Ok(true)
     }
@@ -708,7 +723,7 @@ impl AstLowerer {
         let lhs_node = self.arena.exprs[lidx]
         // Container index store: `xs[i] = rhs` or `bs[i] = rhs`
         if lhs_node.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            return self.lower_index_assign(lhs_node, s.assign_op, rhs, depth)
+            return self.lower_index_assign(s.lhs, lhs_node, s.assign_op, rhs, depth)
         }
         // Field store: `rec.field = rhs` (MVS CoW-guarded along the entire place chain!)
         if lhs_node.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -719,7 +734,13 @@ impl AstLowerer {
                 return Err("unknown field `" ++ lhs_node.text ++ "` on record `" ++ rty.name ++ "`")
             }
             let fty = self.record_field_type(rty.name, foff)
-            var final_val = if fty.kind.is_int() { self.coerce_mir_int(rhs, fty) } else { rhs }
+            var final_val = if fty.kind.is_int() {
+                self.coerce_mir_int(rhs, fty)
+            } else if fty.is_float() {
+                self.coerce_mir_float(rhs, fty)
+            } else {
+                rhs
+            }
             if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
                 let cur_f = self.fresh_val(fty)
                 var ld = MirInst.make(cur_f, MirOpKind.OpFieldGet, fty)
@@ -731,7 +752,7 @@ impl AstLowerer {
             var fs = MirInst.make_guarded(
                 MirValId.none(),
                 MirOpKind.OpFieldSet,
-                self.val_type(final_val),
+                fty,
                 MirCowGuard.CgGuarded
             )
             fs.a0 = base_val
@@ -747,7 +768,13 @@ impl AstLowerer {
         }
         let lid = MirLocalId.from(loc_i)
         let lty = self.cur_fn.locals[loc_i].ty
-        var store_val = if lty.kind.is_int() { self.coerce_mir_int(rhs, lty) } else { rhs }
+        var store_val = if lty.kind.is_int() {
+            self.coerce_mir_int(rhs, lty)
+        } else if lty.is_float() {
+            self.coerce_mir_float(rhs, lty)
+        } else {
+            rhs
+        }
         if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
             let cur_v = self.fresh_val(lty)
             var ld = MirInst.make(cur_v, MirOpKind.OpLocalLoad, lty)
@@ -762,18 +789,40 @@ impl AstLowerer {
         Ok(true)
     }
 
+    pure fn coerce_mir_float(inout self, v MirValId, target_ty MirType) MirValId {
+        let cur_ty = self.val_type(v)
+        if !target_ty.is_float() || !cur_ty.is_float() || cur_ty.name == target_ty.name {
+            return v
+        }
+        let dst = self.fresh_val(target_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpIntCast, target_ty)
+        ins.a0 = v
+        self.emit_inst(ins)
+        dst
+    }
+
     pure fn emit_compound_binop(inout self, aop syntax.AssignOpKind, lhs MirValId, rhs MirValId) MirValId {
         let alg_v = self.try_lower_alg_compound(aop, lhs, rhs)
         if alg_v.is_some() { return alg_v }
         let lty = self.val_type(lhs)
-        let rty = if lty.kind.is_int() { lty } else { MirType.int64() }
+        let is_flt = lty.is_float()
+        let rty = if lty.kind.is_int() || is_flt { lty } else { MirType.int64() }
         let is_shift = aop.tag() == syntax.AssignOpKind.AssignShl.tag()
             || aop.tag() == syntax.AssignOpKind.AssignShr.tag()
-        let adj_rhs = if !is_shift && rty.kind.is_int() { self.coerce_mir_int(rhs, rty) } else { rhs }
+        let adj_rhs = if is_flt {
+            self.coerce_mir_float(rhs, rty)
+        } else if !is_shift && rty.kind.is_int() {
+            self.coerce_mir_int(rhs, rty)
+        } else {
+            rhs
+        }
         let mop = match aop {
-            syntax.AssignOpKind.AssignAdd => if self.in_wrapping { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }
-            syntax.AssignOpKind.AssignSub => if self.in_wrapping { MirOpKind.OpSub } else { MirOpKind.OpSubOvf }
-            syntax.AssignOpKind.AssignMul => if self.in_wrapping { MirOpKind.OpMul } else { MirOpKind.OpMulOvf }
+            syntax.AssignOpKind.AssignAdd => if self.in_wrapping
+                || is_flt { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }
+            syntax.AssignOpKind.AssignSub => if self.in_wrapping
+                || is_flt { MirOpKind.OpSub } else { MirOpKind.OpSubOvf }
+            syntax.AssignOpKind.AssignMul => if self.in_wrapping
+                || is_flt { MirOpKind.OpMul } else { MirOpKind.OpMulOvf }
             syntax.AssignOpKind.AssignDiv => MirOpKind.OpDiv
             syntax.AssignOpKind.AssignBitAnd => MirOpKind.OpBitAnd
             syntax.AssignOpKind.AssignBitOr => MirOpKind.OpBitOr

@@ -1,0 +1,663 @@
+// packages/taut-compiler/mir/cli/mir_cow_bce_f32_test.taut
+// FTDD positive & negative-control test suite for 3 general Pure-Taut MIR/KBC optimizations:
+//   1. Perceus Loop-Invariant CoW Uniqueness Hoisting + fail-closed `mir_verify` uniqueness-region audit
+//   2. Proved-BCE inline `List` / `Bytes` element load/store + fail-closed unproved OOB trap & CoW safety
+//   3. Native `Float32` (`K_TY_F32`) MIR & KBC lowering (exact IEEE-754 binary32 precision, NaN fcmp, List/Record)
+
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+
+fn decode_kbc_for_perf_test(tag Text, kbc Bytes) Text {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let kbc_p = "/tmp/taut_mir_dec_" ++ tag ++ ".kbc"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let chk = process.Process.spawn_capture(kova, ["check", kbc_p])
+    if !chk.is_ok() {
+        io.println("kova check failed for " ++ tag ++ ": " ++ chk.stderr ++ chk.stdout)
+    }
+    assert chk.is_ok()
+    let dec = process.Process.spawn_capture(kova, ["decode", kbc_p])
+    discard fs.remove_file(kbc_p)
+    assert dec.is_ok()
+    dec.stdout
+}
+
+pure fn extract_kir_fn_body(kir Text, fn_name Text) Text {
+    let needle = "fn @" ++ fn_name ++ "("
+    let lines = kir.lines()
+    var in_fn = false
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < len(lines) {
+        let ln = lines[i]
+        if !in_fn {
+            if ln.contains(needle) {
+                in_fn = true
+                b.push_line(ln)
+            }
+        } else {
+            b.push_line(ln)
+            if ln.trim() == "}" {
+                break
+            }
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+pure fn count_substr(haystack Text, needle Text) Int {
+    let hlen = haystack.len()
+    let nlen = needle.len()
+    if nlen == 0 || hlen < nlen {
+        return 0
+    }
+    var cnt = 0
+    var i = 0
+    while i <= hlen - nlen {
+        if haystack[i..i + nlen] == needle {
+            cnt += 1
+            i += nlen
+        } else {
+            i += 1
+        }
+    }
+    cnt
+}
+
+pure fn collect_all_bounds_expr_ids(arena syntax.AstArena) List[mir.MirProvedSiteHint] {
+    var out List[mir.MirProvedSiteHint] = []
+    var ei = 0
+    while ei < len(arena.exprs) {
+        let en = arena.exprs[ei]
+        let is_idx = en.kind.tag() == syntax.ExprKind.ExIndex.tag()
+        let is_bytes_m = en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text.match("get" | "set" | "byte_at" | "set_byte")
+        if is_idx || is_bytes_m {
+            out.push(mir.MirProvedSiteHint {
+                    expr_id = syntax.ExprId.from(ei + 1)
+                    flags = mir.MirProvedFlag.MpfBounds.bit()
+            })
+        }
+        ei += 1
+    }
+    out
+}
+
+@test
+fn test_perf1_loop_cow_hoist_positive_nested_and_preheader_mvs() {
+    let src = """
+pub fn fill_and_accum(input List[Int], n Int) Int {
+    var counts = List.filled(n, 0)
+    var i = 0
+    while i < n {
+        var j = 0
+        while j < n {
+            counts[j] = counts[j] + 1
+            j += 1
+        }
+        counts[i] = counts[i] + 2
+        i += 1
+    }
+    var shared_copy = input
+    var k = 0
+    while k < len(shared_copy) {
+        shared_copy[k] = shared_copy[k] * 10
+        k += 1
+    }
+    var buf = Bytes.new()
+    buf.push(1u8)
+    buf.push(2u8)
+    buf.push(3u8)
+    var bi = 0
+    while bi < len(buf) {
+        buf[bi] = (buf[bi].as(Int) + 5).as!(UInt8)
+        bi += 1
+    }
+    counts[0] + shared_copy[1] + input[1] + buf[2].as(Int)
+}
+
+pub fn main() Int {
+    let orig = [1, 2, 3]
+    let r = fill_and_accum(orig, 4)
+    // counts[0] = 4 + 2 = 6; shared_copy[1] = 20; orig[1] = 2 (untouched!); buf[2] = 8 => 36
+    if orig[0] == 1 && orig[1] == 2 && orig[2] == 3 && r == 36 { 0 } else { 1 }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("cow_hoist_pos", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("perceus err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    // Hoisted in-loop writes MUST be upgraded to proven `.unique`!
+    assert dumped.contains("OpListSet.unique")
+    assert dumped.contains("OpBytesSet.unique")
+    // Emit KBC and verify each hoisted container calls `cow_unique` at most ONCE (in its preheader, NOT per write!)
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("cow_hoist_pos", kbc)
+    let fn_kir = extract_kir_fn_body(kir, "fill_and_accum")
+    // 2 hoisted List containers (`counts` across 2 writes in nested loops + `shared_copy`) => exactly 2 list_cow calls
+    assert count_substr(fn_kir, "@__mir_list_cow_unique") == 2
+    // 1 hoisted Bytes container (`buf` mutated in loop; 3 pushes before loop) => no in-loop bytes_cow call!
+    let (rc, _) = run_kbc_native_for_test("cow_hoist_pos", kbc)
+    assert rc == 0
+}
+
+@test
+fn test_perf1_loop_cow_hoist_negative_controls_alias_call_reassign_and_verify() {
+    // Negative controls 1A (in-loop alias), 1B (callee pass), 1C (branch reassign from shared param),
+    // and 1D (outer snapshot + inner hoist): MVS value independence MUST hold with zero corruption!
+    let src = """
+pub fn observe_first(xs List[Int]) Int {
+    xs[0]
+}
+
+pub fn alias_in_loop() Int {
+    var arr = [1, 2, 3]
+    var snaps List[List[Int]] = []
+    var i = 0
+    while i < 3 {
+        let snap = arr
+        arr[i] = 90 + i
+        snaps.push(snap)
+        i += 1
+    }
+    let s0 = snaps[0]
+    let s1 = snaps[1]
+    let s2 = snaps[2]
+    if s0[0] == 1 && s0[1] == 2 && s1[0] == 90 && s1[1] == 2 && s2[1] == 91 && s2[2] == 3 && arr[2] == 92 {
+        0
+    } else {
+        1
+    }
+}
+
+pub fn call_in_loop() Int {
+    var arr = [5, 6, 7]
+    var sum = 0
+    var i = 0
+    while i < 3 {
+        sum += observe_first(arr)
+        arr[i] = i + 10
+        i += 1
+    }
+    if sum == 5 + 10 + 10 && arr[0] == 10 && arr[2] == 12 { 0 } else { 2 }
+}
+
+pub fn reassign_in_loop(shared List[Int]) Int {
+    var arr = [1, 2, 3]
+    var i = 0
+    while i < 3 {
+        if i == 1 {
+            arr = shared
+        }
+        arr[i] = 77
+        i += 1
+    }
+    if shared[0] == 10 && shared[1] == 20 && shared[2] == 30 && arr[1] == 77 && arr[2] == 77 { 0 } else { 3 }
+}
+
+pub fn outer_snap_inner_hoist() Int {
+    var arr = [0, 0, 0]
+    var snaps List[List[Int]] = []
+    var outer = 0
+    while outer < 3 {
+        var inner = 0
+        while inner < 3 {
+            arr[inner] = outer * 10 + inner
+            inner += 1
+        }
+        snaps.push(arr)
+        outer += 1
+    }
+    let a = snaps[0]
+    let b = snaps[1]
+    let c = snaps[2]
+    if a[0] == 0 && a[2] == 2 && b[0] == 10 && b[2] == 12 && c[0] == 20 && c[2] == 22 { 0 } else { 4 }
+}
+
+pub fn main() Int {
+    let r1 = alias_in_loop()
+    if r1 != 0 { return r1 }
+    let r2 = call_in_loop()
+    if r2 != 0 { return r2 }
+    let shared = [10, 20, 30]
+    let r3 = reassign_in_loop(shared)
+    if r3 != 0 { return r3 }
+    outer_snap_inner_hoist()
+}
+"""
+    var m = match mir.AstLowerer.lower_source("cow_hoist_neg", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("perceus err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    // Extract per-function MIR sections to prove negative controls did NOT hoist `arr`!
+    let f_alias = m.find_func("alias_in_loop")
+    let f_call = m.find_func("call_in_loop")
+    let f_reas = m.find_func("reassign_in_loop")
+    let f_nest = m.find_func("outer_snap_inner_hoist")
+    assert f_alias >= 0 && f_call >= 0 && f_reas >= 0 && f_nest >= 0
+    var m_a = mir.MirModule.new("chk_a")
+    m_a.funcs.push(m.funcs[f_alias])
+    assert !m_a.dump().contains("OpListSet.unique")
+    var m_c = mir.MirModule.new("chk_c")
+    m_c.funcs.push(m.funcs[f_call])
+    assert !m_c.dump().contains("OpListSet.unique")
+    var m_r = mir.MirModule.new("chk_r")
+    m_r.funcs.push(m.funcs[f_reas])
+    assert !m_r.dump().contains("OpListSet.unique")
+    var m_n = mir.MirModule.new("chk_n")
+    m_n.funcs.push(m.funcs[f_nest])
+    // Inner loop has NO alias so inner `arr[inner] = ...` IS hoisted to outer body preheader!
+    assert m_n.dump().contains("OpListSet.unique")
+    discard dumped
+
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, _) = run_kbc_native_for_test("cow_hoist_neg", kbc)
+    assert rc == 0
+
+    // Negative control 1E (Red-Formal `mir_verify.taut` soundness check!):
+    // Manually forge a MIR function where `u = OpCowEnsureUnique(&arr)` is in preheader,
+    // `OpListSet.unique u, 0, 99` is in the loop body, AND the loop body ALSO aliases `arr` (`snap = arr`)!
+    // `validate_ssa` MUST REJECT IT FAIL-CLOSED!
+    var m_bad = mir.MirModule.new("forged_cow_hoist")
+    var f_bad = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let eb = mir.MirBlockId.entry()
+    let lid_arr = f_bad.add_local("arr", mir.MirType.list_of("Int"), true)
+    let lid_snap = f_bad.add_local("snap", mir.MirType.list_of("Int"), false)
+    let lv0 = f_bad.alloc_val()
+    f_bad.push_inst(eb, mir.MirInst.make(lv0, mir.MirOpKind.OpListNew, mir.MirType.list_of("Int")))
+    var st0 = mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpLocalStore, mir.MirType.list_of("Int"))
+    st0.local_id = lid_arr
+    st0.a0 = lv0
+    f_bad.push_inst(eb, st0)
+    let addr0 = f_bad.alloc_val()
+    var la0 = mir.MirInst.make(addr0, mir.MirOpKind.OpLocalAddr, mir.MirType.ptr_ty())
+    la0.local_id = lid_arr
+    f_bad.push_inst(eb, la0)
+    let u0 = f_bad.alloc_val()
+    var cw0 = mir.MirInst.make(u0, mir.MirOpKind.OpCowEnsureUnique, mir.MirType.list_of("Int"))
+    cw0.a0 = addr0
+    f_bad.push_inst(eb, cw0)
+    let loop_bb = f_bad.new_block("loop_hdr")
+    let exit_bb = f_bad.new_block("loop_exit")
+    f_bad.set_term(eb, mir.MirTerm.jump(loop_bb, []))
+    // Inside loop: ALIAS arr into snap (`let snap = arr`), then forge `OpListSet.unique u0`!
+    let ld_arr = f_bad.alloc_val()
+    var ld_i = mir.MirInst.make(ld_arr, mir.MirOpKind.OpLocalLoad, mir.MirType.list_of("Int"))
+    ld_i.local_id = lid_arr
+    f_bad.push_inst(loop_bb, ld_i)
+    var st_snap = mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpLocalStore, mir.MirType.list_of("Int"))
+    st_snap.local_id = lid_snap
+    st_snap.a0 = ld_arr
+    f_bad.push_inst(loop_bb, st_snap)
+    let c0 = f_bad.alloc_val()
+    var ci0 = mir.MirInst.make(c0, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    ci0.imm_int = 0
+    f_bad.push_inst(loop_bb, ci0)
+    var bad_set = mir.MirInst.make_guarded(
+        mir.MirValId.none(),
+        mir.MirOpKind.OpListSet,
+        mir.MirType.unit(),
+        mir.MirCowGuard.CgUnique
+    )
+    bad_set.a0 = u0
+    bad_set.a1 = c0
+    bad_set.args = [c0]
+    f_bad.push_inst(loop_bb, bad_set)
+    let cond_f = f_bad.alloc_val()
+    var cf = mir.MirInst.make(cond_f, mir.MirOpKind.OpConstBool, mir.MirType.bool_ty())
+    cf.imm_int = 0
+    f_bad.push_inst(loop_bb, cf)
+    f_bad.set_term(loop_bb, mir.MirTerm.branch(cond_f, loop_bb, [], exit_bb, []))
+    let zret = f_bad.alloc_val()
+    var zr = mir.MirInst.make(zret, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    zr.imm_int = 0
+    f_bad.push_inst(exit_bb, zr)
+    f_bad.set_term(exit_bb, mir.MirTerm.ret(zret))
+    m_bad.funcs.push(f_bad)
+    assert m_bad.validate_ssa().is_err()
+    assert emitter.emit_module(m_bad).is_err()
+}
+
+@test
+fn test_perf2_proved_bce_inline_list_bytes_and_oob_trap_negative_controls() {
+    let src = """
+pub fn hot_proved_kernel(n Int) Int {
+    var xs = List.filled(n, 0)
+    var bs = Bytes.new()
+    var i = 0
+    while i < n {
+        bs.push((i & 255).wrapping_as(UInt8))
+        i += 1
+    }
+    i = 0
+    while i < n {
+        xs[i] = i * 3
+        bs[i] = ((bs.byte_at(i).as(Int) + 1) & 255).wrapping_as(UInt8)
+        bs.set_byte(i, ((bs[i].as(Int) + 2) & 255).wrapping_as(UInt8))
+        i += 1
+    }
+    var sum = 0
+    i = 0
+    while i < n {
+        sum += xs[i] + bs[i].as(Int)
+        i += 1
+    }
+    sum
+}
+
+pub fn shared_cow_proved() Int {
+    var a = [1, 2, 3]
+    let snap_a = a
+    a[1] = 99
+    var b = Bytes.new()
+    b.push(10u8)
+    b.push(20u8)
+    let snap_b = b
+    b[1] = 88u8
+    if snap_a[1] == 2 && a[1] == 99 && snap_b[1] == 20u8 && b[1] == 88u8 { 0 } else { 1 }
+}
+
+pub fn main() Int {
+    let s = hot_proved_kernel(10)
+    // xs[i] = 3i -> sum=135; bs[i] = i+3 -> sum=45+30=75 => total=210
+    if s == 210 && shared_cow_proved() == 0 { 0 } else { 1 }
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_all_bounds_expr_ids(parsed.arena)
+    assert len(cfg.proved_sites) >= 6
+    var m = match mir.AstLowerer.lower_program_with_config("bce_inline_pos", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let dumped = m.dump()
+    assert dumped.contains("OpListSet.unique.proved")
+    assert dumped.contains("OpBytesSet.unique.proved")
+    assert dumped.contains("OpListGet.proved")
+    assert dumped.contains("OpBytesGet.proved")
+
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("bce_inline_pos", kbc)
+    let k_hot = extract_kir_fn_body(kir, "hot_proved_kernel")
+    // Proved-BCE inline List/Bytes reads & writes emit ZERO helper calls and ZERO bounds traps!
+    assert !k_hot.contains("@__mir_list_set")
+    assert !k_hot.contains("@__mir_bytes_set")
+    assert !k_hot.contains("@__mir_list_get")
+    assert !k_hot.contains("@__mir_bytes_get")
+    assert !k_hot.contains("trap")
+    let (rc, _) = run_kbc_native_for_test("bce_inline_pos", kbc)
+    assert rc == 0
+
+    // Negative control 2B: Unproved OOB index (AND forged ExprId(0) dummy proof) MUST emit bounds trap
+    // and trap cleanly at runtime (non-zero exit / signal)!
+    let oob_src = """
+pub fn read_oob(idx Int) Int {
+    let xs = [10, 20, 30]
+    xs[idx]
+}
+pub fn main() Int {
+    read_oob(99)
+}
+"""
+    let oob_parsed = match syntax.Parser.parse_source(oob_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg_dummy = mir.MirLowerConfig.default()
+    cfg_dummy.has_hir = true
+    cfg_dummy.proved_sites = [
+        mir.MirProvedSiteHint { expr_id = syntax.ExprId.none(), flags = mir.MirProvedFlag.MpfBounds.bit() },
+    ]
+    var m_oob = match mir.AstLowerer.lower_program_with_config(
+        "bce_oob_trap",
+        oob_parsed.arena,
+        oob_parsed.program,
+        cfg_dummy
+    ) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !m_oob.dump().contains(".proved")
+    assert planner.run_module(m_oob).is_ok()
+    let kbc_oob = match emitter.emit_module(m_oob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kir_oob = decode_kbc_for_perf_test("bce_oob_trap", kbc_oob)
+    assert extract_kir_fn_body(kir_oob, "read_oob").contains("trap")
+    let (rc_oob, _) = run_kbc_native_for_test("bce_oob_trap", kbc_oob)
+    assert rc_oob != 0
+
+    // Negative control 2C: Negative index on unproved Bytes write MUST trap cleanly!
+    let oob_b_src = """
+pub fn write_oob_bytes(idx Int) Int {
+    var bs = Bytes.new()
+    bs.push(1u8)
+    bs[idx] = 9u8
+    bs[0].as(Int)
+}
+pub fn main() Int {
+    write_oob_bytes(-1)
+}
+"""
+    var m_boob = match mir.AstLowerer.lower_source("bce_bytes_oob", oob_b_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert planner.run_module(m_boob).is_ok()
+    let kbc_boob = match emitter.emit_module(m_boob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kir_boob = decode_kbc_for_perf_test("bce_bytes_oob", kbc_boob)
+    assert extract_kir_fn_body(kir_boob, "write_oob_bytes").contains("trap")
+    let (rc_boob, _) = run_kbc_native_for_test("bce_bytes_oob", kbc_boob)
+    assert rc_boob != 0
+}
+
+@test
+fn test_perf3_native_float32_kbc_precision_nan_and_mir_verify_negative_controls() {
+    let src = """
+pub record Vec2f {
+    pub x Float32
+    pub y Float32
+}
+
+pub fn f32_dot(a List[Float32], b List[Float32], n Int) Float32 {
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        acc += a[i] * b[i]
+        i += 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    // 1. Mandatory binary32 precision negative control (MUST NOT widen to f64!):
+    //    In IEEE-754 binary32, 2^24 + 1.0 == 2^24 (16777216.0f32), whereas in f64 it is 16777217.0!
+    let big = 16777216.0f32
+    let one = 1.0f32
+    let two = 2.0f32
+    if !(big + one == big) { return 1 }
+    if !(big + two == 16777218.0f32) { return 2 }
+
+    // 2. Mandatory IEEE-754 NaN & signed ordering comparisons (f32 AND f64!):
+    let z32 = 0.0f32
+    let nan32 = z32 / z32
+    if !(nan32 != nan32) { return 3 }
+    if nan32 == nan32 { return 4 }
+    if nan32 < one || nan32 <= one || nan32 > one || nan32 >= one { return 5 }
+    if !(-2.0f32 < -1.0f32) || (-1.0f32 < -2.0f32) { return 6 }
+    if !(-0.0f32 == 0.0f32) || (-0.0f32 != 0.0f32) { return 7 }
+
+    let nan64 = 0.0 / 0.0
+    if !(nan64 != nan64) { return 8 }
+    if nan64 == nan64 { return 9 }
+    if !(-2.0 < -1.0) { return 10 }
+
+    // 3. Native Float32 casts (`f32 <-> f64`, `f32 <-> Int`):
+    let f64_v = (3.5f32).as(Float)
+    if !(f64_v == 3.5) { return 11 }
+    let back32 = f64_v.as(Float32)
+    if !(back32 == 3.5f32) { return 12 }
+    let from_i = (7).as(Float32)
+    if !(from_i == 7.0f32) { return 13 }
+    if (from_i + 0.5f32).as(Int) != 7 { return 14 }
+
+    // 4. Native Float32 List & Record field load/store + dot product:
+    var v = Vec2f { x = 1.5f32, y = -2.5f32 }
+    v.x = v.x + 2.0f32
+    if !(v.x == 3.5f32 && v.y == -2.5f32) { return 15 }
+    var a = List.filled(4, 0.0f32)
+    var b = List.filled(4, 0.0f32)
+    a[0] = 1.0f32
+    a[1] = 2.0f32
+    a[2] = 3.0f32
+    a[3] = 4.0f32
+    b[0] = 2.0f32
+    b[1] = 0.5f32
+    b[2] = 1.0f32
+    b[3] = 1.5f32
+    let dot = f32_dot(a, b, 4)
+    // 1*2 + 2*0.5 + 3*1 + 4*1.5 = 2 + 1 + 3 + 6 = 12.0f32
+    if !(dot == 12.0f32) { return 16 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("native_f32_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("native_f32_mod", kbc)
+    let dot_kir = extract_kir_fn_body(kir, "f32_dot")
+    // `f32_dot` MUST use native `f32` ops with ZERO widening to `f64` (`fext`/`ftrunc`)!
+    assert dot_kir.contains("fmul.f32")
+    assert dot_kir.contains("fadd.f32")
+    assert !dot_kir.contains("fext")
+    assert !dot_kir.contains("ftrunc")
+    let (rc, _) = run_kbc_native_for_test("native_f32_mod", kbc)
+    assert rc == 0
+
+    // Negative control 3C: `mir_verify.taut` MUST reject mixed Float32/Float64 arithmetic fail-closed!
+    var m_mix = mir.MirModule.new("bad_mix_f32_f64")
+    var f_mix = mir.MirFunc.new(mir.MirFuncId.zero(), "mix", mir.MirType.float32(), false)
+    let p0 = f_mix.alloc_val()
+    let p1 = f_mix.alloc_val()
+    f_mix.params.push(mir.MirParam { name = "a", ty = mir.MirType.float32(), val = p0, is_inout = false })
+    f_mix.params.push(mir.MirParam { name = "b", ty = mir.MirType.float64(), val = p1, is_inout = false })
+    let eb = mir.MirBlockId.entry()
+    let sum_v = f_mix.alloc_val()
+    var bad_add = mir.MirInst.make(sum_v, mir.MirOpKind.OpAdd, mir.MirType.float32())
+    bad_add.a0 = p0
+    bad_add.a1 = p1
+    f_mix.push_inst(eb, bad_add)
+    f_mix.set_term(eb, mir.MirTerm.ret(sum_v))
+    m_mix.funcs.push(f_mix)
+    assert m_mix.validate_ssa().is_err()
+}

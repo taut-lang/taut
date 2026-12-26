@@ -552,3 +552,234 @@ pure fn kbc_append_hosted_blobs_and_trailers(
     }
     Ok(true)
 }
+
+/// Returns `true` for libc heap/I/O/OS symbols and hosted runtime prefixes forbidden in `--no-runtime`.
+pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
+    if name.match(
+        "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "posix_memalign" | "printf" | "fprintf"
+        | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
+        | "memset" | "fopen" | "fclose" | "fread" | "fwrite" | "fseek" | "ftell" | "read" | "write" | "open"
+        | "close" | "pipe" | "fork" | "dup2" | "execvp" | "waitpid" | "_exit" | "exit" | "abort" | "getenv"
+        | "getcwd" | "opendir" | "readdir" | "closedir" | "mkdir" | "unlink" | "gettimeofday"
+    ) {
+        return true
+    }
+    name.starts_with("taut_rt_")
+        || name.starts_with("kova_taut_")
+        || name.starts_with("__mir_os_")
+        || name.starts_with("__mir_list_")
+        || name.starts_with("__mir_bytes_")
+        || name.starts_with("__mir_text_")
+        || name.starts_with("__mir_tb_")
+        || name.starts_with("__mir_rc_")
+        || name.starts_with("__mir_rec_cow")
+        || name.starts_with("__taut_print_")
+}
+
+impl MirType {
+    /// Returns `true` iff `self` is a machine-register scalar (`Unit`, integer, `Bool`, float, or raw `Ptr`).
+    pure fn is_flat_scalar(self) Bool {
+        match self.kind {
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
+            MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
+        }
+    }
+}
+
+/// Returns `true` iff every variant in `ed` is unit-only with tag in `[0, 256)` (immortal `.rodata`).
+pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
+    let nv = len(ed.variant_tags)
+    if nv == 0 || nv != len(ed.has_payload) {
+        return false
+    }
+    var i = 0
+    while i < nv {
+        if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 {
+            return false
+        }
+        i = mir_inc(i)
+    }
+    true
+}
+
+impl MirModule {
+    /// Returns `true` iff `ty` is a registered unit-only enum backed by immortal `.rodata`.
+    pure fn enum_is_unit_rodata(self, ty MirType) Bool {
+        if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
+            return false
+        }
+        let eidx = self.find_enum(ty.name)
+        eidx >= 0 && eidx < len(self.enums) && mir_enum_def_is_unit_rodata(self.enums[eidx])
+    }
+
+    /// Returns `true` iff type key `key` names a flat scalar, flat nominal `type`, or unit-only `.rodata` enum.
+    pure fn type_key_is_flat_scalar(self, key Text) Bool {
+        if key.is_empty() {
+            return false
+        }
+        if key.match(
+            "Unit" | "Int" | "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "ISize"
+            | "USize" | "Bool" | "Float" | "Float32" | "Float64" | "Ptr"
+        ) {
+            return true
+        }
+        let didx = self.find_distinct(key)
+        if didx >= 0 && didx < len(self.distincts) {
+            return self.distincts[didx].base_ty.is_flat_scalar()
+        }
+        let eidx = self.find_enum(key)
+        eidx >= 0 && eidx < len(self.enums) && mir_enum_def_is_unit_rodata(self.enums[eidx])
+    }
+
+    /// Verifies every `;`-delimited element type key in `elem_keys` is flat scalar and matches `expected_n`.
+    pure fn tuple_keys_are_flat_scalar(self, elem_keys Text, expected_n Int) Bool {
+        if expected_n <= 0 || expected_n > 128 || elem_keys.is_empty() {
+            return false
+        }
+        let n = elem_keys.len()
+        var count = 0
+        var start = 0
+        var i = 0
+        while i <= n {
+            let at_end = i == n
+            let is_sep = !at_end && elem_keys.byte_at(i) == b';'
+            if at_end || is_sep {
+                if !self.type_key_is_flat_scalar(elem_keys[start..i]) {
+                    return false
+                }
+                count = mir_inc(count)
+                start = mir_inc(i)
+            }
+            i = mir_inc(i)
+        }
+        count == expected_n
+    }
+
+    /// Returns max payload word count (`0` for unit-only `.rodata`, `1..64` for flat scalar payload enum, `-1` if non-POD).
+    pure fn enum_max_payload_slots(self, ty MirType) Int {
+        if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
+            return -1
+        }
+        if ty.name == "Option" {
+            if !ty.elem_name.is_empty() && self.type_key_is_flat_scalar(ty.elem_name) {
+                return 1
+            }
+            return -1
+        }
+        if ty.name == "Result" {
+            if ty.elem_name.is_empty() && ty.err_name.is_empty() {
+                return -1
+            }
+            if !ty.elem_name.is_empty() && !self.type_key_is_flat_scalar(ty.elem_name) {
+                return -1
+            }
+            if !ty.err_name.is_empty() && !self.type_key_is_flat_scalar(ty.err_name) {
+                return -1
+            }
+            return 1
+        }
+        let eidx = self.find_enum(ty.name)
+        if eidx < 0 || eidx >= len(self.enums) {
+            return -1
+        }
+        let ed = self.enums[eidx]
+        if mir_enum_def_is_unit_rodata(ed) {
+            return 0
+        }
+        let nv = len(ed.variant_tags)
+        if nv == 0 || nv != len(ed.has_payload) || nv != len(ed.payload_tys) {
+            return -1
+        }
+        var max_p = 0
+        var vi = 0
+        while vi < nv {
+            if ed.has_payload[vi] {
+                let pty = ed.payload_tys[vi]
+                if pty.kind.tag() == MirTypeKind.MtTuple.tag() && pty.name == "__VariantMultiPayload" {
+                    if !self.tuple_keys_are_flat_scalar(pty.elem_name, pty.word_len) {
+                        return -1
+                    }
+                    if pty.word_len > max_p {
+                        max_p = pty.word_len
+                    }
+                } else if pty.is_flat_scalar() || self.enum_is_unit_rodata(pty) {
+                    if max_p < 1 {
+                        max_p = 1
+                    }
+                } else {
+                    return -1
+                }
+            }
+            vi = mir_inc(vi)
+        }
+        if max_p > 64 {
+            return -1
+        }
+        if max_p == 0 { 1 } else { max_p }
+    }
+
+    /// Returns stack/SRET payload slot count (`>= 1`) for flat scalar POD composites, or `0` otherwise.
+    pure fn pod_slot_count(self, ty MirType) Int {
+        match ty.kind {
+            MirTypeKind.MtRecord => {
+                let ridx = self.find_record(ty.name)
+                if ridx < 0 || ridx >= len(self.records) {
+                    return 0
+                }
+                let fts = self.records[ridx].field_tys
+                let nf = len(fts)
+                if nf > 128 {
+                    return 0
+                }
+                var fi = 0
+                while fi < nf {
+                    if !fts[fi].is_flat_scalar() && !self.enum_is_unit_rodata(fts[fi]) {
+                        return 0
+                    }
+                    fi = mir_inc(fi)
+                }
+                if nf > 0 { nf } else { 1 }
+            }
+            MirTypeKind.MtTuple => {
+                if ty.word_len >= 1 && ty.word_len <= 128
+                    && self.tuple_keys_are_flat_scalar(ty.elem_name, ty.word_len) {
+                    ty.word_len
+                } else {
+                    0
+                }
+            }
+            MirTypeKind.MtEnum => {
+                let mp = self.enum_max_payload_slots(ty)
+                if mp > 0 { mp } else { 0 }
+            }
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText | MirTypeKind.MtList
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
+        }
+    }
+
+    /// Returns `true` iff `ty` is a flat scalar, flat scalar POD record/tuple, or flat scalar POD / unit enum.
+    pure fn type_is_flat_scalar_pod(self, ty MirType) Bool {
+        match ty.kind {
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
+            MirTypeKind.MtRecord | MirTypeKind.MtTuple => self.pod_slot_count(ty) > 0
+            MirTypeKind.MtEnum => self.enum_is_unit_rodata(ty) || self.enum_max_payload_slots(ty) > 0
+            MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn
+                | MirTypeKind.MtClosure => false
+        }
+    }
+
+    /// Returns hidden SRET slot count (`> 0`) for freestanding functions returning a flat scalar POD composite.
+    pure fn fn_pod_sret_slots(self, mf MirFunc, target_c_main Bool) Int {
+        if mf.is_extern || (target_c_main && mf.name == "main") {
+            return 0
+        }
+        self.pod_slot_count(mf.ret_ty)
+    }
+}

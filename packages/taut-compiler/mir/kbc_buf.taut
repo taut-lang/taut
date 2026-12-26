@@ -2,6 +2,7 @@
 // Low-level `.kbc` v1 binary function buffer, wire constants, pinned binary-encoding kernels,
 // flat-POD instruction serializer, and built-in `__taut_print_int` decimal printer helper.
 
+import std.ffi
 import std.verify
 
 pub const KBC_MAGIC_VAL       Int = 0x0043424B
@@ -84,6 +85,22 @@ pub const K_ICMP_ULT Int = 6
 pub const K_ICMP_ULE Int = 7
 pub const K_ICMP_UGT Int = 8
 pub const K_ICMP_UGE Int = 9
+
+@ffi.repr(UInt8)
+pub enum KbcFloatExtOp {
+    ConstFloat = 3
+    Fcmp       = 75
+}
+
+@ffi.repr(UInt8)
+pub enum KbcFcmpPred {
+    Oeq = 0
+    One = 1
+    Olt = 2
+    Ole = 3
+    Ogt = 4
+    Oge = 5
+}
 
 pub const MK_RAW       Int = 0
 pub const MK_A0_VID    Int = 1
@@ -319,6 +336,12 @@ impl KbcFnBuf {
         self.emit(K_OP_CONST_INT, K_FLAG_NONE, ty, 0, ci, 0, MK_RAW)
     }
 
+    pure fn const_float(inout self, ty Int, bits UInt64) Int {
+        let ci = len(self.consts)
+        self.consts.push(bits)
+        self.emit(KbcFloatExtOp.ConstFloat.tag().as(Int), K_FLAG_NONE, ty, 0, ci, 0, MK_RAW)
+    }
+
     pub pure fn emit_jmp(inout self, tbb Int, args List[Int])
         ensures len(self.blk_insts) == old(len(self.blk_insts))
     {
@@ -390,9 +413,10 @@ pure fn kbc_type_of_mir(ty MirType) Int {
         MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => K_TY_I8
         MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => K_TY_I16
         MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => K_TY_I32
+        MirTypeKind.MtFloat => if ty.is_float32() { K_TY_F32 } else { K_TY_F64 }
         MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
             | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => K_TY_PTR
-        MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat => K_TY_I64
+        MirTypeKind.MtInt | MirTypeKind.MtUInt64 => K_TY_I64
     }
 }
 
@@ -900,35 +924,67 @@ pure fn kbc_require_cow_guard(guard MirCowGuard, ctx Text) Result[Bool, Text] {
     }
 }
 
-pure fn kbc_emit_float_neg(inout fb KbcFnBuf, is_f32 Bool, v0 Int) Int {
-    if is_f32 {
-        let s32 = fb.const_int(K_TY_I64, 2147483648)
-        let xr = fb.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I64, 0, v0, s32, MK_A0_A1_VID)
-        let i32_v = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, xr, 0, MK_A0_VID)
-        return fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, i32_v, 0, MK_A0_VID)
+pure fn kbc_coerce_to_float_kty(inout fb KbcFnBuf, vid Int, vty Int, mty MirType, target_fty Int) Int {
+    if vty == target_fty {
+        return vid
     }
-    let f0 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, v0, 0, MK_A0_VID)
-    let fr = fb.emit(K_OP_FNEG, K_FLAG_NONE, K_TY_F64, 0, f0, 0, MK_A0_VID)
-    fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fr, 0, MK_A0_VID)
+    if vty == K_TY_F32 && target_fty == K_TY_F64 {
+        return fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, vid, 0, MK_A0_VID)
+    }
+    if vty == K_TY_F64 && target_fty == K_TY_F32 {
+        return fb.emit(K_OP_FTRUNC, K_FLAG_NONE, K_TY_F32, 0, vid, 0, MK_A0_VID)
+    }
+    let as64 = kbc_coerce_to_i64_mir(fb, vid, vty, mty)
+    kbc_coerce_from_i64(fb, as64, target_fty)
 }
 
-pure fn kbc_emit_float_binop(inout fb KbcFnBuf, is_f32 Bool, kop Int, v0 Int, v1 Int) Int {
-    if is_f32 {
-        let i0 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, v0, 0, MK_A0_VID)
-        let f0_32 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i0, 0, MK_A0_VID)
-        let f0 = fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, f0_32, 0, MK_A0_VID)
-        let i1 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, v1, 0, MK_A0_VID)
-        let f1_32 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i1, 0, MK_A0_VID)
-        let f1 = fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, f1_32, 0, MK_A0_VID)
-        let fr = fb.emit(kop, K_FLAG_NONE, K_TY_F64, 0, f0, f1, MK_A0_A1_VID)
-        let fr32 = fb.emit(K_OP_FTRUNC, K_FLAG_NONE, K_TY_F32, 0, fr, 0, MK_A0_VID)
-        let ir = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, fr32, 0, MK_A0_VID)
-        return fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, ir, 0, MK_A0_VID)
+pure fn kbc_emit_float_neg(inout fb KbcFnBuf, is_f32 Bool, a0 Int, a0_ty Int, a0_mty MirType) Int {
+    let fty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
+    let f0 = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, fty)
+    fb.emit(K_OP_FNEG, K_FLAG_NONE, fty, 0, f0, 0, MK_A0_VID)
+}
+
+pure fn kbc_emit_float_binop(
+    inout fb KbcFnBuf,
+    is_f32 Bool,
+    kop Int,
+    a0 Int,
+    a0_ty Int,
+    a0_mty MirType,
+    a1 Int,
+    a1_ty Int,
+    a1_mty MirType
+) Int {
+    let fty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
+    let f0 = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, fty)
+    let f1 = kbc_coerce_to_float_kty(fb, a1, a1_ty, a1_mty, fty)
+    fb.emit(kop, K_FLAG_NONE, fty, 0, f0, f1, MK_A0_A1_VID)
+}
+
+/// Emits IEEE-754 scalar `K_OP_FCMP` on native `K_TY_F32` / `K_TY_F64`.
+/// For `!=`, uses `invert_result = true` over `K_FCMP_OEQ` so `NaN != NaN` evaluates to `true`!
+pure fn kbc_emit_float_cmp(
+    inout fb KbcFnBuf,
+    is_f32 Bool,
+    pred KbcFcmpPred,
+    invert_result Bool,
+    a0 Int,
+    a0_ty Int,
+    a0_mty MirType,
+    a1 Int,
+    a1_ty Int,
+    a1_mty MirType
+) Int {
+    let fty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
+    let f0 = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, fty)
+    let f1 = kbc_coerce_to_float_kty(fb, a1, a1_ty, a1_mty, fty)
+    let cmp = fb.emit(KbcFloatExtOp.Fcmp.tag().as(Int), K_FLAG_NONE, K_TY_I1, pred.tag().as(Int), f0, f1, MK_A0_A1_VID)
+    if invert_result {
+        let one1 = fb.const_int(K_TY_I1, 1)
+        fb.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I1, 0, cmp, one1, MK_A0_A1_VID)
+    } else {
+        cmp
     }
-    let f0 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, v0, 0, MK_A0_VID)
-    let f1 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, v1, 0, MK_A0_VID)
-    let fr = fb.emit(kop, K_FLAG_NONE, K_TY_F64, 0, f0, f1, MK_A0_A1_VID)
-    fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fr, 0, MK_A0_VID)
 }
 
 impl KbcFnBuf {
@@ -949,25 +1005,95 @@ impl KbcFnBuf {
         self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_len, 0, MK_A0_VID)
     }
 
-    /// Inline load of `lst[idx]` (`i64`) from a 40-byte List header.
-    pure fn emit_list_get_inline(inout self, ptr_vid Int, idx64 Int) Int {
-        let off32 = self.const_int(K_TY_I64, 32)
-        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_vid, off32, MK_A0_A1_VID)
-        let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-        let eight = self.const_int(K_TY_I64, 8)
-        let boff = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, idx64, eight, MK_A0_A1_VID)
-        let eptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
-        self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, eptr, 0, MK_A0_VID)
+    /// Single-comparison unsigned bounds check (`idx u>= len` traps on both `idx < 0` and `idx >= len`).
+    pure fn emit_buf_bounds_check(inout self, ptr_vid Int, idx64 Int) {
+        let cur_len = self.emit_buf_len_inline(ptr_vid)
+        let oob = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, cur_len, MK_A0_A1_VID)
+        kbc_emit_trap_if(self, oob)
     }
 
-    /// Inline load of `bytes[idx]` zero-extended to `i64` from a 40-byte Bytes header.
-    pure fn emit_bytes_get_inline(inout self, ptr_vid Int, idx64 Int) Int {
+    /// Inline typed load of `lst[idx]` from a 40-byte List header (skips bounds check ONLY when `proved_safe`).
+    pure fn emit_list_get_typed(inout self, ptr_vid Int, idx64 Int, kty Int, proved_safe Bool) Int {
+        if !proved_safe {
+            self.emit_buf_bounds_check(ptr_vid, idx64)
+        }
+        let eptr = self.emit_list_elem_addr(ptr_vid, idx64)
+        if kty == K_TY_F32 {
+            self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, eptr, 0, MK_A0_VID)
+        } else if kty == K_TY_F64 {
+            self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, eptr, 0, MK_A0_VID)
+        } else {
+            let raw = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, eptr, 0, MK_A0_VID)
+            kbc_coerce_from_i64(self, raw, kty)
+        }
+    }
+
+    /// Inline typed store `lst[idx] = val` for non-RC scalar/Text lists (skips bounds check ONLY when `proved_safe`).
+    pure fn emit_list_set_inline_typed(
+        inout self,
+        ptr_vid Int,
+        idx64 Int,
+        val_vid Int,
+        val_ty Int,
+        val_mty MirType,
+        proved_safe Bool
+    ) {
+        if !proved_safe {
+            self.emit_buf_bounds_check(ptr_vid, idx64)
+        }
+        let eptr = self.emit_list_elem_addr(ptr_vid, idx64)
+        if val_ty == K_TY_F32 {
+            discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, eptr, val_vid, MK_A0_A1_VID)
+        } else if val_ty == K_TY_F64 {
+            discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, eptr, val_vid, MK_A0_A1_VID)
+        } else {
+            let v64 = kbc_coerce_to_i64_mir(self, val_vid, val_ty, val_mty)
+            discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, eptr, v64, MK_A0_A1_VID)
+        }
+    }
+
+    /// Inline load of `bytes[idx]` from a 40-byte Bytes header (skips bounds check ONLY when `proved_safe`).
+    pure fn emit_bytes_get_typed(inout self, ptr_vid Int, idx64 Int, kty Int, proved_safe Bool) Int {
+        if !proved_safe {
+            self.emit_buf_bounds_check(ptr_vid, idx64)
+        }
         let off32 = self.const_int(K_TY_I64, 32)
         let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_vid, off32, MK_A0_A1_VID)
         let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
         let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, idx64, MK_A0_A1_VID)
         let b8 = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
-        self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
+        if kty == K_TY_I8 {
+            b8
+        } else {
+            let z64 = self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
+            kbc_coerce_from_i64(self, z64, kty)
+        }
+    }
+
+    /// Inline store `bytes[idx] = val` into a 40-byte Bytes header (skips bounds check ONLY when `proved_safe`).
+    pure fn emit_bytes_set_inline(
+        inout self,
+        ptr_vid Int,
+        idx64 Int,
+        val_vid Int,
+        val_ty Int,
+        val_mty MirType,
+        proved_safe Bool
+    ) {
+        if !proved_safe {
+            self.emit_buf_bounds_check(ptr_vid, idx64)
+        }
+        let off32 = self.const_int(K_TY_I64, 32)
+        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_vid, off32, MK_A0_A1_VID)
+        let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+        let bptr = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, idx64, MK_A0_A1_VID)
+        let b8 = if val_ty == K_TY_I8 {
+            val_vid
+        } else {
+            let v64 = kbc_coerce_to_i64_mir(self, val_vid, val_ty, val_mty)
+            self.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I8, 0, v64, 0, MK_A0_VID)
+        }
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, bptr, b8, MK_A0_A1_VID)
     }
 
     /// Inline load of `text.byte_at(idx)` zero-extended to `i64`.
@@ -977,13 +1103,13 @@ impl KbcFnBuf {
         self.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
     }
 
-    /// Computes element pointer `&lst[idx]` from a 40-byte List header.
+    /// Computes element pointer `&lst[idx]` from a 40-byte List header (`dat + (idx << 3)`).
     pure fn emit_list_elem_addr(inout self, lp Int, idx64 Int) Int {
         let off32 = self.const_int(K_TY_I64, 32)
         let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, off32, MK_A0_A1_VID)
         let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-        let c8 = self.const_int(K_TY_I64, 8)
-        let boff = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, idx64, c8, MK_A0_A1_VID)
+        let sh3 = self.const_int(K_TY_I64, 3)
+        let boff = self.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, sh3, MK_A0_A1_VID)
         self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
     }
 }
@@ -997,8 +1123,11 @@ pure fn kbc_is_narrow_int_kty(ty Int) Bool {
 }
 
 pure fn kbc_coerce_to_i64_mir(inout fb KbcFnBuf, vid Int, vty Int, mty MirType) Int {
-    if vty == K_TY_PTR {
+    if vty == K_TY_PTR || vty == K_TY_F64 {
         fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, vid, 0, MK_A0_VID)
+    } else if vty == K_TY_F32 {
+        let i32_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, vid, 0, MK_A0_VID)
+        fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, i32_v, 0, MK_A0_VID)
     } else if kbc_is_narrow_int_kty(vty) {
         let ext_op = if mty.kind.is_signed_int() { K_OP_SEXT } else { K_OP_ZEXT }
         fb.emit(ext_op, K_FLAG_NONE, K_TY_I64, 0, vid, 0, MK_A0_VID)
@@ -1010,8 +1139,11 @@ pure fn kbc_coerce_to_i64_mir(inout fb KbcFnBuf, vid Int, vty Int, mty MirType) 
 }
 
 pure fn kbc_coerce_from_i64(inout fb KbcFnBuf, vid Int, target_ty Int) Int {
-    if target_ty == K_TY_PTR {
-        fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, vid, 0, MK_A0_VID)
+    if target_ty == K_TY_PTR || target_ty == K_TY_F64 {
+        fb.emit(K_OP_BITCAST, K_FLAG_NONE, target_ty, 0, vid, 0, MK_A0_VID)
+    } else if target_ty == K_TY_F32 {
+        let i32_v = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, vid, 0, MK_A0_VID)
+        fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i32_v, 0, MK_A0_VID)
     } else if target_ty == K_TY_I1 {
         fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I1, 0, vid, 0, MK_A0_VID)
     } else if target_ty == K_TY_I8 {
@@ -1125,38 +1257,30 @@ pure fn kbc_emit_int_cast(
     dst_ty MirType,
     kty Int
 ) Int {
-    if a0_mty.kind.tag() == MirTypeKind.MtFloat.tag() {
-        let f64_v = if a0_mty.name == "Float32" {
-            let i32_v = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, a0, 0, MK_A0_VID)
-            let f32_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i32_v, 0, MK_A0_VID)
-            fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, f32_v, 0, MK_A0_VID)
-        } else {
-            fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, a0, 0, MK_A0_VID)
-        }
-        if dst_ty.kind.tag() == MirTypeKind.MtFloat.tag() {
-            if dst_ty.name == "Float32" {
-                let f32_v = fb.emit(K_OP_FTRUNC, K_FLAG_NONE, K_TY_F32, 0, f64_v, 0, MK_A0_VID)
-                let i32_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, f32_v, 0, MK_A0_VID)
-                return fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, i32_v, 0, MK_A0_VID)
+    if a0_mty.is_float() {
+        let src_fty = if a0_mty.is_float32() { K_TY_F32 } else { K_TY_F64 }
+        let fv = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, src_fty)
+        if dst_ty.is_float() {
+            let dst_fty = if dst_ty.is_float32() { K_TY_F32 } else { K_TY_F64 }
+            if src_fty == dst_fty {
+                return fv
             }
-            return fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f64_v, 0, MK_A0_VID)
+            if dst_fty == K_TY_F64 {
+                return fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, fv, 0, MK_A0_VID)
+            }
+            return fb.emit(K_OP_FTRUNC, K_FLAG_NONE, K_TY_F32, 0, fv, 0, MK_A0_VID)
         }
         if dst_ty.kind.tag() == MirTypeKind.MtUInt64.tag() {
-            return fb.emit(K_OP_FPTOUI, K_FLAG_NONE, K_TY_I64, 0, f64_v, 0, MK_A0_VID)
+            return fb.emit(K_OP_FPTOUI, K_FLAG_NONE, K_TY_I64, 0, fv, 0, MK_A0_VID)
         }
-        let i64_v = fb.emit(K_OP_FPTOSI, K_FLAG_NONE, K_TY_I64, 0, f64_v, 0, MK_A0_VID)
+        let i64_v = fb.emit(K_OP_FPTOSI, K_FLAG_NONE, K_TY_I64, 0, fv, 0, MK_A0_VID)
         return kbc_coerce_from_i64(fb, i64_v, kty)
     }
     let v0 = kbc_coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
-    if dst_ty.kind.tag() == MirTypeKind.MtFloat.tag() {
+    if dst_ty.is_float() {
         let fop = if a0_mty.kind.tag() == MirTypeKind.MtUInt64.tag() { K_OP_UITOFP } else { K_OP_SITOFP }
-        let fv = fb.emit(fop, K_FLAG_NONE, K_TY_F64, 0, v0, 0, MK_A0_VID)
-        if dst_ty.name == "Float32" {
-            let f32_v = fb.emit(K_OP_FTRUNC, K_FLAG_NONE, K_TY_F32, 0, fv, 0, MK_A0_VID)
-            let i32_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, f32_v, 0, MK_A0_VID)
-            return fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, i32_v, 0, MK_A0_VID)
-        }
-        return fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fv, 0, MK_A0_VID)
+        let dst_fty = if dst_ty.is_float32() { K_TY_F32 } else { K_TY_F64 }
+        return fb.emit(fop, K_FLAG_NONE, dst_fty, 0, v0, 0, MK_A0_VID)
     }
     if dst_ty.kind.tag() == MirTypeKind.MtBool.tag() {
         let z64 = fb.const_int(K_TY_I64, 0)
@@ -1215,220 +1339,110 @@ pure fn kbc_emit_int_cast_checked(
     kbc_coerce_from_i64(fb, v0, kty)
 }
 
-/// Returns `true` for libc heap/I/O/OS symbols and hosted runtime prefixes forbidden in `--no-runtime`.
-pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
-    if name.match(
-        "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "posix_memalign" | "printf" | "fprintf"
-        | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
-        | "memset" | "fopen" | "fclose" | "fread" | "fwrite" | "fseek" | "ftell" | "read" | "write" | "open"
-        | "close" | "pipe" | "fork" | "dup2" | "execvp" | "waitpid" | "_exit" | "exit" | "abort" | "getenv"
-        | "getcwd" | "opendir" | "readdir" | "closedir" | "mkdir" | "unlink" | "gettimeofday"
-    ) {
-        return true
+pure fn kbc_emit_checked_int_binop(
+    inout fb KbcFnBuf,
+    op MirOpKind,
+    meta MirIntMeta,
+    v0 Int,
+    v1 Int
+) Result[Int, Text] {
+    let pflag = kbc_checked_or_proved_flag(meta, "emit_checked_int_binop")?
+    let kty = kbc_width_ty(meta.width, "emit_checked_int_binop")?
+    let bits = kbc_width_bits(meta.width, "emit_checked_int_binop")?
+    let signed = kbc_sign_is_signed(meta.sign, "emit_checked_int_binop")?
+    let kop = if op.tag() == MirOpKind.OpAddOvf.tag() {
+        K_OP_ADD
+    } else if op.tag() == MirOpKind.OpSubOvf.tag() {
+        K_OP_SUB
+    } else {
+        K_OP_MUL
     }
-    name.starts_with("taut_rt_")
-        || name.starts_with("kova_taut_")
-        || name.starts_with("__mir_os_")
-        || name.starts_with("__mir_list_")
-        || name.starts_with("__mir_bytes_")
-        || name.starts_with("__mir_text_")
-        || name.starts_with("__mir_tb_")
-        || name.starts_with("__mir_rc_")
-        || name.starts_with("__mir_rec_cow")
-        || name.starts_with("__taut_print_")
+    if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+        let raw = fb.emit(kop, pflag, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+        return Ok(kbc_coerce_from_i64(fb, raw, kty))
+    }
+    if bits == 64 && signed {
+        return Ok(fb.emit(kop, K_FLAG_OVF, K_TY_I64, 0, v0, v1, MK_A0_A1_VID))
+    }
+    if bits == 64 && !signed {
+        if kop == K_OP_ADD {
+            let res = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+            let ov = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, res, v0, MK_A0_A1_VID)
+            kbc_emit_trap_if(fb, ov)
+            return Ok(res)
+        }
+        if kop == K_OP_SUB {
+            let ov = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, v0, v1, MK_A0_A1_VID)
+            kbc_emit_trap_if(fb, ov)
+            return Ok(fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID))
+        }
+        let prod = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+        let z64 = fb.const_int(K_TY_I64, 0)
+        let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, v0, z64, MK_A0_A1_VID)
+        let chk_bb = fb.alloc_bb()
+        let ok_bb = fb.alloc_bb()
+        fb.emit_br(nz, chk_bb, [], ok_bb, [])
+        fb.switch_to(chk_bb)
+        let q = fb.emit(K_OP_UDIV, K_FLAG_NONE, K_TY_I64, 0, prod, v0, MK_A0_A1_VID)
+        let ov = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, q, v1, MK_A0_A1_VID)
+        kbc_emit_trap_if(fb, ov)
+        fb.emit_jmp(ok_bb, [])
+        fb.switch_to(ok_bb)
+        return Ok(prod)
+    }
+    if !signed {
+        if kop == K_OP_SUB {
+            let ov = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, v0, v1, MK_A0_A1_VID)
+            kbc_emit_trap_if(fb, ov)
+            let res = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+            return Ok(kbc_coerce_from_i64(fb, res, kty))
+        }
+        let raw = fb.emit(kop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+        let hi_c = fb.const_int(K_TY_I64, meta.max_i64())
+        let ov = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGT, raw, hi_c, MK_A0_A1_VID)
+        kbc_emit_trap_if(fb, ov)
+        return Ok(kbc_coerce_from_i64(fb, raw, kty))
+    }
+    let raw = fb.emit(kop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+    let lo_c = fb.const_int(K_TY_I64, meta.min_i64())
+    let hi_c = fb.const_int(K_TY_I64, meta.max_i64())
+    let under = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, raw, lo_c, MK_A0_A1_VID)
+    let over = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, raw, hi_c, MK_A0_A1_VID)
+    let ov = fb.emit(K_OP_OR, K_FLAG_NONE, K_TY_I1, 0, under, over, MK_A0_A1_VID)
+    kbc_emit_trap_if(fb, ov)
+    Ok(kbc_coerce_from_i64(fb, raw, kty))
 }
 
-/// Returns `true` iff every variant in `ed` is unit-only with tag in `[0, 256)` (immortal `.rodata`).
-pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
-    let nv = len(ed.variant_tags)
-    if nv == 0 || nv != len(ed.has_payload) {
-        return false
+pure fn kbc_emit_checked_div_rem(
+    inout fb KbcFnBuf,
+    meta MirIntMeta,
+    v0 Int,
+    v1 Int,
+    u_op Int,
+    s_op Int,
+    ctx Text
+) Result[Int, Text] {
+    let pflag = kbc_checked_or_proved_flag(meta, ctx)?
+    let wty = kbc_width_ty(meta.width, ctx)?
+    let signed = kbc_sign_is_signed(meta.sign, ctx)?
+    if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+        let dop = if signed { s_op } else { u_op }
+        let raw = fb.emit(dop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+        return Ok(kbc_coerce_from_i64(fb, raw, wty))
     }
-    var i = 0
-    while i < nv {
-        if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 {
-            return false
-        }
-        i = mir_inc(i)
+    let z64 = fb.const_int(K_TY_I64, 0)
+    let is_z = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, v1, z64, MK_A0_A1_VID)
+    kbc_emit_trap_if(fb, is_z)
+    if !signed {
+        let raw = fb.emit(u_op, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+        return Ok(kbc_coerce_from_i64(fb, raw, wty))
     }
-    true
-}
-
-impl MirModule {
-    /// Returns `true` iff `ty` is a registered unit-only enum backed by immortal `.rodata`.
-    pure fn enum_is_unit_rodata(self, ty MirType) Bool {
-        if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
-            return false
-        }
-        let eidx = self.find_enum(ty.name)
-        eidx >= 0 && eidx < len(self.enums) && mir_enum_def_is_unit_rodata(self.enums[eidx])
-    }
-
-    /// Returns `true` iff type key `key` names a flat scalar, flat nominal `type`, or unit-only `.rodata` enum.
-    pure fn type_key_is_flat_scalar(self, key Text) Bool {
-        if key.is_empty() {
-            return false
-        }
-        if key.match(
-            "Unit" | "Int" | "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "ISize"
-            | "USize" | "Bool" | "Float" | "Float32" | "Float64" | "Ptr"
-        ) {
-            return true
-        }
-        let didx = self.find_distinct(key)
-        if didx >= 0 && didx < len(self.distincts) {
-            return self.distincts[didx].base_ty.is_flat_scalar()
-        }
-        let eidx = self.find_enum(key)
-        eidx >= 0 && eidx < len(self.enums) && mir_enum_def_is_unit_rodata(self.enums[eidx])
-    }
-
-    /// Verifies every `;`-delimited element type key in `elem_keys` is flat scalar and matches `expected_n`.
-    pure fn tuple_keys_are_flat_scalar(self, elem_keys Text, expected_n Int) Bool {
-        if expected_n <= 0 || expected_n > 128 || elem_keys.is_empty() {
-            return false
-        }
-        let n = elem_keys.len()
-        var count = 0
-        var start = 0
-        var i = 0
-        while i <= n {
-            let at_end = i == n
-            let is_sep = !at_end && elem_keys.byte_at(i) == b';'
-            if at_end || is_sep {
-                if !self.type_key_is_flat_scalar(elem_keys[start..i]) {
-                    return false
-                }
-                count = mir_inc(count)
-                start = mir_inc(i)
-            }
-            i = mir_inc(i)
-        }
-        count == expected_n
-    }
-
-    /// Returns max payload word count (`0` for unit-only `.rodata`, `1..64` for flat scalar payload enum, `-1` if non-POD).
-    pure fn enum_max_payload_slots(self, ty MirType) Int {
-        if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
-            return -1
-        }
-        if ty.name == "Option" {
-            if !ty.elem_name.is_empty() && self.type_key_is_flat_scalar(ty.elem_name) {
-                return 1
-            }
-            return -1
-        }
-        if ty.name == "Result" {
-            if ty.elem_name.is_empty() && ty.err_name.is_empty() {
-                return -1
-            }
-            if !ty.elem_name.is_empty() && !self.type_key_is_flat_scalar(ty.elem_name) {
-                return -1
-            }
-            if !ty.err_name.is_empty() && !self.type_key_is_flat_scalar(ty.err_name) {
-                return -1
-            }
-            return 1
-        }
-        let eidx = self.find_enum(ty.name)
-        if eidx < 0 || eidx >= len(self.enums) {
-            return -1
-        }
-        let ed = self.enums[eidx]
-        if mir_enum_def_is_unit_rodata(ed) {
-            return 0
-        }
-        let nv = len(ed.variant_tags)
-        if nv == 0 || nv != len(ed.has_payload) || nv != len(ed.payload_tys) {
-            return -1
-        }
-        var max_p = 0
-        var vi = 0
-        while vi < nv {
-            if ed.has_payload[vi] {
-                let pty = ed.payload_tys[vi]
-                if pty.kind.tag() == MirTypeKind.MtTuple.tag() && pty.name == "__VariantMultiPayload" {
-                    if !self.tuple_keys_are_flat_scalar(pty.elem_name, pty.word_len) {
-                        return -1
-                    }
-                    if pty.word_len > max_p {
-                        max_p = pty.word_len
-                    }
-                } else if pty.is_flat_scalar() || self.enum_is_unit_rodata(pty) {
-                    if max_p < 1 {
-                        max_p = 1
-                    }
-                } else {
-                    return -1
-                }
-            }
-            vi = mir_inc(vi)
-        }
-        if max_p > 64 {
-            return -1
-        }
-        if max_p == 0 { 1 } else { max_p }
-    }
-
-    /// Returns stack/SRET payload slot count (`>= 1`) for flat scalar POD composites, or `0` otherwise.
-    pure fn pod_slot_count(self, ty MirType) Int {
-        match ty.kind {
-            MirTypeKind.MtRecord => {
-                let ridx = self.find_record(ty.name)
-                if ridx < 0 || ridx >= len(self.records) {
-                    return 0
-                }
-                let fts = self.records[ridx].field_tys
-                let nf = len(fts)
-                if nf > 128 {
-                    return 0
-                }
-                var fi = 0
-                while fi < nf {
-                    if !fts[fi].is_flat_scalar() && !self.enum_is_unit_rodata(fts[fi]) {
-                        return 0
-                    }
-                    fi = mir_inc(fi)
-                }
-                if nf > 0 { nf } else { 1 }
-            }
-            MirTypeKind.MtTuple => {
-                if ty.word_len >= 1 && ty.word_len <= 128
-                    && self.tuple_keys_are_flat_scalar(ty.elem_name, ty.word_len) {
-                    ty.word_len
-                } else {
-                    0
-                }
-            }
-            MirTypeKind.MtEnum => {
-                let mp = self.enum_max_payload_slots(ty)
-                if mp > 0 { mp } else { 0 }
-            }
-            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
-                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
-        }
-    }
-
-    /// Returns `true` iff `ty` is a flat scalar, flat scalar POD record/tuple, or flat scalar POD / unit enum.
-    pure fn type_is_flat_scalar_pod(self, ty MirType) Bool {
-        match ty.kind {
-            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
-                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
-            MirTypeKind.MtRecord | MirTypeKind.MtTuple => self.pod_slot_count(ty) > 0
-            MirTypeKind.MtEnum => self.enum_is_unit_rodata(ty) || self.enum_max_payload_slots(ty) > 0
-            MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn
-                | MirTypeKind.MtClosure => false
-        }
-    }
-
-    /// Returns hidden SRET slot count (`> 0`) for freestanding functions returning a flat scalar POD composite.
-    pure fn fn_pod_sret_slots(self, mf MirFunc, target_c_main Bool) Int {
-        if mf.is_extern || (target_c_main && mf.name == "main") {
-            return 0
-        }
-        self.pod_slot_count(mf.ret_ty)
-    }
+    let min_c = fb.const_int(K_TY_I64, meta.min_i64())
+    let m1_c = fb.const_int(K_TY_I64, -1)
+    let is_min = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, v0, min_c, MK_A0_A1_VID)
+    let is_m1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, v1, m1_c, MK_A0_A1_VID)
+    let ov = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, is_min, is_m1, MK_A0_A1_VID)
+    kbc_emit_trap_if(fb, ov)
+    let raw = fb.emit(s_op, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+    Ok(kbc_coerce_from_i64(fb, raw, wty))
 }

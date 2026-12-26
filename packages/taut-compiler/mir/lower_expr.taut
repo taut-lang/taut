@@ -26,7 +26,8 @@ impl AstLowerer {
                 Ok(self.emit_const_int_typed(iv, ity))
             }
             syntax.ExprKind.ExFloat => {
-                Ok(self.emit_const_float_lit(e.text))
+                let want_f32 = self.has_hir && self.hint_expr_type(eid).is_float32()
+                Ok(self.emit_const_float_lit_typed(e.text, want_f32))
             }
             syntax.ExprKind.ExBool => {
                 Ok(self.emit_const_bool(e.text == "true"))
@@ -524,7 +525,7 @@ impl AstLowerer {
             || e.bin_op.tag() == syntax.BinOpKind.BinGt.tag()
             || e.bin_op.tag() == syntax.BinOpKind.BinGe.tag()
         let num_ty = if is_float_op {
-            if lt.name == "Float32" && rt.name == "Float32" {
+            if (lt.is_float32() && rt.is_float32()) || (self.has_hir && self.hint_expr_type(eid).is_float32()) {
                 MirType.float32()
             } else {
                 MirType.float64()
@@ -540,7 +541,14 @@ impl AstLowerer {
         var rhs_v = rv
         let is_shift = e.bin_op.tag() == syntax.BinOpKind.BinShl.tag()
             || e.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
-        if !is_float_op && !is_concat && num_ty.kind.is_int() {
+        if is_float_op {
+            if lt.is_float() {
+                lhs_v = self.coerce_mir_float(lv, num_ty)
+            }
+            if rt.is_float() {
+                rhs_v = self.coerce_mir_float(rv, num_ty)
+            }
+        } else if !is_concat && num_ty.kind.is_int() {
             if lt.kind.is_int() {
                 lhs_v = self.coerce_mir_int(lv, num_ty)
             }
@@ -1232,11 +1240,11 @@ impl AstLowerer {
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
             && (e.text == "push" || e.text == "pop"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
-            && e.text.match("push" | "set" | "append" | "push_text"))
+            && e.text.match("push" | "set" | "set_byte" | "append" | "push_text"))
         if is_cow_container_place {
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let u_recv = self.ensure_place_unique(e.lhs, mir_inc(depth))?
-            let bv = self.try_lower_builtin_method(u_recv, e.text, arg_vals, MirCowGuard.CgGuarded)?
+            let bv = self.try_lower_builtin_method(eid, u_recv, e.text, arg_vals, MirCowGuard.CgGuarded)?
             if bv.is_some() {
                 return Ok(bv)
             }
@@ -1273,7 +1281,7 @@ impl AstLowerer {
         }
         let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && (e.text == "push" || e.text == "pop"))
             || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
-            && e.text.match("push" | "set" | "append" | "push_text"))
+            && e.text.match("push" | "set" | "set_byte" | "append" | "push_text"))
         if is_cow_rval {
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let tmp_lid = self.cur_fn.add_local_ext("__cow_mval_" ++ text.from_int(recv.raw()), rty, true, false)
@@ -1289,7 +1297,7 @@ impl AstLowerer {
             var cw = MirInst.make(u_recv, MirOpKind.OpCowEnsureUnique, rty)
             cw.a0 = addr
             self.emit_inst(cw)
-            let bv = self.try_lower_builtin_method(u_recv, e.text, arg_vals, MirCowGuard.CgGuarded)?
+            let bv = self.try_lower_builtin_method(eid, u_recv, e.text, arg_vals, MirCowGuard.CgGuarded)?
             if bv.is_some() {
                 return Ok(bv)
             }
@@ -1297,7 +1305,7 @@ impl AstLowerer {
         let resolved_m = self.resolve_place_or_map_method(rty, e.text)?
         if resolved_m.is_empty() {
             let arg_vals = self.lower_expr_list(e.args, depth)?
-            let bv = self.try_lower_builtin_method(recv, e.text, arg_vals, MirCowGuard.CgUnique)?
+            let bv = self.try_lower_builtin_method(eid, recv, e.text, arg_vals, MirCowGuard.CgUnique)?
             if bv.is_some() {
                 return Ok(bv)
             }
@@ -1333,7 +1341,11 @@ impl AstLowerer {
     }
 
     pure fn emit_const_float_lit(inout self, raw Text) MirValId {
-        let is_f32 = raw.ends_with("f32") || raw.ends_with("F32")
+        self.emit_const_float_lit_typed(raw, false)
+    }
+
+    pure fn emit_const_float_lit_typed(inout self, raw Text, force_f32 Bool) MirValId {
+        let is_f32 = force_f32 || raw.ends_with("f32") || raw.ends_with("F32")
         let tb = text.TextBuilder.new()
         var i = 0
         while i < raw.len() {
@@ -1360,6 +1372,7 @@ impl AstLowerer {
         let dst = self.fresh_val(fty)
         var pi = MirInst.make(dst, MirOpKind.OpFloatParse, fty)
         pi.a0 = sv
+        pi.imm_str = lit
         self.emit_inst(pi)
         dst
     }

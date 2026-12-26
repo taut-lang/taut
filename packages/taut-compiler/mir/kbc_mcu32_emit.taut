@@ -67,6 +67,9 @@ impl KbcFnBuf {
         if from_ty == to_ty || to_ty == K_TY_VOID {
             return vid
         }
+        if from_ty == K_TY_F32 || from_ty == K_TY_F64 || to_ty == K_TY_F32 || to_ty == K_TY_F64 {
+            return KbcEmitter.coerce_val_mir(self, vid, from_ty, from_mty, to_ty)
+        }
         if to_ty == K_TY_I64 {
             return kbc_coerce_to_i64_mir(self, vid, from_ty, from_mty)
         }
@@ -482,7 +485,11 @@ impl KbcFnBuf {
                 }
             }
             MirOpKind.OpConstUnit => Ok((0, K_TY_I32))
-            MirOpKind.OpCopy => Ok((a0, a0_ty))
+            MirOpKind.OpCopy => if ins.ty.is_float() || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 {
+                Ok((self.coerce_val_mir_32(a0, a0_ty, a0_mty, def_kty), def_kty))
+            } else {
+                Ok((a0, a0_ty))
+            }
             MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul => {
                 if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() || ins.int_meta.width.bits() > 32 {
                     return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
@@ -604,6 +611,10 @@ impl KbcFnBuf {
                 Ok((self.coerce_from_i32(raw, wty, false), wty))
             }
             MirOpKind.OpEq | MirOpKind.OpNe => {
+                if a0_mty.is_float() || a1_mty.is_float()
+                    || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 || a1_ty == K_TY_F32 || a1_ty == K_TY_F64 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, K_TY_I1))
+                }
                 let pred = if ins.op.tag() == MirOpKind.OpEq.tag() { K_ICMP_EQ } else { K_ICMP_NE }
                 if a0_ty == K_TY_PTR && a1_ty == K_TY_PTR {
                     return Ok((self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, a0, a1, MK_A0_A1_VID), K_TY_I1))
@@ -621,7 +632,9 @@ impl KbcFnBuf {
                 if a0_mty.kind.tag() == MirTypeKind.MtText.tag() || a1_mty.kind.tag() == MirTypeKind.MtText.tag() {
                     return Err("freestanding --no-runtime forbids heap/runtime call: strcmp")
                 }
-                if a0_ty == K_TY_I64 || a1_ty == K_TY_I64 || ins.int_meta.width.bits() > 32 {
+                if a0_mty.is_float() || a1_mty.is_float()
+                    || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 || a1_ty == K_TY_F32 || a1_ty == K_TY_F64
+                    || a0_ty == K_TY_I64 || a1_ty == K_TY_I64 || ins.int_meta.width.bits() > 32 {
                     return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, K_TY_I1))
                 }
                 discard kbc_width_ty(ins.int_meta.width, ins.op.name())?
@@ -679,6 +692,12 @@ impl KbcFnBuf {
                 if ld_ty == K_TY_I64 {
                     return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot, 0, MK_A0_VID), K_TY_I64))
                 }
+                if ld_ty == K_TY_F32 {
+                    return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, slot, 0, MK_A0_VID), K_TY_F32))
+                }
+                if ld_ty == K_TY_F64 {
+                    return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, slot, 0, MK_A0_VID), K_TY_F64))
+                }
                 let raw = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, slot, 0, MK_A0_VID)
                 Ok((self.coerce_from_i32(raw, ld_ty, ins.ty.kind.is_signed_int()), ld_ty))
             }
@@ -706,6 +725,12 @@ impl KbcFnBuf {
                     } else if lkty == K_TY_I64 {
                         let v64 = kbc_coerce_to_i64_mir(self, a0, a0_ty, a0_mty)
                         discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, v64, MK_A0_A1_VID)
+                    } else if lkty == K_TY_F32 {
+                        let fv = kbc_coerce_to_float_kty(self, a0, a0_ty, a0_mty, K_TY_F32)
+                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, fv, MK_A0_A1_VID)
+                    } else if lkty == K_TY_F64 {
+                        let fv = kbc_coerce_to_float_kty(self, a0, a0_ty, a0_mty, K_TY_F64)
+                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, fv, MK_A0_A1_VID)
                     } else {
                         let v32 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
                         discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, v32, MK_A0_A1_VID)

@@ -867,6 +867,14 @@ impl MirType {
         MirType { kind = MirTypeKind.MtFloat, name = "Float32", word_len = 1, elem_name = "", err_name = "" }
     }
 
+    pub pure fn is_float(self) Bool {
+        self.kind.tag() == MirTypeKind.MtFloat.tag()
+    }
+
+    pub pure fn is_float32(self) Bool {
+        self.kind.tag() == MirTypeKind.MtFloat.tag() && self.name == "Float32"
+    }
+
     pub pure fn ptr_ty() MirType {
         MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = "", err_name = "" }
     }

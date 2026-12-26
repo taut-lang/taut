@@ -20,52 +20,6 @@ pure fn mir_mark_val_list_flags(inout flags List[Bool], vs List[MirValId]) {
     }
 }
 
-impl MirType {
-    /// Returns `true` iff `self` is a machine-register scalar (`Unit`, integer, `Bool`, float, or raw `Ptr`).
-    pure fn is_flat_scalar(self) Bool {
-        match self.kind {
-            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
-                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
-            MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
-        }
-    }
-}
-
-/// Target-aware fail-closed floating-point type check for freestanding/MCU targets (`0` `_ =>`).
-pure fn mir_check_freestanding_target_ty(
-    ty MirType,
-    target_triple Text,
-    allow_f64 Bool,
-    allow_f32 Bool,
-    fn_name Text
-) Result[Bool, Text] {
-    match ty.kind {
-        MirTypeKind.MtFloat => {
-            if ty.name == "Float32" {
-                if !allow_f32 {
-                    return Err(
-                        "freestanding 32-bit target `" ++ target_triple
-                        ++ "` forbids unsupported f32 type/op in `" ++ fn_name ++ "`"
-                    )
-                }
-            } else if !allow_f64 {
-                return Err(
-                    "freestanding 32-bit target `" ++ target_triple
-                    ++ "` forbids unsupported f64 type/op in `" ++ fn_name ++ "`"
-                )
-            }
-            Ok(true)
-        }
-        MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
-            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-            | MirTypeKind.MtBool | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
-            | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes
-            | MirTypeKind.MtDyn | MirTypeKind.MtClosure => Ok(true)
-    }
-}
-
 impl MirFunc {
     /// DEF-290: Normalizes upper bits of every narrow integer parameter (`Int8`/`Int16`/`Int32`/
     /// `UInt8`/`UInt16`/`UInt32`) in `@ffi.export` entry `bb0` prologue!
@@ -586,6 +540,8 @@ impl AstLowerer {
             if ai < callee_params.len() && !callee_params[ai].is_inout {
                 if callee_params[ai].ty.kind.is_int() {
                     av = self.coerce_mir_int(av, callee_params[ai].ty)
+                } else if callee_params[ai].ty.is_float() {
+                    av = self.coerce_mir_float(av, callee_params[ai].ty)
                 } else if callee_params[ai].ty.kind.tag() == MirTypeKind.MtDyn.tag()
                     && self.val_type(av).kind.tag() != MirTypeKind.MtDyn.tag() {
                     av = self.lower_dyn_pack(av, self.val_type(av), callee_params[ai].ty.name)?

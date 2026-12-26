@@ -744,6 +744,7 @@ impl AstLowerer {
     /// Returns `Ok(MirValId.none())` when the method should dispatch to a user `impl` method.
     pure fn try_lower_builtin_method(
         inout self,
+        eid syntax.ExprId,
         recv MirValId,
         method_name Text,
         arg_vals List[MirValId],
@@ -981,11 +982,12 @@ impl AstLowerer {
                 self.emit_inst(cmp)
                 return Ok(dst)
             }
-            if method_name == "get" && len(arg_vals) == 1 {
+            if (method_name == "get" || method_name == "byte_at") && len(arg_vals) == 1 {
                 let dst = self.fresh_val(MirType.uint8())
                 var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
+                ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
                 self.emit_inst(ins)
                 return Ok(dst)
             }
@@ -996,11 +998,12 @@ impl AstLowerer {
                 self.emit_inst(ins)
                 return Ok(dst)
             }
-            if method_name == "set" && len(arg_vals) == 2 {
+            if (method_name == "set" || method_name == "set_byte") && len(arg_vals) == 2 {
                 var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesSet, MirType.unit(), cow_guard)
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 ins.args = [arg_vals[1]]
+                ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
                 self.emit_inst(ins)
                 return Ok(self.emit_const_unit())
             }
@@ -1086,6 +1089,7 @@ impl AstLowerer {
                 var ins = MirInst.make(dst, MirOpKind.OpTextByteAt, MirType.int64())
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
+                ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
                 self.emit_inst(ins)
                 return Ok(dst)
             }
@@ -1295,7 +1299,7 @@ impl AstLowerer {
             return self.emit_const_str(cb.str_val)
         }
         if cb.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
-            return self.emit_const_float_lit(cb.str_val)
+            return self.emit_const_float_lit_typed(cb.str_val, cb.ty.is_float32())
         }
         if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
             return self.emit_const_bool(cb.val != 0)

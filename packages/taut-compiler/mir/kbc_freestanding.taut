@@ -920,3 +920,64 @@ pure fn emit_freestanding_inst(
         }
     }
 }
+
+pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
+    match op {
+        MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
+            | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr => "__mir_list/malloc"
+        MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
+            | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish => "__mir_bytes/malloc"
+        MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTextFromFloat => "malloc"
+        MirOpKind.OpTextLen => "strlen"
+        MirOpKind.OpTextEq => "strcmp"
+        MirOpKind.OpFloatParse => "strtod"
+        MirOpKind.OpPrintInt => "putchar"
+        MirOpKind.OpPrintStr => "puts"
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
+            | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall
+            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpAddOvf
+            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpTrap
+            | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpTextByteAt | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
+            | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
+            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew => ""
+    }
+}
+
+pure fn mir_check_freestanding_target_ty(
+    ty MirType,
+    target_triple Text,
+    allow_f64 Bool,
+    allow_f32 Bool,
+    fn_name Text
+) Result[Bool, Text] {
+    match ty.kind {
+        MirTypeKind.MtFloat => {
+            if ty.name == "Float32" {
+                if !allow_f32 {
+                    return Err(
+                        "freestanding 32-bit target `" ++ target_triple
+                        ++ "` forbids unsupported f32 type/op in `" ++ fn_name ++ "`"
+                    )
+                }
+            } else if !allow_f64 {
+                return Err(
+                    "freestanding 32-bit target `" ++ target_triple
+                    ++ "` forbids unsupported f64 type/op in `" ++ fn_name ++ "`"
+                )
+            }
+            Ok(true)
+        }
+        MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+            | MirTypeKind.MtBool | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+            | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes
+            | MirTypeKind.MtDyn | MirTypeKind.MtClosure => Ok(true)
+    }
+}

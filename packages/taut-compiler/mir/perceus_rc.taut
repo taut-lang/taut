@@ -176,6 +176,8 @@ impl PerceusPlanner {
         var def_block = List.filled(cap, -1)
         var is_owned_temp = List.filled(cap, false)
         var is_managed_val = List.filled(cap, false)
+        var is_cow_unique = List.filled(cap, false)
+        var is_interior_mut_val = List.filled(cap, false)
         var alias_count = List.filled(cap, 0)
         var edges = view_edges
         var cow_sites List[CowMutationSite] = []
@@ -191,11 +193,48 @@ impl PerceusPlanner {
             let pv = f.params[p_i].val.raw()
             if pv >= 0 && pv < cap {
                 alias_count[pv] = 2
+                if f.params[p_i].ty.name == "TextBuilder"
+                    || f.params[p_i].ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                    is_interior_mut_val[pv] = true
+                }
                 if f.params[p_i].ty.is_managed() && !(pv < len(is_view_val) && is_view_val[pv]) {
                     is_managed_val[pv] = true
                 }
             }
             p_i = mir_inc(p_i)
+        }
+        // Pre-scan block defs for `OpCowEnsureUnique`, `TextBuilder`, and `MtPtr` values (block-order independent)
+        var sbi = 0
+        while sbi < len(f.blocks) {
+            let sblk = f.blocks[sbi]
+            var sbpi = 0
+            while sbpi < len(sblk.params) {
+                let bpv = sblk.params[sbpi].val.raw()
+                if bpv >= 0 && bpv < cap
+                    && (sblk.params[sbpi].ty.name == "TextBuilder"
+                    || sblk.params[sbpi].ty.kind.tag() == MirTypeKind.MtPtr.tag()) {
+                    is_interior_mut_val[bpv] = true
+                }
+                sbpi = mir_inc(sbpi)
+            }
+            var sii = 0
+            while sii < len(sblk.insts) {
+                let sins = sblk.insts[sii]
+                if sins.dst.is_some() {
+                    let sdv = sins.dst.raw()
+                    if sdv >= 0 && sdv < cap {
+                        if sins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                            is_cow_unique[sdv] = true
+                        }
+                        if sins.ty.name == "TextBuilder"
+                            || sins.ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                            is_interior_mut_val[sdv] = true
+                        }
+                    }
+                }
+                sii = mir_inc(sii)
+            }
+            sbi = mir_inc(sbi)
         }
 
         var cursor = 0
@@ -218,6 +257,9 @@ impl PerceusPlanner {
                             is_owned_temp[dv] = true
                             alias_count[dv] = 1
                             direct_last[dv] = cursor
+                        } else if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                            is_cow_unique[dv] = true
+                            alias_count[dv] = 1
                         } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.ty.is_managed() && !dv_is_view {
                             // Local loads may alias existing bindings -> require CoW uniqueness check
                             alias_count[dv] = 2
@@ -253,9 +295,12 @@ impl PerceusPlanner {
                 if ins.op.is_cow_mutating() && ins.a0.is_some() {
                     let tv = ins.a0.raw()
                     let ac = if tv >= 0 && tv < cap && alias_count[tv] > 0 { alias_count[tv] } else { 2 }
+                    let uniq_ok = (tv >= 0 && tv < cap && (is_cow_unique[tv] || is_interior_mut_val[tv]))
+                        || ins.op.tag() == MirOpKind.OpTbPushStr.tag()
+                        || ins.ty.name == "TextBuilder"
                     let (site_ac, site_guard, site_mode) = match ins.cow_guard {
                         MirCowGuard.CgGuarded => (ac, true, CowMutMode.CowGuarded)
-                        MirCowGuard.CgUnique => (1, false, CowMutMode.CowUniqueInPlace)
+                        MirCowGuard.CgUnique => (if uniq_ok { 1 } else { ac }, false, CowMutMode.CowUniqueInPlace)
                         MirCowGuard.CgNone | MirCowGuard.CgUnguarded => (ac, false, CowMutMode.CowUnguardedShared)
                     }
                     cow_sites.push(CowMutationSite {
@@ -940,6 +985,7 @@ impl PerceusPlanner {
         {
             var f = m.funcs[fi]
             if !f.is_extern {
+                PerceusPlanner.hoist_loop_cow_unique(m, f)
                 let plan = self.plan_function_in_module(m, f)
                 match RcVerifier.verify_rc_plan(f, plan) {
                     Ok(_) => {}
