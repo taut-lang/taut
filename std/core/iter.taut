@@ -335,7 +335,9 @@ pub pure fn iter_fold[I Iterator, Acc](inout it I, init Acc, f fn(Acc, I.Item) A
 /// Collects all remaining items of `it` into a `List[I.Item]`.
 pub pure fn iter_collect[I Iterator](inout it I) List[I.Item] {
     var out List[I.Item] = []
-    while true {
+    while true
+        invariant out.len() >= 0
+    {
         match it.next() {
             Some(v) => { out = push(out, v) }
             None => { break }

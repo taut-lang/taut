@@ -97,7 +97,10 @@ pub trait Writer {
 
 /// Reads the exact number of bytes required to fill `dst`, retrying short reads until complete.
 /// Fails with `IoError.UnexpectedEof` if EOF is reached before `dst` is full.
-pub fn read_exact[R Reader](inout r R, inout dst MutSpan[UInt8]) Result[Unit, IoError] {
+pub fn read_exact[R Reader](inout r R, inout dst MutSpan[UInt8]) Result[Unit, IoError]
+    ensures dst.len == old(dst.len)
+    ensures match result { Ok(_) => true, Err(_) => old(dst.len) > 0 }
+{
     let total = dst.len()
     if total == 0 {
         return Ok(())
@@ -122,7 +125,9 @@ pub fn read_exact[R Reader](inout r R, inout dst MutSpan[UInt8]) Result[Unit, Io
 
 /// Writes the entire contents of `src` to `w`, retrying short writes until complete.
 /// Fails with `IoError.WriteZero` if the underlying writer returns `0` before completion.
-pub fn write_all[W Writer](inout w W, src Span[UInt8]) Result[Unit, IoError] {
+pub fn write_all[W Writer](inout w W, src Span[UInt8]) Result[Unit, IoError]
+    ensures match result { Ok(_) => true, Err(_) => src.len > 0 }
+{
     let total = src.len()
     if total == 0 {
         return Ok(())

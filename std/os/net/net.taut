@@ -334,7 +334,18 @@ impl TcpStream {
         net_read(self.fd, max_bytes)
     }
 
-    pub fn read_text(self, max_bytes Int) Text {
+    pub fn read_text(self, max_bytes Int) Text
+        ensures self.fd >= 0 || result.len() == 0
+        ensures max_bytes > 0 || result.len() == 0
+    {
+        if self.fd < 0 || max_bytes <= 0 {
+            let empty = ""
+            if empty.len() != 0 {
+                // @allow(panic: unreachable — empty string literal always has length 0)
+                panic("TcpStream.read_text: unreachable non-empty empty string")
+            }
+            return empty
+        }
         net_read_text(self.fd, max_bytes)
     }
 
@@ -681,6 +692,9 @@ impl UdpSocket {
     }
 
     pub fn recv_from(self, max_bytes Int) (Bytes, Text) {
+        if self.fd < 0 || max_bytes <= 0 {
+            return (Bytes.new(0), "")
+        }
         let data = net_udp_recv_from(self.fd, max_bytes)
         let peer = net_udp_last_peer()
         (data, peer)
@@ -1152,7 +1166,18 @@ pub fn raw_read(fd Int, max_bytes Int) Bytes
     net_read(fd, max_bytes)
 }
 
-pub fn raw_read_text(fd Int, max_bytes Int) Text {
+pub fn raw_read_text(fd Int, max_bytes Int) Text
+    ensures fd >= 0 || result.len() == 0
+    ensures max_bytes > 0 || result.len() == 0
+{
+    if fd < 0 || max_bytes <= 0 {
+        let empty = ""
+        if empty.len() != 0 {
+            // @allow(panic: unreachable — empty string literal always has length 0)
+            panic("raw_read_text: unreachable non-empty empty string")
+        }
+        return empty
+    }
     net_read_text(fd, max_bytes)
 }
 

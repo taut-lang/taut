@@ -370,17 +370,22 @@ pub record AsyncExecutor {
     reactor rct.Reactor
 }
 
-fn park_on_hints(reactor rct.Reactor, hints List[Int]) {
+fn park_on_hints(reactor rct.Reactor, hints List[Int]) Int
+    ensures result >= 0 && (hints.len() > 0 || result == 0)
+{
+    let nh = hints.len()
+    if nh == 0 {
+        return 0
+    }
     var reg_fds List[Int] = []
     var min_wait = 50
     var has_yield = false
     var has_timer = false
     let now = time_now_ms()
 
-    let nh = len(hints)
     var i = 0
     while i < nh
-        invariant 0 <= i && i <= nh
+        invariant 0 <= i && i <= nh && nh == hints.len() && nh > 0
     {
         let h = hints[i]
         let kind = wait_hint_kind(h)
@@ -389,10 +394,10 @@ fn park_on_hints(reactor rct.Reactor, hints List[Int]) {
             has_yield = true
         } else if kind == WAIT_KIND_READ {
             reactor.register(payload, rct.EVENT_READ, payload)
-            reg_fds = push(reg_fds, payload)
+            reg_fds.push(payload)
         } else if kind == WAIT_KIND_WRITE {
             reactor.register(payload, rct.EVENT_WRITE, payload)
-            reg_fds = push(reg_fds, payload)
+            reg_fds.push(payload)
         } else if kind == WAIT_KIND_TIMER {
             has_timer = true
             let rem = sat_rem(payload, now)
@@ -425,11 +430,12 @@ fn park_on_hints(reactor rct.Reactor, hints List[Int]) {
     let nrf = len(reg_fds)
     var j = 0
     while j < nrf
-        invariant 0 <= j && j <= nrf
+        invariant 0 <= j && j <= nrf && nh > 0 && hints.len() > 0
     {
         reactor.unregister(reg_fds[j])
         j += 1
     }
+    nrf
 }
 
 impl AsyncExecutor {
@@ -678,7 +684,7 @@ impl AsyncExecutor {
                 }
             }
             if (!done_a || !done_b) && len(hints) > 0 {
-                park_on_hints(self.reactor, hints)
+                discard park_on_hints(self.reactor, hints)
             }
         }
         let va = match res_a { Some(x) => x None => { panic("join2: missing A") } }
@@ -715,7 +721,7 @@ impl AsyncExecutor {
                 hints = push(hints, future_wait_hint(fa))
             }
             turn = if turn == 0 { 1 } else { 0 }
-            park_on_hints(self.reactor, hints)
+            discard park_on_hints(self.reactor, hints)
         }
         panic("select2 unreachable")
     }

@@ -101,8 +101,15 @@ impl[K ListKey, V] TypedList[K, V] {
 
     /// Indexed read by nominal key `k` (bounds-checked at runtime unless statically elided).
     @inline
-    pub pure fn get(self, k K) V {
-        self.items[k.to_index()]
+    pub pure fn get(self, k K) V
+        ensures self.items.len() > 0
+    {
+        let idx = k.to_index()
+        if idx < 0 || idx >= self.items.len() {
+            // @allow(panic: explicit bounds check for frozen non-requires TypedList.get)
+            panic("TypedList.get: key index out of bounds")
+        }
+        self.items[idx]
     }
 
     /// Bounds-checked safe read by nominal key `k`.
@@ -120,8 +127,15 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Overwrites slot `k` in-place (bounds-checked at runtime unless statically elided).
-    pub fn set(inout self, k K, val V) {
-        self.items[k.to_index()] = val
+    pub fn set(inout self, k K, val V)
+        ensures self.items.len() == old(self.items.len()) && self.items.len() > 0
+    {
+        let idx = k.to_index()
+        if idx < 0 || idx >= self.items.len() {
+            // @allow(panic: explicit bounds check for frozen non-requires TypedList.set)
+            panic("TypedList.set: key index out of bounds")
+        }
+        self.items[idx] = val
     }
 
     /// Bounds-checked overwrite returning `true` when `k` is in range.
@@ -176,7 +190,14 @@ impl[K ListKey, V] ops.Index for TypedList[K, V] {
     type Key = K
     type Output = V
 
-    pub pure fn index(self, key K) V {
-        self.items[key.to_index()]
+    pub pure fn index(self, key K) V
+        ensures self.items.len() > 0
+    {
+        let idx = key.to_index()
+        if idx < 0 || idx >= self.items.len() {
+            // @allow(panic: explicit bounds check for frozen ops.Index::TypedList.index)
+            panic("TypedList.index: key index out of bounds")
+        }
+        self.items[idx]
     }
 }

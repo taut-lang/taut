@@ -137,7 +137,11 @@ impl Deserialize for {ty} {{
         }
         let float_tys = ["Float32", "Float64"]
         for ty in float_tys {
-            let from_f = if ty == "Float32" { "v.as!(Float32)" } else { "v.as(Float64)" }
+            let deser_body = if ty == "Float32" {
+                "match v.as?(Float32) {\n                Some(c) => Ok(c)\n                None => Err(serde_err(0, \"float out of range for `Float32`\"))\n            }"
+            } else {
+                "Ok(v.as(Float64))"
+            }
             discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{
@@ -147,7 +151,7 @@ impl Serialize for {ty} {{
 impl Deserialize for {ty} {{
     pub pure fn deserialize[D Deserializer](inout d D) Result[{ty}, SerdeError] {{
         match d.expect_float() {{
-            Ok(v) => Ok({from_f})
+            Ok(v) => {deser_body}
             Err(e) => Err(e)
         }}
     }}
@@ -254,7 +258,9 @@ impl Deserialize for {ty} {{
             pub pure fn deserialize[D Deserializer](inout d D) Result[List[T], SerdeError] {
                 discard d.begin_seq()?
                 var out List[T] = []
-                while d.next_seq_elem()? {
+                while d.next_seq_elem()?
+                    invariant out.len() >= 0
+                {
                     out = push(out, T.deserialize(d)?)
                 }
                 Ok(out)

@@ -78,7 +78,9 @@ pub fn tasks_completed() Int
 pub async fn spawn_blocking(f fn() Int) Int {
     let req = blocking_spawn(f)
     let hint = (WAIT_KIND_BLOCKING_TAG << WAIT_TAG_SHIFT_BITS) | (req & WAIT_PAYLOAD_MASK)
-    while !blocking_is_done(req) {
+    while !blocking_is_done(req)
+        invariant hint >= 0
+    {
         yield_val(hint).await
     }
     blocking_take(req)

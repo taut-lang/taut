@@ -102,7 +102,11 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         None
     }
 
-    pure fn unlink_node(inout self, slot Int) {
+    pure fn unlink_node(inout self, slot Int)
+        ensures self.count == old(self.count) && self.cap == old(self.cap)
+        ensures self.keys.len() == old(self.keys.len()) && self.vals.len() == old(self.vals.len())
+        ensures self.prev.len() == old(self.prev.len()) && self.next.len() == old(self.next.len())
+    {
         if slot < 0 || slot >= len(self.prev) || slot >= len(self.next) {
             return
         }
@@ -122,7 +126,11 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         self.next[slot] = -1
     }
 
-    pure fn push_front_node(inout self, slot Int) {
+    pure fn push_front_node(inout self, slot Int)
+        ensures self.count == old(self.count) && self.cap == old(self.cap)
+        ensures self.keys.len() == old(self.keys.len()) && self.vals.len() == old(self.vals.len())
+        ensures self.prev.len() == old(self.prev.len()) && self.next.len() == old(self.next.len())
+    {
         if slot < 0 || slot >= len(self.prev) || slot >= len(self.next) {
             return
         }
@@ -158,8 +166,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         }
     }
 
-    /// O(1) insert/update. Promotes to MRU; if at capacity on a new key, evicts and returns the LRU `(key, val)`.
-    pub pure fn put(inout self, key K, val V) Option[(K, V)] {
+    pure fn lru_put_impl(inout self, key K, val V) Option[(K, V)] {
         match self.index.get(key) {
             Some(slot) => {
                 if slot >= 0 && slot < len(self.vals) {
@@ -222,7 +229,14 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         None
     }
 
-    pub pure fn remove(inout self, key K) Option[V] {
+    /// O(1) insert/update. Promotes to MRU; if at capacity on a new key, evicts and returns the LRU `(key, val)`.
+    pub pure fn put(inout self, key K, val V) Option[(K, V)] {
+        self.lru_put_impl(key, val)
+    }
+
+    pub pure fn remove(inout self, key K) Option[V]
+        ensures self.count <= old(self.count) && self.cap == old(self.cap)
+    {
         let removed_slot = match self.index.get(key) {
             None => { return None }
             Some(s) => s
@@ -232,7 +246,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         }
         let old_val = self.vals[removed_slot]
         self.unlink_node(removed_slot)
-        let next_count = if self.count > 0 { types.clamp_non_neg(self.count - 1) } else { 0 }
+        let next_count = if self.count > 0 { self.count - 1 } else { 0 }
         self.index.remove(key)
         self.free_list.push(removed_slot)
         self.count = next_count

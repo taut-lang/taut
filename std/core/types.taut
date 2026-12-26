@@ -69,6 +69,8 @@ pub pure fn signum_int(n Int) Int
 @mem.no_heap
 pub pure fn clamp_non_neg(n Int) NonNegative[Int]
     ensures result >= 0
+    ensures n < 0 || result == n
+    ensures n >= 0 || result == 0
 {
     if n < 0 {
         return 0

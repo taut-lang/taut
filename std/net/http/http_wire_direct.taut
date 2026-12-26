@@ -13,7 +13,9 @@ import std.time as time
 
 /// Formats a Unix timestamp (seconds) as an RFC 9110 §5.6.7 IMF-fixdate string
 /// (e.g. `"Thu, 25 Dec 2026 02:26:00 GMT"`).
-pub pure fn http_format_imf_date(unix_secs Int) Text {
+pub pure fn http_format_imf_date(unix_secs Int) Text
+    ensures result.len() > 0
+{
     let dt = time.unix_secs_to_datetime(unix_secs)
     let dow = match dt.weekday() {
         0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed", 4 => "Thu", 5 => "Fri", _ => "Sat"
@@ -26,7 +28,12 @@ pub pure fn http_format_imf_date(unix_secs Int) Text {
     let h2 = if dt.hour < 10 { "0" ++ Text.from_int(dt.hour) } else { Text.from_int(dt.hour) }
     let m2 = if dt.minute < 10 { "0" ++ Text.from_int(dt.minute) } else { Text.from_int(dt.minute) }
     let s2 = if dt.second < 10 { "0" ++ Text.from_int(dt.second) } else { Text.from_int(dt.second) }
-    dow ++ ", " ++ d2 ++ " " ++ mon ++ " " ++ Text.from_int(dt.year) ++ " " ++ h2 ++ ":" ++ m2 ++ ":" ++ s2 ++ " GMT"
+    let out = dow ++ ", " ++ d2 ++ " " ++ mon ++ " " ++ Text.from_int(dt.year) ++ " " ++ h2 ++ ":" ++ m2 ++ ":" ++ s2 ++ " GMT"
+    if out.len() == 0 {
+        // @allow(panic: unreachable — formatted IMF-fixdate always ends with " GMT")
+        panic("http_format_imf_date: unreachable empty output")
+    }
+    out
 }
 
 /// Appends an HTTP/1.1 `HEAD` response (headers + `Content-Length`, zero body bytes) directly into `out`.

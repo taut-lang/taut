@@ -563,9 +563,7 @@ pure fn decode_chunked_body_strict(raw Text, start Int) ChunkDecodeResult {
     }
 }
 
-/// Strictly parses one HTTP/1.1 request according to RFC 9112, returning `Complete`,
-/// `Incomplete`, or `BadRequest(reason)` fail-closed on smuggling / malformed framing.
-pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
+pure fn _parse_http_request_strict_impl(raw Text) HttpParseResult {
     let raw_len = len(raw)
     if raw_len == 0 {
         return Incomplete
@@ -824,6 +822,12 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
     )
 }
 
+/// Strictly parses one HTTP/1.1 request according to RFC 9112, returning `Complete`,
+/// `Incomplete`, or `BadRequest(reason)` fail-closed on smuggling / malformed framing.
+pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
+    _parse_http_request_strict_impl(raw)
+}
+
 pure fn find_header_end_bytes_from(b Bytes, start Int) Int
     requires start >= 0
     ensures result >= -1 && result < len(b)
@@ -943,7 +947,7 @@ pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
 /// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes` starting at byte cursor `start`.
 /// Enables O(1) zero-copy pipelined Keep-Alive request draining without per-request buffer tail copies.
 /// On `Complete(req, next_offset)`, `next_offset` is the absolute end byte index in `raw` (`next_offset > start`).
-pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParseResult
+pure fn _parse_http_request_bytes_strict_from_impl(raw Bytes, start Int) HttpParseResult
     requires start >= 0
 {
     let raw_len = len(raw)
@@ -1214,6 +1218,15 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
         },
         total_need
     )
+}
+
+/// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes` starting at byte cursor `start`.
+/// Enables O(1) zero-copy pipelined Keep-Alive request draining without per-request buffer tail copies.
+/// On `Complete(req, next_offset)`, `next_offset` is the absolute end byte index in `raw` (`next_offset > start`).
+pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParseResult
+    requires start >= 0
+{
+    _parse_http_request_bytes_strict_from_impl(raw, start)
 }
 
 /// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes`.

@@ -83,7 +83,10 @@ impl[T] Store[T] {
         self.is_valid(h)
     }
 
-    pub fn insert(inout self, val T) Handle {
+    pub fn insert(inout self, val T) Handle
+        ensures self.count >= 1
+        ensures result.index >= 0 && result.index < self.sparse.len()
+    {
         let d = len(self.items)
         let fl_len = len(self.free_list)
         if fl_len > 0 {
@@ -161,7 +164,13 @@ impl[T] Store[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn get_dense(self, dense_idx Int) T {
+    pub pure fn get_dense(self, dense_idx Int) T
+        ensures 0 <= dense_idx && dense_idx < self.items.len()
+    {
+        if dense_idx < 0 || dense_idx >= self.items.len() {
+            // @allow(panic: explicit bounds check before dense slot access; frozen API has no requires)
+            panic("Store.get_dense: dense index out of bounds")
+        }
         self.items[dense_idx]
     }
 

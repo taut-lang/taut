@@ -328,8 +328,8 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         None
     }
 
-    /// Zero-boxing lookup returning `default` when `key` is absent.
-    pub pure fn get_or(self, key K, default V) V {
+    @inline
+    pure fn map_get_or_impl(self, key K, default V) V {
         let cap = len(self.buckets)
         if self.count == 0 || cap == 0 {
             return default
@@ -365,6 +365,11 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             pos = wrapping_add(pos, step) & mask
         }
         default
+    }
+
+    /// Zero-boxing lookup returning `default` when `key` is absent.
+    pub pure fn get_or(self, key K, default V) V {
+        self.map_get_or_impl(key, default)
     }
 
     /// Zero-allocation membership test (avoids boxing `Option[V]` or retaining `V`).

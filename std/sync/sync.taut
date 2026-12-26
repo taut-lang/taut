@@ -172,7 +172,13 @@ impl[T] Channel[T] {
 /// Fairly multiplexes two typed channels with bounded timeout (`timeout_ms < 0` waits indefinitely).
 /// Returns `Some(Ok(a))` when `ch_a` delivers, `Some(Err(b))` when `ch_b` delivers,
 /// or `None` on timeout. Alternates probe order so neither channel starves under load.
-pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms Int) Option[Result[A, B]] {
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms Int) Option[Result[A, B]]
+    ensures match result {
+    Some(_) => true
+    None => timeout_ms >= 0
+}
+{
     let now0 = time_now_ms()
     let deadline = if timeout_ms >= 0 {
         if now0 >= 0 && now0 <= 9223372036854775807 - timeout_ms { now0 + timeout_ms } else { 9223372036854775807 }
@@ -235,8 +241,18 @@ pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms I
 }
 
 /// Blocks until either `ch_a` or `ch_b` delivers an item (`Ok(a)` or `Err(b)`).
-pub fn select2_recv[A, B](ch_a Channel[A], ch_b Channel[B]) Option[Result[A, B]] {
-    select2_recv_timeout(ch_a, ch_b, -1)
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub fn select2_recv[A, B](ch_a Channel[A], ch_b Channel[B]) Option[Result[A, B]]
+    ensures match result {
+    Some(_) => true
+    None => false
+}
+{
+    let Some(r) = select2_recv_timeout(ch_a, ch_b, -1) else {
+        // @allow(panic: select2_recv_timeout(-1) waits indefinitely and never times out)
+        panic("select2_recv: unreachable timeout")
+    }
+    Some(r)
 }
 
 /// Result returned by N-way channel multiplexers (`select_recv_any` / `select_recv_any_timeout`).

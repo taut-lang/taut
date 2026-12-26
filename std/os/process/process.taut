@@ -110,7 +110,12 @@ impl ShutdownSignals {
     }
 
     /// Returns `true` once a shutdown signal has been delivered to this process.
-    pub fn is_requested(self) Bool {
+    pub fn is_requested(self) Bool
+        ensures !result || self.installed
+    {
+        if !self.installed {
+            return false
+        }
         sys_shutdown_requested()
     }
 

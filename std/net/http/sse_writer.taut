@@ -43,17 +43,21 @@ pub record SseStreamWriter {
     failed      Bool
 }
 
-fn sse_close_owned_fd(fd Int, owns_fd Bool, open_state Option[AtomicInt]) {
+fn sse_close_owned_fd(fd Int, owns_fd Bool, open_state Option[AtomicInt]) Bool
+    ensures !result || (owns_fd && fd >= 0)
+{
     if !owns_fd || fd < 0 {
-        return
+        return false
     }
     match open_state {
         Some(st) => {
             if atomic_swap(st, 0, 3) != 0 {
                 net_close(fd)
+                return true
             }
+            false
         }
-        None => {}
+        None => false
     }
 }
 
@@ -520,14 +524,14 @@ impl SseStreamWriter {
     }
     {
         if self.failed {
-            sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
+            discard sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
             return Err("cannot finish failed SSE stream; call abort() instead")
         }
         let term = text_to_bytes("0\r\n\r\n")
         if self.fd >= 0 {
             match sse_write_all_fd(self.fd, term) {
                 Ok(n) => {
-                    sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
+                    discard sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
                     Ok(SseStreamSummary {
                             events_sent = self.events_sent,
                             bytes_sent = wrapping_add(self.bytes_sent, n),
@@ -536,7 +540,7 @@ impl SseStreamWriter {
                     })
                 }
                 Err(e) => {
-                    sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
+                    discard sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
                     Err(e)
                 }
             }
@@ -557,7 +561,7 @@ impl SseStreamWriter {
     pub fn abort(self) SseStreamSummary
         ensures result.aborted && result.events_sent == self.events_sent && result.bytes_sent == self.bytes_sent
     {
-        sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
+        discard sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
         SseStreamSummary {
             events_sent = self.events_sent,
             bytes_sent = self.bytes_sent,
@@ -571,7 +575,7 @@ impl ops.Drop for SseStreamWriter {
     fn drop(inout self)
         ensures self.fd == -1 && !self.owns_fd
     {
-        sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
+        discard sse_close_owned_fd(self.fd, self.owns_fd, self.open_state)
         self.fd = -1
         self.owns_fd = false
     }

@@ -622,68 +622,84 @@ impl[T Integer] FromIntLit for Saturating[T] {
     }
 }
 
+pure fn _sat_add[T Integer](a T, b T) T {
+    let z = T.zero()
+    if b > z && a > T.max_value() - b {
+        return T.max_value()
+    }
+    if b < z && a < T.min_value() - b {
+        return T.min_value()
+    }
+    a + b
+}
+
+pure fn _sat_sub[T Integer](a T, b T) T {
+    let z = T.zero()
+    if b < z && a > T.max_value() + b {
+        return T.max_value()
+    }
+    if b > z && a < T.min_value() + b {
+        return T.min_value()
+    }
+    a - b
+}
+
+pure fn _sat_mul[T Integer](a T, b T) T {
+    let z = T.zero()
+    if a == z || b == z {
+        return z
+    }
+    if a > z {
+        if b > z {
+            if b != z && a > T.max_value() / b {
+                return T.max_value()
+            }
+        } else {
+            if a != z && b < T.min_value() / a {
+                return T.min_value()
+            }
+        }
+    } else {
+        if b > z {
+            if b != z && a < T.min_value() / b {
+                return T.min_value()
+            }
+        } else {
+            if b != z && a < T.max_value() / b {
+                return T.max_value()
+            }
+        }
+    }
+    a * b
+}
+
+pure fn _sat_neg[T SignedInt](a T) T {
+    if a == T.min_value() {
+        return T.max_value()
+    }
+    T.zero() - a
+}
+
 impl[T Integer] Add for Saturating[T] {
     pub pure fn add(self, other Saturating[T]) Saturating[T] {
-        let z = T.zero()
-        if other.val > z && self.val > T.max_value() - other.val {
-            return Saturating { val = T.max_value() }
-        }
-        if other.val < z && self.val < T.min_value() - other.val {
-            return Saturating { val = T.min_value() }
-        }
-        Saturating { val = self.val + other.val }
+        Saturating { val = _sat_add[T](self.val, other.val) }
     }
 }
 
 impl[T Integer] Sub for Saturating[T] {
     pub pure fn sub(self, other Saturating[T]) Saturating[T] {
-        let z = T.zero()
-        if other.val < z && self.val > T.max_value() + other.val {
-            return Saturating { val = T.max_value() }
-        }
-        if other.val > z && self.val < T.min_value() + other.val {
-            return Saturating { val = T.min_value() }
-        }
-        Saturating { val = self.val - other.val }
+        Saturating { val = _sat_sub[T](self.val, other.val) }
     }
 }
 
 impl[T Integer] Mul for Saturating[T] {
     pub pure fn mul(self, other Saturating[T]) Saturating[T] {
-        let z = T.zero()
-        if self.val == z || other.val == z {
-            return Saturating { val = z }
-        }
-        if self.val > z {
-            if other.val > z {
-                if other.val != z && self.val > T.max_value() / other.val {
-                    return Saturating { val = T.max_value() }
-                }
-            } else {
-                if self.val != z && other.val < T.min_value() / self.val {
-                    return Saturating { val = T.min_value() }
-                }
-            }
-        } else {
-            if other.val > z {
-                if other.val != z && self.val < T.min_value() / other.val {
-                    return Saturating { val = T.min_value() }
-                }
-            } else {
-                if other.val != z && self.val < T.max_value() / other.val {
-                    return Saturating { val = T.max_value() }
-                }
-            }
-        }
-        Saturating { val = self.val * other.val }
+        Saturating { val = _sat_mul[T](self.val, other.val) }
     }
 }
 
 impl[T SignedInt] Neg for Saturating[T] {
     pub pure fn neg(self) Saturating[T] {
-        if self.val == T.min_value() {
-            return Saturating { val = T.max_value() }
-        }
-        Saturating { val = T.zero() - self.val }
+        Saturating { val = _sat_neg[T](self.val) }
     }
 }
