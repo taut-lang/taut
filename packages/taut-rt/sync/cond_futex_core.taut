@@ -18,8 +18,7 @@ pub fn rt_condvar_new() Int {
 
 @mem.no_heap
 @ffi.export("taut_condvar_free")
-pub fn rt_condvar_free(handle Int) Int {
-    let cv = OsCondvarPtr.from(handle)
+pub fn rt_condvar_free(cv OsCondvarPtr) Int {
     if !cv.is_null() {
         unsafe { taut_os_cv_free(cv) }
     }
@@ -28,9 +27,7 @@ pub fn rt_condvar_free(handle Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_condvar_wait")
-pub fn rt_condvar_wait(handle Int, mutex_obj Int) Int {
-    let cv = OsCondvarPtr.from(handle)
-    let m = SyncObjPtr.from(mutex_obj)
+pub fn rt_condvar_wait(cv OsCondvarPtr, m SyncObjPtr) Int {
     if cv.is_null() || m.is_null() { return 0 }
     let mu = m.read_os_mu()
     unsafe {
@@ -43,9 +40,7 @@ pub fn rt_condvar_wait(handle Int, mutex_obj Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_condvar_wait_timeout_ns")
-pub fn rt_condvar_wait_timeout_ns(handle Int, mutex_obj Int, timeout_ns Int) Int {
-    let cv = OsCondvarPtr.from(handle)
-    let m = SyncObjPtr.from(mutex_obj)
+pub fn rt_condvar_wait_timeout_ns(cv OsCondvarPtr, m SyncObjPtr, timeout_ns Int) Int {
     if cv.is_null() || m.is_null() { return 0 }
     let mu = m.read_os_mu()
     unsafe { rt_sched_enter_blocking() }
@@ -56,8 +51,7 @@ pub fn rt_condvar_wait_timeout_ns(handle Int, mutex_obj Int, timeout_ns Int) Int
 
 @mem.no_heap
 @ffi.export("taut_condvar_notify_one")
-pub fn rt_condvar_notify_one(handle Int) Int {
-    let cv = OsCondvarPtr.from(handle)
+pub fn rt_condvar_notify_one(cv OsCondvarPtr) Int {
     if !cv.is_null() {
         unsafe { taut_os_cv_signal(cv) }
     }
@@ -66,8 +60,7 @@ pub fn rt_condvar_notify_one(handle Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_condvar_notify_all")
-pub fn rt_condvar_notify_all(handle Int) Int {
-    let cv = OsCondvarPtr.from(handle)
+pub fn rt_condvar_notify_all(cv OsCondvarPtr) Int {
     if !cv.is_null() {
         unsafe { taut_os_cv_broadcast(cv) }
     }
@@ -104,31 +97,31 @@ const FW_OFF_NEXT Int = 32
 const FW_SIZE Int = 40
 
 @static_global var g_futex_init_state Int = 0
-@static_global var g_futex_buckets_ptr Int = 0
+@static_global var g_futex_buckets_ptr USize = 0usize
 
 @mem.no_heap
 fn rt_futex_ensure_init() Int {
     if unsafe { atomic_load_raw(static_addr(g_futex_init_state), 1) } == 2 {
-        return unsafe { g_futex_buckets_ptr }
+        return unsafe { g_futex_buckets_ptr }.wrapping_as(Int)
     }
     let won = unsafe { atomic_cas_raw(static_addr(g_futex_init_state), 0, 1, 3, 1) }
     if won {
-        let tbl = unsafe { calloc(FUTEX_BUCKETS.as(USize), FB_SIZE.as(USize)).as(Int) }
+        let tbl = SyncAddr.from(unsafe { calloc(FUTEX_BUCKETS.as(USize), FB_SIZE.as(USize)).as(Int) })
         var i = 0
         while i < FUTEX_BUCKETS {
-            s_wr(tbl + i * FB_SIZE + FB_OFF_MU, unsafe { taut_os_mu_alloc() }.raw())
+            tbl.offset(i * FB_SIZE + FB_OFF_MU).wr(unsafe { taut_os_mu_alloc() }.raw())
             i += 1
         }
         unsafe {
-            g_futex_buckets_ptr = tbl
+            g_futex_buckets_ptr = tbl.raw().wrapping_as(USize)
             atomic_store_raw(static_addr(g_futex_init_state), 2, 2)
         }
-        return tbl
+        return tbl.raw()
     }
     while unsafe { atomic_load_raw(static_addr(g_futex_init_state), 1) } != 2 {
         unsafe { taut_os_yield_abi() }
     }
-    unsafe { g_futex_buckets_ptr }
+    unsafe { g_futex_buckets_ptr }.wrapping_as(Int)
 }
 
 @mem.no_heap
@@ -149,32 +142,58 @@ fn rt_futex_unlink(b FutexBucketPtr, w FutexWaiterPtr) {
     w.set_next(NULL_WAITER)
 }
 
+@ffi.repr(C)
+record FutexWaiterBuf {
+    addr  Int
+    cv    Int
+    woken Int
+    prev  Int
+    next  Int
+}
+
 @mem.no_heap
-fn rt_atomic_wait_common(target SyncAddr, is64 Bool, expected Int, timeout_ns Int) Int {
-    if target.is_null() { return 1 }
-    let tbl = rt_futex_ensure_init()
-    let bidx = FutexBucketIdx.from(sync_futex_bucket(target))
-    let b = FutexBucketPtr.from(tbl + bidx.raw() * FB_SIZE)
-    let mu = b.mu()
-    unsafe { taut_os_mu_lock(mu) }
-    let eq = if is64 {
+fn rt_atomic_val_matches(target SyncAddr, is64 Bool, expected Int) Bool {
+    if is64 {
         unsafe { atomic_load_raw(target.as_mut_i64(), 4) } == expected
     } else {
         let cur32 = rt_atomic_mem_load(target.raw(), 4)
         (cur32 & 4294967295) == (expected & 4294967295)
     }
-    if !eq {
-        unsafe { taut_os_mu_unlock(mu) }
+}
+
+@mem.no_heap
+fn rt_atomic_wait_common(target SyncAddr, is64 Bool, expected Int, timeout_ns Int) Int {
+    if target.is_null() { return 1 }
+    // Linearizable unlocked seq_cst fast-path before allocating condvar or taking bucket mutex.
+    if !rt_atomic_val_matches(target, is64, expected) {
         return 1
     }
     if timeout_ns == 0 {
-        unsafe { taut_os_mu_unlock(mu) }
         return 2
     }
-    let w = FutexWaiterPtr.from(unsafe { calloc(1usize, FW_SIZE.as(USize)).as(Int) })
+    let tbl = rt_futex_ensure_init()
+    let bidx = FutexBucketIdx.from(sync_futex_bucket(target))
+    let b = FutexBucketPtr.from(tbl + bidx.raw() * FB_SIZE)
+    let mu = b.mu()
+    // Allocate condvar outside bucket mutex & keep 40B waiter node on stack (A-08 zero alloc under lock).
     let cv = unsafe { taut_os_cv_alloc() }
-    w.set_addr(target)
-    w.set_cv(cv)
+    if cv.is_null() { return 2 }
+    var w_buf = FutexWaiterBuf {
+        addr = target.raw(),
+        cv = cv.raw(),
+        woken = 0,
+        prev = 0,
+        next = 0,
+    }
+    let w = FutexWaiterPtr.from(mut_ptr_of(w_buf).as(Int))
+    unsafe { taut_os_mu_lock(mu) }
+    if !rt_atomic_val_matches(target, is64, expected) {
+        unsafe {
+            taut_os_mu_unlock(mu)
+            taut_os_cv_free(cv)
+        }
+        return 1
+    }
     let old_tail = b.tail()
     w.set_prev(old_tail)
     if !old_tail.is_null() {
@@ -214,7 +233,6 @@ fn rt_atomic_wait_common(target SyncAddr, is64 Bool, expected Int, timeout_ns In
     unsafe {
         taut_os_mu_unlock(mu)
         taut_os_cv_free(cv)
-        free(w.raw().as(MutPtr[CVoid]))
     }
     if woken != 0 { 0 } else { 2 }
 }

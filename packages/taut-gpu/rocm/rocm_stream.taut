@@ -1,19 +1,22 @@
 // std/gpu/rocm/rocm_stream.taut — Zero-SDK AMD ROCm/HIP Generic Compute & IO-Overlapped HAL Binding
 import std.ffi
 
-@ffi.c_src("rocm_stream_shim.c")
+/// Zero-cost nominal unsigned ROCm/HIP device VRAM pointer (`hipDeviceptr_t`, `D-54`).
+@derive(Eq, Ord, Hash)
+pub type RocmDevPtr = USize
 
+@ffi.c_src("rocm_stream_shim.c")
 extern "C" {
     fn tn_rocm_init() Int
     fn tn_rocm_device_name() Int
     fn tn_rocm_arch_name() Int
     fn tn_rocm_info(field_id Int) Int
-    fn tn_rocm_alloc(nbytes Int) Int
-    fn tn_rocm_free(dptr Int) Int
-    fn tn_rocm_htod(dst_dptr Int, src_host Int, nbytes Int) Int
-    fn tn_rocm_dtoh(dst_host Int, src_dptr Int, nbytes Int) Int
+    fn tn_rocm_alloc(nbytes Int) RocmDevPtr
+    fn tn_rocm_free(dptr RocmDevPtr) Int
+    fn tn_rocm_htod(dst_dptr RocmDevPtr, src_host Ptr[CVoid], nbytes Int) Int
+    fn tn_rocm_dtoh(dst_host MutPtr[CVoid], src_dptr RocmDevPtr, nbytes Int) Int
     fn tn_rocm_sync() Int
-    fn tn_rocm_io_read_to_vram(fd Int, file_off Int, dst_dptr Int, nbytes Int) Int
+    fn tn_rocm_io_read_to_vram(fd Int, file_off Int, dst_dptr RocmDevPtr, nbytes Int) Int
     fn tn_rocm_compile_kernel(hip_cstr Ptr[UInt8], fn_cstr Ptr[UInt8]) Int
     fn tn_rocm_kernel_free(k_h Int) Int
     fn tn_rocm_launch_3buf_u32(

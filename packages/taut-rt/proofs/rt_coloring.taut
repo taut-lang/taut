@@ -1,0 +1,1383 @@
+// packages/taut-rt/proofs/rt_coloring.taut
+// A-09 Two-Sided 5-Color Runtime Effect-Coloring & Universal Transitive CFG Lock-Held Non-Reentrancy Gate
+//
+// Machine-verifies Taut's Pure-Taut runtime (`packages/taut-rt/{core,sync,alloc,sync/native,zero_c}`)
+// directly on compiled Kova KIR at BOTH `-O0` (pre-inline full lock/spinlock visibility) and `-O2`
+// (post-opt lower-bound retention + post-inline CFG audit):
+//   - Color 0 (`PureLeaf`):          Pure bitops, IEEE-754 float/f16/bf16, verified math, slab/subword/cov
+//                                    index arithmetic — ZERO heap alloc, ZERO lock, ZERO atomic, ZERO blocking,
+//                                    ZERO thread spawn, ZERO `call_indirect`.
+//   - Color 1 (`LeafAtomicLock`):    Lock-free atomics, fences, MMIO/subword atomics, spinlocks, wait-free
+//                                    drop lookup (FPD-012), fast RC/slab/cov queries, leaf mutex/condvar ops —
+//                                    UPPER-BOUND: ZERO heap alloc, ZERO blocking wait/sleep/yield/spawn,
+//                                    ZERO `call_indirect`; wait-free drop lookup has ZERO locks;
+//                                    LOWER-BOUND (`-O0` & `-O2`): MUST retain atomic / `.seq_cst.` /
+//                                    `intrin.asm_barrier` / `load.volatile` / `store.volatile` ops!
+//   - Color 2 (`SchedulerDispatch`): M:N scheduler dispatch, cooperative preemption, async poll trampoline,
+//                                    non-blocking try-send/try-recv/close/wake —
+//                                    UPPER-BOUND: non-blocking paths have ZERO heap alloc & ZERO blocking wait;
+//                                    LOWER-BOUND (`-O2`): poll/task dispatch retains `call_indirect`, preempt
+//                                    point retains atomic + yield, work-steal retains atomics!
+//   - Color 3 (`BlockingWait`):      Blocking condvar/futex/channel/select/join/sleep/poller loops —
+//                                    LOWER-BOUND (`-O2`): MUST retain blocking wait/sleep/yield/poll ops;
+//                                    UPPER-BOUND: no-alloc blocking primitives retain ZERO heap alloc!
+//   - Color 4 (`AllocLifecycle`):    Perceus/slab/arena/weak/channel/mutex/scheduler alloc, growth & teardown —
+//                                    LOWER-BOUND (`-O2`): retains alloc/free/VM/atomic lifecycle ops;
+//                                    CFG-SAFE: passes Universal Transitive CFG Lock-Held Non-Reentrancy Audit!
+//   - Universal Transitive CFG Lock-Held Non-Reentrancy Audit:
+//                                    Scans EVERY function in KIR acquiring a spinlock or mutex via block-level
+//                                    SSA null-guard-aware CFG fixed-point (tracking nesting depth 0/1/2 and
+//                                    transitive callees) — forbids re-entrant locking, mutex-in-spinlock,
+//                                    heap alloc/realloc/free, thread/reactor creation, RC traversal/teardown,
+//                                    blocking wait/sleep/yield under spinlock, and `call_indirect` while locked!
+
+import std.collections
+import std.ffi
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum RtColorTier {
+    PureLeaf          = 0
+    LeafAtomicLock    = 1
+    SchedulerDispatch = 2
+    BlockingWait      = 3
+    AllocLifecycle    = 4
+}
+
+pub record LockAuditStats {
+    pub total_lock_fns Int
+    pub spin_lock_fns  Int
+    pub mutex_lock_fns Int
+}
+
+impl LockAuditStats {
+    pub pure fn empty() LockAuditStats {
+        LockAuditStats { total_lock_fns = 0, spin_lock_fns = 0, mutex_lock_fns = 0 }
+    }
+}
+
+pub record RtColorSummary {
+    pub total_roots    Int
+    pub color0         Int
+    pub color1         Int
+    pub color2         Int
+    pub color3         Int
+    pub color4         Int
+    pub total_lock_fns Int
+    pub spin_lock_fns  Int
+    pub mutex_lock_fns Int
+}
+
+impl RtColorSummary {
+    pub pure fn empty() RtColorSummary {
+        RtColorSummary {
+            total_roots = 0,
+            color0 = 0,
+            color1 = 0,
+            color2 = 0,
+            color3 = 0,
+            color4 = 0,
+            total_lock_fns = 0,
+            spin_lock_fns = 0,
+            mutex_lock_fns = 0,
+        }
+    }
+
+    pub pure fn merge(self, other RtColorSummary) RtColorSummary {
+        RtColorSummary {
+            total_roots = self.total_roots + other.total_roots,
+            color0 = self.color0 + other.color0,
+            color1 = self.color1 + other.color1,
+            color2 = self.color2 + other.color2,
+            color3 = self.color3 + other.color3,
+            color4 = self.color4 + other.color4,
+            total_lock_fns = self.total_lock_fns + other.total_lock_fns,
+            spin_lock_fns = self.spin_lock_fns + other.spin_lock_fns,
+            mutex_lock_fns = self.mutex_lock_fns + other.mutex_lock_fns,
+        }
+    }
+}
+
+pub record KirCallGraph {
+    fn_names     List[Text]
+    fn_id        collections.Map[Text, Int]
+    adj          List[List[Int]]
+    all_callees  List[List[Text]]
+    has_indirect List[Bool]
+    has_atomic   List[Bool]
+    has_seq_cst  List[Bool]
+    has_fence    List[Bool]
+    has_volatile List[Bool]
+    inst_counts  List[Int]
+}
+
+record ReachEffects {
+    reaches_heap_alloc Bool
+    reaches_heap_free  Bool
+    reaches_atomic     Bool
+    reaches_seq_cst    Bool
+    reaches_fence      Bool
+    reaches_volatile   Bool
+    reaches_lock       Bool
+    reaches_spinlock   Bool
+    reaches_blocking   Bool
+    reaches_yield      Bool
+    reaches_spawn      Bool
+    reaches_rc_teardown Bool
+    reaches_indirect   Bool
+    heap_chain         Text
+    lock_chain         Text
+    blocking_chain     Text
+    yield_chain        Text
+    spawn_chain        Text
+    indirect_chain     Text
+}
+
+pure fn is_kir_ident_byte(b Int) Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b.match(95 | 46 | 36)
+}
+
+pure fn is_spinlock_acquire_sym(nm Text) Bool {
+    nm.match("taut_fn_zc_spin_acquire" | "taut_fn_cov_spin_lock")
+}
+
+pure fn is_spinlock_release_sym(nm Text) Bool {
+    nm.match("taut_fn_zc_spin_release" | "taut_fn_cov_spin_unlock")
+}
+
+pure fn is_mutex_acquire_sym(nm Text) Bool {
+    nm.match(
+        "taut_os_mu_lock" | "taut_drops_lock_abi" | "taut_weak_lock_abi"
+        | "taut_fn_os_mu_lock" | "taut_fn_pal_mutex_lock" | "taut_fn_pal_os_mu_lock"
+        | "pthread_mutex_lock" | "AcquireSRWLockExclusive"
+    )
+}
+
+pure fn is_mutex_release_sym(nm Text) Bool {
+    nm.match(
+        "taut_os_mu_unlock" | "taut_drops_unlock_abi" | "taut_weak_unlock_abi"
+        | "taut_fn_os_mu_unlock" | "taut_fn_pal_mutex_unlock" | "taut_fn_pal_os_mu_unlock"
+        | "pthread_mutex_unlock" | "ReleaseSRWLockExclusive" | "__linux_inlined_mu_unlock"
+    )
+}
+
+/// Thin OS lock-wrapper primitives whose entire contract is acquiring and returning a lock for the caller.
+pure fn is_lock_wrapper_leaf(fn_name Text) Bool {
+    fn_name.match(
+        "taut_mutex_lock" | "taut_zc_drops_lock_abi" | "taut_zc_weak_lock_abi"
+        | "taut_os_mu_lock" | "taut_fn_pal_os_mu_lock" | "taut_fn_os_mu_lock"
+        | "taut_fn_pal_mutex_lock"
+    )
+}
+
+pure fn is_condvar_wait_sym(nm Text) Bool {
+    nm.match("taut_fn_os_cv_wait" | "taut_fn_os_cv_timedwait_ms" | "taut_os_cv_wait" | "taut_os_cv_timedwait_ns" |
+        "taut_os_cv_timedwait_dl_ms")
+}
+
+/// Formally justified strictly acyclic 2-level channel-select lock hierarchy (`ch->mu -> waiter->mu`):
+/// `chan_notify_*` traverses an intrusive select-waiter list protected by `ch->mu` and signals each
+/// waiter's `waiter->mu` (a waiter NEVER acquires `ch->mu` while holding `waiter->mu`).
+/// Note: ONLY the `ch->mu -> waiter->mu` nested mutex acquire is permitted; alloc/free/spawn/RC-dec/
+/// indirect calls/spinlocks are STILL strictly forbidden inside these functions!
+pure fn is_channel_select_notify_hierarchy_fn(fn_name Text) Bool {
+    fn_name.match(
+        "taut_fn_rt_chan_notify_waiters_locked" | "taut_chan_close" | "taut_chan_send"
+        | "taut_chan_try_send" | "taut_fn_chan_notify_select_waiters_locked"
+        | "taut_fn_rt_chan_close" | "taut_fn_rt_chan_send" | "taut_fn_rt_chan_try_send"
+    )
+}
+
+pure fn is_heap_alloc_sym(nm Text) Bool {
+    nm.match(
+        "malloc" | "calloc" | "realloc" | "posix_memalign" | "_aligned_malloc"
+        | "mmap" | "VirtualAlloc" | "kova_taut_alloc_words"
+        | "taut_rc_alloc" | "taut_rc_alloc_raw_abi" | "taut_cstruct_alloc"
+        | "taut_cstruct_alloc_aligned" | "taut_alloc_aligned64_abi"
+        | "taut_os_cv_alloc" | "taut_os_mu_alloc"
+        | "taut_fn_pal_heap_calloc" | "taut_fn_pal_heap_realloc" | "taut_fn_pal_alloc_aligned64"
+        | "taut_fn_pal_vm_alloc_page_64k" | "taut_fn_os_alloc_zero" | "taut_fn_os_aligned_alloc_zero"
+        | "taut_fn_os_vm_alloc_pages" | "taut_fn_os_mu_alloc" | "taut_fn_os_cv_alloc"
+        | "__linux_sys_mmap"
+    )
+}
+
+pure fn is_heap_free_sym(nm Text) Bool {
+    nm.match(
+        "free" | "_aligned_free" | "munmap" | "VirtualFree"
+        | "taut_os_cv_free" | "taut_os_mu_free"
+        | "taut_fn_pal_heap_free" | "taut_fn_pal_vm_free_page_64k"
+        | "taut_fn_os_free" | "taut_fn_os_aligned_free" | "taut_fn_os_vm_free_pages"
+        | "taut_fn_os_mu_free" | "taut_fn_os_cv_free" | "__linux_sys_munmap"
+    )
+}
+
+pure fn is_spawn_or_reactor_create_sym(nm Text) Bool {
+    nm.match(
+        "taut_os_spawn_detached_abi" | "taut_os_thread_spawn_joinable_abi"
+        | "pthread_create" | "CreateThread" | "taut_reactor_new" | "kqueue" | "epoll_create1"
+    )
+}
+
+pure fn is_rc_teardown_sym(nm Text) Bool {
+    nm.match("taut_rc_dec" | "taut_rc_make_shared" | "taut_rc_mark_shared" | "taut_zc_rc_dec")
+}
+
+pure fn is_blocking_wait_sym(nm Text) Bool {
+    nm.match(
+        "taut_os_cv_wait" | "taut_os_cv_timedwait_ns" | "taut_os_cv_timedwait_dl_ms"
+        | "taut_os_sleep_ms_abi" | "taut_thread_sleep_ms" | "taut_reactor_wait_raw_abi"
+        | "taut_fn_os_cv_wait" | "taut_fn_os_cv_timedwait_ms" | "taut_fn_os_sleep_ms"
+        | "taut_fn_os_poller_wait" | "pthread_cond_wait" | "pthread_cond_timedwait"
+        | "pthread_join" | "nanosleep" | "usleep" | "Sleep" | "SleepConditionVariableSRW"
+        | "kevent" | "epoll_wait" | "WaitForSingleObject"
+        | "taut_fn_linux_futex_wait" | "__linux_sys_futex_wait"
+    )
+}
+
+/// Records SSA constant integer definitions (`%v = const.i64 N`) and Linux syscall-number helpers
+/// so raw `@syscall(nr, ...)` instructions can be classified accurately across x86_64 and AArch64.
+pure fn record_kir_const_i64(ln Text, consts collections.Map[Text, Int]) collections.Map[Text, Int] {
+    var out = consts
+    let eq = find_idx(ln, "=")
+    if eq <= 0 { return out }
+    let dst = ln[0..eq].trim()
+    if !dst.starts_with("%") { return out }
+    let rhs = ln[eq + 1..ln.len()].trim()
+    if rhs.starts_with("const.i64 ") {
+        let num_s = rhs[10..rhs.len()].trim()
+        match num_s.parse_int() {
+            Ok(v) => { out.set(dst, v) }
+            Err(_) => {}
+        }
+    } else if rhs.contains("@taut_fn_linux_sys_mmap_nr()") {
+        out.set(dst, 9)
+    } else if rhs.contains("@taut_fn_linux_sys_munmap_nr()") {
+        out.set(dst, 11)
+    } else if rhs.contains("@taut_fn_linux_sys_futex_nr()") {
+        out.set(dst, 202)
+    }
+    out
+}
+
+/// Classifies a Linux raw `@syscall(nr, a1, a2, ...)` into its semantic runtime effect tag:
+///   - `SYS_mmap` (9 on x86_64, 222 on aarch64) -> `"__linux_sys_mmap"` (VM alloc)
+///   - `SYS_munmap` (11 on x86_64, 215 on aarch64) -> `"__linux_sys_munmap"` (VM free)
+///   - `SYS_futex` (202 on x86_64, 98 on aarch64) with `FUTEX_WAIT[_PRIVATE]` (0 / 128) -> `"__linux_sys_futex_wait"`
+pure fn classify_linux_syscall_call(ln Text, fn_name Text, consts collections.Map[Text, Int]) Text {
+    let sc = find_idx(ln, "@syscall(")
+    if sc < 0 { return "" }
+    let arg_start = sc + 9
+    let rest = ln[arg_start..ln.len()]
+    let rp = find_idx(rest, ")")
+    if rp <= 0 { return "" }
+    let args = rest[0..rp].split(",")
+    if args.len() == 0 { return "" }
+    let nr_var = args[0].trim()
+    let nr = match consts.get(nr_var) {
+        Some(v) => v
+        None => { return "" }
+    }
+    if nr == 9 || nr == 222 { return "__linux_sys_mmap" }
+    if nr == 11 || nr == 215 { return "__linux_sys_munmap" }
+    if nr == 202 || nr == 98 {
+        if fn_name == "taut_fn_linux_futex_wait" { return "__linux_sys_futex_wait" }
+        if args.len() >= 3 {
+            match consts.get(args[2].trim()) {
+                Some(op) => {
+                    if op == 0 || op == 128 { return "__linux_sys_futex_wait" }
+                    if op == 1 || op == 129 { return "__linux_sys_futex_wake" }
+                }
+                None => {}
+            }
+        }
+    }
+    ""
+}
+
+/// Returns `Some(dst_var)` if `ln` is `%dst = atomic_cas.seq_cst.i64 <ptr>, <old>, <new>` where `<new>` is `const.i64 0`.
+pure fn parse_cas_zero_dst(ln Text, consts collections.Map[Text, Int]) Option[Text] {
+    if !ln.contains("= atomic_cas.seq_cst.i64 ") { return None }
+    let eq = find_idx(ln, "=")
+    let kw = find_idx(ln, "atomic_cas.seq_cst.i64 ")
+    if eq <= 0 || kw <= eq { return None }
+    let dst = ln[0..eq].trim()
+    let args = ln[kw + 23..ln.len()].trim().split(",")
+    if args.len() != 3 { return None }
+    match consts.get(args[2].trim()) {
+        Some(v) => if v == 0 { Some(dst) } else { None }
+        None => None
+    }
+}
+
+/// Detects blocks implementing an inlined Drepper 3-state Linux futex mutex unlock
+/// (`%old = atomic_cas.seq_cst.i64 ptr, cur, 0` -> `icmp.eq %old, 2` -> `syscall(SYS_futex, FUTEX_WAKE)`)
+/// and appends `"__linux_inlined_mu_unlock"` to that block's call list so `-O2` inlining of `os_mu_unlock`
+/// preserves exact lock/unlock symmetry in CFG analysis without false positives.
+pure fn annotate_inlined_linux_futex_unlocks(
+    b_labels List[Text],
+    b_calls List[List[Text]],
+    b_succs List[List[Text]],
+    b_br_cond List[Text],
+    b_br_true List[Text],
+    b_cas_zero_dst List[Text],
+    raw_icmp_eq List[(Text, Text, Text)],
+    consts collections.Map[Text, Int]
+) List[List[Text]] {
+    let nb = len(b_labels)
+    if nb == 0 { return b_calls }
+    var bmap = collections.Map[Text, Int].new()
+    var has_fwake = List.filled(nb, false)
+    var i = 0
+    while i < nb {
+        bmap.set(b_labels[i], i)
+        for _, c in b_calls[i] {
+            if c == "__linux_sys_futex_wake" || c == "taut_fn_linux_futex_wake" {
+                has_fwake[i] = true
+            }
+        }
+        i += 1
+    }
+    var eq2_of = collections.Map[Text, Text].new()
+    for _, tri in raw_icmp_eq {
+        let dst = tri.0
+        let lhs = tri.1
+        let rhs = tri.2
+        match consts.get(rhs) {
+            Some(v) => { if v == 2 { eq2_of.set(dst, lhs) } }
+            None => {}
+        }
+        match consts.get(lhs) {
+            Some(v) => { if v == 2 { eq2_of.set(dst, rhs) } }
+            None => {}
+        }
+    }
+    var out = b_calls
+    var bi = 0
+    while bi < nb {
+        let cas_v = b_cas_zero_dst[bi]
+        if !cas_v.is_empty() {
+            var is_unlock = false
+            for _, sn in b_succs[bi] {
+                match bmap.get(sn) {
+                    Some(si) => {
+                        let bc = b_br_cond[si]
+                        let bt = b_br_true[si]
+                        if !bc.is_empty() && !bt.is_empty() {
+                            match eq2_of.get(bc) {
+                                Some(checked_v) => {
+                                    if checked_v == cas_v {
+                                        match bmap.get(bt) {
+                                            Some(ti) => {
+                                                if has_fwake[ti] { is_unlock = true }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if is_unlock {
+                var cs = out[bi]
+                cs.push("__linux_inlined_mu_unlock")
+                out[bi] = cs
+            }
+        }
+        bi += 1
+    }
+    out
+}
+
+pure fn is_yield_sym(nm Text) Bool {
+    nm.match("taut_os_yield_abi" | "taut_fn_os_yield" | "sched_yield" | "SwitchToThread")
+}
+
+pure fn is_atomic_sym(nm Text) Bool {
+    nm.starts_with("taut_atomic_") || nm.starts_with("taut_os_atomic_sub_")
+        || nm.starts_with("taut_zc_os_atomic_sub_") || nm.starts_with("taut_raw_atomic_")
+}
+
+pure fn extract_kir_call_targets(ln Text) List[Text] {
+    var out List[Text] = []
+    if !ln.contains("call") || !ln.contains("@") { return out }
+    var i = 0
+    let n = ln.len()
+    while i < n {
+        if ln.byte_at(i).as(Int) == 64 {
+            var e = i + 1
+            while e < n && is_kir_ident_byte(ln.byte_at(e).as(Int)) { e += 1 }
+            if e > i + 1 && e < n && ln.byte_at(e).as(Int) == 40 {
+                out.push(ln[i + 1..e])
+            }
+            i = e
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+pure fn extract_kir_succ_blocks(ln Text) List[Text] {
+    var out List[Text] = []
+    if !ln.starts_with("jmp ") && !ln.starts_with("br ") && !ln.starts_with("switch ") {
+        return out
+    }
+    var i = 0
+    let n = ln.len()
+    while i < n {
+        if i + 2 < n && ln.byte_at(i).as(Int) == 98 && ln.byte_at(i + 1).as(Int) == 98 {
+            let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(Int))
+            if prev_ok {
+                var e = i + 2
+                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57 { e += 1 }
+                if e > i + 2 && e < n && ln.byte_at(e).as(Int) == 40 {
+                    out.push(ln[i..e])
+                    i = e
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+pure fn find_idx(s Text, needle Text) Int {
+    s.find(needle) ?? -1
+}
+
+/// Extract single-parameter block header variable name from `bbK(i64 %v43):` -> `Some("%v43")`.
+pure fn parse_single_block_param(ln Text) Option[Text] {
+    let lp = find_idx(ln, "(")
+    let rp = find_idx(ln, ")")
+    if lp < 0 || rp <= lp + 1 { return None }
+    let inner = ln[lp + 1..rp].trim()
+    if inner.contains(",") { return None }
+    let pct = find_idx(inner, "%")
+    if pct < 0 { return None }
+    let v = inner[pct..inner.len()].trim()
+    if v.len() > 1 { Some(v) } else { None }
+}
+
+/// Parse `br %cond, bbT(...), bbF(...)` into `(cond_var, true_lbl, false_lbl)`.
+pure fn parse_kir_br_triple(ln Text) Option[(Text, Text, Text)] {
+    if !ln.starts_with("br ") { return None }
+    let rest = ln[3..ln.len()].trim()
+    let c1 = find_idx(rest, ",")
+    if c1 <= 0 { return None }
+    let cond = rest[0..c1].trim()
+    let succs = extract_kir_succ_blocks(ln)
+    if len(succs) != 2 { return None }
+    Some((cond, succs[0], succs[1]))
+}
+
+/// Extract single argument passed to target block `bbK(%arg)` on a `jmp`/`br` line.
+pure fn record_single_edge_args(
+    ln Text,
+    edge_args collections.Map[Text, Text],
+    edge_multi collections.Map[Text, Bool]
+) (collections.Map[Text, Text], collections.Map[Text, Bool]) {
+    var ea = edge_args
+    var em = edge_multi
+    if !ln.starts_with("jmp ") && !ln.starts_with("br ") { return (ea, em) }
+    var i = 0
+    let n = ln.len()
+    while i < n {
+        if i + 2 < n && ln.byte_at(i).as(Int) == 98 && ln.byte_at(i + 1).as(Int) == 98 {
+            let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(Int))
+            if prev_ok {
+                var e = i + 2
+                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57 { e += 1 }
+                if e > i + 2 && e < n && ln.byte_at(e).as(Int) == 40 {
+                    let lbl = ln[i..e]
+                    var cl = e + 1
+                    while cl < n && ln.byte_at(cl).as(Int) != 41 { cl += 1 }
+                    if cl > e + 1 && cl < n {
+                        let arg = ln[e + 1..cl].trim()
+                        if arg.starts_with("%") && !arg.contains(",") {
+                            match ea.get(lbl) {
+                                None => { ea.set(lbl, arg) }
+                                Some(prev) => {
+                                    if prev != arg { em.set(lbl, true) }
+                                }
+                            }
+                        } else {
+                            em.set(lbl, true)
+                        }
+                    }
+                    i = cl + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    (ea, em)
+}
+
+pure fn canonical_ssa_var(v Text, copy_of collections.Map[Text, Text]) Text {
+    var cur = v
+    var steps = 0
+    while steps < 8 {
+        match copy_of.get(cur) {
+            Some(nxt) => {
+                if nxt == cur { return cur }
+                cur = nxt
+            }
+            None => { return cur }
+        }
+        steps += 1
+    }
+    cur
+}
+
+pure fn format_chain(names List[Text], parent List[Int], leaf Int, tail_tag Text) Text {
+    var rev List[Text] = []
+    var cur = leaf
+    var guard = 0
+    while cur >= 0 && cur < len(names) && guard < 64 {
+        rev.push(names[cur])
+        cur = parent[cur]
+        guard += 1
+    }
+    var out = ""
+    var i = len(rev) - 1
+    while i >= 0 {
+        out = if out.is_empty() { rev[i] } else { f"{out} -> {rev[i]}" }
+        i -= 1
+    }
+    if !tail_tag.is_empty() {
+        out = if out.is_empty() { tail_tag } else { f"{out} -> {tail_tag}" }
+    }
+    out
+}
+
+impl KirCallGraph {
+    pub pure fn parse(kir_text Text) Result[KirCallGraph, Text] {
+        var fn_names List[Text] = []
+        var fn_id = collections.Map[Text, Int].new()
+        var raw_callees List[List[Text]] = []
+        var has_indirect List[Bool] = []
+        var has_atomic List[Bool] = []
+        var has_seq_cst List[Bool] = []
+        var has_fence List[Bool] = []
+        var has_volatile List[Bool] = []
+        var inst_counts List[Int] = []
+
+        var cur_idx = -1
+        var cur_name = ""
+        var cur_consts = collections.Map[Text, Int].new()
+        for _, raw_ln in kir_text.split("\n") {
+            if raw_ln.starts_with("fn @") {
+                var e = 4
+                let n = raw_ln.len()
+                while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(Int)) { e += 1 }
+                if e > 4 {
+                    let nm = raw_ln[4..e]
+                    cur_idx = len(fn_names)
+                    cur_name = nm
+                    cur_consts = collections.Map[Text, Int].new()
+                    fn_names.push(nm)
+                    fn_id.set(nm, cur_idx)
+                    raw_callees.push([])
+                    has_indirect.push(false)
+                    has_atomic.push(false)
+                    has_seq_cst.push(false)
+                    has_fence.push(false)
+                    has_volatile.push(false)
+                    inst_counts.push(0)
+                }
+                continue
+            }
+            if raw_ln == "}" {
+                cur_idx = -1
+                cur_name = ""
+                continue
+            }
+            if cur_idx < 0 { continue }
+            let ln = raw_ln.trim()
+            if ln.is_empty() || ln.starts_with(";") || ln.ends_with(":") { continue }
+            inst_counts[cur_idx] = inst_counts[cur_idx] + 1
+            cur_consts = record_kir_const_i64(ln, cur_consts)
+            if ln.contains("call_indirect") { has_indirect[cur_idx] = true }
+            if ln.contains("atomic_load") || ln.contains("atomic_store")
+                || ln.contains("atomic_cas") || ln.contains("atomic_add")
+                || ln.contains("atomic_xchg") || ln.contains("taut_atomic_mem_")
+                || ln.contains("taut_os_atomic_sub_")
+            {
+                has_atomic[cur_idx] = true
+            }
+            if ln.contains(".seq_cst.") { has_seq_cst[cur_idx] = true }
+            if ln.contains("intrin.asm_barrier") || ln.contains("atomic_fence") {
+                has_fence[cur_idx] = true
+            }
+            if ln.contains("load.volatile") || ln.contains("store.volatile") {
+                has_volatile[cur_idx] = true
+            }
+            let calls = extract_kir_call_targets(ln)
+            let sc_tag = classify_linux_syscall_call(ln, cur_name, cur_consts)
+            if len(calls) > 0 || !sc_tag.is_empty() {
+                var cs = raw_callees[cur_idx]
+                for _, c in calls { cs.push(c) }
+                if !sc_tag.is_empty() { cs.push(sc_tag) }
+                raw_callees[cur_idx] = cs
+            }
+        }
+
+        let n = len(fn_names)
+        if n == 0 {
+            return Err("E_RT_COLOR_EMPTY_KIR: parsed 0 functions from KIR input")
+        }
+        var adj List[List[Int]] = []
+        var i = 0
+        while i < n {
+            var edges List[Int] = []
+            var seen = collections.Map[Int, Bool].new()
+            for _, c in raw_callees[i] {
+                match fn_id.get(c) {
+                    Some(cid) => {
+                        if !seen.contains_key(cid) {
+                            seen.set(cid, true)
+                            edges.push(cid)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            adj.push(edges)
+            i += 1
+        }
+        Ok(KirCallGraph {
+                fn_names = fn_names,
+                fn_id = fn_id,
+                adj = adj,
+                all_callees = raw_callees,
+                has_indirect = has_indirect,
+                has_atomic = has_atomic,
+                has_seq_cst = has_seq_cst,
+                has_fence = has_fence,
+                has_volatile = has_volatile,
+                inst_counts = inst_counts,
+        })
+    }
+
+    pub pure fn has_fn(self, name Text) Bool {
+        self.fn_id.contains_key(name)
+    }
+
+    pure fn reach_effects(self, root_name Text) Result[ReachEffects, Text] {
+        let root_id = match self.fn_id.get(root_name) {
+            Some(id) => id
+            None => { return Err(f"E_RT_MISSING_ROOT: root `{root_name}` not found in compiled KIR") }
+        }
+        let n = len(self.fn_names)
+        var visited = List.filled(n, false)
+        var parent = List.filled(n, -1)
+        var queue List[Int] = [root_id]
+        visited[root_id] = true
+        var qh = 0
+
+        var r_heap_alloc = false
+        var r_heap_free = false
+        var r_atomic = false
+        var r_seq_cst = false
+        var r_fence = false
+        var r_volatile = false
+        var r_lock = false
+        var r_spinlock = false
+        var r_blocking = false
+        var r_yield = false
+        var r_spawn = false
+        var r_rc_td = false
+        var r_indirect = false
+
+        var heap_chain = ""
+        var lock_chain = ""
+        var blocking_chain = ""
+        var yield_chain = ""
+        var spawn_chain = ""
+        var indirect_chain = ""
+
+        while qh < len(queue) {
+            let u = queue[qh]
+            qh += 1
+            if self.has_atomic[u] { r_atomic = true }
+            if self.has_seq_cst[u] { r_seq_cst = true }
+            if self.has_fence[u] { r_fence = true }
+            if self.has_volatile[u] { r_volatile = true }
+            if self.has_indirect[u] && !r_indirect {
+                r_indirect = true
+                indirect_chain = format_chain(self.fn_names, parent, u, "call_indirect")
+            }
+            for _, c in self.all_callees[u] {
+                if is_heap_alloc_sym(c) && !r_heap_alloc {
+                    r_heap_alloc = true
+                    heap_chain = format_chain(self.fn_names, parent, u, c)
+                }
+                if is_heap_free_sym(c) { r_heap_free = true }
+                if is_atomic_sym(c) { r_atomic = true }
+                if is_spinlock_acquire_sym(c) {
+                    r_spinlock = true
+                    if !r_lock {
+                        r_lock = true
+                        lock_chain = format_chain(self.fn_names, parent, u, c)
+                    }
+                }
+                if is_mutex_acquire_sym(c) && !r_lock {
+                    r_lock = true
+                    lock_chain = format_chain(self.fn_names, parent, u, c)
+                }
+                // On Linux, `taut_fn_os_mu_lock` is a Pure-Taut futex mutex leaf whose contention slow-path
+                // parks via futex (matching opaque `pthread_mutex_lock` / `AcquireSRWLockExclusive` on macOS/Win).
+                let is_mu_futex_park = self.fn_names[u] == "taut_fn_os_mu_lock"
+                    && c.match("taut_fn_linux_futex_wait" | "__linux_sys_futex_wait")
+                if is_blocking_wait_sym(c) && !is_mu_futex_park && !r_blocking {
+                    r_blocking = true
+                    blocking_chain = format_chain(self.fn_names, parent, u, c)
+                }
+                if is_yield_sym(c) && !r_yield {
+                    r_yield = true
+                    yield_chain = format_chain(self.fn_names, parent, u, c)
+                }
+                if is_spawn_or_reactor_create_sym(c) && !r_spawn {
+                    r_spawn = true
+                    spawn_chain = format_chain(self.fn_names, parent, u, c)
+                }
+                if is_rc_teardown_sym(c) { r_rc_td = true }
+            }
+            for _, v in self.adj[u] {
+                let skip_mu_futex_edge = self.fn_names[u] == "taut_fn_os_mu_lock"
+                    && self.fn_names[v] == "taut_fn_linux_futex_wait"
+                if !visited[v] && !skip_mu_futex_edge {
+                    visited[v] = true
+                    parent[v] = u
+                    queue.push(v)
+                }
+            }
+        }
+        Ok(ReachEffects {
+                reaches_heap_alloc = r_heap_alloc,
+                reaches_heap_free = r_heap_free,
+                reaches_atomic = r_atomic,
+                reaches_seq_cst = r_seq_cst,
+                reaches_fence = r_fence,
+                reaches_volatile = r_volatile,
+                reaches_lock = r_lock,
+                reaches_spinlock = r_spinlock,
+                reaches_blocking = r_blocking,
+                reaches_yield = r_yield,
+                reaches_spawn = r_spawn,
+                reaches_rc_teardown = r_rc_td,
+                reaches_indirect = r_indirect,
+                heap_chain = heap_chain,
+                lock_chain = lock_chain,
+                blocking_chain = blocking_chain,
+                yield_chain = yield_chain,
+                spawn_chain = spawn_chain,
+                indirect_chain = indirect_chain,
+        })
+    }
+
+    /// Check if calling `callee` while holding a spinlock (`is_spin = true`) or mutex (`is_spin = false`)
+    /// directly or transitively invokes any forbidden operation.
+    pure fn check_callee_under_lock(
+        self,
+        fn_name Text,
+        blk_lbl Text,
+        callee Text,
+        is_spin Bool
+    ) Result[Bool, Text] {
+        let lock_kind = if is_spin { "spinlock" } else { "mutex" }
+        if is_heap_alloc_sym(callee) {
+            return Err(f"E_RT_LOCK_HEAP_ALLOC: `{fn_name}` calls `{callee}` in `{blk_lbl}` while holding {lock_kind}")
+        }
+        if is_heap_free_sym(callee) {
+            return Err(f"E_RT_LOCK_HEAP_FREE: `{fn_name}` calls `{callee}` in `{blk_lbl}` while holding {lock_kind}")
+        }
+        if is_spawn_or_reactor_create_sym(callee) {
+            return Err(f"E_RT_LOCK_SPAWN: `{fn_name}` calls `{callee}` in `{blk_lbl}` while holding {lock_kind}")
+        }
+        if is_rc_teardown_sym(callee) {
+            return Err(f"E_RT_LOCK_RC_TEARDOWN: `{fn_name}` calls `{callee}` in `{blk_lbl}` while holding {lock_kind}")
+        }
+        if is_spin && (is_blocking_wait_sym(callee) || is_yield_sym(callee)) {
+            return Err(f"E_RT_SPINLOCK_BLOCKING: `{fn_name}` calls `{callee}` in `{blk_lbl}` while holding spinlock")
+        }
+        if !self.has_fn(callee) { return Ok(true) }
+        let fx = self.reach_effects(callee)?
+        if fx.reaches_heap_alloc {
+            return Err(f"E_RT_LOCK_TRANS_HEAP_ALLOC: `{fn_name}` transitively allocates while holding {lock_kind} in `{blk_lbl}` via {fx.heap_chain}")
+        }
+        if fx.reaches_heap_free {
+            return Err(f"E_RT_LOCK_TRANS_HEAP_FREE: `{fn_name}` transitively frees while holding {lock_kind} in `{blk_lbl}` via `{callee}`")
+        }
+        if fx.reaches_spawn {
+            return Err(f"E_RT_LOCK_TRANS_SPAWN: `{fn_name}` transitively spawns while holding {lock_kind} in `{blk_lbl}` via {fx.spawn_chain}")
+        }
+        if fx.reaches_rc_teardown {
+            return Err(f"E_RT_LOCK_TRANS_RC_TEARDOWN: `{fn_name}` transitively runs RC teardown while holding {lock_kind} in `{blk_lbl}` via `{callee}`")
+        }
+        if fx.reaches_indirect {
+            return Err(f"E_RT_LOCK_TRANS_INDIRECT: `{fn_name}` transitively invokes callback while holding {lock_kind} in `{blk_lbl}` via {fx.indirect_chain}")
+        }
+        if is_spin && (fx.reaches_blocking || fx.reaches_yield) {
+            let ch = if fx.reaches_blocking { fx.blocking_chain } else { fx.yield_chain }
+            return Err(f"E_RT_SPINLOCK_TRANS_BLOCKING: `{fn_name}` transitively blocks/yields while holding spinlock in `{blk_lbl}` via {ch}")
+        }
+        if is_spin && fx.reaches_lock {
+            return Err(f"E_RT_SPINLOCK_TRANS_LOCK: `{fn_name}` transitively acquires lock while holding spinlock in `{blk_lbl}` via {fx.lock_chain}")
+        }
+        if !is_spin && fx.reaches_spinlock {
+            return Err(f"E_RT_MUTEX_TRANS_SPINLOCK: `{fn_name}` transitively acquires spinlock while holding mutex in `{blk_lbl}` via {fx.lock_chain}")
+        }
+        if !is_spin && fx.reaches_lock && !is_channel_select_notify_hierarchy_fn(callee)
+            && !is_condvar_wait_sym(callee) {
+            return Err(f"E_RT_LOCK_TRANS_REENTRANT: `{fn_name}` transitively acquires nested mutex while holding mutex in `{blk_lbl}` via {fx.lock_chain}")
+        }
+        Ok(true)
+    }
+
+    pure fn audit_color0(self, pkg Text, opt_tag Text, root Text) Result[Bool, Text] {
+        let fx = self.reach_effects(root)?
+        if fx.reaches_heap_alloc {
+            return Err(f"E_RT_COLOR0_HEAP [{pkg}/{opt_tag}]: PureLeaf `{root}` reaches heap alloc: {fx.heap_chain}")
+        }
+        if fx.reaches_lock {
+            return Err(f"E_RT_COLOR0_LOCK [{pkg}/{opt_tag}]: PureLeaf `{root}` reaches lock: {fx.lock_chain}")
+        }
+        if fx.reaches_atomic {
+            return Err(f"E_RT_COLOR0_ATOMIC [{pkg}/{opt_tag}]: PureLeaf `{root}` reaches atomic op")
+        }
+        if fx.reaches_blocking || fx.reaches_yield {
+            let ch = if fx.reaches_blocking { fx.blocking_chain } else { fx.yield_chain }
+            return Err(f"E_RT_COLOR0_BLOCKING [{pkg}/{opt_tag}]: PureLeaf `{root}` reaches blocking/yield: {ch}")
+        }
+        if fx.reaches_spawn {
+            return Err(f"E_RT_COLOR0_SPAWN [{pkg}/{opt_tag}]: PureLeaf `{root}` reaches spawn: {fx.spawn_chain}")
+        }
+        if fx.reaches_indirect {
+            return Err(f"E_RT_COLOR0_INDIRECT [{pkg}/{opt_tag}]: PureLeaf `{root}` reaches call_indirect: {fx.indirect_chain}")
+        }
+        Ok(true)
+    }
+
+    pure fn audit_color1(
+        self,
+        pkg Text,
+        opt_tag Text,
+        root Text,
+        req_atomic Bool,
+        req_seq_cst Bool,
+        req_fence Bool,
+        req_volatile Bool,
+        forbid_lock Bool
+    ) Result[Bool, Text] {
+        let fx = self.reach_effects(root)?
+        if fx.reaches_heap_alloc {
+            return Err(f"E_RT_COLOR1_HEAP [{pkg}/{opt_tag}]: LeafAtomicLock `{root}` reaches heap alloc: {fx.heap_chain}")
+        }
+        if fx.reaches_blocking || fx.reaches_yield {
+            let ch = if fx.reaches_blocking { fx.blocking_chain } else { fx.yield_chain }
+            return Err(f"E_RT_COLOR1_BLOCKING [{pkg}/{opt_tag}]: LeafAtomicLock `{root}` reaches blocking/yield: {ch}")
+        }
+        if fx.reaches_spawn {
+            return Err(f"E_RT_COLOR1_SPAWN [{pkg}/{opt_tag}]: LeafAtomicLock `{root}` reaches spawn: {fx.spawn_chain}")
+        }
+        if fx.reaches_indirect {
+            return Err(f"E_RT_COLOR1_INDIRECT [{pkg}/{opt_tag}]: LeafAtomicLock `{root}` reaches call_indirect: {fx.indirect_chain}")
+        }
+        if forbid_lock && fx.reaches_lock {
+            return Err(f"E_RT_COLOR1_WAITFREE_LOCK [{pkg}/{opt_tag}]: wait-free `{root}` reaches lock: {fx.lock_chain}")
+        }
+        if req_atomic && !fx.reaches_atomic {
+            return Err(f"E_RT_COLOR1_LB_ATOMIC [{pkg}/{opt_tag}]: `{root}` lost required atomic op under optimization")
+        }
+        if req_seq_cst && !fx.reaches_seq_cst {
+            return Err(f"E_RT_COLOR1_LB_SEQCST [{pkg}/{opt_tag}]: `{root}` lost required seq_cst ordering under optimization")
+        }
+        if req_fence && !fx.reaches_fence {
+            return Err(f"E_RT_COLOR1_LB_FENCE [{pkg}/{opt_tag}]: `{root}` lost required memory barrier (`intrin.asm_barrier`) under optimization")
+        }
+        if req_volatile && !fx.reaches_volatile {
+            return Err(f"E_RT_COLOR1_LB_VOLATILE [{pkg}/{opt_tag}]: `{root}` lost required volatile MMIO load/store under optimization")
+        }
+        Ok(true)
+    }
+
+    pure fn audit_color2(
+        self,
+        pkg Text,
+        opt_tag Text,
+        root Text,
+        forbid_heap Bool,
+        forbid_blocking Bool,
+        req_indirect Bool,
+        req_atomic Bool,
+        req_yield Bool
+    ) Result[Bool, Text] {
+        let fx = self.reach_effects(root)?
+        if forbid_heap && fx.reaches_heap_alloc {
+            return Err(f"E_RT_COLOR2_HEAP [{pkg}/{opt_tag}]: SchedulerDispatch `{root}` reaches heap alloc: {fx.heap_chain}")
+        }
+        if forbid_blocking && fx.reaches_blocking {
+            return Err(f"E_RT_COLOR2_BLOCKING [{pkg}/{opt_tag}]: non-blocking `{root}` reaches blocking wait: {fx.blocking_chain}")
+        }
+        if req_indirect && !fx.reaches_indirect {
+            return Err(f"E_RT_COLOR2_LB_INDIRECT [{pkg}/{opt_tag}]: `{root}` lost required indirect poll/task dispatch under optimization")
+        }
+        if req_atomic && !fx.reaches_atomic {
+            return Err(f"E_RT_COLOR2_LB_ATOMIC [{pkg}/{opt_tag}]: `{root}` lost required scheduler atomic sync under optimization")
+        }
+        if req_yield && !fx.reaches_yield {
+            return Err(f"E_RT_COLOR2_LB_YIELD [{pkg}/{opt_tag}]: `{root}` lost required cooperative yield call under optimization")
+        }
+        Ok(true)
+    }
+
+    pure fn audit_color3(
+        self,
+        pkg Text,
+        opt_tag Text,
+        root Text,
+        forbid_heap Bool,
+        req_blocking_or_yield Bool
+    ) Result[Bool, Text] {
+        let fx = self.reach_effects(root)?
+        if forbid_heap && fx.reaches_heap_alloc {
+            return Err(f"E_RT_COLOR3_HEAP [{pkg}/{opt_tag}]: zero-alloc BlockingWait `{root}` reaches heap alloc: {fx.heap_chain}")
+        }
+        if req_blocking_or_yield && !fx.reaches_blocking && !fx.reaches_yield {
+            return Err(f"E_RT_COLOR3_LB_WAIT [{pkg}/{opt_tag}]: BlockingWait `{root}` lost required OS wait/sleep/yield under optimization")
+        }
+        Ok(true)
+    }
+
+    pure fn audit_color4(
+        self,
+        pkg Text,
+        opt_tag Text,
+        root Text,
+        req_alloc_or_free Bool,
+        req_atomic Bool
+    ) Result[Bool, Text] {
+        let fx = self.reach_effects(root)?
+        if req_alloc_or_free && !fx.reaches_heap_alloc && !fx.reaches_heap_free {
+            return Err(f"E_RT_COLOR4_LB_LIFECYCLE [{pkg}/{opt_tag}]: AllocLifecycle `{root}` lost required alloc/free/VM op under optimization")
+        }
+        if req_atomic && !fx.reaches_atomic {
+            return Err(f"E_RT_COLOR4_LB_ATOMIC [{pkg}/{opt_tag}]: AllocLifecycle `{root}` lost required atomic op under optimization")
+        }
+        Ok(true)
+    }
+}
+
+pure fn widen_guard(cur_held Bool, cur_guard Text, new_guard Text) Text {
+    if !cur_held { return new_guard }
+    if cur_guard == new_guard { cur_guard } else { "" }
+}
+
+pure fn parse_first_call_arg(ln Text, sym Text) Text {
+    let needle = "@" ++ sym ++ "("
+    let idx = find_idx(ln, needle)
+    if idx < 0 { return "" }
+    let start = idx + needle.len()
+    let rest = ln[start..ln.len()]
+    let rp = find_idx(rest, ")")
+    if rp <= 0 { return "" }
+    let inner = rest[0..rp]
+    let cm = find_idx(inner, ",")
+    let first = if cm >= 0 { inner[0..cm].trim() } else { inner.trim() }
+    if first.starts_with("%") { first } else { "" }
+}
+
+pure fn audit_single_fn_lock_cfg(
+    cg KirCallGraph,
+    fn_name Text,
+    b_labels List[Text],
+    b_calls List[List[Text]],
+    b_mu_arg List[Text],
+    b_succs List[List[Text]],
+    b_br_cond List[Text],
+    b_br_true List[Text],
+    b_br_false List[Text],
+    null_check_of collections.Map[Text, Text]
+) Result[Bool, Text] {
+    let nb = len(b_labels)
+    if nb == 0 { return Ok(true) }
+    var bmap = collections.Map[Text, Int].new()
+    var bi = 0
+    while bi < nb {
+        bmap.set(b_labels[bi], bi)
+        bi += 1
+    }
+
+    // For each block `b`, compute whether EVERY incoming edge enters on the false branch of `null_check_of[c] == %m`
+    // (i.e. `%m != 0` dominates entry to `b`, matching inlined `if !mu.is_null() { lock(mu) }`).
+    var blk_nonnull_var = List.filled(nb, "")
+    var blk_pred_cnt = List.filled(nb, 0)
+    var p = 0
+    while p < nb {
+        let bc = b_br_cond[p]
+        let bt = b_br_true[p]
+        let bf = b_br_false[p]
+        for _, sn in b_succs[p] {
+            match bmap.get(sn) {
+                Some(si) => {
+                    let prev_cnt = blk_pred_cnt[si]
+                    blk_pred_cnt[si] = prev_cnt + 1
+                    var edge_nn = ""
+                    if !bc.is_empty() && sn == bf && sn != bt {
+                        match null_check_of.get(bc) {
+                            Some(mv) => { edge_nn = mv }
+                            None => {}
+                        }
+                    }
+                    blk_nonnull_var[si] = if prev_cnt == 0 {
+                        edge_nn
+                    } else if blk_nonnull_var[si] == edge_nn {
+                        edge_nn
+                    } else {
+                        ""
+                    }
+                }
+                None => {}
+            }
+        }
+        p += 1
+    }
+
+    var sp_in = List.filled(nb, 0)
+    var mu_in = List.filled(nb, 0)
+    var mu_guard_in = List.filled(nb, "")
+    var changed = true
+    var iters = 0
+    let allow_two_level = is_channel_select_notify_hierarchy_fn(fn_name)
+
+    while changed && iters < nb * 2 + 24 {
+        changed = false
+        iters += 1
+        var b = 0
+        while b < nb {
+            var sp = sp_in[b]
+            var mu = mu_in[b]
+            var mg = mu_guard_in[b]
+            for _, c in b_calls[b] {
+                if is_spinlock_acquire_sym(c) {
+                    if sp < 2 { sp += 1 }
+                } else if is_spinlock_release_sym(c) {
+                    if sp > 0 { sp -= 1 }
+                } else if is_mutex_acquire_sym(c) {
+                    if mu == 0 {
+                        mu = 1
+                        mg = if !b_mu_arg[b].is_empty() { b_mu_arg[b] } else { blk_nonnull_var[b] }
+                    } else {
+                        mu = 2
+                        mg = ""
+                    }
+                } else if is_mutex_release_sym(c) {
+                    if mu > 0 { mu -= 1 }
+                    if mu == 0 { mg = "" }
+                }
+            }
+            let bc = b_br_cond[b]
+            let bt = b_br_true[b]
+            let bf = b_br_false[b]
+            for _, sn in b_succs[b] {
+                match bmap.get(sn) {
+                    Some(si) => {
+                        if sp > sp_in[si] {
+                            sp_in[si] = sp
+                            changed = true
+                        }
+                        if mu > 0 {
+                            // SSA null-guard pruning: if `mu == 1` is only held when `%m != 0` (`mg == "%m"`),
+                            // then taking the TRUE branch of `icmp.eq 0, %m` is mathematically infeasible while locked.
+                            var infeasible = false
+                            if mu == 1 && !mg.is_empty() && !bc.is_empty() && sn == bt && sn != bf {
+                                match null_check_of.get(bc) {
+                                    Some(mv) => {
+                                        if mv == mg { infeasible = true }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            if !infeasible {
+                                let prev_held = mu_in[si] > 0
+                                let merged_g = if mu == 1 && (!prev_held || mu_in[si] == 1) {
+                                    widen_guard(prev_held, mu_guard_in[si], mg)
+                                } else {
+                                    ""
+                                }
+                                if mu > mu_in[si] || (mu == mu_in[si] && merged_g != mu_guard_in[si]) {
+                                    if mu > mu_in[si] { mu_in[si] = mu }
+                                    mu_guard_in[si] = merged_g
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            b += 1
+        }
+    }
+
+    // Second pass: audit every call and `call_indirect` at its exact instruction position while locked
+    var b = 0
+    while b < nb {
+        var sp = sp_in[b]
+        var mu = mu_in[b]
+        let lbl = b_labels[b]
+        for _, c in b_calls[b] {
+            if c == "__CALL_INDIRECT__" {
+                if sp > 0 || mu > 0 {
+                    let kind = if sp > 0 { "spinlock" } else { "mutex" }
+                    return Err(f"E_RT_LOCK_INDIRECT: `{fn_name}` invokes `call_indirect` in `{lbl}` while holding {kind}")
+                }
+            } else if is_spinlock_acquire_sym(c) {
+                if sp > 0 {
+                    return Err(f"E_RT_SPINLOCK_REENTRANT: `{fn_name}` re-acquires spinlock `{c}` in `{lbl}` while holding spinlock")
+                }
+                if mu > 0 {
+                    return Err(f"E_RT_MUTEX_TO_SPINLOCK: `{fn_name}` acquires spinlock `{c}` in `{lbl}` while holding mutex")
+                }
+                sp = 1
+            } else if is_spinlock_release_sym(c) {
+                if sp > 0 { sp -= 1 }
+            } else if is_mutex_acquire_sym(c) {
+                if sp > 0 {
+                    return Err(f"E_RT_SPINLOCK_TO_MUTEX: `{fn_name}` acquires mutex `{c}` in `{lbl}` while holding spinlock")
+                }
+                if mu > 0 && !(allow_two_level && mu == 1) {
+                    return Err(f"E_RT_LOCK_REENTRANT: `{fn_name}` re-acquires mutex `{c}` in `{lbl}` while holding mutex")
+                }
+                mu = if mu == 0 { 1 } else { 2 }
+            } else if is_mutex_release_sym(c) {
+                if mu > 0 { mu -= 1 }
+            } else {
+                if sp > 0 {
+                    discard cg.check_callee_under_lock(fn_name, lbl, c, true)?
+                }
+                if mu > 0 {
+                    discard cg.check_callee_under_lock(fn_name, lbl, c, false)?
+                }
+            }
+        }
+        b += 1
+    }
+    Ok(true)
+}
+
+/// Universal Transitive CFG Lock-Held Non-Reentrancy Audit across EVERY lock-acquiring function in KIR.
+pub pure fn audit_universal_lock_held_nonreentrancy(kir_text Text) Result[LockAuditStats, Text] {
+    let cg = KirCallGraph.parse(kir_text)?
+    var total_lock = 0
+    var spin_lock = 0
+    var mutex_lock = 0
+
+    var cur_fn = ""
+    var has_spin_acq = false
+    var has_mu_acq = false
+    var b_labels List[Text] = []
+    var b_calls List[List[Text]] = []
+    var b_succs List[List[Text]] = []
+    var b_br_cond List[Text] = []
+    var b_br_true List[Text] = []
+    var b_br_false List[Text] = []
+    var b_param List[Text] = []
+    var b_mu_arg List[Text] = []
+    var b_cas_zero_dst List[Text] = []
+    var zero_vars = collections.Map[Text, Bool].new()
+    var const_i64 = collections.Map[Text, Int].new()
+    var raw_icmp_eq List[(Text, Text, Text)] = []
+    var raw_bitcasts List[(Text, Text)] = []
+    var edge_args = collections.Map[Text, Text].new()
+    var edge_multi = collections.Map[Text, Bool].new()
+    var cur_blk = -1
+
+    for _, raw_ln in kir_text.split("\n") {
+        if raw_ln.starts_with("fn @") {
+            var e = 4
+            let n = raw_ln.len()
+            while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(Int)) { e += 1 }
+            cur_fn = if e > 4 { raw_ln[4..e] } else { "" }
+            has_spin_acq = false
+            has_mu_acq = false
+            b_labels = []
+            b_calls = []
+            b_succs = []
+            b_br_cond = []
+            b_br_true = []
+            b_br_false = []
+            b_param = []
+            b_mu_arg = []
+            b_cas_zero_dst = []
+            zero_vars = collections.Map[Text, Bool].new()
+            const_i64 = collections.Map[Text, Int].new()
+            raw_icmp_eq = []
+            raw_bitcasts = []
+            edge_args = collections.Map[Text, Text].new()
+            edge_multi = collections.Map[Text, Bool].new()
+            cur_blk = -1
+            continue
+        }
+        if raw_ln == "}" {
+            if !cur_fn.is_empty() && (has_spin_acq || has_mu_acq) {
+                total_lock += 1
+                if has_spin_acq { spin_lock += 1 }
+                if has_mu_acq { mutex_lock += 1 }
+                if !is_lock_wrapper_leaf(cur_fn) {
+                    var copy_of = collections.Map[Text, Text].new()
+                    for _, bc_pair in raw_bitcasts {
+                        copy_of.set(bc_pair.0, bc_pair.1)
+                    }
+                    var bi = 0
+                    while bi < len(b_labels) {
+                        let pv = b_param[bi]
+                        if !pv.is_empty() && !edge_multi.contains_key(b_labels[bi]) {
+                            match edge_args.get(b_labels[bi]) {
+                                Some(av) => { copy_of.set(pv, av) }
+                                None => {}
+                            }
+                        }
+                        bi += 1
+                    }
+                    var null_check_of = collections.Map[Text, Text].new()
+                    for _, tri in raw_icmp_eq {
+                        let dst = tri.0
+                        let lhs = tri.1
+                        let rhs = tri.2
+                        if zero_vars.contains_key(lhs) {
+                            null_check_of.set(dst, canonical_ssa_var(rhs, copy_of))
+                        } else if zero_vars.contains_key(rhs) {
+                            null_check_of.set(dst, canonical_ssa_var(lhs, copy_of))
+                        }
+                    }
+                    var b_mu_arg_canon List[Text] = []
+                    for _, raw_a in b_mu_arg {
+                        b_mu_arg_canon.push(if raw_a.is_empty() { "" } else { canonical_ssa_var(raw_a, copy_of) })
+                    }
+                    let b_calls_resolved = annotate_inlined_linux_futex_unlocks(
+                        b_labels, b_calls, b_succs, b_br_cond, b_br_true,
+                        b_cas_zero_dst, raw_icmp_eq, const_i64
+                    )
+                    discard audit_single_fn_lock_cfg(
+                        cg, cur_fn, b_labels, b_calls_resolved, b_mu_arg_canon,
+                        b_succs, b_br_cond, b_br_true, b_br_false, null_check_of
+                    )?
+                }
+            }
+            cur_fn = ""
+            has_spin_acq = false
+            has_mu_acq = false
+            cur_blk = -1
+            continue
+        }
+        if cur_fn.is_empty() { continue }
+        let ln = raw_ln.trim()
+        if ln.is_empty() || ln.starts_with(";") { continue }
+        if ln.ends_with(":") && !ln.contains("=") {
+            var le = 0
+            while le < ln.len() && ln.byte_at(le).as(Int) != 40 && ln.byte_at(le).as(Int) != 58 {
+                le += 1
+            }
+            cur_blk = len(b_labels)
+            b_labels.push(ln[0..le])
+            b_calls.push([])
+            b_succs.push([])
+            b_br_cond.push("")
+            b_br_true.push("")
+            b_br_false.push("")
+            b_param.push(parse_single_block_param(ln) ?? "")
+            b_mu_arg.push("")
+            b_cas_zero_dst.push("")
+            continue
+        }
+        if cur_blk < 0 { continue }
+
+        // Track `%v = const.i64 N` (including `0` for SSA null-guard resolution and Linux syscall numbers)
+        const_i64 = record_kir_const_i64(ln, const_i64)
+        match parse_cas_zero_dst(ln, const_i64) {
+            Some(cv) => { b_cas_zero_dst[cur_blk] = cv }
+            None => {}
+        }
+        if ln.contains("= const.i64 0") && ln.ends_with(" 0") {
+            let eq = find_idx(ln, "=")
+            if eq > 0 {
+                zero_vars.set(ln[0..eq].trim(), true)
+            }
+        } else if ln.contains("= bitcast.ptr<as0> ") {
+            let eq = find_idx(ln, "=")
+            let kw = find_idx(ln, "bitcast.ptr<as0> ")
+            if eq > 0 && kw > eq {
+                let dst = ln[0..eq].trim()
+                let src = ln[kw + 17..ln.len()].trim()
+                if dst.starts_with("%") && src.starts_with("%") {
+                    raw_bitcasts.push((dst, src))
+                }
+            }
+        } else if ln.contains("= icmp.eq.i1 ") {
+            let eq = find_idx(ln, "=")
+            let kw = find_idx(ln, "icmp.eq.i1 ")
+            if eq > 0 && kw > eq {
+                let dst = ln[0..eq].trim()
+                let args = ln[kw + 11..ln.len()].trim()
+                let cm = find_idx(args, ",")
+                if cm > 0 {
+                    raw_icmp_eq.push((dst, args[0..cm].trim(), args[cm + 1..args.len()].trim()))
+                }
+            }
+        }
+
+        if ln.contains("call_indirect") {
+            var cs0 = b_calls[cur_blk]
+            cs0.push("__CALL_INDIRECT__")
+            b_calls[cur_blk] = cs0
+        }
+        let calls = extract_kir_call_targets(ln)
+        let sc_tag = classify_linux_syscall_call(ln, cur_fn, const_i64)
+        if len(calls) > 0 || !sc_tag.is_empty() {
+            var cs = b_calls[cur_blk]
+            for _, c in calls {
+                if is_spinlock_acquire_sym(c) { has_spin_acq = true }
+                if is_mutex_acquire_sym(c) {
+                    has_mu_acq = true
+                    if b_mu_arg[cur_blk].is_empty() {
+                        b_mu_arg[cur_blk] = parse_first_call_arg(ln, c)
+                    }
+                }
+                cs.push(c)
+            }
+            if !sc_tag.is_empty() { cs.push(sc_tag) }
+            b_calls[cur_blk] = cs
+        }
+        let succs = extract_kir_succ_blocks(ln)
+        if len(succs) > 0 {
+            var ss = b_succs[cur_blk]
+            for _, s in succs { ss.push(s) }
+            b_succs[cur_blk] = ss
+            let ea_pair = record_single_edge_args(ln, edge_args, edge_multi)
+            edge_args = ea_pair.0
+            edge_multi = ea_pair.1
+            match parse_kir_br_triple(ln) {
+                Some(tri) => {
+                    b_br_cond[cur_blk] = tri.0
+                    b_br_true[cur_blk] = tri.1
+                    b_br_false[cur_blk] = tri.2
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(LockAuditStats {
+            total_lock_fns = total_lock,
+            spin_lock_fns = spin_lock,
+            mutex_lock_fns = mutex_lock,
+    })
+}

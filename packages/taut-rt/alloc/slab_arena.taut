@@ -45,6 +45,7 @@ const MK_OFF_SLAB Int = 0
 const MK_OFF_USED Int = 8
 const MK_STRIDE Int = 16
 
+@mem.no_heap
 fn slab_alloc_new(min_payload Int, prev_slab PagePtr) PagePtr
     requires 0 <= min_payload && min_payload <= 1006567424
 {
@@ -59,6 +60,7 @@ fn slab_alloc_new(min_payload Int, prev_slab PagePtr) PagePtr
     p
 }
 
+@mem.no_heap
 fn slab_free_one(slab PagePtr) {
     if slab == NULL_PAGE { return }
     let sp = VmRawPtr.from_raw(slab.raw())
@@ -77,35 +79,47 @@ impl TautArena {
         TautArena { id = arena_new() }
     }
 
+    @mem.no_heap
     pub fn is_valid(self) Bool { self.id != NULL_ARENA }
 
+    @mem.no_heap
     pub fn scope_enter(self) Int { arena_scope_enter(self.id) }
 
+    @mem.no_heap
     pub fn scope_exit(self) { arena_scope_exit(self.id) }
 
+    @mem.no_heap
     pub fn alloc_aligned64(self, req_bytes Int) PagePtr {
         arena_alloc_aligned64(self.id, req_bytes)
     }
 
+    @mem.no_heap
     pub fn alloc_aligned(self, req_bytes Int, align Int) PagePtr {
         arena_alloc_aligned(self.id, req_bytes, align)
     }
 
+    @mem.no_heap
     pub fn alloc_cstruct_aligned(self, byte_size Int, align Int) PagePtr {
         arena_alloc_cstruct_aligned(self.id, byte_size, align)
     }
 
+    @mem.no_heap
     pub fn reset(self) { arena_reset(self.id) }
 
+    @mem.no_heap
     pub fn depth(self) Int { arena_depth(self.id) }
 
+    @mem.no_heap
     pub fn slab_count(self) Int { arena_slab_count(self.id) }
 
+    @mem.no_heap
     pub fn total_bumped(self) Int { arena_total_bumped(self.id) }
 
+    @mem.no_heap
     pub fn destroy(self) { arena_destroy(self.id) }
 }
 
+@mem.no_heap
 pub fn arena_new() ArenaId {
     let st = os_aligned_alloc_zero(1088, 64)
     if st.is_null() { return NULL_ARENA }
@@ -121,24 +135,28 @@ pub fn arena_new() ArenaId {
     ArenaId.from(st.to_raw())
 }
 
+@mem.no_heap
 pub fn arena_depth(id ArenaId) Int {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return 0 }
     vm_rd64(st.add(AR_OFF_DEPTH))
 }
 
+@mem.no_heap
 pub fn arena_slab_count(id ArenaId) Int {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return 0 }
     vm_rd64(st.add(AR_OFF_SLABS))
 }
 
+@mem.no_heap
 pub fn arena_total_bumped(id ArenaId) Int {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return 0 }
     vm_rd64(st.add(AR_OFF_BUMPED))
 }
 
+@mem.no_heap
 pub fn arena_scope_enter(id ArenaId) Int {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return AllocStatus.Err.code() }
@@ -154,6 +172,7 @@ pub fn arena_scope_enter(id ArenaId) Int {
     nd
 }
 
+@mem.no_heap
 pub fn arena_scope_exit(id ArenaId) {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return }
@@ -188,6 +207,7 @@ pub fn arena_scope_exit(id ArenaId) {
     }
 }
 
+@mem.no_heap
 pub fn arena_alloc_aligned(id ArenaId, req_bytes Int, req_align Int) PagePtr {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
@@ -240,12 +260,14 @@ pub fn arena_alloc_aligned(id ArenaId, req_bytes Int, req_align Int) PagePtr {
     PagePtr.from(fresh_p.add(SLAB_HDR_BYTES).to_raw())
 }
 
+@mem.no_heap
 pub fn arena_alloc_aligned64(id ArenaId, req_bytes Int) PagePtr {
     arena_alloc_aligned(id, req_bytes, 64)
 }
 
 /// Allocates a `DEF-59` over-aligned C-struct buffer inside the arena with guaranteed
 /// `result % align == 0` for `align in {8, 16, 32, 64}` (returns payload pointer directly).
+@mem.no_heap
 pub fn arena_alloc_cstruct_aligned(id ArenaId, byte_size Int, req_align Int) PagePtr {
     if byte_size < 0 || byte_size > 536870912 { return NULL_PAGE }
     let align = if req_align == 64 { 64 } else if req_align == 32 { 32 } else if req_align == 16 { 16 } else { 8 }
@@ -255,6 +277,7 @@ pub fn arena_alloc_cstruct_aligned(id ArenaId, byte_size Int, req_align Int) Pag
 }
 
 /// Resets the arena to empty while keeping the oldest 64 KiB base slab hot (zero re-mmap churn).
+@mem.no_heap
 pub fn arena_reset(id ArenaId) {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return }
@@ -279,6 +302,7 @@ pub fn arena_reset(id ArenaId) {
     vm_wr64(st.add(AR_OFF_BUMPED), 0)
 }
 
+@mem.no_heap
 pub fn arena_destroy(id ArenaId) {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return }

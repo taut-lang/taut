@@ -1,0 +1,476 @@
+// packages/taut-rt/proofs/rt_coloring_suites.taut
+// Package-specific A-09 Two-Sided 5-Color Effect-Coloring Root Suites & 17 Negative/Positive Controls
+// for `packages/taut-rt/{core,sync,alloc,sync/native,zero_c}` (167 roots audited at both `-O0` & `-O2`).
+
+/// Audit `packages/taut-rt/core/` KIR (`-O0` or `-O2`): 36 roots + universal CFG lock audit.
+pub pure fn audit_rt_core_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+    let cg = KirCallGraph.parse(kir_text)?
+    let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
+    let c0_roots = [
+        "taut_clz", "taut_ctz", "taut_popcnt", "taut_bswap16", "taut_bswap32", "taut_bswap64",
+        "taut_rotl64", "taut_rotr64", "taut_f64_to_f16", "taut_f16_to_f64", "taut_f64_to_bf16",
+        "taut_bf16_to_f64", "taut_float_is_nan", "taut_float_is_finite",
+        "taut_fn_rt_weak_bucket", "taut_fn_rt_arena_align8", "taut_fn_rt_cstruct_aligned_words",
+    ]
+    for _, r in c0_roots { discard cg.audit_color0("core", opt_tag, r)? }
+
+    let c1_seq_cst = [
+        "taut_atomic_load", "taut_atomic_store", "taut_atomic_fetch_add", "taut_atomic_fetch_sub",
+        "taut_atomic_cas", "taut_atomic_swap", "taut_rc_is_immortal", "taut_rc_immortal_count",
+    ]
+    for _, r in c1_seq_cst {
+        discard cg.audit_color1("core", opt_tag, r, true, true, false, false, true)?
+    }
+    discard cg.audit_color1("core", opt_tag, "taut_atomic_mem_fence", false, false, true, false, true)?
+    discard cg.audit_color1("core", opt_tag, "taut_rc_inc_n_abi", true, false, false, false, true)?
+    discard cg.audit_color1("core", opt_tag, "taut_rc_lookup_drop_abi", true, false, false, false, true)?
+
+    discard cg.audit_color2("core", opt_tag, "taut_async_poll_frame", true, true, true, false, false)?
+    discard cg.audit_color2("core", opt_tag, "taut_async_yield_poll", true, true, false, true, false)?
+
+    let c4_alloc = [
+        "taut_rc_alloc", "taut_rc_register_drop", "taut_weak_new",
+        "taut_weak_invalidate_target", "taut_weak_release_cb",
+    ]
+    for _, r in c4_alloc { discard cg.audit_color4("core", opt_tag, r, true, false)? }
+    discard cg.audit_color4("core", opt_tag, "taut_rc_freeze_immortal", true, true)?
+
+    let c0 = len(c0_roots)
+    let c1 = len(c1_seq_cst) + 3
+    let c2 = 2
+    let c4 = len(c4_alloc) + 1
+    Ok(RtColorSummary {
+            total_roots = c0 + c1 + c2 + c4,
+            color0 = c0,
+            color1 = c1,
+            color2 = c2,
+            color3 = 0,
+            color4 = c4,
+            total_lock_fns = lock_st.total_lock_fns,
+            spin_lock_fns = lock_st.spin_lock_fns,
+            mutex_lock_fns = lock_st.mutex_lock_fns,
+    })
+}
+
+/// Audit `packages/taut-rt/sync/` KIR (`-O0` or `-O2`): 45 roots + universal CFG lock audit.
+pub pure fn audit_rt_sync_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+    let cg = KirCallGraph.parse(kir_text)?
+    let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
+    let c0_roots = [
+        "taut_fn_sync_futex_bucket", "taut_fn_sync_atomic_rmw_apply", "taut_fn_sync_atomic_width_norm",
+        "taut_fn_sync_atomic_width_mask", "taut_fn_sync_sched_ring_slot", "taut_fn_sync_sched_deque_has_room",
+    ]
+    for _, r in c0_roots { discard cg.audit_color0("sync", opt_tag, r)? }
+
+    let c1_seq_cst = [
+        "taut_atomic_mem_load", "taut_atomic_mem_store", "taut_atomic_mem_rmw", "taut_atomic_mem_cas",
+    ]
+    for _, r in c1_seq_cst {
+        discard cg.audit_color1("sync", opt_tag, r, true, true, false, false, true)?
+    }
+    let c1_atomic = [
+        "taut_sched_consume_poll_budget", "taut_sched_should_preempt", "__pure_taut_async_should_preempt",
+        "taut_sched_deque_push_owner_abi", "taut_sched_deque_pop_owner_abi",
+        "taut_sched_deque_steal_batch_abi", "taut_sched_any_work_abi", "taut_sched_try_claim_idle_p_abi",
+    ]
+    for _, r in c1_atomic {
+        discard cg.audit_color1("sync", opt_tag, r, true, false, false, false, true)?
+    }
+    let c1_os_leaf = ["taut_mutex_unlock", "taut_condvar_notify_one", "taut_condvar_notify_all"]
+    for _, r in c1_os_leaf {
+        discard cg.audit_color1("sync", opt_tag, r, false, false, false, false, true)?
+    }
+
+    discard cg.audit_color2("sync", opt_tag, "taut_sched_run_task_abi", false, false, true, true, false)?
+    discard cg.audit_color2("sync", opt_tag, "__pure_taut_sched_preempt_point", false, false, false, true, true)?
+    discard cg.audit_color2("sync", opt_tag, "taut_sched_find_work_abi", true, true, false, true, false)?
+    discard cg.audit_color2("sync", opt_tag, "taut_sched_wake_one_sleeper_abi", true, true, false, true, false)?
+    discard cg.audit_color2("sync", opt_tag, "taut_sched_wake_async_task_abi", true, true, false, true, true)?
+
+    let c3_no_heap = [
+        "taut_condvar_wait", "taut_condvar_wait_timeout_ns", "taut_thread_sleep_ms",
+        "taut_fn_poller_loop", "taut_fn_rt_blocking_worker_loop",
+    ]
+    for _, r in c3_no_heap { discard cg.audit_color3("sync", opt_tag, r, true, true)? }
+    let c3_wait = [
+        "taut_atomic_wait32", "taut_atomic_wait64", "taut_chan_send", "taut_chan_recv",
+        "taut_chan_select2_timeout", "taut_chan_select_n_timeout", "taut_sched_join",
+    ]
+    for _, r in c3_wait { discard cg.audit_color3("sync", opt_tag, r, false, true)? }
+
+    let c4_alloc = [
+        "taut_chan_new", "taut_chan_bounded", "taut_mutex_new", "taut_sched_submit_blocking",
+        "taut_fn_rt_poller_park_fd", "taut_fn_rt_poller_park_timer", "taut_drop_channel_handle",
+    ]
+    for _, r in c4_alloc { discard cg.audit_color4("sync", opt_tag, r, true, false)? }
+
+    let c0 = len(c0_roots)
+    let c1 = len(c1_seq_cst) + len(c1_atomic) + len(c1_os_leaf)
+    let c2 = 5
+    let c3 = len(c3_no_heap) + len(c3_wait)
+    let c4 = len(c4_alloc)
+    Ok(RtColorSummary {
+            total_roots = c0 + c1 + c2 + c3 + c4,
+            color0 = c0,
+            color1 = c1,
+            color2 = c2,
+            color3 = c3,
+            color4 = c4,
+            total_lock_fns = lock_st.total_lock_fns,
+            spin_lock_fns = lock_st.spin_lock_fns,
+            mutex_lock_fns = lock_st.mutex_lock_fns,
+    })
+}
+
+/// Audit `packages/taut-rt/alloc/` KIR (`-O0` or `-O2`): 14 roots + universal CFG lock audit.
+pub pure fn audit_rt_alloc_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+    let cg = KirCallGraph.parse(kir_text)?
+    let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
+    let c0_roots = [
+        "taut_fn_vm_cstruct_aligned_words", "taut_fn_arena_depth",
+        "taut_fn_arena_slab_count", "taut_fn_arena_total_bumped",
+    ]
+    for _, r in c0_roots { discard cg.audit_color0("alloc", opt_tag, r)? }
+
+    let c1_atomic = ["taut_fn_heap_rc_inc", "taut_fn_obj_is_immortal", "taut_fn_heap_immortal_objects"]
+    for _, r in c1_atomic {
+        discard cg.audit_color1("alloc", opt_tag, r, true, false, false, false, true)?
+    }
+
+    let c4_vm = [
+        "taut_fn_arena_new", "taut_fn_arena_alloc_aligned", "taut_fn_arena_destroy",
+        "taut_fn_os_vm_alloc_pages", "taut_fn_os_vm_free_pages",
+    ]
+    for _, r in c4_vm { discard cg.audit_color4("alloc", opt_tag, r, true, false)? }
+    let c4_rc_atomic = ["taut_fn_heap_rc_dec", "taut_fn_heap_freeze_immortal"]
+    for _, r in c4_rc_atomic { discard cg.audit_color4("alloc", opt_tag, r, true, true)? }
+
+    let c0 = len(c0_roots)
+    let c1 = len(c1_atomic)
+    let c4 = len(c4_vm) + len(c4_rc_atomic)
+    Ok(RtColorSummary {
+            total_roots = c0 + c1 + c4,
+            color0 = c0,
+            color1 = c1,
+            color2 = 0,
+            color3 = 0,
+            color4 = c4,
+            total_lock_fns = lock_st.total_lock_fns,
+            spin_lock_fns = lock_st.spin_lock_fns,
+            mutex_lock_fns = lock_st.mutex_lock_fns,
+    })
+}
+
+/// Audit `packages/taut-rt/sync/native/` KIR (`-O0` or `-O2`): 32 roots + universal CFG lock audit.
+pub pure fn audit_rt_sync_native_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+    let cg = KirCallGraph.parse(kir_text)?
+    let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
+    let c0_roots = ["taut_fn_chan_norm_cap", "taut_fn_chan_ring_next", "taut_fn_chan_select_slot"]
+    for _, r in c0_roots { discard cg.audit_color0("sync_native", opt_tag, r)? }
+
+    let c1_lock_leaves = [
+        "taut_fn_os_mu_lock", "taut_fn_os_mu_trylock", "taut_fn_os_mu_unlock",
+        "taut_fn_os_cv_signal", "taut_fn_os_cv_broadcast",
+        "taut_fn_rt_mutex_try_lock", "taut_fn_rt_mutex_unlock", "taut_fn_rt_chan_is_closed",
+    ]
+    for _, r in c1_lock_leaves {
+        discard cg.audit_color1("sync_native", opt_tag, r, false, false, false, false, false)?
+    }
+
+    discard cg.audit_color2("sync_native", opt_tag, "taut_fn_rt_chan_try_send", true, true, false, false, false)?
+    discard cg.audit_color2("sync_native", opt_tag, "taut_fn_rt_chan_try_recv", true, true, false, false, false)?
+    discard cg.audit_color2("sync_native", opt_tag, "taut_fn_rt_chan_close", true, true, false, false, false)?
+    discard cg.audit_color2("sync_native", opt_tag, "taut_fn_sched_try_pop_any", true, true, false, true, false)?
+    discard cg.audit_color2("sync_native", opt_tag, "taut_fn_task_execute_once", true, true, true, false, false)?
+
+    let c3_no_heap = [
+        "taut_fn_os_cv_wait", "taut_fn_os_cv_timedwait_ms", "taut_fn_os_sleep_ms", "taut_fn_os_yield",
+        "taut_fn_rt_mutex_lock", "taut_fn_rt_mutex_lock_timeout_ms",
+        "taut_fn_rt_chan_send", "taut_fn_rt_chan_recv", "taut_fn_sched_worker_loop",
+    ]
+    for _, r in c3_no_heap { discard cg.audit_color3("sync_native", opt_tag, r, true, true)? }
+    discard cg.audit_color3("sync_native", opt_tag, "taut_fn_rt_chan_select_n", false, true)?
+    discard cg.audit_color3("sync_native", opt_tag, "taut_fn_rt_task_join_and_free", false, true)?
+
+    let c4_alloc = [
+        "taut_fn_rt_chan_new", "taut_fn_rt_chan_free", "taut_fn_rt_mutex_new",
+        "taut_fn_rt_sched_new", "taut_fn_rt_sched_shutdown",
+    ]
+    for _, r in c4_alloc { discard cg.audit_color4("sync_native", opt_tag, r, true, false)? }
+
+    let c0 = len(c0_roots)
+    let c1 = len(c1_lock_leaves)
+    let c2 = 5
+    let c3 = len(c3_no_heap) + 2
+    let c4 = len(c4_alloc)
+    Ok(RtColorSummary {
+            total_roots = c0 + c1 + c2 + c3 + c4,
+            color0 = c0,
+            color1 = c1,
+            color2 = c2,
+            color3 = c3,
+            color4 = c4,
+            total_lock_fns = lock_st.total_lock_fns,
+            spin_lock_fns = lock_st.spin_lock_fns,
+            mutex_lock_fns = lock_st.mutex_lock_fns,
+    })
+}
+
+/// Audit `packages/taut-rt/zero_c/` KIR (`-O0` or `-O2`): 40 roots + universal CFG lock audit.
+pub pure fn audit_rt_zero_c_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+    let cg = KirCallGraph.parse(kir_text)?
+    let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
+    let c0_roots = [
+        "taut_fn_slab_class_size_bytes", "taut_fn_slab_blocks_per_page", "taut_fn_slab_page_hash",
+        "taut_fn_slab_class_for_bytes_raw", "taut_fn_subword_bit_shift", "taut_fn_subword_shifted_mask",
+        "taut_fn_subword_extract_u64", "taut_fn_subword_insert_u64", "taut_fn_subword_sign_extend_i64",
+        "taut_fn_cov_chunk_index", "taut_fn_cov_chunk_offset", "taut_fn_cov_reconstruct_site",
+    ]
+    for _, r in c0_roots { discard cg.audit_color0("zero_c", opt_tag, r)? }
+
+    let c1_subword = [
+        "taut_fn_subword_load_raw", "taut_fn_subword_store_raw", "taut_fn_subword_cas_raw",
+        "taut_zc_os_atomic_sub_load_abi", "taut_zc_os_atomic_sub_store_abi", "taut_zc_os_atomic_sub_cas_abi",
+    ]
+    for _, r in c1_subword {
+        discard cg.audit_color1("zero_c", opt_tag, r, true, true, false, false, true)?
+    }
+    discard cg.audit_color1("zero_c", opt_tag, "taut_fn_mmio_read_raw", false, false, true, true, true)?
+    discard cg.audit_color1("zero_c", opt_tag, "taut_fn_mmio_write_raw", false, false, true, true, true)?
+
+    let c1_atomic = [
+        "taut_fn_zc_spin_acquire", "taut_fn_zc_spin_release", "taut_fn_cov_spin_lock", "taut_fn_cov_spin_unlock",
+        "taut_fn_slab_dir_contains_addr", "taut_zc_slab_is_slab_ptr_abi", "taut_fn_cov_get_raw",
+        "taut_zc_sched_set_preempt_flag_abi", "taut_zc_sched_get_preempt_flag_abi",
+        "taut_fn_cache_rc_inc", "taut_fn_cache_rc_is_unique", "taut_fn_cache_rc_mark_shared",
+    ]
+    for _, r in c1_atomic {
+        discard cg.audit_color1("zero_c", opt_tag, r, true, false, false, false, true)?
+    }
+
+    let c4_alloc = [
+        "taut_fn_slab_dir_register", "taut_fn_slab_alloc_small", "taut_fn_slab_free_ptr",
+        "taut_fn_cov_hit_raw", "taut_zc_rc_alloc_raw_abi", "taut_zc_rc_dec",
+        "taut_zc_rc_inc", "taut_zc_rc_is_unique_abi",
+    ]
+    for _, r in c4_alloc { discard cg.audit_color4("zero_c", opt_tag, r, true, false)? }
+
+    let c0 = len(c0_roots)
+    let c1 = len(c1_subword) + 2 + len(c1_atomic)
+    let c4 = len(c4_alloc)
+    Ok(RtColorSummary {
+            total_roots = c0 + c1 + c4,
+            color0 = c0,
+            color1 = c1,
+            color2 = 0,
+            color3 = 0,
+            color4 = c4,
+            total_lock_fns = lock_st.total_lock_fns,
+            spin_lock_fns = lock_st.spin_lock_fns,
+            mutex_lock_fns = lock_st.mutex_lock_fns,
+    })
+}
+
+pure fn assert_err_contains(res Result[Bool, Text], code Text, label Text) Result[Bool, Text] {
+    match res {
+        Ok(_) => Err(f"E_SELFTEST_MISSED_FAULT: negative control `{label}` unexpectedly PASSED (expected `{code}`)")
+        Err(msg) => {
+            if msg.contains(code) {
+                Ok(true)
+            } else {
+                Err(f"E_SELFTEST_WRONG_CODE: negative control `{label}` failed with `{msg}`, expected `{code}`")
+            }
+        }
+    }
+}
+
+pure fn assert_lock_err_contains(res Result[LockAuditStats, Text], code Text, label Text) Result[Bool, Text] {
+    match res {
+        Ok(_) => Err(f"E_SELFTEST_MISSED_FAULT: lock negative control `{label}` unexpectedly PASSED (expected `{code}`)")
+        Err(msg) => {
+            if msg.contains(code) {
+                Ok(true)
+            } else {
+                Err(f"E_SELFTEST_WRONG_CODE: lock negative control `{label}` failed with `{msg}`, expected `{code}`")
+            }
+        }
+    }
+}
+
+/// Mandatory mutated negative controls + positive control verifying fail-closed detection across all
+/// 5 effect colors, `-O2` lower-bound retention, and Universal Transitive CFG Lock-Held Non-Reentrancy.
+pub pure fn run_rt_coloring_self_test() Result[Int, Text] {
+    var checks = 0
+
+    // 1. Color 0 upper-bound: PureLeaf calling malloc -> E_RT_COLOR0_HEAP
+    let m1 = "fn @taut_clz(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    %v1 = call.i64 @malloc(%v0)\n    ret %v1\n}\n"
+    let g1 = KirCallGraph.parse(m1)?
+    discard assert_err_contains(g1.audit_color0("test", "O2", "taut_clz"), "E_RT_COLOR0_HEAP", "c0_heap")?
+    checks += 1
+
+    // 2. Color 1 upper-bound: LeafAtomicLock calling blocking wait -> E_RT_COLOR1_BLOCKING
+    let m2 = "fn @taut_atomic_load(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    call.void @taut_os_sleep_ms_abi(%v0)\n    ret %v0\n}\n"
+    let g2 = KirCallGraph.parse(m2)?
+    discard assert_err_contains(
+        g2.audit_color1("test", "O2", "taut_atomic_load", true, true, false, false, true),
+        "E_RT_COLOR1_BLOCKING",
+        "c1_blocking"
+    )?
+    checks += 1
+
+    // 3. Color 1 wait-free upper-bound (FPD-012): drop lookup taking lock -> E_RT_COLOR1_WAITFREE_LOCK
+    let m3 = "fn @taut_rc_lookup_drop_abi(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    call.void @taut_drops_lock_abi()\n    ret %v0\n}\n"
+    let g3 = KirCallGraph.parse(m3)?
+    discard assert_err_contains(
+        g3.audit_color1("test", "O2", "taut_rc_lookup_drop_abi", false, false, false, false, true),
+        "E_RT_COLOR1_WAITFREE_LOCK",
+        "c1_waitfree_lock"
+    )?
+    checks += 1
+
+    // 4. Color 1 -O2 lower-bound: memory fence elided -> E_RT_COLOR1_LB_FENCE
+    let m4 = "fn @taut_atomic_mem_fence(i64) -> () cc(c) {\nbb0(i64 %v0):\n    ret\n}\n"
+    let g4 = KirCallGraph.parse(m4)?
+    discard assert_err_contains(
+        g4.audit_color1("test", "O2", "taut_atomic_mem_fence", false, false, true, false, true),
+        "E_RT_COLOR1_LB_FENCE",
+        "c1_lb_fence"
+    )?
+    checks += 1
+
+    // 5. Color 1 -O2 lower-bound: seq_cst downgraded to relaxed -> E_RT_COLOR1_LB_SEQCST
+    let m5 = "fn @taut_atomic_load(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    %v1 = atomic_load.relaxed.i64 %v0\n    ret %v1\n}\n"
+    let g5 = KirCallGraph.parse(m5)?
+    discard assert_err_contains(
+        g5.audit_color1("test", "O2", "taut_atomic_load", true, true, false, false, true),
+        "E_RT_COLOR1_LB_SEQCST",
+        "c1_lb_seqcst"
+    )?
+    checks += 1
+
+    // 6. Color 1 -O2 lower-bound: MMIO volatile load optimized away -> E_RT_COLOR1_LB_VOLATILE
+    let m6 = "fn @taut_fn_mmio_read_raw(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    intrin.asm_barrier\n    %v1 = load.i64 %v0, align 8\n    ret %v1\n}\n"
+    let g6 = KirCallGraph.parse(m6)?
+    discard assert_err_contains(
+        g6.audit_color1("test", "O2", "taut_fn_mmio_read_raw", false, false, true, true, true),
+        "E_RT_COLOR1_LB_VOLATILE",
+        "c1_lb_volatile"
+    )?
+    checks += 1
+
+    // 7. Color 3 -O2 lower-bound: blocking condvar wait optimized away -> E_RT_COLOR3_LB_WAIT
+    let m7 = "fn @taut_condvar_wait(i64, i64) -> () cc(c) {\nbb0(i64 %v0, i64 %v1):\n    ret\n}\n"
+    let g7 = KirCallGraph.parse(m7)?
+    discard assert_err_contains(
+        g7.audit_color3("test", "O2", "taut_condvar_wait", true, true),
+        "E_RT_COLOR3_LB_WAIT",
+        "c3_lb_wait"
+    )?
+    checks += 1
+
+    // 8. Universal CFG: direct calloc inside raw spinlock (slab_dir_register / cov_hit_raw bug class) -> E_RT_LOCK_HEAP_ALLOC
+    let m8 = "fn @taut_fn_bad_spin_alloc(i64) -> () cc(c) {\nbb0(i64 %v0):\n    call.void @taut_fn_zc_spin_acquire(%v0)\n    %v1 = call.i64 @calloc(%v0, %v0)\n    call.void @taut_fn_zc_spin_release(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m8),
+        "E_RT_LOCK_HEAP_ALLOC",
+        "cfg_spin_alloc"
+    )?
+    checks += 1
+
+    // 9. Universal CFG: blocking wait inside spinlock -> E_RT_SPINLOCK_BLOCKING
+    let m9 = "fn @taut_fn_bad_spin_block(i64) -> () cc(c) {\nbb0(i64 %v0):\n    call.void @taut_fn_cov_spin_lock()\n    call.void @taut_os_sleep_ms_abi(%v0)\n    call.void @taut_fn_cov_spin_unlock()\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m9),
+        "E_RT_SPINLOCK_BLOCKING",
+        "cfg_spin_block"
+    )?
+    checks += 1
+
+    // 10. Universal CFG: mutex acquired inside spinlock -> E_RT_SPINLOCK_TO_MUTEX
+    let m10 = "fn @taut_fn_bad_spin_mu(i64) -> () cc(c) {\nbb0(i64 %v0):\n    call.void @taut_fn_zc_spin_acquire(%v0)\n    call.void @taut_os_mu_lock(%v0)\n    call.void @taut_os_mu_unlock(%v0)\n    call.void @taut_fn_zc_spin_release(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m10),
+        "E_RT_SPINLOCK_TO_MUTEX",
+        "cfg_spin_to_mu"
+    )?
+    checks += 1
+
+    // 11. Universal CFG: transitive heap alloc inside mutex across helper call -> E_RT_LOCK_TRANS_HEAP_ALLOC
+    let m11 = "fn @taut_fn_helper_alloc(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    %v1 = call.i64 @malloc(%v0)\n    ret %v1\n}\nfn @taut_fn_bad_mu_trans_alloc(i64) -> () cc(c) {\nbb0(i64 %v0):\n    call.void @taut_os_mu_lock(%v0)\n    %v1 = call.i64 @taut_fn_helper_alloc(%v0)\n    call.void @taut_os_mu_unlock(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m11),
+        "E_RT_LOCK_TRANS_HEAP_ALLOC",
+        "cfg_mu_trans_alloc"
+    )?
+    checks += 1
+
+    // 12. Universal CFG: thread spawn inside mutex (blocking_pool / poller bug class) -> E_RT_LOCK_SPAWN
+    let m12 = "fn @taut_fn_bad_mu_spawn(i64) -> () cc(c) {\nbb0(i64 %v0):\n    call.void @taut_os_mu_lock(%v0)\n    call.void @taut_os_spawn_detached_abi(%v0)\n    call.void @taut_os_mu_unlock(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(audit_universal_lock_held_nonreentrancy(m12), "E_RT_LOCK_SPAWN", "cfg_mu_spawn")?
+    checks += 1
+
+    // 13. Universal CFG: RC teardown inside mutex (chan_core bug class) -> E_RT_LOCK_RC_TEARDOWN
+    let m13 = "fn @taut_fn_bad_mu_rc(i64) -> () cc(c) {\nbb0(i64 %v0):\n    call.void @taut_os_mu_lock(%v0)\n    call.void @taut_rc_dec(%v0)\n    call.void @taut_os_mu_unlock(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m13),
+        "E_RT_LOCK_RC_TEARDOWN",
+        "cfg_mu_rc"
+    )?
+    checks += 1
+
+    // 14. Universal CFG: re-entrant mutex lock across branch -> E_RT_LOCK_REENTRANT
+    let m14 = "fn @taut_fn_bad_mu_reent(i64) -> () cc(c) {\nbb0(i64 %v0):\n    call.void @taut_os_mu_lock(%v0)\n    jmp bb1()\nbb1():\n    call.void @taut_os_mu_lock(%v0)\n    call.void @taut_os_mu_unlock(%v0)\n    call.void @taut_os_mu_unlock(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m14),
+        "E_RT_LOCK_REENTRANT",
+        "cfg_mu_reent"
+    )?
+    checks += 1
+
+    // 15. Universal CFG: `call_indirect` user callback while holding mutex -> E_RT_LOCK_INDIRECT
+    let m15 = "fn @taut_fn_bad_mu_cb(i64, i64) -> () cc(c) {\nbb0(i64 %v0, i64 %v1):\n    call.void @taut_os_mu_lock(%v0)\n    %v2 = call_indirect.i64 %v1(%v0)\n    call.void @taut_os_mu_unlock(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m15),
+        "E_RT_LOCK_INDIRECT",
+        "cfg_mu_indirect"
+    )?
+    checks += 1
+
+    // 16. Universal CFG: `free` AFTER inner `waiter->mu` unlock while outer `ch->mu` is STILL held -> E_RT_LOCK_HEAP_FREE!
+    let m16 = "fn @taut_chan_close(i64, i64) -> () cc(c) {\nbb0(i64 %v0, i64 %v1):\n    call.void @taut_os_mu_lock(%v0)\n    call.void @taut_os_mu_lock(%v1)\n    call.void @taut_os_mu_unlock(%v1)\n    call.void @free(%v1)\n    call.void @taut_os_mu_unlock(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m16),
+        "E_RT_LOCK_HEAP_FREE",
+        "cfg_depth2_still_held"
+    )?
+    checks += 1
+
+    // 17. Positive control: pre-alloc before spinlock, pure work inside, free after unlock + SSA null-guarded mutex unlock -> PASS!
+    let m17 = "fn @taut_fn_good_lock_pattern(i64) -> () cc(c) {\nbb0(i64 %v0):\n    %z = const.i64 0\n    %p = call.i64 @malloc(%v0)\n    %c = icmp.eq.i1 %z, %v0\n    br %c, bb2(), bb1()\nbb1():\n    %r1 = call.i64 @pthread_mutex_lock(%v0)\n    jmp bb2()\nbb2():\n    br %c, bb4(), bb3()\nbb3():\n    %r2 = call.i64 @pthread_mutex_unlock(%v0)\n    jmp bb4()\nbb4():\n    call.void @free(%p)\n    ret\n}\n"
+    let st17 = audit_universal_lock_held_nonreentrancy(m17)?
+    if st17.total_lock_fns != 1 || st17.mutex_lock_fns != 1 {
+        return Err("E_SELFTEST_POS_COUNT: positive control lock count mismatch")
+    }
+    checks += 1
+
+    // 18. Universal CFG: Linux raw SYS_mmap syscall (nr=9) inside spinlock -> E_RT_LOCK_HEAP_ALLOC
+    let m18 = "fn @taut_fn_bad_spin_sys_mmap(i64) -> () cc(c) {\nbb0(i64 %v0):\n    %nr = const.i64 9\n    call.void @taut_fn_zc_spin_acquire(%v0)\n    %p = call.i64 @syscall(%nr, %v0, %v0, %v0, %v0, %v0, %v0)\n    call.void @taut_fn_zc_spin_release(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m18),
+        "E_RT_LOCK_HEAP_ALLOC",
+        "cfg_spin_linux_sys_mmap"
+    )?
+    checks += 1
+
+    // 19. Color 0 upper-bound: Linux raw SYS_futex FUTEX_WAIT_PRIVATE (nr=202, op=128) in PureLeaf -> E_RT_COLOR0_BLOCKING
+    let m19 = "fn @taut_clz(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    %nr = const.i64 202\n    %op = const.i64 128\n    %r = call.i64 @syscall(%nr, %v0, %op, %v0, %v0, %v0, %v0)\n    ret %r\n}\n"
+    let g19 = KirCallGraph.parse(m19)?
+    discard assert_err_contains(
+        g19.audit_color0("test", "O2", "taut_clz"),
+        "E_RT_COLOR0_BLOCKING",
+        "c0_linux_sys_futex_wait"
+    )?
+    checks += 1
+
+    Ok(checks)
+}

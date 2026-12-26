@@ -70,11 +70,11 @@ pub fn rt_buf_new() Int {
 @ffi.export("taut_buf_finish")
 pub fn rt_buf_finish(h_raw Int) Int {
     let h = BufHandle.from(h_raw)
-    if h.is_null() { return rt_text_new(0, 0) }
+    if h.is_null() { return rt_text_new(NULL_ADDR, 0) }
     unsafe {
         let data = h.read_data()
         let blen = h.read_len()
-        let res = rt_text_new(data.raw(), blen)
+        let res = rt_text_new(data, blen)
         if data != h.inline_addr() && !data.is_null() {
             free(data.as_mut_cvoid())
         }

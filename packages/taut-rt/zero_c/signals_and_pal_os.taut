@@ -7,6 +7,7 @@
 //     (Windows zero-UCRT `kernel32.dll` & Wasm32 freestanding live in sibling `pal_win32_and_wasm.taut`)
 
 import std.ffi
+import std.mem
 import std.verify
 
 // =========================================================================
@@ -61,133 +62,160 @@ pub type PosixFd = Int32 where self >= 0i32
 @derive(Eq, Hash)
 pub type OsTlsKey = UInt64
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn null_cvoid() MutPtr[CVoid] {
     let z USize = 0usize
     z.as(MutPtr[CVoid])
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn null_const_cvoid() Ptr[CVoid] {
     let z USize = 0usize
     z.as(Ptr[CVoid])
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn null_virt_addr() VirtAddr {
     VirtAddr.from(0usize)
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn null_obj_ptr() ObjPtr {
     ObjPtr.from(null_cvoid())
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn null_arena_state_ptr() ArenaStatePtr {
     ArenaStatePtr.from(null_cvoid())
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn null_trace_buf_ptr() TraceBufPtr {
     TraceBufPtr.from(null_cvoid())
 }
 
 impl VirtAddr {
+    @mem.no_heap
     @verify.checkfree
     pub pure fn is_null(self) Bool {
         self.raw() == 0usize
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn from_mut_cvoid(p MutPtr[CVoid]) VirtAddr {
         VirtAddr.from(p.as(USize))
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn from_const_cvoid(p Ptr[CVoid]) VirtAddr {
         VirtAddr.from(p.as(USize))
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_cvoid(self) MutPtr[CVoid] {
         self.raw().as(MutPtr[CVoid])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_const_cvoid(self) Ptr[CVoid] {
         self.raw().as(Ptr[CVoid])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_i64(self) MutPtr[Int] {
         self.raw().as(MutPtr[Int])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_ptr_i64(self) Ptr[Int] {
         self.raw().as(Ptr[Int])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_u64(self) MutPtr[UInt64] {
         self.raw().as(MutPtr[UInt64])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_ptr_u64(self) Ptr[UInt64] {
         self.raw().as(Ptr[UInt64])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_mut_u8(self) MutPtr[UInt8] {
         self.raw().as(MutPtr[UInt8])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn as_ptr_u8(self) Ptr[UInt8] {
         self.raw().as(Ptr[UInt8])
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn add_bytes(self, delta USize) VirtAddr {
         VirtAddr.from(self.raw().wrapping_add(delta))
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn add_offset(self, delta Int) VirtAddr {
         let d = delta.wrapping_as(USize)
         VirtAddr.from(self.raw().wrapping_add(d))
     }
 
+    @mem.no_heap
     pub fn read_i64(self) Int {
         unsafe { self.as_ptr_i64().read() }
     }
 
+    @mem.no_heap
     pub fn write_i64(self, val Int) {
         unsafe { self.as_mut_i64().write(val) }
     }
 
+    @mem.no_heap
     pub fn read_u64(self) UInt64 {
         unsafe { self.as_ptr_u64().read() }
     }
 
+    @mem.no_heap
     pub fn write_u64(self, val UInt64) {
         unsafe { self.as_mut_u64().write(val) }
     }
 
+    @mem.no_heap
     pub fn read_u32(self) UInt32 {
         unsafe { self.raw().as(Ptr[UInt32]).read() }
     }
 
+    @mem.no_heap
     pub fn write_u32(self, val UInt32) {
         unsafe { self.raw().as(MutPtr[UInt32]).write(val) }
     }
 
+    @mem.no_heap
     pub fn read_u8(self) UInt8 {
         unsafe { self.as_ptr_u8().read() }
     }
 
+    @mem.no_heap
     pub fn write_u8(self, val UInt8) {
         unsafe { self.as_mut_u8().write(val) }
     }
@@ -231,6 +259,7 @@ pub enum LinuxSyscallOp {
 }
 
 impl LinuxSyscallOp {
+    @mem.no_heap
     @verify.checkfree
     pub pure fn nr_x86_64(self) Int
         ensures 0 <= result && result <= 512
@@ -249,6 +278,7 @@ impl LinuxSyscallOp {
         }
     }
 
+    @mem.no_heap
     @verify.checkfree
     pub pure fn nr_aarch64(self) Int
         ensures 0 <= result && result <= 512
@@ -561,6 +591,7 @@ fn pal_getenv_raw(name CStr) CStr {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_register_atexit(cb Ptr[CVoid]) Bool {
     unsafe { atexit(cb) == 0i32 }
 }
@@ -598,16 +629,19 @@ fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
     unsafe { calloc(count, elem_size) }
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
     unsafe { realloc(ptr, new_size) }
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_heap_free(ptr MutPtr[CVoid]) {
     if (ptr.as(USize)) != 0usize {
         unsafe { free(ptr) }
@@ -615,6 +649,7 @@ fn pal_heap_free(ptr MutPtr[CVoid]) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
     if n > 0usize {
         unsafe { discard memcpy(dst, src, n) }
@@ -622,6 +657,7 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
     if n > 0usize {
         unsafe { discard memset(dst, 0i32, n) }
@@ -629,6 +665,7 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
     let req = if bytes == 0usize { 64usize } else { bytes }
     var out = null_cvoid()
@@ -640,6 +677,7 @@ fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
     let raw = unsafe { mmap(null_cvoid(), 131072usize, 3i32, 4098i32, -1i32, 0i64) }
     let ru = raw.as(USize)
@@ -660,6 +698,7 @@ fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
     if (page.as(USize)) != 0usize {
         unsafe { discard munmap(page, 65536usize) }
@@ -698,6 +737,7 @@ fn pal_mutex_alloc_init() MutPtr[CVoid] {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_mutex_lock(mu MutPtr[CVoid]) {
     if (mu.as(USize)) != 0usize {
         unsafe { discard pthread_mutex_lock(mu) }
@@ -705,6 +745,7 @@ fn pal_mutex_lock(mu MutPtr[CVoid]) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn pal_mutex_unlock(mu MutPtr[CVoid]) {
     if (mu.as(USize)) != 0usize {
         unsafe { discard pthread_mutex_unlock(mu) }
@@ -797,12 +838,14 @@ extern "C" fn exit(code CInt)
 extern "C" fn abort()
 
 @target(os = "linux", arch = "x86_64")
+@mem.no_heap
 @verify.checkfree
 pure fn linux_nr(op LinuxSyscallOp) Int {
     op.nr_x86_64()
 }
 
 @target(os = "linux", arch = "aarch64")
+@mem.no_heap
 @verify.checkfree
 pure fn linux_nr(op LinuxSyscallOp) Int {
     op.nr_aarch64()
@@ -868,6 +911,7 @@ fn pal_getenv_raw(name CStr) CStr {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_register_atexit(cb Ptr[CVoid]) Bool {
     unsafe { atexit(cb) == 0i32 }
 }
@@ -919,16 +963,19 @@ fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
     unsafe { calloc(count, elem_size) }
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
     unsafe { realloc(ptr, new_size) }
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_heap_free(ptr MutPtr[CVoid]) {
     if (ptr.as(USize)) != 0usize {
         unsafe { free(ptr) }
@@ -936,6 +983,7 @@ fn pal_heap_free(ptr MutPtr[CVoid]) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
     if n > 0usize {
         unsafe { discard memcpy(dst, src, n) }
@@ -943,6 +991,7 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
     if n > 0usize {
         unsafe { discard memset(dst, 0i32, n) }
@@ -950,6 +999,7 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
     let req = if bytes == 0usize { 64usize } else { bytes }
     var out = null_cvoid()
@@ -961,6 +1011,7 @@ fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
     let neg1 = (-1).wrapping_as(USize)
     let raw = unsafe {
@@ -994,6 +1045,7 @@ fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
     let addr = page.as(USize)
     if addr != 0usize {
@@ -1033,6 +1085,7 @@ fn pal_mutex_alloc_init() MutPtr[CVoid] {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_mutex_lock(mu MutPtr[CVoid]) {
     if (mu.as(USize)) != 0usize {
         unsafe { discard pthread_mutex_lock(mu) }
@@ -1040,6 +1093,7 @@ fn pal_mutex_lock(mu MutPtr[CVoid]) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn pal_mutex_unlock(mu MutPtr[CVoid]) {
     if (mu.as(USize)) != 0usize {
         unsafe { discard pthread_mutex_unlock(mu) }

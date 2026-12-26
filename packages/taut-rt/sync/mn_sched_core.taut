@@ -176,17 +176,18 @@ pub fn rt_sched_task_release_abi(t Int) {
 @mem.no_heap
 @ffi.export("taut_sched_deque_push_owner_abi")
 pub fn rt_sched_deque_push_owner_abi(w Int, t Int) Int {
-    let b = unsafe { atomic_load_raw((w + P_OFF_TAIL).as(MutPtr[Int]), 0) }
-    var ch = s_rd(w + P_OFF_CACHED_HEAD)
+    let wp = SyncAddr.from(w)
+    let b = unsafe { atomic_load_raw(wp.offset(P_OFF_TAIL).as_mut_i64(), 0) }
+    var ch = wp.offset(P_OFF_CACHED_HEAD).rd()
     if !sync_sched_deque_has_room(b, ch) {
-        ch = unsafe { atomic_load_raw((w + P_OFF_HEAD).as(MutPtr[Int]), 1) }
-        s_wr(w + P_OFF_CACHED_HEAD, ch)
+        ch = unsafe { atomic_load_raw(wp.offset(P_OFF_HEAD).as_mut_i64(), 1) }
+        wp.offset(P_OFF_CACHED_HEAD).wr(ch)
         if !sync_sched_deque_has_room(b, ch) { return 0 }
     }
     let slot = sync_sched_ring_slot(b)
     unsafe {
-        discard atomic_store_raw((w + P_OFF_RING + slot * 8).as(MutPtr[Int]), t, 0)
-        discard atomic_store_raw((w + P_OFF_TAIL).as(MutPtr[Int]), b + 1, 2)
+        discard atomic_store_raw(wp.offset(P_OFF_RING + slot * 8).as_mut_i64(), t, 0)
+        discard atomic_store_raw(wp.offset(P_OFF_TAIL).as_mut_i64(), b + 1, 2)
     }
     1
 }
@@ -294,8 +295,9 @@ pub fn rt_sched_any_work_abi() Int {
 @ffi.export("taut_sched_find_work_abi")
 pub fn rt_sched_find_work_abi(self_p Int) Int {
     let desc = mn_sched_desc()
-    let my_id = if self_p != 0 { s_rd(self_p + P_OFF_ID) } else { SyncWorkerId.None.code() }
-    if self_p != 0 {
+    let sp = SyncAddr.from(self_p)
+    let my_id = if !sp.is_null() { sp.offset(P_OFF_ID).rd() } else { SyncWorkerId.None.code() }
+    if !sp.is_null() {
         let local = rt_sched_deque_pop_owner_abi(self_p)
         if local != 0 { return local }
     }
@@ -541,9 +543,9 @@ fn mn_sched_enqueue_task(desc SyncAddr, t TaskPtr, m SyncAddr) TaskPtr {
 }
 
 @ffi.export("__pure_taut_sched_spawn_owned")
-pub fn rt_sched_spawn_owned(closure_ptr Int) Int {
-    if closure_ptr == 0 { return 0 }
-    unsafe { taut_rc_mark_shared(SyncObjPtr.from(closure_ptr)) }
+pub fn rt_sched_spawn_owned(closure_obj SyncObjPtr) Int {
+    if closure_obj.is_null() { return 0 }
+    unsafe { taut_rc_mark_shared(closure_obj) }
     let desc = mn_sched_ensure_init()
     let m = mn_sched_get_or_claim_m()
     let t = if !m.is_null() && m.offset(M_OFF_IS_MAIN).rd() != 0 {
@@ -552,15 +554,15 @@ pub fn rt_sched_spawn_owned(closure_ptr Int) Int {
         mn_task_alloc(desc)
     }
     if t.is_null() { return 0 }
-    t.field_addr(TASK_OFF_CLOSURE).wr(closure_ptr)
+    t.field_addr(TASK_OFF_CLOSURE).wr(closure_obj.raw())
     t.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
     mn_sched_enqueue_task(desc, t, m).raw()
 }
 
 @ffi.export("taut_sched_spawn_async_owned")
-pub fn rt_sched_spawn_async_owned(frame_ptr Int) Int {
-    if frame_ptr == 0 { return 0 }
-    unsafe { taut_rc_mark_shared(SyncObjPtr.from(frame_ptr)) }
+pub fn rt_sched_spawn_async_owned(frame_obj SyncObjPtr) Int {
+    if frame_obj.is_null() { return 0 }
+    unsafe { taut_rc_mark_shared(frame_obj) }
     let desc = mn_sched_ensure_init()
     let m = mn_sched_get_or_claim_m()
     let t = if !m.is_null() && m.offset(M_OFF_IS_MAIN).rd() != 0 {
@@ -569,19 +571,18 @@ pub fn rt_sched_spawn_async_owned(frame_ptr Int) Int {
         mn_task_alloc(desc)
     }
     if t.is_null() { return 0 }
-    t.field_addr(TASK_OFF_CLOSURE).wr(frame_ptr)
+    t.field_addr(TASK_OFF_CLOSURE).wr(frame_obj.raw())
     t.field_addr(TASK_OFF_KIND).wr(TN_TASK_ASYNC_FRAME)
     mn_sched_enqueue_task(desc, t, m).raw()
 }
 
 @ffi.export("taut_sched_join")
-pub fn rt_sched_join(handle Int) Int {
-    let task = TaskPtr.from(handle)
+pub fn rt_sched_join(task TaskPtr) Int {
     if task.is_null() { return 0 }
     let done_ptr = task.field_addr(TASK_OFF_DONE).as_mut_i64()
     if unsafe { atomic_load_raw(done_ptr, 1) } != 0 {
         let res = task.field_addr(TASK_OFF_RESULT).rd()
-        rt_sched_task_release_abi(handle)
+        rt_sched_task_release_abi(task.raw())
         return res
     }
     let shard = sync_sched_join_shard(task)
@@ -601,7 +602,7 @@ pub fn rt_sched_join(handle Int) Int {
         }
     }
     let res = task.field_addr(TASK_OFF_RESULT).rd()
-    rt_sched_task_release_abi(handle)
+    rt_sched_task_release_abi(task.raw())
     res
 }
 
@@ -666,14 +667,15 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
     let task = TaskPtr.from(t)
     if task.is_null() { return }
     let desc = mn_sched_desc()
-    let p = if m != 0 { s_rd(m + M_OFF_P) } else { 0 }
-    if p != 0 {
+    let mp_in = SyncAddr.from(m)
+    let p = if !mp_in.is_null() { SyncAddr.from(mp_in.offset(M_OFF_P).rd()) } else { NULL_SYNC_ADDR }
+    if !p.is_null() {
         let now = unsafe { taut_time_now_ns() }
         unsafe {
-            discard atomic_fetch_add_raw((p + P_OFF_RUN_EPOCH).as(MutPtr[Int]), 1, 0)
-            discard atomic_store_raw((p + P_OFF_RUN_START_NS).as(MutPtr[Int]), now, 0)
-            discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0)
-            discard atomic_store_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, 2)
+            discard atomic_fetch_add_raw(p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), 1, 0)
+            discard atomic_store_raw(p.offset(P_OFF_RUN_START_NS).as_mut_i64(), now, 0)
+            discard atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0)
+            discard atomic_store_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_USER, 2)
         }
     }
 
@@ -683,18 +685,17 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
     var was_preempted = 0
 
     if task.field_addr(TASK_OFF_KIND).rd() == TN_TASK_SYNC_CLOSURE {
-        let cl = task.field_addr(TASK_OFF_CLOSURE).rd()
-        if cl != 0 {
-            let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
+        let cl = SyncObjPtr.from(task.field_addr(TASK_OFF_CLOSURE).rd())
+        if !cl.is_null() {
+            let fn_addr = cl.field_addr(SYNC_OFF_FIELDS).rd()
             if fn_addr != 0 {
-                res = unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl) }
+                res = unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl.raw()) }
             }
-            unsafe { taut_rc_dec(SyncObjPtr.from(cl)) }
+            unsafe { taut_rc_dec(cl) }
         }
     } else {
-        let frame = task.field_addr(TASK_OFF_CLOSURE).rd()
-        let fr = SyncObjPtr.from(frame)
-        let budget_m = if m != 0 { SyncAddr.from(m) } else { mn_sched_get_or_claim_m() }
+        let fr = SyncObjPtr.from(task.field_addr(TASK_OFF_CLOSURE).rd())
+        let budget_m = if !mp_in.is_null() { mp_in } else { mn_sched_get_or_claim_m() }
         var prev_in_async = 0
         var prev_budget = TN_ASYNC_POLL_BUDGET
         if !budget_m.is_null() {
@@ -715,32 +716,32 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
             task_completed = 1
         } else {
             task_completed = 0
-            let child_fr = s_rd(frame + SYNC_OFF_FIELDS + 24)
-            if child_fr != 0 {
-                unsafe { taut_rc_mark_shared(SyncObjPtr.from(child_fr)) }
+            let child_fr = SyncObjPtr.from(fr.field_addr(SYNC_OFF_FIELDS + 24).rd())
+            if !child_fr.is_null() {
+                unsafe { taut_rc_mark_shared(child_fr) }
             }
             wait_hint = unsafe { taut_async_wait_hint(fr) }
-            let mp = if m != 0 { s_rd(m + M_OFF_P) } else { 0 }
+            let mp = if !mp_in.is_null() { SyncAddr.from(mp_in.offset(M_OFF_P).rd()) } else { NULL_SYNC_ADDR }
             if budget_exhausted
-                || (m != 0 && (mp == 0 || unsafe { atomic_load_raw((mp + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } != 0)) {
+                || (!mp_in.is_null() && (mp.is_null() || unsafe { atomic_load_raw(mp.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0) } != 0)) {
                 was_preempted = 1
             }
         }
     }
 
-    if m != 0 && s_rd(m + M_OFF_P) != 0 {
-        let cur_p = s_rd(m + M_OFF_P)
-        if unsafe { atomic_cas_val_raw((cur_p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
+    if !mp_in.is_null() && mp_in.offset(M_OFF_P).rd() != 0 {
+        let cur_p = SyncAddr.from(mp_in.offset(M_OFF_P).rd())
+        if unsafe { atomic_cas_val_raw(cur_p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
             unsafe {
-                discard atomic_store_raw((cur_p + P_OFF_RUN_START_NS).as(MutPtr[Int]), 0, 0)
-                discard atomic_store_raw((cur_p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0)
-                discard atomic_fetch_add_raw((cur_p + P_OFF_RUN_EPOCH).as(MutPtr[Int]), 1, 0)
+                discard atomic_store_raw(cur_p.offset(P_OFF_RUN_START_NS).as_mut_i64(), 0, 0)
+                discard atomic_store_raw(cur_p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0)
+                discard atomic_fetch_add_raw(cur_p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), 1, 0)
             }
             if task_completed != 0 {
-                unsafe { discard atomic_fetch_add_raw((cur_p + P_OFF_LOCAL_COMPLETED).as(MutPtr[Int]), 1, 0) }
+                unsafe { discard atomic_fetch_add_raw(cur_p.offset(P_OFF_LOCAL_COMPLETED).as_mut_i64(), 1, 0) }
             }
         } else {
-            s_wr(m + M_OFF_P, 0)
+            mp_in.offset(M_OFF_P).wr(0)
             if task_completed == 0 { was_preempted = 1 }
         }
     } else if task_completed != 0 {
@@ -761,7 +762,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
         let kind = (wait_hint >> 56) & 7
         let payload = wait_hint & TN_WAIT_PAYLOAD_MASK
         if kind == 0 {
-            let mp2 = if m != 0 { s_rd(m + M_OFF_P) } else { 0 }
+            let mp2 = if !mp_in.is_null() { mp_in.offset(M_OFF_P).rd() } else { 0 }
             if was_preempted == 0 && mp2 != 0 {
                 if rt_sched_deque_push_owner_abi(mp2, t) == 0 {
                     rt_sched_wake_async_task_abi(t)
@@ -772,7 +773,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
                 rt_sched_wake_async_task_abi(t)
             }
         } else if kind == 4 {
-            rt_sched_blocking_park_abi(payload, t)
+            rt_sched_blocking_park_abi(SyncAddr.from(payload), task)
         } else if kind == 3 {
             rt_poller_park_timer(task, payload)
         } else if kind == 1 || kind == 2 {
@@ -808,52 +809,52 @@ pub fn rt_sched_try_claim_idle_p_abi() Int {
 
 @mem.no_heap
 pub fn rt_thread_trampoline(rec Int) Int {
-    if rec == 0 { return 0 }
-    let cl = s_rd(rec)
+    let rp = SyncAddr.from(rec)
+    if rp.is_null() { return 0 }
+    let cl = SyncObjPtr.from(rp.rd())
     var res = 0
-    if cl != 0 {
-        let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
+    if !cl.is_null() {
+        let fn_addr = cl.field_addr(SYNC_OFF_FIELDS).rd()
         if fn_addr != 0 {
-            res = unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl) }
+            res = unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl.raw()) }
         }
-        unsafe { taut_rc_dec(SyncObjPtr.from(cl)) }
+        unsafe { taut_rc_dec(cl) }
     }
-    s_wr(rec + 8, res)
+    rp.offset(8).wr(res)
     0
 }
 
 @mem.no_heap
 @ffi.export("taut_thread_spawn")
-pub fn rt_thread_spawn(closure_ptr Int) Int {
-    if closure_ptr == 0 { return 0 }
-    let cl_obj = SyncObjPtr.from(closure_ptr)
+pub fn rt_thread_spawn(cl_obj SyncObjPtr) Int {
+    if cl_obj.is_null() { return 0 }
     unsafe { taut_rc_mark_shared(cl_obj) }
-    let rec = unsafe { calloc(1usize, 24usize).as(Int) }
-    if rec == 0 { return 0 }
-    s_wr(rec, unsafe { taut_rc_inc(cl_obj) }.raw())
+    let rec = SyncAddr.from(unsafe { calloc(1usize, 24usize).as(Int) })
+    if rec.is_null() { return 0 }
+    rec.wr(unsafe { taut_rc_inc(cl_obj) }.raw())
     let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_thread_trampoline).as(USize) })
-    let os_h = unsafe { taut_os_thread_spawn_joinable_abi(tramp, SyncAddr.from(rec)) }.raw().wrapping_as(Int)
+    let os_h = unsafe { taut_os_thread_spawn_joinable_abi(tramp, rec) }.raw().wrapping_as(Int)
     if os_h == 0 {
         unsafe {
-            taut_rc_dec(SyncObjPtr.from(s_rd(rec)))
-            free(rec.as(MutPtr[CVoid]))
+            taut_rc_dec(SyncObjPtr.from(rec.rd()))
+            free(rec.as_mut_cvoid())
         }
         return 0
     }
-    s_wr(rec + 16, os_h)
-    rec
+    rec.offset(16).wr(os_h)
+    rec.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_thread_join")
-pub fn rt_thread_join(handle Int) Int {
-    if handle == 0 { return 0 }
-    let os_h = OsThreadHandle.from(s_rd(handle + 16).wrapping_as(USize))
+pub fn rt_thread_join(handle SyncAddr) Int {
+    if handle.is_null() { return 0 }
+    let os_h = OsThreadHandle.from(handle.offset(16).rd().wrapping_as(USize))
     rt_sched_enter_blocking()
     unsafe { taut_os_thread_join_abi(os_h) }
     rt_sched_exit_blocking()
-    let res = s_rd(handle + 8)
-    unsafe { free(handle.as(MutPtr[CVoid])) }
+    let res = handle.offset(8).rd()
+    unsafe { free(handle.as_mut_cvoid()) }
     res
 }
 

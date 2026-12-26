@@ -2,6 +2,22 @@
 
 All notable changes to **Taut** are documented in this file.
 
+## [v0.8.0] — 2026-12-25
+
+Zero-Rust Pure-Taut self-hosting compiler (`tautc`, `D-79`), **100.0% genuine formal verification coverage across all 7 core compiler, proof-kernel, and verified microkernel packages (`4,269/4,269`, `0 NeedsProofOrSpec`, `0 sorryAx`)**, algebraic modular/saturating numeric types (`Wrapping[T]` / `Saturating[T]` / `ModInt[P]`), unified Pure-Taut verification syntax & `taut skill` command, and `A-08`/`A-09` typed-pointer & lock-CFG hardened Pure-Taut runtime (`packages/taut-rt`).
+
+### Highlights
+- **100% Zero-Rust Pure-Taut Repository & Rolling Self-Hosting (`D-79`, `H23`)**:
+  - Removed all Rust compiler/workspace sources (`crates/`, `Cargo.toml`, `*.rs`), archiving the frozen Stage-0 bootstrap seed exclusively in `taut-lang/taut-stage0`.
+  - Delivered genuine Pure-Taut `tautc` (`S2 -> S3` DDC fixed point) and 6-platform Rolling Nightly / Release distribution.
+- **100.0% Core Formal Verification Coverage (`#462`, `H25`)**:
+  - Achieved `4,269/4,269` (`100.0%`, `0 NeedsProofOrSpec`, `0` vacuous contracts) under `--require-full-coverage` across all 7 core packages (`syntax`, `comptime`, `loader`, `verify`, `mir`, `driver`, `taut-kernel`, `taut-rt-core`), enforced permanently by `H25` and live Lean 4.36.0 `audit_lean4_soundness.py` (6/6 gates, `0 sorryAx`).
+- **Typed-Pointer & `A-08`/`A-09` Hardened Pure-Taut Runtime**:
+  - Replaced bare `Int` pointers across `packages/taut-rt`, `std/os/vmem`, `taut-gpu`, `taut-db`, and `taut-python` with typed `Ptr`/`MutPtr` and zero-cost nominal handles.
+  - Added 5-color runtime effect/KIR audit + CFG lock-held analysis (`@mem.no_heap`) fixing 10 lock-held allocation/reentrancy bugs.
+- **Language & Ecosystem Ergonomics**:
+  - Shipped `taut skill` / `taut skills` single-source-of-truth CLI documentation, `D-80` parameterized refinements (`NonNegative[T]`, `Finite[T]`), `Wrapping[T]` / `Saturating[T]` / `ModInt[P]`, and `taut api check` frozen Tier-0/Tier-1 ABI parity (`2,288/2,288` symbols).
+
 ## [v0.6.1] — 2026-12-11
 
 Multi-platform release fix, Pure-Taut runtime Phase 5 expansion (`D-40`), 4-way Wasm32 memory MIR convergence & `H15 <= 2,400` ratchet (`D-41`), 11-theorem Lean 4 Core Taut metatheory (`D-42`), O(Δ) SMT cache speedup, and full 9-target PR release gate (PR #219).

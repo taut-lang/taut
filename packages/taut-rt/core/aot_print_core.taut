@@ -326,9 +326,9 @@ fn rt_panic_into(buf MutPtr[UInt8], msg_obj ObjPtr, file_ptr CStr, line Int) Int
 }
 
 @ffi.export("__pure_taut_rt_panic")
-pub fn rt_pure_panic(msg_obj Int, file_ptr Int, line Int) Int {
+pub fn rt_pure_panic(msg_obj ObjPtr, file_ptr RawAddr, line Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_panic_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), ObjPtr.from(msg_obj), file_ptr.as(CStr), line)
+    rt_panic_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), msg_obj, file_ptr.raw().as(CStr), line)
 }
 
 @ffi.export("__pure_taut_rt_assert_fail")

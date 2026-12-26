@@ -22,25 +22,25 @@ pub fn rt_sched_exit_blocking_ret() Int {
 }
 
 @ffi.export("taut_sched_spawn")
-pub fn rt_sched_spawn(closure_ptr Int) Int {
-    if closure_ptr == 0 { return 0 }
-    rt_sched_spawn_owned(unsafe { taut_rc_inc(SyncObjPtr.from(closure_ptr)) }.raw())
+pub fn rt_sched_spawn(closure_obj SyncObjPtr) Int {
+    if closure_obj.is_null() { return 0 }
+    rt_sched_spawn_owned(unsafe { taut_rc_inc(closure_obj) })
 }
 
 @ffi.export("taut_sched_spawn_async")
-pub fn rt_sched_spawn_async(frame_ptr Int) Int {
-    if frame_ptr == 0 { return 0 }
-    rt_sched_spawn_async_owned(unsafe { taut_rc_inc(SyncObjPtr.from(frame_ptr)) }.raw())
+pub fn rt_sched_spawn_async(frame_obj SyncObjPtr) Int {
+    if frame_obj.is_null() { return 0 }
+    rt_sched_spawn_async_owned(unsafe { taut_rc_inc(frame_obj) })
 }
 
 @ffi.export("taut_sched_block_on_pending_async")
 pub fn rt_sched_block_on_pending_async(frame Int) Int {
-    let h = rt_sched_spawn_async_owned(frame)
+    let h = rt_sched_spawn_async_owned(SyncObjPtr.from(frame))
     if h == 0 {
         unsafe { taut_rc_dec(SyncObjPtr.from(frame)) }
         return 0
     }
-    rt_sched_join(h)
+    rt_sched_join(TaskPtr.from(h))
 }
 
 @ffi.export("taut_sched_yield")

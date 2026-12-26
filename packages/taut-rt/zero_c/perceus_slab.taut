@@ -5,6 +5,7 @@
 // Zero raw pointer intrinsics (`MutPtr.of`, `.add()`, `.read()`, `.write()` only — 0 E0217).
 
 import std.ffi
+import std.mem
 import std.verify
 
 /// Two-cache-line (128-byte) L1 Slab Page header (`TautSlabPage` in `taut_slab.h`).
@@ -57,6 +58,7 @@ const TF_PTR_MASK UInt64 = 0xFFFFFFFFFFFFFFFEu64
 // 1. Formally Verified 20-Class Size Table & Page Geometry (`@verify.checkfree`)
 // =========================================================================
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn slab_class_size_bytes(cls SlabClassIdx) Int
     ensures 16 <= result && result <= 2048 && result % 8 == 0
@@ -85,6 +87,7 @@ pub pure fn slab_class_size_bytes(cls SlabClassIdx) Int
     }
 }
 
+@mem.no_heap
 @verify.checkfree
 pure fn slab_class_for_bytes_raw(bytes Int) Int
     requires 0 <= bytes
@@ -143,6 +146,7 @@ pub pure fn slab_class_for_bytes(bytes Int) Option[SlabClassIdx]
     if raw < 0 { None } else { Some(SlabClassIdx.from(raw)) }
 }
 
+@mem.no_heap
 @verify.checkfree
 pub pure fn slab_blocks_per_page(block_size Int) Int
     requires 16 <= block_size && block_size <= 2048
@@ -152,6 +156,7 @@ pub pure fn slab_blocks_per_page(block_size Int) Int
     (SLAB_PAGE_BYTES - SLAB_PAGE_HDR_BYTES) / block_size
 }
 
+@mem.no_heap
 @verify.checkfree
 pure fn slab_page_hash(page_base VirtAddr) Int
     ensures 0 <= result && result < DIR_SLOTS_COUNT
@@ -166,32 +171,40 @@ pure fn slab_page_hash(page_base VirtAddr) Int
 // 2. Spinlock & Wait-Free 64 KiB Slab Page Ownership Directory
 // =========================================================================
 
+@mem.no_heap
 fn zc_spin_acquire(lock_ptr MutPtr[Int]) {
     while unsafe { atomic_xchg_raw(lock_ptr, 1, 1) } != 0 {}
 }
 
+@mem.no_heap
 fn zc_spin_release(lock_ptr MutPtr[Int]) {
     unsafe { discard atomic_store_raw(lock_ptr, 0, 2) }
 }
 
+@mem.no_heap
 fn slab_dir_load() VirtAddr {
     let raw = unsafe { atomic_load_raw(static_addr(g_zc_slab_dir), 1) }
     VirtAddr.from(raw.wrapping_as(USize))
 }
 
+@mem.no_heap
 fn slab_dir_register(page_base VirtAddr) Bool {
     if page_base.is_null() {
         return false
     }
+    // Pre-allocate the 4096-slot directory outside the spinlock (A-08 zero alloc under spinlock).
+    var pre_dir = null_virt_addr()
+    if slab_dir_load().is_null() {
+        pre_dir = VirtAddr.from_mut_cvoid(pal_heap_calloc(DIR_SLOTS_COUNT.wrapping_as(USize), 8usize))
+    }
     let lock_p = unsafe { static_addr(g_zc_slab_dir_lock) }
     zc_spin_acquire(lock_p)
     var dir = slab_dir_load()
-    if dir.is_null() {
-        let fresh = pal_heap_calloc(DIR_SLOTS_COUNT.wrapping_as(USize), 8usize)
-        dir = VirtAddr.from_mut_cvoid(fresh)
-        if !dir.is_null() {
-            unsafe { discard atomic_store_raw(static_addr(g_zc_slab_dir), dir.raw().wrapping_as(Int), 2) }
-        }
+    var unused_dir = pre_dir
+    if dir.is_null() && !pre_dir.is_null() {
+        dir = pre_dir
+        unused_dir = null_virt_addr()
+        unsafe { discard atomic_store_raw(static_addr(g_zc_slab_dir), dir.raw().wrapping_as(Int), 2) }
     }
     var inserted = false
     if !dir.is_null() {
@@ -213,9 +226,13 @@ fn slab_dir_register(page_base VirtAddr) Bool {
         }
     }
     zc_spin_release(lock_p)
+    if !unused_dir.is_null() {
+        pal_heap_free(unused_dir.as_mut_cvoid())
+    }
     inserted
 }
 
+@mem.no_heap
 fn slab_dir_unregister(page_base VirtAddr) {
     let dir = slab_dir_load()
     if dir.is_null() || page_base.is_null() {
@@ -246,6 +263,7 @@ fn slab_dir_unregister(page_base VirtAddr) {
 }
 
 /// Wait-free 100% UB-free check whether `ptr` resides inside a live 64 KiB L1 slab page.
+@mem.no_heap
 fn slab_dir_contains_addr(ptr VirtAddr) Bool {
     if ptr.is_null() {
         return false
@@ -283,6 +301,7 @@ fn slab_dir_contains_addr(ptr VirtAddr) Bool {
 // 3. Global Abandoned-Page List & Safe Worker-Exit Reclamation (`taut_slab.h`)
 // =========================================================================
 
+@mem.no_heap
 fn ab_list_push_locked(page VirtAddr) {
     let head_p = unsafe { static_addr(g_zc_ab_head) }
     let tail_p = unsafe { static_addr(g_zc_ab_tail) }
@@ -302,6 +321,7 @@ fn ab_list_push_locked(page VirtAddr) {
     }
 }
 
+@mem.no_heap
 fn ab_list_remove_locked(page VirtAddr) {
     let head_p = unsafe { static_addr(g_zc_ab_head) }
     let tail_p = unsafe { static_addr(g_zc_ab_tail) }
@@ -324,28 +344,33 @@ fn ab_list_remove_locked(page VirtAddr) {
     unsafe { discard atomic_fetch_sub_raw(static_addr(g_zc_ab_count), 1, 3) }
 }
 
+@mem.no_heap
 fn slab_page_release_os_page(page VirtAddr) {
     slab_dir_unregister(page)
     pal_vm_free_page_64k(page.as_mut_cvoid())
     unsafe { discard atomic_fetch_sub_raw(static_addr(g_zc_slab_os_pages), 1, 3) }
 }
 
+@mem.no_heap
 fn slab_page_size_class(page VirtAddr) Int {
     let meta = page.add_offset(TautSlabPageHdr.type.offset_of(block_count)).read_u32()
     let raw = ((meta >> 16u32) & 0xFFu32).as(Int)
     if raw < 0 || raw >= SLAB_NUM_CLASSES { -1 } else { raw }
 }
 
+@mem.no_heap
 fn slab_cache_empty_count(cache VirtAddr) Int {
     cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end)).read_i64()
 }
 
+@mem.no_heap
 fn slab_cache_empty_add(cache VirtAddr, delta Int) {
     let p = cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end))
     let next = p.read_i64().wrapping_add(delta)
     p.write_i64(if next < 0 { 0 } else { next })
 }
 
+@mem.no_heap
 fn slab_page_unlink(cache VirtAddr, cls_raw Int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
@@ -368,6 +393,7 @@ fn slab_page_unlink(cache VirtAddr, cls_raw Int, page VirtAddr)
     page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(0)
 }
 
+@mem.no_heap
 fn slab_page_move_to_head(cache VirtAddr, cls_raw Int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
@@ -386,6 +412,7 @@ fn slab_page_move_to_head(cache VirtAddr, cls_raw Int, page VirtAddr)
     slot_addr.write_i64(page.raw().wrapping_as(Int))
 }
 
+@mem.no_heap
 fn slab_page_unmark_empty(cache VirtAddr, page VirtAddr) {
     let flag_addr = page.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0))
     if flag_addr.read_i64() != 0 {
@@ -394,6 +421,7 @@ fn slab_page_unmark_empty(cache VirtAddr, page VirtAddr) {
     }
 }
 
+@mem.no_heap
 fn slab_page_detach_and_release(cache VirtAddr, cls_raw Int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
@@ -409,6 +437,7 @@ fn slab_page_detach_and_release(cache VirtAddr, cls_raw Int, page VirtAddr)
     slab_page_release_os_page(page)
 }
 
+@mem.no_heap
 fn slab_page_evict_one_empty(cache VirtAddr, skip_cls Int) Bool {
     var c = 0
     while c < SLAB_NUM_CLASSES
@@ -434,6 +463,7 @@ fn slab_page_evict_one_empty(cache VirtAddr, skip_cls Int) Bool {
 /// Keeps at most `SLAB_HOT_RESERVE_PER_CLASS` (`1`) empty hot slab per size class and
 /// `SLAB_HOT_RESERVE_PER_THREAD` (`4`) total per live thread; excess empty slabs are
 /// immediately unlinked and unmapped back to the OS (`munmap` / `VirtualFree`).
+@mem.no_heap
 fn slab_page_maybe_reclaim_empty(cache VirtAddr, page VirtAddr) {
     if cache.is_null() || page.is_null() {
         return
@@ -463,6 +493,7 @@ fn slab_page_maybe_reclaim_empty(cache VirtAddr, page VirtAddr) {
 
 /// Explicitly drains remote frees and unmaps EVERY 100% empty 64 KiB slab owned by `cache`
 /// (including the hot reserve), returning the number of OS pages released (`taut_zc_slab_trim`).
+@mem.no_heap
 fn slab_trim_cache(cache VirtAddr) Int {
     if cache.is_null() {
         return 0
@@ -494,6 +525,7 @@ fn slab_trim_cache(cache VirtAddr) Int {
     reclaimed
 }
 
+@mem.no_heap
 fn slab_page_splice_remote(page VirtAddr, raw_list UInt64) UInt32 {
     let head_u = raw_list & TF_PTR_MASK
     var cur = VirtAddr.from(head_u.wrapping_as(USize))
@@ -517,6 +549,7 @@ fn slab_page_splice_remote(page VirtAddr, raw_list UInt64) UInt32 {
     count
 }
 
+@mem.no_heap
 fn slab_page_drain_remote(page VirtAddr) {
     let tf_p = page.add_offset(TautSlabPageHdr.type.offset_of(thread_free)).as_mut_i64()
     let cur_tf = unsafe { atomic_load_raw(tf_p, 0) }.wrapping_as(UInt64)
@@ -531,6 +564,7 @@ fn slab_page_drain_remote(page VirtAddr) {
 /// Empty pages (`local_used == 0`) are immediately unregistered and returned to the OS (`munmap`/`VirtualFree`);
 /// pages with live cross-thread objects are marked `TF_ABANDONED_BIT` + `owner_tid = 0` and reclaimed
 /// atomically when their final remote free decrements `local_used` to `0`.
+@mem.no_heap
 fn slab_abandon_cache_pages(cache VirtAddr) {
     if cache.is_null() {
         return
@@ -581,6 +615,7 @@ fn slab_abandon_cache_pages(cache VirtAddr) {
 // 4. L1 Per-Thread Allocation & Lock-Free / Abandoned-Aware Free
 // =========================================================================
 
+@mem.no_heap
 fn slab_page_take_block(cache VirtAddr, page VirtAddr) VirtAddr {
     let lf_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_free))
     let blk = VirtAddr.from(lf_addr.read_i64().wrapping_as(USize))
@@ -612,6 +647,7 @@ fn slab_page_take_block(cache VirtAddr, page VirtAddr) VirtAddr {
     null_virt_addr()
 }
 
+@mem.no_heap
 fn slab_alloc_small(cache VirtAddr, bytes Int) VirtAddr {
     if bytes < 0 {
         return null_virt_addr()
@@ -701,6 +737,7 @@ fn slab_alloc_small(cache VirtAddr, bytes Int) VirtAddr {
     slab_page_take_block(cache, page)
 }
 
+@mem.no_heap
 fn slab_free_ptr(cache VirtAddr, ptr VirtAddr) {
     if ptr.is_null() {
         return

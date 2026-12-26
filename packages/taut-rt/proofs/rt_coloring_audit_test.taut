@@ -1,0 +1,105 @@
+// packages/taut-rt/proofs/rt_coloring_audit_test.taut
+// Permanent A-09 Two-Sided 5-Color Effect-Coloring & Universal Transitive CFG Lock-Held Non-Reentrancy Gate
+//
+// Runs:
+//   1. All 17 mutated negative controls + positive control (`run_rt_coloring_self_test`).
+//   2. When `TAUT_RT_KIR_DIR` is set (by `scripts/gen_rt_pal.py --check` or manually), audits LIVE compiled
+//      `-O0` and `-O2` Kova KIR for all 5 `packages/taut-rt/` compilation units (`core`, `sync`, `alloc`,
+//      `sync_native`, `zero_c`) — 165 roots x 2 opt levels + EVERY lock-acquiring function!
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.testing
+
+@test
+fn test_rt_coloring_negative_and_positive_controls() {
+    let passed = match run_rt_coloring_self_test() {
+        Ok(n) => n
+        Err(msg) => {
+            testing.assert_true(false, msg)
+            0
+        }
+    }
+    testing.assert_eq_int(passed, 19, "all 19 A-09 coloring & CFG negative/positive controls must pass")
+}
+
+fn read_kir_or_fail(path Text) Text {
+    match fs.OsFs.read(path) {
+        Ok(txt) => txt
+        Err(err) => {
+            testing.assert_true(false, f"failed to read live KIR `{path}`: {err.message()}")
+            ""
+        }
+    }
+}
+
+fn audit_opt_level(kir_dir Text, opt_tag Text, suffix Text) RtColorSummary {
+    let core_kir = read_kir_or_fail(f"{kir_dir}/core_{suffix}.kir")
+    let sync_kir = read_kir_or_fail(f"{kir_dir}/sync_{suffix}.kir")
+    let alloc_kir = read_kir_or_fail(f"{kir_dir}/alloc_{suffix}.kir")
+    let sync_native_kir = read_kir_or_fail(f"{kir_dir}/sync_native_{suffix}.kir")
+    let zero_c_kir = read_kir_or_fail(f"{kir_dir}/zero_c_{suffix}.kir")
+
+    let s_core = match audit_rt_core_5color(core_kir, opt_tag) {
+        Ok(s) => s
+        Err(msg) => {
+            testing.assert_true(false, msg)
+            RtColorSummary.empty()
+        }
+    }
+    let s_sync = match audit_rt_sync_5color(sync_kir, opt_tag) {
+        Ok(s) => s
+        Err(msg) => {
+            testing.assert_true(false, msg)
+            RtColorSummary.empty()
+        }
+    }
+    let s_alloc = match audit_rt_alloc_5color(alloc_kir, opt_tag) {
+        Ok(s) => s
+        Err(msg) => {
+            testing.assert_true(false, msg)
+            RtColorSummary.empty()
+        }
+    }
+    let s_sn = match audit_rt_sync_native_5color(sync_native_kir, opt_tag) {
+        Ok(s) => s
+        Err(msg) => {
+            testing.assert_true(false, msg)
+            RtColorSummary.empty()
+        }
+    }
+    let s_zc = match audit_rt_zero_c_5color(zero_c_kir, opt_tag) {
+        Ok(s) => s
+        Err(msg) => {
+            testing.assert_true(false, msg)
+            RtColorSummary.empty()
+        }
+    }
+
+    let total = s_core.merge(s_sync).merge(s_alloc).merge(s_sn).merge(s_zc)
+    io.println(
+        f"  A-09 [{opt_tag}] PASS: roots={total.total_roots} "
+        ++ f"(C0={total.color0}, C1={total.color1}, C2={total.color2}, C3={total.color3}, C4={total.color4}) | "
+        ++ f"lock_fns={total.total_lock_fns} (spin={total.spin_lock_fns}, mutex={total.mutex_lock_fns})"
+    )
+    total
+}
+
+@test
+fn test_rt_coloring_live_kir_if_provided() {
+    let kir_dir = env.Env.get("TAUT_RT_KIR_DIR") ?? ""
+    if kir_dir.is_empty() { return }
+
+    let o0 = audit_opt_level(kir_dir, "O0", "o0")
+    testing.assert_true(o0.total_roots >= 160, "O0 must audit >= 160 runtime roots")
+    testing.assert_true(o0.total_lock_fns >= 70, "O0 must audit >= 70 lock-acquiring runtime functions")
+    testing.assert_true(o0.spin_lock_fns >= 10, "O0 must audit >= 10 spinlock-acquiring runtime functions")
+
+    let o0_only = env.Env.get("TAUT_RT_KIR_O0_ONLY") ?? ""
+    if o0_only == "1" { return }
+
+    let o2 = audit_opt_level(kir_dir, "O2", "o2")
+    testing.assert_eq_int(o2.total_roots, o0.total_roots, "O2 must audit identical root count as O0")
+    testing.assert_true(o2.total_lock_fns >= 65, "O2 must audit >= 65 lock-acquiring runtime functions")
+}

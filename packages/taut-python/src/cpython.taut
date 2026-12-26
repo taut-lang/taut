@@ -20,6 +20,14 @@ pub const PY_ERR_VALUE   Int = 1
 pub const PY_ERR_TYPE    Int = 2
 pub const PY_ERR_RUNTIME Int = 3
 
+/// Zero-cost nominal handle for a live CPython PEP 3118 `Py_buffer` view (`0usize` = null).
+@derive(Eq)
+pub type PyBufViewHandle = USize
+
+/// Zero-cost nominal handle for an in-construction CPython `PyMethodDef` table (`0usize` = null).
+@derive(Eq)
+pub type PyMethodTableHandle = USize
+
 @ffi.c_src("cpython_abi.c")
 extern "C" {
     fn tpy_init(init_interpreter Int) Int
@@ -60,24 +68,24 @@ extern "C" {
     fn tpy_buf_acquire(
         obj Ptr[UInt8],
         writable Int,
-        out_data_addr MutPtr[Int],
+        out_data_ptr MutPtr[MutPtr[CVoid]],
         out_byte_len MutPtr[Int],
         out_itemsize MutPtr[Int],
         out_readonly MutPtr[Int]
-    ) Int
-    fn tpy_buf_release(view_handle Int)
-    fn tpy_method_table_new(cap Int) Int
+    ) PyBufViewHandle
+    fn tpy_buf_release(view_handle PyBufViewHandle)
+    fn tpy_method_table_new(cap Int) PyMethodTableHandle
     fn tpy_method_table_add(
-        table_handle Int,
+        table_handle PyMethodTableHandle,
         name Ptr[UInt8],
-        fn_addr Int,
+        fn_ptr Ptr[CVoid],
         flags Int,
         doc Ptr[UInt8]
     ) Int
     fn tpy_module_create_from_table(
         mod_name Ptr[UInt8],
         mod_doc Ptr[UInt8],
-        table_handle Int
+        table_handle PyMethodTableHandle
     ) Ptr[UInt8]
 }
 

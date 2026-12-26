@@ -216,12 +216,15 @@ fn pal_os_mu_free(h PalMutexHandle) {
     }
 }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_mu_lock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_lock(h.raw()) } } }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_mu_trylock(h PalMutexHandle) Int {
     if !h.is_null() && unsafe { pthread_mutex_trylock(h.raw()) == 0i32 } { 1 } else { 0 }
 }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_mu_unlock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_unlock(h.raw()) } } }
 
 @target(os = "macos")
@@ -240,14 +243,18 @@ fn pal_os_cv_free(h PalCondHandle) {
     }
 }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_cv_signal(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_signal(h.raw()) } } }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_cv_broadcast(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_broadcast(h.raw()) } } }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_cv_wait(cv PalCondHandle, mu PalMutexHandle) {
     if !cv.is_null() && !mu.is_null() { unsafe { discard pthread_cond_wait(cv.raw(), mu.raw()) } }
 }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
     if cv.is_null() || mu.is_null() { return 1 }
     if ns < 0 {
@@ -266,6 +273,7 @@ fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
     if unsafe { pthread_cond_timedwait(cv.raw(), mu.raw(), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 60i32 } { 1 } else { 0 }
 }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     let t = if timeout_ms < 0 { 0 } else { timeout_ms }
     var ts = PalTimespec16 { sec = 0, nsec = 0 }
@@ -273,6 +281,7 @@ fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     ts.sec * 1000 + (ts.nsec + 999999) / 1000000 + t
 }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_cv_timedwait_dl_ms(cv PalCondHandle, mu PalMutexHandle, dl_ms Int) Int {
     if cv.is_null() || mu.is_null() { return 1 }
     var dl = PalTimespec16 { sec = dl_ms / 1000, nsec = (dl_ms % 1000) * 1000000 }
@@ -331,8 +340,10 @@ fn pal_os_thread_join(h PalThreadHandle) {
     pal_os_thread_release_slot()
 }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_yield() { unsafe { discard sched_yield() } }
 @target(os = "macos")
+@mem.no_heap
 fn pal_os_sleep_ms(ms Int) {
     if ms <= 0 { return }
     var ts = PalTimespec16 { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
@@ -370,7 +381,7 @@ fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[Int], cap Int, timeout_
 fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     let p = rt_text_cstr(prog)
     let argc = if !args_list.is_null() { rt_obj_len(args_list) } else { 0 }
-    rt_sys_exec_set_stderr_abi(0, 0)
+    rt_sys_exec_set_stderr_abi(PalAddr.from(0), 0)
     let argv = unsafe { malloc(((argc + 2) * 8).as!(USize)).as(Int) }
     if argv == 0 {
         rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
@@ -461,7 +472,7 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
             pi = pi + 1
         }
     }
-    rt_sys_exec_set_stderr_abi(eb, elen)
+    rt_sys_exec_set_stderr_abi(PalAddr.from(eb), elen)
     unsafe {
         discard close(out_r)
         discard close(err_r)
@@ -551,12 +562,15 @@ fn pal_os_mu_free(h PalMutexHandle) {
     }
 }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_mu_lock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_lock(h.raw()) } } }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_mu_trylock(h PalMutexHandle) Int {
     if !h.is_null() && unsafe { pthread_mutex_trylock(h.raw()) == 0i32 } { 1 } else { 0 }
 }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_mu_unlock(h PalMutexHandle) { if !h.is_null() { unsafe { discard pthread_mutex_unlock(h.raw()) } } }
 
 @target(os = "linux")
@@ -575,14 +589,18 @@ fn pal_os_cv_free(h PalCondHandle) {
     }
 }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_cv_signal(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_signal(h.raw()) } } }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_cv_broadcast(h PalCondHandle) { if !h.is_null() { unsafe { discard pthread_cond_broadcast(h.raw()) } } }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_cv_wait(cv PalCondHandle, mu PalMutexHandle) {
     if !cv.is_null() && !mu.is_null() { unsafe { discard pthread_cond_wait(cv.raw(), mu.raw()) } }
 }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
     if cv.is_null() || mu.is_null() { return 1 }
     if ns < 0 {
@@ -601,6 +619,7 @@ fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
     if unsafe { pthread_cond_timedwait(cv.raw(), mu.raw(), mut_ptr_of(dl).as(Ptr[PalTimespec16])) == 110i32 } { 1 } else { 0 }
 }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     let t = if timeout_ms < 0 { 0 } else { timeout_ms }
     var ts = PalTimespec16 { sec = 0, nsec = 0 }
@@ -608,6 +627,7 @@ fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     ts.sec * 1000 + (ts.nsec + 999999) / 1000000 + t
 }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_cv_timedwait_dl_ms(cv PalCondHandle, mu PalMutexHandle, dl_ms Int) Int {
     if cv.is_null() || mu.is_null() { return 1 }
     var dl = PalTimespec16 { sec = dl_ms / 1000, nsec = (dl_ms % 1000) * 1000000 }
@@ -666,8 +686,10 @@ fn pal_os_thread_join(h PalThreadHandle) {
     pal_os_thread_release_slot()
 }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_yield() { unsafe { discard sched_yield() } }
 @target(os = "linux")
+@mem.no_heap
 fn pal_os_sleep_ms(ms Int) {
     if ms <= 0 { return }
     var ts = PalTimespec16 { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
@@ -707,7 +729,7 @@ fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[Int], cap Int, timeout_
 fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     let p = rt_text_cstr(prog)
     let argc = if !args_list.is_null() { rt_obj_len(args_list) } else { 0 }
-    rt_sys_exec_set_stderr_abi(0, 0)
+    rt_sys_exec_set_stderr_abi(PalAddr.from(0), 0)
     let argv = unsafe { malloc(((argc + 2) * 8).as!(USize)).as(Int) }
     if argv == 0 {
         rt_sys_exec_set_exit_code_abi(PalStatus.Err.code())
@@ -797,7 +819,7 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
             pi = pi + 1
         }
     }
-    rt_sys_exec_set_stderr_abi(eb, elen)
+    rt_sys_exec_set_stderr_abi(PalAddr.from(eb), elen)
     discard pal_close_fd(out_r)
     discard pal_close_fd(err_r)
     var st Int32 = 0i32
@@ -908,12 +930,15 @@ fn pal_os_mu_alloc() PalMutexHandle {
 @target(os = "windows")
 fn pal_os_mu_free(h PalMutexHandle) { if !h.is_null() { unsafe { free(h.raw()) } } }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_mu_lock(h PalMutexHandle) { if !h.is_null() { unsafe { AcquireSRWLockExclusive(h.raw()) } } }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_mu_trylock(h PalMutexHandle) Int {
     if !h.is_null() && unsafe { TryAcquireSRWLockExclusive(h.raw()) != 0u8 } { 1 } else { 0 }
 }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_mu_unlock(h PalMutexHandle) { if !h.is_null() { unsafe { ReleaseSRWLockExclusive(h.raw()) } } }
 
 @target(os = "windows")
@@ -925,16 +950,20 @@ fn pal_os_cv_alloc() PalCondHandle {
 @target(os = "windows")
 fn pal_os_cv_free(h PalCondHandle) { if !h.is_null() { unsafe { free(h.raw()) } } }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_cv_signal(h PalCondHandle) { if !h.is_null() { unsafe { WakeConditionVariable(h.raw()) } } }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_cv_broadcast(h PalCondHandle) { if !h.is_null() { unsafe { WakeAllConditionVariable(h.raw()) } } }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_cv_wait(cv PalCondHandle, mu PalMutexHandle) {
     if !cv.is_null() && !mu.is_null() {
         unsafe { discard SleepConditionVariableSRW(cv.raw(), mu.raw(), 4294967295u32, 0u32) }
     }
 }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
     if cv.is_null() || mu.is_null() { return 1 }
     if ns < 0 {
@@ -947,11 +976,13 @@ fn pal_os_cv_timedwait_ns(cv PalCondHandle, mu PalMutexHandle, ns Int) Int {
     if unsafe { SleepConditionVariableSRW(cv.raw(), mu.raw(), ms.as(UInt32), 0u32) != 0i32 } { 0 } else { 1 }
 }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_deadline_now_plus_ms(timeout_ms Int) Int {
     let t = if timeout_ms < 0 { 0 } else { timeout_ms }
     unsafe { GetTickCount64().wrapping_as(Int) + t }
 }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_cv_timedwait_dl_ms(cv PalCondHandle, mu PalMutexHandle, dl_ms Int) Int {
     if cv.is_null() || mu.is_null() { return 1 }
     let now = unsafe { GetTickCount64().wrapping_as(Int) }
@@ -1017,8 +1048,10 @@ fn pal_os_thread_join(h PalThreadHandle) {
     pal_os_thread_release_slot()
 }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_yield() { unsafe { discard SwitchToThread() } }
 @target(os = "windows")
+@mem.no_heap
 fn pal_os_sleep_ms(ms Int) {
     if ms <= 0 { return }
     let clamped = if ms > 3600000 { 3600000 } else { ms }
@@ -1146,7 +1179,7 @@ fn win_cmd_append_arg(buf_p MutPtr[Int], len_p MutPtr[Int], cap_p MutPtr[Int], a
 fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     let p = rt_text_cstr(prog)
     let argc = if !args_list.is_null() { rt_obj_len(args_list) } else { 0 }
-    rt_sys_exec_set_stderr_abi(0, 0)
+    rt_sys_exec_set_stderr_abi(PalAddr.from(0), 0)
     var cmd Int = 0; var clen Int = 0; var ccap Int = 0
     win_cmd_append_arg(mut_ptr_of(cmd), mut_ptr_of(clen), mut_ptr_of(ccap), p, 1)
     var ai = 0
@@ -1255,7 +1288,7 @@ fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
     let olen = unsafe { ptr_read((octx + 16).as(Ptr[Int])) }
     let eb = unsafe { ptr_read((ectx + 8).as(Ptr[Int])) }
     let elen = unsafe { ptr_read((ectx + 16).as(Ptr[Int])) }
-    rt_sys_exec_set_stderr_abi(eb, elen)
+    rt_sys_exec_set_stderr_abi(PalAddr.from(eb), elen)
     unsafe {
         free(octx.as(MutPtr[CVoid]))
         free(ectx.as(MutPtr[CVoid]))
@@ -1276,12 +1309,15 @@ pub fn rt_os_mu_alloc() Int { pal_os_mu_alloc().to_raw() }
 @ffi.export("taut_os_mu_free")
 pub fn rt_os_mu_free(h Int) { pal_os_mu_free(PalMutexHandle.from_raw(h)) }
 
+@mem.no_heap
 @ffi.export("taut_os_mu_lock")
 pub fn rt_os_mu_lock(h Int) { pal_os_mu_lock(PalMutexHandle.from_raw(h)) }
 
+@mem.no_heap
 @ffi.export("taut_os_mu_trylock")
 pub fn rt_os_mu_trylock(h Int) Int { pal_os_mu_trylock(PalMutexHandle.from_raw(h)) }
 
+@mem.no_heap
 @ffi.export("taut_os_mu_unlock")
 pub fn rt_os_mu_unlock(h Int) { pal_os_mu_unlock(PalMutexHandle.from_raw(h)) }
 
@@ -1291,44 +1327,52 @@ pub fn rt_os_cv_alloc() Int { pal_os_cv_alloc().to_raw() }
 @ffi.export("taut_os_cv_free")
 pub fn rt_os_cv_free(h Int) { pal_os_cv_free(PalCondHandle.from_raw(h)) }
 
+@mem.no_heap
 @ffi.export("taut_os_cv_signal")
 pub fn rt_os_cv_signal(h Int) { pal_os_cv_signal(PalCondHandle.from_raw(h)) }
 
+@mem.no_heap
 @ffi.export("taut_os_cv_broadcast")
 pub fn rt_os_cv_broadcast(h Int) { pal_os_cv_broadcast(PalCondHandle.from_raw(h)) }
 
+@mem.no_heap
 @ffi.export("taut_os_cv_wait")
 pub fn rt_os_cv_wait(cv Int, mu Int) { pal_os_cv_wait(PalCondHandle.from_raw(cv), PalMutexHandle.from_raw(mu)) }
 
+@mem.no_heap
 @ffi.export("taut_os_cv_timedwait_ns")
 pub fn rt_os_cv_timedwait_ns(cv Int, mu Int, ns Int) Int {
     pal_os_cv_timedwait_ns(PalCondHandle.from_raw(cv), PalMutexHandle.from_raw(mu), ns)
 }
 
+@mem.no_heap
 @ffi.export("taut_os_deadline_now_plus_ms")
 pub fn rt_os_deadline_now_plus_ms(timeout_ms Int) Int { pal_os_deadline_now_plus_ms(timeout_ms) }
 
+@mem.no_heap
 @ffi.export("taut_os_cv_timedwait_dl_ms")
 pub fn rt_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
     pal_os_cv_timedwait_dl_ms(PalCondHandle.from_raw(cv), PalMutexHandle.from_raw(mu), dl_ms)
 }
 
 @ffi.export("taut_os_spawn_detached_abi")
-pub fn rt_os_spawn_detached_abi(fn_ptr Int, arg Int) Int {
-    pal_os_spawn_detached(PalThreadFnPtr.from_raw(fn_ptr), arg)
+pub fn rt_os_spawn_detached_abi(fn_ptr PalAddr, arg Int) Int {
+    pal_os_spawn_detached(PalThreadFnPtr.from_raw(fn_ptr.raw()), arg)
 }
 
 @ffi.export("taut_os_thread_spawn_joinable_abi")
-pub fn rt_os_thread_spawn_joinable_abi(fn_ptr Int, arg Int) Int {
-    pal_os_thread_spawn_joinable(PalThreadFnPtr.from_raw(fn_ptr), arg).to_raw()
+pub fn rt_os_thread_spawn_joinable_abi(fn_ptr PalAddr, arg Int) Int {
+    pal_os_thread_spawn_joinable(PalThreadFnPtr.from_raw(fn_ptr.raw()), arg).to_raw()
 }
 
 @ffi.export("taut_os_thread_join_abi")
 pub fn rt_os_thread_join_abi(h Int) { pal_os_thread_join(PalThreadHandle.from_raw(h)) }
 
+@mem.no_heap
 @ffi.export("taut_os_yield_abi")
 pub fn rt_os_yield_abi() { pal_os_yield() }
 
+@mem.no_heap
 @ffi.export("taut_os_sleep_ms_abi")
 pub fn rt_os_sleep_ms_abi(ms Int) { pal_os_sleep_ms(ms) }
 
@@ -1336,8 +1380,8 @@ pub fn rt_os_sleep_ms_abi(ms Int) { pal_os_sleep_ms(ms) }
 pub fn rt_thread_hw_concurrency() Int { pal_thread_hw_concurrency() }
 
 @ffi.export("taut_reactor_wait_raw_abi")
-pub fn rt_reactor_wait_raw_abi(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
-    pal_reactor_wait_raw(PalReactorId.from(rfd), out_ptr.as(MutPtr[Int]), cap, timeout_ms)
+pub fn rt_reactor_wait_raw_abi(rfd Int, out_ptr PalAddr, cap Int, timeout_ms Int) Int {
+    pal_reactor_wait_raw(PalReactorId.from(rfd), out_ptr.raw().as(MutPtr[Int]), cap, timeout_ms)
 }
 
 @ffi.export("taut_sys_exec_args")

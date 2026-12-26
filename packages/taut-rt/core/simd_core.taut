@@ -619,7 +619,7 @@ pub fn rt_simd_u8x16_lane(vec Int, idx Int) Int {
 @mem.no_heap
 @ffi.export("taut_simd_u8x16_set_lane")
 pub fn rt_simd_u8x16_set_lane(vec Int, idx Int, val Int) Int {
-    let uniq = rt_rc_ensure_unique(vec)
+    let uniq = rt_rc_ensure_unique(ObjPtr.from(vec))
     if uniq != 0 && idx >= 0 && idx < 16 {
         unsafe { ptr_write((uniq + OFF_FIELDS + idx).as(MutPtr[UInt8]), (val & 255).as(UInt8)) }
     }

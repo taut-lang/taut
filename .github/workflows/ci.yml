@@ -611,6 +611,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         uses: ./.github/actions/setup-stage0
+      - name: Setup Prebuilt Kova Backend (scoped to RT-PAL A-09 KIR audit)
+        id: kova
+        uses: ./.github/actions/setup-kova
+        with:
+          export-env: 'false'
       - name: Install Z3, cvc5 & LLVM/Clang (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -650,7 +655,7 @@ jobs:
           python3 scripts/audit_alethe_coverage.py
           python3 scripts/audit_rt_sanitizers.py
           python3 scripts/audit_rt_core_bootstrap.py
-          python3 scripts/audit_rt_pal.py
+          KOVA_BIN="${{ steps.kova.outputs.kova-bin }}" KOVA_LIBKOVA="${{ steps.kova.outputs.libkova-path }}" TAUT_LIBKOVA="${{ steps.kova.outputs.libkova-path }}" python3 scripts/audit_rt_pal.py
           python3 scripts/audit_lean4_soundness.py
       - name: Run live taut-lean proof verification & dual-oracle SMT soundness gate (M5.3d/M5.3e)
         shell: bash
@@ -1552,6 +1557,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         uses: ./.github/actions/setup-stage0
+      - name: Setup Prebuilt Kova Backend (scoped to RT-PAL A-09 KIR audit)
+        id: kova
+        uses: ./.github/actions/setup-kova
+        with:
+          export-env: 'false'
       - name: Install Z3, cvc5 & LLVM/Clang (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -1568,7 +1578,7 @@ jobs:
           python3 scripts/audit_alethe_coverage.py
           python3 scripts/audit_rt_sanitizers.py
           python3 scripts/audit_rt_core_bootstrap.py
-          python3 scripts/audit_rt_pal.py
+          KOVA_BIN="${{ steps.kova.outputs.kova-bin }}" KOVA_LIBKOVA="${{ steps.kova.outputs.libkova-path }}" TAUT_LIBKOVA="${{ steps.kova.outputs.libkova-path }}" python3 scripts/audit_rt_pal.py
           python3 scripts/audit_lean4_soundness.py
           python3 scripts/fuzz_verify_soundness.py --seed "${DAY_SEED}" --cases 300 --check-aot
           python3 scripts/fuzz_deep_compiler_5way.py --seed "${DAY_SEED}" --cases 80

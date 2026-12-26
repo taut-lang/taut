@@ -280,8 +280,7 @@ fn sched_try_pop_any(sched_p SyncRawPtr, my_idx Int) SyncRawPtr {
     if ok != 0 { SyncRawPtr.from_raw(from_global) } else { SyncRawPtr.null() }
 }
 
-fn sched_worker_loop(arg_ptr Int) Int {
-    let ap = SyncRawPtr.from_raw(arg_ptr)
+fn sched_worker_loop(ap SyncRawPtr) Int {
     if ap.is_null() { return 0 }
     let sched_p = SyncRawPtr.from_raw(sync_rd64(ap))
     let my_idx = sync_rd64(ap.add(8))

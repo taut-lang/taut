@@ -92,10 +92,10 @@ impl PyArgs {
 
 /// Declarative descriptor for one exported Python method inside a `PyModuleBuilder`.
 pub record PyMethodEntry {
-    name    Text
-    fn_addr Int
-    flags   Int
-    doc     Text
+    name   Text
+    fn_ptr Ptr[CVoid]
+    flags  Int
+    doc    Text
     // METH_VARARGS (1) | METH_NOARGS (4) | METH_O (8)
     where flags == 1 || flags == 4 || flags == 8
 }
@@ -130,7 +130,7 @@ impl PyModuleBuilder {
         var next = self.methods
         next.push(PyMethodEntry {
                 name,
-                fn_addr = fn_ptr.as(Int),
+                fn_ptr,
                 flags,
                 doc,
         })
@@ -173,7 +173,7 @@ impl PyModuleBuilder {
         let n = len(self.methods)
         let cap = if n > 4 { n } else { 4 }
         let tbl = unsafe { tpy_method_table_new(cap) }
-        if tbl == 0 {
+        if tbl.raw() == 0usize {
             return Python.raise_runtime_error("failed to allocate CPython PyMethodDef table")
         }
         var i = 0
@@ -183,11 +183,11 @@ impl PyModuleBuilder {
             let m = self.methods[i]
             let mname = m.name
             let mdoc = m.doc
-            let faddr = m.fn_addr
+            let fp = m.fn_ptr
             let mflags = m.flags
             let added = ffi.with_text_cstr(mname, |np Ptr[UInt8], _n1 Int| {
                     ffi.with_text_cstr(mdoc, |dp Ptr[UInt8], _n2 Int| {
-                            unsafe { tpy_method_table_add(tbl, np, faddr, mflags, dp) }
+                            unsafe { tpy_method_table_add(tbl, np, fp, mflags, dp) }
                     })
             })
             if added == 0 {

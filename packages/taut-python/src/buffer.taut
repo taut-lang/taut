@@ -8,8 +8,8 @@ import std.sync
 /// Zero-copy RAII view into a Python buffer object (`PyObject_GetBuffer` / `PyBuffer_Release`).
 /// Automatically releases the CPython buffer lock on scope exit via `ops.Drop` (idempotent via `AtomicInt`).
 pub record PyBufferView {
-    view_handle Int
-    data_addr   Int
+    view_handle PyBufViewHandle
+    data_ptr    MutPtr[CVoid]
     byte_len    Int
     itemsize    Int
     readonly    Bool
@@ -23,7 +23,7 @@ impl PyBufferView {
         if py_obj.is_null() {
             return Err("cannot acquire PyBufferView from null PyObject")
         }
-        var data_addr = 0
+        var data_ptr = 0.as(MutPtr[CVoid])
         var byte_len = 0
         var itemsize = 1
         var ro_flag = 1
@@ -32,13 +32,13 @@ impl PyBufferView {
             tpy_buf_acquire(
                 py_obj,
                 w_flag,
-                MutPtr.of(data_addr),
+                MutPtr.of(data_ptr),
                 MutPtr.of(byte_len),
                 MutPtr.of(itemsize),
                 MutPtr.of(ro_flag)
             )
         }
-        if vh == 0 {
+        if vh.raw() == 0usize {
             if writable {
                 return Err("object does not expose a writable CPython buffer")
             }
@@ -48,7 +48,7 @@ impl PyBufferView {
         let safe_item = if itemsize >= 1 { itemsize } else { 1 }
         Ok(PyBufferView {
                 view_handle = vh,
-                data_addr,
+                data_ptr,
                 byte_len = safe_len,
                 itemsize = safe_item,
                 readonly = ro_flag != 0,
@@ -62,7 +62,7 @@ impl PyBufferView {
     }
 
     pub fn is_valid(self) Bool {
-        self.view_handle != 0 && self.alive.load(sync.ORDER_ACQUIRE) != 0
+        self.view_handle.raw() != 0usize && self.alive.load(sync.ORDER_ACQUIRE) != 0
     }
 
     pub pure fn is_readonly(self) Bool
@@ -103,7 +103,7 @@ impl PyBufferView {
 
     /// Direct zero-copy raw read pointer to `UInt8` buffer bytes.
     pub pure fn as_u8_ptr(self) Ptr[UInt8] {
-        self.data_addr.as(Ptr[UInt8])
+        self.data_ptr.as(Ptr[UInt8])
     }
 
     /// Direct zero-copy raw mutable pointer to `UInt8` buffer bytes (fails closed if readonly).
@@ -111,12 +111,12 @@ impl PyBufferView {
         if self.readonly {
             return Err("cannot obtain MutPtr from readonly PyBufferView")
         }
-        Ok(self.data_addr.as(MutPtr[UInt8]))
+        Ok(self.data_ptr.as(MutPtr[UInt8]))
     }
 
     /// Direct zero-copy raw read pointer to contiguous `Int64` elements.
     pub pure fn as_i64_ptr(self) Ptr[Int64] {
-        self.data_addr.as(Ptr[Int64])
+        self.data_ptr.as(Ptr[Int64])
     }
 
     /// Direct zero-copy raw mutable pointer to contiguous `Int64` elements.
@@ -124,12 +124,12 @@ impl PyBufferView {
         if self.readonly {
             return Err("cannot obtain MutPtr[Int64] from readonly PyBufferView")
         }
-        Ok(self.data_addr.as(MutPtr[Int64]))
+        Ok(self.data_ptr.as(MutPtr[Int64]))
     }
 
     /// Direct zero-copy raw read pointer to contiguous `Float64` elements.
     pub pure fn as_f64_ptr(self) Ptr[Float64] {
-        self.data_addr.as(Ptr[Float64])
+        self.data_ptr.as(Ptr[Float64])
     }
 
     /// Direct zero-copy raw mutable pointer to contiguous `Float64` elements.
@@ -137,14 +137,14 @@ impl PyBufferView {
         if self.readonly {
             return Err("cannot obtain MutPtr[Float64] from readonly PyBufferView")
         }
-        Ok(self.data_addr.as(MutPtr[Float64]))
+        Ok(self.data_ptr.as(MutPtr[Float64]))
     }
 
     /// Bounds-verified zero-copy `UInt8` read at byte index `idx`.
     pub fn get_u8(self, idx Int) UInt8
         requires 0 <= idx && idx < self.byte_len
     {
-        let p = self.data_addr.as(Ptr[UInt8])
+        let p = self.data_ptr.as(Ptr[UInt8])
         unsafe { p.add(idx).read() }
     }
 
@@ -153,7 +153,7 @@ impl PyBufferView {
         requires !self.readonly
         requires 0 <= idx && idx < self.byte_len
     {
-        let p = self.data_addr.as(MutPtr[UInt8])
+        let p = self.data_ptr.as(MutPtr[UInt8])
         unsafe { p.add(idx).write(val) }
     }
 
@@ -161,7 +161,7 @@ impl PyBufferView {
     pub fn get_i64(self, idx Int) Int64
         requires 0 <= idx && idx < self.byte_len / 8
     {
-        let p = self.data_addr.as(Ptr[Int64])
+        let p = self.data_ptr.as(Ptr[Int64])
         unsafe { p.add(idx).read() }
     }
 
@@ -170,7 +170,7 @@ impl PyBufferView {
         requires !self.readonly
         requires 0 <= idx && idx < self.byte_len / 8
     {
-        let p = self.data_addr.as(MutPtr[Int64])
+        let p = self.data_ptr.as(MutPtr[Int64])
         unsafe { p.add(idx).write(val) }
     }
 
@@ -178,7 +178,7 @@ impl PyBufferView {
     pub fn get_f64(self, idx Int) Float64
         requires 0 <= idx && idx < self.byte_len / 8
     {
-        let p = self.data_addr.as(Ptr[Float64])
+        let p = self.data_ptr.as(Ptr[Float64])
         unsafe { p.add(idx).read() }
     }
 
@@ -187,13 +187,13 @@ impl PyBufferView {
         requires !self.readonly
         requires 0 <= idx && idx < self.byte_len / 8
     {
-        let p = self.data_addr.as(MutPtr[Float64])
+        let p = self.data_ptr.as(MutPtr[Float64])
         unsafe { p.add(idx).write(val) }
     }
 
     /// Explicitly releases the underlying CPython `Py_buffer` early (idempotent).
     pub fn release(self) {
-        if self.view_handle != 0 && self.alive.swap(0, sync.ORDER_ACQ_REL) != 0 {
+        if self.view_handle.raw() != 0usize && self.alive.swap(0, sync.ORDER_ACQ_REL) != 0 {
             unsafe { tpy_buf_release(self.view_handle) }
         }
     }
@@ -201,7 +201,7 @@ impl PyBufferView {
 
 impl ops.Drop for PyBufferView {
     fn drop(inout self) {
-        if self.view_handle != 0 && self.alive.swap(0, sync.ORDER_ACQ_REL) != 0 {
+        if self.view_handle.raw() != 0usize && self.alive.swap(0, sync.ORDER_ACQ_REL) != 0 {
             unsafe { tpy_buf_release(self.view_handle) }
         }
     }

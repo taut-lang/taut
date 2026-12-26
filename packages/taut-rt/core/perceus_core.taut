@@ -29,7 +29,7 @@ extern "C" fn taut_alloc_aligned64_abi(n USize) RawAddr
 @static_global var g_drops_head Int = 0
 @static_global var g_drops_bloom Int = 0
 @static_global var g_trace_cow_thr Int = -1
-@static_global var g_immortal_roots_ptr Int = 0
+@static_global var g_immortal_roots_ptr USize = 0usize
 @static_global var g_immortal_roots_len Int = 0
 @static_global var g_immortal_roots_cap Int = 0
 @static_global var g_immortal_count Int = 0
@@ -129,7 +129,7 @@ pub fn rt_rc_alloc(tag Int, len Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_rc_alloc_overflow")
-pub fn rt_rc_alloc_overflow(tag Int, len Int, bitmap_ptr Int) Int {
+pub fn rt_rc_alloc_overflow(tag Int, len Int, bitmap_ptr RawAddr) Int {
     let lu = rt_nonneg_len(len)
     let cap = lu + 1
     let obj = unsafe { taut_rc_alloc_raw_abi(tag, lu.as(ISize), cap) }
@@ -137,7 +137,7 @@ pub fn rt_rc_alloc_overflow(tag Int, len Int, bitmap_ptr Int) Int {
         if lu > 0 {
             unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, (lu * 8).as!(USize)) }
         }
-        obj.slot_addr(lu).wr_i64(bitmap_ptr)
+        obj.slot_addr(lu).wr_i64(bitmap_ptr.raw())
         obj.write_mask(RC_MASK_OVERFLOW)
     }
     obj.raw()
@@ -145,8 +145,7 @@ pub fn rt_rc_alloc_overflow(tag Int, len Int, bitmap_ptr Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_rc_set_rc_mask")
-pub fn rt_rc_set_rc_mask(ptr Int, mask Int) {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_set_rc_mask(obj ObjPtr, mask Int) {
     if !obj.is_null() {
         obj.write_mask(mask)
     }
@@ -154,8 +153,7 @@ pub fn rt_rc_set_rc_mask(ptr Int, mask Int) {
 
 @mem.no_heap
 @ffi.export("taut_rc_get_field")
-pub fn rt_rc_get_field(ptr Int, idx Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_get_field(obj ObjPtr, idx Int) Int {
     if obj.is_null() || idx < 0 { return 0 }
     let obj_len = obj.read_len()
     if idx >= obj_len { return 0 }
@@ -164,8 +162,7 @@ pub fn rt_rc_get_field(ptr Int, idx Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_rc_set_field")
-pub fn rt_rc_set_field(ptr Int, idx Int, val Int) {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_set_field(obj ObjPtr, idx Int, val Int) {
     if obj.is_null() || idx < 0 { return }
     let obj_len = obj.read_len()
     if idx >= obj_len { return }
@@ -184,8 +181,7 @@ pub fn rt_rc_set_field(ptr Int, idx Int, val Int) {
 
 @mem.no_heap
 @ffi.export("taut_rc_set_field_raw")
-pub fn rt_rc_set_field_raw(ptr Int, idx Int, val Int) {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_set_field_raw(obj ObjPtr, idx Int, val Int) {
     if obj.is_null() || idx < 0 { return }
     let obj_len = obj.read_len()
     if idx < obj_len {
@@ -195,30 +191,28 @@ pub fn rt_rc_set_field_raw(ptr Int, idx Int, val Int) {
 
 @mem.no_heap
 @ffi.export("taut_rc_get_tag")
-pub fn rt_rc_get_tag(ptr Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_get_tag(obj ObjPtr) Int {
     if obj.is_null() { return CoreOrder.Less.code() }
     obj.read_tag()
 }
 
 @mem.no_heap
 @ffi.export("taut_rc_get_len")
-pub fn rt_rc_get_len(ptr Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_get_len(obj ObjPtr) Int {
     if obj.is_null() { return 0 }
     obj.read_len()
 }
 
 @mem.no_heap
 @ffi.export("taut_text_new")
-pub fn rt_text_new(data_ptr Int, byte_len Int) Int {
+pub fn rt_text_new(data_ptr RawAddr, byte_len Int) Int {
     let blen = rt_nonneg_len(byte_len)
     let words = rt_bytes_word_count(blen, 1)
     let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, blen.as(ISize), words.raw()) }
     if obj.is_null() { return 0 }
     let dst = obj.payload()
-    if blen > 0 && data_ptr != 0 {
-        unsafe { discard memcpy(dst.as_mut_cvoid(), RawAddr.from(data_ptr).as_cvoid(), blen.as(USize)) }
+    if blen > 0 && !data_ptr.is_null() {
+        unsafe { discard memcpy(dst.as_mut_cvoid(), data_ptr.as_cvoid(), blen.as(USize)) }
     }
     dst.byte_addr(blen).wr_u8(0u8)
     obj.raw()
@@ -226,8 +220,7 @@ pub fn rt_text_new(data_ptr Int, byte_len Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_text_byte_len")
-pub fn rt_text_byte_len(ptr Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_text_byte_len(obj ObjPtr) Int {
     if obj.is_null() { return 0 }
     obj.read_len()
 }
@@ -372,8 +365,7 @@ pub fn rt_list_data_ptr(xs Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_text_data_ptr")
-pub fn rt_text_data_ptr(ptr Int) Ptr[UInt8] {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_text_data_ptr(obj ObjPtr) Ptr[UInt8] {
     if obj.is_null() {
         return unsafe { static_addr(g_rt_empty_cstr).as(Ptr[UInt8]) }
     }
@@ -382,8 +374,7 @@ pub fn rt_text_data_ptr(ptr Int) Ptr[UInt8] {
 
 @mem.no_heap
 @ffi.export("taut_obj_fields_ptr")
-pub fn rt_obj_fields_ptr(ptr Int) Ptr[UInt8] {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_obj_fields_ptr(obj ObjPtr) Ptr[UInt8] {
     if obj.is_null() { return 0.as(Ptr[UInt8]) }
     obj.payload().as_ptr()
 }
@@ -392,8 +383,7 @@ pub fn rt_obj_fields_ptr(ptr Int) Ptr[UInt8] {
 
 @mem.no_heap
 @ffi.export("taut_rc_cow_clone_slow_abi")
-pub fn rt_rc_cow_clone_slow(ptr Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_cow_clone_slow(obj ObjPtr) Int {
     if obj.is_null() { return 0 }
     let tag = obj.read_tag()
     let olen = obj.read_len()
@@ -519,19 +509,17 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_rc_ensure_unique")
-pub fn rt_rc_ensure_unique(ptr Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_ensure_unique(obj ObjPtr) Int {
     if obj.is_null() { return 0 }
     if unsafe { taut_rc_is_unique_abi(obj) } != 0 {
         return obj.raw()
     }
-    rt_rc_cow_clone_slow(obj.raw())
+    rt_rc_cow_clone_slow(obj)
 }
 
 @mem.no_heap
 @ffi.export("taut_rc_drop_reuse")
-pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_drop_reuse(obj ObjPtr, tag Int, len Int, rc_mask Int) Int {
     if !obj.is_null() {
         let uniq = unsafe { taut_rc_is_unique_abi(obj) } != 0
         let cap = obj.read_cap()
@@ -565,7 +553,7 @@ pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
         unsafe { taut_rc_dec(obj) }
     }
     let fresh = rt_rc_alloc(tag, len)
-    rt_rc_set_rc_mask(fresh, rc_mask)
+    rt_rc_set_rc_mask(ObjPtr.from(fresh), rc_mask)
     fresh
 }
 
@@ -573,8 +561,7 @@ pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_rc_make_shared_children_abi")
-pub fn rt_rc_make_shared_children(ptr Int) {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_make_shared_children(obj ObjPtr) {
     if obj.is_null() { return }
     let mask = obj.read_mask()
     if mask == 0 { return }
@@ -583,7 +570,7 @@ pub fn rt_rc_make_shared_children(ptr Int) {
         var i = 0
         while i < olen {
             let ch = obj.slot_addr(i).rd_i64()
-            if ch != 0 { rt_rc_make_shared(ch) }
+            if ch != 0 { rt_rc_make_shared(ObjPtr.from(ch)) }
             i += 1
         }
     } else if mask == RC_MASK_OVERFLOW {
@@ -594,7 +581,7 @@ pub fn rt_rc_make_shared_children(ptr Int) {
                 let word = bm.offset(rt_slot_word_idx(i) * 8).rd_i64()
                 if ((word >> rt_slot_bit_idx(i)) & 1) != 0 {
                     let ch = obj.slot_addr(i).rd_i64()
-                    if ch != 0 { rt_rc_make_shared(ch) }
+                    if ch != 0 { rt_rc_make_shared(ObjPtr.from(ch)) }
                 }
                 i += 1
             }
@@ -605,7 +592,7 @@ pub fn rt_rc_make_shared_children(ptr Int) {
         while i < n {
             if ((mask >> i) & 1) != 0 {
                 let ch = obj.slot_addr(i).rd_i64()
-                if ch != 0 { rt_rc_make_shared(ch) }
+                if ch != 0 { rt_rc_make_shared(ObjPtr.from(ch)) }
             }
             i += 1
         }
@@ -616,8 +603,7 @@ pub fn rt_rc_make_shared_children(ptr Int) {
 
 @mem.no_heap
 @ffi.export("taut_rc_make_shared")
-pub fn rt_rc_make_shared(ptr Int) {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_make_shared(obj ObjPtr) {
     if obj.is_null() { return }
     let rc_ptr = obj.addr().as_mut_i64()
     var r = unsafe { atomic_load_raw(rc_ptr, 0) }
@@ -628,13 +614,13 @@ pub fn rt_rc_make_shared(ptr Int) {
         if prev == r { break }
         r = prev
     }
-    rt_rc_make_shared_children(obj.raw())
+    rt_rc_make_shared_children(obj)
 }
 
 @mem.no_heap
 @ffi.export("taut_rc_mark_shared")
-pub fn rt_rc_mark_shared(ptr Int) {
-    rt_rc_make_shared(ptr)
+pub fn rt_rc_mark_shared(obj ObjPtr) {
+    rt_rc_make_shared(obj)
 }
 
 // --- Pure-Taut Realloc Eligibility & Stat Helpers (Phase 12) ---
@@ -642,8 +628,7 @@ pub fn rt_rc_mark_shared(ptr Int) {
 @inline
 @mem.no_heap
 @ffi.export("taut_rc_can_realloc_abi")
-pub fn rt_rc_can_realloc_abi(ptr Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_can_realloc_abi(obj ObjPtr) Int {
     if obj.is_null() { return 0 }
     if !obj.read_rc().is_positive_live() { return 0 }
     if unsafe { taut_slab_is_slab_ptr_abi(obj.addr()) } != 0 { return 0 }
@@ -782,27 +767,51 @@ pub fn rt_cow_record_abi(tag Int, len Int, bytes Int) {
 
 @mem.no_heap
 fn rt_immortal_record_root(root ObjPtr) {
-    unsafe { taut_drops_lock_abi() }
-    let cnt = unsafe { g_immortal_roots_len }
-    var cap = unsafe { g_immortal_roots_cap }
-    var tbl = RawAddr.from(unsafe { g_immortal_roots_ptr })
-    if cnt >= cap {
-        let nc = if cap == 0 { 16 } else { cap * 2 }
-        let nb = RawAddr.from(unsafe { realloc(tbl.as_mut_cvoid(), (nc * 8).as!(USize)).as(Int) })
-        if !nb.is_null() {
-            tbl = nb
-            cap = nc
+    // Allocate/grow backing array strictly outside `g_drops_mu` (A-08 zero heap alloc under lock).
+    var candidate = NULL_ADDR
+    var cand_cap = 0
+    while true {
+        unsafe { taut_drops_lock_abi() }
+        let cnt = unsafe { g_immortal_roots_len }
+        var cap = unsafe { g_immortal_roots_cap }
+        var tbl = RawAddr.from(unsafe { g_immortal_roots_ptr }.wrapping_as(Int))
+        var to_free = NULL_ADDR
+        if cnt >= cap && cand_cap > cap && !candidate.is_null() {
+            if cnt > 0 && !tbl.is_null() {
+                unsafe { discard memcpy(candidate.as_mut_cvoid(), tbl.as_cvoid(), (cnt * 8).as!(USize)) }
+            }
+            to_free = tbl
+            tbl = candidate
+            cap = cand_cap
+            candidate = NULL_ADDR
+            cand_cap = 0
             unsafe {
-                g_immortal_roots_ptr = nb.raw()
-                g_immortal_roots_cap = nc
+                g_immortal_roots_ptr = tbl.raw().wrapping_as(USize)
+                g_immortal_roots_cap = cap
             }
         }
+        if cnt < cap && !tbl.is_null() {
+            tbl.offset(cnt * 8).wr_i64(root.raw())
+            unsafe { g_immortal_roots_len = cnt + 1 }
+            let unused = candidate
+            unsafe { taut_drops_unlock_abi() }
+            if !to_free.is_null() { unsafe { free(to_free.as_mut_cvoid()) } }
+            if !unused.is_null() { unsafe { free(unused.as_mut_cvoid()) } }
+            return
+        }
+        let nc = if cap == 0 { 16 } else if cap <= 536870912 { cap * 2 } else { cap }
+        unsafe { taut_drops_unlock_abi() }
+        if !to_free.is_null() { unsafe { free(to_free.as_mut_cvoid()) } }
+        if !candidate.is_null() {
+            unsafe { free(candidate.as_mut_cvoid()) }
+            candidate = NULL_ADDR
+            cand_cap = 0
+        }
+        if nc <= cap { return }
+        candidate = RawAddr.from(unsafe { malloc((nc * 8).as!(USize)).as(Int) })
+        if candidate.is_null() { return }
+        cand_cap = nc
     }
-    if cnt < cap && !tbl.is_null() {
-        tbl.offset(cnt * 8).wr_i64(root.raw())
-        unsafe { g_immortal_roots_len = cnt + 1 }
-    }
-    unsafe { taut_drops_unlock_abi() }
 }
 
 @mem.no_heap
@@ -926,8 +935,7 @@ fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], root ObjPtr) ObjPtr {
 }
 
 @ffi.export("taut_rc_freeze_immortal")
-pub fn rt_rc_freeze_immortal(ptr Int) Int {
-    let root = ObjPtr.from(ptr)
+pub fn rt_rc_freeze_immortal(root ObjPtr) Int {
     if root.is_null() { return 0 }
     var inline_wl = FreezeWorklist32 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
@@ -940,8 +948,7 @@ pub fn rt_rc_freeze_immortal(ptr Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_rc_is_immortal")
-pub fn rt_rc_is_immortal(ptr Int) Int {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_is_immortal(obj ObjPtr) Int {
     if obj.is_null() { return 0 }
     let r = RefCount.from(unsafe { atomic_load_raw(obj.addr().as_mut_i64(), 4) })
     if r.is_immortal() { 1 } else { 0 }
@@ -1138,8 +1145,7 @@ pub fn rt_alloc_scope_active() Int {
 // TautDropWorklist ABI (64-bit): +0 inline_buf[64], +512 heap_buf, +520 len, +528 cap.
 @mem.no_heap
 @ffi.export("taut_drop_wl_push_slow_abi")
-pub fn rt_drop_wl_push_slow_abi(wl_ptr Int, obj Int) {
-    let wl = WorklistPtr.from(wl_ptr)
+pub fn rt_drop_wl_push_slow_abi(wl WorklistPtr, obj Int) {
     var heap_buf = RawAddr.from(wl.field_addr(512).rd_i64())
     let wl_len = wl.field_addr(520).rd_i64()
     var wl_cap = wl.field_addr(528).rd_i64()
@@ -1205,9 +1211,9 @@ fn rt_drop_chain_matches(head DropNodePtr, tag Int, fn_ptr CoreFnPtr, io_flag In
 
 @mem.no_heap
 @ffi.export("taut_rc_register_drop")
-pub fn rt_rc_register_drop(tag Int, fn_ptr Int, is_inout Int) {
-    if fn_ptr == 0 { return }
-    let fp = CoreFnPtr.from(fn_ptr.as(Ptr[CVoid]))
+pub fn rt_rc_register_drop(tag Int, fn_ptr RawAddr, is_inout Int) {
+    if fn_ptr.is_null() { return }
+    let fp = CoreFnPtr.from(fn_ptr.raw().as(Ptr[CVoid]))
     let io_flag = if is_inout != 0 { 1 } else { 0 }
     let bit = rt_drop_bloom_bit(tag)
     // Wait-free idempotent fast path: avoids acquiring `g_drops_mu` on repeated
@@ -1219,20 +1225,21 @@ pub fn rt_rc_register_drop(tag Int, fn_ptr Int, is_inout Int) {
             return
         }
     }
+    // Pre-allocate DropNode outside `g_drops_mu` (A-08 zero heap alloc under lock).
+    let node = DropNodePtr.from(unsafe { malloc(32usize).as(Int) })
+    if node.is_null() { return }
+    node.set_tag(tag)
+    node.set_fn_ptr(fn_ptr.raw())
+    node.set_is_inout(io_flag)
     unsafe { taut_drops_lock_abi() }
     let old_head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
     if !old_head.is_null() && rt_drop_chain_matches(old_head, tag, fp, io_flag) {
-        unsafe { taut_drops_unlock_abi() }
+        unsafe {
+            taut_drops_unlock_abi()
+            free(node.raw().as(MutPtr[CVoid]))
+        }
         return
     }
-    let node = DropNodePtr.from(unsafe { malloc(32usize).as(Int) })
-    if node.is_null() {
-        unsafe { taut_drops_unlock_abi() }
-        return
-    }
-    node.set_tag(tag)
-    node.set_fn_ptr(fn_ptr)
-    node.set_is_inout(io_flag)
     node.set_next(old_head)
     let old_bloom = unsafe { atomic_load_raw(static_addr(g_drops_bloom), 0) }
     unsafe {
@@ -1270,8 +1277,7 @@ pub fn rt_abort_abi() {
 
 @mem.no_heap
 @ffi.export("taut_rc_inc_n_abi")
-pub fn rt_rc_inc_n_abi(ptr Int, n Int) {
-    let obj = ObjPtr.from(ptr)
+pub fn rt_rc_inc_n_abi(obj ObjPtr, n Int) {
     if obj.is_null() || n <= 0 { return }
     let rc_ptr = obj.addr().as_mut_i64()
     let r = RefCount.from(unsafe { atomic_load_raw(rc_ptr, 0) })
@@ -1282,8 +1288,7 @@ pub fn rt_rc_inc_n_abi(ptr Int, n Int) {
 
 @mem.no_heap
 @ffi.export("taut_arena_alloc_obj_abi")
-pub fn rt_arena_alloc_obj_abi(arena_ptr Int, tag Int, lu Int, cap Int) Int {
-    let st = ArenaStatePtr.from(arena_ptr)
+pub fn rt_arena_alloc_obj_abi(st ArenaStatePtr, tag Int, lu Int, cap Int) Int {
     let pad = if tag == 17 || tag == 18 || tag == 21 { 3 } else { 0 }
     let align_mask = if pad > 0 { 63 } else { 7 }
     let raw_bytes = 40 + (cap + pad) * 8

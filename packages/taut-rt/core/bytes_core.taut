@@ -25,12 +25,12 @@ pub fn rt_byte_at(s Int, idx Int) Int {
 @ffi.export("taut_str_slice")
 pub fn rt_str_slice(s Int, start Int, end Int) Int {
     let obj = ObjPtr.from(s)
-    if obj.is_null() { return rt_text_new(0, 0) }
+    if obj.is_null() { return rt_text_new(NULL_ADDR, 0) }
     let slen = obj.read_len()
     let st = rt_clamp_start(slen, start)
     let en = rt_clamp_end(slen, st, end)
-    if st >= en { return rt_text_new(0, 0) }
-    rt_text_new(obj.payload().byte_addr(st).raw(), en - st)
+    if st >= en { return rt_text_new(NULL_ADDR, 0) }
+    rt_text_new(obj.payload().byte_addr(st), en - st)
 }
 
 @mem.no_heap
@@ -121,7 +121,7 @@ pub fn rt_bytes_get(b Int, idx Int) Int {
 pub fn rt_bytes_set(b Int, idx Int, byte_val Int) Int {
     let obj = ObjPtr.from(b)
     if obj.is_null() || idx < 0 { return b }
-    let uniq = ObjPtr.from(rt_rc_ensure_unique(obj.raw()))
+    let uniq = ObjPtr.from(rt_rc_ensure_unique(obj))
     let blen = uniq.read_len()
     if idx < blen {
         uniq.payload().byte_addr(idx).wr_u8((byte_val & 255).as(UInt8))
@@ -377,7 +377,7 @@ pub fn rt_bytes_read_u64_be(b Int, off Int) Int {
 pub fn rt_bytes_write_u16_le(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = rt_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(ObjPtr.from(b))
         let blen = ptr_read((u + OFF_LEN).as(Ptr[Int]))
         if off + 2 <= blen {
             let p = (u + OFF_FIELDS + off).as(MutPtr[UInt8])
@@ -393,7 +393,7 @@ pub fn rt_bytes_write_u16_le(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u16_be(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = rt_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(ObjPtr.from(b))
         let blen = ptr_read((u + OFF_LEN).as(Ptr[Int]))
         if off + 2 <= blen {
             let p = (u + OFF_FIELDS + off).as(MutPtr[UInt8])
@@ -409,7 +409,7 @@ pub fn rt_bytes_write_u16_be(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u32_le(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = rt_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(ObjPtr.from(b))
         let blen = ptr_read((u + OFF_LEN).as(Ptr[Int]))
         if off + 4 <= blen {
             let p = (u + OFF_FIELDS + off).as(MutPtr[UInt8])
@@ -427,7 +427,7 @@ pub fn rt_bytes_write_u32_le(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u32_be(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = rt_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(ObjPtr.from(b))
         let blen = ptr_read((u + OFF_LEN).as(Ptr[Int]))
         if off + 4 <= blen {
             let p = (u + OFF_FIELDS + off).as(MutPtr[UInt8])
@@ -445,7 +445,7 @@ pub fn rt_bytes_write_u32_be(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u64_le(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = rt_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(ObjPtr.from(b))
         let blen = ptr_read((u + OFF_LEN).as(Ptr[Int]))
         if off + 8 <= blen {
             let p = (u + OFF_FIELDS + off).as(MutPtr[UInt8])
@@ -464,7 +464,7 @@ pub fn rt_bytes_write_u64_le(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u64_be(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = rt_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(ObjPtr.from(b))
         let blen = ptr_read((u + OFF_LEN).as(Ptr[Int]))
         if off + 8 <= blen {
             let p = (u + OFF_FIELDS + off).as(MutPtr[UInt8])
@@ -661,23 +661,23 @@ pub fn rt_slice_get(sl Int, idx Int) Int {
 @mem.no_heap
 @ffi.export("taut_bytes_to_text")
 pub fn rt_bytes_to_text(b Int) Int {
-    if b == 0 { return rt_text_new(0, 0) }
+    if b == 0 { return rt_text_new(NULL_ADDR, 0) }
     unsafe {
         let blen = ptr_read((b + OFF_LEN).as(Ptr[Int]))
-        rt_text_new(b + OFF_FIELDS, blen)
+        rt_text_new(RawAddr.from(b + OFF_FIELDS), blen)
     }
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_slice_to_text")
 pub fn rt_bytes_slice_to_text(b Int, start Int, end Int) Int {
-    if b == 0 { return rt_text_new(0, 0) }
+    if b == 0 { return rt_text_new(NULL_ADDR, 0) }
     unsafe {
         let blen = ptr_read((b + OFF_LEN).as(Ptr[Int]))
         let st = rt_clamp_start(blen, start)
         let en = rt_clamp_end(blen, st, end)
-        if en <= st { return rt_text_new(0, 0) }
-        rt_text_new(b + OFF_FIELDS + st, en - st)
+        if en <= st { return rt_text_new(NULL_ADDR, 0) }
+        rt_text_new(RawAddr.from(b + OFF_FIELDS + st), en - st)
     }
 }
 
@@ -722,7 +722,7 @@ pub fn rt_bytes_eq_text_range(b Int, off Int, n Int, s Int) Int {
 pub fn rt_bytes_copy_range(dst Int, dst_off Int, src Int, src_off Int, n Int) Int {
     if dst == 0 || src == 0 || n <= 0 || dst_off < 0 || src_off < 0 { return dst }
     unsafe {
-        let uniq = rt_rc_ensure_unique(dst)
+        let uniq = rt_rc_ensure_unique(ObjPtr.from(dst))
         let dlen = ptr_read((uniq + OFF_LEN).as(Ptr[Int]))
         let slen = ptr_read((src + OFF_LEN).as(Ptr[Int]))
         if dst_off + n <= dlen && src_off + n <= slen {

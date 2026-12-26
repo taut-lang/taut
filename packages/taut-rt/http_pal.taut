@@ -25,7 +25,7 @@ const HTTP_OFF_BODY Int = 24
 
 @ffi.repr(C)
 record HttpBufCtl {
-    ptr     Int
+    ptr     PalAddr
     len     Int
     cap     Int
     is_heap Int
@@ -526,8 +526,8 @@ fn rt_http_sse_open_core(
 
 @ffi.export("taut_sys_http_open")
 pub fn rt_sys_http_open(method Int, url Int, headers Int, body Int) Int {
-    var ctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
-    var pctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var ctl_rec = HttpBufCtl { ptr = PalAddr.from(0), len = 0, cap = 0, is_heap = 0 }
+    var pctl_rec = HttpBufCtl { ptr = PalAddr.from(0), len = 0, cap = 0, is_heap = 0 }
     var cmd_sb = HttpStackBuf512 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
         w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
@@ -570,9 +570,9 @@ pub fn rt_sys_http_open(method Int, url Int, headers Int, body Int) Int {
 
 @ffi.export("taut_sys_http_sse_open")
 pub fn rt_sys_http_sse_open(url Int, bearer Int, body Int) Int {
-    var ctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
-    var pctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
-    var hctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var ctl_rec = HttpBufCtl { ptr = PalAddr.from(0), len = 0, cap = 0, is_heap = 0 }
+    var pctl_rec = HttpBufCtl { ptr = PalAddr.from(0), len = 0, cap = 0, is_heap = 0 }
+    var hctl_rec = HttpBufCtl { ptr = PalAddr.from(0), len = 0, cap = 0, is_heap = 0 }
     var cmd_sb = HttpStackBuf512 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
         w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
@@ -651,8 +651,8 @@ fn rt_http_next_line_into(ctl MutPtr[Int], line_stack MutPtr[UInt8], handle PalH
 }
 
 @ffi.export("taut_sys_http_sse_next_line")
-pub fn rt_sys_http_sse_next_line(handle Int) Int {
-    var ctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+pub fn rt_sys_http_sse_next_line(handle PalAddr) Int {
+    var ctl_rec = HttpBufCtl { ptr = PalAddr.from(0), len = 0, cap = 0, is_heap = 0 }
     var line_sb = HttpStackBuf512 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
         w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
@@ -666,22 +666,22 @@ pub fn rt_sys_http_sse_next_line(handle Int) Int {
     rt_http_next_line_into(
         mut_ptr_of(ctl_rec).as(MutPtr[Int]),
         mut_ptr_of(line_sb).as(MutPtr[UInt8]),
-        PalHttpStreamPtr.from_raw(handle),
+        PalHttpStreamPtr.from_raw(handle.raw()),
     )
 }
 
 @mem.no_heap
 @ffi.export("taut_sys_http_sse_eof")
-pub fn rt_sys_http_sse_eof(handle Int) Int {
-    if handle == 0 { return 1 }
-    if unsafe { ptr_read((handle + HTTP_OFF_EOF).as(Ptr[Int])) } != 0 { 1 } else { 0 }
+pub fn rt_sys_http_sse_eof(handle PalAddr) Int {
+    if handle.is_null() { return 1 }
+    if unsafe { ptr_read((handle.raw() + HTTP_OFF_EOF).as(Ptr[Int])) } != 0 { 1 } else { 0 }
 }
 
 @mem.no_heap
 @ffi.export("taut_sys_http_sse_error")
-pub fn rt_sys_http_sse_error(handle Int) Int {
-    if handle == 0 { return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw() }
-    let err = unsafe { ptr_read((handle + HTTP_OFF_ERR).as(Ptr[Int])) }
+pub fn rt_sys_http_sse_error(handle PalAddr) Int {
+    if handle.is_null() { return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw() }
+    let err = unsafe { ptr_read((handle.raw() + HTTP_OFF_ERR).as(Ptr[Int])) }
     if err == 0 { return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw() }
     let n = unsafe { strlen(err.as(CStr)).as!(Int) }
     unsafe { taut_text_new(PalAddr.from(err), n.as!(ISize)) }.raw()
@@ -689,23 +689,24 @@ pub fn rt_sys_http_sse_error(handle Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_sys_http_sse_close")
-pub fn rt_sys_http_sse_close(handle Int) Int {
-    if handle == 0 { return 0 }
-    let pipe = unsafe { ptr_read((handle + HTTP_OFF_PIPE).as(Ptr[Int])) }
+pub fn rt_sys_http_sse_close(handle PalAddr) Int {
+    if handle.is_null() { return 0 }
+    let h = handle.raw()
+    let pipe = unsafe { ptr_read((h + HTTP_OFF_PIPE).as(Ptr[Int])) }
     if pipe != 0 {
         unsafe { taut_sched_enter_blocking() }
         discard pal_pclose_exit(FileStreamPtr.from(pipe.as(MutPtr[CVoid])))
         unsafe { taut_sched_exit_blocking() }
     }
-    let body_file = unsafe { ptr_read((handle + HTTP_OFF_BODY).as(Ptr[Int])) }
+    let body_file = unsafe { ptr_read((h + HTTP_OFF_BODY).as(Ptr[Int])) }
     if body_file != 0 {
         discard pal_unlink(body_file.as(CStr))
         unsafe { free(body_file.as(MutPtr[CVoid])) }
     }
-    let err = unsafe { ptr_read((handle + HTTP_OFF_ERR).as(Ptr[Int])) }
+    let err = unsafe { ptr_read((h + HTTP_OFF_ERR).as(Ptr[Int])) }
     if err != 0 {
         unsafe { free(err.as(MutPtr[CVoid])) }
     }
-    unsafe { free(handle.as(MutPtr[CVoid])) }
+    unsafe { free(h.as(MutPtr[CVoid])) }
     0
 }

@@ -331,6 +331,7 @@ extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start P
 extern "C" fn pthread_join(tid PthreadHandle, retval MutPtr[MutPtr[CVoid]]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     let n = size.raw()
     if n <= 0 { return NULL_PAGE }
@@ -341,6 +342,7 @@ pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
 }
 
 @target(os = "macos")
+@mem.no_heap
 pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
     let addr = p.raw()
     let n = size.raw()
@@ -350,6 +352,7 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
@@ -364,6 +367,7 @@ fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
 }
 
 @target(os = "macos")
+@mem.no_heap
 fn os_aligned_free(ptr VmRawPtr) {
     if !ptr.is_null() {
         unsafe { free(ptr.raw()) }
@@ -427,6 +431,7 @@ pure fn linux_sys_munmap_nr() Int { 11 }
 pure fn linux_sys_munmap_nr() Int { 215 }
 
 @target(os = "linux")
+@mem.no_heap
 pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     let n = size.raw()
     if n <= 0 { return NULL_PAGE }
@@ -437,6 +442,7 @@ pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
 }
 
 @target(os = "linux")
+@mem.no_heap
 pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
     let addr = p.raw()
     let n = size.raw()
@@ -446,6 +452,7 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
@@ -460,6 +467,7 @@ fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
 }
 
 @target(os = "linux")
+@mem.no_heap
 fn os_aligned_free(ptr VmRawPtr) {
     if !ptr.is_null() {
         unsafe { free(ptr.raw()) }
@@ -520,6 +528,7 @@ extern "C" fn WaitForSingleObject(handle WinHandle, ms UInt32) UInt32
 extern "C" fn CloseHandle(handle WinHandle) CInt
 
 @target(os = "windows")
+@mem.no_heap
 pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     let n = size.raw()
     if n <= 0 { return NULL_PAGE }
@@ -530,6 +539,7 @@ pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
 }
 
 @target(os = "windows")
+@mem.no_heap
 pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
     let addr = p.raw()
     if addr != 0 {
@@ -539,6 +549,7 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
@@ -551,6 +562,7 @@ fn os_aligned_alloc_zero(bytes Int, align Int) VmRawPtr
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn os_aligned_free(ptr VmRawPtr) {
     if !ptr.is_null() {
         unsafe { _aligned_free(ptr.raw()) }
