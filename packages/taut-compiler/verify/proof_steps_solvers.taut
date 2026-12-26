@@ -1,0 +1,1297 @@
+// packages/taut-compiler/verify/proof_steps.taut
+// Native Layer-3 P2 Checked Proof Steps (`assert P by { ... }`) & Equality `calc { ... }` Engine:
+//   - Strict `import std.proof` isolation gate (`E0750` fail-closed; zero impact on ordinary code)
+//   - D-80 IEEE-754 `NaN` reflexivity soundness gate (`rfl()`/`refl()` rejects unconstrained Float/Float32!)
+//   - Strict scoped `reveal(fn_name)` & `@verify.opaque` isolation (zero leakage out of `by { ... }`)
+//   - Per-edge `calc { ... }` equality-only verification with exact failing-edge localization (`E0751`)
+//   - Real kernel certificate spec synthesis (`FarkasUnsat`, `EufUnsat`, `EqualSubst`, `BvBoundsUnsat`)
+//   - Step-by-step Goal View snapshots (`ProofGoalStepSnapshot` & `CalcEdgeOutcome`) for LSP + CLI.
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Strict Proof-Mode Isolation Gate (`E0750` when `import std.proof` omitted)
+// ============================================================================
+
+pub record ProofStepGate {}
+
+impl ProofStepGate {
+    /// Returns true iff a statement inside `assert P by { ... }` uses a Layer-3 proof step/tactic
+    /// (as opposed to Layer-2 empty `by {}` or pure ghost `assert Q` / `let` / `reveal` hints).
+    pure fn stmt_uses_layer3_tactic(arena syntax.AstArena, sid syntax.StmtId, depth Int) Bool {
+        if !sid.is_some() || depth > 24 {
+            return false
+        }
+        let st = match arena_get_stmt(arena, sid) {
+            Some(s) => s
+            None => { return false }
+        }
+        match st.kind {
+            syntax.StmtKind.StProof => true
+            syntax.StmtKind.StExpr => {
+                match arena_get_expr(arena, st.expr) {
+                    Some(en) => {
+                        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                            let callee = match arena_get_expr(arena, en.lhs) {
+                                Some(c) => if c.kind.tag() == syntax.ExprKind.ExIdent.tag() { c.text } else { "" }
+                                None => ""
+                            }
+                            if callee == "reveal" {
+                                return false
+                            }
+                            // Any tactic (`rfl`, `refl`, `rw`, `rewrite`, `rw_rev`, `omega`, `bv`, `sorry`)
+                            // or lemma call inside `assert P by { ... }` is Layer-3!
+                            return !callee.is_empty()
+                        }
+                        true
+                    }
+                    None => false
+                }
+            }
+            syntax.StmtKind.StAssert => {
+                if len(st.body) > 0 && st.name != "assert_block" {
+                    return ProofStepGate.stmt_uses_layer3_tactic(arena, st.body[0], v_inc(depth))
+                }
+                false
+            }
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
+                | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile | syntax.StmtKind.StFor
+                | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer
+                | syntax.StmtKind.StDiscard | syntax.StmtKind.StGhost | syntax.StmtKind.StPhase
+                | syntax.StmtKind.StDecl => false
+        }
+    }
+
+    pure fn check_expr_proof_gate(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 40 {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.lhs.is_some() { ProofStepGate.check_expr_proof_gate(arena, en.lhs, diags, v_inc(depth)) }
+        if en.rhs.is_some() { ProofStepGate.check_expr_proof_gate(arena, en.rhs, diags, v_inc(depth)) }
+        if en.cond.is_some() { ProofStepGate.check_expr_proof_gate(arena, en.cond, diags, v_inc(depth)) }
+        var ai = 0
+        while ai < len(en.args) {
+            ProofStepGate.check_expr_proof_gate(arena, en.args[ai], diags, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        ProofStepGate.check_stmts_proof_gate(arena, en.stmts, diags, v_inc(depth))
+        var mi = 0
+        while mi < len(en.arms) {
+            if en.arms[mi].guard.is_some() {
+                ProofStepGate.check_expr_proof_gate(arena, en.arms[mi].guard, diags, v_inc(depth))
+            }
+            ProofStepGate.check_expr_proof_gate(arena, en.arms[mi].body, diags, v_inc(depth))
+            mi = v_inc(mi)
+        }
+    }
+
+    pure fn check_stmts_proof_gate(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > 40 {
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        syntax.StmtKind.StProof => {
+                            let what = if st.label == "calc" { "`calc { ... }`" } else { "`proof { ... }`" }
+                            diags.push(Diag.new(
+                                    DiagCode.E0750,
+                                    what ++ " is a Layer-3 proof construct and requires `import std.proof`",
+                                    "add `import std.proof` at the top of this file",
+                                    st.span
+                            ))
+                        }
+                        syntax.StmtKind.StAssert => {
+                            if st.name != "assert_block" && len(st.body) > 0 {
+                                match arena_get_stmt(arena, st.body[0]) {
+                                    Some(by_blk) => {
+                                        if by_blk.kind.tag() == syntax.StmtKind.StProof.tag() {
+                                            var needs_proof_mod = len(by_blk.body) == 0
+                                                && !by_blk.name.trim().is_empty()
+                                            var bi = 0
+                                            while !needs_proof_mod && bi < len(by_blk.body) {
+                                                if ProofStepGate.stmt_uses_layer3_tactic(arena, by_blk.body[bi], 0) {
+                                                    needs_proof_mod = true
+                                                }
+                                                bi = v_inc(bi)
+                                            }
+                                            if needs_proof_mod {
+                                                diags.push(Diag.new(
+                                                        DiagCode.E0750,
+                                                        "proof-mode `assert ... by { ... }` requires `import std.proof`",
+                                                        "add `import std.proof` at the top of this file",
+                                                        st.span
+                                                ))
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            if st.expr.is_some() {
+                                ProofStepGate.check_expr_proof_gate(arena, st.expr, diags, v_inc(depth))
+                            }
+                        }
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
+                            | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
+                            | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                            | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard | syntax.StmtKind.StGhost
+                            | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                            if st.lhs.is_some() {
+                                ProofStepGate.check_expr_proof_gate(arena, st.lhs, diags, v_inc(depth))
+                            }
+                            if st.expr.is_some() {
+                                ProofStepGate.check_expr_proof_gate(arena, st.expr, diags, v_inc(depth))
+                            }
+                            ProofStepGate.check_stmts_proof_gate(arena, st.body, diags, v_inc(depth))
+                            ProofStepGate.check_stmts_proof_gate(arena, st.else_body, diags, v_inc(depth))
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Fails closed with `E0750` if any Layer-3 proof construct (`proof fn`, `proof { ... }`,
+    /// `calc { ... }`, or proof-tactic `assert P by { ... }`) is used without `import std.proof`.
+    pub pure fn check_std_proof_gate(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) {
+        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+            return
+        }
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if d.is_proof {
+                            diags.push(Diag.new(
+                                    DiagCode.E0750,
+                                    "`proof fn " ++ d.name ++ "` requires `import std.proof`",
+                                    "add `import std.proof` at the top of this file",
+                                    d.span
+                            ))
+                        }
+                        ProofStepGate.check_stmts_proof_gate(arena, d.body, diags, 0)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        if md.is_proof {
+                                            diags.push(Diag.new(
+                                                    DiagCode.E0750,
+                                                    "`proof fn " ++ md.name ++ "` requires `import std.proof`",
+                                                    "add `import std.proof` at the top of this file",
+                                                    md.span
+                                            ))
+                                        }
+                                        ProofStepGate.check_stmts_proof_gate(arena, md.body, diags, 0)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+}
+
+// ============================================================================
+// 2. Scoped Proof-Step Context, Reflexivity Guard (IEEE-754 NaN), & Unfolding
+// ============================================================================
+
+record P2LinEqEntry {
+    pub var_name Text
+    pub rhs_lin  LinExpr
+}
+
+record P2ByContext {
+    pub env          L0Env
+    pub eqs          List[ProofEqFact]
+    pub revealed_fns List[Text]
+    pub used_deps    List[Text]
+    pub steps        List[KernelStepSpec]
+    pub euf_eqs      List[(Text, Text)]
+    pub snapshots    List[ProofGoalStepSnapshot]
+    pub calc_edges   List[CalcEdgeOutcome]
+    pub has_sorry    Bool
+}
+
+impl P2ByContext {
+    pure fn new(env L0Env, eqs List[ProofEqFact]) P2ByContext {
+        var eq_copy List[ProofEqFact] = []
+        var i = 0
+        while i < len(eqs) {
+            eq_copy.push(eqs[i])
+            i = v_inc(i)
+        }
+        P2ByContext {
+            env = env.clone_env()
+            eqs = eq_copy
+            revealed_fns = []
+            used_deps = []
+            steps = []
+            euf_eqs = []
+            snapshots = []
+            calc_edges = []
+            has_sorry = false
+        }
+    }
+
+    pure fn render_assumptions(self) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < len(self.eqs) {
+            let eq = self.eqs[i]
+            let lbl = if !eq.name.is_empty() {
+                eq.name ++ " : " ++ eq.lhs_text ++ " == " ++ eq.rhs_text
+            } else {
+                eq.lhs_text ++ " == " ++ eq.rhs_text
+            }
+            out.push(lbl)
+            i = v_inc(i)
+        }
+        var ri = 0
+        while ri < len(self.revealed_fns) {
+            out.push("revealed(" ++ self.revealed_fns[ri] ++ ")")
+            ri = v_inc(ri)
+        }
+        out
+    }
+
+    pure fn find_eq_by_name(self, name Text) Option[ProofEqFact] {
+        var i = len(self.eqs)
+        while i > 0 {
+            i = v_dec(i)
+            if self.eqs[i].name == name {
+                return Some(self.eqs[i])
+            }
+        }
+        None
+    }
+
+    pure fn push_dep(inout self, dep Text) {
+        if !dep.is_empty() && !list_has_text(self.used_deps, dep) {
+            self.used_deps.push(dep)
+        }
+    }
+
+    pure fn push_euf_eq(inout self, lhs Text, rhs Text) {
+        if lhs.is_empty() || rhs.is_empty() || lhs == rhs {
+            return
+        }
+        var i = 0
+        while i < len(self.euf_eqs) {
+            if self.euf_eqs[i].0 == lhs && self.euf_eqs[i].1 == rhs {
+                return
+            }
+            i = v_inc(i)
+        }
+        self.euf_eqs.push((lhs, rhs))
+    }
+}
+
+pure fn p2_extract_call_name_args(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, List[syntax.ExprId])] {
+    if !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        let cal = match arena_get_expr(arena, en.lhs) {
+            Some(c) => c
+            None => { return None }
+        }
+        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return Some((cal.text, en.args))
+        }
+        if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
+            return Some((cal.text, en.args))
+        }
+    }
+    None
+}
+
+pure fn p2_collect_rules(steps List[KernelStepSpec]) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(steps) {
+        let rn = steps[i].rule_name()
+        if !list_has_text(out, rn) {
+            out.push(rn)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
+    if !eid.is_some() || depth > 24 {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return false }
+    }
+    match en.kind {
+        syntax.ExprKind.ExIdent => {
+            types.find_enum(en.text).is_some()
+        }
+        syntax.ExprKind.ExField => {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && types.find_enum(ln.text).is_some()
+                None => false
+            }
+        }
+        syntax.ExprKind.ExMethodCall => {
+            let head_enum = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && types.find_enum(ln.text).is_some()
+                None => false
+            }
+            if head_enum { return true }
+            if p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth)) { return true }
+            var ai = 0
+            while ai < len(en.args) {
+                if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
+                ai = v_inc(ai)
+            }
+            false
+        }
+        syntax.ExprKind.ExCall => {
+            let cal_enum = match arena_get_expr(arena, en.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match types.find_fn(cn.text) {
+                        Some(fs) => types.get(fs.ret_ty).kind.tag() == TyKind.TyEnum.tag()
+                        None => false
+                    }
+                } else {
+                    p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
+                }
+                None => false
+            }
+            if cal_enum { return true }
+            var ai = 0
+            while ai < len(en.args) {
+                if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
+                ai = v_inc(ai)
+            }
+            false
+        }
+        syntax.ExprKind.ExBinary => {
+            p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
+                || p2_expr_uses_adt_enum(arena, en.rhs, types, v_inc(depth))
+        }
+        syntax.ExprKind.ExUnary => p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+            | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+    }
+}
+
+impl L0Verifier {
+    /// Looks up a declared top-level pure/proof function by name.
+    pure fn p2_find_fn_decl(self, arena syntax.AstArena, name Text) Option[syntax.DeclNode] {
+        let idx = self.fn_decl_idx.get(name)
+        if idx >= 0 && idx < len(arena.decls) {
+            return Some(arena.decls[idx])
+        }
+        var di = 0
+        while di < len(arena.decls) {
+            if arena.decls[di].kind.tag() == syntax.DeclKind.DkFn.tag() && arena.decls[di].name == name {
+                return Some(arena.decls[di])
+            }
+            di = v_inc(di)
+        }
+        None
+    }
+
+    /// D-80 IEEE-754 `NaN` Reflexivity Soundness Gate:
+    /// Rejects `rfl()` / `refl()` on `Float`/`Float32`/`Float64` unless statically proved non-NaN
+    /// (`Finite[Float]`, `Finite[Float32]`, `UnitInterval[...]`, `requires !x.is_nan()`, `requires is_finite(x)`,
+    /// or non-NaN literal/expression) AND rejects unconstrained non-`Eq` `PartialEq` type params.
+    pure fn p2_check_refl_sound(
+        inout self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Result[Bool, Text] {
+        let l_txt = syntax.SyntaxFmt.expr_to_text(arena, lhs_eid)
+        let r_txt = syntax.SyntaxFmt.expr_to_text(arena, rhs_eid)
+        let l_is_flt = lhs_eid.is_some() && self.is_float_expr(arena, lhs_eid, types, 0)
+        let r_is_flt = rhs_eid.is_some() && self.is_float_expr(arena, rhs_eid, types, 0)
+        if l_is_flt || r_is_flt {
+            let l_nn = !lhs_eid.is_some() || self.expr_is_known_non_nan(arena, lhs_eid, env, types)
+            let r_nn = !rhs_eid.is_some() || self.expr_is_known_non_nan(arena, rhs_eid, env, types)
+            if !l_nn || !r_nn {
+                return Err(
+                    "IEEE-754 float equality `" ++ l_txt ++ " == " ++ r_txt
+                    ++ "` is NOT reflexive (`NaN == NaN` is false, D-80); require `!x.is_nan()` or `Finite[Float]`"
+                )
+            }
+        }
+        let l_nr = lhs_eid.is_some() && self.expr_may_be_non_reflexive(arena, lhs_eid, env, 0)
+        let r_nr = rhs_eid.is_some() && self.expr_may_be_non_reflexive(arena, rhs_eid, env, 0)
+        if l_nr || r_nr {
+            return Err(
+                "equality `" ++ l_txt ++ " == " ++ r_txt
+                ++ "` is not reflexive for IEEE-754 Float (`NaN == NaN` is false) or non-`Eq` `PartialEq` type (D-80)"
+            )
+        }
+        Ok(true)
+    }
+
+    /// Checks operand type compatibility for a `calc` equality edge `lhs == rhs`.
+    pure fn p2_check_calc_edge_types(
+        self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        types TypeTable
+    ) Result[Bool, Text] {
+        let lt = types.get(self.infer_l0_ty_id(arena, lhs_eid, types, 0))
+        let rt = types.get(self.infer_l0_ty_id(arena, rhs_eid, types, 0))
+        if lt.kind.tag() == TyKind.TyUnknown.tag() || rt.kind.tag() == TyKind.TyUnknown.tag()
+            || lt.kind.tag() == TyKind.TyError.tag() || rt.kind.tag() == TyKind.TyError.tag() {
+            return Ok(true)
+        }
+        let l_int = lt.is_int_scalar()
+        let r_int = rt.is_int_scalar()
+        let l_flt = lt.kind.is_float_scalar()
+        let r_flt = rt.kind.is_float_scalar()
+        if (l_int && r_flt) || (l_flt && r_int) {
+            return Err("incompatible types in `calc` edge: `" ++ lt.display_name() ++ "` vs `" ++ rt.display_name() ++ "`")
+        }
+        if l_flt && r_flt && lt.kind.tag() != rt.kind.tag() {
+            return Err("mismatched float widths in `calc` edge: `" ++ lt.display_name() ++ "` vs `" ++ rt.display_name() ++ "`")
+        }
+        if (lt.kind.tag() == TyKind.TyBool.tag()) != (rt.kind.tag() == TyKind.TyBool.tag()) {
+            return Err("incompatible types in `calc` edge: `" ++ lt.display_name() ++ "` vs `" ++ rt.display_name() ++ "`")
+        }
+        if (lt.kind.tag() == TyKind.TyText.tag()) != (rt.kind.tag() == TyKind.TyText.tag()) {
+            return Err("incompatible types in `calc` edge: `" ++ lt.display_name() ++ "` vs `" ++ rt.display_name() ++ "`")
+        }
+        if lt.kind.tag() == TyKind.TyEnum.tag() && rt.kind.tag() == TyKind.TyEnum.tag() && lt.name != rt.name {
+            return Err("mismatched enum types in `calc` edge: `" ++ lt.name ++ "` vs `" ++ rt.name ++ "`")
+        }
+        if lt.kind.tag() == TyKind.TyRecord.tag() && rt.kind.tag() == TyKind.TyRecord.tag() && lt.name != rt.name {
+            return Err("mismatched record types in `calc` edge: `" ++ lt.name ++ "` vs `" ++ rt.name ++ "`")
+        }
+        Ok(true)
+    }
+
+    /// Unfolds calls to non-opaque OR locally `revealed_fns` single-expr pure functions into
+    /// canonical EUF terms, recording every unfolding equation `(call_euf, unfolded_euf)`.
+    /// `@verify.opaque` functions are NEVER unfolded unless explicitly listed in `revealed_fns`!
+    pure fn p2_unfold_euf(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        revealed_fns List[Text],
+        inout unfold_eqs List[(Text, Text)],
+        depth Int
+    ) Text {
+        if !eid.is_some() || depth > 8 {
+            return p2_expr_to_euf(arena, eid, 0)
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return "v_err" }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            match p2_extract_call_name_args(arena, eid) {
+                Some((cname, cargs)) => {
+                    match self.p2_find_fn_decl(arena, cname) {
+                        Some(fd) => {
+                            let is_op = attrs_has(fd.attrs, "verify.opaque")
+                            let allowed = !is_op || list_has_text(revealed_fns, cname)
+                            if allowed && fd.is_pure && len(fd.params) == len(cargs) && len(fd.body) == 1 {
+                                match arena_get_stmt(arena, fd.body[0]) {
+                                    Some(bs) => {
+                                        if bs.kind.tag() == syntax.StmtKind.StExpr.tag()
+                                            && !expr_mentions_ident(arena, bs.expr, cname, 0) {
+                                            var pnames List[Text] = []
+                                            var arg_eufs List[Text] = []
+                                            var pi = 0
+                                            while pi < len(fd.params) && pi < len(cargs) {
+                                                pnames.push(fd.params[pi].name)
+                                                arg_eufs.push(self.p2_unfold_euf(arena, cargs[pi], revealed_fns, unfold_eqs, v_inc(depth)))
+                                                pi = v_inc(pi)
+                                            }
+                                            let orig_euf = p2_expr_to_euf(arena, eid, 0)
+                                            let unf_euf = p2_expr_to_euf_with_subst(arena, bs.expr, pnames, arg_eufs, 0)
+                                            if orig_euf != unf_euf {
+                                                unfold_eqs.push((orig_euf, unf_euf))
+                                            }
+                                            return unf_euf
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            let l = self.p2_unfold_euf(arena, en.lhs, revealed_fns, unfold_eqs, v_inc(depth))
+            let r = self.p2_unfold_euf(arena, en.rhs, revealed_fns, unfold_eqs, v_inc(depth))
+            let orig = p2_expr_to_euf(arena, eid, 0)
+            let rebuilt = p2_binop_euf_sym(en.bin_op) ++ "(" ++ l ++ ", " ++ r ++ ")"
+            if orig != rebuilt {
+                unfold_eqs.push((orig, rebuilt))
+            }
+            return rebuilt
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+            let l = self.p2_unfold_euf(arena, en.lhs, revealed_fns, unfold_eqs, v_inc(depth))
+            let orig = p2_expr_to_euf(arena, eid, 0)
+            let rebuilt = p2_unop_euf_sym(en.un_op) ++ "(" ++ l ++ ")"
+            if orig != rebuilt {
+                unfold_eqs.push((orig, rebuilt))
+            }
+            return rebuilt
+        }
+        p2_expr_to_euf(arena, eid, 0)
+    }
+
+    /// Converts an expression into an exact affine `LinExpr` while unfolding locally revealed pure
+    /// functions (strictly refusing to unfold `@verify.opaque` functions not in `revealed_fns`).
+    pure fn p2_expr_to_lin_revealed(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        revealed_fns List[Text],
+        depth Int
+    ) Option[LinExpr] {
+        if !eid.is_some() || depth > 16 {
+            return None
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return None }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            match p2_extract_call_name_args(arena, eid) {
+                Some((cname, cargs)) => {
+                    match self.p2_find_fn_decl(arena, cname) {
+                        Some(fd) => {
+                            let is_op = attrs_has(fd.attrs, "verify.opaque")
+                            let allowed = !is_op || list_has_text(revealed_fns, cname)
+                            if allowed && fd.is_pure && len(fd.params) == len(cargs) && len(fd.body) == 1 {
+                                match arena_get_stmt(arena, fd.body[0]) {
+                                    Some(bs) => {
+                                        if bs.kind.tag() == syntax.StmtKind.StExpr.tag()
+                                            && !expr_mentions_ident(arena, bs.expr, cname, 0) {
+                                            var sub_env = env.clone_env()
+                                            var pi = 0
+                                            while pi < len(fd.params) && pi < len(cargs) {
+                                                match self.p2_expr_to_lin_revealed(
+                                                    arena,
+                                                    cargs[pi],
+                                                    env,
+                                                    revealed_fns,
+                                                    v_inc(depth)
+                                                ) {
+                                                    Some(al) => { sub_env.set_sym_lin(fd.params[pi].name, al) }
+                                                    None => { return None }
+                                                }
+                                                pi = v_inc(pi)
+                                            }
+                                            return expr_to_lin(arena, bs.expr, sub_env, None, false, 0)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            let op = en.bin_op.tag()
+            if op == syntax.BinOpKind.BinAdd.tag() || op == syntax.BinOpKind.BinSub.tag() {
+                let ll = self.p2_expr_to_lin_revealed(arena, en.lhs, env, revealed_fns, v_inc(depth))
+                let rl = self.p2_expr_to_lin_revealed(arena, en.rhs, env, revealed_fns, v_inc(depth))
+                match ll {
+                    Some(a) => match rl {
+                        Some(b) => return if op == syntax.BinOpKind.BinAdd.tag() { a.add(b) } else { a.sub(b) }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+            if op == syntax.BinOpKind.BinMul.tag() {
+                match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                    Some(k) => match self.p2_expr_to_lin_revealed(arena, en.rhs, env, revealed_fns, v_inc(depth)) {
+                        Some(rl) => return rl.scale(k)
+                        None => {}
+                    }
+                    None => {}
+                }
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(k) => match self.p2_expr_to_lin_revealed(arena, en.lhs, env, revealed_fns, v_inc(depth)) {
+                        Some(ll) => return ll.scale(k)
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+        }
+        expr_to_lin(arena, eid, env, None, false, 0)
+    }
+
+    /// Synthesizes a genuine `FarkasUnsat` certificate refuting `neg_lin <= neg_rhs` using
+    /// active linear equalities (`local_eqs`) and variable bounds (`env.bindings`, `env.rels`).
+    /// Returns `Some(KernelStepSpec.farkas(...))` ONLY when all variable residuals cancel to 0
+    /// and the weighted RHS sum is strictly `< 0`!
+    pure fn p2_build_farkas_for_le(
+        self,
+        arena syntax.AstArena,
+        lhs_lin LinExpr,
+        rhs_lin LinExpr,
+        strict_lt Bool,
+        bctx P2ByContext
+    ) Option[KernelStepSpec] {
+        // Goal: `lhs_lin <= rhs_lin` (or `<= rhs_lin - 1` when `strict_lt`).
+        // Negated goal (to refute as UNSAT): `rhs_lin - lhs_lin <= -1` (or `<= 0` when `strict_lt`).
+        let diff = match lhs_lin.sub(rhs_lin) {
+            Some(d) => d
+            None => { return None }
+        }
+        let target_hi = if strict_lt { -1 } else { 0 }
+        // Negated goal: `-diff <= -(target_hi + 1)` -> `sum(-c_i * x_i) <= diff.const_val - target_hi - 1`
+        let neg_rhs_0 = match v_checked_sub(diff.const_val, wrapping { target_hi + 1 }) {
+            Some(v) => v
+            None => { return None }
+        }
+        var neg_terms List[KernelFarkasTermSpec] = []
+        var cur_vars List[Text] = []
+        var cur_coeffs List[Int] = []
+        var ti = 0
+        while ti < len(diff.terms) {
+            let t = diff.terms[ti]
+            if t.coeff != 0 {
+                let nc = match v_checked_sub(0, t.coeff) {
+                    Some(v) => v
+                    None => { return None }
+                }
+                neg_terms.push(KernelFarkasTermSpec { var_name = t.name, coeff = nc })
+                cur_vars.push(t.name)
+                cur_coeffs.push(nc)
+            }
+            ti = v_inc(ti)
+        }
+        // Pure constant contradiction (e.g. `lhs_lin - rhs_lin` cancels identically to `c <= target_hi`)!
+        if len(cur_vars) == 0 {
+            if neg_rhs_0 < 0 {
+                // Emit explicit `$lhs`/`$rhs` definition rows so FarkasChecker verifies non-empty 3-row cert!
+                var r0_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$lhs", coeff = 1 }]
+                var r1_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$rhs", coeff = -1 }]
+                var li = 0
+                while li < len(lhs_lin.terms) {
+                    let lt = lhs_lin.terms[li]
+                    if lt.coeff != 0 {
+                        let neg_c = match v_checked_sub(0, lt.coeff) { Some(v) => v, None => { return None } }
+                        r0_terms.push(KernelFarkasTermSpec { var_name = lt.name, coeff = neg_c })
+                    }
+                    li = v_inc(li)
+                }
+                var ri = 0
+                while ri < len(rhs_lin.terms) {
+                    let rt = rhs_lin.terms[ri]
+                    if rt.coeff != 0 {
+                        r1_terms.push(KernelFarkasTermSpec { var_name = rt.name, coeff = rt.coeff })
+                    }
+                    ri = v_inc(ri)
+                }
+                let r1_rhs = match v_checked_sub(0, rhs_lin.const_val) { Some(v) => v, None => { return None } }
+                let r2_rhs = if strict_lt { 0 } else { -1 }
+                let r0 = KernelFarkasRowSpec { terms = r0_terms, rhs = lhs_lin.const_val }
+                let r1 = KernelFarkasRowSpec { terms = r1_terms, rhs = r1_rhs }
+                let r2 = KernelFarkasRowSpec {
+                    terms = [
+                        KernelFarkasTermSpec { var_name = "$lhs", coeff = -1 },
+                        KernelFarkasTermSpec { var_name = "$rhs", coeff = 1 },
+                    ]
+                    rhs = r2_rhs
+                }
+                let tot = match v_checked_add(lhs_lin.const_val, r1_rhs) {
+                    Some(s1) => match v_checked_add(s1, r2_rhs) { Some(s2) => s2, None => { return None } }
+                    None => { return None }
+                }
+                if tot < 0 {
+                    return Some(KernelStepSpec.farkas([r0, r1, r2], [1, 1, 1]))
+                }
+            }
+            return None
+        }
+
+        // Collect linear equality definitions `v == L` from `bctx.eqs`
+        var eq_defs List[P2LinEqEntry] = []
+        var ei = 0
+        while ei < len(bctx.eqs) {
+            let eq = bctx.eqs[ei]
+            if eq.lhs_eid.is_some() && eq.rhs_eid.is_some() {
+                match arena_get_expr(arena, eq.lhs_eid) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            match self.p2_expr_to_lin_revealed(arena, eq.rhs_eid, bctx.env, bctx.revealed_fns, 0) {
+                                Some(rl) => {
+                                    if !rl.mentions(ln.text) {
+                                        eq_defs.push(P2LinEqEntry { var_name = ln.text, rhs_lin = rl })
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ei = v_inc(ei)
+        }
+
+        var rows List[KernelFarkasRowSpec] = [KernelFarkasRowSpec { terms = neg_terms, rhs = neg_rhs_0 }]
+        var weights List[Int] = [1]
+        var rhs_sum = neg_rhs_0
+
+        // Iteratively eliminate variables that have linear equality definitions (`v - L = 0`)
+        var elim_round = 0
+        while elim_round < 8 {
+            var eliminated_any = false
+            var ci = 0
+            while ci < len(cur_vars) && ci < len(cur_coeffs) {
+                let coeff = cur_coeffs[ci]
+                if coeff != 0 {
+                    let vname = cur_vars[ci]
+                    var di = 0
+                    while di < len(eq_defs) {
+                        if eq_defs[di].var_name == vname {
+                            let rlin = eq_defs[di].rhs_lin
+                            // If `coeff < 0`, add `w = -coeff` times `(v - rlin <= rlin.const_val)`;
+                            // if `coeff > 0`, add `w = coeff` times `(-v + rlin <= -rlin.const_val)`.
+                            let w = if coeff < 0 {
+                                match v_checked_sub(0, coeff) { Some(v) => v, None => { return None } }
+                            } else {
+                                coeff
+                            }
+                            let sign = if coeff < 0 { 1 } else { -1 }
+                            var rterms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = vname, coeff = sign }]
+                            var k = 0
+                            while k < len(rlin.terms) {
+                                let rt = rlin.terms[k]
+                                if rt.coeff != 0 {
+                                    let tc = match v_checked_mul(wrapping { 0 - sign }, rt.coeff) {
+                                        Some(v) => v
+                                        None => { return None }
+                                    }
+                                    rterms.push(KernelFarkasTermSpec { var_name = rt.name, coeff = tc })
+                                    let delta = match v_checked_mul(w, tc) { Some(v) => v, None => { return None } }
+                                    // Update cur_vars / cur_coeffs
+                                    var found = false
+                                    var ui = 0
+                                    while ui < len(cur_vars) && ui < len(cur_coeffs) {
+                                        if cur_vars[ui] == rt.name {
+                                            cur_coeffs[ui] = match v_checked_add(cur_coeffs[ui], delta) {
+                                                Some(v) => v
+                                                None => { return None }
+                                            }
+                                            found = true
+                                            break
+                                        }
+                                        ui = v_inc(ui)
+                                    }
+                                    if !found {
+                                        cur_vars.push(rt.name)
+                                        cur_coeffs.push(delta)
+                                    }
+                                }
+                                k = v_inc(k)
+                            }
+                            let rrhs = match v_checked_mul(sign, rlin.const_val) { Some(v) => v, None => { return None } }
+                            let drhs = match v_checked_mul(w, rrhs) { Some(v) => v, None => { return None } }
+                            rhs_sum = match v_checked_add(rhs_sum, drhs) { Some(v) => v, None => { return None } }
+                            cur_coeffs[ci] = 0
+                            rows.push(KernelFarkasRowSpec { terms = rterms, rhs = rrhs })
+                            weights.push(w)
+                            eliminated_any = true
+                            break
+                        }
+                        di = v_inc(di)
+                    }
+                }
+                ci = v_inc(ci)
+            }
+            if !eliminated_any {
+                break
+            }
+            elim_round = v_inc(elim_round)
+        }
+
+        // Cancel remaining variables using direct relational diff bounds (`u - v <= d`) or interval bounds (`v <= hi` / `-v <= -lo`)
+        // First try 2-var exact diff bound if exactly two variables remain with opposite equal coefficients!
+        var rem_idx List[Int] = []
+        var ri0 = 0
+        while ri0 < len(cur_coeffs) {
+            if cur_coeffs[ri0] != 0 { rem_idx.push(ri0) }
+            ri0 = v_inc(ri0)
+        }
+        if len(rem_idx) == 2 {
+            let i0 = rem_idx[0]
+            let i1 = rem_idx[1]
+            if i0 >= 0 && i0 < len(cur_coeffs) && i0 < len(cur_vars)
+                && i1 >= 0 && i1 < len(cur_coeffs) && i1 < len(cur_vars) {
+                let c0 = cur_coeffs[i0]
+                let c1 = cur_coeffs[i1]
+                if c0 == wrapping { 0 - c1 } {
+                    let (pos_v, neg_v, w) = if c0 < 0 {
+                        (cur_vars[i0], cur_vars[i1], match v_checked_sub(0, c0) { Some(v) => v, None => { return None } })
+                    } else {
+                        (cur_vars[i1], cur_vars[i0], c0)
+                    }
+                    match bctx.env.best_diff_le(pos_v, neg_v) {
+                        Some(d) => {
+                            let d_w = match v_checked_mul(w, d) { Some(v) => v, None => { return None } }
+                            match v_checked_add(rhs_sum, d_w) {
+                                Some(tot) => {
+                                    if tot < 0 {
+                                        rows.push(KernelFarkasRowSpec {
+                                                terms = [
+                                                    KernelFarkasTermSpec { var_name = pos_v, coeff = 1 },
+                                                    KernelFarkasTermSpec { var_name = neg_v, coeff = -1 },
+                                                ]
+                                                rhs = d
+                                        })
+                                        weights.push(w)
+                                        return Some(KernelStepSpec.farkas(rows, weights))
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        // Close all remaining non-zero coefficients with interval bounds from `bctx.env`
+        var vi = 0
+        while vi < len(cur_vars) && vi < len(cur_coeffs) {
+            let c = cur_coeffs[vi]
+            if c != 0 {
+                let vn = cur_vars[vi]
+                let iv = bctx.env.get(vn)
+                if iv.empty {
+                    return None
+                }
+                if c < 0 {
+                    // Need `v <= hi` with weight `w = -c`
+                    if iv.hi == VERIFY_I64_MAX {
+                        return None
+                    }
+                    let w = match v_checked_sub(0, c) { Some(v) => v, None => { return None } }
+                    let dr = match v_checked_mul(w, iv.hi) { Some(v) => v, None => { return None } }
+                    rhs_sum = match v_checked_add(rhs_sum, dr) { Some(v) => v, None => { return None } }
+                    rows.push(KernelFarkasRowSpec {
+                            terms = [KernelFarkasTermSpec { var_name = vn, coeff = 1 }]
+                            rhs = iv.hi
+                    })
+                    weights.push(w)
+                } else {
+                    // Need `-v <= -lo` with weight `w = c`
+                    if iv.lo == VERIFY_I64_MIN {
+                        return None
+                    }
+                    let neg_lo = match v_checked_sub(0, iv.lo) { Some(v) => v, None => { return None } }
+                    let dr = match v_checked_mul(c, neg_lo) { Some(v) => v, None => { return None } }
+                    rhs_sum = match v_checked_add(rhs_sum, dr) { Some(v) => v, None => { return None } }
+                    rows.push(KernelFarkasRowSpec {
+                            terms = [KernelFarkasTermSpec { var_name = vn, coeff = -1 }]
+                            rhs = neg_lo
+                    })
+                    weights.push(c)
+                }
+            }
+            vi = v_inc(vi)
+        }
+        if rhs_sum < 0 {
+            Some(KernelStepSpec.farkas(rows, weights))
+        } else {
+            None
+        }
+    }
+
+    /// Discharges linear integer goals (`==`, `<=`, `<`, `>=`, `>`, `&&`) into real `FarkasUnsat` specs.
+    pure fn p2_try_omega(
+        self,
+        arena syntax.AstArena,
+        goal_eid syntax.ExprId,
+        bctx P2ByContext,
+        types TypeTable,
+        inout out_steps List[KernelStepSpec],
+        depth Int
+    ) Result[Bool, Text] {
+        if !goal_eid.is_some() || depth > 12 {
+            return Err("invalid or deeply nested goal for `omega()`")
+        }
+        let en = match arena_get_expr(arena, goal_eid) {
+            Some(e) => e
+            None => { return Err("missing AST node for `omega()`") }
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+            return Err("`omega()` requires a linear integer comparison or conjunction")
+        }
+        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            discard self.p2_try_omega(arena, en.lhs, bctx, types, out_steps, v_inc(depth))?
+            discard self.p2_try_omega(arena, en.rhs, bctx, types, out_steps, v_inc(depth))?
+            return Ok(true)
+        }
+        if self.is_float_expr(arena, en.lhs, types, 0) || self.is_float_expr(arena, en.rhs, types, 0) {
+            return Err("`omega()` supports integer linear arithmetic only; IEEE-754 float expressions are rejected")
+        }
+        let ll = match self.p2_expr_to_lin_revealed(arena, en.lhs, bctx.env, bctx.revealed_fns, 0) {
+            Some(l) => l
+            None => { return Err("`omega()` could not linearize LHS `" ++ syntax.SyntaxFmt.expr_to_text(arena, en.lhs) ++ "`") }
+        }
+        let rl = match self.p2_expr_to_lin_revealed(arena, en.rhs, bctx.env, bctx.revealed_fns, 0) {
+            Some(r) => r
+            None => { return Err("`omega()` could not linearize RHS `" ++ syntax.SyntaxFmt.expr_to_text(arena, en.rhs) ++ "`") }
+        }
+        let op = en.bin_op.tag()
+        if op == syntax.BinOpKind.BinEq.tag() {
+            let s1 = match self.p2_build_farkas_for_le(arena, ll, rl, false, bctx) {
+                Some(s) => s
+                None => { return Err("`omega()` failed to certify LHS <= RHS via Farkas UNSAT") }
+            }
+            let s2 = match self.p2_build_farkas_for_le(arena, rl, ll, false, bctx) {
+                Some(s) => s
+                None => { return Err("`omega()` failed to certify RHS <= LHS via Farkas UNSAT") }
+            }
+            out_steps.push(s1)
+            out_steps.push(s2)
+            return Ok(true)
+        }
+        if op == syntax.BinOpKind.BinLe.tag() || op == syntax.BinOpKind.BinLt.tag() {
+            match self.p2_build_farkas_for_le(arena, ll, rl, op == syntax.BinOpKind.BinLt.tag(), bctx) {
+                Some(s) => {
+                    out_steps.push(s)
+                    return Ok(true)
+                }
+                None => { return Err("`omega()` failed to construct a Farkas UNSAT certificate for this linear inequality") }
+            }
+        }
+        if op == syntax.BinOpKind.BinGe.tag() || op == syntax.BinOpKind.BinGt.tag() {
+            match self.p2_build_farkas_for_le(arena, rl, ll, op == syntax.BinOpKind.BinGt.tag(), bctx) {
+                Some(s) => {
+                    out_steps.push(s)
+                    return Ok(true)
+                }
+                None => { return Err("`omega()` failed to construct a Farkas UNSAT certificate for this linear inequality") }
+            }
+        }
+        Err("`omega()` does not support operator `" ++ en.text ++ "`")
+    }
+
+    /// Discharges supported bitvector/bitwise obligations (`&`, `|`, `<<`, `>>`, bounded `+`/`-`/`*`)
+    /// into real `BvBoundsUnsat` kernel certificate specs verified offline by `taut-kernel.BvBoundsChecker`.
+    pure fn p2_try_bv(
+        inout self,
+        arena syntax.AstArena,
+        goal_eid syntax.ExprId,
+        bctx P2ByContext,
+        types TypeTable,
+        inout out_steps List[KernelStepSpec],
+        depth Int
+    ) Result[Bool, Text] {
+        if !goal_eid.is_some() || depth > 12 {
+            return Err("invalid or deeply nested goal for `bv()`")
+        }
+        let en = match arena_get_expr(arena, goal_eid) {
+            Some(e) => e
+            None => { return Err("missing AST node for `bv()`") }
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+            return Err("`bv()` requires a bitvector comparison or conjunction")
+        }
+        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            discard self.p2_try_bv(arena, en.lhs, bctx, types, out_steps, v_inc(depth))?
+            discard self.p2_try_bv(arena, en.rhs, bctx, types, out_steps, v_inc(depth))?
+            return Ok(true)
+        }
+        self.p2_try_bv_rel(arena, en.bin_op.tag(), en.lhs, en.rhs, bctx, types, out_steps)
+    }
+
+    /// Discharges a relational bitvector obligation `lhs_eid <op> rhs_eid` into `BvBoundsUnsat`.
+    pure fn p2_try_bv_rel(
+        inout self,
+        arena syntax.AstArena,
+        op UInt8,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        bctx P2ByContext,
+        types TypeTable,
+        inout out_steps List[KernelStepSpec]
+    ) Result[Bool, Text] {
+        if self.is_float_expr(arena, lhs_eid, types, 0) || self.is_float_expr(arena, rhs_eid, types, 0) {
+            return Err("`bv()` supports integer bitvectors only; float expressions are rejected")
+        }
+        let rhs_c = eval_const_int_in_env(arena, rhs_eid, bctx.env, 0)
+        let lhs_node = match arena_get_expr(arena, lhs_eid) {
+            Some(l) => l
+            None => { return Err("`bv()` missing LHS expression") }
+        }
+        // Supported bitvector binary op on LHS (`(a & mask) >= 0`, `(a & mask) <= mask`, `(a & b) == 0`,
+        // `(a | b) <= hi`, `(a << k) <= hi`, `(a >> k) <= hi`, `(a + b) <= hi`, etc.)
+        if lhs_node.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            let bop = lhs_node.bin_op.tag()
+            let bv_op_str = if bop == syntax.BinOpKind.BinBitAnd.tag() {
+                "BitAnd"
+            } else if bop == syntax.BinOpKind.BinBitOr.tag() {
+                "BitOr"
+            } else if bop == syntax.BinOpKind.BinShl.tag() {
+                "Shl"
+            } else if bop == syntax.BinOpKind.BinShr.tag() {
+                "Shr"
+            } else if bop == syntax.BinOpKind.BinAdd.tag() {
+                "Add"
+            } else if bop == syntax.BinOpKind.BinSub.tag() {
+                "Sub"
+            } else if bop == syntax.BinOpKind.BinMul.tag() {
+                "Mul"
+            } else {
+                ""
+            }
+            if !bv_op_str.is_empty() {
+                let a_iv = self.eval_expr_silent(arena, lhs_node.lhs, bctx.env, types)
+                let b_iv = self.eval_expr_silent(arena, lhs_node.rhs, bctx.env, types)
+                let a_kb = self.eval_expr_known_bits(arena, lhs_node.lhs, bctx.env, types, 0)
+                let b_kb = self.eval_expr_known_bits(arena, lhs_node.rhs, bctx.env, types, 0)
+                if !a_iv.empty && !b_iv.empty {
+                    match rhs_c {
+                        Some(c) => {
+                            let has_lo = op == syntax.BinOpKind.BinGe.tag() || op == syntax.BinOpKind.BinGt.tag()
+                                || op == syntax.BinOpKind.BinEq.tag()
+                            let has_hi = op == syntax.BinOpKind.BinLe.tag() || op == syntax.BinOpKind.BinLt.tag()
+                                || op == syntax.BinOpKind.BinEq.tag()
+                            let req_lo = if op == syntax.BinOpKind.BinGt.tag() {
+                                match v_checked_add(c, 1) { Some(v) => v, None => { return Err("`bv()` bound overflow") } }
+                            } else { c }
+                            let req_hi = if op == syntax.BinOpKind.BinLt.tag() {
+                                match v_checked_sub(c, 1) { Some(v) => v, None => { return Err("`bv()` bound overflow") } }
+                            } else { c }
+                            let use_masks = (bv_op_str == "BitAnd" || bv_op_str == "BitOr")
+                                && a_iv.lo >= 0 && b_iv.lo >= 0 && a_kb.valid && b_kb.valid
+                                && a_kb.possible_ones >= 0 && b_kb.possible_ones >= 0
+                            // Pre-check that the goal actually holds before emitting `BvBoundsUnsat`
+                            let res_iv = self.eval_expr_silent(arena, lhs_eid, bctx.env, types)
+                            let disjoint_zero = bv_op_str == "BitAnd" && op == syntax.BinOpKind.BinEq.tag()
+                                && c == 0 && use_masks && (a_kb.possible_ones & b_kb.possible_ones) == 0
+                            let bounds_hold = !res_iv.empty
+                                && (!has_lo || res_iv.lo >= req_lo)
+                                && (!has_hi || res_iv.hi <= req_hi)
+                            if disjoint_zero || bounds_hold {
+                                let eff_has_bounds = has_lo || has_hi
+                                let eff_lo = if has_lo { req_lo } else { res_iv.lo }
+                                let eff_hi = if has_hi { req_hi } else { res_iv.hi }
+                                out_steps.push(KernelStepSpec.bv(
+                                        64,
+                                        true,
+                                        bv_op_str,
+                                        a_iv.lo,
+                                        a_iv.hi,
+                                        b_iv.lo,
+                                        b_iv.hi,
+                                        eff_has_bounds,
+                                        eff_lo,
+                                        eff_has_bounds,
+                                        eff_hi,
+                                        use_masks,
+                                        if use_masks { a_kb.possible_ones } else { 0 },
+                                        use_masks,
+                                        if use_masks { b_kb.possible_ones } else { 0 },
+                                        true
+                                ))
+                                return Ok(true)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        Err(
+            "`bv()` could not build a bitvector bounds certificate for `"
+            ++ syntax.SyntaxFmt.expr_to_text(arena, lhs_eid) ++ " == "
+            ++ syntax.SyntaxFmt.expr_to_text(arena, rhs_eid) ++ "`"
+        )
+    }
+
+    /// Resolves a lemma call `lem(a0, ..., an)`, checking its `requires` clauses hold in `bctx.env`
+    /// and instantiating its equality `ensures` clause(s) with the actual arguments.
+    pure fn p2_resolve_lemma_eq(
+        inout self,
+        arena syntax.AstArena,
+        call_eid syntax.ExprId,
+        bctx P2ByContext,
+        types TypeTable
+    ) Result[ProofEqFact, Text] {
+        let (cname, cargs) = match p2_extract_call_name_args(arena, call_eid) {
+            Some(p) => p
+            None => { return Err("expected hypothesis name or lemma call") }
+        }
+        let fd = match self.p2_find_fn_decl(arena, cname) {
+            Some(d) => d
+            None => { return Err("unknown lemma `" ++ cname ++ "`") }
+        }
+        if !fd.is_pure && !fd.is_proof && !fd.is_ghost {
+            return Err("`" ++ cname ++ "` is not a pure/proof lemma")
+        }
+        if len(fd.params) != len(cargs) {
+            return Err("lemma `" ++ cname ++ "` arity mismatch")
+        }
+        if SorryTaintAnalyzer.decl_has_direct_sorry(arena, fd) {
+            return Err("lemma `" ++ cname ++ "` contains `sorry()` and cannot be used as proof evidence")
+        }
+        // Build parameter substitution + verify EVERY `requires` clause of the lemma!
+        var pnames List[Text] = []
+        var arg_eufs List[Text] = []
+        var arg_txts List[Text] = []
+        var call_env = bctx.env.clone_env()
+        var pi = 0
+        while pi < len(fd.params) && pi < len(cargs) {
+            let pn = fd.params[pi].name
+            pnames.push(pn)
+            arg_eufs.push(p2_expr_to_euf(arena, cargs[pi], 0))
+            arg_txts.push(syntax.SyntaxFmt.expr_to_text(arena, cargs[pi]))
+            let aiv = self.eval_expr_silent(arena, cargs[pi], bctx.env, types)
+            call_env.set(pn, aiv)
+            match expr_to_lin(arena, cargs[pi], bctx.env, None, false, 0) {
+                Some(al) => { call_env.set_sym_lin(pn, al) }
+                None => {}
+            }
+            pi = v_inc(pi)
+        }
+        var ci = 0
+        while ci < len(fd.clauses) {
+            let ck = if ci < len(fd.clause_kinds) { fd.clause_kinds[ci] } else { "" }
+            if ck == "requires" {
+                let prev_sup = self.suppress_diags
+                self.suppress_diags = true
+                let rchk = self.verify_pred_expr(
+                    arena, fd.clauses[ci], true, call_env, syntax.ExprId.none(), Interval.top(), false, types, 0
+                )
+                self.suppress_diags = prev_sup
+                if rchk.status.tag() != ClauseStatus.Proved.tag() {
+                    return Err(
+                        "lemma `" ++ cname ++ "` precondition `"
+                        ++ syntax.SyntaxFmt.expr_to_text(arena, fd.clauses[ci]) ++ "` not proved at call site"
+                    )
+                }
+            }
+            ci = v_inc(ci)
+        }
+        // Extract instantiated equality `ensures` clause
+        ci = 0
+        while ci < len(fd.clauses) {
+            let ck = if ci < len(fd.clause_kinds) { fd.clause_kinds[ci] } else { "" }
+            if ck == "ensures" {
+                match arena_get_expr(arena, fd.clauses[ci]) {
+                    Some(en) => {
+                        if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                            let leuf = p2_expr_to_euf_with_subst(arena, en.lhs, pnames, arg_eufs, 0)
+                            let reuf = p2_expr_to_euf_with_subst(arena, en.rhs, pnames, arg_eufs, 0)
+                            let ltxt = p2_expr_to_text_with_subst(arena, en.lhs, pnames, arg_txts, 0)
+                            let rtxt = p2_expr_to_text_with_subst(arena, en.rhs, pnames, arg_txts, 0)
+                            return Ok(ProofEqFact {
+                                    name = ""
+                                    lhs_eid = syntax.ExprId.none()
+                                    rhs_eid = syntax.ExprId.none()
+                                    lhs_text = ltxt
+                                    rhs_text = rtxt
+                                    lhs_euf = leuf
+                                    rhs_euf = reuf
+                                    dep_name = cname
+                            })
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ci = v_inc(ci)
+        }
+        Err("lemma `" ++ cname ++ "` has no equality `ensures` clause")
+    }
+
+    /// Resolves the argument to `rw(arg)` / `rewrite(arg)` / `rw_rev(arg)` into a `ProofEqFact`.
+    pure fn p2_resolve_rw_arg(
+        inout self,
+        arena syntax.AstArena,
+        arg_eid syntax.ExprId,
+        bctx P2ByContext,
+        types TypeTable
+    ) Result[ProofEqFact, Text] {
+        let an = match arena_get_expr(arena, arg_eid) {
+            Some(e) => e
+            None => { return Err("missing argument to `rw(...)`") }
+        }
+        if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            match bctx.find_eq_by_name(an.text) {
+                Some(eq) => { return Ok(eq) }
+                None => { return Err("unknown equality hypothesis `" ++ an.text ++ "` in `rw(...)`") }
+            }
+        }
+        self.p2_resolve_lemma_eq(arena, arg_eid, bctx, types)
+    }
+
+}

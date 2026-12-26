@@ -106,6 +106,11 @@ pub record CursorContext {
     pub cursor_in_sorry_branch Bool
     pub decl_has_sorry         Bool
     pub sorry_lines            List[Int]
+    pub active_by_assert_line  Int
+    pub active_by_stmt_idx     Int
+    pub active_by_goal         Text
+    pub active_calc_line       Int
+    pub active_calc_edge_idx   Int
     pub cursor_line            Int
     pub cursor_col             Int
 }
@@ -131,6 +136,11 @@ impl CursorContext {
             cursor_in_sorry_branch = false
             decl_has_sorry = false
             sorry_lines = []
+            active_by_assert_line = 0
+            active_by_stmt_idx = -1
+            active_by_goal = ""
+            active_calc_line = 0
+            active_calc_edge_idx = -1
             cursor_line = line
             cursor_col = col
         }
@@ -785,32 +795,92 @@ impl CursorContextExtractor {
                                 let bidx = s.body[0].raw() - 1
                                 if bidx >= 0 && bidx < len(arena.stmts)
                                     && arena.stmts[bidx].kind.tag() == StmtKind.StProof.tag() {
+                                    let by_node = arena.stmts[bidx]
+                                    let goal_txt = CursorContextExtractor.render_expr_clean(arena, s.expr)
                                     ctx.body_proof_goals.push(CursorBodyProofGoal {
                                             kind = "assert_by"
-                                            target = CursorContextExtractor.render_expr_clean(arena, s.expr)
+                                            target = goal_txt
                                             line = s.span.line
                                     })
                                     if off >= s_start && off <= s_end {
+                                        ctx.active_by_assert_line = s.span.line
+                                        ctx.active_by_goal = goal_txt
+                                        ctx.active_by_stmt_idx = CursorContextExtractor.find_cursor_stmt_index(
+                                            arena, by_node.body, off
+                                        )
                                         CursorContextExtractor.walk_stmts_for_cursor(
-                                            arena, arena.stmts[bidx].body, off, ctx, step_inc(depth)
+                                            arena, by_node.body, off, ctx, step_inc(depth)
                                         )
                                     }
                                 }
                             }
                         }
                         StProof => {
-                            let target_txt = if len(s.body) > 0 {
-                                SyntaxFmt.stmts_to_text(arena, s.body)
+                            if s.label == "calc" {
+                                let lhs_t = CursorContextExtractor.render_expr_clean(arena, s.expr)
+                                var rhs_t = lhs_t
+                                if len(s.body) > 0 {
+                                    let last_id = s.body[len(s.body) - 1]
+                                    if last_id.is_some() {
+                                        let lidx = last_id.raw() - 1
+                                        if lidx >= 0 && lidx < len(arena.stmts) {
+                                            rhs_t = CursorContextExtractor.render_expr_clean(arena, arena.stmts[lidx].expr)
+                                        }
+                                    }
+                                }
+                                ctx.body_proof_goals.push(CursorBodyProofGoal {
+                                        kind = "calc"
+                                        target = lhs_t ++ " == " ++ rhs_t
+                                        line = s.span.line
+                                })
+                                if off >= s_start && off <= s_end {
+                                    ctx.active_calc_line = s.span.line
+                                    ctx.active_calc_edge_idx = CursorContextExtractor.find_cursor_stmt_index(
+                                        arena, s.body, off
+                                    )
+                                    let ei = ctx.active_calc_edge_idx
+                                    if ei >= 0 && ei < len(s.body) {
+                                        let esid = s.body[ei]
+                                        if esid.is_some() {
+                                            let eidx = esid.raw() - 1
+                                            if eidx >= 0 && eidx < len(arena.stmts) {
+                                                let es = arena.stmts[eidx]
+                                                if len(es.body) > 0 {
+                                                    let jid = es.body[0]
+                                                    if jid.is_some() {
+                                                        let jidx = jid.raw() - 1
+                                                        if jidx >= 0 && jidx < len(arena.stmts)
+                                                            && arena.stmts[jidx].kind.tag() == StmtKind.StProof.tag() {
+                                                            CursorContextExtractor.walk_stmts_for_cursor(
+                                                                arena, arena.stmts[jidx].body, off, ctx, step_inc(depth)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             } else {
-                                s.name.trim()
-                            }
-                            ctx.body_proof_goals.push(CursorBodyProofGoal {
-                                    kind = "proof"
-                                    target = target_txt
-                                    line = s.span.line
-                            })
-                            if off >= s_start && off <= s_end {
-                                CursorContextExtractor.walk_stmts_for_cursor(arena, s.body, off, ctx, step_inc(depth))
+                                let target_txt = if len(s.body) > 0 {
+                                    SyntaxFmt.stmts_to_text(arena, s.body)
+                                } else {
+                                    s.name.trim()
+                                }
+                                ctx.body_proof_goals.push(CursorBodyProofGoal {
+                                        kind = "proof"
+                                        target = target_txt
+                                        line = s.span.line
+                                })
+                                if off >= s_start && off <= s_end {
+                                    CursorContextExtractor.walk_stmts_for_cursor(
+                                        arena,
+                                        s.body,
+                                        off,
+                                        ctx,
+                                        step_inc(depth)
+                                    )
+                                }
                             }
                         }
                         StExpr | StReturn => {
@@ -829,6 +899,30 @@ impl CursorContextExtractor {
             }
             i = step_inc(i)
         }
+    }
+
+    pure fn find_cursor_stmt_index(arena AstArena, stmts List[StmtId], off Int) Int {
+        let n = len(stmts)
+        var last_started = -1
+        var i = 0
+        while i < n {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let sidx = sid.raw() - 1
+                if sidx >= 0 && sidx < len(arena.stmts) {
+                    let s_start = arena.stmts[sidx].span.start.raw()
+                    let s_end = CursorContextExtractor.stmt_span_end(arena, sid, 0)
+                    if off >= s_start && off <= s_end {
+                        return i
+                    }
+                    if off >= s_start {
+                        last_started = i
+                    }
+                }
+            }
+            i = step_inc(i)
+        }
+        last_started
     }
 
     pure fn offset_to_line_col_1based(src Text, off Int) (Int, Int) {

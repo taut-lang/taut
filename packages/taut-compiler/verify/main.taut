@@ -168,7 +168,7 @@ impl PureVerifier {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
-        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
+        let (sorry_taint, dep_rep, p2_certs, p2_replayed) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -215,10 +215,28 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
+        PureVerifier.build_verify_report(
+            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, hir
+        )
+    }
+
+    pure fn build_verify_report(
+        diags List[Diag],
+        warnings List[Text],
+        all_clauses_ok Bool,
+        l0 L0Verifier,
+        dep_rep DepElabReport,
+        p2_certs List[ProofStepCertRecord],
+        p2_replayed Int,
+        sorry_taint SorryTaintReport,
+        hir VerifiedHir
+    ) VerifyReport
+        ensures !result.ok || len(result.diagnostics) == 0
+    {
         if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() {
             VerifyReport {
                 ok = true
-                diagnostics = diags
+                diagnostics = []
                 warnings = warnings
                 proofs = l0.proofs
                 clause_outcomes = l0.clause_outcomes
@@ -229,6 +247,8 @@ impl PureVerifier {
                 dep_kernel_theorems = dep_rep.replayed_theorems
                 dep_certs = dep_rep.certs
                 dep_arm_failures = dep_rep.arm_failures
+                proof_step_certs = p2_certs
+                proof_step_replayed = p2_replayed
                 sorry_taint = sorry_taint
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
@@ -249,6 +269,8 @@ impl PureVerifier {
                 dep_kernel_theorems = dep_rep.replayed_theorems
                 dep_certs = dep_rep.certs
                 dep_arm_failures = dep_rep.arm_failures
+                proof_step_certs = p2_certs
+                proof_step_replayed = p2_replayed
                 sorry_taint = sorry_taint
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
@@ -258,17 +280,19 @@ impl PureVerifier {
         }
     }
 
-    /// Runs Layer-3 P1 finalization:
-    ///   1. `requires P as h` ghost non-interference (`E0703`),
-    ///   2. direct + transitive `sorry()` fail-closed taint (stripping `proved_bits`, `float_proved_bits`,
-    ///      downgrading clauses, marking `may_trap`, and emitting `E0751`),
-    ///   3. offline `taut-kernel` `DepKernel` elaboration & replay for clean `import std.proof` theorems.
+    /// Runs Layer-3 P1 & P2 finalization:
+    ///   1. Proof-mode `import std.proof` isolation gate (`E0750`),
+    ///   2. `requires P as h` ghost non-interference (`E0703`),
+    ///   3. direct + transitive `sorry()` fail-closed taint (`E0751`),
+    ///   4. offline `taut-kernel` `DepKernel` elaboration & replay (incl. ADT `calc` chains),
+    ///   5. offline `taut-kernel` `ReceiptAuditor.audit_json_strict` replay of EVERY P2 `assert by` / `calc` cert!
     pure fn finalize_layer3_p1(
         parsed syntax.ParseOutput,
         inout l0 L0Verifier,
         inout hir VerifiedHir,
         inout diags List[Diag]
-    ) (SorryTaintReport, DepElabReport) {
+    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int) {
+        ProofStepGate.check_std_proof_gate(parsed.arena, parsed.program, diags)
         let sorry_taint = SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
         SorryTaintAnalyzer.check_requires_binder_non_interference(parsed.arena, parsed.program, diags)
         SorryTaintAnalyzer.enforce_fail_closed_taint(parsed.arena, parsed.program, sorry_taint, l0, diags)
@@ -336,7 +360,208 @@ impl PureVerifier {
             }
             ci = v_inc(ci)
         }
-        (sorry_taint, dep_rep)
+        // Surface exact failing-edge `E0751` diagnostics from ADT `calc` chains rejected by `DepKernel`!
+        var afi = 0
+        while afi < len(dep_rep.arm_failures) {
+            let af = dep_rep.arm_failures[afi]
+            if af.edge_index >= 1 && af.line > 0 {
+                diags.push(Diag {
+                        code = DiagCode.E0751
+                        message = "`calc` edge #" ++ text.from_int(af.edge_index) ++ " failed in `" ++ af.fn_name ++ "` (" ++ af.arm_label ++ "): " ++ af.reason
+                        hint = "fix the failing `calc` equality edge or supply the missing lemma/IH"
+                        line = af.line
+                        col = if af.col > 0 { af.col } else { 1 }
+                })
+            }
+            afi = v_inc(afi)
+        }
+        // Offline `taut-kernel` replay of EVERY P2 checked proof step & `calc` certificate!
+        let (p2_certs, p2_replayed) = PureVerifier.replay_proof_step_certs(l0, sorry_taint, dep_rep, diags)
+        (sorry_taint, dep_rep, p2_certs, p2_replayed)
+    }
+
+    pure fn encode_kernel_step_spec(sp KernelStepSpec) json.JsonValue {
+        match sp.kind {
+            KernelStepSpecKind.SpecFarkas => {
+                var cs List[json.JsonValue] = []
+                var ri = 0
+                while ri < len(sp.farkas_rows) {
+                    let row = sp.farkas_rows[ri]
+                    var ts List[json.JsonValue] = []
+                    var ti = 0
+                    while ti < len(row.terms) {
+                        ts.push(json.JArr([json.JStr(row.terms[ti].var_name), json.JInt(row.terms[ti].coeff)]))
+                        ti = v_inc(ti)
+                    }
+                    cs.push(json.JsonValue.object().set("terms", json.JArr(ts)).set("rhs", json.JInt(row.rhs)))
+                    ri = v_inc(ri)
+                }
+                var ws List[json.JsonValue] = []
+                var wi = 0
+                while wi < len(sp.farkas_weights) {
+                    ws.push(json.JInt(sp.farkas_weights[wi]))
+                    wi = v_inc(wi)
+                }
+                json.JsonValue.object().set(
+                    "FarkasUnsat",
+                    json.JsonValue.object().set("constraints", json.JArr(cs)).set("multipliers", json.JArr(ws))
+                )
+            }
+            KernelStepSpecKind.SpecEuf => {
+                var eqs List[json.JsonValue] = []
+                var ei = 0
+                while ei < len(sp.euf_eqs) {
+                    eqs.push(json.JArr([json.JStr(sp.euf_eqs[ei].0), json.JStr(sp.euf_eqs[ei].1)]))
+                    ei = v_inc(ei)
+                }
+                json.JsonValue.object().set(
+                    "EufUnsat",
+                    json.JsonValue.object()
+                    .set("equalities", json.JArr(eqs))
+                    .set("diseq", json.JArr([json.JStr(sp.euf_diseq_lhs), json.JStr(sp.euf_diseq_rhs)]))
+                )
+            }
+            KernelStepSpecKind.SpecEqualSubst => {
+                json.JsonValue.object().set(
+                    "EqualSubst",
+                    json.JsonValue.object()
+                    .set("lhs", json.JStr(sp.subst_lhs))
+                    .set("rhs", json.JStr(sp.subst_rhs))
+                    .set("template", json.JStr(sp.subst_tmpl))
+                    .set("substituted", json.JStr(sp.subst_out))
+                )
+            }
+            KernelStepSpecKind.SpecBv => {
+                var body = json.JsonValue.object()
+                .set("bits", json.JInt(sp.bv_bits))
+                .set("signed", json.JBool(sp.bv_signed))
+                .set("op", json.JStr(sp.bv_op))
+                .set("a_lo", json.JInt(sp.bv_a_lo))
+                .set("a_hi", json.JInt(sp.bv_a_hi))
+                .set("b_lo", json.JInt(sp.bv_b_lo))
+                .set("b_hi", json.JInt(sp.bv_b_hi))
+                .set("require_no_wrap", json.JBool(sp.bv_require_nowrap))
+                if sp.bv_has_out_lo { body = body.set("out_lo", json.JInt(sp.bv_out_lo)) }
+                if sp.bv_has_out_hi { body = body.set("out_hi", json.JInt(sp.bv_out_hi)) }
+                if sp.bv_has_a_mask { body = body.set("a_mask", json.JInt(sp.bv_a_mask)) }
+                if sp.bv_has_b_mask { body = body.set("b_mask", json.JInt(sp.bv_b_mask)) }
+                json.JsonValue.object().set("BvBoundsUnsat", body)
+            }
+        }
+    }
+
+    /// Replays every P2 checked proof step & `calc` certificate offline through `taut-kernel`
+    /// (`ReceiptAuditor.audit_json_strict`) with ZERO Lean required; fails closed on any rejection!
+    pure fn replay_proof_step_certs(
+        inout l0 L0Verifier,
+        sorry_taint SorryTaintReport,
+        dep_rep DepElabReport,
+        inout diags List[Diag]
+    ) (List[ProofStepCertRecord], Int) {
+        let auditor = tk.ReceiptAuditor.new()
+        var out List[ProofStepCertRecord] = []
+        var replayed = 0
+        var i = 0
+        while i < len(l0.proof_state.certs) {
+            var c = l0.proof_state.certs[i]
+            if sorry_taint.is_tainted(c.fn_name) {
+                c.replayed_ok = false
+                c.bundle_json = ""
+                c.bundle_sha256 = ""
+                out.push(c)
+                i = v_inc(i)
+                continue
+            }
+            if c.deferred_dep {
+                var dep_ok = false
+                match dep_rep.find_cert(c.fn_name) {
+                    Some(dc) => if dc.replayed_ok {
+                        dep_ok = true
+                        c.replayed_ok = true
+                        c.bundle_json = dc.bundle_json
+                        c.bundle_sha256 = dc.bundle_sha256
+                        c.kernel_rules = ["DepKernel"]
+                        c.error_detail = ""
+                        var ei = 0
+                        while ei < len(c.calc_edges) {
+                            c.calc_edges[ei].status = "proved"
+                            c.calc_edges[ei].kernel_rule = "DepKernel"
+                            c.calc_edges[ei].reason = ""
+                            ei = v_inc(ei)
+                        }
+                        replayed = v_inc(replayed)
+                    }
+                    None => {}
+                }
+                if !dep_ok {
+                    c.replayed_ok = false
+                    var afi = 0
+                    while afi < len(dep_rep.arm_failures) {
+                        let af = dep_rep.arm_failures[afi]
+                        if af.fn_name == c.fn_name && af.edge_index >= 1 {
+                            let idx0 = v_dec(af.edge_index)
+                            if idx0 >= 0 && idx0 < len(c.calc_edges) {
+                                c.calc_edges[idx0].status = "failed"
+                                c.calc_edges[idx0].reason = af.reason
+                                c.error_detail = af.reason
+                            }
+                        }
+                        afi = v_inc(afi)
+                    }
+                }
+                out.push(c)
+                i = v_inc(i)
+                continue
+            }
+            if len(c.spec_steps) > 0 && c.error_detail.is_empty() {
+                var jsteps List[json.JsonValue] = []
+                var si = 0
+                while si < len(c.spec_steps) {
+                    jsteps.push(PureVerifier.encode_kernel_step_spec(c.spec_steps[si]))
+                    si = v_inc(si)
+                }
+                let signed = tk.ReceiptAuditor.build_signed_cert(
+                    i, c.fn_name ++ "::" ++ c.kind ++ "::" ++ text.from_int(c.line), "Layer3P2", json.JArr(jsteps)
+                )
+                let bjson = tk.ReceiptAuditor.build_kernel_bundle_json([signed])
+                let aud = auditor.audit_json_strict(bjson)
+                if aud.result.is_verified() {
+                    c.replayed_ok = true
+                    c.bundle_json = bjson
+                    c.bundle_sha256 = signed.get_str("sha256") ?? ""
+                    replayed = v_inc(replayed)
+                    if list_has_text(c.kernel_rules, "FarkasUnsat") {
+                        l0.farkas_certified = v_inc(l0.farkas_certified)
+                    }
+                    if list_has_text(c.kernel_rules, "BvBoundsUnsat") {
+                        l0.bv_certified = v_inc(l0.bv_certified)
+                    }
+                } else {
+                    c.replayed_ok = false
+                    c.error_detail = "taut-kernel offline replay rejected certificate: " ++ aud.result.err_message()
+                    diags.push(Diag {
+                            code = DiagCode.E0751
+                            message = "taut-kernel offline replay rejected `" ++ c.kind ++ "` in `" ++ c.fn_name ++ "`: " ++ aud.result.err_message()
+                            hint = "fix the proof step so it yields a valid kernel certificate"
+                            line = c.line
+                            col = if c.col > 0 { c.col } else { 1 }
+                    })
+                }
+            }
+            out.push(c)
+            i = v_inc(i)
+        }
+        (out, replayed)
+    }
+
+    /// Replays a serialized `taut-kernel-proof-cert-v1` JSON proof-step bundle offline with ZERO Lean.
+    pub pure fn replay_proof_step_bundle_offline(bundle_json Text) Result[Int, Text] {
+        let aud = tk.ReceiptAuditor.new().audit_json_strict(bundle_json)
+        if aud.result.is_verified() {
+            Ok(aud.verified)
+        } else {
+            Err("offline taut-kernel proof-step replay rejected: " ++ aud.result.err_message())
+        }
     }
 
     /// Starts an incremental per-function verification session (Passes 1, 2, 2b + L0 state setup)
@@ -472,7 +697,7 @@ impl PureVerifier {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
-        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
+        let (sorry_taint, dep_rep, p2_certs, p2_replayed) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -515,47 +740,9 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
-        if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() {
-            VerifyReport {
-                ok = true
-                diagnostics = diags
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                dep_kernel_certs = dep_rep.replayed_certs
-                dep_kernel_theorems = dep_rep.replayed_theorems
-                dep_certs = dep_rep.certs
-                dep_arm_failures = dep_rep.arm_failures
-                sorry_taint = sorry_taint
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
-            }
-        } else {
-            VerifyReport {
-                ok = false
-                diagnostics = diags
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                dep_kernel_certs = dep_rep.replayed_certs
-                dep_kernel_theorems = dep_rep.replayed_theorems
-                dep_certs = dep_rep.certs
-                dep_arm_failures = dep_rep.arm_failures
-                sorry_taint = sorry_taint
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
-            }
-        }
+        PureVerifier.build_verify_report(
+            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, hir
+        )
     }
 
     /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with verified view interfaces.
@@ -629,113 +816,7 @@ impl PureVerifier {
 
     /// Formats a `VerifyReport` for human CLI output.
     pub pure fn format_human(report VerifyReport) Text {
-        let b = text.TextBuilder.new()
-        if report.ok {
-            b.push("OK: verified cleanly (proofs=")
-            b.push_int(report.l0_proofs)
-            b.push(", farkas=")
-            b.push_int(report.farkas_certified)
-            b.push(", bv=")
-            b.push_int(report.bv_certified)
-            b.push(", clauses_proved=")
-            b.push_int(report.clauses_proved)
-            b.push(")")
-        } else {
-            if len(report.diagnostics) == 0 {
-                b.push("error[E0411]: fail-closed verification rejected unproved/refuted contract clauses")
-            }
-            var i = 0
-            while i < len(report.diagnostics) {
-                if i > 0 { b.push("\n") }
-                b.push(report.diagnostics[i].format())
-                i = v_inc(i)
-            }
-        }
-        b.finish()
-    }
-}
-
-pure fn verify_report_format_json_impl(report VerifyReport) Text {
-    let b = text.TextBuilder.new()
-    b.push("{\"ok\":")
-    b.push(if report.ok { "true" } else { "false" })
-    b.push(",\"l0_proofs\":")
-    b.push_int(report.l0_proofs)
-    b.push(",\"farkas_certified\":")
-    b.push_int(report.farkas_certified)
-    b.push(",\"bv_certified\":")
-    b.push_int(report.bv_certified)
-    b.push(",\"dep_kernel_certs\":")
-    b.push_int(report.dep_kernel_certs)
-    b.push(",\"dep_kernel_theorems\":")
-    b.push_int(report.dep_kernel_theorems)
-    b.push(",\"sorry_tainted\":")
-    b.push(if report.sorry_taint.has_any_taint() { "true" } else { "false" })
-    b.push(",\"clauses_proved\":")
-    b.push_int(report.clauses_proved)
-    b.push(",\"clauses_refuted\":")
-    b.push_int(report.clauses_refuted)
-    b.push(",\"clauses_unsupported\":")
-    b.push_int(report.clauses_unsupported)
-    b.push(",\"diagnostics\":[")
-    var i = 0
-    while i < len(report.diagnostics) {
-        if i > 0 { b.push(",") }
-        let d = report.diagnostics[i]
-        b.push("{\"code\":\"")
-        b.push(d.code.code_str())
-        b.push("\",\"line\":")
-        b.push_int(d.line)
-        b.push(",\"col\":")
-        b.push_int(d.col)
-        b.push(",\"message\":\"")
-        push_json_escaped(b, d.message)
-        b.push("\"}")
-        i = v_inc(i)
-    }
-    b.push("],\"frames\":")
-    b.push(FrameAnalyzer.format_frames_json(report.hir.frames))
-    b.push(",\"fn_metrics\":[")
-    var mi = 0
-    while mi < len(report.hir.fn_metrics) {
-        if mi > 0 { b.push(",") }
-        let m = report.hir.fn_metrics[mi]
-        b.push("{\"fn_name\":\"")
-        push_json_escaped(b, m.fn_name)
-        b.push("\",\"l0_proved\":")
-        b.push_int(m.l0_proved)
-        b.push(",\"l1_z3_queries\":")
-        b.push_int(m.l1_z3_queries)
-        b.push(",\"max_z3_per_fn\":")
-        b.push_int(m.max_z3_per_fn)
-        b.push(",\"budget_exceeded\":")
-        b.push(if m.budget_exceeded { "true" } else { "false" })
-        b.push("}")
-        mi = v_inc(mi)
-    }
-    b.push("]}")
-    b.finish()
-}
-
-pure fn push_json_escaped(b text.TextBuilder, s Text) {
-    let n = s.len()
-    var i = 0
-    while i < n {
-        let c = s.byte_at(i)
-        if c == b'"' {
-            b.push("\\\"")
-        } else if c == b'\\' {
-            b.push("\\\\")
-        } else if c == b'\n' {
-            b.push("\\n")
-        } else if c == b'\r' {
-            b.push("\\r")
-        } else if c == b'\t' {
-            b.push("\\t")
-        } else if i >= 0 && i < n {
-            b.push(s.slice(i, v_inc(i)))
-        }
-        i = v_inc(i)
+        verify_report_format_human_impl(report)
     }
 }
 
@@ -1155,6 +1236,147 @@ impl DepElabState {
         }
 
         Ok(st)
+    }
+
+    /// Elaborates a `calc { e_0; == e_1 : just_1; ...; == e_m : just_m }` equality chain inside an
+    /// inductive ADT theorem `match` arm directly into a kernel-checked `Eq.refl`/`Eq.symm`/`Eq.congrArg`/
+    /// `Eq.trans` proof term, returning exact `(edge_num, line, col, reason)` on ANY failing edge!
+    pure fn prove_arm_from_calc(
+        inout self,
+        arena syntax.AstArena,
+        calc_st syntax.StmtNode,
+        ctx tk.LocalCtx,
+        eq_ty_c tk.TermId,
+        arm_glhs tk.TermId,
+        arm_grhs tk.TermId,
+        thm_name Text,
+        rec_idx Int,
+        locals List[DepLocalBind],
+        recs List[DepRecBind],
+        inout used_deps List[Text],
+        fuel Int
+    ) Result[tk.TermId, (Int, Int, Int, Text)]
+        requires fuel >= 0
+    {
+        if len(calc_st.body) == 0 {
+            return Err((1, calc_st.span.line, calc_st.span.col, "empty `calc` chain inside match arm"))
+        }
+        let lv0 = self.kernel.levels.zero()
+        let eq_refl0 = self.kernel.terms.mk_const("Eq.refl", [lv0])
+        let eq_trans = self.kernel.terms.mk_c("Eq.trans")
+        let (init_t, _) = match self.elab_expr(arena, calc_st.expr, locals, "", -1, [], 0) {
+            Ok(v) => v
+            Err(e) => { return Err((1, calc_st.span.line, calc_st.span.col, e)) }
+        }
+        match self.kernel.is_def_eq(ctx, init_t, arm_glhs, fuel) {
+            Ok(true) => {}
+            _ => {
+                return Err((1, calc_st.span.line, calc_st.span.col, "`calc` starting term does not match arm LHS goal"))
+            }
+        }
+        var cur_t = init_t
+        var has_pf = false
+        var acc_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_c, init_t])
+        var ei = 0
+        while ei < len(calc_st.body) {
+            let edge_num = v_inc(ei)
+            let est = match arena_get_stmt(arena, calc_st.body[ei]) {
+                Some(s) => s
+                None => { return Err((edge_num, calc_st.span.line, calc_st.span.col, "missing `calc` edge")) }
+            }
+            if est.name != "==" {
+                return Err((edge_num, est.span.line, est.span.col, "v1 `calc` supports `==` only, found `" ++ est.name ++ "`"))
+            }
+            let (next_t, _) = match self.elab_expr(arena, est.expr, locals, "", -1, [], 0) {
+                Ok(v) => v
+                Err(e) => { return Err((edge_num, est.span.line, est.span.col, e)) }
+            }
+            var step_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_c, cur_t])
+            var edge_ok = false
+            if len(est.body) == 0 {
+                return Err((edge_num, est.span.line, est.span.col, "missing justification for `calc` edge"))
+            }
+            let jst = match arena_get_stmt(arena, est.body[0]) {
+                Some(s) => s
+                None => { return Err((edge_num, est.span.line, est.span.col, "missing justification node")) }
+            }
+            let jstmts = if jst.kind.tag() == syntax.StmtKind.StProof.tag() { jst.body } else { [est.body[0]] }
+            var edge_ev List[tk.TermId] = []
+            var is_rfl_only = true
+            var jsi = 0
+            while jsi < len(jstmts) {
+                match arena_get_stmt(arena, jstmts[jsi]) {
+                    Some(js) => if js.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        if syntax.CursorContextExtractor.expr_is_sorry_call(arena, js.expr) {
+                            return Err((edge_num, js.span.line, js.span.col, "unfinished `sorry()` hole in `calc` edge"))
+                        }
+                        match p2_extract_call_name_args(arena, js.expr) {
+                            Some((cn, ca)) => {
+                                let tk_k = CheckedTacticKind.parse_name(cn)
+                                if tk_k.tag() == CheckedTacticKind.TacRfl.tag() {
+                                } else if (tk_k.tag() == CheckedTacticKind.TacRw.tag()
+                                    || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && len(ca) == 1 {
+                                    is_rfl_only = false
+                                    match self.collect_arm_evidence_calls(
+                                        arena, ca[0], thm_name, rec_idx, locals, recs, edge_ev, used_deps
+                                    ) {
+                                        Err(e) => { return Err((edge_num, est.span.line, est.span.col, e)) }
+                                        Ok(_) => {}
+                                    }
+                                } else {
+                                    is_rfl_only = false
+                                    match self.collect_arm_evidence_calls(
+                                        arena, js.expr, thm_name, rec_idx, locals, recs, edge_ev, used_deps
+                                    ) {
+                                        Err(e) => { return Err((edge_num, est.span.line, est.span.col, e)) }
+                                        Ok(_) => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                jsi = v_inc(jsi)
+            }
+            if is_rfl_only && len(edge_ev) == 0 {
+                match self.kernel.is_def_eq(ctx, cur_t, next_t, fuel) {
+                    Ok(true) => { edge_ok = true }
+                    _ => {
+                        let lt = syntax.SyntaxFmt.expr_to_text(arena, est.lhs)
+                        let rt = syntax.SyntaxFmt.expr_to_text(arena, est.expr)
+                        return Err((edge_num, est.span.line, est.span.col, "`rfl()` failed: `" ++ lt ++ "` is not definitionally equal to `" ++ rt ++ "`"))
+                    }
+                }
+            } else {
+                match self.prove_arm_from_evidence(ctx, eq_ty_c, cur_t, next_t, edge_ev, fuel) {
+                    Ok(pf) => {
+                        step_pf = pf
+                        edge_ok = true
+                    }
+                    Err(e) => {
+                        let lt = syntax.SyntaxFmt.expr_to_text(arena, est.lhs)
+                        let rt = syntax.SyntaxFmt.expr_to_text(arena, est.expr)
+                        return Err((edge_num, est.span.line, est.span.col, "edge `" ++ lt ++ " == " ++ rt ++ "` failed: " ++ e))
+                    }
+                }
+            }
+            if edge_ok {
+                if !has_pf {
+                    acc_pf = step_pf
+                    has_pf = true
+                } else {
+                    acc_pf = self.kernel.terms.mk_apps(eq_trans, [eq_ty_c, init_t, cur_t, next_t, acc_pf, step_pf])
+                }
+                cur_t = next_t
+            }
+            ei = v_inc(ei)
+        }
+        match self.kernel.is_def_eq(ctx, cur_t, arm_grhs, fuel) {
+            Ok(true) => Ok(acc_pf)
+            _ => Err((len(calc_st.body), calc_st.span.line, calc_st.span.col, "`calc` final RHS does not match arm RHS goal"))
+        }
     }
 }
 

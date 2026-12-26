@@ -749,6 +749,8 @@ impl VerifyFineCache {
                 dep_kernel_theorems = 0
                 dep_certs = []
                 dep_arm_failures = []
+                proof_step_certs = []
+                proof_step_replayed = 0
                 sorry_taint = tv.SorryTaintReport.empty()
                 clauses_proved = tm_rec.clauses_proved
                 clauses_refuted = 0
@@ -896,7 +898,7 @@ impl VerifyFineCache {
 
         // Seal package `.tautmeta` on clean verification so subsequent cross-target checks hit immediately!
         if rep_t2.ok && !has_sorry_taint && !rep_t2.sorry_taint.has_any_taint() && rep_t2.dep_kernel_certs == 0
-            && !tautmeta_dir.is_empty() {
+            && rep_t2.proof_step_replayed == 0 && len(rep_t2.proof_step_certs) == 0 && !tautmeta_dir.is_empty() {
             discard fs.mkdir_all(tautmeta_dir)
             let tm_rec = TautMetaCacheRecord {
                 target_key = target_key

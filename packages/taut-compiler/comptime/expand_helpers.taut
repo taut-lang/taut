@@ -2,6 +2,7 @@
 // Helper methods on `ComptimeExpander` for recursive type/attribute macro expansion
 // and pre-reflection record/enum `comptime` splice materialization.
 
+import std.text
 import taut_compiler.syntax
 
 impl ComptimeExpander {
@@ -459,5 +460,58 @@ impl ComptimeExpander {
             ev.in_wrapping = prev_wrap
         }
         res
+    }
+}
+
+impl ExpandFmt {
+    /// Formats a contextual `calc { ... }` block across macro expansion (`ExpandFmt`).
+    pure fn fmt_calc_stmt_expanded(
+        arena syntax.AstArena,
+        s syntax.StmtNode,
+        b text.TextBuilder,
+        indent Int,
+        depth Int
+    ) {
+        b.push("calc {\n")
+        let inner = ct_step_inc(indent)
+        if s.expr.is_some() {
+            ExpandFmt.push_indent(b, inner)
+            ExpandFmt.fmt_expr(arena, s.expr, b, inner, ct_step_inc(depth))
+            b.push("\n")
+        }
+        var i = 0
+        while i < len(s.body) {
+            let sid = s.body[i]
+            if sid.is_some() {
+                let sidx = sid.raw() - 1
+                if sidx >= 0 && sidx < len(arena.stmts) {
+                    let st = arena.stmts[sidx]
+                    ExpandFmt.push_indent(b, inner)
+                    b.push(if !st.name.is_empty() { st.name } else { "==" })
+                    b.push(" ")
+                    ExpandFmt.fmt_expr(arena, st.expr, b, inner, ct_step_inc(depth))
+                    if len(st.body) > 0 {
+                        let jid = st.body[0]
+                        if jid.is_some() {
+                            let jidx = jid.raw() - 1
+                            if jidx >= 0 && jidx < len(arena.stmts) {
+                                let jst = arena.stmts[jidx]
+                                if jst.kind.tag() == syntax.StmtKind.StProof.tag() {
+                                    b.push(" :")
+                                    ExpandFmt.fmt_proof_block(arena, jst, " by", b, inner, depth)
+                                } else if jst.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                                    b.push(" : ")
+                                    ExpandFmt.fmt_expr(arena, jst.expr, b, inner, ct_step_inc(depth))
+                                }
+                            }
+                        }
+                    }
+                    b.push("\n")
+                }
+            }
+            i = ct_step_inc(i)
+        }
+        ExpandFmt.push_indent(b, indent)
+        b.push("}\n")
     }
 }

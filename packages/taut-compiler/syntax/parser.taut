@@ -118,6 +118,8 @@ pub record Parser {
     pub quote_items_depth      Int
     pub in_record_lit_comptime Bool
     pub allow_top_requires_as  Bool
+    pub in_calc_term           Bool
+    pub calc_paren_base        Int
     pub recover                Bool
     pub errors            List[SyntaxError]
 }
@@ -136,6 +138,8 @@ impl Parser {
             quote_items_depth = 0
             in_record_lit_comptime = false
             allow_top_requires_as = false
+            in_calc_term = false
+            calc_paren_base = 0
             recover = recover
             errors = []
         }
@@ -154,6 +158,8 @@ impl Parser {
             quote_items_depth = 0
             in_record_lit_comptime = false
             allow_top_requires_as = false
+            in_calc_term = false
+            calc_paren_base = 0
             recover = recover
             errors = []
         }

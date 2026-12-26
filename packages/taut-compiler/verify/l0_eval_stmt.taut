@@ -766,12 +766,23 @@ impl L0Verifier {
                             self.active_bool_implies = []
                             self.eval_for_stmt(arena, st, env, types, v_inc(depth))
                         }
-                        StGhost | StProof => {
+                        StGhost => {
                             let prev_ghost = self.in_ghost
                             self.in_ghost = true
                             var g_env = env.clone_env()
                             discard self.eval_stmt_list(arena, st.body, g_env, types, v_inc(depth))
                             self.in_ghost = prev_ghost
+                        }
+                        StProof => {
+                            if st.label == "calc" {
+                                self.eval_calc_stmt(arena, st, env, types)
+                            } else {
+                                let prev_ghost = self.in_ghost
+                                self.in_ghost = true
+                                var g_env = env.clone_env()
+                                discard self.eval_stmt_list(arena, st.body, g_env, types, v_inc(depth))
+                                self.in_ghost = prev_ghost
+                            }
                         }
                         StPhase => {
                             if len(st.body) > 0 {
@@ -811,40 +822,55 @@ impl L0Verifier {
                                     }
                                 }
                             } else {
-                                discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
-                                if self.in_ghost || len(st.body) > 0 {
-                                    if !self.active_in_test && !self.suppress_diags {
-                                        if self.check_assert_clause(arena, st.expr, env, types, st.span) {
+                                var handled_p2_by = false
+                                if len(st.body) > 0 && self.proof_state.has_std_proof {
+                                    match arena_get_stmt(arena, st.body[0]) {
+                                        Some(by_blk) => {
+                                            if by_blk.kind.tag() == syntax.StmtKind.StProof.tag()
+                                                && (len(by_blk.body) > 0 || !by_blk.name.trim().is_empty()) {
+                                                self.eval_assert_by_stmt(arena, st, by_blk, env, types)
+                                                handled_p2_by = true
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                if !handled_p2_by {
+                                    discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                                    if self.in_ghost || len(st.body) > 0 {
+                                        if !self.active_in_test && !self.suppress_diags {
+                                            if self.check_assert_clause(arena, st.expr, env, types, st.span) {
+                                                refine_env_from_cond(arena, st.expr, true, env, 0)
+                                                refine_env_float_cond(arena, st.expr, true, [], [], env)
+                                            }
+                                        }
+                                    } else if !self.active_in_test {
+                                        let ares = self.verify_pred_expr(
+                                            arena,
+                                            st.expr,
+                                            true,
+                                            env,
+                                            syntax.ExprId.none(),
+                                            Interval.top(),
+                                            false,
+                                            types,
+                                            0
+                                        )
+                                        if ares.status.tag() == ClauseStatus.Proved.tag() {
                                             refine_env_from_cond(arena, st.expr, true, env, 0)
                                             refine_env_float_cond(arena, st.expr, true, [], [], env)
-                                        }
-                                    }
-                                } else if !self.active_in_test {
-                                    let ares = self.verify_pred_expr(
-                                        arena,
-                                        st.expr,
-                                        true,
-                                        env,
-                                        syntax.ExprId.none(),
-                                        Interval.top(),
-                                        false,
-                                        types,
-                                        0
-                                    )
-                                    if ares.status.tag() == ClauseStatus.Proved.tag() {
-                                        refine_env_from_cond(arena, st.expr, true, env, 0)
-                                        refine_env_float_cond(arena, st.expr, true, [], [], env)
-                                    } else {
-                                        self.active_may_trap = true
-                                        if ares.status.tag() == ClauseStatus.Refuted.tag()
-                                            && !self.suppress_diags && !env.is_unreachable() {
-                                            let afn = self.active_fn_name
-                                            self.add_diag(
-                                                DiagCode.E0414,
-                                                "statically refuted `assert` in `" ++ afn ++ "`: " ++ ares.detail,
-                                                "fix the assertion condition or remove unreachable failing `assert`",
-                                                st.span
-                                            )
+                                        } else {
+                                            self.active_may_trap = true
+                                            if ares.status.tag() == ClauseStatus.Refuted.tag()
+                                                && !self.suppress_diags && !env.is_unreachable() {
+                                                let afn = self.active_fn_name
+                                                self.add_diag(
+                                                    DiagCode.E0414,
+                                                    "statically refuted `assert` in `" ++ afn ++ "`: " ++ ares.detail,
+                                                    "fix the assertion condition or remove unreachable failing `assert`",
+                                                    st.span
+                                                )
+                                            }
                                         }
                                     }
                                 }

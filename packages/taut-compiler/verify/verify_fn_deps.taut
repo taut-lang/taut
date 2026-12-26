@@ -680,6 +680,10 @@ impl FnDepAnalyzer {
                         syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost
                             | syntax.StmtKind.StProof | syntax.StmtKind.StPhase => {
                             FnDepAnalyzer.collect_expr_deps(
+                                arena, st.lhs, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
+                            FnDepAnalyzer.collect_expr_deps(
                                 arena, st.expr, known_fns, known_types, known_consts,
                                 out_callees, out_types, has_dyn, v_inc(depth)
                             )

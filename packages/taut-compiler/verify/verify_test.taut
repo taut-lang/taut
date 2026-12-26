@@ -7370,3 +7370,211 @@ pub pure fn oob_loop(xs List[Int]) Int {
     let r_oob = PureVerifier.check_source(bad_oob_loop, false)
     testing.assert_true(!r_oob.ok && (r_oob.has_code(DiagCode.E0410) || r_oob.has_code(DiagCode.E0622)), "Scheme A NEG-OOB: off-by-one `while i <= xs.len()` MUST fail closed")
 }
+
+@test
+fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
+    // 1. Strict `import std.proof` isolation (`E0750`) + `calc`-as-identifier zero-regression!
+    let no_imp_calc = "pub pure fn bad_no_imp(x Int) Bool {\n    calc {\n        x\n        == x : rfl()\n    }\n    true\n}\n"
+    let r_nic = PureVerifier.check_source(no_imp_calc, false)
+    testing.assert_true(!r_nic.ok && r_nic.has_code(DiagCode.E0750), "P2 NEG-E0750: `calc` without `import std.proof` MUST fail E0750")
+
+    let no_imp_by = "pub pure fn bad_no_imp_by(x Int) Bool {\n    assert x == x by {\n        rfl()\n    }\n    true\n}\n"
+    let r_nib = PureVerifier.check_source(no_imp_by, false)
+    testing.assert_true(!r_nib.ok && r_nib.has_code(DiagCode.E0750), "P2 NEG-E0750: `assert ... by { rfl() }` without `import std.proof` MUST fail E0750")
+
+    let ord_calc_ident = "pub pure fn calc(calc Int) Int\n    requires calc >= 0 && calc <= 100\n    ensures result >= 1\n{\n    let v = calc + 1\n    v\n}\n"
+    let r_oci = PureVerifier.check_source(ord_calc_ident, true)
+    testing.assert_true(r_oci.ok && r_oci.all_clauses_proved(), "P2 POS-Ident: ordinary fn/param named `calc` without `import std.proof` MUST pass cleanly")
+
+    // 2. CRITICAL D-80 IEEE-754 `NaN` Reflexivity Soundness RED -> GREEN Controls!
+    let nan_f64_by = "import std.proof\npub pure fn bad_f64_rfl(x Float) Bool {\n    assert x == x by {\n        rfl()\n    }\n    true\n}\n"
+    let r_nf64 = PureVerifier.check_source(nan_f64_by, false)
+    testing.assert_true(!r_nf64.ok && r_nf64.has_code(DiagCode.E0751), "P2 NEG-NaN-f64-by: unconstrained Float `rfl()` MUST fail E0751")
+    testing.assert_true(len(r_nf64.diagnostics) > 0 && r_nf64.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f64-by diagnostic must explain IEEE-754 NaN")
+
+    let nan_f32_calc = "import std.proof\npub pure fn bad_f32_calc(x Float32) Bool {\n    calc {\n        x\n        == x : refl()\n    }\n    true\n}\n"
+    let r_nf32 = PureVerifier.check_source(nan_f32_calc, false)
+    testing.assert_true(!r_nf32.ok && r_nf32.has_code(DiagCode.E0751), "P2 NEG-NaN-f32-calc: unconstrained Float32 `calc`/`refl()` MUST fail E0751")
+    testing.assert_true(len(r_nf32.diagnostics) > 0 && r_nf32.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f32-calc diagnostic must explain IEEE-754 NaN")
+
+    let nan_subterm_rw = "import std.proof\npub pure fn mix_f(a Int, x Float) Float { x }\npub pure fn bad_subterm_f(a Int, b Int, x Float) Bool\n    requires a == b as h\n{\n    assert mix_f(a, x) == mix_f(b, x) by {\n        rw(h)\n    }\n    true\n}\n"
+    let r_nsub = PureVerifier.check_source(nan_subterm_rw, false)
+    testing.assert_true(!r_nsub.ok && r_nsub.has_code(DiagCode.E0751), "P2 NEG-NaN-subterm: subterm rewrite on unconstrained Float MUST fail E0751")
+
+    // GREEN: Int, List[Int], Float with `requires !x.is_nan()`, `Finite[Float]`, and IEEE Float transitivity!
+    let green_refl = "import std.proof\n"
+        ++ "pub pure fn ok_int_list_float(\n"
+        ++ "    n Int,\n"
+        ++ "    xs List[Int],\n"
+        ++ "    y Float,\n"
+        ++ "    z Finite[Float],\n"
+        ++ "    a Float,\n"
+        ++ "    b Float,\n"
+        ++ "    c Float\n"
+        ++ ") Bool\n"
+        ++ "    requires !y.is_nan()\n"
+        ++ "    requires a == b as h1\n"
+        ++ "    requires b == c as h2\n"
+        ++ "{\n"
+        ++ "    assert n == n by { rfl() }\n"
+        ++ "    assert xs == xs by { refl() }\n"
+        ++ "    calc {\n"
+        ++ "        y\n"
+        ++ "        == y : rfl()\n"
+        ++ "    }\n"
+        ++ "    calc {\n"
+        ++ "        z\n"
+        ++ "        == z : refl()\n"
+        ++ "    }\n"
+        ++ "    assert a == c by {\n"
+        ++ "        rw(h1)\n"
+        ++ "        rewrite(h2)\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_gr = PureVerifier.check_source(green_refl, false)
+    let gr_d0 = if len(r_gr.diagnostics) > 0 { r_gr.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_gr.ok && r_gr.proof_step_replayed == 5, "P2 POS-Refl-NaN-Green failed: d0=" ++ gr_d0)
+    var gci = 0
+    while gci < len(r_gr.proof_step_certs) {
+        let cert = r_gr.proof_step_certs[gci]
+        testing.assert_true(cert.replayed_ok && cert.bundle_sha256.len() == 64, "P2 POS cert not sealed/replayed")
+        testing.assert_true(PureVerifier.replay_proof_step_bundle_offline(cert.bundle_json).is_ok(), "P2 POS offline kernel replay failed")
+        gci = v_inc(gci)
+    }
+
+    // 3. Mixed non-equality operators (`<`, `<=`, `!=`) in v1 `calc` -> REJECTED cleanly with exact edge line!
+    let bad_rel_calc = "import std.proof\n"
+        ++ "pub pure fn bad_rel(a Int, b Int) Bool\n"
+        ++ "    requires a <= b\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a\n"
+        ++ "        <= b : omega()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_brc = PureVerifier.check_source(bad_rel_calc, false)
+    testing.assert_true(!r_brc.ok && r_brc.has_code(DiagCode.E0751), "P2 NEG-CalcOp: `<=` in v1 calc MUST fail E0751")
+    testing.assert_true(len(r_brc.diagnostics) > 0 && r_brc.diagnostics[0].line == 7 && r_brc.diagnostics[0].message.contains("equality chains (`==`) only"), "P2 NEG-CalcOp must report exact edge line 7")
+
+    // 4. Exact failing-edge localization in a 3-edge `calc`: edge #1 ok, edge #2 FAILS (line 11), edge #3 ok!
+    let fail_edge2 = "import std.proof\n"
+        ++ "pub pure fn bad_edge2(a Int, b Int, c Int, d Int) Bool\n"
+        ++ "    requires a == b as h1\n"
+        ++ "    requires c == d as h3\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a\n"
+        ++ "        == b : rw(h1)\n"
+        ++ "        == c : rfl()\n"
+        ++ "        == d : rw(h3)\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_fe2 = PureVerifier.check_source(fail_edge2, false)
+    testing.assert_true(!r_fe2.ok && r_fe2.has_code(DiagCode.E0751), "P2 NEG-Edge2: broken edge #2 MUST fail E0751")
+    testing.assert_true(len(r_fe2.diagnostics) == 1, "P2 NEG-Edge2 should report exact failing edge diagnostic")
+    testing.assert_true(r_fe2.diagnostics[0].line == 9, "P2 NEG-Edge2 MUST pinpoint line 9 (edge #2), got " ++ r_fe2.diagnostics[0].format())
+    testing.assert_true(r_fe2.diagnostics[0].message.contains("edge #2") && r_fe2.diagnostics[0].message.contains("b == c"), "P2 NEG-Edge2 must quote edge #2 and `b == c`")
+
+    // 5. Strict scoped `reveal(fn)` & `@verify.opaque` isolation (no leakage out of `by { ... }`!)
+    let opaque_ok = "import std.proof\n"
+        ++ "@verify.opaque\n"
+        ++ "pub pure fn secret_inc(x Int) Int { x + 1 }\n"
+        ++ "pub pure fn use_reveal_ok(x Int) Bool {\n"
+        ++ "    assert secret_inc(x) == x + 1 by {\n"
+        ++ "        reveal(secret_inc)\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_op_ok = PureVerifier.check_source(opaque_ok, false)
+    testing.assert_true(r_op_ok.ok && r_op_ok.proof_step_replayed == 1, "P2 POS-Reveal: scoped reveal(secret_inc) MUST pass & replay")
+
+    let opaque_leak = "import std.proof\n"
+        ++ "@verify.opaque\n"
+        ++ "pub pure fn secret_inc(x Int) Int { x + 1 }\n"
+        ++ "pub pure fn leak_bad(x Int, y Int) Bool {\n"
+        ++ "    assert secret_inc(x) == x + 1 by {\n"
+        ++ "        reveal(secret_inc)\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    assert secret_inc(y) == y + 1 by {\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_op_lk = PureVerifier.check_source(opaque_leak, false)
+    testing.assert_true(!r_op_lk.ok && r_op_lk.has_code(DiagCode.E0751), "P2 NEG-RevealLeak: reveal(secret_inc) MUST NOT leak to subsequent `by` block!")
+
+    // 6. Structured `omega()` (`FarkasUnsat`), `bv()` (`BvBoundsUnsat`), `rw_rev(h)`, lemma calls,
+    //    tampered certificate rejection, unknown tactic rejection, and `sorry()` transitive taint!
+    let full_tactics = "import std.proof\n"
+        ++ "pub pure fn lemma_add_zero(n Int) Bool\n"
+        ++ "    ensures n + 0 == n\n"
+        ++ "{ true }\n"
+        ++ "pub pure fn multi_tactic_thm(a Int, b Int, x Int) Bool\n"
+        ++ "    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n"
+        ++ "    requires a == b as h\n"
+        ++ "    requires x >= 0 && x <= 1000\n"
+        ++ "{\n"
+        ++ "    assert a + b <= 200 by {\n"
+        ++ "        omega()\n"
+        ++ "    }\n"
+        ++ "    assert (x & 15) <= 15 by {\n"
+        ++ "        bv()\n"
+        ++ "    }\n"
+        ++ "    assert ((x & 15) & 240) == 0 by {\n"
+        ++ "        bv()\n"
+        ++ "    }\n"
+        ++ "    calc {\n"
+        ++ "        b + 0\n"
+        ++ "        == b : lemma_add_zero(b)\n"
+        ++ "        == a : rw_rev(h)\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_ft = PureVerifier.check_source(full_tactics, false)
+    let ft_d0 = if len(r_ft.diagnostics) > 0 { r_ft.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_ft.ok && r_ft.proof_step_replayed == 4, "P2 POS-MultiTactic failed: d0=" ++ ft_d0)
+    // Tampering with a sealed Farkas/BV/EUF proof certificate MUST be rejected offline by `taut-kernel`!
+    let good_bundle = r_ft.proof_step_certs[0].bundle_json
+    testing.assert_true(PureVerifier.replay_proof_step_bundle_offline(good_bundle).is_ok(), "P2 POS good Farkas bundle must replay")
+    let tampered_bundle = good_bundle.replace_all("-201", "-199")
+    testing.assert_true(tampered_bundle != good_bundle, "P2 tamper replacement must change bundle: " ++ good_bundle)
+    testing.assert_true(PureVerifier.replay_proof_step_bundle_offline(tampered_bundle).is_err(), "P2 NEG-Tamper: mutated certificate MUST be rejected offline by taut-kernel")
+    // Removing a required hypothesis (`h` from `calc { b + 0; == b : lemma_add_zero(b); == a : rfl() }`) MUST fail!
+    let missing_hyp = full_tactics.replace_all("== a : rw_rev(h)", "== a : rfl()")
+    let r_mh = PureVerifier.check_source(missing_hyp, false)
+    testing.assert_true(!r_mh.ok && r_mh.has_code(DiagCode.E0751), "P2 NEG-MissingHyp: removing rw_rev(h) MUST fail E0751")
+
+    // Unknown / unexposed fake tactic MUST fail closed (`E0751`) and NEVER appear in `exposed_tactic_names()`!
+    let exposed = CheckedTacticKind.exposed_tactic_names()
+    testing.assert_true(list_has_text(exposed, "rfl") && list_has_text(exposed, "refl") && list_has_text(exposed, "rw") && list_has_text(exposed, "rewrite") && list_has_text(exposed, "omega") && list_has_text(exposed, "bv"), "P2 exposed_tactic_names missing live tactics")
+    testing.assert_true(!list_has_text(exposed, "ring") && !list_has_text(exposed, "simp") && !list_has_text(exposed, "magic"), "P2 exposed_tactic_names MUST NOT expose unimplemented tactics")
+    let fake_tac = "import std.proof\npub pure fn bad_tac(x Int) Bool {\n    assert x == x by {\n        magic()\n    }\n    true\n}\n"
+    let r_fake = PureVerifier.check_source(fake_tac, false)
+    testing.assert_true(!r_fake.ok && r_fake.has_code(DiagCode.E0751), "P2 NEG-FakeTactic: unknown tactic `magic()` MUST fail E0751")
+
+    // `sorry()` inside `by { ... }` or `calc { ... }` poisons decl + transitive caller & blocks certs + proved_sites!
+    let sorry_calc = "import std.proof\n"
+        ++ "pub pure fn helper_hole(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 10\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        x\n"
+        ++ "        == x + 1 : sorry()\n"
+        ++ "    }\n"
+        ++ "    x + 1\n"
+        ++ "}\n"
+        ++ "pub pure fn caller_of_hole(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 10\n"
+        ++ "{\n"
+        ++ "    helper_hole(x)\n"
+        ++ "}\n"
+    let r_sh = PureVerifier.check_source(sorry_calc, false)
+    testing.assert_true(!r_sh.ok && r_sh.sorry_taint.is_direct("helper_hole") && r_sh.sorry_taint.is_tainted("caller_of_hole"), "P2 NEG-SorryCalc: sorry() in calc MUST taint helper_hole and transitively caller_of_hole")
+    testing.assert_true(r_sh.proof_step_replayed == 0 && len(r_sh.hir.proved_sites) == 0, "P2 NEG-SorryCalc: sorry-tainted program MUST emit 0 replayed certs and 0 proved_sites")
+}

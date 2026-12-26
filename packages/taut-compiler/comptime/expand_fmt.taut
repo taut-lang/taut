@@ -784,8 +784,12 @@ impl ExpandFmt {
                 b.push("}\n")
             }
             StProof => {
-                ExpandFmt.fmt_proof_block(arena, s, "proof", b, indent, depth)
-                b.push("\n")
+                if s.label == "calc" {
+                    ExpandFmt.fmt_calc_stmt_expanded(arena, s, b, indent, depth)
+                } else {
+                    ExpandFmt.fmt_proof_block(arena, s, "proof", b, indent, depth)
+                    b.push("\n")
+                }
             }
             StPhase => {
                 b.push("phase ")

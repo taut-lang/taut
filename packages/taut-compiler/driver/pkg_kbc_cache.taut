@@ -869,6 +869,8 @@ impl PkgKbcCache {
             dep_kernel_theorems = 0
             dep_certs = []
             dep_arm_failures = []
+            proof_step_certs = []
+            proof_step_replayed = 0
             sorry_taint = tv.SorryTaintReport.empty()
             clauses_proved = 0
             clauses_refuted = 0

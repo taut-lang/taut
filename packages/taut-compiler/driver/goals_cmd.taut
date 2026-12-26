@@ -290,6 +290,19 @@ impl Layer3ReceiptHelper {
         (certs, thms)
     }
 
+    /// Returns strictly live offline-replayed P2 proof-step & `calc` certificate count:
+    /// NEVER hardcoded, ALWAYS `0` if `skip_verify` or any `sorry()` taint exists!
+    pub pure fn live_proof_step_count(
+        rep tv.VerifyReport,
+        skip_verify Bool,
+        has_sorry Bool
+    ) Int {
+        if skip_verify || has_sorry {
+            return 0
+        }
+        if rep.proof_step_replayed > 0 { rep.proof_step_replayed } else { 0 }
+    }
+
     /// Appends explicit `sorry()` hole / transitive taint assumptions into `assumps`.
     pub pure fn append_sorry_assumptions(
         taint tv.SorryTaintReport,

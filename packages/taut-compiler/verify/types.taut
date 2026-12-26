@@ -182,6 +182,7 @@ pub enum DiagCode {
     E0860 = 27
     E0796 = 28
     E0751 = 29
+    E0750 = 30
 }
 
 impl DiagCode {
@@ -217,6 +218,7 @@ impl DiagCode {
             E0860 => "E0860"
             E0796 => "E0796"
             E0751 => "E0751"
+            E0750 => "E0750"
         }
     }
 }
@@ -1240,6 +1242,8 @@ pub record VerifyReport {
     pub dep_kernel_theorems Int
     pub dep_certs           List[DepKernelCertRecord]
     pub dep_arm_failures    List[DepArmFailure]
+    pub proof_step_certs    List[ProofStepCertRecord]
+    pub proof_step_replayed Int
     pub sorry_taint         SorryTaintReport
     pub clauses_proved      Int
     pub clauses_refuted     Int
@@ -1271,6 +1275,8 @@ impl VerifyReport {
             dep_kernel_theorems = 0
             dep_certs = []
             dep_arm_failures = []
+            proof_step_certs = []
+            proof_step_replayed = 0
             sorry_taint = SorryTaintReport.empty()
             clauses_proved = 0
             clauses_refuted = 0

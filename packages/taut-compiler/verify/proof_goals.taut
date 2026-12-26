@@ -35,6 +35,13 @@ pub record CursorProofGoals {
     pub transitively_tainted Bool
     pub taint_chain          List[Text]
     pub dep_kernel_replayed  Bool
+    pub active_step_index    Int
+    pub step_tactic          Text
+    pub step_goal_before     Text
+    pub step_goal_after      Text
+    pub step_history         List[ProofGoalStepSnapshot]
+    pub calc_edges           List[CalcEdgeOutcome]
+    pub exposed_tactics      List[Text]
     pub cursor_line          Int
     pub cursor_col           Int
 }
@@ -153,7 +160,74 @@ impl CursorProofGoals {
         }
         b.push("],\"depKernelReplayed\":")
         b.push(if self.dep_kernel_replayed { "true" } else { "false" })
-        b.push(",\"cursorLine\":")
+        b.push(",\"activeStepIndex\":")
+        b.push_int(self.active_step_index)
+        b.push(",\"stepTactic\":")
+        CursorProofGoals.push_jstr(b, self.step_tactic)
+        b.push(",\"stepGoalBefore\":")
+        CursorProofGoals.push_jstr(b, self.step_goal_before)
+        b.push(",\"stepGoalAfter\":")
+        CursorProofGoals.push_jstr(b, self.step_goal_after)
+        b.push(",\"stepHistory\":[")
+        var shi = 0
+        while shi < len(self.step_history) {
+            if shi > 0 { b.push(",") }
+            let sh = self.step_history[shi]
+            b.push("{\"stepIndex\":")
+            b.push_int(sh.step_index)
+            b.push(",\"line\":")
+            b.push_int(sh.line)
+            b.push(",\"tactic\":")
+            CursorProofGoals.push_jstr(b, sh.tactic)
+            b.push(",\"goalBefore\":")
+            CursorProofGoals.push_jstr(b, sh.goal_before)
+            b.push(",\"goalAfter\":")
+            CursorProofGoals.push_jstr(b, sh.goal_after)
+            b.push(",\"status\":")
+            CursorProofGoals.push_jstr(b, sh.status)
+            b.push(",\"kernelRule\":")
+            CursorProofGoals.push_jstr(b, sh.kernel_rule)
+            b.push(",\"detail\":")
+            CursorProofGoals.push_jstr(b, sh.detail)
+            b.push("}")
+            shi = v_inc(shi)
+        }
+        b.push("],\"calcEdges\":[")
+        var cei = 0
+        while cei < len(self.calc_edges) {
+            if cei > 0 { b.push(",") }
+            let ce = self.calc_edges[cei]
+            b.push("{\"edgeIndex\":")
+            b.push_int(ce.edge_index)
+            b.push(",\"line\":")
+            b.push_int(ce.line)
+            b.push(",\"col\":")
+            b.push_int(ce.col)
+            b.push(",\"op\":")
+            CursorProofGoals.push_jstr(b, ce.op)
+            b.push(",\"lhs\":")
+            CursorProofGoals.push_jstr(b, ce.lhs_text)
+            b.push(",\"rhs\":")
+            CursorProofGoals.push_jstr(b, ce.rhs_text)
+            b.push(",\"justification\":")
+            CursorProofGoals.push_jstr(b, ce.justification)
+            b.push(",\"status\":")
+            CursorProofGoals.push_jstr(b, ce.status)
+            b.push(",\"kernelRule\":")
+            CursorProofGoals.push_jstr(b, ce.kernel_rule)
+            b.push(",\"reason\":")
+            CursorProofGoals.push_jstr(b, ce.reason)
+            b.push("}")
+            cei = v_inc(cei)
+        }
+        b.push("],\"exposedTactics\":[")
+        var eti = 0
+        while eti < len(self.exposed_tactics) {
+            if eti > 0 { b.push(",") }
+            CursorProofGoals.push_jstr(b, self.exposed_tactics[eti])
+            eti = v_inc(eti)
+        }
+        b.push("],\"cursorLine\":")
         b.push_int(self.cursor_line)
         b.push(",\"cursorCol\":")
         b.push_int(self.cursor_col)
@@ -243,6 +317,40 @@ impl CursorProofGoals {
                 gi = v_inc(gi)
             }
         }
+        if !self.step_goal_before.is_empty() || !self.step_goal_after.is_empty() {
+            b.push("  Active Step [")
+            b.push(self.step_tactic)
+            b.push("]:\n    Before: |- ")
+            b.push(self.step_goal_before)
+            b.push("\n    After:  |- ")
+            b.push(self.step_goal_after)
+            b.push("\n")
+        }
+        if len(self.calc_edges) > 0 {
+            b.push("  Calc Chain Edges:\n")
+            var cei = 0
+            while cei < len(self.calc_edges) {
+                let ce = self.calc_edges[cei]
+                b.push("    #")
+                b.push_int(ce.edge_index)
+                b.push(" [")
+                b.push(ce.status)
+                b.push("] ")
+                b.push(ce.lhs_text)
+                b.push(" ")
+                b.push(ce.op)
+                b.push(" ")
+                b.push(ce.rhs_text)
+                b.push(" : ")
+                b.push(ce.justification)
+                if !ce.reason.is_empty() {
+                    b.push("  -> ")
+                    b.push(ce.reason)
+                }
+                b.push("\n")
+                cei = v_inc(cei)
+            }
+        }
         b.finish()
     }
 }
@@ -317,6 +425,13 @@ impl VerifierGoalEngine {
                 transitively_tainted = false
                 taint_chain = []
                 dep_kernel_replayed = false
+                active_step_index = -1
+                step_tactic = ""
+                step_goal_before = ""
+                step_goal_after = ""
+                step_history = []
+                calc_edges = []
+                exposed_tactics = CheckedTacticKind.exposed_tactic_names()
                 cursor_line = ctx.cursor_line
                 cursor_col = ctx.cursor_col
             }
@@ -425,17 +540,34 @@ impl VerifierGoalEngine {
             ei = v_inc(ei)
         }
 
+        var p2_fail_reason = ""
+        var fpi = 0
+        while fpi < len(rep.proof_step_certs) {
+            let fpc = rep.proof_step_certs[fpi]
+            if fpc.fn_name == fn_name && !fpc.replayed_ok && !fpc.error_detail.is_empty() {
+                p2_fail_reason = fpc.error_detail
+                break
+            }
+            fpi = v_inc(fpi)
+        }
+
         var bpi = 0
         while bpi < len(ctx.body_proof_goals) {
             let bpg = ctx.body_proof_goals[bpi]
-            let bp_st = if ctx.cursor_in_sorry_branch || is_tainted { "unfinished" } else { "proved" }
+            let bp_failed = ctx.cursor_in_sorry_branch || is_tainted || !p2_fail_reason.is_empty()
+            let bp_st = if bp_failed { "unfinished" } else { "proved" }
+            let bp_reason = if ctx.cursor_in_sorry_branch || is_tainted {
+                "unfinished proof block (`sorry()`)"
+            } else {
+                p2_fail_reason
+            }
             let bp_item = ProofGoalItem {
                 id = gid
                 kind = bpg.kind
                 target = bpg.target
                 specialized_target = bpg.target
                 status = bp_st
-                reason = if bp_st == "unfinished" { "unfinished proof block (`sorry()`)" } else { "" }
+                reason = bp_reason
             }
             goals.push(bp_item)
             if bp_st != "proved" {
@@ -461,6 +593,49 @@ impl VerifierGoalEngine {
             "none"
         }
 
+        // Attach live P2 step-by-step `by { ... }` goal transformation & `calc` edge status!
+        var active_step_idx = -1
+        var step_tac = ""
+        var step_before = ""
+        var step_after = ""
+        var step_hist List[ProofGoalStepSnapshot] = []
+        var calc_edg List[CalcEdgeOutcome] = []
+        var p2i = 0
+        while p2i < len(rep.proof_step_certs) {
+            let pc = rep.proof_step_certs[p2i]
+            if pc.fn_name == fn_name {
+                if ctx.active_by_assert_line > 0 && pc.kind == "assert_by" && pc.line == ctx.active_by_assert_line {
+                    step_hist = pc.step_snapshots
+                    if ctx.active_by_stmt_idx >= 0 && ctx.active_by_stmt_idx < len(pc.step_snapshots) {
+                        let sn = pc.step_snapshots[ctx.active_by_stmt_idx]
+                        active_step_idx = sn.step_index
+                        step_tac = sn.tactic
+                        step_before = sn.goal_before
+                        step_after = sn.goal_after
+                    } else if len(pc.step_snapshots) > 0 {
+                        let sn = pc.step_snapshots[len(pc.step_snapshots) - 1]
+                        active_step_idx = sn.step_index
+                        step_tac = sn.tactic
+                        step_before = sn.goal_before
+                        step_after = sn.goal_after
+                    }
+                }
+                if ctx.active_calc_line > 0
+                    && ((pc.kind == "calc" && pc.line == ctx.active_calc_line)
+                    || (pc.kind == "assert_by" && len(pc.calc_edges) > 0 && pc.line <= ctx.active_calc_line)) {
+                    calc_edg = pc.calc_edges
+                    if ctx.active_calc_edge_idx >= 0 && ctx.active_calc_edge_idx < len(pc.calc_edges) {
+                        let ce = pc.calc_edges[ctx.active_calc_edge_idx]
+                        active_step_idx = ce.edge_index
+                        step_tac = ce.justification
+                        step_before = ce.lhs_text ++ " " ++ ce.op ++ " " ++ ce.rhs_text
+                        step_after = if ce.status == "proved" { "QED (edge proved)" } else { "FAILED: " ++ ce.reason }
+                    }
+                }
+            }
+            p2i = v_inc(p2i)
+        }
+
         CursorProofGoals {
             in_proof = has_spec
             theorem = fn_name
@@ -477,6 +652,13 @@ impl VerifierGoalEngine {
             transitively_tainted = trans_tainted
             taint_chain = tchain
             dep_kernel_replayed = dep_ok
+            active_step_index = active_step_idx
+            step_tactic = step_tac
+            step_goal_before = step_before
+            step_goal_after = step_after
+            step_history = step_hist
+            calc_edges = calc_edg
+            exposed_tactics = CheckedTacticKind.exposed_tactic_names()
             cursor_line = ctx.cursor_line
             cursor_col = ctx.cursor_col
         }

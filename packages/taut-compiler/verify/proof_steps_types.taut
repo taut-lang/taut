@@ -1,0 +1,841 @@
+// packages/taut-compiler/verify/proof_steps_types.taut
+// Pure DTOs, exposed tactic catalog, canonical EUF term encoder, AST substitution/unfolding,
+// and kernel certificate spec builders for Native Layer-3 P2 (Checked Proof Steps & Equality `calc`).
+// Zero `taut_kernel` / `BigInt` imports -> 100% self-hostable in `compiler_selfhost_main.taut`!
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Exposed Checked Tactic Surface & Migration Aliases (P2)
+//    ONLY exposes tactics that produce replayable kernel evidence & goal view!
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CheckedTacticKind {
+    TacRfl     = 0
+    TacRw      = 1
+    TacRwRev   = 2
+    TacOmega   = 3
+    TacBv      = 4
+    TacReveal  = 5
+    TacCalc    = 6
+    TacAssert  = 7
+    TacLemma   = 8
+    TacSorry   = 9
+    TacUnknown = 10
+}
+
+impl CheckedTacticKind {
+    /// Parses a tactic identifier, resolving canonical names and migration aliases
+    /// (`refl` -> `rfl`, `rewrite` -> `rw`). Unknown names NEVER pass silently!
+    pub pure fn parse_name(name Text) CheckedTacticKind {
+        if name == "rfl" || name == "refl" {
+            CheckedTacticKind.TacRfl
+        } else if name == "rw" || name == "rewrite" {
+            CheckedTacticKind.TacRw
+        } else if name == "rw_rev" {
+            CheckedTacticKind.TacRwRev
+        } else if name == "omega" {
+            CheckedTacticKind.TacOmega
+        } else if name == "bv" {
+            CheckedTacticKind.TacBv
+        } else if name == "reveal" {
+            CheckedTacticKind.TacReveal
+        } else if name == "sorry" {
+            CheckedTacticKind.TacSorry
+        } else {
+            CheckedTacticKind.TacUnknown
+        }
+    }
+
+    pub pure fn canonical_name(self) Text {
+        match self {
+            TacRfl => "rfl"
+            TacRw => "rw"
+            TacRwRev => "rw_rev"
+            TacOmega => "omega"
+            TacBv => "bv"
+            TacReveal => "reveal"
+            TacCalc => "calc"
+            TacAssert => "assert"
+            TacLemma => "lemma"
+            TacSorry => "sorry"
+            TacUnknown => "unknown"
+        }
+    }
+
+    /// Returns the exact list of exposed user-facing tactic names whose replayable kernel
+    /// evidence and step-by-step goal reporting are live in P2.
+    pub pure fn exposed_tactic_names() List[Text] {
+        ["rfl", "refl", "rw", "rewrite", "rw_rev", "omega", "bv"]
+    }
+}
+
+// ============================================================================
+// 2. Pure Replayable Kernel Certificate Step Specs (Bridged to `taut-kernel`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum KernelStepSpecKind {
+    SpecFarkas     = 0
+    SpecEuf        = 1
+    SpecEqualSubst = 2
+    SpecBv         = 3
+}
+
+pub record KernelFarkasTermSpec {
+    pub var_name Text
+    pub coeff    Int
+}
+
+pub record KernelFarkasRowSpec {
+    pub terms List[KernelFarkasTermSpec]
+    pub rhs   Int
+}
+
+pub record KernelStepSpec {
+    pub kind             KernelStepSpecKind
+    pub farkas_rows      List[KernelFarkasRowSpec]
+    pub farkas_weights   List[Int]
+    pub euf_eqs          List[(Text, Text)]
+    pub euf_diseq_lhs    Text
+    pub euf_diseq_rhs    Text
+    pub subst_lhs        Text
+    pub subst_rhs        Text
+    pub subst_tmpl       Text
+    pub subst_out        Text
+    pub bv_bits          Int
+    pub bv_signed        Bool
+    pub bv_op            Text
+    pub bv_a_lo          Int
+    pub bv_a_hi          Int
+    pub bv_b_lo          Int
+    pub bv_b_hi          Int
+    pub bv_has_out_lo    Bool
+    pub bv_out_lo        Int
+    pub bv_has_out_hi    Bool
+    pub bv_out_hi        Int
+    pub bv_has_a_mask    Bool
+    pub bv_a_mask        Int
+    pub bv_has_b_mask    Bool
+    pub bv_b_mask        Int
+    pub bv_require_nowrap Bool
+    pub bv_has_forbid    Bool
+    pub bv_forbid_lo     Int
+    pub bv_forbid_hi     Int
+}
+
+impl KernelStepSpec {
+    pub pure fn farkas(rows List[KernelFarkasRowSpec], weights List[Int]) KernelStepSpec {
+        KernelStepSpec {
+            kind = KernelStepSpecKind.SpecFarkas
+            farkas_rows = rows
+            farkas_weights = weights
+            euf_eqs = []
+            euf_diseq_lhs = ""
+            euf_diseq_rhs = ""
+            subst_lhs = ""
+            subst_rhs = ""
+            subst_tmpl = ""
+            subst_out = ""
+            bv_bits = 64
+            bv_signed = true
+            bv_op = ""
+            bv_a_lo = 0
+            bv_a_hi = 0
+            bv_b_lo = 0
+            bv_b_hi = 0
+            bv_has_out_lo = false
+            bv_out_lo = 0
+            bv_has_out_hi = false
+            bv_out_hi = 0
+            bv_has_a_mask = false
+            bv_a_mask = 0
+            bv_has_b_mask = false
+            bv_b_mask = 0
+            bv_require_nowrap = true
+            bv_has_forbid = false
+            bv_forbid_lo = 0
+            bv_forbid_hi = 0
+        }
+    }
+
+    pub pure fn euf(eqs List[(Text, Text)], diseq_lhs Text, diseq_rhs Text) KernelStepSpec {
+        KernelStepSpec {
+            kind = KernelStepSpecKind.SpecEuf
+            farkas_rows = []
+            farkas_weights = []
+            euf_eqs = eqs
+            euf_diseq_lhs = diseq_lhs
+            euf_diseq_rhs = diseq_rhs
+            subst_lhs = ""
+            subst_rhs = ""
+            subst_tmpl = ""
+            subst_out = ""
+            bv_bits = 64
+            bv_signed = true
+            bv_op = ""
+            bv_a_lo = 0
+            bv_a_hi = 0
+            bv_b_lo = 0
+            bv_b_hi = 0
+            bv_has_out_lo = false
+            bv_out_lo = 0
+            bv_has_out_hi = false
+            bv_out_hi = 0
+            bv_has_a_mask = false
+            bv_a_mask = 0
+            bv_has_b_mask = false
+            bv_b_mask = 0
+            bv_require_nowrap = true
+            bv_has_forbid = false
+            bv_forbid_lo = 0
+            bv_forbid_hi = 0
+        }
+    }
+
+    pub pure fn equal_subst(lhs Text, rhs Text, tmpl Text, substituted Text) KernelStepSpec {
+        KernelStepSpec {
+            kind = KernelStepSpecKind.SpecEqualSubst
+            farkas_rows = []
+            farkas_weights = []
+            euf_eqs = []
+            euf_diseq_lhs = ""
+            euf_diseq_rhs = ""
+            subst_lhs = lhs
+            subst_rhs = rhs
+            subst_tmpl = tmpl
+            subst_out = substituted
+            bv_bits = 64
+            bv_signed = true
+            bv_op = ""
+            bv_a_lo = 0
+            bv_a_hi = 0
+            bv_b_lo = 0
+            bv_b_hi = 0
+            bv_has_out_lo = false
+            bv_out_lo = 0
+            bv_has_out_hi = false
+            bv_out_hi = 0
+            bv_has_a_mask = false
+            bv_a_mask = 0
+            bv_has_b_mask = false
+            bv_b_mask = 0
+            bv_require_nowrap = true
+            bv_has_forbid = false
+            bv_forbid_lo = 0
+            bv_forbid_hi = 0
+        }
+    }
+
+    pub pure fn bv(
+        bits Int,
+        signed Bool,
+        op Text,
+        a_lo Int,
+        a_hi Int,
+        b_lo Int,
+        b_hi Int,
+        has_out_lo Bool,
+        out_lo Int,
+        has_out_hi Bool,
+        out_hi Int,
+        has_a_mask Bool,
+        a_mask Int,
+        has_b_mask Bool,
+        b_mask Int,
+        require_nowrap Bool
+    ) KernelStepSpec {
+        KernelStepSpec {
+            kind = KernelStepSpecKind.SpecBv
+            farkas_rows = []
+            farkas_weights = []
+            euf_eqs = []
+            euf_diseq_lhs = ""
+            euf_diseq_rhs = ""
+            subst_lhs = ""
+            subst_rhs = ""
+            subst_tmpl = ""
+            subst_out = ""
+            bv_bits = bits
+            bv_signed = signed
+            bv_op = op
+            bv_a_lo = a_lo
+            bv_a_hi = a_hi
+            bv_b_lo = b_lo
+            bv_b_hi = b_hi
+            bv_has_out_lo = has_out_lo
+            bv_out_lo = out_lo
+            bv_has_out_hi = has_out_hi
+            bv_out_hi = out_hi
+            bv_has_a_mask = has_a_mask
+            bv_a_mask = a_mask
+            bv_has_b_mask = has_b_mask
+            bv_b_mask = b_mask
+            bv_require_nowrap = require_nowrap
+            bv_has_forbid = false
+            bv_forbid_lo = 0
+            bv_forbid_hi = 0
+        }
+    }
+
+    pub pure fn rule_name(self) Text {
+        match self.kind {
+            SpecFarkas => "FarkasUnsat"
+            SpecEuf => "EufUnsat"
+            SpecEqualSubst => "EqualSubst"
+            SpecBv => "BvBoundsUnsat"
+        }
+    }
+}
+
+// ============================================================================
+// 3. Step-by-Step Goal View & Per-Edge `calc` Diagnostic Records
+// ============================================================================
+
+pub record ProofGoalStepSnapshot {
+    pub step_index  Int
+    pub line        Int
+    pub col         Int
+    pub tactic      Text
+    pub assumptions List[Text]
+    pub goal_before Text
+    pub goal_after  Text
+    pub status      Text
+    pub kernel_rule Text
+    pub detail      Text
+}
+
+pub record CalcEdgeOutcome {
+    pub edge_index    Int
+    pub line          Int
+    pub col           Int
+    pub op            Text
+    pub lhs_text      Text
+    pub rhs_text      Text
+    pub justification Text
+    pub status        Text
+    pub kernel_rule   Text
+    pub reason        Text
+}
+
+pub record ProofStepCertRecord {
+    pub fn_name        Text
+    pub kind           Text
+    pub goal_text      Text
+    pub line           Int
+    pub col            Int
+    pub used_deps      List[Text]
+    pub kernel_rules   List[Text]
+    pub spec_steps     List[KernelStepSpec]
+    pub bundle_json    Text
+    pub bundle_sha256  Text
+    pub replayed_ok    Bool
+    pub deferred_dep   Bool
+    pub error_detail   Text
+    pub step_snapshots List[ProofGoalStepSnapshot]
+    pub calc_edges     List[CalcEdgeOutcome]
+}
+
+// ============================================================================
+// 4. Per-Function Scoped Proof Equality Fact Pool (`ProofStepState`)
+// ============================================================================
+
+pub record ProofEqFact {
+    pub name     Text
+    pub lhs_eid  syntax.ExprId
+    pub rhs_eid  syntax.ExprId
+    pub lhs_text Text
+    pub rhs_text Text
+    pub lhs_euf  Text
+    pub rhs_euf  Text
+    pub dep_name Text
+}
+
+pub record ProofStepState {
+    pub has_std_proof Bool
+    pub active_eqs    List[ProofEqFact]
+    pub certs         List[ProofStepCertRecord]
+}
+
+impl ProofStepState {
+    pub pure fn new() ProofStepState {
+        ProofStepState {
+            has_std_proof = false
+            active_eqs = []
+            certs = []
+        }
+    }
+
+    pub pure fn reset_for_fn(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        self.active_eqs = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+            if ck == "requires" {
+                let hname = if ci < len(d.clause_names) { d.clause_names[ci] } else { "" }
+                self.seed_eq_facts_from_pred(arena, d.clauses[ci], hname, "", 0)
+            }
+            ci = v_inc(ci)
+        }
+    }
+
+    pub pure fn seed_eq_facts_from_pred(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        hname Text,
+        dep_name Text,
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 12 {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                self.seed_eq_facts_from_pred(arena, en.lhs, "", dep_name, v_inc(depth))
+                self.seed_eq_facts_from_pred(arena, en.rhs, "", dep_name, v_inc(depth))
+                return
+            }
+            if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                self.active_eqs.push(ProofEqFact {
+                        name = hname
+                        lhs_eid = en.lhs
+                        rhs_eid = en.rhs
+                        lhs_text = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                        rhs_text = syntax.SyntaxFmt.expr_to_text(arena, en.rhs)
+                        lhs_euf = p2_expr_to_euf(arena, en.lhs, 0)
+                        rhs_euf = p2_expr_to_euf(arena, en.rhs, 0)
+                        dep_name = dep_name
+                })
+            }
+        }
+    }
+
+    pub pure fn add_proved_eq(
+        inout self,
+        name Text,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        lhs_text Text,
+        rhs_text Text,
+        lhs_euf Text,
+        rhs_euf Text,
+        dep_name Text
+    ) {
+        self.active_eqs.push(ProofEqFact {
+                name = name
+                lhs_eid = lhs_eid
+                rhs_eid = rhs_eid
+                lhs_text = lhs_text
+                rhs_text = rhs_text
+                lhs_euf = lhs_euf
+                rhs_euf = rhs_euf
+                dep_name = dep_name
+        })
+    }
+
+    pub pure fn has_proved_eq_euf(self, lhs_euf Text, rhs_euf Text) Bool {
+        if lhs_euf.is_empty() || rhs_euf.is_empty() {
+            return false
+        }
+        var i = 0
+        while i < len(self.active_eqs) {
+            let eq = self.active_eqs[i]
+            if (eq.lhs_euf == lhs_euf && eq.rhs_euf == rhs_euf)
+                || (eq.lhs_euf == rhs_euf && eq.rhs_euf == lhs_euf) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
+// ============================================================================
+// 5. Canonical `taut-kernel` EUF Ground-Term Encoder & Substitutor
+// ============================================================================
+
+/// Sanitizes an arbitrary token into a valid `taut-kernel` `EufChecker` identifier symbol
+/// (restricted to `[A-Za-z0-9_.$:]` so `EufChecker` never fails with `MalformedTerm`).
+pub pure fn p2_sanitize_euf_sym(raw Text) Text {
+    let n = raw.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        let ok = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z')
+            || (ch >= b'0' && ch <= b'9') || ch.match(b'_' | b'.' | b'$' | b':')
+        if ok {
+            b.push_byte(ch)
+        } else {
+            b.push("_")
+        }
+        i = v_inc(i)
+    }
+    let out = b.finish()
+    if out.is_empty() { "v_empty" } else { out }
+}
+
+pure fn p2_binop_euf_sym(op syntax.BinOpKind) Text {
+    match op {
+        BinNone => "op_none"
+        BinOr => "op_or"
+        BinAnd => "op_and"
+        BinBitOr => "op_bor"
+        BinBitXor => "op_bxor"
+        BinBitAnd => "op_band"
+        BinEq => "op_eq"
+        BinNe => "op_ne"
+        BinLt => "op_lt"
+        BinLe => "op_le"
+        BinGt => "op_gt"
+        BinGe => "op_ge"
+        BinShl => "op_shl"
+        BinShr => "op_shr"
+        BinAdd => "op_add"
+        BinSub => "op_sub"
+        BinConcat => "op_concat"
+        BinMul => "op_mul"
+        BinDiv => "op_div"
+        BinRem => "op_rem"
+        BinMatMul => "op_matmul"
+    }
+}
+
+pure fn p2_unop_euf_sym(op syntax.UnOpKind) Text {
+    match op {
+        UnNeg => "un_neg"
+        UnNot => "un_not"
+        UnBitNot => "un_bnot"
+        UnAwait => "un_await"
+    }
+}
+
+/// Encodes any AST expression into a canonical ground term accepted by `taut-kernel.EufChecker`.
+pub pure fn p2_expr_to_euf(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    p2_expr_to_euf_with_subst(arena, eid, [], [], depth)
+}
+
+/// Encodes an AST expression into canonical `EufChecker` term syntax with optional parameter
+/// substitution `(sub_names[k] -> sub_eufs[k])` for pure function unfolding & lemma instantiation.
+pub pure fn p2_expr_to_euf_with_subst(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    sub_names List[Text],
+    sub_eufs List[Text],
+    depth Int
+) Text {
+    if !eid.is_some() || depth > 40 {
+        return "v_err"
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return "v_err" }
+    }
+    match en.kind {
+        syntax.ExprKind.ExIdent => {
+            var si = 0
+            while si < len(sub_names) && si < len(sub_eufs) {
+                if sub_names[si] == en.text {
+                    return sub_eufs[si]
+                }
+                si = v_inc(si)
+            }
+            p2_sanitize_euf_sym(en.text)
+        }
+        syntax.ExprKind.ExInt => {
+            match parse_int_lit(en.text) {
+                Some(v) => if v < 0 {
+                    if v == VERIFY_I64_MIN { "i64_min" } else { "un_neg(" ++ text.from_int(wrapping { 0 - v }) ++ ")" }
+                } else {
+                    text.from_int(v)
+                }
+                None => "int_" ++ p2_sanitize_euf_sym(en.text)
+            }
+        }
+        syntax.ExprKind.ExFloat => "flt_" ++ p2_sanitize_euf_sym(en.text)
+        syntax.ExprKind.ExBool => if en.text == "true" { "bool_true" } else { "bool_false" }
+        syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr => {
+            "str_" ++ p2_sanitize_euf_sym(en.text)
+        }
+        syntax.ExprKind.ExUnary => {
+            let inner = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
+            p2_unop_euf_sym(en.un_op) ++ "(" ++ inner ++ ")"
+        }
+        syntax.ExprKind.ExBinary => {
+            let l = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
+            let r = p2_expr_to_euf_with_subst(arena, en.rhs, sub_names, sub_eufs, v_inc(depth))
+            p2_binop_euf_sym(en.bin_op) ++ "(" ++ l ++ ", " ++ r ++ ")"
+        }
+        syntax.ExprKind.ExField => {
+            let recv = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
+            let fname = p2_sanitize_euf_sym(en.text)
+            if !recv.contains("(") {
+                recv ++ "." ++ fname
+            } else {
+                "field_" ++ fname ++ "(" ++ recv ++ ")"
+            }
+        }
+        syntax.ExprKind.ExCall => {
+            let head = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
+            let b = text.TextBuilder.new()
+            b.push(head)
+            if len(en.args) > 0 {
+                b.push("(")
+                var ai = 0
+                while ai < len(en.args) {
+                    if ai > 0 { b.push(", ") }
+                    b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+            }
+            b.finish()
+        }
+        syntax.ExprKind.ExMethodCall => {
+            let recv = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
+            let mname = p2_sanitize_euf_sym(en.text)
+            // Unify `xs.len()` with `len(xs)` (Scheme A parity)
+            if mname == "len" && len(en.args) == 0 {
+                return "len(" ++ recv ++ ")"
+            }
+            // Constructor-style qualified call `IList.ICons(h, t)`
+            let recv_is_type = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && syntax.is_upper_ident(ln.text)
+                None => false
+            }
+            let b = text.TextBuilder.new()
+            if recv_is_type {
+                b.push(recv)
+                b.push(".")
+                b.push(mname)
+                if len(en.args) > 0 {
+                    b.push("(")
+                    var ai = 0
+                    while ai < len(en.args) {
+                        if ai > 0 { b.push(", ") }
+                        b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
+                        ai = v_inc(ai)
+                    }
+                    b.push(")")
+                }
+            } else {
+                b.push("m_")
+                b.push(mname)
+                b.push("(")
+                b.push(recv)
+                var ai = 0
+                while ai < len(en.args) {
+                    b.push(", ")
+                    b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+            }
+            b.finish()
+        }
+        syntax.ExprKind.ExIndex => {
+            let l = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
+            let r = p2_expr_to_euf_with_subst(arena, en.rhs, sub_names, sub_eufs, v_inc(depth))
+            "idx(" ++ l ++ ", " ++ r ++ ")"
+        }
+        syntax.ExprKind.ExList => {
+            let b = text.TextBuilder.new()
+            b.push("list")
+            if len(en.args) > 0 {
+                b.push("(")
+                var ai = 0
+                while ai < len(en.args) {
+                    if ai > 0 { b.push(", ") }
+                    b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+            }
+            b.finish()
+        }
+        syntax.ExprKind.ExTuple => {
+            let b = text.TextBuilder.new()
+            b.push("tuple")
+            if len(en.args) > 0 {
+                b.push("(")
+                var ai = 0
+                while ai < len(en.args) {
+                    if ai > 0 { b.push(", ") }
+                    b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
+                    ai = v_inc(ai)
+                }
+                b.push(")")
+            }
+            b.finish()
+        }
+        syntax.ExprKind.ExOld => {
+            if len(en.args) == 1 {
+                "old(" ++ p2_expr_to_euf_with_subst(arena, en.args[0], sub_names, sub_eufs, v_inc(depth)) ++ ")"
+            } else {
+                "old_empty"
+            }
+        }
+        syntax.ExprKind.ExBlock => {
+            if len(en.stmts) == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        return p2_expr_to_euf_with_subst(arena, st.expr, sub_names, sub_eufs, v_inc(depth))
+                    }
+                    None => {}
+                }
+            }
+            "blk_" ++ text.from_int(eid.raw())
+        }
+        syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => {
+            "expr_" ++ text.from_int(eid.raw())
+        }
+    }
+}
+
+/// Renders an AST expression to display text with identifier substitution `(sub_names -> sub_texts)`.
+pub pure fn p2_expr_to_text_with_subst(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    sub_names List[Text],
+    sub_texts List[Text],
+    depth Int
+) Text {
+    if !eid.is_some() || depth > 32 {
+        return ""
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return "" }
+    }
+    match en.kind {
+        syntax.ExprKind.ExIdent => {
+            var si = 0
+            while si < len(sub_names) && si < len(sub_texts) {
+                if sub_names[si] == en.text {
+                    return sub_texts[si]
+                }
+                si = v_inc(si)
+            }
+            en.text
+        }
+        syntax.ExprKind.ExBinary => {
+            let l = p2_expr_to_text_with_subst(arena, en.lhs, sub_names, sub_texts, v_inc(depth))
+            let r = p2_expr_to_text_with_subst(arena, en.rhs, sub_names, sub_texts, v_inc(depth))
+            if depth > 0 { "(" ++ l ++ " " ++ en.text ++ " " ++ r ++ ")" } else { l ++ " " ++ en.text ++ " " ++ r }
+        }
+        syntax.ExprKind.ExUnary => {
+            en.text ++ p2_expr_to_text_with_subst(arena, en.lhs, sub_names, sub_texts, v_inc(depth))
+        }
+        syntax.ExprKind.ExCall => {
+            let head = p2_expr_to_text_with_subst(arena, en.lhs, sub_names, sub_texts, v_inc(depth))
+            let b = text.TextBuilder.new()
+            b.push(head)
+            b.push("(")
+            var ai = 0
+            while ai < len(en.args) {
+                if ai > 0 { b.push(", ") }
+                b.push(p2_expr_to_text_with_subst(arena, en.args[ai], sub_names, sub_texts, v_inc(depth)))
+                ai = v_inc(ai)
+            }
+            b.push(")")
+            b.finish()
+        }
+        syntax.ExprKind.ExMethodCall => {
+            let recv = p2_expr_to_text_with_subst(arena, en.lhs, sub_names, sub_texts, v_inc(depth))
+            let b = text.TextBuilder.new()
+            b.push(recv)
+            b.push(".")
+            b.push(en.text)
+            b.push("(")
+            var ai = 0
+            while ai < len(en.args) {
+                if ai > 0 { b.push(", ") }
+                b.push(p2_expr_to_text_with_subst(arena, en.args[ai], sub_names, sub_texts, v_inc(depth)))
+                ai = v_inc(ai)
+            }
+            b.push(")")
+            b.finish()
+        }
+        syntax.ExprKind.ExField => {
+            p2_expr_to_text_with_subst(arena, en.lhs, sub_names, sub_texts, v_inc(depth)) ++ "." ++ en.text
+        }
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => {
+            syntax.SyntaxFmt.expr_to_text(arena, eid)
+        }
+    }
+}
+
+/// Checks whether `hay` contains `needle` as a whole EUF subterm (not as part of a longer identifier),
+/// and if so returns `Some(replaced)` matching `taut-kernel.EqualSubst` exact `replace_all` semantics!
+pub pure fn p2_euf_try_replace(hay Text, old_sub Text, new_sub Text) Option[Text] {
+    if old_sub.is_empty() || old_sub == new_sub || !hay.contains(old_sub) {
+        return None
+    }
+    let out = hay.replace_all(old_sub, new_sub)
+    if out == hay {
+        return None
+    }
+    // Verify exact boundary safety when `old_sub` is a bare identifier (no `(`):
+    // do not corrupt a longer identifier like replacing `x` inside `xs` or `x1`.
+    if !old_sub.contains("(") {
+        let hlen = hay.len()
+        let olen = old_sub.len()
+        var pos = 0
+        while pos + olen <= hlen {
+            let tail = hay[pos..hlen]
+            match tail.find(old_sub) {
+                None => { break }
+                Some(rel) => {
+                    let abs = pos + rel
+                    let left_bad = if abs > 0 {
+                        let lb = hay.byte_at(v_dec(abs))
+                        (lb >= b'a' && lb <= b'z') || (lb >= b'A' && lb <= b'Z')
+                            || (lb >= b'0' && lb <= b'9') || lb == b'_'
+                    } else {
+                        false
+                    }
+                    let end_p = abs + olen
+                    let right_bad = if end_p < hlen {
+                        let rb = hay.byte_at(end_p)
+                        (rb >= b'a' && rb <= b'z') || (rb >= b'A' && rb <= b'Z')
+                            || (rb >= b'0' && rb <= b'9') || rb == b'_'
+                    } else {
+                        false
+                    }
+                    if left_bad || right_bad {
+                        return None
+                    }
+                    pos = end_p
+                }
+            }
+        }
+    }
+    Some(out)
+}

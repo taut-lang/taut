@@ -937,7 +937,11 @@ impl SyntaxFmt {
                         b.push(" }")
                     }
                     StProof => {
-                        SyntaxFmt.fmt_proof_block_body(arena, s, "proof", b, depth)
+                        if s.label == "calc" {
+                            SyntaxFmt.fmt_calc_stmt(arena, s, b, depth)
+                        } else {
+                            SyntaxFmt.fmt_proof_block_body(arena, s, "proof", b, depth)
+                        }
                     }
                     StPhase => {
                         b.push("phase ")

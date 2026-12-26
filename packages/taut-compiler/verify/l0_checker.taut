@@ -100,6 +100,7 @@ pub record L0Verifier {
     pub fn_metrics          List[FnVerifyMetric]
     pub embed_lens          List[EmbedLenEntry]
     pub eval_rec_depth      Int
+    pub proof_state         ProofStepState
 }
 
 impl L0Verifier {
@@ -200,6 +201,7 @@ impl L0Verifier {
             fn_metrics = []
             embed_lens = []
             eval_rec_depth = 0
+            proof_state = ProofStepState.new()
         }
     }
 
@@ -620,6 +622,7 @@ impl L0Verifier {
         self.active_where_prefixes = []
         self.active_where_exprs = []
         self.active_param_wheres = []
+        self.proof_state.reset_for_fn(arena, d)
         var tpi = 0
         while tpi < len(d.type_params) {
             let tp = d.type_params[tpi]
@@ -1043,6 +1046,7 @@ impl L0Verifier {
         self.active_ensures = []
         self.active_requires = []
         self.active_param_wheres = []
+        self.proof_state.reset_for_fn(arena, d)
         self.active_params = []
         self.active_all_params = []
         self.active_inout_params = []
@@ -1061,6 +1065,7 @@ impl L0Verifier {
         self.active_where_prefixes = []
         self.active_where_exprs = []
         self.active_param_wheres = []
+        self.proof_state.reset_for_fn(arena, d)
     }
 
     pure fn lookup_active_fn_inouts(self, name Text) Option[List[Bool]] {

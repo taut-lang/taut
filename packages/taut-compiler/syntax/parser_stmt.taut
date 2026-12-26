@@ -315,6 +315,9 @@ impl Parser {
             self.skip_newlines()
             return Ok(Some(self.parse_proof_tactic_block(start_sp)?))
         }
+        if tok.text == "calc" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+            return Ok(Some(self.parse_calc_stmt(start_sp)?))
+        }
         if tok.text == "discard" {
             let nxt = self.peek_offset(1)
             let is_stmt_form = !nxt.is_kind(TokKind.Eq) && !nxt.is_kind(TokKind.Dot) && !nxt.is_kind(TokKind.Newline)

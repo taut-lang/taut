@@ -766,6 +766,7 @@ impl ReceiptEmitter {
         .set("lean4_certified", json.JInt(0))
         .set("dep_kernel_certs", json.JInt(dk_certs))
         .set("dep_kernel_theorems", json.JInt(dk_thms))
+        .set("proof_step_certs", json.JInt(Layer3ReceiptHelper.live_proof_step_count(rep, skip_verify, has_sorry)))
         .set("total_proofs", json.JInt(verified_obl))
         .set("diagnostics_count", json.JInt(if skip_verify { 0 } else { diag_cnt }))
         .set("disk_cache_hit", json.JBool(false))

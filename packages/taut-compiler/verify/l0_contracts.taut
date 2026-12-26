@@ -1210,6 +1210,10 @@ impl L0Verifier {
                 None => {}
             }
         }
+        if op_tag == syntax.BinOpKind.BinEq.tag() && self.proof_state.has_std_proof
+            && self.proof_state.has_proved_eq_euf(p2_expr_to_euf(arena, en.lhs, 0), p2_expr_to_euf(arena, en.rhs, 0)) {
+            return AtomicCheckRes.proved(ProofTier.TierKernelFarkas, "discharged by checked proof steps / calc", true)
+        }
         AtomicCheckRes.unsupported("relational/compound contract clause unproved by Stage-3 L0 verifier (fail-closed)")
     }
 

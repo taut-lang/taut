@@ -2137,3 +2137,136 @@ fn test_syntax_fmt_semicolon_splitting_and_idempotence() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_layer3_p2_calc_syntax_fmt_roundtrip_and_zero_keyword_regression() {
+    // 1. Zero new lexer keywords: `calc` MUST stay `TokKind.Ident`!
+    assert syntax.keyword_kind("calc").tag() == syntax.TokKind.Ident.tag()
+
+    // 2. Ordinary code WITHOUT `import std.proof` using `calc` as fn/param/local/if-cond parses & formats cleanly!
+    let ord_calc = "pub pure fn calc(calc Int) Int {\n    let res = calc + 1\n    if calc > 0 {\n        res\n    } else {\n        0\n    }\n}\n"
+    match syntax.Parser.parse_source(ord_calc) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            assert len(p.program.decls) == 1
+            let d0 = p.arena.decls[p.program.decls[0].raw() - 1]
+            assert d0.name == "calc"
+            let f1 = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert f1.contains("pub pure fn calc(calc Int) Int")
+            assert syntax.Parser.parse_source(f1).is_ok()
+        }
+    }
+
+    // 3. Multiline `calc { ... }` with single-expr & `by { ... }` justifications + exact per-edge spans + round-trip!
+    let calc_src = "import std.proof\n"
+        ++ "pub pure fn chain_demo(a Int, b Int, c Int) Bool\n"
+        ++ "    requires a == b as h1\n"
+        ++ "    requires b == c as h2\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a\n"
+        ++ "        == b : rw(h1)\n"
+        ++ "        == c : by {\n"
+        ++ "            rw(h2)\n"
+        ++ "            rfl()\n"
+        ++ "        }\n"
+        ++ "        == c + 0 : omega()\n"
+        ++ "    }\n"
+        ++ "    assert a == c by {\n"
+        ++ "        calc {\n"
+        ++ "            a\n"
+        ++ "            == b : rw(h1)\n"
+        ++ "            == c : rw(h2)\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    match syntax.Parser.parse_source(calc_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            assert len(p.program.decls) == 2
+            let fd = p.arena.decls[p.program.decls[1].raw() - 1]
+            assert len(fd.body) == 3
+            let c_st = p.arena.stmts[fd.body[0].raw() - 1]
+            assert c_st.kind.tag() == syntax.StmtKind.StProof.tag()
+            assert c_st.label == "calc"
+            assert len(c_st.body) == 3
+            let e0 = p.arena.stmts[c_st.body[0].raw() - 1]
+            let e1 = p.arena.stmts[c_st.body[1].raw() - 1]
+            let e2 = p.arena.stmts[c_st.body[2].raw() - 1]
+            assert e0.label == "calc_step" && e0.name == "==" && e0.span.line == 8
+            assert e1.label == "calc_step" && e1.name == "==" && e1.span.line == 9
+            assert e2.label == "calc_step" && e2.name == "==" && e2.span.line == 13
+            // Lossless `SyntaxFmt.stmts_to_text` + `SyntaxFmt.format_program` (const block) + `format_source` round-trip!
+            let st_txt = syntax.SyntaxFmt.stmts_to_text(p.arena, fd.body)
+            assert st_txt.contains("calc { ")
+            assert st_txt.contains("== b : rw(h1)")
+            assert st_txt.contains("== (c + 0) : omega()")
+            let calc_const = "pub const CALC_RT Int = {\n"
+                ++ "    calc {\n"
+                ++ "        a\n"
+                ++ "        == b : rw(h1)\n"
+                ++ "        == c : by {\n"
+                ++ "            rw(h2)\n"
+                ++ "            rfl()\n"
+                ++ "        }\n"
+                ++ "        == c + 0 : omega()\n"
+                ++ "    }\n"
+                ++ "    0\n"
+                ++ "}\n"
+            match syntax.Parser.parse_source(calc_const) {
+                Err(_) => { assert false }
+                Ok(pc1) => {
+                    let f1 = syntax.SyntaxFmt.format_program(pc1.arena, pc1.program)
+                    assert f1.contains("calc { ") && f1.contains("== b : rw(h1)") && f1.contains("== (c + 0) : omega()")
+                    match syntax.Parser.parse_source(f1) {
+                        Err(_) => { assert false }
+                        Ok(pc2) => {
+                            let f2 = syntax.SyntaxFmt.format_program(pc2.arena, pc2.program)
+                            assert f2 == f1
+                        }
+                    }
+                }
+            }
+            match syntax.SyntaxFmt.format_source(calc_src) {
+                Err(_) => { assert false }
+                Ok(s1) => {
+                    assert syntax.Parser.parse_source(s1).is_ok()
+                    match syntax.SyntaxFmt.format_source(s1) {
+                        Err(_) => { assert false }
+                        Ok(s2) => { assert s2 == s1 }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. `calc` inside a `match` arm AND non-`==` operator preservation for verifier rejection!
+    let match_calc = "import std.proof\n"
+        ++ "pub enum M { Z\n S(Int) }\n"
+        ++ "pub pure fn arm_calc(m M, a Int, b Int) Bool {\n"
+        ++ "    match m {\n"
+        ++ "        M.Z => calc {\n"
+        ++ "            a\n"
+        ++ "            <= b : omega()\n"
+        ++ "        }\n"
+        ++ "        M.S(_) => {}\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    match syntax.Parser.parse_source(match_calc) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            var found_le_edge = false
+            var si = 0
+            while si < len(p.arena.stmts) {
+                let st = p.arena.stmts[si]
+                if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label == "calc_step" && st.name == "<=" {
+                    found_le_edge = true
+                }
+                si = syntax.step_inc(si)
+            }
+            assert found_le_edge
+        }
+    }
+}

@@ -1170,6 +1170,9 @@ impl DepElabState {
                             fn_name = d.name
                             arm_index = ci_k
                             arm_label = scrut_name ++ " == " ++ ctor.ctor_name
+                            edge_index = -1
+                            line = 0
+                            col = 0
                             reason = "missing match arm for constructor `" ++ ctor.ctor_name ++ "`"
                     })
                     all_arms_ok = false
@@ -1259,36 +1262,46 @@ impl DepElabState {
                 ok_i = v_inc(ok_i)
             }
 
-            var evidence List[tk.TermId] = []
-            match self.collect_arm_evidence_calls(
-                arena, arm.body, d.name, rec_idx, arm_locals, recs, evidence, used_deps
-            ) {
-                Err(emsg) => {
-                    rep.arm_failures.push(DepArmFailure {
-                            fn_name = d.name
-                            arm_index = arm_idx
-                            arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat)
-                            reason = emsg
-                    })
-                    all_arms_ok = false
-                    ci_k = v_inc(ci_k)
-                    continue
+            let arm_pf = match dep_extract_arm_calc(arena, arm.body) {
+                Some(calc_st) => match self.prove_arm_from_calc(
+                    arena, calc_st, ctx, eq_ty_c, arm_glhs, arm_grhs, d.name, rec_idx, arm_locals, recs, used_deps, fuel
+                ) {
+                    Ok(pf) => pf
+                    Err((edge_i, ln, cl, emsg)) => {
+                        rep.arm_failures.push(DepArmFailure {
+                                fn_name = d.name, arm_index = arm_idx,
+                                arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat),
+                                edge_index = edge_i, line = ln, col = cl, reason = emsg
+                        })
+                        all_arms_ok = false; ci_k = v_inc(ci_k); continue
+                    }
                 }
-                Ok(_) => {}
-            }
-
-            let arm_pf = match self.prove_arm_from_evidence(ctx, eq_ty_c, arm_glhs, arm_grhs, evidence, fuel) {
-                Ok(pf) => pf
-                Err(emsg) => {
-                    rep.arm_failures.push(DepArmFailure {
-                            fn_name = d.name
-                            arm_index = arm_idx
-                            arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat)
-                            reason = emsg
-                    })
-                    all_arms_ok = false
-                    ci_k = v_inc(ci_k)
-                    continue
+                None => {
+                    var evidence List[tk.TermId] = []
+                    match self.collect_arm_evidence_calls(
+                        arena, arm.body, d.name, rec_idx, arm_locals, recs, evidence, used_deps
+                    ) {
+                        Err(emsg) => {
+                            rep.arm_failures.push(DepArmFailure {
+                                    fn_name = d.name, arm_index = arm_idx,
+                                    arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat),
+                                    edge_index = -1, line = 0, col = 0, reason = emsg
+                            })
+                            all_arms_ok = false; ci_k = v_inc(ci_k); continue
+                        }
+                        Ok(_) => {}
+                    }
+                    match self.prove_arm_from_evidence(ctx, eq_ty_c, arm_glhs, arm_grhs, evidence, fuel) {
+                        Ok(pf) => pf
+                        Err(emsg) => {
+                            rep.arm_failures.push(DepArmFailure {
+                                    fn_name = d.name, arm_index = arm_idx,
+                                    arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat),
+                                    edge_index = -1, line = 0, col = 0, reason = emsg
+                            })
+                            all_arms_ok = false; ci_k = v_inc(ci_k); continue
+                        }
+                    }
                 }
             }
 

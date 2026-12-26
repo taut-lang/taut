@@ -1,0 +1,513 @@
+// packages/taut-compiler/driver/layer3_p2_test.taut
+// End-to-End Acceptance & Negative-Control Suite for Native Layer-3 P2:
+//   1. Real Theorem 1: Multi-step ADT list-reversal theorem (`theorem_irev_involutive_calc`) proved
+//      using equality `calc { ... }` + `rfl()` + `lemma_irev_append(...)` + `rw(IH)` and replayed
+//      offline via `taut-kernel` (`DepBundleCodec.audit_bundle`) with ZERO Lean required, PLUS
+//      exact failing-edge localization negative control!
+//   2. Real Theorem 2: Multi-step algebraic + `@verify.opaque`/`reveal` + `calc` (`rw`, `omega`, `bv`)
+//      theorem replayed offline via `taut-kernel` (`ReceiptAuditor.audit_json_strict`) with ZERO Lean,
+//      live `proof_step_certs` receipt stamping, and fail-closed tamper / missing-lemma rejection!
+//   3. Unified step-by-step Goal View (`taut/proofGoals` LSP + CLI `--proof-goals` / `GoalsCliRunner`):
+//      inspect cursor at each step inside `by { ... }` and each edge inside `calc { ... }` and verify
+//      exact before/after goal transformation and failing-edge localization match identically!
+//   4. Strict 0-byte / 0-symbol runtime erasure of `assert P by { ... }`, `calc { ... }`, and `proof fn`
+//      (bit-exact KBC SHA-256 parity with proof-free runtime code), transitive `sorry()` taint across
+//      cold + warm cache, and zero-regression `calc`-as-identifier compilation without `import std.proof`.
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.testing
+import std.text
+import taut_compiler.loader
+import taut_compiler.lsp
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_kernel as tk
+import taut_verify_pure as tv
+
+fn p2_find_line_col(src Text, needle Text) (Int, Int) {
+    let lines = src.lines()
+    var i = 0
+    while i < len(lines) {
+        match lines[i].find(needle) {
+            Some(c) => { return (i + 1, c + 1) }
+            None => {}
+        }
+        i = i + 1
+    }
+    (1, 1)
+}
+
+@test
+fn test_p2_theorem1_real_adt_list_reversal_calc_offline_kernel_replay_and_failing_edge() {
+    let thm1_src = "import std.proof\n\n"
+        ++ "pub enum IList {\n"
+        ++ "    INil\n"
+        ++ "    ICons(Int, IList)\n"
+        ++ "}\n\n"
+        ++ "pub pure fn iappend(xs IList, ys IList) IList {\n"
+        ++ "    match xs {\n"
+        ++ "        IList.INil => ys\n"
+        ++ "        IList.ICons(h, t) => IList.ICons(h, iappend(t, ys))\n"
+        ++ "    }\n"
+        ++ "}\n\n"
+        ++ "pub pure fn irev(xs IList) IList {\n"
+        ++ "    match xs {\n"
+        ++ "        IList.INil => IList.INil\n"
+        ++ "        IList.ICons(h, t) => iappend(irev(t), IList.ICons(h, IList.INil))\n"
+        ++ "    }\n"
+        ++ "}\n\n"
+        ++ "pub pure fn lemma_iappend_nil(xs IList)\n"
+        ++ "    ensures iappend(xs, IList.INil) == xs\n"
+        ++ "{\n"
+        ++ "    match xs {\n"
+        ++ "        IList.INil => {}\n"
+        ++ "        IList.ICons(_, t) => lemma_iappend_nil(t)\n"
+        ++ "    }\n"
+        ++ "}\n\n"
+        ++ "pub pure fn lemma_iappend_assoc(xs IList, ys IList, zs IList)\n"
+        ++ "    ensures iappend(iappend(xs, ys), zs) == iappend(xs, iappend(ys, zs))\n"
+        ++ "{\n"
+        ++ "    match xs {\n"
+        ++ "        IList.INil => {}\n"
+        ++ "        IList.ICons(_, t) => lemma_iappend_assoc(t, ys, zs)\n"
+        ++ "    }\n"
+        ++ "}\n\n"
+        ++ "pub pure fn lemma_irev_append(xs IList, ys IList)\n"
+        ++ "    ensures irev(iappend(xs, ys)) == iappend(irev(ys), irev(xs))\n"
+        ++ "{\n"
+        ++ "    match xs {\n"
+        ++ "        IList.INil => lemma_iappend_nil(irev(ys))\n"
+        ++ "        IList.ICons(h, t) => {\n"
+        ++ "            lemma_irev_append(t, ys)\n"
+        ++ "            lemma_iappend_assoc(irev(ys), irev(t), IList.ICons(h, IList.INil))\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n\n"
+        ++ "pub pure fn theorem_irev_involutive_calc(xs IList)\n"
+        ++ "    ensures irev(irev(xs)) == xs\n"
+        ++ "{\n"
+        ++ "    match xs {\n"
+        ++ "        IList.INil => calc {\n"
+        ++ "            irev(irev(IList.INil))\n"
+        ++ "            == IList.INil : rfl()\n"
+        ++ "        }\n"
+        ++ "        IList.ICons(h, t) => calc {\n"
+        ++ "            irev(irev(IList.ICons(h, t)))\n"
+        ++ "            == iappend(irev(IList.ICons(h, IList.INil)), irev(irev(t))) : lemma_irev_append(irev(t), IList.ICons(h, IList.INil))\n"
+        ++ "            == iappend(irev(IList.ICons(h, IList.INil)), t) : rw(theorem_irev_involutive_calc(t))\n"
+        ++ "            == IList.ICons(h, t) : rfl()\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+
+    let parsed = match syntax.Parser.parse_source(thm1_src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "Thm1 parse failed: " ++ e.message)
+            return
+        }
+    }
+    let rep = tv.PureVerifier.check_parsed(parsed, thm1_src, false)
+    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "none" }
+    testing.assert_true(rep.ok && rep.dep_kernel_certs == 4, "Thm1 failed: certs=" ++ text.from_int(rep.dep_kernel_certs) ++ " d0=" ++ d0)
+    testing.assert_true(rep.proof_step_replayed >= 2, "Thm1 calc certs not replayed: " ++ text.from_int(rep.proof_step_replayed))
+
+    // Replay the sealed `theorem_irev_involutive_calc` bundle completely offline in empty `taut-kernel` (0 Lean!)
+    var thm_bundle = ""
+    var ci = 0
+    while ci < len(rep.dep_certs) {
+        if rep.dep_certs[ci].fn_name == "theorem_irev_involutive_calc" {
+            testing.assert_true(rep.dep_certs[ci].replayed_ok, "Thm1 dep_cert not replayed_ok")
+            thm_bundle = rep.dep_certs[ci].bundle_json
+        }
+        ci = ci + 1
+    }
+    testing.assert_true(!thm_bundle.is_empty(), "Thm1 bundle missing")
+    match tv.DepKernelElabReplayer.replay_bundle_offline(thm_bundle) {
+        Ok(n) => { testing.assert_true(n >= 10, "Thm1 offline verified count too low") }
+        Err(e) => { testing.assert_true(false, "Thm1 offline replay failed: " ++ e) }
+    }
+    // Removing required dependency `lemma_irev_append` from recorded bundle MUST fail offline replay!
+    testing.assert_true(
+        tv.DepKernelElabReplayer.remove_dep_and_replay(thm_bundle, "lemma_irev_append").is_err(),
+        "Thm1 NEG: removing lemma_irev_append MUST invalidate offline replay"
+    )
+
+    // Sealed verification receipt MUST audit `Verified` and `ProvedClean` with live counts!
+    let rec = ReceiptEmitter.emit_parsed_receipt("thm1_calc.taut", thm1_src, parsed, rep, false, false, false)
+    testing.assert_true(rec.verdict == tk.ReceiptVerdict.ProvedClean, "Thm1 receipt not ProvedClean")
+    testing.assert_true(tk.ReceiptAuditor.new().audit_json(rec.receipt_json).status() == tk.AuditStatus.Verified, "Thm1 receipt audit failed")
+    testing.assert_true(rec.receipt_json.contains("\"dep_kernel_certs\":4"), "Thm1 receipt dep_kernel_certs!=4")
+
+    // NEGATIVE CONTROL: Break edge #2 in `ICons(h, t)` arm (replace `rw(theorem_irev_involutive_calc(t))` with `rfl()`)
+    // MUST fail with `E0751` pinpointing the EXACT line of edge #2!
+    let bad_thm1 = thm1_src.replace_all(
+        "== iappend(irev(IList.ICons(h, IList.INil)), t) : rw(theorem_irev_involutive_calc(t))",
+        "== iappend(irev(IList.ICons(h, IList.INil)), t) : rfl()"
+    )
+    testing.assert_true(bad_thm1 != thm1_src, "Thm1 NEG replace failed")
+    let (bad_edge_line, _) = p2_find_line_col(bad_thm1, "== iappend(irev(IList.ICons(h, IList.INil)), t) : rfl()")
+    let bad_p = match syntax.Parser.parse_source(bad_thm1) { Ok(p) => p, Err(_) => { assert false; return } }
+    let bad_rep = tv.PureVerifier.check_parsed(bad_p, bad_thm1, false)
+    testing.assert_true(!bad_rep.ok && bad_rep.has_code(tv.DiagCode.E0751), "Thm1 NEG broken edge #2 MUST fail E0751")
+    var found_exact_edge = false
+    var di = 0
+    while di < len(bad_rep.diagnostics) {
+        let dg = bad_rep.diagnostics[di]
+        if dg.code.tag() == tv.DiagCode.E0751.tag()
+            && dg.line == bad_edge_line
+            && dg.message.contains("edge #2") {
+            found_exact_edge = true
+        }
+        di = di + 1
+    }
+    testing.assert_true(found_exact_edge, "Thm1 NEG MUST pinpoint exact edge #2 line " ++ text.from_int(bad_edge_line))
+}
+
+@test
+fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
+    let thm2_src = "import std.proof\n\n"
+        ++ "@verify.opaque\n"
+        ++ "pure fn double_plus(n Int) Int { n + n + 2 }\n\n"
+        ++ "pub pure fn lemma_cancel_zero(v Int) Bool\n"
+        ++ "    ensures v + 0 == v\n"
+        ++ "{ true }\n\n"
+        ++ "pub pure fn theorem_algebraic_mask_and_sum(x Int, y Int, m Int) Bool\n"
+        ++ "    requires x >= 0 && x <= 500\n"
+        ++ "    requires y >= 0 && y <= 500\n"
+        ++ "    requires x == y as hxy\n"
+        ++ "    requires m >= 0 && m <= 1024\n"
+        ++ "    ensures result == true\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        double_plus(x) + 0\n"
+        ++ "        == double_plus(x) : lemma_cancel_zero(double_plus(x))\n"
+        ++ "        == double_plus(y) : rw(hxy)\n"
+        ++ "        == y + y + 2 : by {\n"
+        ++ "            reveal(double_plus)\n"
+        ++ "            rfl()\n"
+        ++ "        }\n"
+        ++ "        == 2 * y + 2 : omega()\n"
+        ++ "    }\n"
+        ++ "    assert x + y <= 1000 by {\n"
+        ++ "        omega()\n"
+        ++ "    }\n"
+        ++ "    assert ((m & 15) & 240) == 0 by {\n"
+        ++ "        bv()\n"
+        ++ "    }\n"
+        ++ "    calc {\n"
+        ++ "        ((m & 7) & 248)\n"
+        ++ "        == 0 : bv()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+
+    let parsed = match syntax.Parser.parse_source(thm2_src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "Thm2 parse failed: " ++ e.message)
+            return
+        }
+    }
+    let rep = tv.PureVerifier.check_parsed(parsed, thm2_src, false)
+    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "none" }
+    testing.assert_true(rep.ok && rep.proof_step_replayed == 4, "Thm2 failed: replayed=" ++ text.from_int(rep.proof_step_replayed) ++ " d0=" ++ d0)
+    var i = 0
+    while i < len(rep.proof_step_certs) {
+        let c = rep.proof_step_certs[i]
+        testing.assert_true(c.replayed_ok && c.bundle_sha256.len() == 64, "Thm2 cert not replayed")
+        testing.assert_true(
+            tk.ReceiptAuditor.new().audit_json_strict(c.bundle_json).result.is_verified(),
+            "Thm2 strict offline taut-kernel replay failed for " ++ c.kind
+        )
+        i = i + 1
+    }
+
+    // Live receipt records exact `proof_step_certs: 4`, surfaces `@verify.opaque` transparently in
+    // `assumptions` (`ProvedWithAssumptions`), and audits `Verified` in `taut-kernel`!
+    let rec = ReceiptEmitter.emit_parsed_receipt("thm2.taut", thm2_src, parsed, rep, false, false, false)
+    testing.assert_true(rec.verdict == tk.ReceiptVerdict.ProvedWithAssumptions, "Thm2 receipt expected ProvedWithAssumptions for @verify.opaque")
+    testing.assert_true(rec.receipt_json.contains("\"proof_step_certs\":4"), "Thm2 receipt missing proof_step_certs:4")
+    testing.assert_true(tk.ReceiptAuditor.new().audit_json(rec.receipt_json).status() == tk.AuditStatus.Verified, "Thm2 receipt audit failed")
+
+    // Also verify a transparent (zero `@verify.opaque`) multi-step `calc` + `omega` + `bv` theorem obtains `ProvedClean`!
+    let clean_thm = "import std.proof\n"
+        ++ "pub pure fn thm_clean(x Int, y Int, m Int) Bool\n"
+        ++ "    requires x >= 0 && x <= 500 && y >= 0 && y <= 500\n"
+        ++ "    requires x == y as hxy\n"
+        ++ "    requires m >= 0 && m <= 1024\n"
+        ++ "    ensures result == true\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        x + x\n"
+        ++ "        == y + y : rw(hxy)\n"
+        ++ "        == 2 * y : omega()\n"
+        ++ "    }\n"
+        ++ "    assert ((m & 7) & 248) == 0 by { bv() }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let clean_p = match syntax.Parser.parse_source(clean_thm) { Ok(p) => p, Err(_) => { assert false; return } }
+    let clean_rep = tv.PureVerifier.check_parsed(clean_p, clean_thm, false)
+    testing.assert_true(clean_rep.ok && clean_rep.proof_step_replayed == 2, "Thm2 clean failed")
+    let clean_rec = ReceiptEmitter.emit_parsed_receipt(
+        "thm_clean.taut",
+        clean_thm,
+        clean_p,
+        clean_rep,
+        false,
+        false,
+        false
+    )
+    testing.assert_true(clean_rec.verdict == tk.ReceiptVerdict.ProvedClean, "Thm2 clean receipt not ProvedClean")
+    testing.assert_true(clean_rec.receipt_json.contains("\"proof_step_certs\":2"), "Thm2 clean receipt missing proof_step_certs:2")
+    testing.assert_true(tk.ReceiptAuditor.new().audit_json(clean_rec.receipt_json).status() == tk.AuditStatus.Verified, "Thm2 clean receipt audit failed")
+
+    // Tampering with a replayed P2 bundle (and even re-signing a mathematically false Farkas step) MUST fail offline!
+    let bad_farkas_step = json.JsonValue.object().set(
+        "FarkasUnsat",
+        json.JsonValue.object()
+        .set(
+            "constraints",
+            json.JArr([
+                    json.JsonValue.object().set("terms", json.JArr([json.JArr([json.JStr("x"), json.JInt(1)])])).set("rhs", json.JInt(500)),
+                    json.JsonValue.object().set("terms", json.JArr([json.JArr([json.JStr("x"), json.JInt(-1)])])).set("rhs", json.JInt(-499)),
+            ])
+        )
+        .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
+    )
+    let fake_signed = tk.ReceiptAuditor.build_signed_cert(0, "fake_farkas", "Layer3P2", json.JArr([bad_farkas_step]))
+    let fake_bundle = tk.ReceiptAuditor.build_kernel_bundle_json([fake_signed])
+    testing.assert_true(
+        !tk.ReceiptAuditor.new().audit_json_strict(fake_bundle).result.is_verified(),
+        "Thm2 NEG: mathematically invalid Farkas cert MUST be rejected even with valid SHA-256"
+    )
+
+    // Control: ordinary non-proof function has `proof_step_certs: 0` (never hardcoded!)
+    let ord_src = "pub pure fn add1(x Int) Int requires x >= 0 && x <= 10 ensures result >= 1 { x + 1 }\n"
+    let ord_p = match syntax.Parser.parse_source(ord_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let ord_rep = tv.PureVerifier.check_parsed(ord_p, ord_src, false)
+    let ord_rec = ReceiptEmitter.emit_parsed_receipt("ord.taut", ord_src, ord_p, ord_rep, false, false, false)
+    testing.assert_true(ord_rec.receipt_json.contains("\"proof_step_certs\":0"), "Thm2 control proof_step_certs!=0")
+}
+
+@test
+fn test_p2_step_by_step_goal_view_shared_lsp_and_cli_proof_goals_flag() {
+    // 1. CLI parser accepts `--proof-goals <file:line:col>` identically to `--show-goals`
+    let cli_p = DriverCliParser.parse(["check", "--proof-goals", "demo.taut:12:5"])
+    testing.assert_true(cli_p.exit_code == 0 && cli_p.opts.show_goals_spec == "demo.taut:12:5", "CLI --proof-goals parse failed")
+
+    // 2. Step-by-step goal transformation inside `assert a == c by { rw(h1); rw(h2); rfl() }`!
+    let step_src = "import std.proof\n"
+        ++ "pub pure fn trans_demo(a Int, b Int, c Int) Bool\n"
+        ++ "    requires a == b as h1\n"
+        ++ "    requires b == c as h2\n"
+        ++ "{\n"
+        ++ "    assert a == c by {\n"
+        ++ "        rw(h1)\n"
+        ++ "        rw(h2)\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+
+    let (l_s0, c_s0) = p2_find_line_col(step_src, "rw(h1)")
+    let (l_s1, c_s1) = p2_find_line_col(step_src, "rw(h2)")
+    let (l_s2, c_s2) = p2_find_line_col(step_src, "rfl()")
+
+    let g0 = match GoalsCliRunner.query_source_goals(step_src, l_s0, c_s0 + 1, false) {
+        Ok(g) => g
+        Err(e) => {
+            testing.assert_true(false, "g0 failed: " ++ e)
+            return
+        }
+    }
+    let g1 = match GoalsCliRunner.query_source_goals(step_src, l_s1, c_s1 + 1, false) {
+        Ok(g) => g
+        Err(e) => {
+            testing.assert_true(false, "g1 failed: " ++ e)
+            return
+        }
+    }
+    let g2 = match GoalsCliRunner.query_source_goals(step_src, l_s2, c_s2 + 1, false) {
+        Ok(g) => g
+        Err(e) => {
+            testing.assert_true(false, "g2 failed: " ++ e)
+            return
+        }
+    }
+
+    testing.assert_true(g0.active_step_index == 0 && g0.step_tactic == "rw(h1)", "g0 step mismatch: " ++ g0.to_json_text())
+    testing.assert_true(g0.step_goal_before == "a == c" && g0.step_goal_after == "b == c", "g0 before/after mismatch: " ++ g0.to_json_text())
+    testing.assert_true(g1.active_step_index == 1 && g1.step_tactic == "rw(h2)", "g1 step mismatch: " ++ g1.to_json_text())
+    testing.assert_true(g1.step_goal_before == "b == c" && g1.step_goal_after == "c == c", "g1 before/after mismatch: " ++ g1.to_json_text())
+    testing.assert_true(g2.active_step_index == 2 && g2.step_tactic == "rfl()", "g2 step mismatch: " ++ g2.to_json_text())
+    testing.assert_true(g2.step_goal_before == "c == c" && g2.step_goal_after == "QED (0 goals)", "g2 before/after mismatch: " ++ g2.to_json_text())
+    testing.assert_true(len(g0.step_history) == 3, "step_history should contain all 3 steps")
+
+    // Verify LSP `DriverLspSession` (`taut/proofGoals`) produces the EXACT SAME step-by-step state!
+    let uri = "file:///ws/p2_steps.taut"
+    var lsp_sess = DriverLspSession.new()
+    discard lsp_sess.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    var td = json.JsonValue.object()
+    td.put("uri", json.JStr(uri))
+    td.put("version", json.JInt(1))
+    td.put("text", json.JStr(step_src))
+    var p_open = json.JsonValue.object()
+    p_open.put("textDocument", td)
+    discard lsp_sess.handle_message(lsp.JsonRpcCodec.notification("textDocument/didOpen", p_open))
+
+    let req_s0 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(l_s0 - 1) ++ ",\"character\":" ++ text.from_int(c_s0) ++ "}}}"
+    let resp_s0 = lsp_sess.handle_message(req_s0)
+    testing.assert_true(len(resp_s0) == 1 && resp_s0[0].contains("\"stepGoalBefore\":\"a == c\"") && resp_s0[0].contains("\"stepGoalAfter\":\"b == c\""), "LSP step 0 goal mismatch: " ++ (if len(resp_s0) > 0 { resp_s0[0] } else { "" }))
+
+    let req_s1 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(l_s1 - 1) ++ ",\"character\":" ++ text.from_int(c_s1) ++ "}}}"
+    let resp_s1 = lsp_sess.handle_message(req_s1)
+    testing.assert_true(len(resp_s1) == 1 && resp_s1[0].contains("\"stepGoalBefore\":\"b == c\"") && resp_s1[0].contains("\"stepGoalAfter\":\"c == c\""), "LSP step 1 goal mismatch: " ++ (if len(resp_s1) > 0 { resp_s1[0] } else { "" }))
+
+    // 3. Cursor inside a `calc { ... }` chain pinpoints proved edge #1 vs failing edge #2!
+    let bad_calc = "import std.proof\n"
+        ++ "pub pure fn calc_goal_view(a Int, b Int, c Int) Bool\n"
+        ++ "    requires a == b as h1\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a\n"
+        ++ "        == b : rw(h1)\n"
+        ++ "        == c : rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let (le1, ce1) = p2_find_line_col(bad_calc, "== b : rw(h1)")
+    let (le2, ce2) = p2_find_line_col(bad_calc, "== c : rfl()")
+    let ge1 = match GoalsCliRunner.query_source_goals(bad_calc, le1, ce1 + 2, false) {
+        Ok(g) => g
+        Err(e) => {
+            testing.assert_true(false, "ge1 failed: " ++ e)
+            return
+        }
+    }
+    let ge2 = match GoalsCliRunner.query_source_goals(bad_calc, le2, ce2 + 2, false) {
+        Ok(g) => g
+        Err(e) => {
+            testing.assert_true(false, "ge2 failed: " ++ e)
+            return
+        }
+    }
+    testing.assert_true(len(ge1.calc_edges) == 2 && ge1.calc_edges[0].status == "proved" && ge1.calc_edges[1].status == "failed", "calc_edges statuses mismatch: " ++ ge1.to_json_text())
+    testing.assert_true(ge1.active_step_index == 1 && ge1.step_goal_after.contains("edge proved"), "ge1 active edge mismatch: " ++ ge1.to_json_text())
+    testing.assert_true(ge2.active_step_index == 2 && ge2.step_goal_after.contains("FAILED"), "ge2 failing edge mismatch: " ++ ge2.to_json_text())
+    testing.assert_true(ge2.status == "unfinished", "ge2 overall status must be unfinished: " ++ ge2.to_json_text())
+}
+
+@test
+fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
+    // 1. 0-byte / 0-symbol runtime erasure: KBC SHA-256 of runtime function WITH `proof fn` + `assert by`
+    //    + `calc` MUST be bit-for-bit IDENTICAL to KBC SHA-256 of the proof-free function!
+    let with_proofs = "import std.proof\n"
+        ++ "proof fn ghost_lemma(a Int, b Int)\n"
+        ++ "    requires a == b as h\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a\n"
+        ++ "        == b : rw(h)\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn add_pair(x Int, y Int) Int\n"
+        ++ "    requires x >= 0 && x <= 100 && y >= 0 && y <= 100\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    assert x + y <= 200 by {\n"
+        ++ "        omega()\n"
+        ++ "    }\n"
+        ++ "    calc {\n"
+        ++ "        x + y\n"
+        ++ "        == y + x : omega()\n"
+        ++ "    }\n"
+        ++ "    x + y\n"
+        ++ "}\n"
+    let without_proofs = "pub pure fn add_pair(x Int, y Int) Int\n"
+        ++ "    requires x >= 0 && x <= 100 && y >= 0 && y <= 100\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    x + y\n"
+        ++ "}\n"
+    let k_with = match CompilerPipeline.compile_source_to_kbc("p2_erase", with_proofs, true, false) {
+        Ok(v) => v
+        Err(e) => {
+            testing.assert_true(false, "with_proofs compile failed: " ++ e)
+            return
+        }
+    }
+    let k_plain = match CompilerPipeline.compile_source_to_kbc("p2_erase", without_proofs, true, false) {
+        Ok(v) => v
+        Err(e) => {
+            testing.assert_true(false, "without_proofs compile failed: " ++ e)
+            return
+        }
+    }
+    testing.assert_true(k_with.3.tag() == spec.GateVerdict.GatePassed.tag(), "with_proofs GatePassed failed")
+    testing.assert_true(
+        CompilerPipeline.sha256_hex_bytes(k_with.0) == CompilerPipeline.sha256_hex_bytes(k_plain.0),
+        "0-byte erasure violated: KBC SHA-256 differs when proof fn / calc / assert by are present!"
+    )
+
+    // 2. Ordinary program WITHOUT `import std.proof` using `calc` as function + variable compiles cleanly!
+    let ord_calc_prog = "pub pure fn calc(calc Int) Int\n"
+        ++ "    requires calc >= 0 && calc <= 1000\n"
+        ++ "    ensures result >= 1\n"
+        ++ "{\n"
+        ++ "    let next = calc + 1\n"
+        ++ "    next\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    calc(41)\n"
+        ++ "}\n"
+    match CompilerPipeline.compile_source_to_kbc("ord_calc_ident", ord_calc_prog, true, false) {
+        Ok(res) => { testing.assert_true(res.3.tag() == spec.GateVerdict.GatePassed.tag(), "ord_calc_ident gate failed") }
+        Err(e) => { testing.assert_true(false, "ord_calc_ident failed: " ++ e) }
+    }
+
+    // 3. Transitive `sorry()` taint inside `calc { ... }` blocks PROVED_CLEAN receipt across cold & warm cache!
+    let tmp_dir = match make_unique_temp_dir("taut_p2_sorry_cache") {
+        Ok(d) => d
+        Err(e) => {
+            testing.assert_true(false, "tmp_dir failed: " ++ e)
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(tmp_dir, "cache")
+    let src_path = loader.PathUtil.join(tmp_dir, "sorry_calc.taut")
+    let sorry_src = "import std.proof\n"
+        ++ "pub pure fn leaf_calc_sorry(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 10\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        x\n"
+        ++ "        == x + 1 : sorry()\n"
+        ++ "    }\n"
+        ++ "    x + 1\n"
+        ++ "}\n"
+        ++ "pub pure fn top_caller(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 10\n"
+        ++ "{\n"
+        ++ "    leaf_calc_sorry(x)\n"
+        ++ "}\n"
+    discard fs.write(src_path, sorry_src)
+    let p_sorry = match syntax.Parser.parse_source(sorry_src) { Ok(p) => p, Err(_) => { remove_temp_dir_best_effort(tmp_dir); assert false; return } }
+    var copts = CompileOptions.default()
+    copts.cache_dir = cache_dir
+    let (rep_cold, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        src_path, "sorry_calc", sorry_src, sorry_src, p_sorry, [], [], copts
+    )
+    let (rep_warm, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        src_path, "sorry_calc", sorry_src, sorry_src, p_sorry, [], [], copts
+    )
+    let rec_cold = ReceiptEmitter.emit_parsed_receipt(src_path, sorry_src, p_sorry, rep_cold, false, false, false)
+    let rec_warm = ReceiptEmitter.emit_parsed_receipt(src_path, sorry_src, p_sorry, rep_warm, false, false, false)
+    remove_temp_dir_best_effort(tmp_dir)
+    testing.assert_true(!rep_cold.ok && !rep_warm.ok, "sorry() in calc MUST fail on BOTH cold & warm cache")
+    testing.assert_true(rep_cold.sorry_taint.is_tainted("top_caller") && rep_warm.sorry_taint.is_tainted("top_caller"), "top_caller MUST be transitively tainted on cold & warm cache")
+    testing.assert_true(rec_cold.verdict != tk.ReceiptVerdict.ProvedClean && rec_warm.verdict != tk.ReceiptVerdict.ProvedClean, "sorry() in calc MUST block PROVED_CLEAN receipt")
+    testing.assert_true(rec_cold.receipt_json.contains("\"proof_step_certs\":0") && rec_warm.receipt_json.contains("\"proof_step_certs\":0"), "sorry-tainted receipt MUST stamp proof_step_certs=0")
+}

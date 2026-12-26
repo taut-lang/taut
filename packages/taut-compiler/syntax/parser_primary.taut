@@ -347,6 +347,13 @@ impl Parser {
             }
             return Ok(uq_id)
         }
+        if !self.no_struct_lit && tok.text == "calc" && self.peek_offset(1).is_kind(TokKind.LBrace) {
+            let csid = self.parse_calc_stmt(sp)?
+            let nid = self.arena.alloc_node_id()
+            var blk = ExprNode.make(nid, ExprKind.ExBlock, "calc", sp.merge(self.prev_span()))
+            blk.stmts = [csid]
+            return Ok(self.arena.alloc_expr(blk))
+        }
         discard self.bump()
         var rec_name = tok.text
         if !self.no_struct_lit && is_upper_ident(rec_name) && self.at(TokKind.At)

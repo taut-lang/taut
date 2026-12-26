@@ -247,6 +247,12 @@ impl Parser {
                     break
                 }
             }
+            if self.in_calc_term && self.paren_depth == self.calc_paren_base
+                && op_kind.match(
+                TokKind.EqEq | TokKind.BangEq | TokKind.Lt | TokKind.LtEq | TokKind.Gt | TokKind.GtEq
+            ) {
+                break
+            }
             let bop = tok_to_binop(op_kind)
             let bp = pratt_binop_prec(bop.tag().as(Int))
             if !pratt_should_bind(bp, min_bp) {
