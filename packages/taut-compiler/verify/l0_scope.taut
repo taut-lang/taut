@@ -820,14 +820,10 @@ impl L0Env {
         var crj = 0
         while crj < len(child.ext.local_rel_le) {
             let cr = child.ext.local_rel_le[crj]
-            if !self.has_local_rel_le_le(cr.lhs, cr.rhs, cr.max_diff) {
-                let clr = key_root_ident(cr.lhs)
-                let crr = key_root_ident(cr.rhs)
-                if (!has_locals || (!list_has_text(local_decls, clr) && !list_has_text(local_decls, crr)))
-                    && (self.has_binding(cr.lhs) || self.has_binding(clr))
-                    && (self.has_binding(cr.rhs) || self.has_binding(crr)) {
-                    self.add_local_rel_le(cr.lhs, cr.rhs, cr.max_diff)
-                }
+            if !self.has_local_rel_le_le(cr.lhs, cr.rhs, cr.max_diff)
+                && scope_local_rel_key_visible(self, cr.lhs, local_decls, has_locals)
+                && scope_local_rel_key_visible(self, cr.rhs, local_decls, has_locals) {
+                self.add_local_rel_le(cr.lhs, cr.rhs, cr.max_diff)
             }
             crj = v_inc(crj)
         }

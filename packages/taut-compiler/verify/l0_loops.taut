@@ -567,6 +567,7 @@ impl L0Verifier {
             }
             None => {}
         }
+        self.seed_std_unlock_binding_lengths(arena, name, init_eid, env)
         self.seed_container_view_binding(arena, name, init_eid, env)
     }
 
@@ -639,10 +640,10 @@ impl L0Verifier {
             return
         }
         let cur = env.get_len(arr_key)
-        env.mark_mutated(arr_key)
+        let pre_lrel = begin_mut_method_len(arr_key, env)
         var next_iv = cur
         if en.text == "push" {
-            record_push_old_len_delta(arr_key, env)
+            record_push_with_pre_lrel(arr_key, pre_lrel, env)
             let nlo = if cur.lo < MAX_ALLOC_LEN { wrapping { cur.lo + 1 } } else { MAX_ALLOC_LEN }
             let nhi = if cur.hi < MAX_ALLOC_LEN { wrapping { cur.hi + 1 } } else { MAX_ALLOC_LEN }
             next_iv = Interval.range(nlo, nhi)
@@ -680,11 +681,8 @@ impl L0Verifier {
             env.reset_strict_nested_len_under(arr_key)
             next_iv = Interval.point(0)
         } else if en.text == "pop" {
-            env.invalidate_arr_len_bounds(arr_key)
-            env.reset_strict_nested_len_under(arr_key)
-            let nlo = if cur.lo > 0 { wrapping { cur.lo - 1 } } else { 0 }
-            let nhi = if cur.hi > 0 { wrapping { cur.hi - 1 } } else { 0 }
-            next_iv = Interval.range(nlo, nhi)
+            apply_pop_with_pre_lrel(arr_key, cur, pre_lrel, env)
+            return
         } else {
             env.invalidate_arr_len_bounds(arr_key)
             env.reset_strict_nested_len_under(arr_key)
@@ -1003,6 +1001,7 @@ impl L0Verifier {
                 None => {}
             }
         }
+        scrut_ok_ty = resolve_generic_field_method_opt_elem_ty(self, arena, en.lhs, scrut_ok_ty, types)
         let base_env = env.clone_env()
         var rem_env = base_env.clone_env()
         var joined = Interval.bottom()
@@ -1367,7 +1366,7 @@ impl L0Verifier {
                     self.is_float_expr(arena, en.args[fi], types, 0)
                 )
                 if !self.in_wrapping {
-                    match expr_to_lin(arena, en.args[fi], pre_env, None, false, 0) {
+                    match expr_to_lin_or_with_len(arena, en.args[fi], pre_env) {
                         Some(flin) => { env.set_sym_lin(fkey, flin) }
                         None => {}
                     }

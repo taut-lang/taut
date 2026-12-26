@@ -786,12 +786,12 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        if len(self.ext.lin_le_facts) < 24 {
+        if len(self.ext.lin_le_facts) < 48 {
             self.ext.lin_le_facts.push(LinLeFact { lin = lin })
         }
     }
 
-    /// Returns `true` iff some stored `fact <= 0` (or scaled `rel_le`) implies `diff <= 0`.
+    /// Returns `true` iff some stored `fact <= 0` (or 2-fact Farkas / `rel_le -> sym_lin` / scaled `rel_le`) implies `diff <= 0`.
     pure fn proves_lin_le_via_facts(self, diff LinExpr) Bool {
         var i = 0
         while i < len(self.ext.lin_le_facts) {
@@ -805,6 +805,7 @@ impl L0Env {
             }
             i = v_inc(i)
         }
+        if proves_lin_le_via_facts_ext(self, diff) { return true }
         diff.proves_scaled_rel_le_in_env(self)
     }
 
@@ -832,7 +833,7 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        if len(self.ext.local_rel_le) < 24 {
+        if len(self.ext.local_rel_le) < 96 {
             self.ext.local_rel_le.push(RelDiffBound { lhs = lhs, rhs = rhs, max_diff = max_diff })
         }
     }
@@ -1246,6 +1247,7 @@ pure fn expr_is_proven_i64_in_env(
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
                 || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
+                || is_proven_int_std_call(arena, en)
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" && len(en.args) == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && len(en.args) == 1)
@@ -1333,6 +1335,7 @@ pure fn expr_is_proven_int_in_env(
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
                 || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
+                || is_proven_int_std_call(arena, en)
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" && len(en.args) == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && len(en.args) == 1)

@@ -181,7 +181,11 @@ impl ReceiptPropertyBuilder {
             Some(ef) => ef.total_effects.io
             None => match rep.hir.find_effect(bare) { Some(ef) => ef.total_effects.io, None => false }
         }
-        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io, is_rec_cycle }
+        let direct_has_io = match rep.hir.find_effect(qn) {
+            Some(ef) => ef.direct_effects.io
+            None => match rep.hir.find_effect(bare) { Some(ef) => ef.direct_effects.io, None => false }
+        }
+        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io, direct_has_io, is_rec_cycle }
     }
 }
 
@@ -195,6 +199,7 @@ pub record FnVerifyStatus {
     pub has_hard_safety_diag Bool
     pub synth_priv           Bool
     pub has_io               Bool
+    pub direct_has_io        Bool
     pub is_rec_cycle         Bool
 }
 pure fn mk_p(

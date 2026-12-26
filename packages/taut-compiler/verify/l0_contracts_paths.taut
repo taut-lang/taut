@@ -61,6 +61,8 @@ impl L0Verifier {
             }
             ri = v_inc(ri)
         }
+        copy_prefixed_sym_len_lin(src, src_prefix, dst_prefix, dst)
+        copy_prefixed_field_bindings_and_lin(src, src_prefix, dst_prefix, dst)
     }
 
     /// Snapshots return container length (and nested element/field lengths like `ys[0]` -> `$result[0]`)
@@ -133,6 +135,7 @@ impl L0Verifier {
                     }
                 } else {
                     dst_env.set_len("$result", eval_expr_len_iv(arena, ret_eid, src_env, 0))
+                    snapshot_std_unlock_ret_lengths(arena, "$result", ret_eid, src_env, dst_env, 0)
                 }
             }
             None => { dst_env.set_len("$result", Interval.alloc_len()) }
@@ -1143,7 +1146,7 @@ impl L0Verifier {
         let rec_fields = types.record_field_names(rec_nm)
         let w_env = post_env.project_prefix_as_record_where(pfx, rec_fields, self.active_entry_env)
         let entry_w_env = build_record_where_entry_env(pfx, rec_fields)
-        self.verify_record_where_conjunct(arena, pfx, wexpr, w_env, entry_w_env, types, 0)
+        self.verify_record_where_split_unmutated(arena, pfx, rec_fields, wexpr, post_env, w_env, entry_w_env, types, 0)
     }
 
     pure fn verify_record_where_conjunct_inner(

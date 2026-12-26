@@ -1416,7 +1416,7 @@ impl EffectAnalyzer {
         while ami < len(en.arms) {
             var arm_env = env.clone_env()
             var arm_decls List[Text] = []
-            effect_shadow_pat(arena, en.arms[ami].pat, arm_env, arm_decls, 0)
+            self.effect_shadow_match_arm_pat(arena, en.lhs, en.arms[ami].pat, fn_idx, env, arm_env, arm_decls)
             if en.arms[ami].guard.is_some() {
                 res.merge_with(self.analyze_expr(arena, en.arms[ami].guard, fn_idx, has_l0, in_wrapping, arm_env, arm_decls, nd))
             }

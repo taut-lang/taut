@@ -430,7 +430,8 @@ impl EffectAnalyzer {
                     if recv.text == "TextBuilder" && effect_is_text_builder_method(mname) {
                         res.mask.heap_alloc = true; return res
                     }
-                    if effect_is_pure_crypto_mod_call(recv.text, mname) {
+                    if effect_is_pure_crypto_mod_call(recv.text, mname)
+                        || effect_is_pure_cross_pkg_mod_call(recv.text, mname) {
                         res.mask.heap_alloc = true; return res
                     }
                     if effect_is_pure_math_mod_call(recv.text, mname) {
@@ -475,6 +476,16 @@ impl EffectAnalyzer {
                             depth
                         )
                         res.mask.heap_alloc = true; return res
+                    }
+                    if !list_has_text(env.scope_vars, recv.text)
+                        && env.lookup_var_ty(recv.text).is_empty()
+                        && list_has_text(self.fn_tparams(fn_idx), recv.text) {
+                        match self.analyze_bounded_tparam_method_call(
+                            arena, en, recv.text, mname, fn_idx, has_l0, in_wrapping, env, outer_decls, depth
+                        ) {
+                            Some(bres) => { return bres }
+                            None => {}
+                        }
                     }
                     if !mname.is_empty() && effect_is_upper_ascii(mname.byte_at(0)) {
                         self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
@@ -690,7 +701,9 @@ impl EffectAnalyzer {
         // unparameterized user `record Span` (e.g. `syntax.Span.merge`) resolves to its real `impl Span` summary when present.
         let is_user_span_impl = recv_head.match("Span" | "MutSpan") && !recv_ty.contains("[")
             && self.find_idx(recv_head ++ "." ++ mname) >= 0
-        if effect_is_builtin_container_ty(recv_head) && !is_user_span_impl {
+        let is_builtin_user_impl = !effect_is_recognized_builtin_method(recv_head, mname)
+            && self.find_idx(recv_head ++ "." ++ mname) >= 0
+        if effect_is_builtin_container_ty(recv_head) && !is_user_span_impl && !is_builtin_user_impl {
             if effect_is_combinator_method(mname) || !effect_is_pure_builtin_method(mname) {
                 self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             }
@@ -1047,7 +1060,8 @@ impl EffectAnalyzer {
                             )
                             res.mask.heap_alloc = true; return res
                         }
-                        if effect_is_pure_crypto_mod_call(base.text, cal.text) {
+                        if effect_is_pure_crypto_mod_call(base.text, cal.text)
+                            || effect_is_pure_cross_pkg_mod_call(base.text, cal.text) {
                             res.mask.heap_alloc = true
                             return res
                         }

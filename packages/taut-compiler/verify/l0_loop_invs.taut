@@ -645,13 +645,13 @@ impl L0Verifier {
             self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
             return
         }
-        let pres = if is_public || pf.writes.is_all || pf.pub_boundary_writes.is_all {
-            self.collect_ensured_preserved_len_fields(arena, owner_tn, method_name, types)
+        let (pres, pres_scalars) = if is_public || pf.writes.is_all || pf.pub_boundary_writes.is_all {
+            self.collect_ensured_preserved_len_and_scalar_fields(arena, owner_tn, method_name, types)
         } else {
-            []
+            ([], [])
         }
         let incs = self.collect_ensured_inc_len_fields(arena, owner_tn, method_name, types)
-        if len(pres) == 0 && len(incs) == 0 {
+        if len(pres) == 0 && len(pres_scalars) == 0 && len(incs) == 0 {
             self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
             return
         }
@@ -667,6 +667,17 @@ impl L0Verifier {
                 var saved_eq List[SymLenBound] = []
                 var saved_lt List[SymLenBound] = []
                 var saved_le List[SymLenBound] = []
+                var saved_sc_paths List[Text] = []
+                var saved_sc_ivs List[Interval] = []
+                var saved_sc_mut List[Bool] = []
+                var sci = 0
+                while sci < len(pres_scalars) {
+                    let sp = base_key ++ "." ++ pres_scalars[sci]
+                    saved_sc_paths.push(sp)
+                    saved_sc_ivs.push(env.get(sp))
+                    saved_sc_mut.push(env.is_path_mutated(key_root_ident(sp), sp))
+                    sci = v_inc(sci)
+                }
                 var inc_paths List[Text] = []
                 var inc_ivs List[Interval] = []
                 var inc_old_eq List[Bool] = []
@@ -717,6 +728,15 @@ impl L0Verifier {
                     pi = v_inc(pi)
                 }
                 self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
+                var sri = 0
+                while sri < len(saved_sc_paths) && sri < len(saved_sc_ivs) && sri < len(saved_sc_mut) {
+                    let sp = saved_sc_paths[sri]
+                    env.set(sp, saved_sc_ivs[sri])
+                    if !saved_sc_mut[sri] {
+                        env.set_sym_lin(sp, LinExpr.var_term("old(" ++ sp ++ ")"))
+                    }
+                    sri = v_inc(sri)
+                }
                 var ri = 0
                 while ri < len(saved_paths) && ri < len(saved_ivs) {
                     env.set_len(saved_paths[ri], saved_ivs[ri])
@@ -946,6 +966,7 @@ impl L0Verifier {
                     if src_v != name {
                         env.add_rel_le(name, src_v, 0)
                         env.add_rel_le(src_v, name, 0)
+                        l0_seed_if_src_rel_copy(name, src_v, env)
                         var li = 0
                         let n_lt = len(env.lt_len)
                         while li < n_lt && li < len(env.lt_len) {

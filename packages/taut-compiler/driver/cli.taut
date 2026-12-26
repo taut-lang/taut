@@ -1020,10 +1020,11 @@ impl ProofCoverageReporter {
                 var pkg_pfns = ProofCoverageReporter.collect_proved_fns(
                     comb_parsed.arena,
                     comb_parsed.program.decls,
+                    comb_rep,
                     comb_eps,
                     audit_root,
                     pdir,
-                    comb_rep.ok,
+                    0,
                     cov_collect_auto_loops(comb_rep, 0),
                     comb_auto_recs
                 )
@@ -1036,10 +1037,11 @@ impl ProofCoverageReporter {
                             let f_pfns = ProofCoverageReporter.collect_proved_fns(
                                 parsed_list[fi].arena,
                                 parsed_list[fi].program.decls,
+                                comb_rep,
                                 comb_eps,
                                 audit_root,
                                 pdir,
-                                true,
+                                off_k,
                                 cov_collect_auto_loops(comb_rep, off_k),
                                 comb_auto_recs
                             )

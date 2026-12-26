@@ -459,7 +459,8 @@ pure fn expr_is_pure_subst_arg(
             }
             syntax.ExprKind.ExCall => {
                 match arena_get_expr(arena, en.lhs) {
-                    Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len"
+                    Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        && cn.text.match("len" | "bytes_len" | "slice_len" | "str_len" | "list_len")
                         && len(en.args) == 1 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth))
                     None => false
                 }

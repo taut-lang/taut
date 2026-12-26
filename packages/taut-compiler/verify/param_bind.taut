@@ -1231,7 +1231,7 @@ pure fn call_struct_eq_pure(
     if cname.is_empty() || cname != bname {
         return false
     }
-    let allowed = if cname.match("Some" | "Ok" | "Err") {
+    let allowed = if cname.match("Some" | "Ok" | "Err" | "len" | "bytes_len" | "slice_len" | "str_len" | "list_len") {
         len(a.args) == 1
     } else {
         arena_fn_is_pure_no_inout(arena, cname)

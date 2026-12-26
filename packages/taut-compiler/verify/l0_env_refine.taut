@@ -189,6 +189,15 @@ pure fn refine_env_from_cond(
                             Some(llin) => { env.set_sym_len_lin(aname, llin) }
                             None => {}
                         }
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        let l_iv = env.get_len(aname)
+                        if l_iv.lo < VERIFY_I64_MAX {
+                            env.set(lname, env.get(lname).refine_gt(l_iv.lo))
+                        }
+                        env.add_local_rel_le("#len:" ++ aname, lname, -1)
+                        refine_idx_ne_len(aname, lname, env)
+                    } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                        refine_idx_ne_len(aname, lname, env)
                     }
                     return
                 }
@@ -288,7 +297,7 @@ pure fn refine_env_from_cond(
             let arr_l_opt = extract_len_target_name_in_env(arena, cn.lhs, env)
             match arr_l_opt {
                 Some(aname) => {
-                    refine_idx_len_local_rel(aname, rname, flip_cmp_op(op_tag), env)
+                    refine_idx_len_local_rel(aname, rname, swap_cmp_op(op_tag), env)
                     if op_tag == syntax.BinOpKind.BinGt.tag() {
                         env.add_lt_len(rname, aname)
                         refine_arr_len_gt_idx(aname, rname, env)
@@ -318,6 +327,15 @@ pure fn refine_env_from_cond(
                             Some(rlin) => { env.set_sym_len_lin(aname, rlin) }
                             None => {}
                         }
+                    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        let l_iv = env.get_len(aname)
+                        if l_iv.lo < VERIFY_I64_MAX {
+                            env.set(rname, env.get(rname).refine_gt(l_iv.lo))
+                        }
+                        env.add_local_rel_le("#len:" ++ aname, rname, -1)
+                        refine_idx_ne_len(aname, rname, env)
+                    } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                        refine_idx_ne_len(aname, rname, env)
                     }
                     return
                 }
@@ -407,6 +425,11 @@ pure fn refine_env_from_cond(
                                 let av = env.eq_len[eqi].arr_var
                                 env.add_lt_len(lname, av)
                             }
+                            if env.eq_len[eqi].idx_var == lname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_local_rel_le("#len:" ++ av, rname, -1)
+                                refine_idx_ne_len(av, rname, env)
+                            }
                             eqi = v_inc(eqi)
                         }
                     } else if op_tag == syntax.BinOpKind.BinLe.tag() {
@@ -433,6 +456,11 @@ pure fn refine_env_from_cond(
                                 let av = env.eq_len[eqi].arr_var
                                 env.add_lt_len(rname, av)
                             }
+                            if env.eq_len[eqi].idx_var == rname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_local_rel_le("#len:" ++ av, lname, -1)
+                                refine_idx_ne_len(av, lname, env)
+                            }
                             eqi = v_inc(eqi)
                         }
                     } else if op_tag == syntax.BinOpKind.BinGe.tag() {
@@ -447,6 +475,13 @@ pure fn refine_env_from_cond(
                             eqi = v_inc(eqi)
                         }
                     } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                        var eqi = 0; let n_eq3 = len(env.eq_len)
+                        while eqi < n_eq3 && eqi < len(env.eq_len) {
+                            let av = env.eq_len[eqi].arr_var
+                            if env.eq_len[eqi].idx_var == rname { refine_idx_ne_len(av, lname, env) }
+                            if env.eq_len[eqi].idx_var == lname { refine_idx_ne_len(av, rname, env) }
+                            eqi = v_inc(eqi)
+                        }
                         match env.best_diff_le(lname, rname) {
                             Some(d1) => match env.best_diff_le(rname, lname) {
                                 Some(d2) => { if d1 <= 0 && d2 <= 0 { env.unreachable = true } }
@@ -969,7 +1004,8 @@ pure fn extract_len_target_name(arena syntax.AstArena, eid syntax.ExprId) Option
     if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
         match arena_get_expr(arena, en.lhs) {
             Some(cal) => {
-                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "len" {
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && cal.text.match("len" | "bytes_len" | "slice_len" | "str_len" | "list_len") {
                     return expr_arr_key(arena, en.args[0])
                 }
             }

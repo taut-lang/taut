@@ -1318,10 +1318,7 @@ impl L0Env {
     /// via bounded Bellman-Ford relaxation (handles `#len:result <= #len:out <= i <= #len:sorted <= #len:items`).
     pure fn best_rel_le_3hop(self, a Text, b Text) Option[Int] {
         if a == b { return Some(0) }
-        match self.best_local_or_rel_le(a, b) {
-            Some(d) => { return Some(d) }
-            None => {}
-        }
+        var best = self.best_local_or_rel_le(a, b)
         var keys List[Text] = [a]
         var dists List[Int] = [0]
         var pass = 0
@@ -1344,10 +1341,16 @@ impl L0Env {
         }
         var ki = 0
         while ki < len(keys) && ki < len(dists) {
-            if keys[ki] == b { return Some(dists[ki]) }
+            if keys[ki] == b {
+                let d = dists[ki]
+                best = match best {
+                    Some(prev) => Some(if d < prev { d } else { prev })
+                    None => Some(d)
+                }
+            }
             ki = v_inc(ki)
         }
-        None
+        best
     }
 }
 

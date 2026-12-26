@@ -7578,3 +7578,632 @@ fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
     testing.assert_true(!r_sh.ok && r_sh.sorry_taint.is_direct("helper_hole") && r_sh.sorry_taint.is_tainted("caller_of_hole"), "P2 NEG-SorryCalc: sorry() in calc MUST taint helper_hole and transitively caller_of_hole")
     testing.assert_true(r_sh.proof_step_replayed == 0 && len(r_sh.hir.proved_sites) == 0, "P2 NEG-SorryCalc: sorry-tainted program MUST emit 0 replayed certs and 0 proved_sites")
 }
+
+@test
+fn test_std95_unlock_l0_positive_and_negative_controls() {
+    // 1. POS: Record `where len(buf) == count` injection + `inout self` preservation across push/pop
+    let rec_where_pos = """
+pub record MiniVec {
+    buf   List[Int]
+    count Int
+    where count >= 0
+    where len(buf) == count
+}
+impl MiniVec {
+    pub pure fn get_inbounds(self, i Int) Int
+        requires 0 <= i && i < self.count
+    {
+        self.buf[i]
+    }
+    pub pure fn push_one(inout self, v Int)
+        requires self.count < 1000000
+        ensures self.count == old(self.count) + 1
+    {
+        self.buf.push(v)
+        self.count += 1
+    }
+    pub pure fn pop_one(inout self)
+        ensures self.count <= old(self.count)
+    {
+        if self.count <= 0 {
+            return
+        }
+        discard self.buf.pop()
+        self.count = self.count - 1
+    }
+}
+"""
+    let r_rwp = PureVerifier.check_source(rec_where_pos, false)
+    let rwp_d0 = if len(r_rwp.diagnostics) > 0 { r_rwp.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_rwp.ok, "Std95 L0 POS 1 (record where len==count) failed: " ++ rwp_d0)
+
+    // 1. NEG: `inout self` violating `record where len(buf) == count` MUST fail closed (`E0411`)!
+    let rec_where_neg1 = """
+pub record MiniVec {
+    buf   List[Int]
+    count Int
+    where count >= 0
+    where len(buf) == count
+}
+impl MiniVec {
+    pub pure fn bad_push_no_inc(inout self, v Int) {
+        self.buf.push(v)
+    }
+}
+"""
+    let r_rwn1 = PureVerifier.check_source(rec_where_neg1, false)
+    testing.assert_true(!r_rwn1.ok && r_rwn1.has_code(DiagCode.E0411), "Std95 L0 NEG 1a: pushing buf without incrementing count MUST fail E0411")
+
+    let rec_where_neg2 = """
+pub record MiniVec {
+    buf   List[Int]
+    count Int
+    where count >= 0
+    where len(buf) == count
+}
+impl MiniVec {
+    pub pure fn bad_inc_no_push(inout self)
+        requires self.count < 1000
+    {
+        self.count += 1
+    }
+}
+"""
+    let r_rwn2 = PureVerifier.check_source(rec_where_neg2, false)
+    testing.assert_true(
+        !r_rwn2.ok && (r_rwn2.has_code(DiagCode.E0411) || r_rwn2.has_code(DiagCode.E0414)),
+        "Std95 L0 NEG 1b: incrementing count without pushing buf MUST fail E0411/E0414"
+    )
+
+    // 2. POS: Sound `Bytes` `StdIntrinsic` length transfer
+    let bytes_pos = """
+pub pure fn b_new_zero(cap Int) Bytes
+    ensures len(result) == 0
+{
+    bytes_new(cap)
+}
+pub pure fn b_filled_exact(n Int) Bytes
+    requires n >= 0 && n <= 1024
+    ensures len(result) == n
+{
+    bytes_filled(n, 0)
+}
+pub pure fn b_push_inc(b Bytes) Bytes
+    requires len(b) < 1024
+    ensures len(result) == len(b) + 1
+{
+    bytes_push(b, 42)
+}
+pub pure fn b_set_keep(b Bytes, i Int) Bytes
+    requires 0 <= i && i < len(b)
+    ensures len(result) == len(b)
+{
+    bytes_set(b, i, 7)
+}
+pub pure fn b_clear_zero(b Bytes) Bytes
+    ensures len(result) == 0
+{
+    bytes_clear(b)
+}
+pub pure fn b_append_sum(a Bytes, b Bytes) Bytes
+    requires len(a) <= 1024 && len(b) <= 1024
+    ensures len(result) == len(a) + len(b)
+{
+    bytes_append(a, b)
+}
+pub pure fn b_push_text_sum(b Bytes, s Text) Bytes
+    requires len(b) <= 1024 && len(s) <= 1024
+    ensures len(result) == len(b) + len(s)
+{
+    bytes_push_text(b, s)
+}
+pub pure fn b_roundtrip_text(s Text) Text
+    ensures len(result) == len(s)
+{
+    bytes_to_text(text_to_bytes(s))
+}
+"""
+    let r_bp = PureVerifier.check_source(bytes_pos, false)
+    let bp_d0 = if len(r_bp.diagnostics) > 0 { r_bp.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_bp.ok, "Std95 L0 POS 2 (Bytes StdIntrinsic length transfer) failed: " ++ bp_d0)
+
+    // 2. NEG: Wrong `Bytes` length postconditions & provably OOB `bytes_set` MUST fail closed!
+    let bytes_neg_new = "pub pure fn bad_new(n Int) Bytes requires n == 10 ensures len(result) == 10 { bytes_new(n) }\n"
+    testing.assert_true(!PureVerifier.check_source(bytes_neg_new, false).ok, "Std95 L0 NEG 2a: bytes_new(10) MUST NOT prove len == 10")
+
+    let bytes_neg_push = "pub pure fn bad_push(b Bytes) Bytes requires len(b) < 100 ensures len(result) == len(b) { bytes_push(b, 1) }\n"
+    testing.assert_true(!PureVerifier.check_source(bytes_neg_push, false).ok, "Std95 L0 NEG 2b: bytes_push MUST NOT prove len unchanged")
+
+    let bytes_neg_oob = "pub pure fn bad_set_oob(b Bytes) Bytes ensures len(result) == len(b) { bytes_set(b, len(b), 1) }\n"
+    let r_boob = PureVerifier.check_source(bytes_neg_oob, false)
+    testing.assert_true(!r_boob.ok && r_boob.has_code(DiagCode.E0410), "Std95 L0 NEG 2c: bytes_set(b, len(b), 1) MUST fail closed with E0410")
+
+    // 3. POS: `BinNe` vs `len`, `field >= len(arg)`, 3-var linear, local push +1, and `forall` element bounds
+    let edge_pos = """
+pub pure fn char_bnd(s Text, idx Int) Bool
+    ensures idx != len(s) || result
+{
+    if idx < 0 || idx > len(s) { return false }
+    if idx == len(s) { return true }
+    false
+}
+pub record Req { pub path_len Int }
+impl Req {
+    pub pure fn has_prefix(self, pfx Text) Bool
+        ensures !result || self.path_len >= len(pfx)
+    {
+        if self.path_len < len(pfx) { return false }
+        true
+    }
+}
+pub pure fn alloc_off(inout cur Int, cap Int, sz Int) Int
+    requires cur >= 0 && cap >= 0 && sz >= 0 && cur <= cap
+    ensures cur <= cap && (result == -1 || (result >= 0 && result + sz <= cap))
+{
+    let start = cur
+    if sz > cap || start < 0 || start > cap - sz { return -1 }
+    let nxt = start + sz
+    if nxt >= 0 && nxt <= cap && start >= 0 && start + sz <= cap {
+        cur = nxt
+        return start
+    }
+    -1
+}
+pub pure fn copy_plus_one(xs List[Int]) List[Int]
+    ensures len(result) == len(xs) + 1
+{
+    let n = len(xs)
+    var out List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(xs) && len(out) == i
+    {
+        out.push(xs[i])
+        i += 1
+    }
+    out.push(0)
+    out
+}
+"""
+    let r_ep = PureVerifier.check_source(edge_pos, false)
+    let ep_d0 = if len(r_ep.diagnostics) > 0 { r_ep.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_ep.ok, "Std95 L0 POS 3 (BinNe/field>=len/3-var/local-push) failed: " ++ ep_d0)
+
+    // 3. NEG: Missing `start + sz <= cap` guard MUST fail closed!
+    let edge_neg = """
+pub pure fn bad_alloc_off(inout cur Int, cap Int, sz Int) Int
+    requires cur >= 0 && cap >= 0 && sz >= 0 && cur <= cap
+    ensures result == -1 || (result >= 0 && result + sz <= cap)
+{
+    cur
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(edge_neg, false).ok, "Std95 L0 NEG 3: unguarded 3-var start + sz <= cap MUST fail closed")
+
+    // 4. Round 2 POS: Slice literal/indexing, generic Map[K, Int].get, unmutated record where + bitmask,
+    //    Tok.child, Bytes.is_empty, List.filled if-contract, and utf8_is_char_boundary via `let n = len(s)`
+    let r2_pos = """
+pub record MiniSlice[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl[T] MiniSlice[T] {
+    pub pure fn all(xs List[T]) MiniSlice[T]
+        ensures result.start == 0 && result.count == len(xs)
+    {
+        MiniSlice { owner = xs, start = 0, count = len(xs) }
+    }
+    pub pure fn first(self) Option[T]
+        ensures match result { Some(_) => self.count > 0, None => self.count == 0 }
+    {
+        if self.count == 0 { return None }
+        Some(self.owner[self.start])
+    }
+}
+pub record FakeMap[K, V] { dummy Int }
+impl[K, V] FakeMap[K, V] { pub pure fn get(self, k K) Option[V] { None } }
+pub record MiniLru[K, V] {
+    index FakeMap[K, Int]
+    vals List[V]
+}
+impl[K, V] MiniLru[K, V] {
+    pub pure fn peek(self, key K) Option[V] {
+        match self.index.get(key) {
+            None => { return None }
+            Some(slot) => {
+                if slot < 0 || slot >= len(self.vals) { return None }
+                return Some(self.vals[slot])
+            }
+        }
+        None
+    }
+}
+pub record MiniDeque {
+    buf List[Int]
+    head Int
+    count Int
+    cap Int
+    where head >= 0 && count >= 0 && cap >= 0 && len(buf) == cap && count <= cap
+    where cap == 0 || head < cap
+}
+impl MiniDeque {
+    pub pure fn pop_back_keep_head(inout self)
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.cap <= 0 { return }
+        self.count = self.count - 1
+    }
+    pub pure fn step_head_mask(inout self)
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.cap <= 0 { return }
+        let nh = wrapping_add(self.head, 1) & (self.cap - 1)
+        self.head = nh
+        self.count = self.count - 1
+    }
+}
+pub record Tok { parents List[Int] }
+impl Tok {
+    pub pure fn child(self) Tok
+        ensures len(result.parents) == len(self.parents) + 1
+    {
+        let ps = push(self.parents, 1)
+        Tok { parents = ps }
+    }
+}
+pub pure fn b_is_empty(b Bytes) Bool
+    ensures result == (bytes_len(b) == 0)
+{
+    bytes_len(b) == 0
+}
+pub pure fn char_bnd_alias(s Text, idx Int) Bool
+    ensures idx != len(s) || result
+{
+    let n = len(s)
+    if idx < 0 || idx > n { return false }
+    if idx == n { return true }
+    false
+}
+"""
+    let r_r2p = PureVerifier.check_source(r2_pos, false)
+    let r2p_d0 = if len(r_r2p.diagnostics) > 0 { r_r2p.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_r2p.ok, "Std95 L0 Round 2 POS failed: " ++ r2p_d0)
+
+    // 4. Round 2 NEG: Mutating `self.head = self.cap` MUST fail `where cap == 0 || head < cap`!
+    let r2_neg_deq = """
+pub record MiniDeque {
+    head Int
+    cap Int
+    where head >= 0 && cap >= 0
+    where cap == 0 || head < cap
+}
+impl MiniDeque {
+    pub pure fn bad_head(inout self) {
+        if self.cap > 0 {
+            self.head = self.cap
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r2_neg_deq, false).ok, "Std95 L0 NEG 4a: mutating self.head = self.cap MUST violate where cap == 0 || head < cap")
+
+    // 4. Round 2 NEG: Out-of-bounds `Slice` literal MUST fail `where start + count <= len(owner)`!
+    let r2_neg_slice = """
+pub record MiniSlice[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+pub pure fn bad_slice(xs List[Int]) MiniSlice[Int] {
+    MiniSlice { owner = xs, start = 1, count = len(xs) }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r2_neg_slice, false).ok, "Std95 L0 NEG 4b: Slice { start = 1, count = len(xs) } MUST fail where invariant")
+
+    // 4. Round 2 NEG: Generic `FakeMap[K, Float].get` MUST preserve NaN guard (`!(x < 0.0)` does NOT imply `x >= 0.0`)!
+    let r2_neg_float_map = """
+pub record FakeMap[K, V] { dummy Int }
+impl[K, V] FakeMap[K, V] { pub pure fn get(self, k K) Option[V] { None } }
+pub record FloatCache[K] { index FakeMap[K, Float] }
+impl[K] FloatCache[K] {
+    pub pure fn bad_nan(self, key K) Float
+        ensures result == result
+    {
+        match self.index.get(key) {
+            None => 0.0
+            Some(v) => {
+                if v < 0.0 { return 0.0 }
+                v
+            }
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r2_neg_float_map, false).ok, "Std95 L0 NEG 4c: FakeMap[K, Float].get MUST keep NaN guard fail-closed")
+}
+
+@test
+fn test_std95_unlock_round5_soundness_and_negatives() {
+    // 1. Round 5 POS: 2-fact Farkas (`Slice.subrange`), `rel_le -> sym_lin` (`BytesView`),
+    //    `len <= old(len)` across `if nd > 0` (`TomlDeserializer.end_variant`), `FixedVec.try_push`/`pop`,
+    //    `DequeIter.next`, `List.pop`/`slice`, `SpanCursor.seek`, and sum-bound `@verify.checkfree` `+=`!
+    let r5_pos = """
+pub record BV {
+    data Bytes
+    off Int
+    len Int
+    where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
+}
+pub pure fn make_bv(buf Bytes, off Int, length Int) BV
+    ensures result.off >= 0 && result.len >= 0 && result.off + result.len <= len(buf)
+{
+    let blen = len(buf)
+    let st = if off < 0 { 0 } else if off > blen { blen } else { off }
+    let avail = blen - st
+    let n = if length < 0 { 0 } else if length > avail { avail } else { length }
+    BV { data = buf, off = st, len = n }
+}
+pub record Sl[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl[T] Sl[T] {
+    pub pure fn subrange(self, start Int, count Int) Sl[T]
+        requires start >= 0 && count >= 0 && start + count <= self.count
+        ensures result.start == self.start + start && result.count == count
+    {
+        Sl { owner = self.owner, start = self.start + start, count = count }
+    }
+}
+pub record TD { frames List[Int], cur Int }
+impl TD {
+    pub pure fn end_v(inout self) Bool
+        ensures len(self.frames) <= old(len(self.frames))
+    {
+        if len(self.frames) > 0 { discard self.frames.pop() }
+        true
+    }
+}
+pub record DI { offset Int, where offset >= 0 }
+impl DI {
+    pub pure fn next(inout self, b Bool) Int
+        ensures self.offset >= old(self.offset)
+    {
+        if b {
+            if self.offset < 9223372036854775807 { self.offset = self.offset + 1 }
+            return 1
+        }
+        0
+    }
+}
+pub pure fn my_pop[T](inout xs List[T]) Option[T]
+    ensures match result {
+        Some(_) => old(len(xs)) > 0
+        None => old(len(xs)) == 0 && len(xs) == 0
+    }
+{
+    if len(xs) == 0 { return None }
+    let n = len(xs)
+    let item = xs[n - 1]
+    discard xs.pop()
+    Some(item)
+}
+pub record FV[T] {
+    buf List[T]
+    count Int
+    max_cap Int
+    reserved Bool
+    where count >= 0 && max_cap >= 0 && count <= max_cap && len(buf) == count
+}
+pure fn fv_clear[T](b List[T]) List[T] ensures len(result) == 0 {
+    let c = list_clear(b)
+    if len(c) == 0 { c } else { let e List[T] = []; e }
+}
+impl[T] FV[T] {
+    pub fn try_push(inout self, v T) Bool
+        ensures self.max_cap == old(self.max_cap)
+        ensures if result { self.count == old(self.count) + 1 } else { self.count == old(self.count) }
+    {
+        if self.count >= self.max_cap { return false }
+        if !self.reserved && self.count == 0 {
+            let pre = list_filled(self.max_cap, v)
+            var cleared = fv_clear(pre)
+            cleared.push(v)
+            self.buf = cleared
+            self.count = 1
+            self.reserved = true
+            return true
+        }
+        self.buf.push(v)
+        self.count = self.count + 1
+        true
+    }
+}
+@verify.checkfree
+pure fn checkfree_sum_loop(n Int, chunk Int) Int {
+    if n < 0 || n > 1000 { return 0 }
+    var total = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant total >= 0 && total <= 1073741824
+        decreases n - i
+    {
+        if chunk < 0 || chunk > 67108864 || total > 1073741824 - chunk { return total }
+        total += chunk
+        i += 1
+    }
+    total
+}
+"""
+    let r_r5p = PureVerifier.check_source(r5_pos, false)
+    var r5p_all = ""
+    var r5di = 0
+    while r5di < len(r_r5p.diagnostics) {
+        r5p_all = r5p_all ++ "\n  " ++ r_r5p.diagnostics[r5di].format()
+        r5di = v_inc(r5di)
+    }
+    testing.assert_true(r_r5p.ok, "Std95 L0 Round 5 POS failed:" ++ r5p_all)
+
+    // 2. Round 5 POS & NEG: Structural nested-inductive ADT recursion (`JsonMini`)
+    let r5_adt_pos = """
+pub enum JsonMini { JNull, JArr(List[JsonMini]) }
+pure fn walk_ok(v JsonMini) Int {
+    match v {
+        JNull => 0
+        JArr(items) => {
+            var i = 0
+            while i < len(items) invariant 0 <= i && i <= len(items) {
+                discard walk_ok(items[i])
+                i += 1
+            }
+            len(items)
+        }
+    }
+}
+pure fn walk_bad(v JsonMini) Int {
+    match v {
+        JNull => 0
+        JArr(_) => walk_bad(v)
+    }
+}
+"""
+    let r_adt = PureVerifier.check_source(r5_adt_pos, false)
+    var ok_walk_cert = false
+    var bad_walk_cert = false
+    var pi = 0
+    while pi < len(r_adt.proofs) {
+        if r_adt.proofs[pi].detail.starts_with("auto-bounded recursion `walk_ok`") { ok_walk_cert = true }
+        if r_adt.proofs[pi].detail.starts_with("auto-bounded recursion `walk_bad`") { bad_walk_cert = true }
+        pi = v_inc(pi)
+    }
+    testing.assert_true(ok_walk_cert, "Std95 L0 Round 5 POS: structural ADT recursion walk_ok MUST certify")
+    testing.assert_true(!bad_walk_cert, "Std95 L0 Round 5 NEG 5a: non-decreasing walk_bad(v) MUST NOT certify")
+
+    // 3. Round 5 NEG 5b: `BytesView` with off-by-one `avail = blen - st + 1` MUST fail closed!
+    let r5_neg_bv = """
+pub record BV {
+    data Bytes
+    off Int
+    len Int
+    where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
+}
+pub pure fn bad_bv(buf Bytes, off Int, length Int) BV {
+    let blen = len(buf)
+    let st = if off < 0 { 0 } else if off > blen { blen } else { off }
+    let avail = blen - st + 1
+    let n = if length < 0 { 0 } else if length > avail { avail } else { length }
+    BV { data = buf, off = st, len = n }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_bv, false).ok, "Std95 L0 NEG 5b: off-by-one BytesView MUST fail where invariant")
+
+    // 4. Round 5 NEG 5c: `TD.bad_end` pushing instead of popping MUST fail `len(self.frames) <= old(len(self.frames))`!
+    let r5_neg_td = """
+pub record TD { frames List[Int] }
+impl TD {
+    pub pure fn bad_end(inout self)
+        ensures len(self.frames) <= old(len(self.frames))
+    {
+        self.frames.push(1)
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_td, false).ok, "Std95 L0 NEG 5c: pushing MUST fail ensures len <= old(len)")
+
+    // 5. Round 5 NEG 5d: `FV.bad_pop` popping `self.buf` without decrementing `self.count` MUST fail `where len(buf) == count`!
+    let r5_neg_fv = """
+pub record FV[T] {
+    buf List[T]
+    count Int
+    max_cap Int
+    where count >= 0 && max_cap >= 0 && count <= max_cap && len(buf) == count
+}
+impl[T] FV[T] {
+    pub fn bad_pop(inout self) Option[T] {
+        if self.count <= 0 { return None }
+        self.buf.pop()
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_fv, false).ok, "Std95 L0 NEG 5d: pop without count-- MUST fail where len(buf) == count")
+
+    // 6. Round 5 NEG 5e: Double `total += chunk` after single guard MUST invalidate `lin_le_facts`
+    //    (failing BOTH `ensures result <= 1073741824` AND unbounded `@verify.checkfree`!)
+    let r5_neg_sum = """
+pure fn bad_double_sum(n Int, chunk Int) Int
+    ensures result <= 1073741824
+{
+    if n < 0 || n > 1000 { return 0 }
+    var total = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant total >= 0 && total <= 1073741824
+        decreases n - i
+    {
+        if chunk < 0 || chunk > 67108864 || total > 1073741824 - chunk { return total }
+        total += chunk
+        total += chunk
+        i += 1
+    }
+    total
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_sum, false).ok, "Std95 L0 NEG 5e1: double total += chunk MUST fail ensures <= 1073741824")
+    let r5_neg_ovf = """
+@verify.checkfree
+pure fn bad_unbounded_sum(n Int, chunk Int) Int {
+    if n < 0 { return 0 }
+    var total = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant total >= 0
+        decreases n - i
+    {
+        if chunk < 0 { return total }
+        total += chunk
+        i += 1
+    }
+    total
+}
+"""
+    let r_n5o = PureVerifier.check_source(r5_neg_ovf, false)
+    testing.assert_true(!r_n5o.ok && r_n5o.has_code(DiagCode.E0622), "Std95 L0 NEG 5e2: unguarded total += chunk MUST fail @verify.checkfree E0622")
+
+    // 7. Round 5 NEG 5f: `MiniSC.bad_seek` missing `pos > self.data.len()` guard MUST fail `ensures`!
+    let r5_neg_sc = """
+pub record MiniSpan { pub ptr Int, pub len Int, where len >= 0 }
+impl MiniSpan { pub pure fn len(self) Int ensures result == self.len && result >= 0 { self.len } }
+pub record MiniSC { pub data MiniSpan, pub pos Int, where pos >= 0 }
+impl MiniSC {
+    pub fn bad_seek(inout self, pos Int) Result[Int, Int]
+        ensures match result {
+            Ok(p) => p >= 0 && p <= self.data.len
+            Err(_) => true
+        }
+    {
+        if pos < 0 { return Err(1) }
+        self.pos = pos
+        Ok(pos)
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_sc, false).ok, "Std95 L0 NEG 5f: missing pos > self.data.len() guard MUST fail ensures")
+
+    // 8. Round 5 NEG 5g: `old(x) == result` MUST NOT read post-mutation `x` via 3-hop `local_rel_le` alias!
+    let r5_neg_old = """
+pub fn bad_old_alias(inout x Int) Int ensures old(x) == result {
+    x = 0
+    let z = x
+    z
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_old, false).ok, "Std95 L0 NEG 5g: old(x) == result via post-mutation alias MUST fail closed")
+}

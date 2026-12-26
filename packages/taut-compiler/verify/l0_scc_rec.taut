@@ -41,6 +41,14 @@ impl L0Env {
             }
             qi = v_inc(qi)
         }
+        var lt2 = 0
+        while lt2 < len(self.lt_len) {
+            if self.lt_len[lt2].idx_var == idx_var && self.lt_len[lt2].arr_var != arr_var
+                && self.proves_arrs_eq_len(self.lt_len[lt2].arr_var, arr_var) {
+                return true
+            }
+            lt2 = v_inc(lt2)
+        }
         false
     }
 
@@ -227,6 +235,7 @@ pure fn env_proves_idx_lt_len_lin(
         Some(d) => if env.proves_lin_le_via_facts(d) { return true }
         None => {}
     }
+    if env_proves_slice_idx_lt_len_lin(arena, idx_eid, arr_name, env) { return true }
     match extract_var_plus_const(arena, idx_eid, env) {
         Some((v, k)) => {
             var ei2 = 0
@@ -902,7 +911,11 @@ impl L0Verifier {
             di = v_inc(di)
         }
         let n = len(nodes)
-        if n == 0 || len(guarded_idxs) == 0 { return }
+        if n == 0 { return }
+        if len(guarded_idxs) == 0 {
+            self.certify_structural_adt_nodes_direct(a, nodes)
+            return
+        }
         var adj List[List[Int]] = []
         var rev_adj List[List[Int]] = []
         var init_i = 0
@@ -1155,6 +1168,7 @@ impl L0Verifier {
             }
             gi = v_inc(gi)
         }
+        self.certify_all_structural_adt_recs(a, nodes, adj, scc_done)
     }
 
     pure fn build_rec_guard_detail(

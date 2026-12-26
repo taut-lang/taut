@@ -1134,3 +1134,195 @@ impl Store {
     assert cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
         && cov.entries[7].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
 }
+
+@test
+fn test_std95_unlock_coverage_positive_and_negative_controls() {
+    let root = cov_test_repo_root()
+    let src = """
+pub trait PureSer {
+    pure fn emit_i(inout self, v Int)
+}
+pub trait ImpureSink {
+    fn write_io(inout self, v Int)
+}
+pub record DummySink { pub fd Int }
+impl ImpureSink for DummySink {
+    pub fn write_io(inout self, v Int) {
+        println("io")
+    }
+}
+
+// POS 1: pure trait delegation (`inout s S`) -> AutoProvedByKernel (TransparentPureDef)
+pub pure fn ser_int[S PureSer](v Int, inout s S) {
+    s.emit_i(v)
+}
+
+// POS 2: pure generic `take` / `swap` parametricity -> AutoProvedByKernel
+pub pure fn gen_take[T](inout slot T, repl T) T {
+    let old_v = slot
+    slot = repl
+    old_v
+}
+
+// POS 3: pure `Bytes` wrapper delegation -> AutoProvedByKernel
+pub pure fn mk_bytes(cap Int) Bytes {
+    bytes_new(cap)
+}
+
+// POS 4: private pure helper + public wrapper NOT poisoned by sibling failing function!
+pure fn priv_id(x Int) Int { x }
+pub pure fn pub_wrap_priv(x Int) Int { priv_id(x) }
+
+// NEG 1: impure IO trait delegation MUST stay NeedsProofOrSpec (NEVER TransparentDef!)
+pub fn bad_io_trait_deleg[W ImpureSink](inout w W, v Int) {
+    w.write_io(v)
+}
+
+// NEG 2: direct IO call MUST stay NeedsProofOrSpec!
+pub fn bad_direct_io(msg Text) {
+    println(msg)
+}
+
+// NEG 3: arbitrary `inout` constant mutation MUST stay NeedsProofOrSpec!
+pub pure fn bad_inout_mut(inout x Int) {
+    x = 1
+}
+
+// NEG 4: sibling function with failing contract (proves per-fn isolation doesn't poison POS 4!)
+pub pure fn bad_sibling_fail(x Int) Int
+    ensures result == x + 1
+{
+    x + 2
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("std95_cov.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Expected: DummySink.write_io(NEG), ser_int(POS), gen_take(POS), mk_bytes(POS),
+    // priv_id(POS), pub_wrap_priv(POS), bad_io_trait_deleg(NEG), bad_direct_io(NEG),
+    // bad_inout_mut(NEG), bad_sibling_fail(NEG) -> 5 proved, 5 needs_proof
+    if !(cov.total_fns == 10 && cov.auto_proved == 5 && cov.needs_proof == 5) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].fn_name == "ImpureSink::DummySink.write_io"
+        && cov.entries[0].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[1].fn_name == "ser_int"
+        && cov.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[2].fn_name == "gen_take"
+        && cov.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[3].fn_name == "mk_bytes"
+        && cov.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[4].fn_name == "priv_id"
+        && cov.entries[4].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[5].fn_name == "pub_wrap_priv"
+        && cov.entries[5].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[6].fn_name == "bad_io_trait_deleg"
+        && cov.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[7].fn_name == "bad_direct_io"
+        && cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[8].fn_name == "bad_inout_mut"
+        && cov.entries[8].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[9].fn_name == "bad_sibling_fail"
+        && cov.entries[9].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+
+    // Round 2 Coverage POS + Adversarial NEG controls:
+    let src2 = """
+pub record Wrap { pub val Int }
+impl Wrap {
+    // POS A: total `wrapping` record constructor -> TransparentPureDef
+    pub pure fn add_w(self, other Wrap) Wrap {
+        Wrap { val = wrapping { self.val + other.val } }
+    }
+    // POS B: fallible `.as?` total cast delegation -> TransparentPureDef
+    pub pure fn try_i8(v Int) Option[Int8] {
+        v.as?(Int8)
+    }
+    // POS C: verified pure `while` loop delegation (with proved invariant!) -> TransparentPureDef
+    pub pure fn copy_all(xs List[Int]) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        let n = len(xs)
+        while i < n
+            invariant 0 <= i && i <= n && len(out) == i
+        {
+            out.push(xs[i])
+            i += 1
+        }
+        out
+    }
+}
+// POS D: non-`pure`-keyword parametric generic swap -> TransparentPureDef
+pub fn gen_swap_np[T](inout a T, inout b T) {
+    let tmp = a
+    a = b
+    b = tmp
+}
+// NEG A: unproved `while` loop (missing invariant!) MUST stay NeedsProofOrSpec!
+pub pure fn bad_unproved_while(xs List[Int]) List[Int] {
+    var out List[Int] = []
+    var i = 0
+    while i < len(xs) {
+        if i < len(xs) { out.push(xs[i]) }
+        i = i + 2
+    }
+    out
+}
+// NEG B: verified `while` loop doing scalar arithmetic accumulation without `ensures` MUST stay NeedsProofOrSpec!
+pub pure fn bad_while_arith(n Int) Int requires n >= 0 && n <= 100 {
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && acc >= 0 && acc <= i * 100
+    {
+        acc = acc + i
+        i += 1
+    }
+    acc
+}
+// NEG C: record constructor calling an unproved helper MUST stay NeedsProofOrSpec!
+pub pure fn unproved_step(x Int) Int {
+    if x < 0 { 0 - x } else { x + 1 }
+}
+pub pure fn bad_rec_unproved_call(x Int) Wrap {
+    Wrap { val = unproved_step(x) }
+}
+// NEG D: non-`pure` `inout` scalar mutation MUST stay NeedsProofOrSpec!
+pub fn bad_np_mut(inout x Int) {
+    x = x + 1
+}
+"""
+    let cov2 = match ProofCoverageReporter.analyze_source("std95_r2_cov.taut", src2, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov2.total_fns == 9 && cov2.auto_proved == 4 && cov2.needs_proof == 5) {
+        io.println(cov2.render_markdown())
+        assert false
+    }
+    assert cov2.entries[0].fn_name == "Wrap.add_w"
+        && cov2.entries[0].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[1].fn_name == "Wrap.try_i8"
+        && cov2.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[2].fn_name == "Wrap.copy_all"
+        && cov2.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[3].fn_name == "gen_swap_np"
+        && cov2.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[4].fn_name == "bad_unproved_while"
+        && cov2.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[5].fn_name == "bad_while_arith"
+        && cov2.entries[5].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[6].fn_name == "unproved_step"
+        && cov2.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[7].fn_name == "bad_rec_unproved_call"
+        && cov2.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[8].fn_name == "bad_np_mut"
+        && cov2.entries[8].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+}

@@ -89,6 +89,7 @@ pure fn env_key_overlaps(a Text, b Text) Bool {
             let inner = a[5..a.len()]
             return env_key_is_or_under(inner, b) || env_key_is_or_under(b, inner)
         }
+        if a.starts_with("#old_len:") { return false }
     }
     if b_hash && !a_hash {
         if b.starts_with("#call:") {
@@ -99,6 +100,7 @@ pure fn env_key_overlaps(a Text, b Text) Bool {
             let inner = b[5..b.len()]
             return env_key_is_or_under(inner, a) || env_key_is_or_under(a, inner)
         }
+        if b.starts_with("#old_len:") { return false }
     }
     if a.starts_with("$beq:") && !b.starts_with("$") && a.len() > 5 {
         let body = a[5..a.len()]

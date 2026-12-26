@@ -383,33 +383,10 @@ pure fn expr_is_result_or_result_raw(arena syntax.AstArena, eid syntax.ExprId) B
 /// (including any prior `#len:<arr_key>` in `local_rel_le`), and records exact `+1` delta iff
 /// `arr_key` still matched `#old_len:<arr_key>` right before this push.
 pure fn record_push_old_len_delta(arr_key Text, inout env L0Env) {
-    let old_k = "#old_len:" ++ arr_key
-    let was_eq_old = env.has_eq_len(old_k, arr_key)
-    let was_le_old = was_eq_old || env.has_le_len(old_k, arr_key)
-    var eq_vars List[Text] = []
-    if was_eq_old {
-        var ei = 0
-        while ei < len(env.eq_len) {
-            if env.eq_len[ei].arr_var == arr_key && env.eq_len[ei].idx_var != old_k {
-                eq_vars.push(env.eq_len[ei].idx_var)
-            }
-            ei = v_inc(ei)
-        }
-    }
-    env.invalidate_arr_eq_len(arr_key)
-    if was_le_old { env.add_le_len(old_k, arr_key) }
-    if !was_eq_old { return }
-    var vi = 0
-    while vi < len(eq_vars) {
-        env.add_local_rel_le(eq_vars[vi], old_k, 0)
-        env.add_local_rel_le(old_k, eq_vars[vi], 0)
-        vi = v_inc(vi)
-    }
-    env.add_local_rel_le("#len:" ++ arr_key, old_k, 1)
-    env.add_local_rel_le(old_k, "#len:" ++ arr_key, -1)
+    record_push_all_eq_vars_delta(arr_key, env)
 }
 
-/// Refines `len(a) == len(b)` (sharing `#eqlen:` witness) and detects `len(a) != len(b)` contradiction.
+/// Refines `len(a) op len(b)` (equality, disequality contradiction, and relational `<=`/`<`/`>=`/`>`).
 pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag UInt8, inout env L0Env) Bool {
     if op_tag == syntax.BinOpKind.BinEq.tag() {
         if a1 != a2 {
@@ -424,6 +401,22 @@ pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag UInt8, inout env L0Env) B
             return true
         }
         return false
+    }
+    if op_tag == syntax.BinOpKind.BinLe.tag() {
+        env.add_local_rel_le("#len:" ++ a1, "#len:" ++ a2, 0)
+        return true
+    }
+    if op_tag == syntax.BinOpKind.BinLt.tag() {
+        env.add_local_rel_le("#len:" ++ a1, "#len:" ++ a2, -1)
+        return true
+    }
+    if op_tag == syntax.BinOpKind.BinGe.tag() {
+        env.add_local_rel_le("#len:" ++ a2, "#len:" ++ a1, 0)
+        return true
+    }
+    if op_tag == syntax.BinOpKind.BinGt.tag() {
+        env.add_local_rel_le("#len:" ++ a2, "#len:" ++ a1, -1)
+        return true
     }
     if op_tag == syntax.BinOpKind.BinNe.tag() {
         if a1 == a2 {
@@ -473,7 +466,8 @@ pure fn verify_old_len_rel(
 ) Option[AtomicCheckRes] {
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || !polarity { return None }
     let op = en.bin_op.tag()
-    if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinGe.tag() {
+    if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinGe.tag()
+        || op == syntax.BinOpKind.BinLe.tag() {
         match extract_len_target_name(arena, en.lhs) {
             Some(lk) => {
                 let lroot = key_root_ident(lk)
@@ -485,6 +479,14 @@ pure fn verify_old_len_rel(
                             }
                             if op == syntax.BinOpKind.BinGe.tag() && env.proves_le_len("#old_len:" ++ lk, lk) {
                                 return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "container length non-decreasing across call", false))
+                            }
+                            if op == syntax.BinOpKind.BinLe.tag() {
+                                match env.best_local_or_rel_le("#len:" ++ lk, "#old_len:" ++ lk) {
+                                    Some(d) => if d <= 0 {
+                                        return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "container length non-increasing across call", false))
+                                    }
+                                    None => {}
+                                }
                             }
                         }
                         None => if op == syntax.BinOpKind.BinEq.tag() {
@@ -1311,7 +1313,7 @@ impl L0Verifier {
                     Some((nm, false))
                 }
             }
-            None => None
+            None => extract_local_rel_key_ext(arena, eid, env, ret_eid, allow_result)
         }
     }
 
@@ -1340,11 +1342,13 @@ impl L0Verifier {
             let lroot = key_root_ident(lk_pair.0)
             let rroot = key_root_ident(rk_pair.0)
             if !lk_pair.1 && self.is_active_param(lroot)
-                && (lin_env.is_mutated(lroot) || lin_env.is_shadowed_inout(lroot)) {
+                && (lin_env.is_shadowed_inout(lroot)
+                || (!list_has_text(self.active_inout_params, lroot) && lin_env.is_mutated(lroot))) {
                 return None
             }
             if !rk_pair.1 && self.is_active_param(rroot)
-                && (lin_env.is_mutated(rroot) || lin_env.is_shadowed_inout(rroot)) {
+                && (lin_env.is_shadowed_inout(rroot)
+                || (!list_has_text(self.active_inout_params, rroot) && lin_env.is_mutated(rroot))) {
                 return None
             }
         }

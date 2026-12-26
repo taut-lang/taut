@@ -93,7 +93,7 @@ pure fn extract_array_elem_key(arena syntax.AstArena, eid syntax.ExprId, env L0E
                 }
             }
             // Also unwrap a `let av = a[i]` alias recorded in `sym_lin`? Checked separately by caller.
-            None
+            extract_array_elem_key_ext(arena, eid, env)
         }
         None => None
     }

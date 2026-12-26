@@ -786,6 +786,8 @@ impl L0Verifier {
                 match types.find_record(rec_tn) {
                     Some(rinfo) => {
                         self.seed_record_field_type_tags(arena, types, rec_tn, p.name, env, 0)
+                        let seed_old_lrel = p.is_inout && len(rinfo.fields) <= 24
+                            && clauses_need_old_rels(arena, d.clauses)
                         var rfi = 0
                         while rfi < len(rinfo.fields) {
                             let fname = rinfo.fields[rfi].name
@@ -800,7 +802,13 @@ impl L0Verifier {
                                 if p.is_inout {
                                     env.add_eq_len("#old_len:" ++ fk, fk)
                                     env.add_le_len("#old_len:" ++ fk, fk)
+                                    if seed_old_lrel {
+                                        env.add_local_rel_le("#len:" ++ fk, "#old_len:" ++ fk, 0)
+                                        env.add_local_rel_le("#old_len:" ++ fk, "#len:" ++ fk, 0)
+                                    }
                                 }
+                            } else if seed_old_lrel && (fty.is_int_scalar() || fty.is_distinct()) {
+                                seed_inout_record_scalar_old_rel(fk, env)
                             }
                             rfi = v_inc(rfi)
                         }
@@ -830,9 +838,11 @@ impl L0Verifier {
                     }
                     None => {}
                 }
+                seed_cross_pkg_span_fields(arena, types, p.name, effective_tn, env)
             }
             if p_is_list || pty.kind.match(TyKind.TyBytes | TyKind.TyText)
-                || raw_ty_name.match("Map" | "Set" | "Span" | "MutSpan") {
+                || raw_ty_name.match("Map" | "Set" | "Span" | "MutSpan")
+                || effective_tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan") {
                 // Physical address-space machine axiom (`0 <= len(xs) <= MAX_ALLOC_LEN = 2^48`,
                 // tightened to `2^28 - 1` on 32-bit targets for 8-byte element lists).
                 let is_8b_32 = self.ptr_width_bits == 32 && p_is_list
@@ -841,6 +851,9 @@ impl L0Verifier {
                 if p.is_inout {
                     env.add_eq_len("#old_len:" ++ p.name, p.name)
                     env.add_le_len("#old_len:" ++ p.name, p.name)
+                    if clauses_need_old_rels(arena, d.clauses) {
+                        env.add_local_rel_le("#len:" ++ p.name, "#old_len:" ++ p.name, 0)
+                    }
                 }
             }
             if raw_ty_name == "Nat" && pty.kind.tag() == TyKind.TyEnum.tag() {

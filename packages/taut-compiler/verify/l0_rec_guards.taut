@@ -678,7 +678,7 @@ pure fn extract_ident_or_raw_in_env_d(
         if resolve_repr_enum_variant_discr_d(arena, en.lhs, env, 0).is_some() { return None }
         return expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth))
     }
-    None
+    extract_span_len_field_key(arena, en, env, depth)
 }
 
 pure fn resolve_repr_enum_variant_discr_d(

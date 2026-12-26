@@ -29,7 +29,7 @@ pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) Bool {
         | "is_space_byte" | "is_digit_byte" | "is_upper_byte" | "is_lower_byte"
         | "is_alpha_byte" | "is_alnum_byte" | "is_hex_byte" | "signum_int" | "parse_hex_digit_raw"
         | "popcnt" | "clz" | "ctz"
-    ) || cname.starts_with("math_") || cname.starts_with("simd_")
+    ) || cname.starts_with("math_") || cname.starts_with("simd_") || effect_is_pure_std_extra_zero_heap(cname)
 }
 
 /// Pure bounds-checked byte-read intrinsics inside `std/` (`!io`, `!heap_alloc`, `may_trap`).
@@ -38,7 +38,7 @@ pure fn effect_is_pure_std_trap_intrinsic(cname Text) Bool {
         "bytes_get" | "bytes_read_u16_be" | "bytes_read_u16_le"
         | "bytes_read_u32_be" | "bytes_read_u32_le" | "bytes_read_u64_be" | "bytes_read_u64_le"
         | "str_byte_at"
-    )
+    ) || effect_is_pure_std_extra_trap(cname)
 }
 
 /// Pure heap-allocating value/buffer intrinsics inside `std/` (`!io`, `heap_alloc`).
@@ -53,7 +53,7 @@ pure fn effect_is_pure_std_heap_intrinsic(cname Text) Bool {
         | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex"
         | "str_slice" | "int_to_text" | "float_to_text" | "f32_to_text"
         | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char"
-    )
+    ) || effect_is_pure_std_extra_heap(cname)
 }
 
 /// Zero-heap raw hardware atomic intrinsics & memory barriers (`DEF-240`).
@@ -323,7 +323,14 @@ impl EffectAnalyzer {
                         tii = v_inc(tii)
                     }
                 }
-                None => {}
+                None => {
+                    let short_tr = effect_short_trait_name(traits[ti])
+                    if effect_is_known_pure_cross_pkg_trait_method(short_tr, mname) {
+                        matched = true
+                        res.mask.heap_alloc = true
+                        res.mask.may_trap = true
+                    }
+                }
             }
             ti = v_inc(ti)
         }
@@ -341,6 +348,7 @@ impl EffectAnalyzer {
 
 pure fn effect_is_builtin_container_ty(ty Text) Bool {
     ty.match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Slice"
+        | "map.Map" | "set.Set" | "builder.TextBuilder"
         | "collections.Map" | "collections.Set" | "std.collections.Map" | "std.collections.Set"
         | "text.TextBuilder" | "std.text.TextBuilder" | "bytes.Bytes" | "std.bytes.Bytes"
         | "mem.Span" | "mem.MutSpan" | "std.mem.Span" | "std.mem.MutSpan"
@@ -643,4 +651,198 @@ impl EffectAnalyzer {
         }
         res
     }
+
+    /// Shadows a `match` arm pattern and infers payload variable types from `Option[T]`, `Result[T, E]`,
+    /// or `JsonValue.JArr(items)` so `match self { Some(v) => v.serialize(s) }` resolves `v: T` cleanly.
+    pure fn effect_shadow_match_arm_pat(
+        self,
+        arena syntax.AstArena,
+        scrut_eid syntax.ExprId,
+        pat_id syntax.PatId,
+        fn_idx Int,
+        outer_env EffectEnv,
+        inout arm_env EffectEnv,
+        inout arm_decls List[Text]
+    ) {
+        effect_shadow_pat(arena, pat_id, arm_env, arm_decls, 0)
+        if !pat_id.is_some() || !scrut_eid.is_some() {
+            return
+        }
+        let scrut_ty = self.infer_expr_ty(arena, scrut_eid, fn_idx, outer_env, 0)
+        if scrut_ty.is_empty() {
+            return
+        }
+        let pn = match arena_get_pat(arena, pat_id) {
+            Some(p) => p
+            None => { return }
+        }
+        if pn.kind.tag() != syntax.PatKind.PatVariant.tag() || len(pn.sub_pats) != 1 {
+            return
+        }
+        let short_v = effect_short_trait_name(pn.name)
+        let sh = effect_type_str_head(scrut_ty)
+        let sargs = effect_type_str_args(scrut_ty)
+        let elem_ty = if sh == "Option" && short_v == "Some" && len(sargs) == 1 {
+            sargs[0]
+        } else if sh == "Result" && short_v == "Ok" && len(sargs) >= 1 {
+            sargs[0]
+        } else if sh == "Result" && short_v == "Err" && len(sargs) >= 2 {
+            sargs[1]
+        } else if effect_is_json_ty(sh) && short_v == "JArr" {
+            "List[JsonValue]"
+        } else {
+            ""
+        }
+        if elem_ty.is_empty() {
+            return
+        }
+        match arena_get_pat(arena, pn.sub_pats[0]) {
+            Some(sp) => {
+                if sp.kind.tag() == syntax.PatKind.PatIdent.tag()
+                    && !sp.name.is_empty() && sp.name != "_" {
+                    arm_env.set_var_ty(sp.name, elem_ty)
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// Strictly curated pure cross-package stdlib core/encoding trait methods (`!io`).
+/// NEVER includes `Reader`, `Writer`, `FileSystem`, `Console`, `Stream`, or arbitrary user traits!
+/// Local trait declarations ALWAYS take precedence via `find_trait_method_by_name`.
+pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text) Bool {
+    if short_trait == "Serialize" { return mname == "serialize" }
+    if short_trait == "Deserialize" { return mname == "deserialize" }
+    if short_trait == "Serializer" {
+        return mname.match(
+            "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
+            | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
+            | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
+            | "emit_text" | "emit_bytes" | "emit_null"
+            | "begin_seq" | "seq_elem" | "end_seq"
+            | "begin_record" | "record_field" | "end_record"
+            | "begin_map" | "map_key" | "map_val" | "end_map"
+            | "begin_variant" | "end_variant" | "finish"
+        )
+    }
+    if short_trait == "Deserializer" {
+        return mname.match(
+            "expect_int" | "expect_i8" | "expect_i16" | "expect_i32" | "expect_i64"
+            | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
+            | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
+            | "expect_text" | "expect_bytes" | "is_next_null"
+            | "begin_seq" | "next_seq_elem" | "end_seq"
+            | "begin_record" | "next_record_field" | "end_record"
+            | "begin_map" | "next_map_key" | "end_map"
+            | "begin_variant" | "end_variant"
+        )
+    }
+    if short_trait == "ToJson" { return mname == "to_json" }
+    if short_trait == "FromJson" { return mname == "from_json" }
+    if short_trait == "JsonSchema" { return mname == "json_schema" }
+    if short_trait.match("PartialEq" | "Eq") { return mname.match("eq" | "ne") }
+    if short_trait.match("PartialOrd" | "Ord") { return mname.match("cmp" | "lt" | "le" | "gt" | "ge") }
+    if short_trait == "Hash" { return mname == "hash" }
+    if short_trait == "Display" { return mname.match("display" | "format" | "to_text") }
+    if short_trait == "Default" { return mname == "default" }
+    if short_trait == "Zero" { return mname.match("zero" | "is_zero") }
+    if short_trait == "One" { return mname == "one" }
+    if short_trait == "Bounded" { return mname.match("min_value" | "max_value") }
+    if short_trait == "FromIntLit" { return mname == "from_int_lit" }
+    if short_trait == "Add" { return mname == "add" }
+    if short_trait == "Sub" { return mname == "sub" }
+    if short_trait == "Mul" { return mname == "mul" }
+    if short_trait == "Div" { return mname == "div" }
+    if short_trait == "Rem" { return mname == "rem" }
+    if short_trait == "Neg" { return mname == "neg" }
+    if short_trait == "Index" { return mname == "index" }
+    if short_trait == "ListKey" { return mname.match("to_index" | "from_index") }
+    if short_trait == "Bitwise" {
+        return mname.match(
+            "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
+            | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
+        )
+    }
+    if short_trait.match("Numeric" | "Signed" | "Integer" | "SignedInt" | "UnsignedInt" | "Floating") {
+        return mname.match(
+            "zero" | "one" | "min_value" | "max_value" | "from_int_lit"
+            | "add" | "sub" | "mul" | "div" | "rem" | "neg"
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "saturating_add" | "saturating_sub" | "saturating_mul"
+            | "abs" | "signum" | "eq" | "ne" | "cmp"
+            | "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
+            | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
+        )
+    }
+    false
+}
+
+/// Pure cross-package stdlib module calls (`!io`, conservative `heap_alloc = true`).
+/// NEVER whitelists `io`, `fs`, `net`, `os`, `process`, `env`, `sys_*`, or `http_stream_*`.
+pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) Bool {
+    (mod_nm == "serde" && fn_nm == "serde_err")
+        || (mod_nm == "text" && fn_nm.match("from_int" | "from_float" | "from_f32" | "from_byte" | "join_text"))
+        || (mod_nm == "base64" && fn_nm.match("encode" | "decode" | "base64_encode" | "base64_decode"))
+        || (mod_nm == "sha1" && fn_nm.match("sha1_digest" | "sha1_hex"))
+        || (mod_nm == "crypto" && fn_nm.match(
+            "crypto_sha1_bytes" | "crypto_sha256_bytes" | "crypto_sha256_hex"
+            | "sha1_bytes" | "sha256_bytes" | "sha256_hex"
+    ))
+        || (mod_nm == "iter" && fn_nm.match(
+            "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
+    ))
+        || (mod_nm == "types" && fn_nm.match("clamp_non_neg" | "signum_int" | "parse_hex_digit_raw"))
+}
+
+/// Pure zero-heap stdlib intrinsics (`!io`, `!heap_alloc`).
+pure fn effect_is_pure_std_extra_zero_heap(cname Text) Bool {
+    cname.match(
+        "slice_len" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_ptr"
+        | "weak_is_alive" | "is_utf8_cont" | "frozen_is_immortal"
+        | "rc_freeze_immortal" | "rc_is_immortal"
+    )
+}
+
+/// Pure zero-heap potentially-trapping intrinsics (`!io`, `!heap_alloc`, `may_trap = true`).
+pure fn effect_is_pure_std_extra_trap(cname Text) Bool {
+    cname.match("slice_get" | "ptr_add" | "ptr_read" | "ptr_write")
+}
+
+/// Pure heap-allocating stdlib intrinsics (`!io`, `heap_alloc = true`).
+pure fn effect_is_pure_std_extra_heap(cname Text) Bool {
+    cname.match(
+        "byte_to_text" | "bytes_slice_to_text" | "list_clear" | "list_pop_shrink" | "list_extend"
+        | "weak_upgrade" | "base64_encode" | "base64_decode" | "sha1_digest" | "sha256_bytes" | "sha256_hex"
+        | "frozen_new"
+    )
+}
+
+/// True iff `analyze_builtin_method` handles `(recv_head, mname)` without hitting its fail-closed `EffectMask.all()`.
+pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) Bool {
+    if effect_is_allocating_method(mname)
+        || mname.match("unwrap" | "expect")
+        || effect_is_combinator_method(mname)
+        || effect_is_pure_builtin_method(mname)
+        || (!recv_head.is_empty() && effect_is_pure_known_builtin_method(mname))
+        || (!recv_head.is_empty() && effect_is_alloc_known_builtin_method(mname))
+        || effect_is_bigint_method(mname)
+        || effect_is_json_method(mname)
+        || effect_is_text_builder_method(mname) {
+        return true
+    }
+    if mname.match(
+        "find" | "rfind" | "has" | "contains_key" | "get_or" | "parse_int" | "parse_float" | "as_span" | "subspan"
+        | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
+        | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
+        | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range"
+        | "push_line"
+    ) {
+        return true
+    }
+    mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
+        && recv_head.match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
+    )
 }

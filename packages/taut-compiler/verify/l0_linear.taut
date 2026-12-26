@@ -660,11 +660,17 @@ pure fn refine_rel_from_cmp(
     }
     let l_lin = match l_opt {
         Some(v) => v
-        None => { return }
+        None => {
+            refine_raw_multi_lin_cmp(arena, lhs_eid, rhs_eid, op_tag, env)
+            return
+        }
     }
     let r_lin = match r_opt {
         Some(v) => v
-        None => { return }
+        None => {
+            refine_raw_multi_lin_cmp(arena, lhs_eid, rhs_eid, op_tag, env)
+            return
+        }
     }
     let diff = match l_lin.sub(r_lin) {
         Some(d) => d
@@ -701,6 +707,7 @@ pure fn refine_rel_from_cmp(
         Some(p) => p
         None => {
             diff.refine_general_cmp(op_tag, env)
+            refine_raw_multi_lin_cmp(arena, lhs_eid, rhs_eid, op_tag, env)
             return
         }
     }

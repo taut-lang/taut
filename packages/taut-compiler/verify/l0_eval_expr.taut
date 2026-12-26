@@ -585,6 +585,10 @@ impl L0Verifier {
                     return Interval.top()
                 }
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                match self.eval_span_or_generic_static_method(arena, eid, en, owner_tn, env, types) {
+                    Some(siv) => { return siv }
+                    None => {}
+                }
                 if !owner_tn.is_empty() && types.find_method(owner_tn, en.text).is_none() {
                     match self.check_generic_trait_method_call(
                         arena, eid, en, owner_tn, recv_iv, arg_ivs, env, types
@@ -732,7 +736,7 @@ impl L0Verifier {
                 }
                 var applied_method_frame = false
                 if !owner_tn.is_empty() {
-                    match self.find_frame_summary(owner_tn ++ "." ++ en.text) {
+                    match self.find_method_or_trait_impl_frame(owner_tn, en.text) {
                         Some(fsum) => {
                             applied_method_frame = true
                             if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
@@ -799,6 +803,10 @@ impl L0Verifier {
                                 "Text" | "Int" | "Bool" | "Float" | "Float32" | "Float64" | "UInt8" | "UInt16"
                                 | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64" | "USize" | "ISize"
                             ) {
+                                applied_method_frame = true
+                            } else if is_ast_span_or_mutspan_expr(self, arena, en.lhs, strip_mod_qual_name(owner_tn), types)
+                                && en.text.match("get_byte" | "get" | "set_byte" | "set" | "subspan" | "as_span" | "addr" |
+                                "as_ptr" | "is_empty" | "len") {
                                 applied_method_frame = true
                             } else if types.find_record(owner_tn).is_some()
                                 && !frame_is_readonly_method(en.text)
@@ -973,6 +981,12 @@ impl L0Verifier {
                                 None => {}
                             }
                             return Interval.alloc_len()
+                        }
+                        match self.eval_std_bytes_list_intrinsic_call(
+                            arena, cn.text, en.args, arg_ivs, env, en.span
+                        ) {
+                            Some(biv) => { return biv }
+                            None => {}
                         }
                         if cn.text == "unquote" && len(arg_ivs) == 1 {
                             return arg_ivs[0]
@@ -1251,7 +1265,8 @@ impl L0Verifier {
         }
         var lfi = 0
         while lfi < len(env.ext.lin_le_facts) {
-            lit_env.ext.lin_le_facts.push(LinLeFact { lin = env.ext.lin_le_facts[lfi].lin.with_prefixed_terms("$arg:") })
+            let nl = normalize_unmut_old_lin(env.ext.lin_le_facts[lfi].lin, env)
+            lit_env.ext.lin_le_facts.push(LinLeFact { lin = nl.with_prefixed_terms("$arg:") })
             lfi = v_inc(lfi)
         }
         var ri = 0
@@ -1265,6 +1280,15 @@ impl L0Verifier {
             lit_env.add_rel_le("$arg:" ++ rl.lhs, "$arg:" ++ rl.rhs, rl.max_diff)
             lri = v_inc(lri)
         }
+        var sli = 0
+        while sli < len(env.sym_lin) {
+            lit_env.set_sym_lin(
+                "$arg:" ++ env.sym_lin[sli].name,
+                env.sym_lin[sli].lin.with_prefixed_terms("$arg:")
+            )
+            sli = v_inc(sli)
+        }
+        copy_record_lit_len_rels(env, lit_env)
         self.seed_record_update_base_fields(arena, rec, en, env, lit_env, types, depth)
         fi = 0
         while fi < len(en.args) && fi < len(en.arg_names) && fi < len(field_ivs) {
@@ -1342,9 +1366,9 @@ impl L0Verifier {
                         None => {}
                     }
                 }
-                match expr_to_lin(arena, feid, env, None, false, 0) {
+                match expr_to_lin_or_with_len(arena, feid, env) {
                     Some(flin) => {
-                        let plin = flin.with_prefixed_terms("$arg:")
+                        let plin = normalize_unmut_old_lin(flin, env).with_prefixed_terms("$arg:")
                         lit_env.set_sym_lin(fnm, plin)
                         lit_env.set_sym_lin(sfn, plin)
                     }

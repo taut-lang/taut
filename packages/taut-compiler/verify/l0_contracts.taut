@@ -769,6 +769,7 @@ impl L0Verifier {
             None => {}
         }
         match self.verify_record_proj_callee_or_len_rel(arena, en, op_tag, ens_eval_env, env, ret_eid, allow_result, types) { Some(rp_res) => { return rp_res }, None => {} }
+        match check_idx_ne_len_pred(arena, en, op_tag, ens_eval_env) { Some(ne_res) => { return ne_res }, None => {} }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
         //    (and unfolded pure predicate parameter `p0 op const` when `!allow_result`)
@@ -868,9 +869,9 @@ impl L0Verifier {
         let ret_lin_opt = if lin_int_ok && allow_result && ret_eid.is_some() {
             match expr_to_lin(arena, ret_eid, env, None, false, 0) {
                 Some(rl) => Some(rl)
-                None => match expr_to_lin_ret_with_len(arena, ret_eid, env, 0) {
-                    Some(rl2) => Some(rl2)
-                    None => env.get_sym_lin("$result")
+                None => match env.get_sym_lin("$result") {
+                    Some(rl0) => Some(rl0)
+                    None => expr_to_lin_ret_with_len(arena, ret_eid, env, 0)
                 }
             }
         } else {
@@ -879,7 +880,7 @@ impl L0Verifier {
         let l_lin_opt = if lin_int_ok {
             match expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0) {
                 Some(v) => Some(v)
-                None => if !allow_result { expr_to_lin_with_len(arena, en.lhs, lin_env, 0) } else { None }
+                None => expr_to_lin_with_len_ex(arena, en.lhs, lin_env, allow_result, 0)
             }
         } else {
             None
@@ -887,7 +888,7 @@ impl L0Verifier {
         let r_lin_opt = if lin_int_ok {
             match expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0) {
                 Some(v) => Some(v)
-                None => if !allow_result { expr_to_lin_with_len(arena, en.rhs, lin_env, 0) } else { None }
+                None => expr_to_lin_with_len_ex(arena, en.rhs, lin_env, allow_result, 0)
             }
         } else {
             None
@@ -918,18 +919,7 @@ impl L0Verifier {
                                 }
                                 bi = v_inc(bi)
                             }
-                            var ebi = 0
-                            while ebi < len(self.active_entry_env.bindings) {
-                                let eb = self.active_entry_env.bindings[ebi]
-                                env_with_res.set("old(" ++ eb.name ++ ")", eb.iv)
-                                ebi = v_inc(ebi)
-                            }
-                            var eli = 0
-                            while eli < len(self.active_entry_env.len_map) {
-                                let el = self.active_entry_env.len_map[eli]
-                                env_with_res.set(old_len_sym(el.name), el.iv)
-                                eli = v_inc(eli)
-                            }
+                            merge_old_env_refinements(self.active_entry_env, lin_env, env_with_res)
                             var cli = 0
                             while cli < len(lin_env.len_map) {
                                 let cl = lin_env.len_map[cli]
@@ -949,10 +939,14 @@ impl L0Verifier {
                             Some(dp) => {
                                 let dp_mut_param = (lin_env.is_mutated(dp.lhs) && self.is_active_param(key_root_ident(dp.lhs)))
                                     || (lin_env.is_mutated(dp.rhs) && self.is_active_param(key_root_ident(dp.rhs)))
-                                let rel_env = if allow_result && (dp.lhs == "$result" || dp.rhs == "$result") {
+                                let rel_env = if allow_result && dp_mut_param {
+                                    if dp.lhs == "$result" || dp.rhs == "$result" {
+                                        var e_res = self.active_entry_env.clone_env()
+                                        e_res.set("$result", ret_iv)
+                                        e_res
+                                    } else { self.active_entry_env }
+                                } else if allow_result && (dp.lhs == "$result" || dp.rhs == "$result") {
                                     env_with_res
-                                } else if allow_result && dp_mut_param {
-                                    self.active_entry_env
                                 } else {
                                     lin_env
                                 }
@@ -960,6 +954,7 @@ impl L0Verifier {
                                     Some(res) => { return res }
                                     None => {}
                                 }
+                                match check_diff_pair_old_len_and_3hop(rel_env, dp, op_tag) { Some(res) => { return res }, None => {} }
                                 let sl = strip_old_wrapper(dp.lhs)
                                 let sr = strip_old_wrapper(dp.rhs)
                                 if (sl != dp.lhs || sr != dp.rhs)
@@ -1023,10 +1018,16 @@ impl L0Verifier {
                             }
                             None => {}
                         }
-                        match diff.verify_le_sum_or_fact(op_tag, lin_env) {
+                        let fact_env = if allow_result && diff.mentions_any(lin_env.mutated_vars) {
+                            self.active_entry_env
+                        } else {
+                            lin_env
+                        }
+                        match diff.verify_le_sum_or_fact(op_tag, fact_env) {
                             Some(lr) => { return lr }
                             None => {}
                         }
+                        match check_lin_le_3term_monotone(fact_env, diff, op_tag) { Some(mr) => { return mr }, None => {} }
                         let d_iv = diff.eval_interval(env_with_res)
                         let iv_res = eval_diff_against_zero(d_iv, op_tag)
                         if iv_res.status.tag() != ClauseStatus.Unsupported.tag() {

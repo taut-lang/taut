@@ -1017,6 +1017,7 @@ pure fn refine_record_where_linear_len(
     rec_fields List[Text],
     inout env L0Env
 ) {
+    refine_record_where_eq_and_or(arena, lhs, rhs, op_tag, prefix, rec_fields, env)
     let is_le = op_tag == syntax.BinOpKind.BinLe.tag()
     let is_lt = op_tag == syntax.BinOpKind.BinLt.tag()
     let is_ge = op_tag == syntax.BinOpKind.BinGe.tag()

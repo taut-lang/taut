@@ -348,8 +348,8 @@ impl L0Verifier {
                     lit_env.set_len(rf.name, lv)
                     lit_env.set_len(sfn, lv)
                 }
-                let base_lin = env.get_sym_lin(fk) ?? LinExpr.var_term("old(" ++ fk ++ ")")
-                let plin = base_lin.with_prefixed_terms("$arg:")
+                let base_lin = env.get_sym_lin(fk) ?? LinExpr.var_term(fk)
+                let plin = normalize_unmut_old_lin(base_lin, env).with_prefixed_terms("$arg:")
                 lit_env.set_sym_lin(rf.name, plin)
                 lit_env.set_sym_lin(sfn, plin)
             }
@@ -630,6 +630,13 @@ impl L0Verifier {
         var eval_ret_lin Option[LinExpr] = None
         if allow_result {
             eval_env.set("result", ret_iv)
+            if env.has_len_key("$result") {
+                L0Verifier.copy_prefixed_lengths(env, "$result", "result", eval_env)
+            } else if ret_eid.is_some() {
+                var rsnap = L0Env.new()
+                L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, rsnap)
+                L0Verifier.copy_prefixed_lengths(rsnap, "$result", "result", eval_env)
+            }
             if ret_eid.is_some() {
                 eval_ret_lin = expr_to_lin(arena, ret_eid, env, None, false, 0)
                 match eval_ret_lin {
@@ -638,8 +645,16 @@ impl L0Verifier {
                 }
             }
         }
-        match expr_to_lin(arena, ul, eval_env, eval_ret_lin, allow_result, 0) {
-            Some(llin) => match expr_to_lin(arena, ur, eval_env, eval_ret_lin, allow_result, 0) {
+        let ll_opt = match expr_to_lin(arena, ul, eval_env, eval_ret_lin, allow_result, 0) {
+            Some(v) => Some(v)
+            None => expr_to_lin_with_len_ex(arena, ul, eval_env, allow_result, 0)
+        }
+        let rl_opt = match expr_to_lin(arena, ur, eval_env, eval_ret_lin, allow_result, 0) {
+            Some(v) => Some(v)
+            None => expr_to_lin_with_len_ex(arena, ur, eval_env, allow_result, 0)
+        }
+        match ll_opt {
+            Some(llin) => match rl_opt {
                 Some(rlin) => match llin.sub(rlin) {
                     Some(diff) => {
                         let dr = eval_diff_against_zero(diff.eval_interval(eval_env), op_tag)
