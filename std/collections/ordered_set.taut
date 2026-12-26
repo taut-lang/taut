@@ -20,76 +20,147 @@ impl[T ops.Ord] OrderedSet[T] {
     pub pure fn from_list(xs List[T]) OrderedSet[T] {
         var s = OrderedSet[T].new()
         let n = len(xs)
+        if n == 0 {
+            return s
+        }
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             s.insert(xs[i])
             i += 1
         }
         s
     }
 
-    pub pure fn len(self) types.NonNegative[Int] {
+    pub pure fn len(self) types.NonNegative[Int]
+        ensures result == self.inner.count
+    {
         self.inner.len()
     }
 
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.inner.count == 0)
+    {
         self.inner.is_empty()
     }
 
     /// Inserts `item`. Returns `true` if newly added, `false` if already present.
-    pub pure fn insert(inout self, item T) Bool {
-        if self.inner.contains_key(item) {
+    pub pure fn insert(inout self, item T) Bool
+        ensures result || self.inner.root >= 0
+    {
+        if self.inner.root >= 0 && self.inner.contains_key(item) {
             return false
         }
         self.inner.set(item, true)
         true
     }
 
-    pub pure fn contains(self, item T) Bool {
+    pub pure fn contains(self, item T) Bool
+        ensures !result || self.inner.root >= 0
+    {
+        if self.inner.root < 0 {
+            return false
+        }
         self.inner.contains_key(item)
     }
 
     /// Removes `item`. Returns `true` if present and removed.
-    pub pure fn remove(inout self, item T) Bool {
-        self.inner.remove(item).is_some()
+    pub pure fn remove(inout self, item T) Bool
+        ensures !result || len(self.inner.meta) > 0
+    {
+        if self.inner.root < 0 || len(self.inner.meta) == 0 {
+            return false
+        }
+        match self.inner.remove(item) {
+            Some(_) => {
+                if len(self.inner.meta) > 0 {
+                    return true
+                }
+                return false
+            }
+            None => { return false }
+        }
+        false
     }
 
-    pub pure fn min_item(self) Option[T] {
+    pub pure fn min_item(self) Option[T]
+        ensures match result { Some(_) => self.inner.root >= 0, None => true }
+    {
+        if self.inner.root < 0 {
+            return None
+        }
         match self.inner.min_entry() {
             Some((k, _)) => Some(k)
             None => None
         }
     }
 
-    pub pure fn max_item(self) Option[T] {
+    pub pure fn max_item(self) Option[T]
+        ensures match result { Some(_) => self.inner.root >= 0, None => true }
+    {
+        if self.inner.root < 0 {
+            return None
+        }
         match self.inner.max_entry() {
             Some((k, _)) => Some(k)
             None => None
         }
     }
 
-    pub pure fn floor(self, target T) Option[T] {
-        self.inner.floor_key(target)
+    pub pure fn floor(self, target T) Option[T]
+        ensures match result { Some(_) => self.inner.root >= 0, None => true }
+    {
+        if self.inner.root < 0 {
+            return None
+        }
+        match self.inner.floor_key(target) {
+            Some(k) => Some(k)
+            None => None
+        }
     }
 
-    pub pure fn ceil(self, target T) Option[T] {
-        self.inner.ceil_key(target)
+    pub pure fn ceil(self, target T) Option[T]
+        ensures match result { Some(_) => self.inner.root >= 0, None => true }
+    {
+        if self.inner.root < 0 {
+            return None
+        }
+        match self.inner.ceil_key(target) {
+            Some(k) => Some(k)
+            None => None
+        }
     }
 
-    pub pure fn range(self, lo T, hi T) List[T] {
+    pub pure fn range(self, lo T, hi T) List[T]
+        ensures self.inner.root >= 0 || len(result) == 0
+    {
+        if self.inner.root < 0 {
+            return []
+        }
         self.inner.range_keys(lo, hi)
     }
 
-    pub pure fn to_list(self) List[T] {
+    pub pure fn to_list(self) List[T]
+        ensures self.inner.root >= 0 || len(result) == 0
+    {
+        if self.inner.root < 0 {
+            return []
+        }
         self.inner.keys()
     }
 
     pub pure fn union_with(self, other OrderedSet[T]) OrderedSet[T] {
+        if self.inner.root < 0 && other.inner.root < 0 {
+            return OrderedSet[T].new()
+        }
         var out = self
         let rhs = other.to_list()
         let n = len(rhs)
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             out.insert(rhs[i])
             i += 1
         }
@@ -98,10 +169,15 @@ impl[T ops.Ord] OrderedSet[T] {
 
     pub pure fn intersection(self, other OrderedSet[T]) OrderedSet[T] {
         var out = OrderedSet[T].new()
+        if self.inner.root < 0 || other.inner.root < 0 {
+            return out
+        }
         let lhs = self.to_list()
         let n = len(lhs)
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             if other.contains(lhs[i]) {
                 out.insert(lhs[i])
             }
@@ -112,10 +188,15 @@ impl[T ops.Ord] OrderedSet[T] {
 
     pub pure fn difference(self, other OrderedSet[T]) OrderedSet[T] {
         var out = OrderedSet[T].new()
+        if self.inner.root < 0 {
+            return out
+        }
         let lhs = self.to_list()
         let n = len(lhs)
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             if !other.contains(lhs[i]) {
                 out.insert(lhs[i])
             }
@@ -124,12 +205,17 @@ impl[T ops.Ord] OrderedSet[T] {
         out
     }
 
-    pub pure fn clear(inout self) {
+    pub pure fn clear(inout self)
+        ensures self.inner.count == 0 && self.inner.root == -1
+    {
         self.inner.clear()
     }
 
     /// Returns a lazy O(log n)-space sorted iterator yielding elements in ascending order.
     pub pure fn iter(self) OrderedSetIter[T] {
+        if self.inner.root < 0 {
+            return OrderedSetIter { inner = OrderedMapIter { map = self.inner, stack = [] } }
+        }
         OrderedSetIter { inner = self.inner.iter() }
     }
 }
@@ -142,9 +228,20 @@ pub record OrderedSetIter[T ops.Ord] {
 impl[T ops.Ord] iter.Iterator for OrderedSetIter[T] {
     type Item = T
 
-    pub pure fn next(inout self) Option[T] {
+    pub pure fn next(inout self) Option[T]
+        ensures match result { Some(_) => self.inner.map.root >= 0, None => true }
+    {
+        if self.inner.map.root < 0 {
+            return None
+        }
         match self.inner.next() {
-            Some(pair) => Some(pair.0)
+            Some(pair) => {
+                if self.inner.map.root >= 0 {
+                    Some(pair.0)
+                } else {
+                    None
+                }
+            }
             None => None
         }
     }

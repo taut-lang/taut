@@ -14,7 +14,7 @@ impl Dotenv {
         ensures len(content) != 0 || result.count == 0
     {
         var out = map.Map[Text, Text].new()
-        let n = content.len()
+        let n = len(content)
         if n == 0 {
             return out
         }
@@ -75,6 +75,9 @@ impl Dotenv {
 pub pure fn dotenv_parse(content Text) map.Map[Text, Text]
     ensures len(content) != 0 || result.count == 0
 {
+    if len(content) == 0 {
+        return map.Map[Text, Text].new()
+    }
     Dotenv.parse(content)
 }
 

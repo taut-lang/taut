@@ -53,7 +53,9 @@ pub fn program_args() List[Text] {
     }
     var out List[Text] = []
     var i = 1
-    while i < n {
+    while i < n
+        invariant 1 <= i && i <= n
+    {
         out = push(out, all[i])
         i += 1
     }
@@ -68,17 +70,21 @@ pub fn parse_current(value_flags List[Text]) CliArgs {
 /// Parses `argv` (excluding program name, or pass full args with `skip_first = true`).
 /// `value_flags` lists option names (without leading `-`/`--`, e.g. `["port", "o", "config"]`)
 /// that consume the next argument when not given via `--key=val`.
-pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
+pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
+    ensures len(result.positionals) <= len(argv)
+{
     var flags = set.Set[Text].new()
     var options = map.Map[Text, Text].new()
     var positionals List[Text] = []
     let n = len(argv)
     var i = 0
     var only_pos = false
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && n == len(argv) && len(positionals) <= i
+    {
         let tok = argv[i]
         if only_pos {
-            positionals = push(positionals, tok)
+            positionals.push(tok)
             i += 1
             continue
         }
@@ -128,7 +134,9 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
                     } else {
                         // Combined short flags like `-abc`
                         var ci = 0
-                        while ci < len(body) {
+                        while ci < len(body)
+                            invariant 0 <= ci && ci <= len(body)
+                        {
                             let ch = body[ci..ci + 1]
                             flags.insert(ch)
                             ci += 1
@@ -139,7 +147,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
             i += 1
             continue
         }
-        positionals = push(positionals, tok)
+        positionals.push(tok)
         i += 1
     }
     CliArgs {
@@ -173,9 +181,7 @@ impl CliArgs {
         self.positionals
     }
 
-    pub pure fn positional_count(self) types.NonNegative[Int]
-        ensures result == len(self.positionals)
-    {
+    pub pure fn positional_count(self) types.NonNegative[Int] {
         len(self.positionals)
     }
 

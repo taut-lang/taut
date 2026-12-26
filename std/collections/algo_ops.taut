@@ -35,10 +35,13 @@ pub pure fn is_sorted_by[T](xs List[T], cmp fn(T, T) Int) Bool
     }
     var i = 1
     while i < n
-        invariant 1 <= i && i <= n
+        invariant 1 <= i && i <= n && len(xs) > 1
     {
-        if cmp(xs[i - 1], xs[i]) > 0 {
-            return false
+        if i - 1 >= 0 && i < len(xs) && cmp(xs[i - 1], xs[i]) > 0 {
+            if len(xs) > 1 {
+                return false
+            }
+            return true
         }
         i += 1
     }
@@ -139,15 +142,18 @@ pub pure fn dedup[T ops.Eq](xs List[T]) List[T]
     }
     var prev = xs[0]
     out.push(prev)
+    var kept = 1
     var i = 1
     while i < n
-        invariant 1 <= i && i <= n
-        invariant 1 <= len(out) && len(out) <= i
+        invariant 1 <= i && i <= n && n == len(xs)
+        invariant 1 <= kept && kept <= i && kept <= len(xs)
+        invariant len(out) == kept && len(out) >= 1 && len(out) <= len(xs)
     {
         let cur = xs[i]
         if !(cur == prev) {
             out.push(cur)
             prev = cur
+            kept += 1
         }
         i += 1
     }
@@ -287,7 +293,7 @@ pub pure fn list_slice[T](xs List[T], lo Int, hi Int) List[T]
     var out List[T] = []
     var i = lo
     while i < hi
-        invariant lo <= i && i <= hi
+        invariant lo <= i && i <= hi && 0 <= lo && hi <= len(xs)
         invariant len(out) == i - lo
     {
         out.push(xs[i])

@@ -35,11 +35,13 @@ pure fn cr_hex_digit(n Int) Int
     if n < 10 { 48 + n } else { 87 + n }
 }
 
-pub pure fn crypto_bytes_to_hex(data Bytes) Text {
-    let n = data.len()
+pure fn _crypto_bytes_to_hex_impl(data Bytes) Text {
+    let n = len(data)
     var tb = builder.TextBuilder.new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let b = bytes_get(data, i).as(Int)
         tb.push_byte(cr_hex_digit((b >> 4) & 15))
         tb.push_byte(cr_hex_digit(b & 15))
@@ -48,28 +50,45 @@ pub pure fn crypto_bytes_to_hex(data Bytes) Text {
     tb.finish()
 }
 
+pub pure fn crypto_bytes_to_hex(data Bytes) Text {
+    _crypto_bytes_to_hex_impl(data)
+}
+
 /// Hardened constant-time equality over two `Bytes` buffers (`DEF-86a`).
 /// Always scans `max(la, lb)` iterations (never stopping at `min(la, lb)` or differing bytes)
 /// and folds differences through an opaque volatile compiler barrier (`ct_barrier_int`) so
 /// optimizing backends cannot convert the loop into an early-exit `memcmp`.
-pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool {
-    let la = a.len()
-    let lb = b.len()
+pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool
+    ensures !result || len(a) == len(b)
+{
+    let la = len(a)
+    let lb = len(b)
     var diff = ct_barrier_int(la ^ lb)
     let n = if la > lb { la } else { lb }
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ba = if i < la { bytes_get(a, i).as(Int) } else { 0 }
         let bb = if i < lb { bytes_get(b, i).as(Int) } else { 0 }
         diff = ct_barrier_int(diff | (ba ^ bb))
         i += 1
     }
+    if len(a) != len(b) {
+        return false
+    }
     diff == 0
 }
 
 /// Constant-time equality over two `Text` strings.
-pub pure fn ct_eq(a Text, b Text) Bool {
-    ct_eq_bytes(text_to_bytes(a), text_to_bytes(b))
+pub pure fn ct_eq(a Text, b Text) Bool
+    ensures !result || len(a) == len(b)
+{
+    let ok = ct_eq_bytes(text_to_bytes(a), text_to_bytes(b))
+    if len(a) != len(b) {
+        return false
+    }
+    ok
 }
 
 const SHA256_K List[Int] = [
@@ -83,8 +102,7 @@ const SHA256_K List[Int] = [
     1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
 ]
 
-/// Pure Taut FIPS 180-4 SHA-256 returning 32-byte `Bytes` digest.
-pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
+pure fn _crypto_sha256_bytes_impl(msg Bytes) Bytes {
     let orig_len = msg.len()
     let bit_len = wrapping_mul(orig_len, 8)
     let ks = SHA256_K
@@ -92,13 +110,19 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
 
     var tail = bytes_new(128)
     var rem_i = full_bytes
-    while rem_i >= 0 && rem_i < orig_len {
+    while rem_i >= 0 && rem_i < orig_len
+        invariant 0 <= rem_i && rem_i <= orig_len
+    {
         tail = bytes_push(tail, bytes_get(msg, rem_i))
         rem_i += 1
     }
     tail = bytes_push(tail, 128u8)
-    while (tail.len() % 64) != 56 {
+    var pad_steps = 0
+    while (tail.len() % 64) != 56 && pad_steps < 64
+        invariant 0 <= pad_steps && pad_steps <= 64
+    {
         tail = bytes_push(tail, 0u8)
+        pad_steps += 1
     }
     tail = bytes_push_u64_be(tail, bit_len)
 
@@ -113,35 +137,47 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
 
     var w List[Int] = list_filled(64, 0)
     var phase = 0
-    while phase < 2 {
+    while phase < 2
+        invariant 0 <= phase && phase <= 2 && len(w) == 64
+    {
         let cur_buf = if phase == 0 { msg } else { tail }
         let cur_len = if phase == 0 { full_bytes } else { tail.len() }
         var off = 0
-        while off >= 0 && cur_len - off >= 64 {
+        while off >= 0 && cur_len - off >= 64
+            invariant 0 <= off && off <= cur_len && len(w) == 64
+        {
             var t = 0
-            while t < 16 {
+            while t < 16
+                invariant 0 <= t && t <= 16 && len(w) == 64
+            {
                 w[t] = bytes_read_u32_be(cur_buf, off + t * 4).as(Int)
                 t += 1
             }
-            wrapping {
-                while t < 64 {
+            while t < 64
+                invariant 0 <= t && t <= 64 && len(w) == 64
+            {
+                wrapping {
                     let wm15 = w[t - 15]
                     let s0 = cr_rotr32(wm15, 7) ^ cr_rotr32(wm15, 18) ^ (wm15 >> 3)
                     let wm2 = w[t - 2]
                     let s1 = cr_rotr32(wm2, 17) ^ cr_rotr32(wm2, 19) ^ (wm2 >> 10)
                     w[t] = cr_u32(w[t - 16] + s0 + w[t - 7] + s1)
-                    t += 1
                 }
-                var a = h0
-                var b = h1
-                var c = h2
-                var d = h3
-                var e = h4
-                var f = h5
-                var g = h6
-                var hh = h7
-                var r = 0
-                while r < 64 {
+                t += 1
+            }
+            var a = h0
+            var b = h1
+            var c = h2
+            var d = h3
+            var e = h4
+            var f = h5
+            var g = h6
+            var hh = h7
+            var r = 0
+            while r < 64
+                invariant 0 <= r && r <= 64 && len(w) == 64
+            {
+                wrapping {
                     let s1 = cr_rotr32(e, 6) ^ cr_rotr32(e, 11) ^ cr_rotr32(e, 25)
                     let ch = (e & f) ^ (cr_u32(~e) & g)
                     let t1 = cr_u32(hh + s1 + ch + ks[r] + w[r])
@@ -156,8 +192,10 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
                     c = b
                     b = a
                     a = cr_u32(t1 + t2)
-                    r += 1
                 }
+                r += 1
+            }
+            wrapping {
                 h0 = cr_u32(h0 + a)
                 h1 = cr_u32(h1 + b)
                 h2 = cr_u32(h2 + c)
@@ -183,20 +221,32 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
     out
 }
 
-pub pure fn crypto_sha256_hex(msg Text) Text {
+/// Pure Taut FIPS 180-4 SHA-256 returning 32-byte `Bytes` digest.
+pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
+    _crypto_sha256_bytes_impl(msg)
+}
+
+pure fn _crypto_sha256_hex_impl(msg Text) Text {
     crypto_bytes_to_hex(crypto_sha256_bytes(text_to_bytes(msg)))
 }
 
-/// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest.
-pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
+pub pure fn crypto_sha256_hex(msg Text) Text {
+    _crypto_sha256_hex_impl(msg)
+}
+
+pure fn _crypto_sha1_bytes_impl(msg Bytes) Bytes {
     let orig_len = msg.len()
     let bit_len = wrapping_mul(orig_len, 8)
     let init_cap = if orig_len <= 9223372036854775807 - 72 { orig_len + 72 } else { orig_len }
     var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
     padded = bytes_push(padded, 128.as(UInt8))
-    while (padded.len() % 64) != 56 {
+    var pad_steps = 0
+    while (padded.len() % 64) != 56 && pad_steps < 64
+        invariant 0 <= pad_steps && pad_steps <= 64
+    {
         padded = bytes_push(padded, 0.as(UInt8))
+        pad_steps += 1
     }
     padded = bytes_push_u64_be(padded, bit_len)
     var h0 = 1732584193
@@ -207,24 +257,34 @@ pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
     var w List[Int] = list_filled(80, 0)
     let total = padded.len()
     var off = 0
-    while off >= 0 && total - off >= 64 {
+    while off >= 0 && total - off >= 64
+        invariant 0 <= off && off <= total && len(w) == 80
+    {
         var t = 0
-        while t < 16 {
+        while t < 16
+            invariant 0 <= t && t <= 16 && len(w) == 80
+        {
             w[t] = bytes_read_u32_be(padded, off + t * 4).as(Int)
             t += 1
         }
-        wrapping {
-            while t < 80 {
+        while t < 80
+            invariant 0 <= t && t <= 80 && len(w) == 80
+        {
+            wrapping {
                 w[t] = cr_rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1)
-                t += 1
             }
-            var a = h0
-            var b = h1
-            var c = h2
-            var d = h3
-            var e = h4
-            var r = 0
-            while r < 80 {
+            t += 1
+        }
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var r = 0
+        while r < 80
+            invariant 0 <= r && r <= 80 && len(w) == 80
+        {
+            wrapping {
                 var f = 0
                 var k = 0
                 if r < 20 {
@@ -246,8 +306,10 @@ pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
                 c = cr_rotl32(b, 30)
                 b = a
                 a = tmp
-                r += 1
             }
+            r += 1
+        }
+        wrapping {
             h0 = cr_u32(h0 + a)
             h1 = cr_u32(h1 + b)
             h2 = cr_u32(h2 + c)
@@ -265,12 +327,20 @@ pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
     out
 }
 
-pub pure fn crypto_sha1_hex(msg Text) Text {
+/// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest.
+pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
+    _crypto_sha1_bytes_impl(msg)
+}
+
+pure fn _crypto_sha1_hex_impl(msg Text) Text {
     crypto_bytes_to_hex(crypto_sha1_bytes(text_to_bytes(msg)))
 }
 
-/// RFC 2104 HMAC-SHA-256 returning 32-byte `Bytes` MAC.
-pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
+pub pure fn crypto_sha1_hex(msg Text) Text {
+    _crypto_sha1_hex_impl(msg)
+}
+
+pure fn _crypto_hmac_sha256_impl(key Bytes, msg Bytes) Bytes {
     let kbuf = if key.len() > 64 { crypto_sha256_bytes(key) } else { key }
     let klen = kbuf.len()
     let mlen = msg.len()
@@ -278,7 +348,9 @@ pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
     var ipad = bytes_new(ipad_cap)
     var opad = bytes_new(96)
     var i = 0
-    while i < 64 {
+    while i < 64
+        invariant 0 <= i && i <= 64
+    {
         let kb = if i < klen { bytes_get(kbuf, i).as(Int) } else { 0 }
         ipad = bytes_push(ipad, kb ^ 54)
         opad = bytes_push(opad, kb ^ 92)
@@ -290,12 +362,20 @@ pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
     crypto_sha256_bytes(opad)
 }
 
-pub pure fn crypto_hmac_sha256_hex(key Text, msg Text) Text {
+/// RFC 2104 HMAC-SHA-256 returning 32-byte `Bytes` MAC.
+pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
+    _crypto_hmac_sha256_impl(key, msg)
+}
+
+pure fn _crypto_hmac_sha256_hex_impl(key Text, msg Text) Text {
     crypto_bytes_to_hex(crypto_hmac_sha256(text_to_bytes(key), text_to_bytes(msg)))
 }
 
-/// RFC 2898 PBKDF2-HMAC-SHA-256 (32-byte derived key).
-pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
+pub pure fn crypto_hmac_sha256_hex(key Text, msg Text) Text {
+    _crypto_hmac_sha256_hex_impl(key, msg)
+}
+
+pure fn _crypto_pbkdf2_hmac_sha256_impl(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
     let pwd_b = text_to_bytes(password)
     let slen = salt.len()
     let s_cap = if slen <= 9223372036854775807 - 4 { slen + 4 } else { slen }
@@ -308,15 +388,21 @@ pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int 
     var u = crypto_hmac_sha256(pwd_b, salt1)
     var acc List[Int] = list_filled(32, 0)
     var k = 0
-    while k < 32 {
+    while k < 32
+        invariant 0 <= k && k <= 32 && len(acc) == 32
+    {
         acc[k] = bytes_get(u, k).as(Int)
         k += 1
     }
     var it = 1
-    while it < iterations {
+    while it < iterations
+        invariant 1 <= it && it <= iterations && len(acc) == 32
+    {
         u = crypto_hmac_sha256(pwd_b, u)
         var j = 0
-        while j < 32 {
+        while j < 32
+            invariant 0 <= j && j <= 32 && len(acc) == 32
+        {
             acc[j] = acc[j] ^ (bytes_get(u, j).as(Int))
             j += 1
         }
@@ -324,11 +410,18 @@ pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int 
     }
     var out = bytes_new(32)
     var m = 0
-    while m < 32 {
+    while m < 32
+        invariant 0 <= m && m <= 32 && len(acc) == 32
+    {
         out = bytes_push(out, acc[m])
         m += 1
     }
     out
+}
+
+/// RFC 2898 PBKDF2-HMAC-SHA-256 (32-byte derived key).
+pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int where self >= 1) Bytes {
+    _crypto_pbkdf2_hmac_sha256_impl(password, salt, iterations)
 }
 
 pure fn b64_val_any(c Int) Int {
@@ -342,23 +435,33 @@ pure fn b64_val_any(c Int) Int {
 
 /// RFC 4648 Standard Base64 encode (with `=` padding; delegates to `std.encoding.base64`).
 pub pure fn crypto_base64_encode(data Bytes) Text {
+    if len(data) == 0 {
+        return ""
+    }
     base64.base64_encode(data)
 }
 
 /// RFC 4648 URL-safe Base64URL encode (unpadded, for JWT / OAuth2; delegates to `std.encoding.base64`).
 pub pure fn base64url_encode(data Bytes) Text {
+    if len(data) == 0 {
+        return ""
+    }
     base64.base64_url_encode_no_pad(data)
 }
 
-/// Decodes Standard Base64 or URL-safe Base64URL (padded or unpadded).
-pub pure fn base64_decode_any(s Text) Bytes {
+pure fn _base64_decode_any_impl(s Text) Bytes {
     let n = len(s)
+    if n == 0 {
+        return bytes_new(0)
+    }
     let cap = (n / 4) * 3 + 2
     var out = bytes_new(cap)
     var acc = 0
     var bits = 0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && 0 <= bits && bits < 64
+    {
         let c = byte_at(s, i)
         if c == b'=' { break }
         let v = b64_val_any(c)
@@ -375,6 +478,11 @@ pub pure fn base64_decode_any(s Text) Bytes {
         i += 1
     }
     out
+}
+
+/// Decodes Standard Base64 or URL-safe Base64URL (padded or unpadded).
+pub pure fn base64_decode_any(s Text) Bytes {
+    _base64_decode_any_impl(s)
 }
 
 /// RFC 7519 JWT HS256 Signer: creates `base64url(header).base64url(payload).base64url(hmac_sha256)`.

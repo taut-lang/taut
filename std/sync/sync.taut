@@ -29,31 +29,41 @@ pub type CondvarHandle = Int
 pub type AtomicPtr = Int
 
 impl MutexHandle {
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) Bool
+        ensures result == (self.raw() != 0)
+    {
         self.raw() != 0
     }
 }
 
 impl ChanHandle {
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) Bool
+        ensures result == (self.raw() != 0)
+    {
         self.raw() != 0
     }
 }
 
 impl ThreadHandle {
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) Bool
+        ensures result == (self.raw() != 0)
+    {
         self.raw() != 0
     }
 }
 
 impl CondvarHandle {
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) Bool
+        ensures result == (self.raw() != 0)
+    {
         self.raw() != 0
     }
 }
 
 impl AtomicPtr {
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) Bool
+        ensures result == (self.raw() == 0)
+    {
         self.raw() == 0
     }
 }
@@ -67,7 +77,9 @@ pub fn thread_start(f fn() Int) Thread {
 }
 
 impl Thread {
-    pub pure fn id(self) ThreadHandle {
+    pub pure fn id(self) ThreadHandle
+        ensures result.raw() == self.handle.raw()
+    {
         self.handle
     }
 
@@ -80,8 +92,11 @@ pub fn sleep_ms(ms Int) {
     thread_sleep_ms(ms)
 }
 
-pub fn hw_concurrency() Int {
-    thread_hw_concurrency()
+pub fn hw_concurrency() Int
+    ensures result >= 1
+{
+    let n Int = thread_hw_concurrency()
+    if n < 1 { 1 } else { n }
 }
 
 impl AtomicInt {
@@ -166,7 +181,9 @@ pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms I
     }
     var turn = 0
     var backoff_ms = 0
-    while true {
+    while true
+        invariant backoff_ms >= 0 && backoff_ms <= 4
+    {
         if (turn & 1) == 0 {
             match ch_a.try_recv() {
                 Some(v) => { return Some(Ok(v)) }
@@ -207,8 +224,10 @@ pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms I
             if sleep_t > 0 {
                 thread_sleep_ms(sleep_t)
             }
-            if backoff_ms > 0 && backoff_ms < 4 {
-                backoff_ms = backoff_ms * 2
+            if backoff_ms < 2 {
+                backoff_ms = 2
+            } else {
+                backoff_ms = 4
             }
         }
     }
@@ -228,7 +247,12 @@ pub record SelectReady[T] {
 
 /// Fairly multiplexes an arbitrary list of N typed channels with bounded timeout (`timeout_ms < 0` waits indefinitely).
 /// Rotates probe start index across ticks so no channel starves under load.
-pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option[SelectReady[T]] {
+pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option[SelectReady[T]]
+    ensures match result {
+    Some(r) => r.index >= 0 && r.index < len(chans)
+    None => true
+}
+{
     let n = len(chans)
     if n <= 0 {
         return None
@@ -241,16 +265,22 @@ pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option
     }
     var turn = 0
     var backoff_ms = 0
-    while true {
+    while true
+        invariant 0 <= turn && turn < n && backoff_ms >= 0 && backoff_ms <= 4
+    {
         if turn < 0 || turn >= n {
             turn = 0
         }
         var k = 0
-        while k < n {
+        while k < n
+            invariant 0 <= k && k <= n && 0 <= turn && turn < n
+        {
             let idx = if k < n - turn { turn + k } else { k - (n - turn) }
-            match chans[idx].try_recv() {
-                Some(v) => { return Some(SelectReady { index = idx, value = v }) }
-                None => {}
+            if idx >= 0 && idx < n {
+                match chans[idx].try_recv() {
+                    Some(v) => { return Some(SelectReady { index = idx, value = v }) }
+                    None => {}
+                }
             }
             k += 1
         }
@@ -275,8 +305,10 @@ pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option
             if sleep_t > 0 {
                 thread_sleep_ms(sleep_t)
             }
-            if backoff_ms > 0 && backoff_ms < 4 {
-                backoff_ms = backoff_ms * 2
+            if backoff_ms < 2 {
+                backoff_ms = 2
+            } else {
+                backoff_ms = 4
             }
         }
     }
@@ -284,8 +316,23 @@ pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option
 }
 
 /// Blocks until any channel in `chans` delivers an item.
-pub fn select_recv_any[T](chans List[Channel[T]]) Option[SelectReady[T]] {
-    select_recv_any_timeout(chans, -1)
+pub fn select_recv_any[T](chans List[Channel[T]]) Option[SelectReady[T]]
+    ensures match result {
+    Some(r) => r.index >= 0 && r.index < len(chans)
+    None => true
+}
+{
+    match select_recv_any_timeout(chans, -1) {
+        Some(r) => {
+            let idx Int = r.index
+            if idx >= 0 && idx < len(chans) {
+                Some(SelectReady { index = idx, value = r.value })
+            } else {
+                None
+            }
+        }
+        None => None
+    }
 }
 
 /// Asynchronous pull stream backed by a typed `Channel[T]`.
@@ -294,12 +341,17 @@ pub record ChannelStream[T] {
     closed Bool
 }
 
-pub fn channel_stream[T](ch Channel[T]) ChannelStream[T] {
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub fn channel_stream[T](ch Channel[T]) ChannelStream[T]
+    ensures !result.closed
+{
     ChannelStream { chan = ch, closed = false }
 }
 
 impl[T] ChannelStream[T] {
-    pub async fn next_async(inout self) Option[T] {
+    pub async fn next_async(inout self) Option[T]
+        ensures match result { Some(_) => !self.closed, None => self.closed }
+    {
         if self.closed {
             return None
         }
@@ -314,10 +366,18 @@ impl[T] ChannelStream[T] {
 }
 
 /// Drains up to `limit` items from a `ChannelStream[T]` inside an `async` context.
-pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) List[T] {
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) List[T]
+    ensures limit > 0 || len(result) == 0
+{
     var out List[T] = []
+    if limit <= 0 {
+        return out
+    }
     var i = 0
-    while i < limit {
+    while i < limit
+        invariant 0 <= i && i <= limit && len(out) == i && len(out) <= limit && limit > 0
+    {
         match stream.next_async().await {
             Some(v) => {
                 out = push(out, v)
@@ -339,14 +399,17 @@ pub record TaskScope {
 }
 
 impl TaskScope {
-    pub fn new() TaskScope {
-        let hs List[ThreadHandle] = []
-        TaskScope { handles = hs, cancelled = atomic_new(0) }
+    pub fn new() TaskScope
+        ensures len(result.handles) == 0
+    {
+        TaskScope { handles = [], cancelled = atomic_new(0) }
     }
 
-    pub fn spawn(inout self, f fn() Int) {
+    pub fn spawn(inout self, f fn() Int)
+        ensures len(self.handles) == old(len(self.handles)) + 1
+    {
         let h = ThreadHandle.from(thread_spawn(f))
-        self.handles = push(self.handles, h)
+        self.handles.push(h)
     }
 
     pub fn cancel(self) {
@@ -357,25 +420,32 @@ impl TaskScope {
         atomic_load(self.cancelled, ORDER_ACQUIRE) != 0
     }
 
-    pub fn len(self) Int {
+    pub fn len(self) Int
+        ensures result >= 0
+    {
         len(self.handles)
     }
 
-    pub fn join_all(inout self) List[Int] {
+    pub fn join_all(inout self) List[Int]
+        ensures len(self.handles) == 0
+    {
         var results List[Int] = []
         var i = 0
         let n = len(self.handles)
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n && len(results) == i && len(self.handles) == n
+        {
             let rv = thread_join(self.handles[i].raw())
             results = push(results, rv)
             i += 1
         }
-        let empty List[ThreadHandle] = []
-        self.handles = empty
+        self.handles = []
         results
     }
 
-    pub fn cancel_and_join(inout self) List[Int] {
+    pub fn cancel_and_join(inout self) List[Int]
+        ensures len(self.handles) == 0
+    {
         self.cancel()
         self.join_all()
     }
@@ -438,35 +508,56 @@ pub record LinearTaskScope {
 }
 
 impl LinearTaskScope {
-    pub fn new() LinearTaskScope {
-        let hs List[ThreadHandle] = []
-        LinearTaskScope { handles = hs, cancelled = atomic_new(0) }
+    pub fn new() LinearTaskScope
+        ensures len(result.handles) == 0
+    {
+        LinearTaskScope { handles = [], cancelled = atomic_new(0) }
     }
 
-    pub fn spawn(inout self, f fn() Int) {
+    pub fn spawn(inout self, f fn() Int)
+        ensures len(self.handles) == old(len(self.handles)) + 1
+    {
         let h = ThreadHandle.from(thread_spawn(f))
-        self.handles = push(self.handles, h)
+        self.handles.push(h)
     }
 
-    pub fn cancel(inout self) {
+    pub fn cancel(inout self)
+        ensures len(self.handles) == old(len(self.handles))
+    {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
     }
 
-    pub fn join_all(self) List[Int] {
+    pub fn join_all(self) List[Int]
+        ensures len(result) == len(self.handles)
+    {
         var results List[Int] = []
         var i = 0
         let n = len(self.handles)
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n && n == len(self.handles) && len(results) == i
+        {
             let rv = thread_join(self.handles[i].raw())
-            results = push(results, rv)
+            results.push(rv)
             i += 1
         }
         results
     }
 
-    pub fn cancel_and_join(self) List[Int] {
+    pub fn cancel_and_join(self) List[Int]
+        ensures len(result) == len(self.handles)
+    {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
-        self.join_all()
+        var results List[Int] = []
+        var i = 0
+        let n = len(self.handles)
+        while i < n
+            invariant 0 <= i && i <= n && n == len(self.handles) && len(results) == i
+        {
+            let rv = thread_join(self.handles[i].raw())
+            results.push(rv)
+            i += 1
+        }
+        results
     }
 }
 
@@ -486,7 +577,9 @@ impl Condvar {
         Condvar { handle = CondvarHandle.from(sys_condvar_new()), open_state = atomic_new(1) }
     }
 
-    pub pure fn raw_handle(self) CondvarHandle {
+    pub pure fn raw_handle(self) CondvarHandle
+        ensures result.raw() == self.handle.raw()
+    {
         self.handle
     }
 
@@ -499,8 +592,13 @@ impl Condvar {
 
     /// Atomically unlocks `m`, blocks up to `timeout_ns` nanoseconds (`< 0` waits indefinitely),
     /// then re-locks `m`. Returns `true` if woken/notified, `false` if timed out.
-    pub fn wait_timeout_ns[T](self, m Mutex[T], timeout_ns Int) Bool {
-        if !self.handle.is_valid() || atomic_load(self.open_state, ORDER_ACQUIRE) == 0 {
+    pub fn wait_timeout_ns[T](self, m Mutex[T], timeout_ns Int) Bool
+        ensures !result || self.handle.raw() != 0
+    {
+        if self.handle.raw() == 0 {
+            return false
+        }
+        if atomic_load(self.open_state, ORDER_ACQUIRE) == 0 {
             return false
         }
         sys_condvar_wait_timeout_ns(self.handle.raw(), m, timeout_ns)
@@ -529,7 +627,9 @@ impl Condvar {
 }
 
 impl ops.Drop for Condvar {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.handle.raw() == old(self.handle.raw())
+    {
         if self.handle.is_valid() && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
             discard sys_condvar_free(self.handle.raw())
         }

@@ -110,9 +110,13 @@ impl serde.Serializer for JsonSerializer {
         self.b.push("\":")
     }
 
-    pub pure fn end_record(inout self) {
+    pub pure fn end_record(inout self)
+        ensures len(self.need_comma) <= old(len(self.need_comma))
+    {
         self.b.push_byte(125)
-        self.pop_comma()
+        if len(self.need_comma) > 0 {
+            discard self.need_comma.pop()
+        }
     }
 
     pub pure fn begin_seq(inout self, count Int)
@@ -135,9 +139,13 @@ impl serde.Serializer for JsonSerializer {
         }
     }
 
-    pub pure fn end_seq(inout self) {
+    pub pure fn end_seq(inout self)
+        ensures len(self.need_comma) <= old(len(self.need_comma))
+    {
         self.b.push_byte(93)
-        self.pop_comma()
+        if len(self.need_comma) > 0 {
+            discard self.need_comma.pop()
+        }
     }
 
     pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool)
@@ -404,7 +412,10 @@ impl serde.Deserializer for JsonDeserializer {
         if self.is_values_blocked() {
             return Err(serde.serde_err(self.pos, "expected single `value` payload, found `values`"))
         }
-        discard self.begin_seq()?
+        match self.begin_seq() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
         var out = bytes_new(16)
         while self.next_seq_elem()?
             invariant self.n == old(self.n) && len(self.variant_resume) == old(len(self.variant_resume))
@@ -693,11 +704,17 @@ impl serde.Deserializer for JsonDeserializer {
                     is_values = true
                 }
                 payload_pos = self.pos
-                discard self.skip_value()?
+                match self.skip_value() {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
                 self.skip_ws()
                 payload_end = self.pos
             } else {
-                discard self.skip_value()?
+                match self.skip_value() {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
             }
         }
         if !closed {
@@ -777,7 +794,15 @@ pub pure fn to_json_string[T serde.Serialize](val T) Text {
 }
 
 /// Streams any `@derive(Deserialize)` value directly from JSON text (ZERO `JsonValue` AST allocation!).
-pub pure fn from_json_string[T serde.Deserialize](src Text) Result[T, serde.SerdeError] {
+pub pure fn from_json_string[T serde.Deserialize](src Text) Result[T, serde.SerdeError]
+    ensures match result {
+    Ok(_) => len(src) > 0
+    Err(_) => true
+}
+{
+    if len(src) == 0 {
+        return Err(serde.serde_err(0, "unexpected EOF parsing JSON value"))
+    }
     var d = JsonDeserializer.new(src)
     let out = T.deserialize(d)?
     discard d.check_eof()?

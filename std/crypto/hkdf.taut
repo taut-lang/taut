@@ -45,7 +45,7 @@ pure fn cr_read_u64_be(b Bytes, off Int) Int {
 }
 
 /// Pure Taut FIPS 180-4 SHA-512 returning a 64-byte `Bytes` digest.
-pub pure fn sha512(msg Bytes) Bytes {
+pure fn _sha512_impl(msg Bytes) Bytes {
     let orig_len = msg.len()
     let bit_len_hi = orig_len >> 61
     let bit_len_lo = wrapping_mul(orig_len, 8)
@@ -53,8 +53,12 @@ pub pure fn sha512(msg Bytes) Bytes {
     var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
     padded = bytes_push(padded, 128.as(UInt8))
-    while (padded.len() % 128) != 112 {
+    var pad_steps = 0
+    while (padded.len() % 128) != 112 && pad_steps < 128
+        invariant 0 <= pad_steps && pad_steps <= 128
+    {
         padded = bytes_push(padded, 0.as(UInt8))
+        pad_steps += 1
     }
     padded = bytes_push_u64_be(padded, bit_len_hi)
     padded = bytes_push_u64_be(padded, bit_len_lo)
@@ -71,31 +75,41 @@ pub pure fn sha512(msg Bytes) Bytes {
     var w List[Int] = list_filled(80, 0)
     let total = padded.len()
     var off = 0
-    while off >= 0 && total - off >= 128 {
+    while off >= 0 && total - off >= 128
+        invariant 0 <= off && off <= total && len(w) == 80
+    {
         var t = 0
-        while t < 16 {
+        while t < 16
+            invariant 0 <= t && t <= 16 && len(w) == 80
+        {
             w[t] = cr_read_u64_be(padded, wrapping_add(off, t * 8))
             t += 1
         }
-        wrapping {
-            while t < 80 {
+        while t < 80
+            invariant 0 <= t && t <= 80 && len(w) == 80
+        {
+            wrapping {
                 let wm15 = w[t - 15]
                 let s0 = cr_rotr64(wm15, 1) ^ cr_rotr64(wm15, 8) ^ cr_shr64(wm15, 7)
                 let wm2 = w[t - 2]
                 let s1 = cr_rotr64(wm2, 19) ^ cr_rotr64(wm2, 61) ^ cr_shr64(wm2, 6)
                 w[t] = w[t - 16] + s0 + w[t - 7] + s1
-                t += 1
             }
-            var a = h0
-            var b = h1
-            var c = h2
-            var d = h3
-            var e = h4
-            var f = h5
-            var g = h6
-            var hh = h7
-            var r = 0
-            while r < 80 {
+            t += 1
+        }
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var f = h5
+        var g = h6
+        var hh = h7
+        var r = 0
+        while r < 80
+            invariant 0 <= r && r <= 80 && len(w) == 80
+        {
+            wrapping {
                 let s1 = cr_rotr64(e, 14) ^ cr_rotr64(e, 18) ^ cr_rotr64(e, 41)
                 let ch = (e & f) ^ ((~e) & g)
                 let t1 = hh + s1 + ch + SHA512_K[r] + w[r]
@@ -110,8 +124,10 @@ pub pure fn sha512(msg Bytes) Bytes {
                 c = b
                 b = a
                 a = t1 + t2
-                r += 1
             }
+            r += 1
+        }
+        wrapping {
             h0 = h0 + a
             h1 = h1 + b
             h2 = h2 + c
@@ -136,25 +152,37 @@ pub pure fn sha512(msg Bytes) Bytes {
     out
 }
 
+pub pure fn sha512(msg Bytes) Bytes {
+    _sha512_impl(msg)
+}
+
 /// Alias matching `crypto_sha256_bytes` naming for FIPS 180-4 SHA-512.
 pub pure fn crypto_sha512_bytes(msg Bytes) Bytes {
-    sha512(msg)
+    _sha512_impl(msg)
+}
+
+pure fn _crypto_sha512_hex_impl(msg Text) Text {
+    crypto_bytes_to_hex(_sha512_impl(text_to_bytes(msg)))
 }
 
 /// Lowercase hexadecimal FIPS 180-4 SHA-512 digest of UTF-8 `Text`.
 pub pure fn crypto_sha512_hex(msg Text) Text {
-    crypto_bytes_to_hex(sha512(text_to_bytes(msg)))
+    _crypto_sha512_hex_impl(msg)
 }
 
-/// RFC 5869 §2.2 HKDF-SHA256-Extract: computes 32-byte pseudorandom key `PRK = HMAC-SHA256(salt, ikm)`.
-/// When `salt` is empty, uses 32 zero bytes as specified by RFC 5869.
-pub pure fn hkdf_sha256_extract(salt Bytes, ikm Bytes) Bytes {
+pure fn _hkdf_sha256_extract_impl(salt Bytes, ikm Bytes) Bytes {
     let eff_salt = if salt.len() == 0 {
         bytes_filled(32, 0.as(UInt8))
     } else {
         salt
     }
     crypto_hmac_sha256(eff_salt, ikm)
+}
+
+/// RFC 5869 §2.2 HKDF-SHA256-Extract: computes 32-byte pseudorandom key `PRK = HMAC-SHA256(salt, ikm)`.
+/// When `salt` is empty, uses 32 zero bytes as specified by RFC 5869.
+pub pure fn hkdf_sha256_extract(salt Bytes, ikm Bytes) Bytes {
+    _hkdf_sha256_extract_impl(salt, ikm)
 }
 
 /// RFC 5869 §2.3 HKDF-SHA256-Expand: expands `prk` (at least 32 bytes) and `info` into `out_len`

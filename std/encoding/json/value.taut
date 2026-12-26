@@ -70,10 +70,21 @@ pub pure fn encode[T ToJson](val T) Text {
     val.to_json().stringify()
 }
 
-pub pure fn decode[T FromJson](src Text) Result[T, JsonError] {
+pub pure fn decode[T FromJson](src Text) Result[T, JsonError]
+    ensures match result {
+    Ok(_) => len(src) > 0
+    Err(_) => true
+}
+{
+    if len(src) == 0 {
+        return Err(JsonError { pos = 0, message = "unexpected EOF parsing JSON value" })
+    }
     match JsonValue.parse(src) {
         Err(e) => Err(e)
-        Ok(v) => T.from_json(v)
+        Ok(v) => match T.from_json(v) {
+            Ok(out) => Ok(out)
+            Err(e) => Err(e)
+        }
     }
 }
 
@@ -85,13 +96,11 @@ impl JsonValue {
     pub pure fn null() JsonValue { JNull }
 
     pub pure fn object() JsonValue {
-        let empty List[JsonEntry] = []
-        JObj(empty)
+        JsonValue.JObj([])
     }
 
     pub pure fn array() JsonValue {
-        let empty List[JsonValue] = []
-        JArr(empty)
+        JsonValue.JArr([])
     }
 
     pub pure fn parse(src Text) Result[JsonValue, JsonError]
@@ -118,10 +127,10 @@ impl JsonValue {
         Ok(val)
     }
 
-    pub pure fn get(self, key Text) Option[JsonValue] {
+    pure fn get_impl(self, key Text) Option[JsonValue] {
         match self {
             JObj(entries) => {
-                let n = entries.len()
+                let n = len(entries)
                 var i = 0
                 while i < n
                     invariant 0 <= i && i <= n
@@ -142,7 +151,11 @@ impl JsonValue {
         }
     }
 
-    pub pure fn at(self, idx types.NonNegative[Int]) Option[JsonValue] {
+    pub pure fn get(self, key Text) Option[JsonValue] {
+        self.get_impl(key)
+    }
+
+    pure fn at_impl(self, idx types.NonNegative[Int]) Option[JsonValue] {
         match self {
             JArr(items) => items.get(idx)
             JNull => None
@@ -152,6 +165,10 @@ impl JsonValue {
             JStr(_) => None
             JObj(_) => None
         }
+    }
+
+    pub pure fn at(self, idx types.NonNegative[Int]) Option[JsonValue] {
+        self.at_impl(idx)
     }
 
     pub pure fn len(self) types.NonNegative[Int] {
@@ -192,7 +209,7 @@ impl JsonValue {
         }
     }
 
-    pub pure fn as_float(self) Option[Float] {
+    pure fn as_float_impl(self) Option[Float] {
         match self {
             JFloat(f) => Some(f)
             JInt(n) => Some((n.as(Float)))
@@ -202,6 +219,10 @@ impl JsonValue {
             JArr(_) => None
             JObj(_) => None
         }
+    }
+
+    pub pure fn as_float(self) Option[Float] {
+        self.as_float_impl()
     }
 
     pub pure fn as_bool(self) Option[Bool] {
@@ -216,40 +237,59 @@ impl JsonValue {
         }
     }
 
-    pub pure fn get_str(self, key Text) Option[Text] {
+    pure fn get_str_impl(self, key Text) Option[Text] {
         match self.get(key) {
             Some(inner) => inner.as_str()
             None => None
         }
     }
 
-    pub pure fn get_int(self, key Text) Option[Int] {
+    pub pure fn get_str(self, key Text) Option[Text] {
+        self.get_str_impl(key)
+    }
+
+    pure fn get_int_impl(self, key Text) Option[Int] {
         match self.get(key) {
             Some(inner) => inner.as_int()
             None => None
         }
     }
 
-    pub pure fn get_float(self, key Text) Option[Float] {
+    pub pure fn get_int(self, key Text) Option[Int] {
+        self.get_int_impl(key)
+    }
+
+    pure fn get_float_impl(self, key Text) Option[Float] {
         match self.get(key) {
             Some(inner) => inner.as_float()
             None => None
         }
     }
 
-    pub pure fn get_bool(self, key Text) Option[Bool] {
+    pub pure fn get_float(self, key Text) Option[Float] {
+        self.get_float_impl(key)
+    }
+
+    pure fn get_bool_impl(self, key Text) Option[Bool] {
         match self.get(key) {
             Some(inner) => inner.as_bool()
             None => None
         }
     }
 
-    pub pure fn set(self, key Text, val JsonValue) JsonValue {
+    pub pure fn get_bool(self, key Text) Option[Bool] {
+        self.get_bool_impl(key)
+    }
+
+    pure fn set_impl(self, key Text, val JsonValue) JsonValue {
         match self {
             JObj(entries) => {
                 var next List[JsonEntry] = entries
+                let n = len(next)
                 var i = 0
-                while i < next.len() {
+                while i < n
+                    invariant 0 <= i && i <= n && len(next) == n
+                {
                     if next[i].key == key {
                         next[i] = JsonEntry { key, val }
                         return JObj(next)
@@ -272,14 +312,20 @@ impl JsonValue {
         }
     }
 
+    pub pure fn set(self, key Text, val JsonValue) JsonValue {
+        self.set_impl(key, val)
+    }
+
     pub pure fn put(inout self, key Text, val JsonValue) {
         match self {
             JObj(entries) => {
                 var next List[JsonEntry] = entries
                 self = JNull
-                let n = next.len()
+                let n = len(next)
                 var i = 0
-                while i < n {
+                while i < n
+                    invariant 0 <= i && i <= n && len(next) == n
+                {
                     if next[i].key == key {
                         next[i] = JsonEntry { key, val }
                         self = JObj(next)
@@ -303,7 +349,7 @@ impl JsonValue {
         }
     }
 
-    pub pure fn push(self, item JsonValue) JsonValue {
+    pure fn push_impl(self, item JsonValue) JsonValue {
         match self {
             JArr(items) => {
                 var next List[JsonValue] = items
@@ -321,6 +367,10 @@ impl JsonValue {
             JStr(_) => self
             JObj(_) => self
         }
+    }
+
+    pub pure fn push(self, item JsonValue) JsonValue {
+        self.push_impl(item)
     }
 
     pub pure fn append(inout self, item JsonValue) {
@@ -364,11 +414,13 @@ impl JsonSchema for JsonValue {
 }
 
 impl ToJson for Int {
-    pub pure fn to_json(self) JsonValue { JInt(self) }
+    pub pure fn to_json(self) JsonValue { JsonValue.JInt(self) }
 }
 
 impl FromJson for Int {
-    pub pure fn from_json(v JsonValue) Result[Int, JsonError] {
+    pub pure fn from_json(v JsonValue) Result[Int, JsonError]
+        ensures match result { Ok(_) => true, Err(e) => e.pos == 0 }
+    {
         match v.as_int() {
             Some(n) => Ok(n)
             None => Err(JsonError { pos = 0, message = "expected integer" })
@@ -378,16 +430,18 @@ impl FromJson for Int {
 
 impl JsonSchema for Int {
     pub pure fn json_schema() JsonValue {
-        JsonValue.object().set("type", JStr("integer"))
+        JsonValue.JObj([JsonEntry { key = "type", val = JsonValue.JStr("integer") }])
     }
 }
 
 impl ToJson for Float {
-    pub pure fn to_json(self) JsonValue { JFloat(self) }
+    pub pure fn to_json(self) JsonValue { JsonValue.JFloat(self) }
 }
 
 impl FromJson for Float {
-    pub pure fn from_json(v JsonValue) Result[Float, JsonError] {
+    pub pure fn from_json(v JsonValue) Result[Float, JsonError]
+        ensures match result { Ok(_) => true, Err(e) => e.pos == 0 }
+    {
         match v.as_float() {
             Some(x) => Ok(x)
             None => Err(JsonError { pos = 0, message = "expected number" })
@@ -397,16 +451,18 @@ impl FromJson for Float {
 
 impl JsonSchema for Float {
     pub pure fn json_schema() JsonValue {
-        JsonValue.object().set("type", JStr("number"))
+        JsonValue.JObj([JsonEntry { key = "type", val = JsonValue.JStr("number") }])
     }
 }
 
 impl ToJson for Bool {
-    pub pure fn to_json(self) JsonValue { JBool(self) }
+    pub pure fn to_json(self) JsonValue { JsonValue.JBool(self) }
 }
 
 impl FromJson for Bool {
-    pub pure fn from_json(v JsonValue) Result[Bool, JsonError] {
+    pub pure fn from_json(v JsonValue) Result[Bool, JsonError]
+        ensures match result { Ok(_) => true, Err(e) => e.pos == 0 }
+    {
         match v.as_bool() {
             Some(b) => Ok(b)
             None => Err(JsonError { pos = 0, message = "expected boolean" })
@@ -416,16 +472,18 @@ impl FromJson for Bool {
 
 impl JsonSchema for Bool {
     pub pure fn json_schema() JsonValue {
-        JsonValue.object().set("type", JStr("boolean"))
+        JsonValue.JObj([JsonEntry { key = "type", val = JsonValue.JStr("boolean") }])
     }
 }
 
 impl ToJson for Text {
-    pub pure fn to_json(self) JsonValue { JStr(self) }
+    pub pure fn to_json(self) JsonValue { JsonValue.JStr(self) }
 }
 
 impl FromJson for Text {
-    pub pure fn from_json(v JsonValue) Result[Text, JsonError] {
+    pub pure fn from_json(v JsonValue) Result[Text, JsonError]
+        ensures match result { Ok(_) => true, Err(e) => e.pos == 0 }
+    {
         match v.as_str() {
             Some(s) => Ok(s)
             None => Err(JsonError { pos = 0, message = "expected string" })
@@ -435,7 +493,7 @@ impl FromJson for Text {
 
 impl JsonSchema for Text {
     pub pure fn json_schema() JsonValue {
-        JsonValue.object().set("type", JStr("string"))
+        JsonValue.JObj([JsonEntry { key = "type", val = JsonValue.JStr("string") }])
     }
 }
 
@@ -462,22 +520,24 @@ impl[T FromJson] FromJson for Option[T] {
 
 impl[T JsonSchema] JsonSchema for Option[T] {
     pub pure fn json_schema() JsonValue {
-        let null_sch = JsonValue.object().set("type", JStr("null"))
-        let any_of = JsonValue.array().push(T.json_schema()).push(null_sch)
-        JsonValue.object().set("anyOf", any_of)
+        let null_sch = JsonValue.JObj([JsonEntry { key = "type", val = JsonValue.JStr("null") }])
+        let any_of = JsonValue.JArr([T.json_schema(), null_sch])
+        JsonValue.JObj([JsonEntry { key = "anyOf", val = any_of }])
     }
 }
 
 impl[T ToJson] ToJson for List[T] {
     pub pure fn to_json(self) JsonValue {
-        var out = JsonValue.array()
+        var out List[JsonValue] = []
         var i = 0
         let n = len(self)
-        while i < n {
-            out = out.push(self[i].to_json())
+        while i < n
+            invariant 0 <= i && i <= n && len(out) == i
+        {
+            out.push(self[i].to_json())
             i += 1
         }
-        out
+        JsonValue.JArr(out)
     }
 }
 
@@ -506,7 +566,10 @@ impl[T FromJson] FromJson for List[T] {
 
 impl[T JsonSchema] JsonSchema for List[T] {
     pub pure fn json_schema() JsonValue {
-        JsonValue.object().set("type", JStr("array")).set("items", T.json_schema())
+        JsonValue.JObj([
+                JsonEntry { key = "type", val = JsonValue.JStr("array") },
+                JsonEntry { key = "items", val = T.json_schema() }
+        ])
     }
 }
 

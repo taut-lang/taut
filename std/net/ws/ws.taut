@@ -38,8 +38,7 @@ pub pure fn ws_upgrade_response(client_key Text) Text {
     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " ++ accept ++ "\r\n\r\n"
 }
 
-/// Encodes an RFC 6455 WebSocket frame. Pass `masked = true` for client->server frames.
-pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
+pure fn _ws_encode_frame_impl(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
     let pbytes = text_to_bytes(payload)
     let plen = pbytes.len()
     let init_cap = if plen > 9223372036854775807 - 16 { plen } else { plen + 16 }
@@ -83,6 +82,11 @@ pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int)
         i += 1
     }
     out
+}
+
+/// Encodes an RFC 6455 WebSocket frame. Pass `masked = true` for client->server frames.
+pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
+    _ws_encode_frame_impl(opcode, payload, masked, mask_key)
 }
 
 /// Decodes an RFC 6455 WebSocket frame from `buf` starting at byte offset `start`.

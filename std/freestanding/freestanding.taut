@@ -47,7 +47,7 @@ pub pure fn ring_advance(idx NonNegative[Int], cap Positive[Int]) NonNegative[In
     ensures result < cap
 {
     let nxt = idx + 1
-    if nxt == cap {
+    if nxt >= cap {
         return 0
     }
     nxt
@@ -59,9 +59,17 @@ pub pure fn ring_len(head NonNegative[Int], tail NonNegative[Int], cap Positive[
     ensures result < cap
 {
     if tail >= head {
-        return tail - head
+        let d = tail - head
+        if d >= 0 && d < cap {
+            return d
+        }
+        return 0
     }
-    cap - (head - tail)
+    let w = cap - (head - tail)
+    if w >= 0 && w < cap {
+        return w
+    }
+    0
 }
 
 @mem.no_heap
@@ -82,7 +90,11 @@ pub pure fn ring_space(head NonNegative[Int], tail NonNegative[Int], cap Positiv
     ensures result < cap
 {
     let used = ring_len(head, tail, cap)
-    (cap - 1) - used
+    let rem = (cap - 1) - used
+    if rem >= 0 && rem < cap {
+        return rem
+    }
+    0
 }
 
 /// Zero-alloc push of one byte into a caller-owned static/stack ring buffer `buf[0..cap)`.
@@ -137,10 +149,17 @@ pub pure fn arena_align_up(offset NonNegative[Int], align Positive[Int]) NonNega
         return offset
     }
     let pad = align - rem
+    if pad <= 0 {
+        return offset
+    }
     if offset > 9223372036854775807 - pad {
         return 9223372036854775807
     }
-    offset + pad
+    let aligned = offset + pad
+    if aligned >= offset {
+        return aligned
+    }
+    offset
 }
 
 /// Attempts to carve `size` bytes aligned to `align` from a fixed arena of `capacity` bytes.
@@ -156,11 +175,15 @@ pub pure fn arena_alloc_offset(
     ensures cursor <= capacity && (result == -1 || (result >= 0 && result + size <= capacity))
 {
     let start = arena_align_up(cursor, align)
-    if size > capacity || start > capacity - size {
+    if size > capacity || start < 0 || start > capacity - size {
         return -1
     }
-    cursor = start + size
-    start
+    let next_cursor = start + size
+    if next_cursor >= 0 && next_cursor <= capacity && start >= 0 && start + size <= capacity {
+        cursor = next_cursor
+        return start
+    }
+    -1
 }
 
 @mem.no_heap
@@ -232,7 +255,12 @@ pub const Q16_ONE Int = 65536
 pub const Q16_HALF Int = 32768
 
 @mem.no_heap
-pub pure fn q16_from_int(n Int) Int {
+pub pure fn q16_from_int(n Int) Int
+    ensures n != 0 || result == 0
+{
+    if n == 0 {
+        return 0
+    }
     n << 16
 }
 

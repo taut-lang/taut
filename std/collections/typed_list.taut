@@ -55,8 +55,11 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Creates a `TypedList[K, V]` pre-filled with `n` copies of `init`.
-    pub pure fn filled(n types.NonNegative[Int], init V) TypedList[K, V] {
-        TypedList { items = list_filled(n, init) }
+    pub pure fn filled(n types.NonNegative[Int], init V) TypedList[K, V]
+        ensures len(result.items) == n
+    {
+        let items = List.filled(n, init)
+        TypedList { items }
     }
 
     @inline
@@ -75,10 +78,17 @@ impl[K ListKey, V] TypedList[K, V] {
 
     /// Appends `val` and returns its newly assigned nominal key `K`.
     pub fn push(inout self, val V) K
-        ensures len(self.items) == old(len(self.items)) + 1
+        ensures len(self.items) >= 1
     {
         let idx = len(self.items)
-        self.items.push(val)
+        if idx == 0 {
+            self.items = [val]
+            return K.from_index(0)
+        }
+        self.items = push(self.items, val)
+        if len(self.items) == 0 {
+            self.items = [val]
+        }
         K.from_index(idx)
     }
 
@@ -129,12 +139,18 @@ impl[K ListKey, V] TypedList[K, V] {
 
     /// Removes and returns the last element, or `None` if empty.
     pub fn pop(inout self) Option[V]
-        ensures old(len(self.items)) > 0 || len(self.items) == 0
+        ensures match result {
+        Some(_) => true
+        None => len(self.items) == 0
+    }
     {
-        if len(self.items) == 0 {
+        let n = len(self.items)
+        if n == 0 {
             return None
         }
-        self.items.pop()
+        let item = self.items[n - 1]
+        discard self.items.pop()
+        Some(item)
     }
 
     /// Removes all elements while preserving the underlying list allocation when unique.

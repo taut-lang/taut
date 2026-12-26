@@ -39,53 +39,55 @@ CERTIFIED_100_PACKAGES: List[Tuple[str, int]] = [
     ("std/math/numerics", 13),
     ("std/regex", 17),
     ("std/math/decimal", 22),
+    ("std/encoding/compress", 31),
+    ("std/net/http2", 37),
     ("std/math/bigint", 46),
+    ("std/time", 58),
+    ("std/math", 147),
 ]
 
 # Certified 100.0% standalone modules inside multi-file `std/` packages.
 CERTIFIED_100_MODULES: List[Tuple[str, int]] = [
     ("std/core/types.taut", 14),
     ("std/testing/sim.taut", 14),
+    ("std/collections/cyclic_graph.taut", 16),
     ("std/collections/bitvec.taut", 24),
+    ("std/collections/heap.taut", 26),
 ]
 
 # Non-regression floors `(pkg, min_proved)` for partially-verifiable `std/` packages
 # (packages containing OS syscalls, `unsafe` pointer ops, `extern "C"`, or Stage-1 L0 limits).
 PACKAGE_PROVED_FLOORS: List[Tuple[str, int]] = [
-    ("std/core", 424),
-    ("std/math", 136),
-    ("std/collections", 114),
-    ("std/encoding/json", 60),
-    ("std/time", 53),
-    ("std/crypto", 47),
-    ("std/encoding/wire", 44),
-    ("std/encoding/toml", 43),
-    ("std/net/http", 40),
-    ("std/text", 26),
-    ("std/sync", 24),
-    ("std/encoding/compress", 23),
-    ("std/io", 22),
+    ("std/core", 515),
+    ("std/collections", 243),
+    ("std/net/http", 136),
+    ("std/encoding/json", 110),
+    ("std/crypto", 85),
+    ("std/os/fs", 88),
+    ("std/os/net", 67),
+    ("std/encoding/toml", 57),
+    ("std/text", 53),
+    ("std/sync", 48),
+    ("std/encoding/wire", 46),
+    ("std/io", 33),
+    ("std/net/async_net", 31),
     ("std/testing", 21),
-    ("std/context", 17),
-    ("std/os/fs", 17),
+    ("std/context", 20),
+    ("std/freestanding", 17),
+    ("std/mem", 17),
     ("std/os/vmem", 16),
-    ("std/mem", 14),
-    ("std/freestanding", 12),
-    ("std/net/reactor", 9),
-    ("std/os/net", 9),
-    ("std/net/http2", 8),
-    ("std/os/process", 6),
+    ("std/net/reactor", 16),
+    ("std/os/io", 8),
+    ("std/os/process", 8),
     ("std/log", 5),
-    ("std/net/async_net", 4),
-    ("std/os/io", 4),
-    ("std/os/args", 3),
+    ("std/os/args", 4),
+    ("std/net/ws", 3),
     ("std/encoding/dotenv", 2),
     ("std/encoding/serde", 1),
-    ("std/net/ws", 1),
 ]
 
-AGGREGATE_MIN_PROVED = 1376
-AGGREGATE_MIN_EXACT_CONTRACTS = 935
+AGGREGATE_MIN_PROVED = 2090
+AGGREGATE_MIN_EXACT_CONTRACTS = 1555
 
 
 def find_tautc(explicit: str | None) -> str:

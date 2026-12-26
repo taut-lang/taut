@@ -8,6 +8,9 @@ pub pure fn sqrt_nonnegative_float(x Float) Float
     ensures !(x >= 0.0 && x <= 0.0) || result >= 0.0
     ensures !(x >= 0.0 && x <= 0.0) || result <= 0.0
 {
+    if x >= 0.0 && x <= 0.0 {
+        return 0.0
+    }
     if x <= 0.0 {
         return 0.0
     }

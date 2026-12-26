@@ -199,9 +199,12 @@ pure fn gcm_gf128_mul(x_hi Int, x_lo Int, y_hi Int, y_lo Int) (Int, Int) {
 }
 
 pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes) (Int, Int) {
+    let n = len(data)
+    if n == 0 {
+        return (y_hi_in, y_lo_in)
+    }
     var y_hi = y_hi_in
     var y_lo = y_lo_in
-    let n = data.len()
     var off = 0
     while off < n
         invariant 0 <= off && off <= n

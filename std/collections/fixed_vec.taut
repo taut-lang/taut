@@ -47,11 +47,22 @@ impl[T] FixedVec[T] {
     }
 
     /// Fallibly creates a capacity-bounded vector, validating `0 <= cap <= 1073741824`.
-    pub pure fn try_with_capacity(cap Int) Result[FixedVec[T], mem.AllocErr] {
+    pub pure fn try_with_capacity(cap Int) Result[FixedVec[T], mem.AllocErr]
+        ensures match result {
+        Ok(v) => v.count == 0 && v.max_cap == cap
+        Err(_) => cap < 0 || cap > 1073741824
+    }
+    {
         if cap < 0 || cap > 1073741824 {
             return Err(mem.AllocErr.InvalidLayout)
         }
-        Ok(FixedVec[T].with_capacity(cap))
+        let empty List[T] = []
+        Ok(FixedVec {
+                buf = empty,
+                count = 0,
+                max_cap = cap,
+                reserved = cap == 0
+        })
     }
 
     @inline
@@ -104,8 +115,13 @@ impl[T] FixedVec[T] {
     }
 
     @mem.no_cow
-    pub pure fn get_opt(self, i Int) Option[T] {
-        if i < 0 || i >= self.count {
+    pub pure fn get_opt(self, i Int) Option[T]
+        ensures match result {
+        Some(_) => i >= 0 && i < self.count
+        None => true
+    }
+    {
+        if i < 0 || i >= self.count || i >= len(self.buf) {
             return None
         }
         Some(self.buf[i])
@@ -113,7 +129,13 @@ impl[T] FixedVec[T] {
 
     /// Appends `v` if `len < cap`, pre-allocating exact capacity `cap` once on first push.
     /// NEVER grows past `cap`: returns `Err(mem.AllocErr.CapacityExceeded)` when full.
-    pub fn try_push(inout self, v T) Result[Unit, mem.AllocErr] {
+    pub fn try_push(inout self, v T) Result[Unit, mem.AllocErr]
+        ensures self.max_cap == old(self.max_cap)
+        ensures match result {
+        Ok(_) => self.count == old(self.count) + 1
+        Err(_) => self.count == old(self.count)
+    }
+    {
         if self.count >= self.max_cap {
             return Err(mem.AllocErr.CapacityExceeded)
         }
@@ -132,7 +154,10 @@ impl[T] FixedVec[T] {
     }
 
     /// Removes and returns the last element, retaining pre-allocated capacity.
-    pub fn pop(inout self) Option[T] {
+    pub fn pop(inout self) Option[T]
+        ensures self.max_cap == old(self.max_cap)
+        ensures self.count <= old(self.count)
+    {
         if self.count <= 0 {
             return None
         }

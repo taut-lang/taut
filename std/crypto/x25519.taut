@@ -60,7 +60,8 @@ pub fn random_bytes(n Int) Result[Bytes, CryptoError]
 pure fn fe_zero() List[Int]
     ensures len(result) == 16
 {
-    list_filled(16, 0)
+    let out = list_filled(16, 0)
+    out
 }
 
 pure fn fe_one() List[Int]
@@ -106,7 +107,7 @@ pure fn fe_add(a List[Int], b List[Int]) List[Int]
     ensures len(result) == 16
 {
     if len(a) != 16 || len(b) != 16 {
-        return list_filled(16, 0)
+        return fe_zero()
     }
     var o = list_filled(16, 0)
     var i = 0
@@ -123,7 +124,7 @@ pure fn fe_sub(a List[Int], b List[Int]) List[Int]
     ensures len(result) == 16
 {
     if len(a) != 16 || len(b) != 16 {
-        return list_filled(16, 0)
+        return fe_zero()
     }
     var o = list_filled(16, 0)
     var i = 0
@@ -140,7 +141,7 @@ pure fn fe_mul(a List[Int], b List[Int]) List[Int]
     ensures len(result) == 16
 {
     if len(a) != 16 || len(b) != 16 {
-        return list_filled(16, 0)
+        return fe_zero()
     }
     var t = list_filled(31, 0)
     var i = 0
@@ -187,7 +188,7 @@ pure fn fe_inv(z List[Int]) List[Int]
     ensures len(result) == 16
 {
     if len(z) != 16 {
-        return list_filled(16, 0)
+        return fe_zero()
     }
     var c = z
     var a = 253

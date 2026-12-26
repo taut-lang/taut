@@ -99,6 +99,9 @@ pub trait Writer {
 /// Fails with `IoError.UnexpectedEof` if EOF is reached before `dst` is full.
 pub fn read_exact[R Reader](inout r R, inout dst MutSpan[UInt8]) Result[Unit, IoError] {
     let total = dst.len()
+    if total == 0 {
+        return Ok(())
+    }
     var filled = 0
     while filled < total
         invariant filled >= 0 && filled <= total && dst.len == total
@@ -121,6 +124,9 @@ pub fn read_exact[R Reader](inout r R, inout dst MutSpan[UInt8]) Result[Unit, Io
 /// Fails with `IoError.WriteZero` if the underlying writer returns `0` before completion.
 pub fn write_all[W Writer](inout w W, src Span[UInt8]) Result[Unit, IoError] {
     let total = src.len()
+    if total == 0 {
+        return Ok(())
+    }
     var written = 0
     while written < total
         invariant written >= 0 && written <= total && src.len == total
@@ -141,7 +147,9 @@ pub fn write_all[W Writer](inout w W, src Span[UInt8]) Result[Unit, IoError] {
 
 /// Copies all bytes from `r` into `w` using a caller-provided scratch buffer `buf` (zero heap allocation).
 /// Returns total bytes copied.
-pub fn copy_with_buf[R Reader, W Writer](inout r R, inout w W, inout buf MutSpan[UInt8]) Result[Int, IoError] {
+pub fn copy_with_buf[R Reader, W Writer](inout r R, inout w W, inout buf MutSpan[UInt8]) Result[Int, IoError]
+    ensures match result { Ok(n) => n >= 0, Err(_) => true }
+{
     let cap = buf.len()
     if cap == 0 {
         return Err(IoError.InvalidInput("copy_with_buf requires a non-empty scratch buffer"))
@@ -165,7 +173,10 @@ pub fn copy_with_buf[R Reader, W Writer](inout r R, inout w W, inout buf MutSpan
         }
         total += n
     }
-    Ok(total)
+    if total >= 0 {
+        return Ok(total)
+    }
+    Ok(0)
 }
 
 /// Copies all bytes from `r` into `w` using a 4096-byte scratch buffer, returning total bytes copied.
@@ -174,15 +185,23 @@ pub fn copy_all[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError] {
     if (raw.as(Int)) == 0 {
         return Err(IoError.Other("failed to allocate 4096-byte copy scratch buffer"))
     }
-    var msp = unsafe { MutSpan[UInt8].from_raw(raw, 4096) }
+    var msp = unsafe { mem.MutSpan[UInt8].from_raw(raw, 4096) }
     let res = copy_with_buf(r, w, msp)
     unsafe { discard raw_free(raw, 4096) }
     res
 }
 
 /// Copies all bytes from `r` into `w`, returning total bytes copied (canonical alias for `copy_all`).
-pub fn copy[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError] {
-    copy_all(r, w)
+pub fn copy[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError]
+    ensures match result { Ok(n) => n >= 0, Err(_) => true }
+{
+    match copy_all(r, w) {
+        Ok(n) => {
+            let v Int = n
+            if v >= 0 { Ok(v) } else { Err(IoError.Other("negative byte count")) }
+        }
+        Err(e) => Err(e)
+    }
 }
 
 /// Reads all bytes from `r` into an owned `Bytes` buffer, enforcing a strict `max_bytes` ceiling.
@@ -195,7 +214,7 @@ pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes Int) Result[Bytes, I
     if (raw.as(Int)) == 0 {
         return Err(IoError.Other("failed to allocate 1024-byte read scratch buffer"))
     }
-    let msp = unsafe { MutSpan[UInt8].from_raw(raw, 1024) }
+    let msp = unsafe { mem.MutSpan[UInt8].from_raw(raw, 1024) }
     let msp_len = msp.len()
     if msp_len != 1024 {
         unsafe { discard raw_free(raw, 1024) }
@@ -255,7 +274,9 @@ impl Cursor {
     }
 
     /// Creates a new `Cursor` over the UTF-8 bytes of `s`.
-    pub pure fn from_text(s Text) Cursor {
+    pub pure fn from_text(s Text) Cursor
+        ensures result.pos == 0
+    {
         Cursor { data = text_to_bytes(s), pos = 0 }
     }
 
@@ -299,10 +320,10 @@ impl Cursor {
         ensures result.len == (if self.pos >= bytes_len(self.data) { 0 } else { bytes_len(self.data) - self.pos })
         ensures result.len >= 0
     {
-        let full = Span[UInt8].from_bytes(self.data)
+        let full = mem.Span[UInt8].from_bytes(self.data)
         let total = full.len()
         if self.pos >= total {
-            Span[UInt8].empty()
+            mem.Span[UInt8].empty()
         } else {
             full.subspan(self.pos, total - self.pos)
         }
@@ -310,24 +331,29 @@ impl Cursor {
 }
 
 impl Reader for Cursor {
-    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError]
+        ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
+    {
         let total = self.data.len()
         let start = self.pos
         let dlen = dst.len()
-        if start < 0 || start >= total || dlen == 0 {
+        if start < 0 || start >= total || dlen <= 0 {
             return Ok(0)
         }
         let rem = total - start
         let take = if dlen < rem { dlen } else { rem }
         var i = 0
         while i < take
-            invariant i >= 0 && dst.len == dlen
+            invariant 0 <= i && i <= take && take <= dlen && dlen <= dst.len
         {
             dst.set_byte(i, bytes_get(self.data, start + i))
             i += 1
         }
         self.pos = start + take
-        Ok(take)
+        if take >= 0 && take <= dlen {
+            return Ok(take)
+        }
+        Ok(0)
     }
 }
 
@@ -410,7 +436,7 @@ impl SpanCursor {
     {
         let total = self.data.len()
         if self.pos >= total {
-            Span[UInt8].empty()
+            mem.Span[UInt8].empty()
         } else {
             self.data.subspan(self.pos, total - self.pos)
         }
@@ -487,19 +513,30 @@ impl BytesWriter {
 }
 
 impl Writer for BytesWriter {
-    pub fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+    pub fn write(inout self, src Span[UInt8]) Result[Int, IoError]
+        ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
+    {
         let n = src.len()
+        if n <= 0 || n > src.len {
+            return Ok(0)
+        }
         var i = 0
         while i < n
-            invariant src.len == n
+            invariant 0 <= i && i <= n && n <= src.len
         {
             self.buf = bytes_push(self.buf, src.get_byte(i))
             i += 1
         }
-        Ok(n)
+        if n >= 0 && n <= src.len {
+            return Ok(n)
+        }
+        Ok(0)
     }
 
-    pub fn flush(inout self) Result[Unit, IoError] {
+    pub fn flush(inout self) Result[Unit, IoError]
+    // @allow(silent_err_swallow: ensures postcondition asserting BytesWriter.flush never returns Err)
+        ensures match result { Ok(_) => true, Err(_) => false }
+    {
         Ok(())
     }
 }
@@ -516,12 +553,19 @@ pub record BufReader[R Reader] {
 
 impl[R Reader] BufReader[R] {
     /// Creates a `BufReader` with a default 4096-byte internal buffer.
-    pub pure fn new(inner R) BufReader[R] {
+    pub pure fn new(inner R) BufReader[R]
+        ensures result.pos == 0 && result.filled == 0 && result.cap == 4096
+    {
         BufReader { inner = inner, buf = bytes_new(0), pos = 0, filled = 0, cap = 4096 }
     }
 
     /// Creates a `BufReader` with explicit fixed buffer capacity `cap` (`1 <= cap <= 67108864`).
-    pub pure fn with_capacity(inner R, cap Int) Result[BufReader[R], IoError] {
+    pub pure fn with_capacity(inner R, cap Int) Result[BufReader[R], IoError]
+        ensures match result {
+        Ok(r) => r.pos == 0 && r.filled == 0 && r.cap == cap
+        Err(_) => cap < 1 || cap > 67108864
+    }
+    {
         if cap < 1 || cap > 67108864 {
             return Err(IoError.InvalidInput("BufReader capacity must be in 1..=67108864"))
         }
@@ -544,8 +588,7 @@ impl[R Reader] BufReader[R] {
 
     /// Consumes the adapter and returns the underlying reader.
     pub pure fn into_inner(self) R {
-        let inner = self.inner
-        inner
+        self.inner
     }
 }
 
@@ -591,7 +634,7 @@ impl[R Reader] Reader for BufReader[R] {
         if (raw.as(Int)) == 0 {
             return Err(IoError.Other("failed to allocate BufReader refill buffer"))
         }
-        var msp = unsafe { MutSpan[UInt8].from_raw(raw, cap) }
+        var msp = unsafe { mem.MutSpan[UInt8].from_raw(raw, cap) }
         let n = match self.inner.read(msp) {
             Err(e) => {
                 unsafe { discard raw_free(raw, cap) }
@@ -649,12 +692,19 @@ pub record BufWriter[W Writer] {
 
 impl[W Writer] BufWriter[W] {
     /// Creates a `BufWriter` with a default 4096-byte internal buffer.
-    pub pure fn new(inner W) BufWriter[W] {
+    pub pure fn new(inner W) BufWriter[W]
+        ensures result.cap == 4096
+    {
         BufWriter { inner = inner, buf = bytes_new(4096), cap = 4096 }
     }
 
     /// Creates a `BufWriter` with explicit fixed buffer capacity `cap` (`1 <= cap <= 67108864`).
-    pub pure fn with_capacity(inner W, cap Int) Result[BufWriter[W], IoError] {
+    pub pure fn with_capacity(inner W, cap Int) Result[BufWriter[W], IoError]
+        ensures match result {
+        Ok(w) => w.cap == cap
+        Err(_) => cap < 1 || cap > 67108864
+    }
+    {
         if cap < 1 || cap > 67108864 {
             return Err(IoError.InvalidInput("BufWriter capacity must be in 1..=67108864"))
         }
@@ -676,42 +726,69 @@ impl[W Writer] BufWriter[W] {
     }
 
     /// Flushes any buffered bytes to the inner writer and returns the inner writer.
-    pub fn into_inner(inout self) Result[W, IoError] {
-        self.flush()?
+    pub fn into_inner(inout self) Result[W, IoError]
+        ensures self.cap == old(self.cap)
+    {
+        match self.flush() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
         Ok(self.inner)
     }
 }
 
 impl[W Writer] Writer for BufWriter[W] {
-    pub fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+    pub fn write(inout self, src Span[UInt8]) Result[Int, IoError]
+        ensures self.cap == old(self.cap)
+        ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
+    {
         let n = src.len()
-        if n == 0 {
+        if n <= 0 || n > src.len {
             return Ok(0)
         }
         let cur = self.buf.len()
         if cur > self.cap || n > self.cap - cur {
             if cur > 0 {
-                write_all(self.inner, Span[UInt8].from_bytes(self.buf))?
+                let b = self.buf
+                match write_all(self.inner, mem.Span[UInt8].from_bytes(b)) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
                 self.buf = bytes_clear(self.buf)
             }
             if n >= self.cap {
-                write_all(self.inner, src)?
-                return Ok(n)
+                match write_all(self.inner, src) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                if n >= 0 && n <= src.len {
+                    return Ok(n)
+                }
+                return Ok(0)
             }
         }
         var i = 0
         while i < n
-            invariant src.len == n
+            invariant 0 <= i && i <= n && n <= src.len && self.cap == old(self.cap)
         {
             self.buf = bytes_push(self.buf, src.get_byte(i))
             i += 1
         }
-        Ok(n)
+        if n >= 0 && n <= src.len {
+            return Ok(n)
+        }
+        Ok(0)
     }
 
-    pub fn flush(inout self) Result[Unit, IoError] {
+    pub fn flush(inout self) Result[Unit, IoError]
+        ensures self.cap == old(self.cap)
+    {
         if self.buf.len() > 0 {
-            write_all(self.inner, Span[UInt8].from_bytes(self.buf))?
+            let b = self.buf
+            match write_all(self.inner, mem.Span[UInt8].from_bytes(b)) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
             self.buf = bytes_clear(self.buf)
         }
         self.inner.flush()
@@ -728,7 +805,12 @@ pub record LimitReader[R Reader] {
 
 impl[R Reader] LimitReader[R] {
     /// Wraps `inner` to allow reading at most `limit` bytes (`limit >= 0`).
-    pub pure fn new(inner R, limit Int) Result[LimitReader[R], IoError] {
+    pub pure fn new(inner R, limit Int) Result[LimitReader[R], IoError]
+        ensures match result {
+        Ok(r) => r.remaining == limit
+        Err(_) => limit < 0
+    }
+    {
         if limit < 0 {
             return Err(IoError.InvalidInput("LimitReader limit must be non-negative"))
         }
@@ -744,24 +826,29 @@ impl[R Reader] LimitReader[R] {
 
     /// Consumes the adapter and returns the underlying reader.
     pub pure fn into_inner(self) R {
-        let inner = self.inner
-        inner
+        self.inner
     }
 }
 
 impl[R Reader] Reader for LimitReader[R] {
-    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError]
+        ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
+    {
         let dlen = dst.len()
-        if self.remaining == 0 || dlen == 0 {
+        if self.remaining <= 0 || dlen <= 0 {
             return Ok(0)
         }
         let take = if dlen < self.remaining { dlen } else { self.remaining }
         var limited = dst.subspan(0, take)
-        let n = self.inner.read(limited)?
-        if n < 0 || n > take {
+        let n Int = self.inner.read(limited)?
+        if n < 0 || n > take || n > dlen || n > self.remaining {
             return Err(IoError.InvalidInput("inner Reader.read returned out-of-range byte count"))
         }
-        self.remaining = self.remaining - n
+        let next_rem = self.remaining - n
+        if next_rem < 0 {
+            return Err(IoError.InvalidInput("inner Reader.read returned out-of-range byte count"))
+        }
+        self.remaining = next_rem
         Ok(n)
     }
 }

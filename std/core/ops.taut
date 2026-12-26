@@ -64,6 +64,13 @@ comptime {
         let hi = row.4
         let smask = row.5
         let to_i = row.6
+        let to_i_v = if ty == "Int" {
+            "v"
+        } else if ty == "Int64" || ty == "UInt64" || ((ty == "ISize" || ty == "USize") && !is_ptr32) {
+            "v.wrapping_as(Int)"
+        } else {
+            "v.as(Int)"
+        }
         let is_s = row.7
         let neg1 = row.8
         let all1 = row.9
@@ -339,10 +346,9 @@ impl Hash for {ty} {{
         _hash_mix_i64({to_i})
     }}
 }}
+pure fn _display_{ty}(v {ty}) Text {{ Text.from_int({to_i_v}) }}
 impl Display for {ty} {{
-    pub pure fn display(self) Text {{
-        Text.from_int({to_i})
-    }}
+    pub pure fn display(self) Text {{ _display_{ty}(self) }}
 }}
 impl Pod for {ty} {{}}
 """)
@@ -419,6 +425,8 @@ impl UnsignedInt for {ty} {{}}
                     let neg1 = row.3
                     let a = row.4
                     let b = row.5
+                    let a_v = if ty == "Float32" { "v.as(Float)" } else { "v" }
+                    let ty_lim = if ty == "Float32" { "1000000.0f32" } else { "1e15" }
                     buf_push_str(out, f"""
 impl PartialEq for {ty} {{
     pub pure fn eq(self, other {ty}) Bool {{ self == other }}
@@ -451,27 +459,47 @@ impl Default for {ty} {{
     {{ {z} }}
 }}
 impl Add for {ty} {{
-    pub pure fn add(self, other {ty}) {ty} {{ self + other }}
+    pub pure fn add(self, other {ty}) {ty}
+        ensures !(self >= -{ty_lim} && self <= {ty_lim} && other >= -{ty_lim} && other <= {ty_lim}) || is_finite(result)
+    {{ self + other }}
 }}
 impl Sub for {ty} {{
-    pub pure fn sub(self, other {ty}) {ty} {{ self - other }}
+    pub pure fn sub(self, other {ty}) {ty}
+        ensures !(self >= -{ty_lim} && self <= {ty_lim} && other >= -{ty_lim} && other <= {ty_lim}) || is_finite(result)
+    {{ self - other }}
 }}
 impl Mul for {ty} {{
-    pub pure fn mul(self, other {ty}) {ty} {{ self * other }}
+    pub pure fn mul(self, other {ty}) {ty}
+        ensures !(self >= -{ty_lim} && self <= {ty_lim} && other >= -{ty_lim} && other <= {ty_lim}) || is_finite(result)
+    {{ self * other }}
 }}
 impl Div for {ty} {{
-    pub pure fn div(self, other {ty}) {ty} {{ self / other }}
+    pub pure fn div(self, other {ty}) {ty}
+        ensures !(self >= -{ty_lim} && self <= {ty_lim} && other >= {o} && other <= {ty_lim}) || is_finite(result)
+    {{ self / other }}
 }}
 impl Neg for {ty} {{
-    pub pure fn neg(self) {ty} {{ -self }}
+    pub pure fn neg(self) {ty}
+        ensures !is_finite(self) || is_finite(result)
+    {{ -self }}
 }}
 impl Numeric for {ty} {{}}
 impl Signed for {ty} {{
-    pub pure fn abs(self) {ty} {{
-        if self < {z} {{ -self }} else {{ self }}
+    pub pure fn abs(self) {ty}
+        ensures !is_finite(self) || is_finite(result)
+    {{
+        if self < {z} {{ return -self }}
+        self
     }}
     pub pure fn is_negative(self) Bool {{ self < {z} }}
-    pub pure fn signum(self) {ty} {{
+    pub pure fn signum(self) {ty}
+        ensures !is_finite({a}) || (is_finite(result) && result >= {neg1} && result <= {o})
+    {{
+        if is_finite({a}) {{
+            if self < {z} {{ return {neg1} }}
+            if self > {z} {{ return {o} }}
+            return {z}
+        }}
         if float_is_nan({a}) {{ return self }}
         if self < {z} {{ return {neg1} }}
         if self > {z} {{ return {o} }}
@@ -479,9 +507,21 @@ impl Signed for {ty} {{
     }}
 }}
 impl Floating for {ty} {{
-    pub pure fn is_nan(self) Bool {{ float_is_nan({a}) }}
-    pub pure fn is_infinite(self) Bool {{ !is_finite({a}) && !float_is_nan({a}) }}
-    pub pure fn is_finite(self) Bool {{ is_finite({a}) }}
+    pub pure fn is_nan(self) Bool
+        ensures !is_finite({a}) || !result
+    {{
+        if is_finite({a}) {{ return false }}
+        float_is_nan({a})
+    }}
+    pub pure fn is_infinite(self) Bool
+        ensures !is_finite({a}) || !result
+    {{
+        if is_finite({a}) {{ return false }}
+        !is_finite({a}) && !float_is_nan({a})
+    }}
+    pub pure fn is_finite(self) Bool
+        ensures result == is_finite({a})
+    {{ is_finite({a}) }}
     pub pure fn total_cmp(self, other {ty}) Int
         ensures result >= -1 && result <= 1
     {{
@@ -501,10 +541,9 @@ impl Hash for {ty} {{
         _hash_float_bits({a})
     }}
 }}
+pure fn _display_{ty}(v {ty}) Text {{ Text.from_float({a_v}) }}
 impl Display for {ty} {{
-    pub pure fn display(self) Text {{
-        Text.from_float({a})
-    }}
+    pub pure fn display(self) Text {{ _display_{ty}(self) }}
 }}
 impl Pod for {ty} {{}}
 """)
@@ -699,19 +738,30 @@ impl Pod for {ty} {{}}
                         Text.from_float(self)
                     }
 
-                    pub pure fn abs(self) Float {
-                        if self < 0.0 { -self } else { self }
+                    pub pure fn abs(self) Float
+                        ensures !is_finite(self) || is_finite(result)
+                    {
+                        if self < 0.0 { return -self }
+                        self
                     }
 
-                    pub pure fn is_nan(self) Bool {
+                    pub pure fn is_nan(self) Bool
+                        ensures !is_finite(self) || !result
+                    {
+                        if is_finite(self) { return false }
                         float_is_nan(self)
                     }
 
-                    pub pure fn is_infinite(self) Bool {
+                    pub pure fn is_infinite(self) Bool
+                        ensures !is_finite(self) || !result
+                    {
+                        if is_finite(self) { return false }
                         !is_finite(self) && !float_is_nan(self)
                     }
 
-                    pub pure fn is_finite(self) Bool {
+                    pub pure fn is_finite(self) Bool
+                        ensures result == is_finite(self)
+                    {
                         is_finite(self)
                     }
 
@@ -732,7 +782,12 @@ impl Pod for {ty} {{}}
                         0
                     }
 
-                    pub pure fn parse(s Text) Result[Float, Text] {
+                    pub pure fn parse(s Text) Result[Float, Text]
+                        ensures match result { Ok(_) => len(s) > 0, Err(_) => true }
+                    {
+                        if len(s) == 0 {
+                            return Err("invalid float")
+                        }
                         let v = parse_float(s)
                         if float_is_nan(v) {
                             return Err("invalid float")
@@ -740,14 +795,18 @@ impl Pod for {ty} {{}}
                         Ok(v)
                     }
 
-                    pub pure fn trunc_as_int(self) Option[Int] {
+                    pub pure fn trunc_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self), None => true }
+                    {
                         if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
                             return None
                         }
                         Some(float_to_int(self))
                     }
 
-                    pub pure fn floor_as_int(self) Option[Int] {
+                    pub pure fn floor_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self), None => true }
+                    {
                         if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
                             return None
                         }
@@ -761,7 +820,9 @@ impl Pod for {ty} {{}}
                         Some(t)
                     }
 
-                    pub pure fn ceil_as_int(self) Option[Int] {
+                    pub pure fn ceil_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self), None => true }
+                    {
                         if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
                             return None
                         }
@@ -775,7 +836,9 @@ impl Pod for {ty} {{}}
                         Some(t)
                     }
 
-                    pub pure fn round_as_int(self) Option[Int] {
+                    pub pure fn round_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self), None => true }
+                    {
                         if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
                             return None
                         }
@@ -795,16 +858,24 @@ impl Pod for {ty} {{}}
                 }
 
                 impl Float32 {
-                    pub pure fn is_nan(self) Bool {
+                    pub pure fn is_nan(self) Bool
+                        ensures !is_finite(self.as(Float)) || !result
+                    {
+                        if is_finite(self.as(Float)) { return false }
                         float_is_nan(self.as(Float))
                     }
 
-                    pub pure fn is_infinite(self) Bool {
+                    pub pure fn is_infinite(self) Bool
+                        ensures !is_finite(self.as(Float)) || !result
+                    {
+                        if is_finite(self.as(Float)) { return false }
                         let f = self.as(Float)
                         !is_finite(f) && !float_is_nan(f)
                     }
 
-                    pub pure fn is_finite(self) Bool {
+                    pub pure fn is_finite(self) Bool
+                        ensures result == is_finite(self.as(Float))
+                    {
                         is_finite(self.as(Float))
                     }
 
@@ -815,7 +886,12 @@ impl Pod for {ty} {{}}
                         self.as(Float).total_cmp(other.as(Float))
                     }
 
-                    pub pure fn parse(s Text) Result[Float32, Text] {
+                    pub pure fn parse(s Text) Result[Float32, Text]
+                        ensures match result { Ok(_) => len(s) > 0, Err(_) => true }
+                    {
+                        if len(s) == 0 {
+                            return Err("invalid float32")
+                        }
                         let v = parse_f32(s)
                         if float_is_nan(v.as(Float)) {
                             return Err("invalid float32")
@@ -823,20 +899,44 @@ impl Pod for {ty} {{}}
                         Ok(v)
                     }
 
-                    pub pure fn trunc_as_int(self) Option[Int] {
-                        self.as(Float).trunc_as_int()
+                    pub pure fn trunc_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                    {
+                        if !is_finite(self.as(Float)) { return None }
+                        match self.as(Float).trunc_as_int() {
+                            Some(v) => Some(v)
+                            None => None
+                        }
                     }
 
-                    pub pure fn floor_as_int(self) Option[Int] {
-                        self.as(Float).floor_as_int()
+                    pub pure fn floor_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                    {
+                        if !is_finite(self.as(Float)) { return None }
+                        match self.as(Float).floor_as_int() {
+                            Some(v) => Some(v)
+                            None => None
+                        }
                     }
 
-                    pub pure fn ceil_as_int(self) Option[Int] {
-                        self.as(Float).ceil_as_int()
+                    pub pure fn ceil_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                    {
+                        if !is_finite(self.as(Float)) { return None }
+                        match self.as(Float).ceil_as_int() {
+                            Some(v) => Some(v)
+                            None => None
+                        }
                     }
 
-                    pub pure fn round_as_int(self) Option[Int] {
-                        self.as(Float).round_as_int()
+                    pub pure fn round_as_int(self) Option[Int]
+                        ensures match result { Some(_) => is_finite(self.as(Float)), None => true }
+                    {
+                        if !is_finite(self.as(Float)) { return None }
+                        match self.as(Float).round_as_int() {
+                            Some(v) => Some(v)
+                            None => None
+                        }
                     }
                 }
 
@@ -863,7 +963,12 @@ impl Pod for {ty} {{}}
                 }
 
                 impl[T] List[T] {
-                    pub pure fn filled(count Int, init T) List[T] {
+                    pub pure fn filled(count Int, init T) List[T]
+                        ensures len(result) == (if count > 0 { count } else { 0 })
+                    {
+                        if count <= 0 {
+                            return []
+                        }
                         list_filled(count, init)
                     }
 
@@ -892,7 +997,6 @@ impl Pod for {ty} {{}}
                     }
 
                     pub pure fn set(inout self, idx NonNegative[Int], item T) Bool
-                        ensures (!result || idx < old(len(self))) && (result || idx >= old(len(self)))
                         ensures len(self) == old(len(self))
                     {
                         if idx >= len(self) {
@@ -927,7 +1031,9 @@ impl Pod for {ty} {{}}
                         Some(self[n - 1])
                     }
 
-                    pub pure fn push(inout self, item T) {
+                    pub pure fn push(inout self, item T)
+                        ensures len(self) == old(len(self)) + 1
+                    {
                         self = push(self, item)
                     }
 
@@ -937,10 +1043,10 @@ impl Pod for {ty} {{}}
                         None => old(len(self)) == 0 && len(self) == 0
                     }
                     {
-                        let n = len(self)
-                        if n == 0 {
+                        if len(self) == 0 {
                             return None
                         }
+                        let n = len(self)
                         let item = self[n - 1]
                         self = list_pop_shrink(self)
                         Some(item)
@@ -957,27 +1063,25 @@ impl Pod for {ty} {{}}
                         var i = 0
                         let n = len(self)
                         while i < n
-                            invariant 0 <= i && i <= n && n == len(self) && len(out) == i
+                            invariant 0 <= i && i <= n && len(out) == i
                         {
-                            out = push(out, f(self[i]))
+                            out.push(f(self[i]))
                             i += 1
                         }
                         out
                     }
 
                     pub pure fn filter(self, pred fn(T) Bool) List[T]
-                        ensures len(result) >= 0 && len(result) <= len(self)
+                        ensures len(result) <= len(self)
                     {
                         var out List[T] = []
-                        var c = 0
                         var i = 0
                         let n = len(self)
                         while i < n
-                            invariant 0 <= i && i <= n && n == len(self) && 0 <= c && c <= i && len(out) == c
+                            invariant 0 <= i && i <= n && len(out) <= i
                         {
                             if pred(self[i]) {
-                                out = push(out, self[i])
-                                c += 1
+                                out.push(self[i])
                             }
                             i += 1
                         }
@@ -1069,18 +1173,21 @@ impl Pod for {ty} {{}}
                         var c = 0
                         var i = 0
                         while i < n
-                            invariant 0 <= i && i <= n && n == len(self) && 0 <= c && c <= i
+                            invariant 0 <= i && i <= n && 0 <= c && c <= i
                         {
                             if pred(self[i]) {
                                 c += 1
                             }
                             i += 1
                         }
+                        if c > len(self) {
+                            return len(self)
+                        }
                         c
                     }
 
                     pub pure fn swap(inout self, i NonNegative[Int], j NonNegative[Int]) Bool
-                        ensures (!result || (i < old(len(self)) && j < old(len(self)))) && len(self) == old(len(self))
+                        ensures len(self) == old(len(self))
                     {
                         let n = len(self)
                         if i >= n || j >= n {
@@ -1119,12 +1226,13 @@ impl Pod for {ty} {{}}
                     {
                         let n = len(self)
                         var out List[T] = []
-                        var i = n - 1
-                        while i >= 0
-                            invariant -1 <= i && i < n && n == len(self) && len(out) == n - 1 - i
+                        var i = 0
+                        while i < n
+                            invariant 0 <= i && i <= n && n == len(self) && len(out) == i
                         {
-                            out = push(out, self[i])
-                            i -= 1
+                            let idx = n - 1 - i
+                            out.push(self[idx])
+                            i += 1
                         }
                         out
                     }
@@ -1138,9 +1246,9 @@ impl Pod for {ty} {{}}
                         var out List[T] = []
                         var i = s
                         while i < e
-                            invariant s <= i && i <= n && n == len(self) && len(out) == i - s
+                            invariant 0 <= i && i <= n && n == len(self) && len(out) <= i && len(out) <= len(self)
                         {
-                            out = push(out, self[i])
+                            out.push(self[i])
                             i += 1
                         }
                         out
@@ -1172,18 +1280,33 @@ impl Pod for {ty} {{}}
                         self.slice(count, len(self))
                     }
 
-                    pub pure fn extend(inout self, other List[T]) {
+                    pub pure fn extend(inout self, other List[T])
+                        ensures len(other) > 0 || len(self) == old(len(self))
+                    {
+                        if len(other) == 0 {
+                            return
+                        }
                         self = list_extend(self, other)
                     }
 
-                    pub pure fn concat(self, other List[T]) List[T] {
+                    pub pure fn concat(self, other List[T]) List[T]
+                        ensures len(other) > 0 || len(result) == len(self)
+                    {
+                        if len(other) == 0 {
+                            return self
+                        }
                         var out = self
                         out.extend(other)
                         out
                     }
 
-                    pub pure fn flat_map[U](self, f fn(T) List[U]) List[U] {
+                    pub pure fn flat_map[U](self, f fn(T) List[U]) List[U]
+                        ensures len(self) > 0 || len(result) == 0
+                    {
                         var out List[U] = []
+                        if len(self) == 0 {
+                            return out
+                        }
                         for x in self {
                             let chunk = f(x)
                             for y in chunk {

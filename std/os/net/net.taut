@@ -97,26 +97,48 @@ pub record TcpListener {
     open_state AtomicInt
 }
 
-pub fn tcp_listen(addr Text) Result[TcpListener, Int] {
-    let fd = net_tcp_listen(addr)
+pub fn tcp_listen(addr Text) Result[TcpListener, Int]
+    ensures match result { Ok(l) => l.fd >= 0, Err(e) => e < 0 }
+{
+    let fd Int = net_tcp_listen(addr)
     if fd < 0 {
-        return Err(fd)
+        Err(fd)
+    } else {
+        Ok(TcpListener { fd, open_state = atomic_new(1) })
     }
-    Ok(TcpListener { fd, open_state = atomic_new(1) })
 }
 
-pub fn tcp_connect(addr Text) Result[TcpStream, Int] {
-    let fd = net_tcp_connect(addr)
+pub fn tcp_connect(addr Text) Result[TcpStream, Int]
+    ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+{
+    let fd Int = net_tcp_connect(addr)
     if fd < 0 {
-        return Err(fd)
+        Err(fd)
+    } else {
+        Ok(TcpStream { fd, open_state = atomic_new(1) })
     }
-    Ok(TcpStream { fd, open_state = atomic_new(1) })
 }
 
 /// Connects to `host:port` with a bounded connect timeout in milliseconds (`timeout_ms < 0` waits indefinitely).
 /// Restores blocking mode on success and cleanly closes the socket on timeout or error.
-pub fn tcp_connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int] {
-    TcpStream.connect_timeout(host, port, timeout_ms)
+pub fn tcp_connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int]
+    ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+{
+    match TcpStream.connect_timeout(host, port, timeout_ms) {
+        Ok(s) => {
+            let sfd Int = s.fd
+            if sfd >= 0 {
+                let was_open = atomic_swap(s.open_state, 0, 3)
+                Ok(TcpStream { fd = sfd, open_state = atomic_new(was_open) })
+            } else {
+                Err(-1)
+            }
+        }
+        Err(e) => {
+            let err Int = e
+            if err < 0 { Err(err) } else { Err(-1) }
+        }
+    }
 }
 
 /// Polls a raw socket descriptor for readability up to `timeout_ms` milliseconds
@@ -137,25 +159,45 @@ pub fn ignore_sigpipe() Bool {
 
 /// Sends TCP `FIN` on the write half of a raw socket descriptor (`SHUT_WR` on POSIX, `SD_SEND` on Windows)
 /// while keeping the receive half open so inbound bytes can be drained cleanly (RFC 9112 §9.6).
-pub fn shutdown_write(fd Int) Bool {
+pub fn shutdown_write(fd Int) Bool
+    ensures !result || fd >= 0
+{
+    if fd < 0 {
+        return false
+    }
     let sfd = SocketFd.try_from(fd) ?? return false
     _os_net_shutdown_write(sfd)
 }
 
 impl TcpListener {
-    pub fn invalid() TcpListener {
+    pub fn invalid() TcpListener
+        ensures result.fd == -1
+    {
         TcpListener { fd = -1, open_state = atomic_new(0) }
     }
 
-    pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn local_port(self) Int {
-        net_tcp_local_port(self.fd)
+    pub fn local_port(self) Int
+        ensures result >= -1 && result <= 65535
+    {
+        if self.fd < 0 {
+            return -1
+        }
+        let p Int = net_tcp_local_port(self.fd)
+        if p < 0 || p > 65535 { -1 } else { p }
     }
 
-    pub fn socket_fd(self) Option[SocketFd] {
+    pub fn socket_fd(self) Option[SocketFd]
+        ensures match result { Some(_) => self.fd >= 0, None => self.fd < 0 }
+    {
         if self.fd >= 0 {
             Some(SocketFd.from(self.fd))
         } else {
@@ -163,24 +205,38 @@ impl TcpListener {
         }
     }
 
-    pub fn port(self) Option[Port] {
-        let p = net_tcp_local_port(self.fd)
-        if p >= 0 && p <= 65535 {
-            Some(Port.from(p))
+    pub fn port(self) Option[Port]
+        ensures match result { Some(p) => p.raw() >= 0 && p.raw() <= 65535, None => true }
+    {
+        let p Int = net_tcp_local_port(self.fd)
+        if p >= 0 {
+            if p <= 65535 {
+                Some(Port.from(p))
+            } else {
+                None
+            }
         } else {
             None
         }
     }
 
-    pub fn accept(self) Result[TcpStream, Int] {
-        let cfd = net_tcp_accept(self.fd)
+    pub fn accept(self) Result[TcpStream, Int]
+        ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+    {
+        let cfd Int = net_tcp_accept(self.fd)
         if cfd < 0 {
-            return Err(cfd)
+            Err(cfd)
+        } else {
+            Ok(TcpStream { fd = cfd, open_state = atomic_new(1) })
         }
-        Ok(TcpStream { fd = cfd, open_state = atomic_new(1) })
     }
 
-    pub fn set_nonblocking(self, nb Bool) Bool {
+    pub fn set_nonblocking(self, nb Bool) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
         net_set_nonblocking(self.fd, nb)
     }
 
@@ -202,7 +258,9 @@ impl TcpListener {
 }
 
 impl ops.Drop for TcpListener {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == old(self.fd)
+    {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
@@ -210,7 +268,9 @@ impl ops.Drop for TcpListener {
 }
 
 impl TcpStream {
-    pub fn invalid() TcpStream {
+    pub fn invalid() TcpStream
+        ensures result.fd == -1
+    {
         TcpStream { fd = -1, open_state = atomic_new(0) }
     }
 
@@ -224,15 +284,38 @@ impl TcpStream {
     }
 
     /// Connects to `host:port` using a validated `Port` (`0..=65535`).
-    pub fn connect_port(host Text, port Port, timeout_ms Int) Result[TcpStream, Int] {
-        TcpStream.connect_timeout(host, port.raw(), timeout_ms)
+    pub fn connect_port(host Text, port Port, timeout_ms Int) Result[TcpStream, Int]
+        ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+    {
+        match TcpStream.connect_timeout(host, port.raw(), timeout_ms) {
+            Ok(s) => {
+                let sfd Int = s.fd
+                if sfd >= 0 {
+                    let was_open = atomic_swap(s.open_state, 0, 3)
+                    Ok(TcpStream { fd = sfd, open_state = atomic_new(was_open) })
+                } else {
+                    Err(-1)
+                }
+            }
+            Err(e) => {
+                let err Int = e
+                if err < 0 { Err(err) } else { Err(-1) }
+            }
+        }
     }
 
-    pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn socket_fd(self) Option[SocketFd] {
+    pub fn socket_fd(self) Option[SocketFd]
+        ensures match result { Some(_) => self.fd >= 0, None => self.fd < 0 }
+    {
         if self.fd >= 0 {
             Some(SocketFd.from(self.fd))
         } else {
@@ -248,12 +331,30 @@ impl TcpStream {
         net_read_text(self.fd, max_bytes)
     }
 
-    pub fn write(self, data Bytes) Int {
-        net_write(self.fd, data)
+    pub fn write(self, data Bytes) Int
+        ensures result >= -2
+    {
+        if self.fd < 0 {
+            return -1
+        }
+        let n Int = net_write(self.fd, data)
+        if n < -2 {
+            return -1
+        }
+        n
     }
 
-    pub fn write_text(self, s Text) Int {
-        net_write_text(self.fd, s)
+    pub fn write_text(self, s Text) Int
+        ensures result >= -2
+    {
+        if self.fd < 0 {
+            return -1
+        }
+        let n Int = net_write_text(self.fd, s)
+        if n < -2 {
+            return -1
+        }
+        n
     }
 
     /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
@@ -298,11 +399,21 @@ impl TcpStream {
         Ok(n)
     }
 
-    pub fn set_nonblocking(self, nb Bool) Bool {
+    pub fn set_nonblocking(self, nb Bool) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
         net_set_nonblocking(self.fd, nb)
     }
 
-    pub fn set_nodelay(self, on Bool) Bool {
+    pub fn set_nodelay(self, on Bool) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
         net_set_nodelay(self.fd, on)
     }
 
@@ -319,8 +430,10 @@ impl TcpStream {
 
     /// Sends TCP `FIN` on the write half (`SHUT_WR` / `SD_SEND`) while keeping the receive half open
     /// so buffered peer data can be drained before `.close()` (RFC 9112 §9.6).
-    pub fn shutdown_write(self) Bool {
-        if !self.is_open() { return false }
+    pub fn shutdown_write(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 || !self.is_open() { return false }
         let sfd = self.socket_fd() ?? return false
         _os_net_shutdown_write(sfd)
     }
@@ -333,7 +446,9 @@ impl TcpStream {
 
     /// Transfers ownership of this open `TcpStream` into a zero-cost `std.io.{Reader, Writer}` adapter (`TcpIo`).
     /// Atomically disarms `self`'s RAII close guard so `TcpIo` becomes the sole closing owner.
-    pub fn into_io(self) TcpIo {
+    pub fn into_io(self) TcpIo
+        ensures result.fd == self.fd
+    {
         let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
         TcpIo { fd = self.fd, open_state = atomic_new(was_open) }
     }
@@ -346,8 +461,14 @@ impl ops.ByteReader for TcpStream {
 }
 
 impl ops.ByteWriter for TcpStream {
-    fn write_bytes(self, data Bytes) Int {
-        self.write(data)
+    fn write_bytes(self, data Bytes) Int
+        ensures result >= -2
+    {
+        let n Int = self.write(data)
+        if n < -2 {
+            return -1
+        }
+        n
     }
 }
 
@@ -361,18 +482,27 @@ pub record TcpIo {
 }
 
 impl TcpIo {
-    pub fn new(stream TcpStream) TcpIo {
+    pub fn new(stream TcpStream) TcpIo
+        ensures result.fd == stream.fd
+    {
         stream.into_io()
     }
 
     /// Transfers ownership back into a `TcpStream` handle, disarming `self`'s RAII close guard.
-    pub fn into_inner(self) TcpStream {
+    pub fn into_inner(self) TcpStream
+        ensures result.fd == self.fd
+    {
         let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
         TcpStream { fd = self.fd, open_state = atomic_new(was_open) }
     }
 
-    pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
     pub fn close(self) {
@@ -427,16 +557,24 @@ impl io.Writer for TcpIo {
         Ok(n)
     }
 
-    fn flush(inout self) Result[Unit, io.IoError] {
+    fn flush(inout self) Result[Unit, io.IoError]
+        ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
+    {
         if !self.is_open() {
             return Err(net_error_to_io_error(NetError.Closed))
         }
-        Ok(())
+        if self.fd >= 0 {
+            Ok(())
+        } else {
+            Err(net_error_to_io_error(NetError.Closed))
+        }
     }
 }
 
 impl ops.Drop for TcpIo {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == old(self.fd)
+    {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
@@ -444,7 +582,9 @@ impl ops.Drop for TcpIo {
 }
 
 impl ops.Drop for TcpStream {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == old(self.fd)
+    {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
@@ -457,24 +597,40 @@ pub record UdpSocket {
     open_state AtomicInt
 }
 
-pub fn udp_bind(addr Text) Result[UdpSocket, Int] {
-    let fd = net_udp_bind(addr)
+pub fn udp_bind(addr Text) Result[UdpSocket, Int]
+    ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+{
+    let fd Int = net_udp_bind(addr)
     if fd < 0 {
-        return Err(fd)
+        Err(fd)
+    } else {
+        Ok(UdpSocket { fd, open_state = atomic_new(1) })
     }
-    Ok(UdpSocket { fd, open_state = atomic_new(1) })
 }
 
 impl UdpSocket {
-    pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn local_port(self) Int {
-        net_udp_local_port(self.fd)
+    pub fn local_port(self) Int
+        ensures result >= -1 && result <= 65535
+    {
+        if self.fd < 0 {
+            return -1
+        }
+        let p Int = net_udp_local_port(self.fd)
+        if p < 0 || p > 65535 { -1 } else { p }
     }
 
-    pub fn socket_fd(self) Option[SocketFd] {
+    pub fn socket_fd(self) Option[SocketFd]
+        ensures match result { Some(_) => self.fd >= 0, None => self.fd < 0 }
+    {
         if self.fd >= 0 {
             Some(SocketFd.from(self.fd))
         } else {
@@ -482,17 +638,32 @@ impl UdpSocket {
         }
     }
 
-    pub fn port(self) Option[Port] {
-        let p = net_udp_local_port(self.fd)
-        if p >= 0 && p <= 65535 {
-            Some(Port.from(p))
+    pub fn port(self) Option[Port]
+        ensures match result { Some(p) => p.raw() >= 0 && p.raw() <= 65535, None => true }
+    {
+        let p Int = net_udp_local_port(self.fd)
+        if p >= 0 {
+            if p <= 65535 {
+                Some(Port.from(p))
+            } else {
+                None
+            }
         } else {
             None
         }
     }
 
-    pub fn send_to(self, data Bytes, addr Text) Int {
-        net_udp_send_to(self.fd, data, addr)
+    pub fn send_to(self, data Bytes, addr Text) Int
+        ensures result >= -2
+    {
+        if self.fd < 0 {
+            return -1
+        }
+        let n Int = net_udp_send_to(self.fd, data, addr)
+        if n < -2 {
+            return -1
+        }
+        n
     }
 
     pub fn recv_from(self, max_bytes Int) (Bytes, Text) {
@@ -501,7 +672,12 @@ impl UdpSocket {
         (data, peer)
     }
 
-    pub fn set_nonblocking(self, nb Bool) Bool {
+    pub fn set_nonblocking(self, nb Bool) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
         net_set_nonblocking(self.fd, nb)
     }
 
@@ -528,7 +704,9 @@ impl UdpSocket {
 }
 
 impl ops.Drop for UdpSocket {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == old(self.fd)
+    {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
@@ -536,7 +714,12 @@ impl ops.Drop for UdpSocket {
 }
 
 /// Resolves a hostname into unique IPv4/IPv6 address strings.
-pub fn dns_lookup(host Text) List[Text] {
+pub fn dns_lookup(host Text) List[Text]
+    ensures len(host) > 0 || len(result) == 0
+{
+    if len(host) == 0 {
+        return []
+    }
     net_dns_lookup(host)
 }
 
@@ -551,28 +734,41 @@ pub record UnixStream {
     open_state AtomicInt
 }
 
-pub fn unix_listen(path Text) Result[UnixListener, Int] {
-    let fd = net_unix_listen(path)
+pub fn unix_listen(path Text) Result[UnixListener, Int]
+    ensures match result { Ok(l) => l.fd >= 0, Err(e) => e < 0 }
+{
+    let fd Int = net_unix_listen(path)
     if fd < 0 {
-        return Err(fd)
+        Err(fd)
+    } else {
+        Ok(UnixListener { fd, open_state = atomic_new(1) })
     }
-    Ok(UnixListener { fd, open_state = atomic_new(1) })
 }
 
-pub fn unix_connect(path Text) Result[UnixStream, Int] {
-    let fd = net_unix_connect(path)
+pub fn unix_connect(path Text) Result[UnixStream, Int]
+    ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+{
+    let fd Int = net_unix_connect(path)
     if fd < 0 {
-        return Err(fd)
+        Err(fd)
+    } else {
+        Ok(UnixStream { fd, open_state = atomic_new(1) })
     }
-    Ok(UnixStream { fd, open_state = atomic_new(1) })
 }
 
 impl UnixListener {
-    pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn socket_fd(self) Option[SocketFd] {
+    pub fn socket_fd(self) Option[SocketFd]
+        ensures match result { Some(_) => self.fd >= 0, None => self.fd < 0 }
+    {
         if self.fd >= 0 {
             Some(SocketFd.from(self.fd))
         } else {
@@ -580,12 +776,15 @@ impl UnixListener {
         }
     }
 
-    pub fn accept(self) Result[UnixStream, Int] {
-        let cfd = net_unix_accept(self.fd)
+    pub fn accept(self) Result[UnixStream, Int]
+        ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+    {
+        let cfd Int = net_unix_accept(self.fd)
         if cfd < 0 {
-            return Err(cfd)
+            Err(cfd)
+        } else {
+            Ok(UnixStream { fd = cfd, open_state = atomic_new(1) })
         }
-        Ok(UnixStream { fd = cfd, open_state = atomic_new(1) })
     }
 
     pub fn poll_readable(self, timeout_ms Int) Int {
@@ -601,7 +800,9 @@ impl UnixListener {
 }
 
 impl ops.Drop for UnixListener {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == old(self.fd)
+    {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
@@ -609,11 +810,18 @@ impl ops.Drop for UnixListener {
 }
 
 impl UnixStream {
-    pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn socket_fd(self) Option[SocketFd] {
+    pub fn socket_fd(self) Option[SocketFd]
+        ensures match result { Some(_) => self.fd >= 0, None => self.fd < 0 }
+    {
         if self.fd >= 0 {
             Some(SocketFd.from(self.fd))
         } else {
@@ -625,8 +833,17 @@ impl UnixStream {
         net_read(self.fd, max_bytes)
     }
 
-    pub fn write(self, data Bytes) Int {
-        net_write(self.fd, data)
+    pub fn write(self, data Bytes) Int
+        ensures result >= -2
+    {
+        if self.fd < 0 {
+            return -1
+        }
+        let n Int = net_write(self.fd, data)
+        if n < -2 {
+            return -1
+        }
+        n
     }
 
     /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
@@ -687,7 +904,9 @@ impl UnixStream {
 
     /// Transfers ownership of this open `UnixStream` into a zero-cost `std.io.{Reader, Writer}` adapter (`UnixIo`).
     /// Atomically disarms `self`'s RAII close guard so `UnixIo` becomes the sole closing owner.
-    pub fn into_io(self) UnixIo {
+    pub fn into_io(self) UnixIo
+        ensures result.fd == self.fd
+    {
         let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
         UnixIo { fd = self.fd, open_state = atomic_new(was_open) }
     }
@@ -700,8 +919,14 @@ impl ops.ByteReader for UnixStream {
 }
 
 impl ops.ByteWriter for UnixStream {
-    fn write_bytes(self, data Bytes) Int {
-        self.write(data)
+    fn write_bytes(self, data Bytes) Int
+        ensures result >= -2
+    {
+        let n Int = self.write(data)
+        if n < -2 {
+            return -1
+        }
+        n
     }
 }
 
@@ -715,18 +940,27 @@ pub record UnixIo {
 }
 
 impl UnixIo {
-    pub fn new(stream UnixStream) UnixIo {
+    pub fn new(stream UnixStream) UnixIo
+        ensures result.fd == stream.fd
+    {
         stream.into_io()
     }
 
     /// Transfers ownership back into a `UnixStream` handle, disarming `self`'s RAII close guard.
-    pub fn into_inner(self) UnixStream {
+    pub fn into_inner(self) UnixStream
+        ensures result.fd == self.fd
+    {
         let was_open = if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 { 1 } else { 0 }
         UnixStream { fd = self.fd, open_state = atomic_new(was_open) }
     }
 
-    pub fn is_open(self) Bool {
-        self.fd >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
     pub fn close(self) {
@@ -781,16 +1015,24 @@ impl io.Writer for UnixIo {
         Ok(n)
     }
 
-    fn flush(inout self) Result[Unit, io.IoError] {
+    fn flush(inout self) Result[Unit, io.IoError]
+        ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
+    {
         if !self.is_open() {
             return Err(net_error_to_io_error(NetError.Closed))
         }
-        Ok(())
+        if self.fd >= 0 {
+            Ok(())
+        } else {
+            Err(net_error_to_io_error(NetError.Closed))
+        }
     }
 }
 
 impl ops.Drop for UnixIo {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == old(self.fd)
+    {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
@@ -798,7 +1040,9 @@ impl ops.Drop for UnixIo {
 }
 
 impl ops.Drop for UnixStream {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == old(self.fd)
+    {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
         }
@@ -813,20 +1057,44 @@ pub fn has_reuseport_lb() Bool {
     net_has_reuseport_lb()
 }
 
-pub fn raw_tcp_listen(addr Text) Int {
-    net_tcp_listen(addr)
+pub fn raw_tcp_listen(addr Text) Int
+    ensures result >= -1
+{
+    if len(addr) == 0 {
+        return -1
+    }
+    let fd Int = net_tcp_listen(addr)
+    if fd < 0 { -1 } else { fd }
 }
 
-pub fn raw_tcp_local_port(fd Int) Int {
-    net_tcp_local_port(fd)
+pub fn raw_tcp_local_port(fd Int) Int
+    ensures result >= -1 && result <= 65535
+{
+    if fd < 0 {
+        return -1
+    }
+    let p Int = net_tcp_local_port(fd)
+    if p < 0 || p > 65535 { -1 } else { p }
 }
 
-pub fn raw_tcp_accept(fd Int) Int {
-    net_tcp_accept(fd)
+pub fn raw_tcp_accept(fd Int) Int
+    ensures result >= -1
+{
+    if fd < 0 {
+        return -1
+    }
+    let cfd Int = net_tcp_accept(fd)
+    if cfd < 0 { -1 } else { cfd }
 }
 
-pub fn raw_tcp_connect(addr Text) Int {
-    net_tcp_connect(addr)
+pub fn raw_tcp_connect(addr Text) Int
+    ensures result >= -1
+{
+    if len(addr) == 0 {
+        return -1
+    }
+    let fd Int = net_tcp_connect(addr)
+    if fd < 0 { -1 } else { fd }
 }
 
 pub fn raw_tcp_connect_timeout(host Text, port Int, timeout_ms Int) Int {
@@ -853,19 +1121,47 @@ pub fn raw_read_text(fd Int, max_bytes Int) Text {
     net_read_text(fd, max_bytes)
 }
 
-pub fn raw_write(fd Int, data Bytes) Int {
-    net_write(fd, data)
+pub fn raw_write(fd Int, data Bytes) Int
+    ensures result >= -2
+{
+    if fd < 0 {
+        return -1
+    }
+    let n Int = net_write(fd, data)
+    if n < -2 {
+        return -1
+    }
+    n
 }
 
-pub fn raw_write_text(fd Int, s Text) Int {
-    net_write_text(fd, s)
+pub fn raw_write_text(fd Int, s Text) Int
+    ensures result >= -2
+{
+    if fd < 0 {
+        return -1
+    }
+    let n Int = net_write_text(fd, s)
+    if n < -2 {
+        return -1
+    }
+    n
 }
 
-pub fn raw_set_nonblocking(fd Int, nb Bool) Bool {
+pub fn raw_set_nonblocking(fd Int, nb Bool) Bool
+    ensures !result || fd >= 0
+{
+    if fd < 0 {
+        return false
+    }
     net_set_nonblocking(fd, nb)
 }
 
-pub fn raw_set_nodelay(fd Int, on Bool) Bool {
+pub fn raw_set_nodelay(fd Int, on Bool) Bool
+    ensures !result || fd >= 0
+{
+    if fd < 0 {
+        return false
+    }
     net_set_nodelay(fd, on)
 }
 
@@ -882,6 +1178,9 @@ pub fn raw_read_into_bytes(fd Int, inout dst Bytes, max_bytes Int) Int
         return 0
     }
     let cap = dst.len()
+    if len(dst) <= 0 {
+        return 0
+    }
     let lim = if max_bytes < cap { max_bytes } else { cap }
     if lim <= 0 {
         return 0

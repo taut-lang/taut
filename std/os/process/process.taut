@@ -49,7 +49,12 @@ impl Process {
     {
         self.pid
     }
-    pub fn exec(cmd Text) ExecOutput {
+    pub fn exec(cmd Text) ExecOutput
+        ensures len(cmd) > 0 || result.exit_code == -1
+    {
+        if len(cmd) == 0 {
+            return ExecOutput { exit_code = -1, output = "" }
+        }
         let out = sys_exec(cmd)
         let code = sys_exec_exit_code()
         ExecOutput {
@@ -59,7 +64,12 @@ impl Process {
     }
 
     /// Directly executes `prog` with explicit `args` (no shell interpretation / injection).
-    pub fn spawn_capture(prog Text, args List[Text]) CommandOutput {
+    pub fn spawn_capture(prog Text, args List[Text]) CommandOutput
+        ensures len(prog) > 0 || result.exit_code == -1
+    {
+        if len(prog) == 0 {
+            return CommandOutput { exit_code = -1, stdout = "", stderr = "empty program name" }
+        }
         let out = sys_exec_args(prog, args)
         let err = sys_exec_stderr()
         let code = sys_exec_exit_code()

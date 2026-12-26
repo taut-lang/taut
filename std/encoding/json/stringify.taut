@@ -10,13 +10,17 @@ import std.text as builder
 // =========================================================================
 
 pure fn json_write_escaped(b builder.TextBuilder, s Text) {
-    let n = s.len()
+    let n = len(s)
     var run_start = 0
     var i = 0
-    while i >= 0 && i < n {
+    while i >= 0 && i < n
+        invariant 0 <= i && i <= n && 0 <= run_start && run_start <= n
+    {
         if n >= 16 {
             let lim16 = n - 16
-            while i >= 0 && i <= lim16 {
+            while i >= 0 && i <= lim16
+                invariant 0 <= i && i <= n
+            {
                 let m = simd_bytes_cmpeq_mask16(
                     s,
                     i,
@@ -95,8 +99,11 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
         }
         JArr(items) => {
             b.push_byte(91)
+            let ni = len(items)
             var i = 0
-            while i < items.len() {
+            while i < ni
+                invariant 0 <= i && i <= ni
+            {
                 if i > 0 {
                     b.push_byte(44)
                 }
@@ -107,9 +114,11 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
         }
         JObj(entries) => {
             b.push_byte(123)
-            let n = entries.len()
+            let n = len(entries)
             var i = 0
-            while i < n {
+            while i < n
+                invariant 0 <= i && i <= n
+            {
                 if i > 0 {
                     b.push_byte(44)
                 }
@@ -125,7 +134,12 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
 }
 
 /// Escapes a raw string for JSON string content (without surrounding quotes).
-pub pure fn escape_string(s Text) Text {
+pub pure fn escape_string(s Text) Text
+    ensures len(s) != 0 || len(result) == 0
+{
+    if len(s) == 0 {
+        return s
+    }
     var b = builder.TextBuilder.new()
     json_write_escaped(b, s)
     b.finish()

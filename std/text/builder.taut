@@ -29,8 +29,10 @@ impl TextBuilder {
         buf_push_int(self.handle, n)
     }
 
-    pub pure fn push_bytes_range(self, src Bytes, off Int, count Int) {
-        buf_push_bytes_range(self.handle, src, off, count)
+    /// Appends bytes from `src` in the half-open byte range `[start, end)`
+    /// (clamped to `[0, src.len()]`, matching `push_slice` and `taut_buf_push_bytes_range`).
+    pub pure fn push_bytes_range(self, src Bytes, start Int, end Int) {
+        buf_push_bytes_range(self.handle, src, start, end)
     }
 
     pub pure fn push_line(self, s Text) {

@@ -213,7 +213,9 @@ pure fn grisu_cached_idx(bin_exp Int) Int {
     let target = -124 - bin_exp
     var lo = 0
     var hi = 86
-    while lo < hi {
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= 86
+    {
         let mid = (lo + hi) / 2
         if grisu_pow10_bin_exp(mid) < target {
             lo = mid + 1
@@ -463,27 +465,39 @@ pure fn bi_shl(a List[Int], bits Int) List[Int] {
 
 pure fn bi_mul_small(inout a List[Int], m Int) {
     var carry = 0
-    let n = a.len()
+    let n = len(a)
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && len(a) == n
+    {
         let prod = a[i] * m + carry
         a[i] = prod & BI_MASK
         carry = prod >> 30
         i += 1
     }
-    while carry > 0 {
+    let base_len = len(a)
+    while carry > 0
+        invariant len(a) >= base_len
+    {
         a.push(carry & BI_MASK)
         carry = carry >> 30
     }
 }
 
 pure fn bi_mul_pow10(inout a List[Int], p_in Int) {
+    if p_in <= 0 {
+        return
+    }
     var p = p_in
-    while p >= 9 {
+    while p >= 9
+        invariant p >= 0
+    {
         bi_mul_small(a, 1000000000)
         p -= 9
     }
-    while p > 0 {
+    while p > 0
+        invariant p >= 0
+    {
         bi_mul_small(a, 10)
         p -= 1
     }
@@ -511,13 +525,15 @@ pure fn bi_add(a List[Int], b List[Int]) List[Int] {
 }
 
 pure fn bi_cmp(a List[Int], b List[Int]) Int {
-    let na = a.len()
-    let nb = b.len()
+    let na = len(a)
+    let nb = len(b)
     if na != nb {
         return if na > nb { 1 } else { -1 }
     }
     var i = na - 1
-    while i >= 0 {
+    while i >= 0
+        invariant -1 <= i && i < na && na == len(a) && na == len(b)
+    {
         if a[i] != b[i] {
             return if a[i] > b[i] { 1 } else { -1 }
         }

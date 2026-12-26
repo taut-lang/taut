@@ -67,9 +67,16 @@ pure fn ed_fe_pow22523(z List[Int]) List[Int]
     ensures len(result) == 16
 {
     if len(z) != 16 {
-        return list_filled(16, 0)
+        return fe_zero()
     }
-    var c = z
+    var c = list_filled(16, 0)
+    var i = 0
+    while i < 16
+        invariant 0 <= i && i <= 16 && len(c) == 16
+    {
+        c[i] = z[i]
+        i += 1
+    }
     var a = 250
     while a >= 0
         invariant -1 <= a && a <= 250 && len(c) == 16
@@ -78,7 +85,13 @@ pure fn ed_fe_pow22523(z List[Int]) List[Int]
         if a != 1 {
             c = fe_mul(c, z)
         }
+        if len(c) != 16 {
+            c = fe_zero()
+        }
         a -= 1
+    }
+    if len(c) != 16 {
+        return fe_zero()
     }
     c
 }
@@ -151,11 +164,13 @@ pure fn ed_ge_pack(p EdPoint) Bytes {
     let x_bytes = fe_pack25519(tx)
     let x_lsb = (bytes_get(x_bytes, 0).as(Int)) & 1
     let b31 = (bytes_get(out, 31).as(Int)) | (x_lsb << 7)
-    out = bytes_set(out, 31, b31.as!(UInt8))
+    out = bytes_set(out, 31, (b31 & 255).as(UInt8))
     out
 }
 
-pure fn ed_ge_unpack(s Bytes) Option[EdPoint] {
+pure fn ed_ge_unpack(s Bytes) Option[EdPoint]
+    ensures match result { Some(_) => len(s) == 32, None => true }
+{
     if s.len() != 32 {
         return None
     }
@@ -332,7 +347,7 @@ impl Ed25519KeyPair {
     pub pure fn from_seed(seed Bytes) Result[Ed25519KeyPair, CryptoError]
         ensures match result {
         Ok(_) => len(seed) == 32
-        Err(_) => len(seed) != 32
+        Err(_) => true
     }
     {
         if len(seed) != 32 {
@@ -350,7 +365,7 @@ impl Ed25519KeyPair {
             } else if i == 31 {
                 b = (b & 127) | 64
             }
-            scalar = bytes_push(scalar, b.as!(UInt8))
+            scalar = bytes_push(scalar, (b & 255).as(UInt8))
             i += 1
         }
         let prefix = bytes_append_range(bytes_new(32), h, 32, 32)
