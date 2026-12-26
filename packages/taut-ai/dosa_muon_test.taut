@@ -1,0 +1,1414 @@
+// packages/taut-ai/dosa_muon_test.taut
+// Comprehensive Unit, Equivalence, Causal Non-Leakage Negative Control,
+// Muon vs AdamW Convergence, Live T=512 DoSA Speedup & Fail-Closed Config Tests.
+
+import std.core as types
+import std.math
+import std.math.fft
+import taut_ai.attention
+import taut_ai.layers
+import taut_ai.optim
+
+// =========================================================================
+// Deterministic Xorshift64 Test PRNG (Strict OOP, Zero External State)
+// =========================================================================
+
+record TestRng {
+    state UInt64
+}
+
+impl TestRng {
+    pure fn new(seed UInt64) TestRng {
+        TestRng { state = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed } }
+    }
+
+    fn next_u64(inout self) UInt64 {
+        var x = self.state
+        x = x ^ (x << 13u64)
+        x = x ^ (x >> 7u64)
+        x = x ^ (x << 17u64)
+        self.state = x
+        x
+    }
+
+    fn uniform_f64(inout self) Float {
+        let bits = (self.next_u64() >> 11u64).wrapping_as(Int)
+        let u = (bits.as(Float)) / 9007199254740992.0
+        if u > 1e-12 { u } else { 1e-12 }
+    }
+
+    fn gauss(inout self, std Float32) Float32 {
+        let u1 = self.uniform_f64()
+        let u2 = self.uniform_f64()
+        let neg_2ln = -2.0 * layers.ln_f64(u1)
+        let r = math.sqrt(types.clamp_non_neg(neg_2ln))
+        let theta = 2.0 * math.PI * u2
+        (r * fft.cos_f64(theta)).as!(Float32) * std
+    }
+}
+
+fn assert_close_f32(got Float32, expected Float32, abs_tol Float32, rel_tol Float32) {
+    let diff = layers.abs_f32(got - expected)
+    let scale = layers.abs_f32(got) + layers.abs_f32(expected)
+    assert diff <= abs_tol || diff <= rel_tol * scale
+}
+
+// =========================================================================
+// 1. Speedrun Ops: ReLU^2, Logit Softcap, RotaryEmbedding (RoPE), QkNorm
+// =========================================================================
+
+@test
+fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
+    let eps = 1e-3f32
+    let xs List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
+    var i = 0
+    while i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+    {
+        let x = xs[i]
+        // ReLU^2 non-negativity + finite-difference gradient check
+        let r_val = layers.relu_sq(x)
+        assert r_val >= 0.0f32
+        let r_num = (layers.relu_sq(x + eps) - layers.relu_sq(x - eps)) / (2.0f32 * eps)
+        let r_ana = layers.relu_sq_grad(x, 1.0f32)
+        assert_close_f32(r_ana, r_num, 2e-3f32, 2e-2f32)
+
+        // Logit softcap boundedness + finite-difference gradient check
+        let cap Float32 = 30.0f32
+        let sc_val = layers.softcap(x * 10.0f32, cap)
+        assert sc_val >= 0.0f32 - cap && sc_val <= cap
+        let sc_num = (layers.softcap(x * 10.0f32 + eps, cap) - layers.softcap(x * 10.0f32 - eps, cap)) / (2.0f32 * eps)
+        let sc_ana = layers.softcap_grad(x * 10.0f32, cap, 1.0f32)
+        assert_close_f32(sc_ana, sc_num, 2e-3f32, 2e-2f32)
+        i += 1
+    }
+
+    // Vectorized & in-place ReLU^2 / Softcap parity
+    let rv = layers.relu_sq_vec(xs)
+    var r_in List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
+    layers.relu_sq_inplace(r_in)
+    assert len(rv) == 6 && rv[0] == 0.0f32 && layers.abs_f32(rv[5] - r_in[5]) < 1e-6f32
+
+    let sv = layers.softcap_vec([-1.0e9f32, 0.0f32, 1.0e9f32], 30.0f32)
+    var s_in List[Float32] = [-1.0e9f32, 0.0f32, 1.0e9f32]
+    layers.softcap_inplace(s_in, 30.0f32)
+    assert sv[0] >= -30.0f32 && sv[0] < -29.9f32 && sv[1] == 0.0f32 && sv[2] <= 30.0f32 && sv[2] > 29.9f32
+    assert layers.abs_f32(sv[2] - s_in[2]) < 1e-6f32
+
+    // RotaryEmbedding (RoPE): norm preservation, exact transpose inverse, and finite-diff grad check
+    let rope_res = layers.RotaryEmbedding.new(64, 8)
+    assert rope_res.is_ok()
+    match rope_res {
+        Ok(rope) => {
+            assert rope.max_pos == 64 && rope.head_dim == 8
+            if rope.max_pos == 64 && rope.head_dim == 8 {
+                var rng = TestRng.new(101u64)
+                let n_heads = 3
+                let total = n_heads * 8
+                var x = layers.zeros_f32(total)
+                var dy = layers.zeros_f32(total)
+                var k = 0
+                while k < total
+                    invariant k >= 0 && k <= total && len(x) == total && len(dy) == total
+                {
+                    x[k] = rng.gauss(1.0f32)
+                    dy[k] = rng.gauss(1.0f32)
+                    k += 1
+                }
+                let pos = 17
+                var y = layers.zeros_f32(total)
+                var x_rec = layers.zeros_f32(total)
+                rope.apply_heads(pos, n_heads, x, 0, y, 0)
+                rope.backward_heads(pos, n_heads, y, 0, x_rec, 0)
+                // Exact orthogonal inverse & L2 norm preservation
+                assert_close_f32(
+                    layers.dot_slice(y, 0, y, 0, total),
+                    layers.dot_slice(x, 0, x, 0, total),
+                    1e-4f32,
+                    1e-4f32,
+                )
+                k = 0
+                while k < total
+                    invariant k >= 0 && k <= total
+                {
+                    assert_close_f32(x_rec[k], x[k], 1e-4f32, 1e-4f32)
+                    k += 1
+                }
+                // Finite-difference gradient check
+                var dx = layers.zeros_f32(total)
+                rope.backward_heads(pos, n_heads, dy, 0, dx, 0)
+                var yp = layers.zeros_f32(total)
+                var ym = layers.zeros_f32(total)
+                let g_eps = 5e-4f32
+                k = 0
+                while k < total
+                    invariant k >= 0 && k <= total && len(x) == total && len(yp) == total && len(ym) == total
+                {
+                    let orig = x[k]
+                    x[k] = orig + g_eps
+                    rope.apply_heads(pos, n_heads, x, 0, yp, 0)
+                    x[k] = orig - g_eps
+                    rope.apply_heads(pos, n_heads, x, 0, ym, 0)
+                    x[k] = orig
+                    let num_g = (layers.dot_slice(yp, 0, dy, 0, total) - layers.dot_slice(ym, 0, dy, 0, total))
+                    / (2.0f32 * g_eps)
+                    assert_close_f32(dx[k], num_g, 5e-3f32, 2e-2f32)
+                    k += 1
+                }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // QkNorm: bounded per-head RMS norm (`||q_hat||_2^2 <= head_dim`) + finite-difference gradient check
+    let qkn_res = layers.QkNorm.new(8, layers.DEFAULT_RMS_EPS)
+    assert qkn_res.is_ok()
+    match qkn_res {
+        Ok(qkn) => {
+            assert qkn.head_dim == 8
+            if qkn.head_dim == 8 {
+                var rng = TestRng.new(202u64)
+                var q = layers.zeros_f32(16)
+                var kv = layers.zeros_f32(16)
+                var dq_out = layers.zeros_f32(8)
+                var j = 0
+                while j < 16
+                    invariant j >= 0 && j <= 16 && len(q) == 16 && len(kv) == 16
+                {
+                    q[j] = rng.gauss(2.0f32)
+                    kv[j] = rng.gauss(2.0f32)
+                    j += 1
+                }
+                j = 0
+                while j < 8
+                    invariant j >= 0 && j <= 8 && len(dq_out) == 8
+                {
+                    dq_out[j] = rng.gauss(0.8f32)
+                    j += 1
+                }
+                var qn = layers.zeros_f32(16)
+                var kn = layers.zeros_f32(16)
+                qkn.normalize_qk(2, q, 0, kv, 0, qn, 0, kn, 0)
+                let q0_sq = layers.dot_slice(qn, 0, qn, 0, 8)
+                let k1_sq = layers.dot_slice(kn, 8, kn, 8, 8)
+                assert q0_sq > 0.0f32 && q0_sq <= 8.001f32
+                assert k1_sq > 0.0f32 && k1_sq <= 8.001f32
+
+                var qh = layers.zeros_f32(8)
+                let inv_rms = qkn.normalize_head(q, 0, qh, 0)
+                var dq_in = layers.zeros_f32(8)
+                qkn.backward_head(q, 0, inv_rms, dq_out, 0, dq_in, 0)
+                var qp = layers.zeros_f32(8)
+                var qm = layers.zeros_f32(8)
+                let g_eps = 5e-4f32
+                j = 0
+                while j < 8
+                    invariant j >= 0 && j <= 8 && len(q) == 16 && len(qp) == 8 && len(qm) == 8
+                {
+                    let orig = q[j]
+                    q[j] = orig + g_eps
+                    discard qkn.normalize_head(q, 0, qp, 0)
+                    q[j] = orig - g_eps
+                    discard qkn.normalize_head(q, 0, qm, 0)
+                    q[j] = orig
+                    let num_g = (layers.dot_slice(qp, 0, dq_out, 0, 8) - layers.dot_slice(qm, 0, dq_out, 0, 8))
+                    / (2.0f32 * g_eps)
+                    assert_close_f32(dq_in[j], num_g, 5e-3f32, 3e-2f32)
+                    j += 1
+                }
+            }
+        }
+        Err(_) => { assert false }
+    }
+}
+
+// =========================================================================
+// 2. Muon Newton-Schulz-5 on Ill-Conditioned Matrices + AdamW/SGD Fallbacks
+// =========================================================================
+
+@test
+fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
+    var rng = TestRng.new(303u64)
+    let shapes_r List[Int] = [16, 32, 8]
+    let shapes_c List[Int] = [16, 8, 32]
+    var si = 0
+    while si < 3
+        invariant si >= 0 && si <= 3
+    {
+        let r = shapes_r[si]
+        let c = shapes_c[si]
+        let n = r * c
+        // Build an ill-conditioned matrix: row/col geometric scaling spanning 1e-2 .. 1e2 (~1e4 cond)
+        var mat = layers.zeros_f32(n)
+        var row_scale Float32 = 10.0f32
+        var ri = 0
+        while ri < r
+            invariant ri >= 0 && ri <= r && len(mat) == n
+        {
+            var col_scale Float32 = 1.0f32
+            var ci = 0
+            while ci < c
+                invariant ci >= 0 && ci <= c && len(mat) == n
+            {
+                let base_v = rng.gauss(0.5f32) + (if ri == ci { 1.5f32 } else { 0.0f32 })
+                mat[ri * c + ci] = base_v * row_scale * col_scale
+                col_scale = col_scale * 0.85f32
+                ci += 1
+            }
+            row_scale = row_scale * 0.82f32
+            ri += 1
+        }
+
+        // 1) Standard Keller Jordan 5-step Newton-Schulz-5
+        let cfg_kj = optim.MuonConfig.default_cfg()
+        match optim.MuonState.new(cfg_kj, r, c) {
+            Ok(st_init) => {
+                var st = st_init
+                var out_kj = layers.zeros_f32(n)
+                match st.newton_schulz5(mat, out_kj, r, c) {
+                    Ok(norm) => {
+                        assert norm > 0.0f32 && layers.all_finite_f32(out_kj)
+                        match optim.ortho_residual_frob(out_kj, r, c) {
+                            Ok(res_kj) => { assert res_kj < 2.5f32 }
+                            Err(_) => { assert false }
+                        }
+                    }
+                    Err(_) => { assert false }
+                }
+            }
+            Err(_) => { assert false }
+        }
+
+        // 2) Exact quintic Newton-Schulz drives ||W^T W - I||_F close to 0 even on ill-conditioned matrices!
+        match cfg_kj.with_exact_ns(16) {
+            Ok(cfg_exact) => {
+                match optim.MuonState.new(cfg_exact, r, c) {
+                    Ok(st_init) => {
+                        var st = st_init
+                        var out_ex = layers.zeros_f32(n)
+                        match st.newton_schulz5(mat, out_ex, r, c) {
+                            Ok(norm) => {
+                                assert norm > 0.0f32 && layers.all_finite_f32(out_ex)
+                                match optim.ortho_residual_frob(out_ex, r, c) {
+                                    Ok(res_ex) => { assert res_ex < 2e-2f32 }
+                                    Err(_) => { assert false }
+                                }
+                            }
+                            Err(_) => { assert false }
+                        }
+                    }
+                    Err(_) => { assert false }
+                }
+            }
+            Err(_) => { assert false }
+        }
+        si += 1
+    }
+
+    // Zero-gradient safety negative control: returns Ok(0.0) and exact 0.0 outputs (0 NaNs)
+    match optim.MuonState.new(optim.MuonConfig.default_cfg(), 8, 8) {
+        Ok(st_init) => {
+            var st = st_init
+            let z_in = layers.zeros_f32(64)
+            var z_out = layers.zeros_f32(64)
+            match st.newton_schulz5(z_in, z_out, 8, 8) {
+                Ok(zn) => {
+                    assert zn == 0.0f32 && layers.all_finite_f32(z_out)
+                    assert z_out[0] == 0.0f32 && z_out[63] == 0.0f32
+                }
+                Err(_) => { assert false }
+            }
+            // Non-finite gradient rejected fail-closed
+            var bad_in = layers.zeros_f32(64)
+            bad_in[5] = 1.0f32 / 0.0f32
+            assert st.newton_schulz5(bad_in, z_out, 8, 8).is_err()
+        }
+        Err(_) => { assert false }
+    }
+
+    // 1D Vector fallback tests: BOTH AdamW AND Sgd descend quadratic objective cleanly!
+    let target List[Float32] = [2.0f32, -1.5f32, 0.75f32, -3.0f32]
+    let fbs List[optim.VectorFallback] = [optim.VectorFallback.AdamW, optim.VectorFallback.Sgd]
+    let lrs List[Float32] = [0.12f32, 0.06f32]
+    var fi = 0
+    while fi < 2
+        invariant fi >= 0 && fi <= 2
+    {
+        let cfg_v = match optim.MuonConfig.new(
+            0.02f32,
+            momentum = 0.7f32,
+            weight_decay = 0.0f32,
+            adam_lr = lrs[fi],
+            vector_fallback = fbs[fi],
+        ) {
+            Ok(c) => c
+            Err(_) => {
+                assert false
+                optim.MuonConfig.default_cfg()
+            }
+        }
+        match optim.MuonState.new(cfg_v, 4, 4, vector_len = 4) {
+            Ok(st_init) => {
+                var st = st_init
+                var w = layers.zeros_f32(4)
+                var g = layers.zeros_f32(4)
+                var step = 0
+                while step < 50
+                    invariant step >= 0 && step <= 50 && len(w) == 4 && len(g) == 4
+                {
+                    var j = 0
+                    while j < 4
+                        invariant j >= 0 && j <= 4 && len(w) == 4 && len(g) == 4
+                    {
+                        g[j] = w[j] - target[j]
+                        j += 1
+                    }
+                    assert st.step_vector(w, g).is_ok()
+                    step += 1
+                }
+                assert st.step() == 50
+                var err_sq Float32 = 0.0f32
+                var j = 0
+                while j < 4
+                    invariant j >= 0 && j <= 4
+                {
+                    let d = w[j] - target[j]
+                    err_sq = err_sq + d * d
+                    j += 1
+                }
+                assert err_sq < 0.05f32
+            }
+            Err(_) => { assert false }
+        }
+        fi += 1
+    }
+}
+
+// =========================================================================
+// 3. DoSA Exact Dense Equivalence (< 1e-5) & Causal Non-Leakage Negative Control
+// =========================================================================
+
+@test
+fn test_dosa_exact_equivalence_and_causal_non_leakage() {
+    // Part A: Exact equivalence at seq_len = 64 (multiple of B=16) AND seq_len = 50 (non-multiple of B=8)
+    let cfgs_h List[Int] = [4, 2]
+    let cfgs_d List[Int] = [8, 4]
+    let cfgs_b List[Int] = [16, 8]
+    let cfgs_t List[Int] = [64, 50]
+    let cfgs_k List[Int] = [4, 7]
+    var ci = 0
+    while ci < 2
+        invariant ci >= 0 && ci <= 2
+    {
+        let nh = cfgs_h[ci]
+        let hd = cfgs_d[ci]
+        let bs = cfgs_b[ci]
+        let sl = cfgs_t[ci]
+        let tk = cfgs_k[ci]
+        let total = sl * nh * hd
+        var rng = TestRng.new((606 + ci).as(UInt64))
+        var q = layers.zeros_f32(total)
+        var k = layers.zeros_f32(total)
+        var v = layers.zeros_f32(total)
+        var i = 0
+        while i < total
+            invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+        {
+            q[i] = rng.gauss(0.7f32)
+            k[i] = rng.gauss(0.7f32)
+            v[i] = rng.gauss(0.7f32)
+            i += 1
+        }
+        match attention.DoSAConfig.new(nh, hd, bs, tk, max_seq_len = 64) {
+            Ok(cfg) => {
+                assert sl >= 1 && sl <= cfg.max_seq_len
+                if sl >= 1 && sl <= cfg.max_seq_len {
+                    assert cfg.is_exact_mode(sl)
+                }
+                var eng = attention.DoSAAttention.new(cfg)
+                var out_dense = layers.zeros_f32(total)
+                var out_dosa = layers.zeros_f32(total)
+                assert eng.forward_dense(q, k, v, out_dense, sl).is_ok()
+                assert eng.forward(q, k, v, out_dosa, sl).is_ok()
+
+                var max_diff Float32 = 0.0f32
+                var idx = 0
+                while idx < total
+                    invariant idx >= 0 && idx <= total
+                {
+                    let df = layers.abs_f32(out_dense[idx] - out_dosa[idx])
+                    if df > max_diff {
+                        max_diff = df
+                    }
+                    idx += 1
+                }
+                assert max_diff < 1e-5f32
+            }
+            Err(_) => { assert false }
+        }
+        ci += 1
+    }
+
+    // Part B: CausalBlock invariant audit + Strict Causal Non-Leakage Negative Control
+    let seq_len = 64
+    let n_heads = 4
+    let head_dim = 8
+    let total = seq_len * n_heads * head_dim
+    var rng = TestRng.new(707u64)
+    var q = layers.zeros_f32(total)
+    var k = layers.zeros_f32(total)
+    var v = layers.zeros_f32(total)
+    var i = 0
+    while i < total
+        invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+    {
+        q[i] = rng.gauss(0.6f32)
+        k[i] = rng.gauss(0.6f32)
+        v[i] = rng.gauss(0.6f32)
+        i += 1
+    }
+
+    match attention.DoSAConfig.new(n_heads, head_dim, 16, 2, max_seq_len = 64) {
+        Ok(cfg) => {
+            var eng = attention.DoSAAttention.new(cfg)
+            assert eng.build_summary(k, seq_len).is_ok()
+
+            // Verify every selected block across all (q_pos, head) satisfies block_k <= block_q && end_inc <= q_pos
+            var qp = 0
+            while qp < seq_len
+                invariant qp >= 0 && qp <= seq_len
+            {
+                let cur_blk = qp / 16
+                var h = 0
+                while h < n_heads
+                    invariant h >= 0 && h <= n_heads
+                {
+                    match eng.select_causal_blocks(q, seq_len, qp, h) {
+                        Ok(blks) => {
+                            assert len(blks) >= 1 && len(blks) <= 3
+                            var bi = 0
+                            while bi < len(blks)
+                                invariant bi >= 0 && bi <= len(blks)
+                            {
+                                let blk = blks[bi]
+                                assert blk.block_k.raw() <= blk.block_q.raw()
+                                assert blk.block_q.raw() == cur_blk
+                                assert blk.end_inc.raw() <= qp
+                                assert blk.is_strictly_causal(qp)
+                                bi += 1
+                            }
+                        }
+                        Err(_) => { assert false }
+                    }
+                    h += 1
+                }
+                qp += 1
+            }
+
+            // Negative Control: mutate ALL future tokens `t > t_q` to `±1.0e5f32`!
+            // Test BOTH block-boundary `t_q = 31` AND mid-block `t_q = 35`!
+            var out_orig = layers.zeros_f32(total)
+            assert eng.forward(q, k, v, out_orig, seq_len).is_ok()
+
+            let cutoffs List[Int] = [31, 35]
+            var ci2 = 0
+            while ci2 < 2
+                invariant ci2 >= 0 && ci2 <= 2
+            {
+                let t_q = cutoffs[ci2]
+                let prefix_end = (t_q + 1) * n_heads * head_dim
+                var k_mut = layers.zeros_f32(total)
+                var v_mut = layers.zeros_f32(total)
+                var j = 0
+                while j < total
+                    invariant j >= 0 && j <= total && len(k_mut) == total && len(v_mut) == total
+                {
+                    k_mut[j] = if j < prefix_end { k[j] } else { 1.0e5f32 }
+                    v_mut[j] = if j < prefix_end { v[j] } else { -1.0e5f32 }
+                    j += 1
+                }
+                var out_mut = layers.zeros_f32(total)
+                assert eng.forward(q, k_mut, v_mut, out_mut, seq_len).is_ok()
+
+                // Exact 0.0 bit-for-bit invariance for EVERY position t <= t_q!
+                j = 0
+                while j < prefix_end
+                    invariant j >= 0 && j <= prefix_end
+                {
+                    assert out_orig[j] == out_mut[j]
+                    j += 1
+                }
+                // Positive sanity check: future tokens t > t_q DID change
+                var future_changed = false
+                j = prefix_end
+                while j < total
+                    invariant j >= prefix_end && j <= total
+                {
+                    if out_orig[j] != out_mut[j] {
+                        future_changed = true
+                    }
+                    j += 1
+                }
+                assert future_changed
+                ci2 += 1
+            }
+        }
+        Err(_) => { assert false }
+    }
+}
+
+// =========================================================================
+// 4. Convergence Test: Muon + RoPE + QK-Norm + ReLU^2 + Softcap vs AdamW
+// =========================================================================
+
+// Compact verified 1-block causal sequence model comparing:
+//   - Baseline (use_speedrun = false): learned wpe + Pre-RMSNorm + uncapped GELU + AdamW
+//   - Speedrun (use_speedrun = true):  RoPE + QkNorm + ReLU^2 + Logit Softcap + Muon (2D) + AdamW (1D)
+const VOCAB_N Int = 8
+const SEQ_N Int = 8
+const MODEL_D Int = 16
+const HEADS_N Int = 4
+const HDIM_N Int = 4
+const MLP_N Int = 32
+const W1_OFF Int = 0
+const W2_OFF Int = 512
+const WQ_OFF Int = 1024
+const WK_OFF Int = 1280
+const WV_OFF Int = 1536
+const WO_OFF Int = 1792
+const MAT_TOTAL Int = 2048
+const VEC_TOTAL Int = 384 // wte (128) + wpe (128) + lm_head (128)
+
+pure fn mini_gelu(x Float32) Float32 {
+    let u = 0.79788456f32 * (x + 0.044715f32 * x * x * x)
+    0.5f32 * x * (1.0f32 + layers.tanh_f32(u))
+}
+
+pure fn mini_gelu_grad(x Float32, dy Float32) Float32 {
+    let x2 = x * x
+    let u = 0.79788456f32 * (x + 0.044715f32 * x2 * x)
+    let t = layers.tanh_f32(u)
+    let du = 0.79788456f32 * (1.0f32 + 3.0f32 * 0.044715f32 * x2)
+    (0.5f32 * (1.0f32 + t) + 0.5f32 * x * (1.0f32 - t * t) * du) * dy
+}
+
+pure fn mini_matvec(
+    w List[Float32],
+    w_off Int,
+    x List[Float32],
+    x_off Int,
+    inout out List[Float32],
+    out_off Int,
+    nout Int,
+    nin Int,
+)
+    requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
+    requires w_off >= 0 && w_off <= 1048576 && w_off + nout * nin <= len(w)
+    requires x_off >= 0 && x_off <= 1048576 && x_off + nin <= len(x)
+    requires out_off >= 0 && out_off <= 1048576 && out_off + nout <= len(out)
+    ensures len(out) == old(len(out))
+{
+    let olen = len(out)
+    var r = 0
+    while r < nout
+        invariant r >= 0 && r <= nout && len(out) == olen
+    {
+        out[out_off + r] = layers.dot_slice(w, w_off + r * nin, x, x_off, nin)
+        r += 1
+    }
+}
+
+pure fn mini_matvec_bwd(
+    w List[Float32],
+    inout dw List[Float32],
+    at Int,
+    x List[Float32],
+    x_off Int,
+    dout List[Float32],
+    dout_off Int,
+    inout dx List[Float32],
+    dx_off Int,
+    nout Int,
+    nin Int,
+)
+    requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
+    requires at >= 0 && at + nout * nin <= len(w) && len(dw) == len(w)
+    requires x_off >= 0 && x_off + nin <= len(x)
+    requires dout_off >= 0 && dout_off + nout <= len(dout)
+    requires dx_off >= 0 && dx_off + nin <= len(dx)
+    ensures len(dw) == old(len(dw)) && len(dx) == old(len(dx))
+{
+    let dwl = len(dw)
+    let dxl = len(dx)
+    var r = 0
+    while r < nout
+        invariant r >= 0 && r <= nout && len(dw) == dwl && len(dx) == dxl
+    {
+        let g = dout[dout_off + r]
+        let rb = at + r * nin
+        var c = 0
+        while c < nin
+            invariant c >= 0 && c <= nin && len(dw) == dwl && len(dx) == dxl
+        {
+            dx[dx_off + c] = dx[dx_off + c] + g * w[rb + c]
+            dw[rb + c] = dw[rb + c] + g * x[x_off + c]
+            c += 1
+        }
+        r += 1
+    }
+}
+
+record MiniSeqModel {
+    use_speedrun Bool
+    rope         layers.RotaryEmbedding
+    qkn          layers.QkNorm
+    rms16        layers.QkNorm
+    mat_w        List[Float32]
+    mat_g        List[Float32]
+    vec_w        List[Float32]
+    vec_g        List[Float32]
+    opt          optim.MuonState
+    where len(mat_w) == MAT_TOTAL && len(mat_g) == MAT_TOTAL
+        && len(vec_w) == VEC_TOTAL && len(vec_g) == VEC_TOTAL
+        && rope.max_pos >= SEQ_N && rope.head_dim == HDIM_N
+        && qkn.head_dim == HDIM_N && rms16.head_dim == MODEL_D
+}
+
+impl MiniSeqModel {
+    fn new(use_speedrun Bool, seed UInt64) Result[MiniSeqModel, Text] {
+        let rope = layers.RotaryEmbedding.new(SEQ_N, HDIM_N)?
+        let qkn = layers.QkNorm.new(HDIM_N, layers.DEFAULT_RMS_EPS)?
+        let rms16 = layers.QkNorm.new(MODEL_D, layers.DEFAULT_RMS_EPS)?
+        if rope.max_pos < SEQ_N || rope.head_dim != HDIM_N || qkn.head_dim != HDIM_N || rms16.head_dim != MODEL_D {
+            return Err("MiniSeqModel.new: layer geometry mismatch")
+        }
+        let cfg = if use_speedrun {
+            optim.MuonConfig.new(0.06f32, momentum = 0.9f32, adam_lr = 0.08f32, weight_decay = 0.0f32)?
+        } else {
+            optim.MuonConfig.new(
+                0.02f32,
+                momentum = 0.9f32,
+                adam_lr = 0.025f32,
+                adam_beta1 = 0.9f32,
+                adam_beta2 = 0.95f32,
+                weight_decay = 0.0f32
+            )?
+        }
+        let opt = optim.MuonState.with_pool(cfg, MAT_TOTAL, MLP_N, MODEL_D, VEC_TOTAL + MAT_TOTAL)?
+
+        var rng = TestRng.new(seed)
+        var mat_w = layers.zeros_f32(MAT_TOTAL)
+        var vec_w = layers.zeros_f32(VEC_TOTAL)
+        var i = 0
+        while i < MAT_TOTAL
+            invariant i >= 0 && i <= MAT_TOTAL && len(mat_w) == MAT_TOTAL
+        {
+            mat_w[i] = rng.gauss(0.12f32)
+            i += 1
+        }
+        i = 0
+        while i < VEC_TOTAL
+            invariant i >= 0 && i <= VEC_TOTAL && len(vec_w) == VEC_TOTAL
+        {
+            vec_w[i] = rng.gauss(0.08f32)
+            i += 1
+        }
+        if use_speedrun {
+            // Zero-init output projections `wo` and `fc2` (modded-nanoGPT)
+            var z = 0
+            while z < 512
+                invariant z >= 0 && z <= 512 && len(mat_w) == MAT_TOTAL
+            {
+                mat_w[W2_OFF + z] = 0.0f32
+                z += 1
+            }
+            z = 0
+            while z < 256
+                invariant z >= 0 && z <= 256 && len(mat_w) == MAT_TOTAL
+            {
+                mat_w[WO_OFF + z] = 0.0f32
+                z += 1
+            }
+        }
+        let mat_g = layers.zeros_f32(MAT_TOTAL)
+        let vec_g = layers.zeros_f32(VEC_TOTAL)
+        Ok(MiniSeqModel {
+                use_speedrun,
+                rope,
+                qkn,
+                rms16,
+                mat_w,
+                mat_g,
+                vec_w,
+                vec_g,
+                opt,
+        })
+    }
+
+    /// Runs one exact forward + analytical backward + optimizer step on sequence `toks` (`len == SEQ_N`).
+    fn train_step(inout self, toks List[Int], lr_scale Float32) Result[Float32, Text]
+        requires len(toks) == SEQ_N
+    {
+        layers.fill_zero_f32(self.mat_g)
+        layers.fill_zero_f32(self.vec_g)
+
+        let seq = SEQ_N - 1
+        var x_in = layers.zeros_f32(seq * MODEL_D)
+        var xn1 = layers.zeros_f32(seq * MODEL_D)
+        var s1 = layers.zeros_f32(seq)
+        var q_pre = layers.zeros_f32(seq * MODEL_D)
+        var k_pre = layers.zeros_f32(seq * MODEL_D)
+        var q_rot = layers.zeros_f32(seq * MODEL_D)
+        var k_rot = layers.zeros_f32(seq * MODEL_D)
+        var q_use = layers.zeros_f32(seq * MODEL_D)
+        var k_use = layers.zeros_f32(seq * MODEL_D)
+        var q_sc = layers.zeros_f32(seq * HEADS_N)
+        var k_sc = layers.zeros_f32(seq * HEADS_N)
+        var v_buf = layers.zeros_f32(seq * MODEL_D)
+        var aw = layers.zeros_f32(seq * HEADS_N * seq)
+        var a_out = layers.zeros_f32(seq * MODEL_D)
+        var x_mid = layers.zeros_f32(seq * MODEL_D)
+        var xn2 = layers.zeros_f32(seq * MODEL_D)
+        var s2 = layers.zeros_f32(seq)
+        var h_pre = layers.zeros_f32(seq * MLP_N)
+        var h_act = layers.zeros_f32(seq * MLP_N)
+        var x_out = layers.zeros_f32(seq * MODEL_D)
+        var raw_log = layers.zeros_f32(seq * VOCAB_N)
+        var probs = layers.zeros_f32(seq * VOCAB_N)
+        var tmp16 = layers.zeros_f32(MODEL_D)
+        var tmp_p = layers.zeros_f32(VOCAB_N)
+
+        let attn_scale = if self.use_speedrun { 1.5f32 } else { 0.5f32 }
+
+        // Forward over positions 0..seq
+        var t = 0
+        while t < seq
+            invariant t >= 0 && t <= seq
+            invariant len(x_in) == seq * MODEL_D && len(xn1) == seq * MODEL_D && len(s1) == seq
+            invariant len(q_pre) == seq * MODEL_D && len(k_pre) == seq * MODEL_D
+            invariant len(q_rot) == seq * MODEL_D && len(k_rot) == seq * MODEL_D
+            invariant len(q_use) == seq * MODEL_D && len(k_use) == seq * MODEL_D
+            invariant len(q_sc) == seq * HEADS_N && len(k_sc) == seq * HEADS_N
+            invariant len(v_buf) == seq * MODEL_D
+        {
+            let tok = if toks[t] >= 0 && toks[t] < VOCAB_N { toks[t] } else { 0 }
+            let t16 = t * MODEL_D
+            let tok16 = tok * MODEL_D
+            let wpe_off = 128 + t16
+            var d = 0
+            while d < MODEL_D
+                invariant d >= 0 && d <= MODEL_D && len(x_in) == seq * MODEL_D
+            {
+                x_in[t16 + d] = if self.use_speedrun {
+                    self.vec_w[tok16 + d]
+                } else {
+                    self.vec_w[tok16 + d] + self.vec_w[wpe_off + d]
+                }
+                d += 1
+            }
+            s1[t] = self.rms16.normalize_head(x_in, t16, xn1, t16)
+            mini_matvec(self.mat_w, WQ_OFF, xn1, t16, q_pre, t16, MODEL_D, MODEL_D)
+            mini_matvec(self.mat_w, WK_OFF, xn1, t16, k_pre, t16, MODEL_D, MODEL_D)
+            mini_matvec(self.mat_w, WV_OFF, xn1, t16, v_buf, t16, MODEL_D, MODEL_D)
+            self.rope.apply_heads(t, HEADS_N, q_pre, t16, q_rot, t16)
+            self.rope.apply_heads(t, HEADS_N, k_pre, t16, k_rot, t16)
+            self.qkn.normalize_heads(HEADS_N, q_rot, t16, q_use, t16, q_sc, t * HEADS_N)
+            self.qkn.normalize_heads(HEADS_N, k_rot, t16, k_use, t16, k_sc, t * HEADS_N)
+            if !self.use_speedrun {
+                var c = 0
+                while c < MODEL_D
+                    invariant c >= 0 && c <= MODEL_D && len(q_use) == seq * MODEL_D && len(k_use) == seq * MODEL_D
+                {
+                    q_use[t16 + c] = q_pre[t16 + c]
+                    k_use[t16 + c] = k_pre[t16 + c]
+                    c += 1
+                }
+            }
+            t += 1
+        }
+
+        // Causal attention + MLP + Logits + Cross-Entropy Loss
+        var total_loss Float = 0.0
+        t = 0
+        while t < seq
+            invariant t >= 0 && t <= seq
+            invariant len(aw) == seq * HEADS_N * seq && len(a_out) == seq * MODEL_D
+            invariant len(x_mid) == seq * MODEL_D && len(xn2) == seq * MODEL_D && len(s2) == seq
+            invariant len(h_pre) == seq * MLP_N && len(h_act) == seq * MLP_N
+            invariant len(x_out) == seq * MODEL_D && len(raw_log) == seq * VOCAB_N
+            invariant len(probs) == seq * VOCAB_N && len(tmp16) == MODEL_D && len(tmp_p) == VOCAB_N
+        {
+            let t16 = t * MODEL_D
+            var h = 0
+            while h < HEADS_N
+                invariant h >= 0 && h <= HEADS_N && len(aw) == seq * HEADS_N * seq && len(a_out) == seq * MODEL_D
+            {
+                let aw_base = (t * HEADS_N + h) * seq
+                let q_off = t16 + h * HDIM_N
+                var mx Float32 = -1e30f32
+                var u = 0
+                while u <= t
+                    invariant u >= 0 && u <= t + 1 && len(aw) == seq * HEADS_N * seq
+                {
+                    let k_off = u * MODEL_D + h * HDIM_N
+                    let sc = layers.dot_slice(q_use, q_off, k_use, k_off, HDIM_N) * attn_scale
+                    aw[aw_base + u] = sc
+                    if sc > mx { mx = sc }
+                    u += 1
+                }
+                var sum_e Float32 = 0.0f32
+                u = 0
+                while u <= t
+                    invariant u >= 0 && u <= t + 1 && len(aw) == seq * HEADS_N * seq
+                {
+                    let e = layers.strict_exp_f32(aw[aw_base + u] - mx)
+                    aw[aw_base + u] = e
+                    sum_e = sum_e + e
+                    u += 1
+                }
+                let inv = if sum_e > 0.0f32 { 1.0f32 / sum_e } else { 0.0f32 }
+                u = 0
+                while u <= t
+                    invariant u >= 0 && u <= t + 1 && len(aw) == seq * HEADS_N * seq && len(a_out) == seq * MODEL_D
+                {
+                    let p = aw[aw_base + u] * inv
+                    aw[aw_base + u] = p
+                    layers.axpy_slice(a_out, q_off, p, v_buf, u * MODEL_D + h * HDIM_N, HDIM_N)
+                    u += 1
+                }
+                h += 1
+            }
+            mini_matvec(self.mat_w, WO_OFF, a_out, t16, tmp16, 0, MODEL_D, MODEL_D)
+            var d = 0
+            while d < MODEL_D
+                invariant d >= 0 && d <= MODEL_D && len(x_mid) == seq * MODEL_D
+            {
+                x_mid[t16 + d] = x_in[t16 + d] + tmp16[d]
+                d += 1
+            }
+            s2[t] = self.rms16.normalize_head(x_mid, t16, xn2, t16)
+            let t32 = t * MLP_N
+            mini_matvec(self.mat_w, W1_OFF, xn2, t16, h_pre, t32, MLP_N, MODEL_D)
+            var m = 0
+            while m < MLP_N
+                invariant m >= 0 && m <= MLP_N && len(h_act) == seq * MLP_N
+            {
+                let v = h_pre[t32 + m]
+                h_act[t32 + m] = if self.use_speedrun { layers.relu_sq(v) } else { mini_gelu(v) }
+                m += 1
+            }
+            mini_matvec(self.mat_w, W2_OFF, h_act, t32, tmp16, 0, MODEL_D, MLP_N)
+            d = 0
+            while d < MODEL_D
+                invariant d >= 0 && d <= MODEL_D && len(x_out) == seq * MODEL_D
+            {
+                x_out[t16 + d] = x_mid[t16 + d] + tmp16[d]
+                d += 1
+            }
+            let tv = t * VOCAB_N
+            mini_matvec(self.vec_w, 256, x_out, t16, raw_log, tv, VOCAB_N, MODEL_D)
+            var mx_l Float32 = -1e30f32
+            var v_i = 0
+            while v_i < VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && len(tmp_p) == VOCAB_N
+            {
+                let lv = if self.use_speedrun {
+                    layers.softcap(raw_log[tv + v_i], 30.0f32)
+                } else {
+                    raw_log[tv + v_i]
+                }
+                tmp_p[v_i] = lv
+                if lv > mx_l { mx_l = lv }
+                v_i += 1
+            }
+            var sum_l Float32 = 0.0f32
+            v_i = 0
+            while v_i < VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && len(probs) == seq * VOCAB_N
+            {
+                let e = layers.strict_exp_f32(tmp_p[v_i] - mx_l)
+                probs[tv + v_i] = e
+                sum_l = sum_l + e
+                v_i += 1
+            }
+            let inv_l = if sum_l > 0.0f32 { 1.0f32 / sum_l } else { 0.0f32 }
+            v_i = 0
+            while v_i < VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && len(probs) == seq * VOCAB_N
+            {
+                probs[tv + v_i] = probs[tv + v_i] * inv_l
+                v_i += 1
+            }
+            let tgt = if toks[t + 1] >= 0 && toks[t + 1] < VOCAB_N { toks[t + 1] } else { 0 }
+            let pt = probs[tv + tgt].as(Float)
+            total_loss = total_loss - layers.ln_f64(if pt > 1e-12 { pt } else { 1e-12 })
+            t += 1
+        }
+
+        // Exact Analytical Backward Pass
+        let inv_seq = 1.0f32 / (seq.as(Float)).as!(Float32)
+        var d_k_use = layers.zeros_f32(seq * MODEL_D)
+        var d_v = layers.zeros_f32(seq * MODEL_D)
+        var d_x_mid = layers.zeros_f32(seq * MODEL_D)
+        var d_x_in = layers.zeros_f32(seq * MODEL_D)
+        var d_xn2 = layers.zeros_f32(MODEL_D)
+        var d_h_act = layers.zeros_f32(MLP_N)
+        var d_h_pre = layers.zeros_f32(MLP_N)
+        var d_a_out = layers.zeros_f32(MODEL_D)
+        var d_q_use = layers.zeros_f32(MODEL_D)
+        var d_q_rot = layers.zeros_f32(MODEL_D)
+        var d_q_pre = layers.zeros_f32(MODEL_D)
+        var d_k_rot = layers.zeros_f32(MODEL_D)
+        var d_k_pre = layers.zeros_f32(MODEL_D)
+        var d_xn1 = layers.zeros_f32(MODEL_D)
+        var d_log = layers.zeros_f32(VOCAB_N)
+        var d_aw = layers.zeros_f32(seq)
+
+        t = seq - 1
+        while t >= 0
+            invariant t >= -1 && t < seq
+            invariant len(d_k_use) == seq * MODEL_D && len(d_v) == seq * MODEL_D
+            invariant len(d_x_mid) == seq * MODEL_D && len(d_x_in) == seq * MODEL_D
+            invariant len(d_xn2) == MODEL_D && len(d_h_act) == MLP_N && len(d_h_pre) == MLP_N
+            invariant len(d_a_out) == MODEL_D && len(d_q_use) == MODEL_D && len(d_xn1) == MODEL_D
+            invariant len(d_q_rot) == MODEL_D && len(d_q_pre) == MODEL_D
+            invariant len(d_log) == VOCAB_N && len(d_aw) == seq && len(tmp16) == MODEL_D
+            invariant len(self.mat_g) == MAT_TOTAL && len(self.vec_g) == VEC_TOTAL
+        {
+            let t16 = t * MODEL_D
+            let t32 = t * MLP_N
+            let tv = t * VOCAB_N
+            let tgt = if toks[t + 1] >= 0 && toks[t + 1] < VOCAB_N { toks[t + 1] } else { 0 }
+            var v_i = 0
+            while v_i < VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && len(d_log) == VOCAB_N
+            {
+                let g_sm = (probs[tv + v_i] - (if v_i == tgt { 1.0f32 } else { 0.0f32 })) * inv_seq
+                d_log[v_i] = if self.use_speedrun {
+                    layers.softcap_grad(raw_log[tv + v_i], 30.0f32, g_sm)
+                } else {
+                    g_sm
+                }
+                v_i += 1
+            }
+            layers.fill_zero_f32(tmp16)
+            mini_matvec_bwd(self.vec_w, self.vec_g, 256, x_out, t16, d_log, 0, tmp16, 0, VOCAB_N, MODEL_D)
+            // Residual through MLP: x_out = x_mid + W2 @ h_act
+            var d = 0
+            while d < MODEL_D
+                invariant d >= 0 && d <= MODEL_D && len(d_x_mid) == seq * MODEL_D
+            {
+                d_x_mid[t16 + d] = d_x_mid[t16 + d] + tmp16[d]
+                d += 1
+            }
+            layers.fill_zero_f32(d_h_act)
+            mini_matvec_bwd(self.mat_w, self.mat_g, W2_OFF, h_act, t32, tmp16, 0, d_h_act, 0, MODEL_D, MLP_N)
+            var m = 0
+            while m < MLP_N
+                invariant m >= 0 && m <= MLP_N && len(d_h_pre) == MLP_N
+            {
+                d_h_pre[m] = if self.use_speedrun {
+                    layers.relu_sq_grad(h_pre[t32 + m], d_h_act[m])
+                } else {
+                    mini_gelu_grad(h_pre[t32 + m], d_h_act[m])
+                }
+                m += 1
+            }
+            layers.fill_zero_f32(d_xn2)
+            mini_matvec_bwd(self.mat_w, self.mat_g, W1_OFF, xn2, t16, d_h_pre, 0, d_xn2, 0, MLP_N, MODEL_D)
+            self.rms16.backward_head(x_mid, t16, s2[t], d_xn2, 0, d_x_mid, t16)
+
+            // Residual through Attention: x_mid = x_in + Wo @ a_out
+            d = 0
+            while d < MODEL_D
+                invariant d >= 0 && d <= MODEL_D && len(d_x_in) == seq * MODEL_D
+            {
+                d_x_in[t16 + d] = d_x_in[t16 + d] + d_x_mid[t16 + d]
+                d += 1
+            }
+            layers.fill_zero_f32(d_a_out)
+            mini_matvec_bwd(self.mat_w, self.mat_g, WO_OFF, a_out, t16, d_x_mid, t16, d_a_out, 0, MODEL_D, MODEL_D)
+            layers.fill_zero_f32(d_q_use)
+            var h = 0
+            while h < HEADS_N
+                invariant h >= 0 && h <= HEADS_N && t >= 0 && t < seq && len(d_aw) == seq
+                invariant len(d_q_use) == MODEL_D && len(d_k_use) == seq * MODEL_D && len(d_v) == seq * MODEL_D
+            {
+                let aw_base = (t * HEADS_N + h) * seq
+                let hs = h * HDIM_N
+                var dot_p Float32 = 0.0f32
+                var u = 0
+                while u <= t
+                    invariant u >= 0 && u <= t + 1 && t >= 0 && t < seq && len(d_aw) == seq && len(d_v) == seq * MODEL_D
+                    invariant len(d_q_use) == MODEL_D && len(d_k_use) == seq * MODEL_D
+                {
+                    let p = aw[aw_base + u]
+                    let v_off = u * MODEL_D + hs
+                    layers.axpy_slice(d_v, v_off, p, d_a_out, hs, HDIM_N)
+                    let dp = layers.dot_slice(d_a_out, hs, v_buf, v_off, HDIM_N)
+                    d_aw[u] = dp
+                    dot_p = dot_p + p * dp
+                    u += 1
+                }
+                u = 0
+                while u <= t
+                    invariant u >= 0 && u <= t + 1 && t >= 0 && t < seq && len(d_q_use) == MODEL_D
+                    && len(d_k_use) == seq * MODEL_D
+                    invariant len(d_aw) == seq && len(d_v) == seq * MODEL_D
+                {
+                    let ds = aw[aw_base + u] * (d_aw[u] - dot_p) * attn_scale
+                    let k_off = u * MODEL_D + hs
+                    layers.axpy_slice(d_q_use, hs, ds, k_use, k_off, HDIM_N)
+                    layers.axpy_slice(d_k_use, k_off, ds, q_use, t16 + hs, HDIM_N)
+                    u += 1
+                }
+                h += 1
+            }
+            layers.fill_zero_f32(d_xn1)
+            layers.fill_zero_f32(d_q_rot)
+            var h2 = 0
+            while h2 < HEADS_N
+                invariant h2 >= 0 && h2 <= HEADS_N && len(d_q_rot) == MODEL_D
+            {
+                self.qkn.backward_head(
+                    q_rot,
+                    t16 + h2 * HDIM_N,
+                    q_sc[t * HEADS_N + h2],
+                    d_q_use,
+                    h2 * HDIM_N,
+                    d_q_rot,
+                    h2 * HDIM_N
+                )
+                h2 += 1
+            }
+            self.rope.backward_heads(t, HEADS_N, d_q_rot, 0, d_q_pre, 0)
+            if !self.use_speedrun {
+                var c = 0
+                while c < MODEL_D
+                    invariant c >= 0 && c <= MODEL_D && len(d_q_pre) == MODEL_D
+                {
+                    d_q_pre[c] = d_q_use[c]
+                    c += 1
+                }
+            }
+            mini_matvec_bwd(self.mat_w, self.mat_g, WQ_OFF, xn1, t16, d_q_pre, 0, d_xn1, 0, MODEL_D, MODEL_D)
+            self.rms16.backward_head(x_in, t16, s1[t], d_xn1, 0, d_x_in, t16)
+            t -= 1
+        }
+
+        // Complete K, V, and embedding gradients across all positions
+        t = 0
+        while t < seq
+            invariant t >= 0 && t <= seq
+            invariant len(d_k_rot) == MODEL_D && len(d_k_pre) == MODEL_D && len(d_xn1) == MODEL_D
+            invariant len(d_x_in) == seq * MODEL_D
+            invariant len(self.mat_g) == MAT_TOTAL && len(self.vec_g) == VEC_TOTAL
+        {
+            let t16 = t * MODEL_D
+            layers.fill_zero_f32(d_xn1)
+            layers.fill_zero_f32(d_k_rot)
+            var h2 = 0
+            while h2 < HEADS_N
+                invariant h2 >= 0 && h2 <= HEADS_N && len(d_k_rot) == MODEL_D
+            {
+                self.qkn.backward_head(
+                    k_rot,
+                    t16 + h2 * HDIM_N,
+                    k_sc[t * HEADS_N + h2],
+                    d_k_use,
+                    t16 + h2 * HDIM_N,
+                    d_k_rot,
+                    h2 * HDIM_N
+                )
+                h2 += 1
+            }
+            self.rope.backward_heads(t, HEADS_N, d_k_rot, 0, d_k_pre, 0)
+            if !self.use_speedrun {
+                var c = 0
+                while c < MODEL_D
+                    invariant c >= 0 && c <= MODEL_D && len(d_k_pre) == MODEL_D
+                {
+                    d_k_pre[c] = d_k_use[t16 + c]
+                    c += 1
+                }
+            }
+            mini_matvec_bwd(self.mat_w, self.mat_g, WK_OFF, xn1, t16, d_k_pre, 0, d_xn1, 0, MODEL_D, MODEL_D)
+            mini_matvec_bwd(self.mat_w, self.mat_g, WV_OFF, xn1, t16, d_v, t16, d_xn1, 0, MODEL_D, MODEL_D)
+            self.rms16.backward_head(x_in, t16, s1[t], d_xn1, 0, d_x_in, t16)
+
+            let tok = if toks[t] >= 0 && toks[t] < VOCAB_N { toks[t] } else { 0 }
+            let tok16 = tok * MODEL_D
+            let wpe_off = 128 + t16
+            var d = 0
+            while d < MODEL_D
+                invariant d >= 0 && d <= MODEL_D && len(self.vec_g) == VEC_TOTAL
+            {
+                self.vec_g[tok16 + d] = self.vec_g[tok16 + d] + d_x_in[t16 + d]
+                if !self.use_speedrun {
+                    self.vec_g[wpe_off + d] = self.vec_g[wpe_off + d] + d_x_in[t16 + d]
+                }
+                d += 1
+            }
+            t += 1
+        }
+
+        // Optimizer Step: Speedrun uses Muon (NS-5) on all 6 2D matrices + AdamW on 1D params;
+        // Baseline uses pure AdamW on all params (identical cosine LR schedule `lr_scale`).
+        self.opt.step_vector_at(self.vec_w, self.vec_g, 0, 0, VEC_TOTAL, lr_scale, false)?
+        if self.use_speedrun {
+            discard self.opt.step_matrix_at(
+                self.mat_w,
+                self.mat_g,
+                W1_OFF,
+                W1_OFF,
+                MLP_N,
+                MODEL_D,
+                lr_scale
+            )?
+            discard self.opt.step_matrix_at(
+                self.mat_w,
+                self.mat_g,
+                W2_OFF,
+                W2_OFF,
+                MODEL_D,
+                MLP_N,
+                lr_scale
+            )?
+            discard self.opt.step_matrix_at(self.mat_w, self.mat_g, WQ_OFF, WQ_OFF, MODEL_D, MODEL_D, lr_scale)?
+            discard self.opt.step_matrix_at(self.mat_w, self.mat_g, WK_OFF, WK_OFF, MODEL_D, MODEL_D, lr_scale)?
+            discard self.opt.step_matrix_at(self.mat_w, self.mat_g, WV_OFF, WV_OFF, MODEL_D, MODEL_D, lr_scale)?
+            discard self.opt.step_matrix_at(self.mat_w, self.mat_g, WO_OFF, WO_OFF, MODEL_D, MODEL_D, lr_scale)?
+        } else {
+            self.opt.step_vector_at(self.mat_w, self.mat_g, 0, VEC_TOTAL, MAT_TOTAL, lr_scale, false)?
+        }
+        self.opt.advance_step()
+        Ok((total_loss / (seq.as(Float))).as!(Float32))
+    }
+}
+
+@test
+fn test_muon_speedrun_vs_adamw_convergence() {
+    // Structured 4-sequence next-token echo/cycle task
+    let seqs List[List[Int]] = [
+        [0, 1, 2, 3, 0, 1, 2, 3],
+        [4, 5, 6, 7, 4, 5, 6, 7],
+        [1, 3, 5, 7, 1, 3, 5, 7],
+        [6, 4, 2, 0, 6, 4, 2, 0],
+    ]
+    var base = match MiniSeqModel.new(false, 42u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var spd = match MiniSeqModel.new(true, 42u64) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    var base_loss Float32 = 10.0f32
+    var spd_loss Float32 = 10.0f32
+    var base_hit = 999
+    var spd_hit = 999
+    let target_loss Float32 = 0.5f32
+    let total_steps = 36
+
+    var step = 0
+    while step < total_steps
+        invariant step >= 0 && step <= total_steps
+    {
+        let prog = (step.as(Float)) / (total_steps.as(Float))
+        let cos_s = (0.1 + 0.9 * 0.5 * (1.0 + fft.cos_f64(math.PI * prog))).as!(Float32)
+        let seq = seqs[step % 4]
+        assert len(seq) == SEQ_N
+        if len(seq) == SEQ_N {
+            let bl = match base.train_step(seq, cos_s) {
+                Ok(l) => l
+                Err(_) => {
+                    assert false
+                    10.0f32
+                }
+            }
+            let sl = match spd.train_step(seq, cos_s) {
+                Ok(l) => l
+                Err(_) => {
+                    assert false
+                    10.0f32
+                }
+            }
+            base_loss = bl
+            spd_loss = sl
+            if base_hit == 999 && bl < target_loss {
+                base_hit = step
+            }
+            if spd_hit == 999 && sl < target_loss {
+                spd_hit = step
+            }
+        }
+        step += 1
+    }
+
+    assert layers.all_finite_f32(base.mat_w) && layers.all_finite_f32(spd.mat_w)
+    assert spd_loss < 0.1f32
+    assert spd_hit < base_hit
+    assert spd_loss < base_loss
+}
+
+// =========================================================================
+// 5. Live DoSA Sparse vs Dense Causal Attention Speedup at T = 512
+// =========================================================================
+
+@test
+fn test_dosa_live_speedup_t512() {
+    let seq_len = 512
+    let n_heads = 4
+    let head_dim = 8
+    let block_size = 16
+    let top_k = 2
+    let total = seq_len * n_heads * head_dim
+
+    var rng = TestRng.new(0xD05A_2026u64)
+    var q = layers.zeros_f32(total)
+    var k = layers.zeros_f32(total)
+    var v = layers.zeros_f32(total)
+    var i = 0
+    while i < total
+        invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+    {
+        q[i] = rng.gauss(0.5f32)
+        k[i] = rng.gauss(0.5f32)
+        v[i] = rng.gauss(0.5f32)
+        i += 1
+    }
+    // Realistic attention-sink (block 0) + semantic anchor (block 3) KV cache structure
+    var t = 0
+    while t < seq_len
+        invariant t >= 0 && t <= seq_len && len(q) == total && len(k) == total
+    {
+        let b = t / block_size
+        var h = 0
+        while h < n_heads
+            invariant h >= 0 && h <= n_heads && len(q) == total && len(k) == total
+        {
+            let off = (t * n_heads + h) * head_dim
+            q[off] = q[off] + 2.2f32
+            if b == 0 || (b == 3 && (t % 4) == 0) {
+                k[off] = k[off] + 3.2f32
+            }
+            h += 1
+        }
+        t += 1
+    }
+
+    match attention.DoSAConfig.new(n_heads, head_dim, block_size, top_k, max_seq_len = seq_len) {
+        Ok(cfg) => {
+            var eng = attention.DoSAAttention.new(cfg)
+            match eng.benchmark_vs_dense(q, k, v, seq_len, iters = 3) {
+                Ok(rep) => {
+                    assert rep.seq_len == 512
+                    assert rep.dot_reduction_pct > 80.0
+                    assert rep.cosine_sim > 0.85f32
+                    assert rep.speedup > 2.5
+                }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+}
+
+// =========================================================================
+// 6. Fail-Closed Invalid Config & Shape Negative Controls
+// =========================================================================
+
+@test
+fn test_fail_closed_invalid_configs_and_shapes() {
+    let nan_f32 = 0.0f32 / 0.0f32
+
+    // DoSAConfig invalid parameters
+    assert attention.DoSAConfig.new(0, 8, 16, 2).is_err()
+    assert attention.DoSAConfig.new(-1, 8, 16, 2).is_err()
+    assert attention.DoSAConfig.new(4, 0, 16, 2).is_err()
+    assert attention.DoSAConfig.new(4, -8, 16, 2).is_err()
+    assert attention.DoSAConfig.new(4, 8, 0, 2).is_err()
+    assert attention.DoSAConfig.new(4, 8, -16, 2).is_err()
+    assert attention.DoSAConfig.new(4, 8, 16, 0).is_err()
+    assert attention.DoSAConfig.new(4, 8, 16, -2).is_err()
+    assert attention.DoSAConfig.new(4, 8, 32, 2, max_seq_len = 16).is_err()
+    assert attention.DoSAConfig.new(4, 8, 16, 2, env_alpha = -0.1f32).is_err()
+    assert attention.DoSAConfig.new(4, 8, 16, 2, env_alpha = nan_f32).is_err()
+
+    // DoSAAttention invalid shapes / out-of-range calls
+    match attention.DoSAConfig.new(2, 4, 8, 2, max_seq_len = 32) {
+        Ok(cfg) => {
+            assert cfg.with_scale(0.0f32).is_err()
+            assert cfg.with_scale(-1.0f32).is_err()
+            assert cfg.with_scale(nan_f32).is_err()
+            var eng = attention.DoSAAttention.new(cfg)
+            let ok_buf = layers.zeros_f32(16 * 2 * 4)
+            let bad_buf = layers.zeros_f32(10)
+            var out_ok = layers.zeros_f32(16 * 2 * 4)
+            var out_bad = layers.zeros_f32(10)
+            // Calling select_causal_blocks before build_summary must fail closed
+            assert eng.select_causal_blocks(ok_buf, 16, 0, 0).is_err()
+            // Mismatched shapes & out-of-range seq_len must fail closed
+            assert eng.forward(bad_buf, ok_buf, ok_buf, out_ok, 16).is_err()
+            assert eng.forward(ok_buf, bad_buf, ok_buf, out_ok, 16).is_err()
+            assert eng.forward(ok_buf, ok_buf, bad_buf, out_ok, 16).is_err()
+            assert eng.forward(ok_buf, ok_buf, ok_buf, out_bad, 16).is_err()
+            assert eng.forward(ok_buf, ok_buf, ok_buf, out_ok, 0).is_err()
+            assert eng.forward(ok_buf, ok_buf, ok_buf, out_ok, 33).is_err()
+            assert eng.forward_dense(bad_buf, ok_buf, ok_buf, out_ok, 16).is_err()
+            assert eng.build_summary(bad_buf, 16).is_err()
+        }
+        Err(_) => { assert false }
+    }
+
+    // MuonConfig invalid parameters
+    assert optim.MuonConfig.new(-0.01f32).is_err()
+    assert optim.MuonConfig.new(nan_f32).is_err()
+    assert optim.MuonConfig.new(0.02f32, momentum = 1.0f32).is_err()
+    assert optim.MuonConfig.new(0.02f32, momentum = -0.1f32).is_err()
+    assert optim.MuonConfig.new(0.02f32, ns_steps = 0).is_err()
+    assert optim.MuonConfig.new(0.02f32, ns_steps = 33).is_err()
+    assert optim.MuonConfig.new(0.02f32, eps = 0.0f32).is_err()
+    assert optim.MuonConfig.new(0.02f32, weight_decay = -0.5f32).is_err()
+    assert optim.MuonConfig.new(0.02f32, adam_beta1 = 1.0f32).is_err()
+    assert optim.MuonConfig.new(0.02f32, adam_beta2 = -0.2f32).is_err()
+
+    // MuonState invalid shapes / dimensions
+    let mcfg = optim.MuonConfig.default_cfg()
+    assert optim.MuonState.new(mcfg, 0, 8).is_err()
+    assert optim.MuonState.new(mcfg, 8, 0).is_err()
+    assert optim.MuonState.new(mcfg, 8, 8, vector_len = -1).is_err()
+    assert optim.ortho_residual_frob(layers.zeros_f32(10), 4, 4).is_err()
+    match optim.MuonState.new(mcfg, 4, 4, vector_len = 0) {
+        Ok(st_init) => {
+            var st = st_init
+            var w = layers.zeros_f32(16)
+            let ok_g = layers.zeros_f32(16)
+            let bad_g = layers.zeros_f32(12)
+            assert st.step_matrix(w, bad_g, 4, 4).is_err()
+            assert st.step_matrix(w, ok_g, 4, 3).is_err()
+            assert st.step_vector(w, ok_g).is_err()
+            var dst = layers.zeros_f32(12)
+            assert st.newton_schulz5(w, dst, 4, 4).is_err()
+        }
+        Err(_) => { assert false }
+    }
+
+    // RotaryEmbedding & QkNorm invalid configs
+    assert layers.RotaryEmbedding.new(0, 8).is_err()
+    assert layers.RotaryEmbedding.new(32, 0).is_err()
+    assert layers.RotaryEmbedding.new(32, 7).is_err()
+    assert layers.RotaryEmbedding.new(32, 8, base = 1.0).is_err()
+    assert layers.QkNorm.new(0).is_err()
+    assert layers.QkNorm.new(-4).is_err()
+    assert layers.QkNorm.new(8, eps = 0.0f32).is_err()
+    assert layers.QkNorm.new(8, eps = -1e-5f32).is_err()
+    assert layers.QkNorm.new(8, eps = nan_f32).is_err()
+}
