@@ -95,7 +95,7 @@ pub pure fn days_in_month_gregorian(y Int, m Int) Int
     }
 }
 
-// @allow(S020: ADR-0008 frozen Tier-1 std.time API)
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 std.time API
 pub pure fn datetime_to_unix_secs(dt DateTime) Int
     ensures !(dt.year == 1970 && dt.month == 1 && dt.day == 1 && dt.hour == 0 && dt.minute == 0 && dt.second == 0)
     || result == 0
