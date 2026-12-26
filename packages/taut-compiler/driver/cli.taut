@@ -50,6 +50,7 @@ impl TautcDriver {
         b.push_line("  tautc expand [--target <triple>] [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
         b.push_line("  tautc fmt [--check] <file-or-dir...>")
         b.push_line("  tautc lsp [--stdio] [--std <dir>]")
+        b.push_line("  tautc goals [--json] [--std <dir>] <file>:<line>:<col>")
         b.push_line("  tautc verify-receipt [--strict-coverage] <receipt.json>")
         b.push_line("  tautc verify-proofs [<dir>] [--pins <file>] [--root <dir>] [--scan <path>] [--solver kernel|taut-lean|lean4] [--json]")
         b.push_line("  tautc bootstrap-check <target.taut> [--peer-compiler <bin>] [--s2-compiler <bin>] [--allow-partial-coverage|--unproved] [--opt O0|O1|O2|O3|Oz]")
@@ -192,6 +193,15 @@ impl TautcDriver {
             io.print(TautcDriver.usage())
             return 0
         }
+        if argv[0] == "goals" {
+            var goals_tail List[Text] = []
+            var gi = 1
+            while gi < len(argv) {
+                goals_tail.push(argv[gi])
+                gi = d_inc(gi)
+            }
+            return GoalsCliRunner.run_argv(goals_tail)
+        }
         let cmd = spec.DriverCmd.parse(argv[0])
         if cmd.tag() == spec.DriverCmd.CmdApi.tag() {
             var api_tail List[Text] = []
@@ -251,6 +261,9 @@ impl TautcDriver {
                 }
             }
             CmdCheck => {
+                if !opts.show_goals_spec.is_empty() {
+                    return GoalsCliRunner.run_spec(opts.show_goals_spec, opts)
+                }
                 if !opts.pins_path.is_empty() {
                     match PinManifestAuditor.audit_pins_file(opts.pins_path, opts.pins_root, opts.pins_scan) {
                         Err((rc, msg)) => {
@@ -643,7 +656,7 @@ impl TautcDriver {
                 CliMultiPathRunner.run_fmt(all_targets, opts.fmt_check_only)
             }
             CmdLsp => {
-                var srv = lsp.LspServer.with_std(opts.std_override)
+                var srv = DriverLspSession.with_std(opts.std_override)
                 srv.run_stdio_loop()
             }
             CmdVerifyReceipt => {

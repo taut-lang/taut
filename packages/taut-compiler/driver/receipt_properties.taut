@@ -22,9 +22,10 @@ impl ReceiptPropertyBuilder {
             let co = rep.clause_outcomes[ci]
             if co.kind.tag() == taut_verify_pure.ClauseKind.ClauseEnsures.tag() {
                 let rid = co.fn_name ++ "::ensures::" ++ text.from_int(next_ord(efns, ecnts, co.fn_name))
-                let sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else if co.detail.contains("Farkas")
+                let sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else if co.detail.contains("DepKernel") { taut_kernel.PropertySolverKind.DepKernel } else if co.detail.contains("Farkas")
                     || co.detail.contains("farkas") { taut_kernel.PropertySolverKind.KernelFarkas } else { taut_kernel.PropertySolverKind.L0Interval }
-                let ep = if co.status.tag() == taut_verify_pure.ClauseStatus.Proved.tag() { mk_p(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec, taut_kernel.ProofEndpoint.Hir, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec) }
+                let ep = if co.status.tag() == taut_verify_pure.ClauseStatus.Proved.tag()
+                    && !rep.sorry_taint.is_tainted(co.fn_name) { mk_p(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec, taut_kernel.ProofEndpoint.Hir, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec) }
                 push_uniq_prop(out, ep)
             }
             ci = d_inc(ci)
@@ -55,8 +56,8 @@ impl ReceiptPropertyBuilder {
             let fs = rep.hir.fn_safety[si]
             if fs.has_safety_proof || fs.has_safety_diag {
                 let rid = fs.fn_name ++ "::safety::arith_bounds"
-                let sk = if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelFarkas.tag() { taut_kernel.PropertySolverKind.KernelFarkas } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelBvBounds.tag() { taut_kernel.PropertySolverKind.KernelBvBounds } else { taut_kernel.PropertySolverKind.L0Interval }
-                push_uniq_prop(out, if !fs.has_safety_diag && !g_err { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) })
+                let sk = if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierDepKernel.tag() { taut_kernel.PropertySolverKind.DepKernel } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelFarkas.tag() { taut_kernel.PropertySolverKind.KernelFarkas } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelBvBounds.tag() { taut_kernel.PropertySolverKind.KernelBvBounds } else { taut_kernel.PropertySolverKind.L0Interval }
+                push_uniq_prop(out, if !fs.has_safety_diag && !g_err && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) })
             }
             si = d_inc(si)
         }

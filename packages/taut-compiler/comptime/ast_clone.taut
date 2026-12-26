@@ -490,6 +490,7 @@ impl AstCloner {
         nd.expr = nexpr
         nd.clauses = nclauses
         nd.clause_kinds = d.clause_kinds
+        nd.clause_names = d.clause_names
         dst.alloc_decl(nd)
     }
 

@@ -636,6 +636,9 @@ impl ReceiptEmitter {
             )
             aai = d_inc(aai)
         }
+        let sorry_taint = Layer3ReceiptHelper.effective_sorry_taint(parsed.arena, parsed.program, rep)
+        let has_sorry = sorry_taint.has_any_taint()
+        Layer3ReceiptHelper.append_sorry_assumptions(sorry_taint, assumptions)
 
         // Compute non-vacuous obligation tallies for closed `CanonicalLayer.FrontendSmt`
         let c_proved = if rep.clauses_proved < 0 { 0 } else { rep.clauses_proved }
@@ -698,7 +701,7 @@ impl ReceiptEmitter {
             lean_axiom_compliance = None
         }
 
-        let receipt_failed = !skip_verify && (!rep.ok || raw_failed > 0)
+        let receipt_failed = (!skip_verify && (!rep.ok || raw_failed > 0)) || has_sorry
         let ep_summary = taut_kernel.ReceiptCoverageAuditor.summarize_endpoints(
             [front_rec],
             receipt_failed,
@@ -708,6 +711,9 @@ impl ReceiptEmitter {
         var taint_reasons List[Text] = []
         if skip_verify {
             taint_reasons.push("skip_verify")
+        }
+        if has_sorry {
+            taint_reasons.push("sorry_unfinished_goal")
         }
         if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.NoObligations.tag() {
             taint_reasons.push("no_obligations")
@@ -753,12 +759,13 @@ impl ReceiptEmitter {
         .set("unspec_pub_fns", json.JArr(unspec_j))
         .set("verdict", json.JStr(front_verdict.label()))
 
+        let (dk_certs, dk_thms) = Layer3ReceiptHelper.live_dep_kernel_counts(rep, skip_verify, has_sorry)
         let ps = json.JsonValue.object()
         .set("l0_fast", json.JInt(if skip_verify { 0 } else { l0_cnt }))
         .set("l1_smt", json.JInt(0))
         .set("lean4_certified", json.JInt(0))
-        .set("dep_kernel_certs", json.JInt(0))
-        .set("dep_kernel_theorems", json.JInt(0))
+        .set("dep_kernel_certs", json.JInt(dk_certs))
+        .set("dep_kernel_theorems", json.JInt(dk_thms))
         .set("total_proofs", json.JInt(verified_obl))
         .set("diagnostics_count", json.JInt(if skip_verify { 0 } else { diag_cnt }))
         .set("disk_cache_hit", json.JBool(false))

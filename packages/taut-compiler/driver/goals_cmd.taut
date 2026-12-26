@@ -1,0 +1,317 @@
+// packages/taut-compiler/driver/goals_cmd.taut
+// Shared Verifier-Backed Cursor Proof Goals (`tautc goals`, `tautc check --show-goals`,
+// and `DriverLspSession` `taut/proofGoals`) + Layer-3 P1 Receipt Helpers (`dep_kernel_certs`,
+// transitive `sorry()` fail-closed receipt taint).
+
+import std.encoding.json
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.lsp
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+// ============================================================================
+// 1. CLI Proof-Goal Query Runner (`tautc goals` & `tautc check --show-goals`)
+// ============================================================================
+
+pub record GoalsCliRunner {}
+
+impl GoalsCliRunner {
+    /// Parses `<file>:<line>:<col>` from the right (preserving Windows drive prefixes like `C:\...`).
+    pub pure fn parse_loc_spec(spec_text Text) Result[(Text, Int, Int), Text] {
+        let n = spec_text.len()
+        var last_colon = -1
+        var prev_colon = -1
+        var i = n
+        while i > 0 {
+            i = d_dec(i)
+            if spec_text.byte_at(i) == b':' {
+                if last_colon < 0 {
+                    last_colon = i
+                } else {
+                    prev_colon = i
+                    break
+                }
+            }
+        }
+        if prev_colon <= 0 || last_colon <= prev_colon + 1 || last_colon + 1 >= n {
+            return Err("error: expected `<file>:<line>:<col>`, got `" ++ spec_text ++ "`")
+        }
+        let file_part = spec_text[0..prev_colon]
+        let line_str = spec_text[d_inc(prev_colon)..last_colon]
+        let col_str = spec_text[d_inc(last_colon)..n]
+        let line_n = match line_str.trim().parse_int() {
+            Ok(v) => if v >= 1 { v } else {
+                return Err("error: line must be >= 1 in `" ++ spec_text ++ "`")
+            }
+            Err(_) => { return Err("error: invalid line number `" ++ line_str ++ "` in `" ++ spec_text ++ "`") }
+        }
+        let col_n = match col_str.trim().parse_int() {
+            Ok(v) => if v >= 1 { v } else {
+                return Err("error: column must be >= 1 in `" ++ spec_text ++ "`")
+            }
+            Err(_) => { return Err("error: invalid column number `" ++ col_str ++ "` in `" ++ spec_text ++ "`") }
+        }
+        Ok((file_part, line_n, col_n))
+    }
+
+    /// Queries live verifier-backed cursor proof goals directly on an in-memory source string.
+    pub pure fn query_source_goals(
+        src Text,
+        line Int,
+        col Int,
+        strict_overflow Bool
+    ) Result[tv.CursorProofGoals, Text] {
+        let parsed = syntax.Parser.parse_source_with_recovery(src)
+        let rep = tv.PureVerifier.check_parsed(parsed, src, strict_overflow)
+        Ok(tv.VerifierGoalEngine.query_at_line_col(parsed, src, rep, line, col))
+    }
+
+    /// Queries live verifier-backed cursor proof goals for `<file>` at 1-based `(line, col)`.
+    /// Resolves package/local imports for verification while keeping cursor coordinates exact in `<file>`.
+    pub fn query_file_goals(
+        file_path Text,
+        line Int,
+        col Int,
+        opts CompileOptions
+    ) Result[tv.CursorProofGoals, Text] {
+        let raw_src = match fs.read(file_path) {
+            Ok(s) => s
+            Err(e) => { return Err("error: failed to read `" ++ file_path ++ "`: " ++ e.message()) }
+        }
+        let raw_parsed = syntax.Parser.parse_source_with_recovery(raw_src)
+        let rep = match CompilerPipeline.bundle_entry_path(file_path, opts.std_override, false) {
+            Ok(bp) => {
+                match CompilerPipeline.expand_source_to_parsed_for_target(
+                    file_path, bp.source, opts.target_override
+                ) {
+                    Ok((exp_src, exp_parsed)) => {
+                        let vo = CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+                        tv.PureVerifier.check_parsed_with_options(exp_parsed, exp_src, vo)
+                    }
+                    Err(_) => tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
+                }
+            }
+            Err(_) => tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
+        }
+        Ok(tv.VerifierGoalEngine.query_at_line_col(raw_parsed, raw_src, rep, line, col))
+    }
+
+    /// Executes `--show-goals <file>:<line>:<col>` and prints JSON or human-readable output.
+    pub fn run_spec(spec_text Text, opts CompileOptions) Int {
+        let (file_path, line, col) = match GoalsCliRunner.parse_loc_spec(spec_text) {
+            Ok(v) => v
+            Err(e) => {
+                io.eprintln(e)
+                return 2
+            }
+        }
+        match GoalsCliRunner.query_file_goals(file_path, line, col, opts) {
+            Ok(goals) => {
+                if opts.json_output {
+                    io.println(goals.to_json_text())
+                } else {
+                    io.println(goals.format_human())
+                }
+                0
+            }
+            Err(e) => {
+                io.eprintln(e)
+                1
+            }
+        }
+    }
+
+    /// CLI entrypoint for `tautc goals [--json] [--std <dir>] <file>:<line>:<col>`.
+    pub fn run_argv(tail List[Text]) Int {
+        var opts = CompileOptions.default()
+        var spec_text = ""
+        var i = 0
+        while i < len(tail) {
+            let a = tail[i]
+            if a == "--help" || a == "-h" {
+                io.println("usage: tautc goals [--json] [--std <dir>] <file>:<line>:<col>")
+                return 0
+            } else if a == "--json" {
+                opts.json_output = true
+            } else if a == "--std" && d_inc(i) < len(tail) {
+                i = d_inc(i)
+                opts.std_override = tail[i]
+            } else if spec_text.is_empty() {
+                spec_text = a
+            } else {
+                io.eprintln("error: unexpected argument `" ++ a ++ "` to `tautc goals`")
+                return 2
+            }
+            i = d_inc(i)
+        }
+        if spec_text.is_empty() {
+            io.eprintln("error: `tautc goals` requires `<file>:<line>:<col>`")
+            return 2
+        }
+        GoalsCliRunner.run_spec(spec_text, opts)
+    }
+}
+
+// ============================================================================
+// 2. Verifier-Backed LSP Session (`DriverLspSession` -> shared `VerifierGoalEngine`)
+// ============================================================================
+
+pub record DriverLspSession {
+    pub inner           lsp.LspServer
+    pub strict_overflow Bool
+}
+
+impl DriverLspSession {
+    pub pure fn new() DriverLspSession {
+        DriverLspSession { inner = lsp.LspServer.new(), strict_overflow = false }
+    }
+
+    pub pure fn with_std(std_override Text) DriverLspSession {
+        DriverLspSession { inner = lsp.LspServer.with_std(std_override), strict_overflow = false }
+    }
+
+    pure fn build_rpc_ok(id_val json.JsonValue, result_json_text Text) Text {
+        let res_val = match json.JsonValue.parse(result_json_text) {
+            Ok(v) => v
+            Err(_) => json.JsonValue.object()
+        }
+        var obj = json.JsonValue.object()
+        obj.put("jsonrpc", json.JStr("2.0"))
+        obj.put("id", id_val)
+        obj.put("result", res_val)
+        obj.stringify()
+    }
+
+    /// Handles a single JSON-RPC message. Intercepts `taut/proofGoals` to answer strictly from
+    /// the shared live `VerifierGoalEngine` (identical state to `tautc goals` / `--show-goals`).
+    pub fn handle_message(inout self, raw_json Text) List[Text] {
+        match json.JsonValue.parse(raw_json) {
+            Ok(root) => {
+                let method = root.get_str("method") ?? ""
+                if method == "taut/proofGoals" {
+                    let id_opt = root.get("id")
+                    let params = root.get("params") ?? json.JsonValue.object()
+                    let uri = match params.get("textDocument") {
+                        Some(td) => td.get_str("uri") ?? ""
+                        None => ""
+                    }
+                    let (line0, char0) = match params.get("position") {
+                        Some(po) => (po.get_int("line") ?? 0, po.get_int("character") ?? 0)
+                        None => (0, 0)
+                    }
+                    var doc_idx = -1
+                    var di = 0
+                    while di < len(self.inner.docs) {
+                        if self.inner.docs[di].uri == uri {
+                            doc_idx = di
+                            break
+                        }
+                        di = d_inc(di)
+                    }
+                    var goals_json_text = "{\"inProof\":false,\"goals\":[]}"
+                    if doc_idx >= 0 && doc_idx < len(self.inner.docs) {
+                        let doc = self.inner.docs[doc_idx]
+                        let off = doc.mapper.pos_to_offset(lsp.LspPos.new(line0, char0))
+                        let rep = tv.PureVerifier.check_parsed(doc.parsed, doc.text, self.strict_overflow)
+                        let goals = tv.VerifierGoalEngine.query_at_offset(
+                            doc.parsed,
+                            doc.text,
+                            rep,
+                            off.raw()
+                        )
+                        goals_json_text = goals.to_json_text()
+                    }
+                    match id_opt {
+                        Some(idv) => { return [DriverLspSession.build_rpc_ok(idv, goals_json_text)] }
+                        None => { return [] }
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        self.inner.handle_message(raw_json)
+    }
+
+    /// Runs the stdio JSON-RPC loop wired through `DriverLspSession.handle_message`.
+    pub fn run_stdio_loop(inout self) Int {
+        var pending = Bytes.with_capacity(4096)
+        while !self.inner.exit_requested {
+            match lsp.JsonRpcCodec.read_stdio_frame(pending) {
+                Ok(Some(body)) => {
+                    let emitted = self.handle_message(body)
+                    var i = 0
+                    while i < len(emitted) {
+                        discard lsp.JsonRpcCodec.write_stdio_frame(emitted[i])
+                        i = d_inc(i)
+                    }
+                }
+                Ok(None) => { break }
+                Err(_) => { return 1 }
+            }
+        }
+        if self.inner.shutdown_requested { 0 } else { 1 }
+    }
+}
+
+// ============================================================================
+// 3. Layer-3 P1 Receipt Helpers (Live DepKernel Counts + Fail-Closed `sorry()` Taint)
+// ============================================================================
+
+pub record Layer3ReceiptHelper {}
+
+impl Layer3ReceiptHelper {
+    /// Computes effective `SorryTaintReport` (combining `VerifyReport.sorry_taint` with a direct AST
+    /// scan so even `--skip-verify` or synthetic reports NEVER conceal a `sorry()` hole).
+    pub pure fn effective_sorry_taint(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        rep tv.VerifyReport
+    ) tv.SorryTaintReport {
+        if rep.sorry_taint.has_any_taint() {
+            return rep.sorry_taint
+        }
+        tv.SorryTaintAnalyzer.analyze_program(arena, prog)
+    }
+
+    /// Returns strictly live `(dep_kernel_certs, dep_kernel_theorems)` from actual kernel replay:
+    /// NEVER hardcoded, ALWAYS `(0, 0)` if `skip_verify` or any `sorry()` taint exists!
+    pub pure fn live_dep_kernel_counts(
+        rep tv.VerifyReport,
+        skip_verify Bool,
+        has_sorry Bool
+    ) (Int, Int) {
+        if skip_verify || has_sorry {
+            return (0, 0)
+        }
+        let certs = if rep.dep_kernel_certs > 0 { rep.dep_kernel_certs } else { 0 }
+        let thms = if rep.dep_kernel_theorems > 0 { rep.dep_kernel_theorems } else { 0 }
+        (certs, thms)
+    }
+
+    /// Appends explicit `sorry()` hole / transitive taint assumptions into `assumps`.
+    pub pure fn append_sorry_assumptions(
+        taint tv.SorryTaintReport,
+        inout assumps List[json.JsonValue]
+    ) {
+        if !taint.has_any_taint() {
+            return
+        }
+        var ci = 0
+        while ci < len(taint.chains) {
+            let ch = taint.chains[ci]
+            let is_trans = !taint.is_direct(ch.fn_name)
+            let detail = if is_trans {
+                "transitively depends on unfinished `sorry()` hole in `" ++ ch.root_sorry_fn
+                    ++ "` (" ++ tv.SorryTaintReport.format_chain(ch.chain) ++ ")"
+            } else {
+                "contains unfinished proof hole `sorry()`"
+            }
+            assumps.push(
+                ReceiptEmitter.mk_assumption_json("sorry_hole", ch.fn_name, ch.root_sorry_fn, is_trans, detail)
+            )
+            ci = d_inc(ci)
+        }
+    }
+}

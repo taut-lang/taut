@@ -5,6 +5,7 @@
 //           `SafetyChecker` (`E0821` linear, `D-72` `E0763`/`E0823`, `E0703` ghost).
 
 import taut_kernel as tk
+import std.encoding.json
 import std.os.args
 import std.os.fs
 import std.os.io
@@ -153,17 +154,18 @@ impl PureVerifier {
             sf_i = v_inc(sf_i)
         }
         l0.verify_program(parsed.arena, parsed.program, hir.types)
+        var li = 0
+        while li < len(l0.diagnostics) {
+            diags.push(l0.diagnostics[li])
+            li = v_inc(li)
+        }
+        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(parsed, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
         hir.float_sites = l0.clean_float_sites()
         hir.fn_safety = l0.fn_safety_summaries
         hir.fn_metrics = l0.fn_metrics
-        var li = 0
-        while li < len(l0.diagnostics) {
-            diags.push(l0.diagnostics[li])
-            li = v_inc(li)
-        }
 
         // Pass 4: Safety rules (E0821 linear, D-72 E0763/E0823 gate/provenance, E0703 ghost)
         var safety = SafetyChecker.new()
@@ -204,7 +206,7 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
-        if len(diags) == 0 && all_clauses_ok {
+        if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() {
             VerifyReport {
                 ok = true
                 diagnostics = diags
@@ -214,6 +216,11 @@ impl PureVerifier {
                 l0_proofs = l0.l0_proofs
                 farkas_certified = l0.farkas_certified
                 bv_certified = l0.bv_certified
+                dep_kernel_certs = dep_rep.replayed_certs
+                dep_kernel_theorems = dep_rep.replayed_theorems
+                dep_certs = dep_rep.certs
+                dep_arm_failures = dep_rep.arm_failures
+                sorry_taint = sorry_taint
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
                 clauses_unsupported = l0.clauses_unsupported
@@ -229,12 +236,98 @@ impl PureVerifier {
                 l0_proofs = l0.l0_proofs
                 farkas_certified = l0.farkas_certified
                 bv_certified = l0.bv_certified
+                dep_kernel_certs = dep_rep.replayed_certs
+                dep_kernel_theorems = dep_rep.replayed_theorems
+                dep_certs = dep_rep.certs
+                dep_arm_failures = dep_rep.arm_failures
+                sorry_taint = sorry_taint
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
                 clauses_unsupported = l0.clauses_unsupported
                 hir = hir
             }
         }
+    }
+
+    /// Runs Layer-3 P1 finalization:
+    ///   1. `requires P as h` ghost non-interference (`E0703`),
+    ///   2. direct + transitive `sorry()` fail-closed taint (stripping `proved_bits`, `float_proved_bits`,
+    ///      downgrading clauses, marking `may_trap`, and emitting `E0751`),
+    ///   3. offline `taut-kernel` `DepKernel` elaboration & replay for clean `import std.proof` theorems.
+    pure fn finalize_layer3_p1(
+        parsed syntax.ParseOutput,
+        inout l0 L0Verifier,
+        inout hir VerifiedHir,
+        inout diags List[Diag]
+    ) (SorryTaintReport, DepElabReport) {
+        let sorry_taint = SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
+        SorryTaintAnalyzer.check_requires_binder_non_interference(parsed.arena, parsed.program, diags)
+        SorryTaintAnalyzer.enforce_fail_closed_taint(parsed.arena, parsed.program, sorry_taint, l0, diags)
+        hir.has_sorry_taint = sorry_taint.has_any_taint()
+        let dep_rep = DepKernelElabReplayer.elaborate_and_replay_program(parsed.arena, parsed.program, sorry_taint)
+        var ci = 0
+        while ci < len(dep_rep.certs) {
+            let cert = dep_rep.certs[ci]
+            if cert.replayed_ok && !sorry_taint.is_tainted(cert.fn_name) {
+                var upgraded = false
+                var coi = 0
+                while coi < len(l0.clause_outcomes) {
+                    let co = l0.clause_outcomes[coi]
+                    if co.fn_name == cert.fn_name
+                        && co.kind.tag() == ClauseKind.ClauseEnsures.tag()
+                        && co.status.tag() == ClauseStatus.Unsupported.tag()
+                        && (cert.ens_line <= 0 || co.line == cert.ens_line) {
+                        l0.clause_outcomes[coi] = ClauseOutcome {
+                            fn_name = co.fn_name
+                            kind = co.kind
+                            status = ClauseStatus.Proved
+                            detail = "replayed offline by taut-kernel DepKernel"
+                            line = co.line
+                        }
+                        if l0.clauses_unsupported > 0 {
+                            l0.clauses_unsupported = v_dec(l0.clauses_unsupported)
+                        }
+                        l0.clauses_proved = v_inc(l0.clauses_proved)
+                        l0.proofs.push(ProofEntry {
+                                id = ObligId.from(v_inc(len(l0.proofs)))
+                                tier = ProofTier.TierDepKernel
+                                detail = "DepKernel offline replay: `" ++ cert.fn_name ++ "`"
+                                line = co.line
+                        })
+                        upgraded = true
+                    }
+                    coi = v_inc(coi)
+                }
+                if upgraded {
+                    l0.mark_verified_ensures(cert.fn_name)
+                    let marker = "`" ++ cert.fn_name ++ "`"
+                    var kept List[Diag] = []
+                    var di = 0
+                    while di < len(diags) {
+                        let d = diags[di]
+                        let drop_e0411 = d.code.tag() == DiagCode.E0411.tag()
+                            && d.message.contains(marker)
+                            && (cert.ens_line <= 0 || d.line == cert.ens_line)
+                        if !drop_e0411 {
+                            kept.push(d)
+                        }
+                        di = v_inc(di)
+                    }
+                    diags = kept
+                    var fsi = 0
+                    while fsi < len(l0.fn_safety_summaries) {
+                        if l0.fn_safety_summaries[fsi].fn_name == cert.fn_name {
+                            l0.fn_safety_summaries[fsi].has_diag = false
+                            l0.fn_safety_summaries[fsi].has_safety_proof = true
+                            l0.fn_safety_summaries[fsi].best_tier = ProofTier.TierDepKernel
+                        }
+                        fsi = v_inc(fsi)
+                    }
+                }
+            }
+            ci = v_inc(ci)
+        }
+        (sorry_taint, dep_rep)
     }
 
     /// Starts an incremental per-function verification session (Passes 1, 2, 2b + L0 state setup)
@@ -333,17 +426,18 @@ impl PureVerifier {
         var hir = sess.hir
         var l0 = sess.l0
         l0.finish_program_incremental(parsed.arena, parsed.program, sess.types_idx)
+        var li = 0
+        while li < len(l0.diagnostics) {
+            diags.push(l0.diagnostics[li])
+            li = v_inc(li)
+        }
+        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(parsed, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
         hir.float_sites = l0.clean_float_sites()
         hir.fn_safety = l0.fn_safety_summaries
         hir.fn_metrics = l0.fn_metrics
-        var li = 0
-        while li < len(l0.diagnostics) {
-            diags.push(l0.diagnostics[li])
-            li = v_inc(li)
-        }
 
         var safety = SafetyChecker.new()
         safety.check_program(parsed.arena, parsed.program, hir)
@@ -380,7 +474,7 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
-        if len(diags) == 0 && all_clauses_ok {
+        if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() {
             VerifyReport {
                 ok = true
                 diagnostics = diags
@@ -390,6 +484,11 @@ impl PureVerifier {
                 l0_proofs = l0.l0_proofs
                 farkas_certified = l0.farkas_certified
                 bv_certified = l0.bv_certified
+                dep_kernel_certs = dep_rep.replayed_certs
+                dep_kernel_theorems = dep_rep.replayed_theorems
+                dep_certs = dep_rep.certs
+                dep_arm_failures = dep_rep.arm_failures
+                sorry_taint = sorry_taint
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
                 clauses_unsupported = l0.clauses_unsupported
@@ -405,6 +504,11 @@ impl PureVerifier {
                 l0_proofs = l0.l0_proofs
                 farkas_certified = l0.farkas_certified
                 bv_certified = l0.bv_certified
+                dep_kernel_certs = dep_rep.replayed_certs
+                dep_kernel_theorems = dep_rep.replayed_theorems
+                dep_certs = dep_rep.certs
+                dep_arm_failures = dep_rep.arm_failures
+                sorry_taint = sorry_taint
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
                 clauses_unsupported = l0.clauses_unsupported
@@ -422,29 +526,7 @@ impl PureVerifier {
         ensures !result.ok || len(result.diagnostics) == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, view_ifaces)
         }
     }
@@ -469,29 +551,7 @@ impl PureVerifier {
         ensures !result.ok || len(result.diagnostics) == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => {
                 let opts = if strict_overflow { VerifyOptions.strict() } else { VerifyOptions.default() }
                 PureVerifier.check_parsed_all_with_sig_fns(
@@ -506,29 +566,7 @@ impl PureVerifier {
         ensures !result.ok || len(result.diagnostics) == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => PureVerifier.check_parsed_with_options(parsed, src, opts)
         }
     }
@@ -538,29 +576,7 @@ impl PureVerifier {
         ensures !result.ok || len(result.diagnostics) == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => PureVerifier.check_parsed(parsed, src, strict_overflow)
         }
     }
@@ -608,6 +624,12 @@ pure fn verify_report_format_json_impl(report VerifyReport) Text {
     b.push_int(report.farkas_certified)
     b.push(",\"bv_certified\":")
     b.push_int(report.bv_certified)
+    b.push(",\"dep_kernel_certs\":")
+    b.push_int(report.dep_kernel_certs)
+    b.push(",\"dep_kernel_theorems\":")
+    b.push_int(report.dep_kernel_theorems)
+    b.push(",\"sorry_tainted\":")
+    b.push(if report.sorry_taint.has_any_taint() { "true" } else { "false" })
     b.push(",\"clauses_proved\":")
     b.push_int(report.clauses_proved)
     b.push(",\"clauses_refuted\":")
@@ -893,5 +915,270 @@ pub fn main() Int {
     } else {
         io.println("error: unknown command `" ++ cmd ++ "` (try `--help`)")
         2
+    }
+}
+
+// ============================================================================
+// Layer-3 P1: Self-Contained Zero-Axiom DepKernel Prelude & Offline Replayer
+// ============================================================================
+
+impl DepElabState {
+    /// Initializes the self-contained zero-axiom kernel prelude (`Nat`, `Eq`, `Int`, `Bool`,
+    /// `Eq.symm`, `Eq.trans`, `Eq.congrArg`) and mirrors every declaration into `decls_json`.
+    pure fn init_prelude() Result[DepElabState, Text] {
+        var st = DepElabState {
+            kernel = tk.DepKernel.new()
+            decls_json = []
+            ind_names = []
+            ctors = []
+            fns = []
+        }
+        let empty_lp List[Text] = []
+        let prop = st.kernel.terms.mk_prop()
+        let type0 = st.kernel.mk_type0()
+
+        // 1. `Nat : Type 0`
+        let nat_c = st.kernel.terms.mk_c("Nat")
+        let nat_succ_ty = st.kernel.terms.mk_arrow(nat_c, nat_c)
+        match st.register_ind(
+            tk.DepIndInput.new(
+                "Nat",
+                empty_lp,
+                0,
+                type0,
+                [tk.DepCtorInput.new("Nat.zero", nat_c), tk.DepCtorInput.new("Nat.succ", nat_succ_ty)]
+            )
+        ) {
+            Err(e) => { return Err("prelude Nat failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 2. `Eq.{u} (A : Type u) (a : A) : A -> Prop` (subsingleton Prop)
+        let u_lv = st.kernel.levels.param("u")
+        let type_u = st.kernel.mk_type_u(u_lv)
+        let eq_c = st.kernel.terms.mk_const("Eq", [u_lv])
+        let b0 = st.kernel.terms.mk_bvar(0)
+        let b1 = st.kernel.terms.mk_bvar(1)
+        let eq_pi_b = st.kernel.terms.mk_pi("b", b1, prop)
+        let eq_pi_a = st.kernel.terms.mk_pi("a", b0, eq_pi_b)
+        let eq_ty = st.kernel.terms.mk_pi("A", type_u, eq_pi_a)
+        let refl_ret = st.kernel.terms.mk_apps(eq_c, [b1, b0, b0])
+        let eq_refl_a = st.kernel.terms.mk_pi("a", b0, refl_ret)
+        let eq_refl_ty = st.kernel.terms.mk_pi("A", type_u, eq_refl_a)
+        match st.register_ind(
+            tk.DepIndInput.new("Eq", ["u"], 2, eq_ty, [tk.DepCtorInput.new("Eq.refl", eq_refl_ty)])
+        ) {
+            Err(e) => { return Err("prelude Eq failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 3. `Int : Type 0` (exact Lean-4 inductive encoding, zero custom axioms!)
+        let int_c = st.kernel.terms.mk_c("Int")
+        let nat_to_int = st.kernel.terms.mk_arrow(nat_c, int_c)
+        match st.register_ind(
+            tk.DepIndInput.new(
+                "Int",
+                empty_lp,
+                0,
+                type0,
+                [tk.DepCtorInput.new("Int.ofNat", nat_to_int), tk.DepCtorInput.new("Int.negSucc", nat_to_int)]
+            )
+        ) {
+            Err(e) => { return Err("prelude Int failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 4. `Bool : Type 0`
+        let bool_c = st.kernel.terms.mk_c("Bool")
+        match st.register_ind(
+            tk.DepIndInput.new(
+                "Bool",
+                empty_lp,
+                0,
+                type0,
+                [tk.DepCtorInput.new("Bool.false", bool_c), tk.DepCtorInput.new("Bool.true", bool_c)]
+            )
+        ) {
+            Err(e) => { return Err("prelude Bool failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 5. `Eq.symm : Π (A : Type 0) (a b : A) (h : Eq.{0} A a b), Eq.{0} A b a`
+        let lv0 = st.kernel.levels.zero()
+        let eq0 = st.kernel.terms.mk_const("Eq", [lv0])
+        let eq_refl0 = st.kernel.terms.mk_const("Eq.refl", [lv0])
+        let eq_rec00 = st.kernel.terms.mk_rec("Eq.rec", [lv0, lv0])
+        let fv_A = st.kernel.fresh_fvar()
+        let fv_a = st.kernel.fresh_fvar()
+        let fv_b = st.kernel.fresh_fvar()
+        let fv_h = st.kernel.fresh_fvar()
+        let t_A = st.kernel.terms.mk_fvar(fv_A)
+        let t_a = st.kernel.terms.mk_fvar(fv_a)
+        let t_b = st.kernel.terms.mk_fvar(fv_b)
+        let t_h = st.kernel.terms.mk_fvar(fv_h)
+        let eq_ab = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_b])
+        let eq_ba = st.kernel.terms.mk_apps(eq0, [t_A, t_b, t_a])
+        var symm_ty = st.mk_pi_fv(fv_h, "h", eq_ab, eq_ba)
+        symm_ty = st.mk_pi_fv(fv_b, "b", t_A, symm_ty)
+        symm_ty = st.mk_pi_fv(fv_a, "a", t_A, symm_ty)
+        symm_ty = st.mk_pi_fv(fv_A, "A", type0, symm_ty)
+
+        let fv_x = st.kernel.fresh_fvar()
+        let fv_e = st.kernel.fresh_fvar()
+        let t_x = st.kernel.terms.mk_fvar(fv_x)
+        let symm_dom = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_x])
+        let symm_cod = st.kernel.terms.mk_apps(eq0, [t_A, t_x, t_a])
+        let symm_mot_1 = st.mk_lam_fv(fv_e, "e", symm_dom, symm_cod)
+        let symm_mot = st.mk_lam_fv(fv_x, "x", t_A, symm_mot_1)
+        let refl_a = st.kernel.terms.mk_apps(eq_refl0, [t_A, t_a])
+        var symm_val = st.kernel.terms.mk_apps(eq_rec00, [t_A, t_a, symm_mot, refl_a, t_b, t_h])
+        symm_val = st.mk_lam_fv(fv_h, "h", eq_ab, symm_val)
+        symm_val = st.mk_lam_fv(fv_b, "b", t_A, symm_val)
+        symm_val = st.mk_lam_fv(fv_a, "a", t_A, symm_val)
+        symm_val = st.mk_lam_fv(fv_A, "A", type0, symm_val)
+        match st.register_def(tk.DepDefInput.new("Eq.symm", empty_lp, symm_ty, symm_val, true)) {
+            Err(e) => { return Err("prelude Eq.symm failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 6. `Eq.trans : Π (A : Type 0) (a b c : A) (h1 : Eq.{0} A a b) (h2 : Eq.{0} A b c), Eq.{0} A a c`
+        let fv_c = st.kernel.fresh_fvar()
+        let fv_h1 = st.kernel.fresh_fvar()
+        let fv_h2 = st.kernel.fresh_fvar()
+        let t_c = st.kernel.terms.mk_fvar(fv_c)
+        let t_h1 = st.kernel.terms.mk_fvar(fv_h1)
+        let t_h2 = st.kernel.terms.mk_fvar(fv_h2)
+        let eq_bc = st.kernel.terms.mk_apps(eq0, [t_A, t_b, t_c])
+        let eq_ac = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_c])
+        var trans_ty = st.mk_pi_fv(fv_h2, "h2", eq_bc, eq_ac)
+        trans_ty = st.mk_pi_fv(fv_h1, "h1", eq_ab, trans_ty)
+        trans_ty = st.mk_pi_fv(fv_c, "c", t_A, trans_ty)
+        trans_ty = st.mk_pi_fv(fv_b, "b", t_A, trans_ty)
+        trans_ty = st.mk_pi_fv(fv_a, "a", t_A, trans_ty)
+        trans_ty = st.mk_pi_fv(fv_A, "A", type0, trans_ty)
+
+        let fv_tx = st.kernel.fresh_fvar()
+        let fv_te = st.kernel.fresh_fvar()
+        let t_tx = st.kernel.terms.mk_fvar(fv_tx)
+        let trans_dom = st.kernel.terms.mk_apps(eq0, [t_A, t_b, t_tx])
+        let trans_cod = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_tx])
+        let trans_mot_1 = st.mk_lam_fv(fv_te, "e", trans_dom, trans_cod)
+        let trans_mot = st.mk_lam_fv(fv_tx, "x", t_A, trans_mot_1)
+        var trans_val = st.kernel.terms.mk_apps(eq_rec00, [t_A, t_b, trans_mot, t_h1, t_c, t_h2])
+        trans_val = st.mk_lam_fv(fv_h2, "h2", eq_bc, trans_val)
+        trans_val = st.mk_lam_fv(fv_h1, "h1", eq_ab, trans_val)
+        trans_val = st.mk_lam_fv(fv_c, "c", t_A, trans_val)
+        trans_val = st.mk_lam_fv(fv_b, "b", t_A, trans_val)
+        trans_val = st.mk_lam_fv(fv_a, "a", t_A, trans_val)
+        trans_val = st.mk_lam_fv(fv_A, "A", type0, trans_val)
+        match st.register_def(tk.DepDefInput.new("Eq.trans", empty_lp, trans_ty, trans_val, true)) {
+            Err(e) => { return Err("prelude Eq.trans failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 7. `Eq.congrArg : Π (A B : Type 0) (f : A -> B) (a b : A) (h : Eq.{0} A a b), Eq.{0} B (f a) (f b)`
+        let fv_B = st.kernel.fresh_fvar()
+        let fv_f = st.kernel.fresh_fvar()
+        let t_B = st.kernel.terms.mk_fvar(fv_B)
+        let t_f = st.kernel.terms.mk_fvar(fv_f)
+        let f_ty = st.kernel.terms.mk_arrow(t_A, t_B)
+        let fa = st.kernel.terms.mk_app(t_f, t_a)
+        let fb = st.kernel.terms.mk_app(t_f, t_b)
+        let eq_fafb = st.kernel.terms.mk_apps(eq0, [t_B, fa, fb])
+        var cong_ty = st.mk_pi_fv(fv_h, "h", eq_ab, eq_fafb)
+        cong_ty = st.mk_pi_fv(fv_b, "b", t_A, cong_ty)
+        cong_ty = st.mk_pi_fv(fv_a, "a", t_A, cong_ty)
+        cong_ty = st.mk_pi_fv(fv_f, "f", f_ty, cong_ty)
+        cong_ty = st.mk_pi_fv(fv_B, "B", type0, cong_ty)
+        cong_ty = st.mk_pi_fv(fv_A, "A", type0, cong_ty)
+
+        let fv_cx = st.kernel.fresh_fvar()
+        let fv_ce = st.kernel.fresh_fvar()
+        let t_cx = st.kernel.terms.mk_fvar(fv_cx)
+        let f_cx = st.kernel.terms.mk_app(t_f, t_cx)
+        let cong_dom = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_cx])
+        let cong_cod = st.kernel.terms.mk_apps(eq0, [t_B, fa, f_cx])
+        let cong_mot_1 = st.mk_lam_fv(fv_ce, "e", cong_dom, cong_cod)
+        let cong_mot = st.mk_lam_fv(fv_cx, "x", t_A, cong_mot_1)
+        let refl_fa = st.kernel.terms.mk_apps(eq_refl0, [t_B, fa])
+        var cong_val = st.kernel.terms.mk_apps(eq_rec00, [t_A, t_a, cong_mot, refl_fa, t_b, t_h])
+        cong_val = st.mk_lam_fv(fv_h, "h", eq_ab, cong_val)
+        cong_val = st.mk_lam_fv(fv_b, "b", t_A, cong_val)
+        cong_val = st.mk_lam_fv(fv_a, "a", t_A, cong_val)
+        cong_val = st.mk_lam_fv(fv_f, "f", f_ty, cong_val)
+        cong_val = st.mk_lam_fv(fv_B, "B", type0, cong_val)
+        cong_val = st.mk_lam_fv(fv_A, "A", type0, cong_val)
+        match st.register_def(tk.DepDefInput.new("Eq.congrArg", empty_lp, cong_ty, cong_val, true)) {
+            Err(e) => { return Err("prelude Eq.congrArg failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        Ok(st)
+    }
+}
+
+pub record DepKernelElabReplayer {}
+
+impl DepKernelElabReplayer {
+    /// Elaborates & replays eligible inductive definitions, recursive functions, and equality
+    /// theorems in `prog` through `taut-kernel` offline with zero Lean binary required.
+    /// Strictly opt-in (`import std.proof` required) and strictly refuses `sorry()`-tainted decls!
+    pub pure fn elaborate_and_replay_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        sorry_taint SorryTaintReport
+    ) DepElabReport {
+        if !sorry_taint.has_std_proof {
+            return DepElabReport.empty()
+        }
+        var st = match DepElabState.init_prelude() {
+            Ok(s) => s
+            Err(_) => { return DepElabReport.empty() }
+        }
+        var rep = DepElabReport.empty()
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                        discard st.try_elab_enum(arena, d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if !sorry_taint.is_tainted(d.name) {
+                            if !st.try_elab_pure_rec_fn(arena, d) {
+                                st.try_elab_and_replay_theorem(arena, d, rep)
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        rep
+    }
+
+    /// Replays a recorded `taut-dep-kernel-cert-v1` JSON certificate completely offline
+    /// in a brand-new empty `taut-kernel` `DepKernel` (zero Lean binary, zero proof search).
+    pub pure fn replay_bundle_offline(bundle_json Text) Result[Int, Text] {
+        let root = match json.JsonValue.parse(bundle_json) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid dep-kernel bundle JSON: " ++ e.message) }
+        }
+        let aud = tk.DepBundleCodec.audit_bundle(root)
+        if aud.result.is_verified() {
+            Ok(aud.verified)
+        } else {
+            Err("offline DepKernel replay rejected: " ++ aud.result.err_message())
+        }
+    }
+
+    /// Negative Control B helper: removes `dep_name` from a recorded certificate, re-seals SHA-256,
+    /// and attempts offline replay (MUST fail closed with `UnknownConst` if `dep_name` was used!).
+    pub pure fn remove_dep_and_replay(bundle_json Text, dep_name Text) Result[Int, Text] {
+        let mutated = match tk.DepBundleCodec.remove_decl_and_reseal(bundle_json, dep_name) {
+            Ok(s) => s
+            Err(e) => { return Err(e.detail) }
+        }
+        DepKernelElabReplayer.replay_bundle_offline(mutated)
     }
 }

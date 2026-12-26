@@ -1,0 +1,732 @@
+// packages/taut-compiler/verify/sorry_taint.taut
+// Transitive Proof-Mode `sorry()` Unfinished-Goal Taint Analyzer & Runtime Erasure Guard (Layer-3 P1):
+//   - Active strictly in `import std.proof` proof mode (0 overhead / 0 behavior change on ordinary packages).
+//   - Detects direct `sorry()` calls inside function/method bodies, clauses, and proof blocks.
+//   - Computes exact fixed-point transitive dependency taint across the call/reference graph
+//     (including across imported modules bundled into the compilation unit).
+//   - Strips/taints ALL `ProvedSiteKind` and `FloatSafetyKind` bits for every direct or transitively
+//     tainted declaration so `sorry()` can NEVER authorize backend safety-check elision / optimization.
+//   - Enforces ghost non-interference (`E0703`) for named `requires P as h` proof-local binders.
+
+import std.text
+import taut_compiler.syntax
+
+pub record SorrySite {
+    pub fn_name Text
+    pub line    Int
+    pub col     Int
+    pub span    syntax.Span
+}
+
+pub record SorryTaintChain {
+    pub fn_name       Text
+    pub root_sorry_fn Text
+    pub chain         List[Text]
+}
+
+pub record SorryTaintReport {
+    pub has_std_proof Bool
+    pub direct_fns    List[Text]
+    pub tainted_fns   List[Text]
+    pub sites         List[SorrySite]
+    pub chains        List[SorryTaintChain]
+}
+
+impl SorryTaintReport {
+    pub pure fn empty() SorryTaintReport {
+        SorryTaintReport {
+            has_std_proof = false
+            direct_fns = []
+            tainted_fns = []
+            sites = []
+            chains = []
+        }
+    }
+
+    pub pure fn has_any_taint(self) Bool {
+        len(self.tainted_fns) > 0 || len(self.direct_fns) > 0
+    }
+
+    pub pure fn is_direct(self, fn_name Text) Bool {
+        list_has_text(self.direct_fns, fn_name)
+    }
+
+    pub pure fn is_tainted(self, fn_name Text) Bool {
+        list_has_text(self.tainted_fns, fn_name)
+    }
+
+    pub pure fn find_chain(self, fn_name Text) Option[SorryTaintChain] {
+        var i = 0
+        while i < len(self.chains) {
+            if self.chains[i].fn_name == fn_name {
+                return Some(self.chains[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn format_chain(chain List[Text]) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(chain) {
+            if i > 0 { b.push(" -> ") }
+            b.push(chain[i])
+            i = v_inc(i)
+        }
+        b.finish()
+    }
+}
+
+record SorryFnScanEntry {
+    pub qname      Text
+    pub short_name Text
+    pub line       Int
+    pub col        Int
+    pub span       syntax.Span
+    pub has_sorry  Bool
+    pub callees    List[Text]
+}
+
+pub record SorryTaintAnalyzer {}
+
+impl SorryTaintAnalyzer {
+    pure fn push_unique_name(inout xs List[Text], v Text) {
+        if v.is_empty() || list_has_text(xs, v) {
+            return
+        }
+        xs.push(v)
+    }
+
+    pure fn collect_expr_sorry_and_calls(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        fn_name Text,
+        inout sites List[SorrySite],
+        inout callees List[Text],
+        inout has_sorry Bool,
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 48 {
+            return
+        }
+        if syntax.CursorContextExtractor.expr_is_sorry_call(arena, eid) {
+            has_sorry = true
+            match arena_get_expr(arena, eid) {
+                Some(sn) => {
+                    sites.push(SorrySite {
+                            fn_name = fn_name
+                            line = sn.span.line
+                            col = sn.span.col
+                            span = sn.span
+                    })
+                }
+                None => {}
+            }
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        match en.kind {
+            syntax.ExprKind.ExCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cal) => {
+                        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            SorryTaintAnalyzer.push_unique_name(callees, cal.text)
+                        } else if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
+                            SorryTaintAnalyzer.push_unique_name(callees, cal.text)
+                            match arena_get_expr(arena, cal.lhs) {
+                                Some(recv) => {
+                                    if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        SorryTaintAnalyzer.push_unique_name(callees, recv.text ++ "." ++ cal.text)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                SorryTaintAnalyzer.push_unique_name(callees, en.text)
+                match arena_get_expr(arena, en.lhs) {
+                    Some(recv) => {
+                        if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            SorryTaintAnalyzer.push_unique_name(callees, recv.text ++ "." ++ en.text)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            syntax.ExprKind.ExIdent => {
+                SorryTaintAnalyzer.push_unique_name(callees, en.text)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+                | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {}
+        }
+        if en.lhs.is_some() {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                arena, en.lhs, fn_name, sites, callees, has_sorry, v_inc(depth)
+            )
+        }
+        if en.rhs.is_some() {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                arena, en.rhs, fn_name, sites, callees, has_sorry, v_inc(depth)
+            )
+        }
+        if en.cond.is_some() {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                arena, en.cond, fn_name, sites, callees, has_sorry, v_inc(depth)
+            )
+        }
+        var ai = 0
+        while ai < len(en.args) {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                arena, en.args[ai], fn_name, sites, callees, has_sorry, v_inc(depth)
+            )
+            ai = v_inc(ai)
+        }
+        SorryTaintAnalyzer.collect_stmts_sorry_and_calls(
+            arena, en.stmts, fn_name, sites, callees, has_sorry, v_inc(depth)
+        )
+        var mi = 0
+        while mi < len(en.arms) {
+            if en.arms[mi].guard.is_some() {
+                SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                    arena, en.arms[mi].guard, fn_name, sites, callees, has_sorry, v_inc(depth)
+                )
+            }
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                arena, en.arms[mi].body, fn_name, sites, callees, has_sorry, v_inc(depth)
+            )
+            mi = v_inc(mi)
+        }
+    }
+
+    pure fn collect_stmts_sorry_and_calls(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        fn_name Text,
+        inout sites List[SorrySite],
+        inout callees List[Text],
+        inout has_sorry Bool,
+        depth Int
+    ) {
+        if depth > 48 {
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if st.lhs.is_some() {
+                        SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                            arena, st.lhs, fn_name, sites, callees, has_sorry, v_inc(depth)
+                        )
+                    }
+                    if st.expr.is_some() {
+                        SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                            arena, st.expr, fn_name, sites, callees, has_sorry, v_inc(depth)
+                        )
+                    }
+                    SorryTaintAnalyzer.collect_stmts_sorry_and_calls(
+                        arena, st.body, fn_name, sites, callees, has_sorry, v_inc(depth)
+                    )
+                    SorryTaintAnalyzer.collect_stmts_sorry_and_calls(
+                        arena, st.else_body, fn_name, sites, callees, has_sorry, v_inc(depth)
+                    )
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pub pure fn decl_has_direct_sorry(arena syntax.AstArena, d syntax.DeclNode) Bool {
+        var sites List[SorrySite] = []
+        var callees List[Text] = []
+        var found = false
+        var ci = 0
+        while ci < len(d.clauses) {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(
+                arena, d.clauses[ci], d.name, sites, callees, found, 0
+            )
+            ci = v_inc(ci)
+        }
+        SorryTaintAnalyzer.collect_stmts_sorry_and_calls(arena, d.body, d.name, sites, callees, found, 0)
+        found
+    }
+
+    pure fn scan_decl_entry(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        owner Text,
+        inout sites List[SorrySite]
+    ) SorryFnScanEntry {
+        let qn = if owner.is_empty() { d.name } else { owner ++ "." ++ d.name }
+        var callees List[Text] = []
+        var has_s = false
+        var ci = 0
+        while ci < len(d.clauses) {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(arena, d.clauses[ci], qn, sites, callees, has_s, 0)
+            ci = v_inc(ci)
+        }
+        SorryTaintAnalyzer.collect_stmts_sorry_and_calls(arena, d.body, qn, sites, callees, has_s, 0)
+        SorryFnScanEntry {
+            qname = qn
+            short_name = d.name
+            line = d.span.line
+            col = d.span.col
+            span = d.span
+            has_sorry = has_s
+            callees = callees
+        }
+    }
+
+    /// Computes exact direct + transitive `sorry()` taint closure across all declarations in `prog`.
+    pub pure fn analyze_program(arena syntax.AstArena, prog syntax.ProgramNode) SorryTaintReport {
+        let has_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
+        var rep = SorryTaintReport.empty()
+        rep.has_std_proof = has_proof
+        if !has_proof {
+            return rep
+        }
+        var entries List[SorryFnScanEntry] = []
+        var sites List[SorrySite] = []
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        entries.push(SorryTaintAnalyzer.scan_decl_entry(arena, d, "", sites))
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        entries.push(SorryTaintAnalyzer.scan_decl_entry(arena, md, d.name, sites))
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        rep.sites = sites
+
+        var direct_fns List[Text] = []
+        var tainted_fns List[Text] = []
+        var chains List[SorryTaintChain] = []
+        var ei = 0
+        while ei < len(entries) {
+            if entries[ei].has_sorry {
+                let qn = entries[ei].qname
+                SorryTaintAnalyzer.push_unique_name(direct_fns, qn)
+                SorryTaintAnalyzer.push_unique_name(tainted_fns, qn)
+                chains.push(SorryTaintChain { fn_name = qn, root_sorry_fn = qn, chain = [qn] })
+            }
+            ei = v_inc(ei)
+        }
+
+        // Fixed-point transitive propagation across call/reference edges
+        if len(direct_fns) > 0 {
+            let max_iters = v_inc(len(entries))
+            var iter = 0
+            var changed = true
+            while changed && iter < max_iters {
+                changed = false
+                var fi = 0
+                while fi < len(entries) {
+                    let fe = entries[fi]
+                    if !list_has_text(tainted_fns, fe.qname) {
+                        var ci = 0
+                        while ci < len(fe.callees) {
+                            let callee = fe.callees[ci]
+                            var matched_idx = -1
+                            var ti = 0
+                            while ti < len(chains) {
+                                let tfn = chains[ti].fn_name
+                                if tfn == callee || tfn.ends_with("." ++ callee) {
+                                    matched_idx = ti
+                                    break
+                                }
+                                ti = v_inc(ti)
+                            }
+                            if matched_idx >= 0 && matched_idx < len(chains) {
+                                let tgt = chains[matched_idx]
+                                var new_chain List[Text] = [fe.qname]
+                                var k = 0
+                                while k < len(tgt.chain) {
+                                    new_chain.push(tgt.chain[k])
+                                    k = v_inc(k)
+                                }
+                                tainted_fns.push(fe.qname)
+                                chains.push(SorryTaintChain {
+                                        fn_name = fe.qname
+                                        root_sorry_fn = tgt.root_sorry_fn
+                                        chain = new_chain
+                                })
+                                changed = true
+                                break
+                            }
+                            ci = v_inc(ci)
+                        }
+                    }
+                    fi = v_inc(fi)
+                }
+                iter = v_inc(iter)
+            }
+        }
+        rep.direct_fns = direct_fns
+        rep.tainted_fns = tainted_fns
+        rep.chains = chains
+        rep
+    }
+
+    pure fn taint_expr_tree(arena syntax.AstArena, eid syntax.ExprId, inout l0 L0Verifier, depth Int) {
+        if !eid.is_some() || depth > 48 {
+            return
+        }
+        let r = eid.raw()
+        if r > 0 && r < len(l0.tainted_bits) {
+            l0.tainted_bits[r] = 127
+        }
+        if r > 0 && r < len(l0.float_tainted_bits) {
+            l0.float_tainted_bits[r] = 7
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.lhs.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, en.lhs, l0, v_inc(depth)) }
+        if en.rhs.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, en.rhs, l0, v_inc(depth)) }
+        if en.cond.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, en.cond, l0, v_inc(depth)) }
+        var ai = 0
+        while ai < len(en.args) {
+            SorryTaintAnalyzer.taint_expr_tree(arena, en.args[ai], l0, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        SorryTaintAnalyzer.taint_stmt_list(arena, en.stmts, l0, v_inc(depth))
+        var mi = 0
+        while mi < len(en.arms) {
+            if en.arms[mi].guard.is_some() {
+                SorryTaintAnalyzer.taint_expr_tree(arena, en.arms[mi].guard, l0, v_inc(depth))
+            }
+            SorryTaintAnalyzer.taint_expr_tree(arena, en.arms[mi].body, l0, v_inc(depth))
+            mi = v_inc(mi)
+        }
+    }
+
+    pure fn taint_stmt_list(arena syntax.AstArena, stmts List[syntax.StmtId], inout l0 L0Verifier, depth Int) {
+        if depth > 48 {
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if st.lhs.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, st.lhs, l0, v_inc(depth)) }
+                    if st.expr.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, st.expr, l0, v_inc(depth)) }
+                    SorryTaintAnalyzer.taint_stmt_list(arena, st.body, l0, v_inc(depth))
+                    SorryTaintAnalyzer.taint_stmt_list(arena, st.else_body, l0, v_inc(depth))
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Taints ALL safety-elision sites (`proved_bits` & `float_proved_bits`) inside every
+    /// directly or transitively `sorry()`-tainted declaration, marks them `may_trap = true`,
+    /// downgrades their `ClauseOutcome`s to `Unsupported`, and emits `E0751` diagnostics.
+    pub pure fn enforce_fail_closed_taint(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        taint SorryTaintReport,
+        inout l0 L0Verifier,
+        inout diags List[Diag]
+    ) {
+        if !taint.has_any_taint() {
+            return
+        }
+        // 1. Taint all expression sites in every tainted declaration
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if taint.is_tainted(d.name) {
+                            SorryTaintAnalyzer.taint_stmt_list(arena, d.body, l0, 0)
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    let qn = d.name ++ "." ++ md.name
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && taint.is_tainted(qn) {
+                                        SorryTaintAnalyzer.taint_stmt_list(arena, md.body, l0, 0)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        // 2. Mark tainted functions as `may_trap = true` so MIR/Kova never treats them as nounwind
+        var ti = 0
+        while ti < len(l0.fn_may_trap) {
+            if taint.is_tainted(l0.fn_may_trap[ti].fn_name) {
+                l0.fn_may_trap[ti].may_trap = true
+            }
+            ti = v_inc(ti)
+        }
+
+        // 3. Downgrade any `Proved` clause outcome belonging to a tainted function -> `Unsupported`
+        var ci = 0
+        while ci < len(l0.clause_outcomes) {
+            let co = l0.clause_outcomes[ci]
+            if taint.is_tainted(co.fn_name) && co.status.tag() == ClauseStatus.Proved.tag() {
+                l0.clause_outcomes[ci] = ClauseOutcome {
+                    fn_name = co.fn_name
+                    kind = co.kind
+                    status = ClauseStatus.Unsupported
+                    detail = "tainted by unfinished proof goal (`sorry()`)"
+                    line = co.line
+                }
+                if l0.clauses_proved > 0 { l0.clauses_proved = v_dec(l0.clauses_proved) }
+                l0.clauses_unsupported = v_inc(l0.clauses_unsupported)
+            }
+            ci = v_inc(ci)
+        }
+
+        // 4. Emit fail-closed `E0751` diagnostics for direct `sorry()` holes and transitive dependents
+        var si = 0
+        while si < len(taint.sites) {
+            let s = taint.sites[si]
+            diags.push(
+                Diag.new(
+                    DiagCode.E0751,
+                    "unfinished proof goal: `sorry()` hole in `" ++ s.fn_name ++ "` cannot produce a verified receipt",
+                    "replace `sorry()` with a completed proof or lemma call",
+                    s.span
+                )
+            )
+            si = v_inc(si)
+        }
+        var chi = 0
+        while chi < len(taint.chains) {
+            let ch = taint.chains[chi]
+            if !taint.is_direct(ch.fn_name) {
+                diags.push(
+                    Diag {
+                        code = DiagCode.E0751
+                        message = "transitively tainted by `sorry()` hole in `" ++ ch.root_sorry_fn
+                        ++ "` (dependency chain: " ++ SorryTaintReport.format_chain(ch.chain) ++ ")"
+                        hint = "complete the unfinished proof in `" ++ ch.root_sorry_fn ++ "`"
+                        line = 1
+                        col = 1
+                    }
+                )
+            }
+            chi = v_inc(chi)
+        }
+    }
+
+    /// Enforces ghost non-interference (`E0703`) for named `requires P as h` proof-local binders:
+    /// a hypothesis binder `h` may NEVER be read as a runtime value (only erased in proof/ghost/assert).
+    pub pure fn check_requires_binder_non_interference(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) {
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        SorryTaintAnalyzer.check_decl_req_binders(arena, d, diags)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        SorryTaintAnalyzer.check_decl_req_binders(arena, md, diags)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+
+    pure fn check_decl_req_binders(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        inout diags List[Diag]
+    ) {
+        if d.is_ghost || d.is_proof || len(d.clause_names) == 0 {
+            return
+        }
+        var binders List[Text] = []
+        var ci = 0
+        while ci < len(d.clause_names) {
+            let nm = d.clause_names[ci]
+            if !nm.is_empty() {
+                var shadows_param = false
+                var pi = 0
+                while pi < len(d.params) {
+                    if d.params[pi].name == nm { shadows_param = true }
+                    pi = v_inc(pi)
+                }
+                if !shadows_param {
+                    binders.push(nm)
+                }
+            }
+            ci = v_inc(ci)
+        }
+        if len(binders) == 0 {
+            return
+        }
+        SorryTaintAnalyzer.scan_runtime_stmts_for_binders(arena, d.body, binders, d.name, diags, 0)
+    }
+
+    pure fn scan_runtime_stmts_for_binders(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        binders List[Text],
+        fn_name Text,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > 32 {
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert => {}
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
+                            | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
+                            | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                            | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard | syntax.StmtKind.StPhase
+                            | syntax.StmtKind.StDecl => {
+                            if st.expr.is_some() {
+                                SorryTaintAnalyzer.scan_runtime_expr_for_binders(
+                                    arena, st.expr, binders, fn_name, diags, v_inc(depth)
+                                )
+                            }
+                            SorryTaintAnalyzer.scan_runtime_stmts_for_binders(
+                                arena, st.body, binders, fn_name, diags, v_inc(depth)
+                            )
+                            SorryTaintAnalyzer.scan_runtime_stmts_for_binders(
+                                arena, st.else_body, binders, fn_name, diags, v_inc(depth)
+                            )
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn scan_runtime_expr_for_binders(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        binders List[Text],
+        fn_name Text,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 32 {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && list_has_text(binders, en.text) {
+            diags.push(
+                Diag.new(
+                    DiagCode.E0703,
+                    "proof-local `requires` hypothesis `" ++ en.text ++ "` in `" ++ fn_name
+                    ++ "` cannot be used in runtime code (0-byte erased)",
+                    "reference `" ++ en.text ++ "` only inside `ghost { ... }`, `proof { ... }`, or `assert ... by { ... }`",
+                    en.span
+                )
+            )
+            return
+        }
+        if en.lhs.is_some() {
+            SorryTaintAnalyzer.scan_runtime_expr_for_binders(arena, en.lhs, binders, fn_name, diags, v_inc(depth))
+        }
+        if en.rhs.is_some() {
+            SorryTaintAnalyzer.scan_runtime_expr_for_binders(arena, en.rhs, binders, fn_name, diags, v_inc(depth))
+        }
+        if en.cond.is_some() {
+            SorryTaintAnalyzer.scan_runtime_expr_for_binders(arena, en.cond, binders, fn_name, diags, v_inc(depth))
+        }
+        var ai = 0
+        while ai < len(en.args) {
+            SorryTaintAnalyzer.scan_runtime_expr_for_binders(arena, en.args[ai], binders, fn_name, diags, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        SorryTaintAnalyzer.scan_runtime_stmts_for_binders(arena, en.stmts, binders, fn_name, diags, v_inc(depth))
+        var mi = 0
+        while mi < len(en.arms) {
+            // Respect pattern shadowing (e.g. `IList.ICons(h, t)`)!
+            var arm_bvars List[Text] = []
+            syntax.CursorContextExtractor.collect_pat_bound_vars(arena, en.arms[mi].pat, arm_bvars, 0)
+            var kept List[Text] = []
+            var bi = 0
+            while bi < len(binders) {
+                if !list_has_text(arm_bvars, binders[bi]) {
+                    kept.push(binders[bi])
+                }
+                bi = v_inc(bi)
+            }
+            if len(kept) > 0 {
+                SorryTaintAnalyzer.scan_runtime_expr_for_binders(
+                    arena, en.arms[mi].body, kept, fn_name, diags, v_inc(depth)
+                )
+            }
+            mi = v_inc(mi)
+        }
+    }
+}

@@ -1872,3 +1872,97 @@ pub pure fn neg_recv(d Int) UInt64 {
         }
     }
 }
+
+@test
+fn test_layer3_p1_requires_as_binder_fmt_and_e0454_negatives() {
+    // 1. Positive: `requires a > 0 && b > 0 as h` binds `h` to the ENTIRE conjunction `a > 0 && b > 0`
+    let ok_src = "import std.proof\n\npub pure fn pos_sum(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n    ensures result > 0\n{\n    a + b\n}\n"
+    match syntax.Parser.parse_source(ok_src) {
+        Err(e) => {
+            io.println("requires as parse failed: " ++ e.format("req_as.taut"))
+            assert false
+        }
+        Ok(p1) => {
+            assert len(p1.program.decls) == 2
+            let d = p1.arena.decls[p1.program.decls[1].raw() - 1]
+            assert len(d.clauses) == 2
+            assert len(d.clause_kinds) == 2 && d.clause_kinds[0] == "requires"
+            assert len(d.clause_names) == 2 && d.clause_names[0] == "h" && d.clause_names[1] == ""
+            let req_e = p1.arena.exprs[d.clauses[0].raw() - 1]
+            assert req_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            assert req_e.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+
+            // Canonical `SyntaxFmt` roundtrip & idempotence (`format_program` summarizes bodies as comments)
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("requires ((a > 0) && (b > 0)) as h")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let d2 = p2.arena.decls[p2.program.decls[1].raw() - 1]
+                    assert len(d2.clause_names) == 2 && d2.clause_names[0] == "h"
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2.contains("requires ((a > 0) && (b > 0)) as h")
+                    match syntax.Parser.parse_source(f2) {
+                        Err(_) => { assert false }
+                        Ok(p3) => {
+                            let f3 = syntax.SyntaxFmt.format_program(p3.arena, p3.program)
+                            assert f3 == f2
+                        }
+                    }
+                }
+            }
+            // Empty-body signature format -> parse -> format is strictly fixed-point on the first step
+            let sig_src = "pub pure fn pos_sig(a Int, b Int) requires a > 0 && b > 0 as h {}\n"
+            match syntax.Parser.parse_source(sig_src) {
+                Err(_) => { assert false }
+                Ok(ps1) => {
+                    let fs1 = syntax.SyntaxFmt.format_program(ps1.arena, ps1.program)
+                    assert fs1.contains("requires ((a > 0) && (b > 0)) as h")
+                    match syntax.Parser.parse_source(fs1) {
+                        Err(_) => { assert false }
+                        Ok(ps2) => {
+                            let fs2 = syntax.SyntaxFmt.format_program(ps2.arena, ps2.program)
+                            assert fs2 == fs1
+                        }
+                    }
+                }
+            }
+
+            // Shared `CursorContextExtractor` surfaces `h` bound to the full conjunction
+            let off = syntax.CursorContextExtractor.line_col_1based_to_offset(ok_src, 7, 5)
+            let ctx = syntax.CursorContextExtractor.extract(p1.arena, p1.program, ok_src, off)
+            assert ctx.found_decl && ctx.decl_name == "pos_sum"
+            var found_h = false
+            var hi = 0
+            while hi < len(ctx.hypotheses) {
+                if ctx.hypotheses[hi].name == "h" && ctx.hypotheses[hi].kind == "requires_named" {
+                    assert ctx.hypotheses[hi].prop == "((a > 0) && (b > 0))"
+                    found_h = true
+                }
+                hi = hi + 1
+            }
+            assert found_h
+        }
+    }
+
+    // 2. Negative Control: `requires (x as Int) > 0` MUST STILL fail closed with `E0454`!
+    let bad_paren_cast = "pub pure fn bad_cast1(x Int) Int\n    requires (x as Int) > 0\n{\n    x\n}\n"
+    match syntax.Parser.parse_source(bad_paren_cast) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+
+    // 3. Negative Control: `requires x as Int > 0` (mid-expression cast) MUST STILL fail closed with `E0454`!
+    let bad_mid_cast = "pub pure fn bad_cast2(x Int) Int\n    requires x as Int > 0\n{\n    x\n}\n"
+    match syntax.Parser.parse_source(bad_mid_cast) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+
+    // 4. Negative Control: `ensures a > 0 as h` (not `requires`) MUST STILL fail closed with `E0454`!
+    let bad_ens_as = "pub pure fn bad_ens(a Int) Int\n    ensures a > 0 as h\n{\n    a\n}\n"
+    match syntax.Parser.parse_source(bad_ens_as) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+}

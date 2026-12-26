@@ -1,0 +1,521 @@
+// packages/taut-compiler/driver/layer3_p1_test.taut
+// End-to-End Acceptance & Negative-Control Suite for Native Layer-3 P1:
+//   1. Offline `taut-kernel` replay on real production `theorem_irev_involutive`
+//      (read directly from `examples/formal_proofs/math_and_compiler_proofs.taut`) + sealed receipt audit.
+//   2. Negative Control A (false conclusion) & Negative Control B (removing a used dependency lemma
+//      invalidates replay of the recorded `taut-dep-kernel-cert-v1` certificate!).
+//   3. Cursor-local verifier-backed `taut/proofGoals` shared identically across LSP (`DriverLspSession`)
+//      and CLI (`GoalsCliRunner` / `--show-goals`), distinguishing `match` arm assumptions and unfinished branches.
+//   4. Transitive proof-mode `sorry()` unfinished-goal taint across imported modules (`lib_a` -> `lib_b`):
+//      blocks `PROVED_CLEAN` receipt on BOTH cold run AND warm cache, blocks cache insertion,
+//      and blocks backend safety-check elision / optimization (`VerifiedHir.proved_sites` / MIR config).
+//   5. First Pure-Taut proof syntax extension `requires P as h` + `E0454` cast rejection +
+//      `E0703` ghost non-interference + zero-regression parity on ordinary non-`std.proof` packages.
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.testing
+import std.text
+import taut_compiler.loader
+import taut_compiler.lsp
+import taut_compiler.syntax
+import taut_kernel as tk
+import taut_verify_pure as tv
+
+fn find_repo_root_for_p1() Text {
+    var cur = env.Env.cwd()
+    var step = 0
+    while step < 8 && !cur.is_empty() {
+        let cand = loader.PathUtil.join(cur, "examples/formal_proofs/math_and_compiler_proofs.taut")
+        if fs.is_file(cand) {
+            return cur
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur { break }
+        cur = par
+        step = step + 1
+    }
+    env.Env.cwd()
+}
+
+/// Reads the real production `IList`..`theorem_irev_involutive` slice directly from
+/// `examples/formal_proofs/math_and_compiler_proofs.taut` on disk (no synthetic mock!).
+fn load_real_production_irev_source() Text {
+    let root = find_repo_root_for_p1()
+    let path = loader.PathUtil.join(root, "examples/formal_proofs/math_and_compiler_proofs.taut")
+    let full = match fs.read(path) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let start_idx = match full.find("pub enum IList") {
+        Some(i) => i
+        None => {
+            assert false
+            0
+        }
+    }
+    let end_idx = match full.find("// =========================================================================\n// 3. Hutton's Razor") {
+        Some(i) => i
+        None => {
+            assert false
+            full.len()
+        }
+    }
+    assert start_idx > 0 && end_idx > start_idx
+    "import std.proof\n\n" ++ full[start_idx..end_idx]
+}
+
+fn find_line_col_of(src Text, needle Text) (Int, Int) {
+    let lines = src.lines()
+    var i = 0
+    while i < len(lines) {
+        match lines[i].find(needle) {
+            Some(c) => { return (i + 1, c + 1) }
+            None => {}
+        }
+        i = i + 1
+    }
+    (1, 1)
+}
+
+@test
+fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involutive() {
+    let irev_src = load_real_production_irev_source()
+    assert irev_src.contains("theorem_irev_involutive")
+    assert irev_src.contains("lemma_irev_append")
+    assert irev_src.contains("lemma_iappend_assoc")
+    assert irev_src.contains("lemma_iappend_nil")
+
+    let parsed = match syntax.Parser.parse_source(irev_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let rep = tv.PureVerifier.check_parsed(parsed, irev_src, false)
+    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "none" }
+    testing.assert_true(rep.ok, "D1 rep.ok false: certs=" ++ text.from_int(rep.dep_kernel_certs) ++ " diags=" ++ text.from_int(len(rep.diagnostics)) ++ " first=" ++ d0)
+    testing.assert_true(len(rep.diagnostics) == 0, "D1 diags!=0")
+    testing.assert_true(rep.all_clauses_proved(), "D1 all_clauses_proved false")
+    testing.assert_true(rep.dep_kernel_certs == 4, "D1 dep_kernel_certs!=4")
+    testing.assert_true(rep.dep_kernel_theorems == 4, "D1 dep_kernel_theorems!=4")
+
+    // Inspect live certificate for `theorem_irev_involutive` & replay completely offline (zero Lean binary!)
+    var found_thm = false
+    var thm_bundle = ""
+    var thm_deps List[Text] = []
+    var ci = 0
+    while ci < len(rep.dep_certs) {
+        let cert = rep.dep_certs[ci]
+        testing.assert_true(cert.replayed_ok, "D1 cert not replayed_ok: " ++ cert.fn_name)
+        testing.assert_true(cert.bundle_sha256.len() == 64, "D1 sha len!=64")
+        match tv.DepKernelElabReplayer.replay_bundle_offline(cert.bundle_json) {
+            Ok(ver_n) => { testing.assert_true(ver_n >= 10, "D1 ver_n < 10") }
+            Err(e) => { testing.assert_true(false, "D1 offline replay failed: " ++ e) }
+        }
+        if cert.fn_name == "theorem_irev_involutive" {
+            found_thm = true
+            thm_bundle = cert.bundle_json
+            thm_deps = cert.used_deps
+        }
+        ci = ci + 1
+    }
+    testing.assert_true(found_thm, "D1 theorem_irev_involutive cert missing")
+    testing.assert_true(len(thm_deps) == 1 && thm_deps[0] == "lemma_irev_append", "D1 used_deps mismatch")
+
+    // Verify receipt records ONLY live replayed `dep_kernel_certs == 4` (never hardcoded!)
+    let rec = ReceiptEmitter.emit_parsed_receipt(
+        "examples/formal_proofs/math_and_compiler_proofs.taut",
+        irev_src,
+        parsed,
+        rep,
+        false,
+        false,
+        false
+    )
+    testing.assert_true(rec.verdict == tk.ReceiptVerdict.ProvedClean, "D1 receipt verdict not ProvedClean: " ++ rec.receipt_json)
+    let aud = tk.ReceiptAuditor.new().audit_json(rec.receipt_json)
+    testing.assert_true(aud.status() == tk.AuditStatus.Verified, "D1 receipt audit failed: " ++ aud.result.err_message())
+    testing.assert_true(rec.receipt_json.contains("\"dep_kernel_certs\":4"), "D1 receipt missing dep_kernel_certs:4")
+    testing.assert_true(rec.receipt_json.contains("\"dep_kernel_theorems\":4"), "D1 receipt missing dep_kernel_theorems:4")
+    testing.assert_true(rec.receipt_json.contains("\"solver_kind\":\"dep_kernel\""), "D1 receipt missing solver_kind:dep_kernel")
+
+    // Control: ordinary non-DepKernel program MUST report `dep_kernel_certs == 0` (proving zero hardcoding!)
+    let ord_src = "pub pure fn inc_safe(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 1\n{\n    x + 1\n}\n"
+    let ord_p = match syntax.Parser.parse_source(ord_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let ord_rep = tv.PureVerifier.check_parsed(ord_p, ord_src, false)
+    testing.assert_true(ord_rep.ok && ord_rep.dep_kernel_certs == 0, "D1 ord control failed")
+    let ord_rec = ReceiptEmitter.emit_parsed_receipt("ord.taut", ord_src, ord_p, ord_rep, false, false, false)
+    testing.assert_true(ord_rec.verdict == tk.ReceiptVerdict.ProvedClean, "D1 ord receipt not ProvedClean")
+    testing.assert_true(ord_rec.receipt_json.contains("\"dep_kernel_certs\":0"), "D1 ord dep_kernel_certs!=0")
+
+    // =========================================================================
+    // Negative Control A: Changing conclusion to false (`irev(irev(xs)) == IList.INil`) MUST FAIL!
+    // =========================================================================
+    let false_src = irev_src.replace_all(
+        "ensures irev(irev(xs)) == xs",
+        "ensures irev(irev(xs)) == IList.INil"
+    )
+    testing.assert_true(false_src != irev_src, "D1 NegA replace failed")
+    let false_p = match syntax.Parser.parse_source(false_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let false_rep = tv.PureVerifier.check_parsed(false_p, false_src, false)
+    testing.assert_true(!false_rep.ok, "D1 NegA false_rep unexpectedly ok")
+    testing.assert_true(false_rep.dep_kernel_certs == 3, "D1 NegA certs!=3, got " ++ text.from_int(false_rep.dep_kernel_certs))
+    testing.assert_true(len(false_rep.dep_arm_failures) >= 1, "D1 NegA arm_failures==0")
+    let false_rec = ReceiptEmitter.emit_parsed_receipt("false.taut", false_src, false_p, false_rep, false, false, false)
+    testing.assert_true(false_rec.verdict == tk.ReceiptVerdict.Failed, "D1 NegA receipt not Failed")
+
+    // =========================================================================
+    // Negative Control B: Removing ANY dependency lemma actually used by the recorded proof
+    // MUST invalidate offline replay of that recorded certificate (even with re-sealed SHA-256!)
+    // =========================================================================
+    match tv.DepKernelElabReplayer.remove_dep_and_replay(thm_bundle, "lemma_irev_append") {
+        Ok(_) => { testing.assert_true(false, "D1 NegB removing lemma_irev_append unexpectedly succeeded") }
+        Err(msg) => { testing.assert_true(msg.contains("lemma_irev_append") || msg.contains("UnknownConst") || msg.contains("rejected"), "D1 NegB unexpected msg: " ++ msg) }
+    }
+    match tv.DepKernelElabReplayer.remove_dep_and_replay(thm_bundle, "lemma_iappend_assoc") {
+        Ok(_) => { testing.assert_true(false, "D1 NegB removing lemma_iappend_assoc unexpectedly succeeded") }
+        Err(_) => {}
+    }
+    match tv.DepKernelElabReplayer.remove_dep_and_replay(thm_bundle, "lemma_iappend_nil") {
+        Ok(_) => { testing.assert_true(false, "D1 NegB removing lemma_iappend_nil unexpectedly succeeded") }
+        Err(_) => {}
+    }
+    // Also removing the `lemma_irev_append(...)` call from `theorem_irev_involutive` body MUST fail verification!
+    let missing_call_src = irev_src.replace_all(
+        "lemma_irev_append(irev(t), IList.ICons(h, IList.INil))",
+        ""
+    )
+    testing.assert_true(missing_call_src != irev_src, "D1 NegB2 replace failed")
+    let mc_p = match syntax.Parser.parse_source(missing_call_src) { Ok(p) => p, Err(_) => { assert false; return } }
+    let mc_rep = tv.PureVerifier.check_parsed(mc_p, missing_call_src, false)
+    testing.assert_true(!mc_rep.ok, "D1 NegB2 mc_rep unexpectedly ok")
+    testing.assert_true(mc_rep.dep_kernel_certs == 3, "D1 NegB2 certs!=3")
+    testing.assert_true(len(mc_rep.dep_arm_failures) >= 1, "D1 NegB2 arm_failures==0")
+}
+
+@test
+fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
+    let irev_src = load_real_production_irev_source()
+    let uri = "file:///ws/theorem_irev.taut"
+
+    // Query inside `theorem_irev_involutive`: Arm 1 (`IList.INil => {}`) vs Arm 2 (`IList.ICons(h, t) => ...`)
+    let thm_pos = match irev_src.find("pub pure fn theorem_irev_involutive") { Some(p) => p, None => { assert false; 0 } }
+    let tail_src = irev_src[thm_pos..irev_src.len()]
+    let (thm_start_line, _) = find_line_col_of(irev_src, "pub pure fn theorem_irev_involutive")
+    let (nil_rel_line, nil_col) = find_line_col_of(tail_src, "IList.INil => {}")
+    let (cons_rel_line, cons_col) = find_line_col_of(tail_src, "theorem_irev_involutive(t)")
+    let arm1_line = thm_start_line + nil_rel_line - 1
+    let arm1_col = nil_col + 14
+    let arm2_line = thm_start_line + cons_rel_line - 1
+    let arm2_col = cons_col + 2
+
+    // 1. CLI query via `GoalsCliRunner.query_source_goals`
+    let g_arm1 = match GoalsCliRunner.query_source_goals(irev_src, arm1_line, arm1_col, false) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let g_arm2 = match GoalsCliRunner.query_source_goals(irev_src, arm2_line, arm2_col, false) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(g_arm1.in_proof && g_arm1.theorem == "theorem_irev_involutive", "D2 arm1 decl: " ++ g_arm1.to_json_text())
+    testing.assert_true(g_arm1.dep_kernel_replayed, "D2 arm1 not dep_kernel_replayed: " ++ g_arm1.to_json_text())
+    testing.assert_true(g_arm1.status == "proved", "D2 arm1 status!=proved: " ++ g_arm1.to_json_text())
+    testing.assert_true(len(g_arm1.branch_assumptions) == 1 && g_arm1.branch_assumptions[0] == "xs == IList.INil", "D2 arm1 branch: " ++ g_arm1.to_json_text())
+    testing.assert_true(len(g_arm1.outstanding_goals) == 0, "D2 arm1 outstanding!=0")
+
+    testing.assert_true(g_arm2.in_proof && g_arm2.theorem == "theorem_irev_involutive", "D2 arm2 decl: " ++ g_arm2.to_json_text())
+    testing.assert_true(g_arm2.dep_kernel_replayed, "D2 arm2 not dep_kernel_replayed")
+    testing.assert_true(g_arm2.status == "proved", "D2 arm2 status!=proved: " ++ g_arm2.to_json_text())
+    testing.assert_true(len(g_arm2.branch_assumptions) == 1 && g_arm2.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 arm2 branch: " ++ g_arm2.to_json_text())
+    testing.assert_true(g_arm1.branch_assumptions[0] != g_arm2.branch_assumptions[0], "D2 branches identical")
+    testing.assert_true(len(g_arm2.outstanding_goals) == 0, "D2 arm2 outstanding!=0")
+
+    // 2. LSP query via `DriverLspSession` MUST return the EXACT SAME verifier-backed JSON state!
+    var lsp_sess = DriverLspSession.new()
+    discard lsp_sess.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    var td = json.JsonValue.object()
+    td.put("uri", json.JStr(uri))
+    td.put("version", json.JInt(1))
+    td.put("text", json.JStr(irev_src))
+    var p_open = json.JsonValue.object()
+    p_open.put("textDocument", td)
+    discard lsp_sess.handle_message(lsp.JsonRpcCodec.notification("textDocument/didOpen", p_open))
+
+    let req1 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(arm1_line - 1) ++ ",\"character\":" ++ text.from_int(arm1_col - 1) ++ "}}}"
+    let resp1 = lsp_sess.handle_message(req1)
+    testing.assert_true(len(resp1) == 1, "D2 resp1 len!=1")
+    testing.assert_true(resp1[0].contains("\"xs == IList.INil\""), "D2 resp1 missing INil: " ++ resp1[0])
+    testing.assert_true(!resp1[0].contains("\"xs == IList.ICons(h, t)\""), "D2 resp1 has ICons")
+    testing.assert_true(resp1[0].contains("\"depKernelReplayed\":true"), "D2 resp1 not replayed")
+
+    let req2 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(arm2_line - 1) ++ ",\"character\":" ++ text.from_int(arm2_col - 1) ++ "}}}"
+    let resp2 = lsp_sess.handle_message(req2)
+    testing.assert_true(len(resp2) == 1, "D2 resp2 len!=1")
+    testing.assert_true(resp2[0].contains("\"xs == IList.ICons(h, t)\""), "D2 resp2 missing ICons: " ++ resp2[0])
+    testing.assert_true(!resp2[0].contains("\"xs == IList.INil\""), "D2 resp2 has INil")
+    testing.assert_true(resp2[0].contains("\"depKernelReplayed\":true"), "D2 resp2 not replayed")
+
+    // 3. Unfinished branch with `sorry()` MUST explicitly report outstanding unproved goal in BOTH CLI & LSP!
+    let sorry_src = irev_src.replace_all(
+        "theorem_irev_involutive(t)",
+        "sorry()"
+    )
+    let (s_rel_line, s_col) = find_line_col_of(sorry_src[thm_pos..sorry_src.len()], "sorry()")
+    let s_line = thm_start_line + s_rel_line - 1
+    let g_sorry = match GoalsCliRunner.query_source_goals(sorry_src, s_line, s_col + 1, false) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(g_sorry.status == "unfinished", "D2 sorry status!=unfinished: " ++ g_sorry.to_json_text())
+    testing.assert_true(g_sorry.has_sorry, "D2 sorry has_sorry false")
+    testing.assert_true(!g_sorry.dep_kernel_replayed, "D2 sorry unexpectedly replayed")
+    testing.assert_true(len(g_sorry.outstanding_goals) >= 1, "D2 sorry outstanding==0: " ++ g_sorry.to_json_text())
+    testing.assert_true(len(g_sorry.branch_assumptions) == 1 && g_sorry.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 sorry branch: " ++ g_sorry.to_json_text())
+    testing.assert_true(g_sorry.format_human().contains("Outstanding Unproved Goals"), "D2 sorry human missing Outstanding Unproved Goals: " ++ g_sorry.format_human())
+    testing.assert_true(g_sorry.format_human().contains("irev(irev(IList.ICons(h, t))) == IList.ICons(h, t)"), "D2 sorry human missing specialized goal")
+
+    // Also test unfinished branch caused by missing dependency lemma (no `sorry()`, arm fails replay)
+    let missing_lem_src = irev_src.replace_all(
+        "lemma_irev_append(irev(t), IList.ICons(h, IList.INil))",
+        ""
+    )
+    let (ml_rel, ml_col) = find_line_col_of(missing_lem_src[thm_pos..missing_lem_src.len()], "theorem_irev_involutive(t)")
+    let ml_line = thm_start_line + ml_rel - 1
+    let g_ml = match GoalsCliRunner.query_source_goals(missing_lem_src, ml_line, ml_col + 2, false) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(g_ml.status == "unfinished", "D2 missing-lemma status!=unfinished: " ++ g_ml.to_json_text())
+    testing.assert_true(len(g_ml.outstanding_goals) >= 1, "D2 missing-lemma outstanding==0: " ++ g_ml.to_json_text())
+    testing.assert_true(g_ml.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 missing-lemma branch mismatch")
+
+    var td2 = json.JsonValue.object()
+    td2.put("uri", json.JStr("file:///ws/sorry_irev.taut"))
+    td2.put("version", json.JInt(1))
+    td2.put("text", json.JStr(sorry_src))
+    var p_open2 = json.JsonValue.object()
+    p_open2.put("textDocument", td2)
+    discard lsp_sess.handle_message(lsp.JsonRpcCodec.notification("textDocument/didOpen", p_open2))
+    let req_s = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/sorry_irev.taut\"},\"position\":{\"line\":" ++ text.from_int(s_line - 1) ++ ",\"character\":" ++ text.from_int(s_col) ++ "}}}"
+    let resp_s = lsp_sess.handle_message(req_s)
+    testing.assert_true(len(resp_s) == 1, "D2 resp_s len!=1")
+    testing.assert_true(resp_s[0].contains("\"status\":\"unfinished\""), "D2 resp_s status: " ++ resp_s[0])
+    testing.assert_true(resp_s[0].contains("\"hasSorry\":true"), "D2 resp_s hasSorry: " ++ resp_s[0])
+    testing.assert_true(resp_s[0].contains("\"outstandingGoals\":[{"), "D2 resp_s outstanding: " ++ resp_s[0])
+}
+
+@test
+fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_and_elision() {
+    let base = "/tmp/taut_layer3_p1_sorry_taint_" ++ text.from_int(len(env.Env.cwd()))
+    let lib_a_dir = base ++ "/lib_a"
+    let lib_b_dir = base ++ "/lib_b"
+    let cache_dir = base ++ "/vcache"
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+    discard fs.mkdir_all(lib_a_dir)
+    discard fs.mkdir_all(lib_b_dir)
+    discard fs.mkdir_all(cache_dir)
+
+    assert fs.write(lib_a_dir ++ "/taut.toml", "[package]\nname = \"lib_a\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(
+        lib_b_dir ++ "/taut.toml",
+        "[package]\nname = \"lib_b\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib_a = { path = \"../lib_a\" }\n"
+    ).is_ok()
+
+    let lib_a_clean = "import std.proof\n\npub pure fn lemma_a(x Int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n}\n"
+    let lib_a_sorry = "import std.proof\n\npub pure fn lemma_a(x Int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n    sorry()\n}\n"
+    let lib_b_main = "import lib_a\n\npub pure fn use_a_safe_div(x Int) Int\n    requires x >= 1 && x <= 100\n    ensures result >= 1\n{\n    lib_a.lemma_a(x)\n    (100 / x) + 1\n}\n"
+    assert fs.write(lib_b_dir ++ "/main.taut", lib_b_main).is_ok()
+
+    var opts = CompileOptions.default()
+    opts.cache_dir = cache_dir
+    opts.strict_overflow = true
+    opts.watchdog_enabled = false
+
+    // 1. Control: Clean Library A -> Library B passes, obtains PROVED_CLEAN receipt, AND authorizes `proved_sites`!
+    assert fs.write(lib_a_dir ++ "/lib.taut", lib_a_clean).is_ok()
+    let bp_clean = match CompilerPipeline.bundle_entry_path(lib_b_dir ++ "/main.taut", "", false) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (exp_c, parsed_c) = match CompilerPipeline.expand_source_to_parsed("lib_b", bp_clean.source) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rep_clean, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        lib_b_dir ++ "/main.taut", "lib_b", bp_clean.source, exp_c, parsed_c, bp_clean.embeds, [], opts
+    )
+    assert rep_clean.ok
+    assert !rep_clean.hir.has_sorry_taint
+    assert len(rep_clean.hir.proved_sites) > 0
+    let rec_clean = ReceiptEmitter.emit_parsed_receipt(
+        lib_b_dir ++ "/main.taut", exp_c, parsed_c, rep_clean, false, false, false
+    )
+    assert rec_clean.verdict == tk.ReceiptVerdict.ProvedClean
+
+    // 2. Inject `sorry()` into Library A -> Library B MUST FAIL on WARM CACHE (from step 1!) AND on second run!
+    assert fs.write(lib_a_dir ++ "/lib.taut", lib_a_sorry).is_ok()
+    let bp_bad = match CompilerPipeline.bundle_entry_path(lib_b_dir ++ "/main.taut", "", false) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (exp_b, parsed_b) = match CompilerPipeline.expand_source_to_parsed("lib_b", bp_bad.source) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // Run A (warm cache populated from clean run!)
+    let (rep_warm1, st_warm1, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], opts
+    )
+    assert !rep_warm1.ok
+    assert rep_warm1.has_code(tv.DiagCode.E0751)
+    assert rep_warm1.sorry_taint.is_direct("lemma_a")
+    assert rep_warm1.sorry_taint.is_tainted("use_a_safe_div")
+    assert !st_warm1.pkg_tautmeta_hit
+    assert st_warm1.fn_cache_hits == 0
+    // Security Invariant (c): ZERO safety-check elision / optimization authorized for tainted decls!
+    assert rep_warm1.hir.has_sorry_taint
+    assert len(rep_warm1.hir.proved_sites) == 0
+    assert len(rep_warm1.hir.float_sites) == 0
+    // Security Invariant (a): Receipt MUST NOT be PROVED_CLEAN!
+    let rec_warm1 = ReceiptEmitter.emit_parsed_receipt(
+        lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_warm1, false, false, false
+    )
+    assert rec_warm1.verdict == tk.ReceiptVerdict.Failed
+    assert !rec_warm1.strict_gate_passed
+    assert rec_warm1.receipt_json.contains("sorry_unfinished_goal")
+    assert !rec_warm1.receipt_json.contains("\"PROVED_CLEAN\"")
+
+    // Run B (second warm-cache run after sorry run — MUST STILL reject and NEVER cache!)
+    let (rep_warm2, st_warm2, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], opts
+    )
+    assert !rep_warm2.ok
+    assert rep_warm2.has_code(tv.DiagCode.E0751)
+    assert !st_warm2.pkg_tautmeta_hit
+    assert st_warm2.fn_cache_hits == 0
+    assert len(rep_warm2.hir.proved_sites) == 0
+
+    // Run C (cold cache directory — MUST reject cleanly as well!)
+    var cold_opts = opts
+    cold_opts.cache_dir = base ++ "/vcache_cold"
+    discard fs.mkdir_all(cold_opts.cache_dir)
+    let (rep_cold, st_cold, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], cold_opts
+    )
+    assert !rep_cold.ok
+    assert rep_cold.has_code(tv.DiagCode.E0751)
+    assert !st_cold.pkg_tautmeta_hit
+    assert st_cold.fn_cache_hits == 0
+    let rec_cold = ReceiptEmitter.emit_parsed_receipt(
+        lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_cold, false, false, false
+    )
+    assert rec_cold.verdict == tk.ReceiptVerdict.Failed
+
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+}
+
+@test
+fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parity() {
+    // 1. `requires a > 0 && b > 0 as h` verifies cleanly and surfaces `h` bound to full conjunction in BOTH CLI & LSP!
+    let src = "import std.proof\n\npub pure fn add_pos(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n    requires a <= 1000 && b <= 1000\n    ensures result >= 2\n{\n    a + b\n}\n"
+    let rep = tv.PureVerifier.check_source(src, true)
+    assert rep.ok
+    assert len(rep.diagnostics) == 0
+
+    let g_cli = match GoalsCliRunner.query_source_goals(src, 8, 5, true) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert g_cli.in_proof && g_cli.theorem == "add_pos"
+    var has_h_cli = false
+    var hi = 0
+    while hi < len(g_cli.hypotheses) {
+        if g_cli.hypotheses[hi].name == "h" && g_cli.hypotheses[hi].prop == "((a > 0) && (b > 0))" {
+            has_h_cli = true
+        }
+        hi = hi + 1
+    }
+    assert has_h_cli
+
+    var sess = DriverLspSession.new()
+    discard sess.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    var td = json.JsonValue.object()
+    td.put("uri", json.JStr("file:///ws/req_as.taut"))
+    td.put("version", json.JInt(1))
+    td.put("text", json.JStr(src))
+    var po = json.JsonValue.object()
+    po.put("textDocument", td)
+    discard sess.handle_message(lsp.JsonRpcCodec.notification("textDocument/didOpen", po))
+    let r_lsp = sess.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/req_as.taut\"},\"position\":{\"line\":7,\"character\":4}}}")
+    assert len(r_lsp) == 1
+    assert r_lsp[0].contains("\"name\":\"h\"")
+    assert r_lsp[0].contains("((a > 0) && (b > 0))")
+
+    // 2. Negative Control: reading proof-local `h` in runtime code MUST fail closed with `E0703`!
+    let leak_src = "import std.proof\n\npub pure fn leak_h(a Int, b Int) Bool\n    requires a > 0 && b > 0 as h\n{\n    h\n}\n"
+    let leak_rep = tv.PureVerifier.check_source(leak_src, false)
+    assert !leak_rep.ok && leak_rep.has_code(tv.DiagCode.E0703)
+
+    // 3. Negative Control: `requires (x as Int) > 0` MUST STILL fail closed with `E0454`!
+    let cast_src = "pub pure fn bad_cast(x Int) Int\n    requires (x as Int) > 0\n{\n    x\n}\n"
+    match syntax.Parser.parse_source(cast_src) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+
+    // 4. Ordinary package WITHOUT `import std.proof`: identical parsing, diagnostics, and deterministic KBC!
+    let ord = "pub pure fn add_plain(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result >= 0\n{\n    a + b\n}\npub fn main() Int { add_plain(10, 32) }\n"
+    let k1 = match CompilerPipeline.compile_source_to_kbc("ord_pkg", ord, true, false) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let k2 = match CompilerPipeline.compile_source_to_kbc("ord_pkg", ord, true, false) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert CompilerPipeline.sha256_hex_bytes(k1.0) == CompilerPipeline.sha256_hex_bytes(k2.0)
+    let ord_rep = tv.PureVerifier.check_source(ord, true)
+    assert ord_rep.ok && ord_rep.dep_kernel_certs == 0 && !ord_rep.sorry_taint.has_any_taint()
+}

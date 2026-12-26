@@ -918,6 +918,10 @@ impl L0Verifier {
                 Interval.top()
             }
             ExCall => {
+                if syntax.CursorContextExtractor.expr_is_sorry_call(arena, eid) {
+                    self.active_may_trap = true
+                    return Interval.top()
+                }
                 var arg_ivs List[Interval] = []
                 var ai = 0
                 while ai < len(en.args) {

@@ -694,7 +694,8 @@ impl Parser {
 
     pure fn parse_fn_clauses_with_kinds(
         inout self,
-        inout kinds List[Text]
+        inout kinds List[Text],
+        inout names List[Text]
     ) Result[List[ExprId], SyntaxError]
         ensures len(self.tokens) == old(len(self.tokens))
     {
@@ -708,13 +709,23 @@ impl Parser {
                 self.skip_newlines()
                 let kw = self.bump()
                 let prev_nsl = self.no_struct_lit
+                let prev_req_as = self.allow_top_requires_as
                 self.no_struct_lit = true
+                self.allow_top_requires_as = kw.text == "requires"
                 let expr_res = self.parse_expr()
                 self.no_struct_lit = prev_nsl
+                self.allow_top_requires_as = prev_req_as
                 match expr_res {
                     Ok(e) => {
+                        var cname = ""
+                        if kw.text == "requires" && self.at(TokKind.KwAs) {
+                            discard self.bump()
+                            let htok = self.expect_ident()?
+                            cname = htok.text
+                        }
                         clauses.push(e)
                         kinds.push(kw.text)
+                        names.push(cname)
                     }
                     Err(e) => { return Err(e) }
                 }
@@ -724,13 +735,17 @@ impl Parser {
                 self.skip_newlines()
                 discard self.bump()
                 let prev_nsl = self.no_struct_lit
+                let prev_req_as = self.allow_top_requires_as
                 self.no_struct_lit = true
+                self.allow_top_requires_as = false
                 let expr_res = self.parse_expr()
                 self.no_struct_lit = prev_nsl
+                self.allow_top_requires_as = prev_req_as
                 match expr_res {
                     Ok(e) => {
                         clauses.push(e)
                         kinds.push("where")
+                        names.push("")
                     }
                     Err(e) => { return Err(e) }
                 }
@@ -802,7 +817,8 @@ impl Parser {
             }
         }
         var clause_kinds List[Text] = []
-        let clauses = self.parse_fn_clauses_with_kinds(clause_kinds)?
+        var clause_names List[Text] = []
+        let clauses = self.parse_fn_clauses_with_kinds(clause_kinds, clause_names)?
         var body List[StmtId] = []
         var end_sp = name_tok.span
         let body_tok = self.peek_non_nl()
@@ -836,6 +852,7 @@ impl Parser {
         node.ret_ty = ret_ty
         node.clauses = clauses
         node.clause_kinds = clause_kinds
+        node.clause_names = clause_names
         node.body = body
         Ok(self.arena.alloc_decl(node))
     }

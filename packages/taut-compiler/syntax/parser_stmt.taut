@@ -17,6 +17,8 @@ impl Parser {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
+        let prev_req_as = self.allow_top_requires_as
+        self.allow_top_requires_as = false
         var stmts List[StmtId] = []
         self.skip_newlines()
         while !self.at(TokKind.RBrace) && !self.at_eof()
@@ -40,6 +42,7 @@ impl Parser {
                         }
                         self.sync_to_stmt_end()
                     } else {
+                        self.allow_top_requires_as = prev_req_as
                         self.exit_recursion()
                         return Err(e)
                     }
@@ -51,6 +54,7 @@ impl Parser {
             {}
         }
         let close_res = self.expect(TokKind.RBrace, "`}`")
+        self.allow_top_requires_as = prev_req_as
         self.exit_recursion()
         match close_res {
             Ok(_) => Ok(stmts)
@@ -118,6 +122,8 @@ impl Parser {
     {
         let open = self.expect(TokKind.LBrace, "`{`")?
         self.enter_recursion(open.span)?
+        let prev_req_as = self.allow_top_requires_as
+        self.allow_top_requires_as = false
         var stmts List[StmtId] = []
         self.skip_newlines()
         while !self.at(TokKind.RBrace) && !self.at_eof()
@@ -132,6 +138,7 @@ impl Parser {
             match self.parse_stmt() {
                 Ok(sid) => { stmts.push(sid) }
                 Err(e) => {
+                    self.allow_top_requires_as = prev_req_as
                     self.exit_recursion()
                     return Err(e)
                 }
@@ -143,11 +150,13 @@ impl Parser {
                 ate_sep = true
             }
             if !self.at(TokKind.RBrace) && !self.at_eof() && !ate_sep {
+                self.allow_top_requires_as = prev_req_as
                 self.exit_recursion()
                 return Err(SyntaxError.new("E0015", "expected `;` or newline between statements in proof block", self.peek().span))
             }
         }
         let close_res = self.expect(TokKind.RBrace, "`}`")
+        self.allow_top_requires_as = prev_req_as
         self.exit_recursion()
         match close_res {
             Ok(cl) => Ok((stmts, cl.span))

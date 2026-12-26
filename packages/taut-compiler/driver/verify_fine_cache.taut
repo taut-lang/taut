@@ -745,6 +745,11 @@ impl VerifyFineCache {
                 l0_proofs = tm_rec.l0_proofs
                 farkas_certified = tm_rec.farkas_certified
                 bv_certified = tm_rec.bv_certified
+                dep_kernel_certs = 0
+                dep_kernel_theorems = 0
+                dep_certs = []
+                dep_arm_failures = []
+                sorry_taint = tv.SorryTaintReport.empty()
                 clauses_proved = tm_rec.clauses_proved
                 clauses_refuted = 0
                 clauses_unsupported = 0
@@ -768,6 +773,9 @@ impl VerifyFineCache {
     ) (tv.VerifyReport, VerifyFineCacheStats, VerifyProfileReport) {
         let want_profile = opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty()
         let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
+        let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
+        let has_sorry_taint = sorry_taint.has_any_taint()
+        let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
         let tdep = tv.TargetDepAnalyzer.analyze_source(raw_src)
         let resolved_tgt = if !tdep.is_target_dependent {
             ""
@@ -811,7 +819,13 @@ impl VerifyFineCache {
         .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
 
         // Tier 1: Package-level `.tautmeta` cache fast-path (reuses cross-target verification with 0 re-verify!)
-        let tautmeta_dir = if !cache_dir.is_empty() { loader.PathUtil.join(cache_dir, "tautmeta") } else { "" }
+        // Fail-closed: NEVER hit or write `.tautmeta` when `sorry()` taint is present or `import std.proof`
+        // requires live `DepKernel` offline certificate replay!
+        let tautmeta_dir = if !cache_dir.is_empty() && !has_sorry_taint && !has_std_proof {
+            loader.PathUtil.join(cache_dir, "tautmeta")
+        } else {
+            ""
+        }
         let pkg_key = if !tautmeta_dir.is_empty() {
             VerifyFineCache.pkg_tautmeta_key(
                 target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha, exp_src_sha
@@ -862,25 +876,27 @@ impl VerifyFineCache {
         let fns_dir = if !cache_dir.is_empty() { loader.PathUtil.join(cache_dir, "fns") } else { "" }
         let (rep_t2, all_seeds, all_mods) = VerifyFineCache.run_tier2_incremental(
             parsed, exp_src, vopts, target_key, opts,
-            ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, stats, prof
+            ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, sorry_taint, stats, prof
         )
 
         // 32-bit soundness fallback: if a target-agnostic package failed ONLY because of 64-bit
         // allocation bounds on a 32-bit target, retry under exact 32-bit target WITHOUT writing `target=any`.
-        if !rep_t2.ok && !stats.watchdog_budget_exceeded && !tdep.is_target_dependent && req_ptr_bits == 32 {
+        if !rep_t2.ok && !has_sorry_taint && !stats.watchdog_budget_exceeded && !tdep.is_target_dependent
+            && req_ptr_bits == 32 {
             let exact_tk = tv.TargetDepAnalyzer.canonical_target_key(true, opts.target_override)
             let vopts32 = vopts.with_ptr_width_bits(32)
             var stats32 = VerifyFineCacheStats.empty(true, exact_tk)
             var prof32 = VerifyProfileReport.empty(target_path, exact_tk, true)
             let (rep32, _, _) = VerifyFineCache.run_tier2_incremental(
                 parsed, exp_src, vopts32, exact_tk, opts,
-                ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, stats32, prof32
+                ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, sorry_taint, stats32, prof32
             )
             return (rep32, stats32, prof32)
         }
 
         // Seal package `.tautmeta` on clean verification so subsequent cross-target checks hit immediately!
-        if rep_t2.ok && !tautmeta_dir.is_empty() {
+        if rep_t2.ok && !has_sorry_taint && !rep_t2.sorry_taint.has_any_taint() && rep_t2.dep_kernel_certs == 0
+            && !tautmeta_dir.is_empty() {
             discard fs.mkdir_all(tautmeta_dir)
             let tm_rec = TautMetaCacheRecord {
                 target_key = target_key
@@ -910,6 +926,7 @@ impl VerifyFineCache {
         fn_mod_map List[FnModuleBinding],
         default_module Text,
         want_profile Bool,
+        sorry_taint tv.SorryTaintReport,
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport
     ) (tv.VerifyReport, List[tv.CachedFnProofSeed], List[Text]) {
@@ -946,7 +963,7 @@ impl VerifyFineCache {
                         VerifyFineCache.process_one_fn(
                             parsed.arena, "", d, dep_graph, htbl, target_key, opts,
                             ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map, default_module,
-                            want_profile, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods
+                            want_profile, sorry_taint, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods
                         )
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
@@ -957,7 +974,7 @@ impl VerifyFineCache {
                                         VerifyFineCache.process_one_fn(
                                             parsed.arena, d.name, md, dep_graph, htbl, target_key, opts,
                                             ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map,
-                                            default_module, want_profile, run_t0, wd, sess, stats, prof,
+                                            default_module, want_profile, sorry_taint, run_t0, wd, sess, stats, prof,
                                             saved_seeds, saved_mods
                                         )
                                     }
@@ -1011,6 +1028,7 @@ impl VerifyFineCache {
         fn_mod_map List[FnModuleBinding],
         default_module Text,
         want_profile Bool,
+        sorry_taint tv.SorryTaintReport,
         run_t0 time.Instant,
         inout wd tv.VerifyWatchdog,
         inout sess tv.IncrVerifySession,
@@ -1029,11 +1047,14 @@ impl VerifyFineCache {
                 return
             }
         }
-        let fidx = if !fns_dir.is_empty() { VerifyFineCache.find_text_idx(htbl.fn_names, qn) } else { -1 }
-        let can_cache = !fns_dir.is_empty() && fidx >= 0 && fidx < len(dep_graph.fn_metas)
+        let is_sorry_tainted = sorry_taint.is_tainted(qn)
+        let fidx = if !fns_dir.is_empty()
+            && !is_sorry_tainted { VerifyFineCache.find_text_idx(htbl.fn_names, qn) } else { -1 }
+        let can_cache = !fns_dir.is_empty() && !is_sorry_tainted && fidx >= 0 && fidx < len(dep_graph.fn_metas)
             && fidx < len(htbl.fn_iface_shas) && fidx < len(htbl.fn_cone_shas)
             && fidx < len(htbl.fn_body_shas)
             && !dep_graph.fn_metas[fidx].is_uncacheable
+            && !dep_graph.fn_metas[fidx].has_sorry
         let has_ens = if fidx >= 0 && fidx < len(dep_graph.fn_metas) {
             dep_graph.fn_metas[fidx].has_ensures
         } else {

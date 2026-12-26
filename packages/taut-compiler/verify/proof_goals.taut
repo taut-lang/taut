@@ -1,0 +1,496 @@
+// packages/taut-compiler/verify/proof_goals.taut
+// Shared Verifier Cursor-Local Proof Goal State Engine (`VerifierGoalEngine`) for Layer-3 P1:
+//   - Consumed uniformly by BOTH `tautc lsp` (`taut/proofGoals`) and `tautc goals` / `tautc check --show-goals`.
+//   - Combines `syntax.CursorContextExtractor` (enclosing decl, named `requires P as h` hypotheses,
+//     exact `match` arm branch assumptions `xs == IList.INil` vs `xs == IList.ICons(h, t)`,
+//     `if`/`else` conditions, pattern bindings, branch-specialized goals) with live `VerifyReport`
+//     status (`DepKernel` replay certificates, per-arm missing-lemma failures, transitive `sorry()`
+//     unfinished-goal taint, and L0 clause outcomes).
+
+import std.text
+import taut_compiler.syntax
+
+pub record ProofGoalItem {
+    pub id                 Int
+    pub kind               Text
+    pub target             Text
+    pub specialized_target Text
+    pub status             Text
+    pub reason             Text
+}
+
+pub record CursorProofGoals {
+    pub in_proof             Bool
+    pub theorem              Text
+    pub decl_kind            Text
+    pub status               Text
+    pub pin_target           Text
+    pub branch               Text
+    pub branch_assumptions   List[Text]
+    pub clauses              List[Text]
+    pub hypotheses           List[syntax.CursorHyp]
+    pub goals                List[ProofGoalItem]
+    pub outstanding_goals    List[ProofGoalItem]
+    pub has_sorry            Bool
+    pub transitively_tainted Bool
+    pub taint_chain          List[Text]
+    pub dep_kernel_replayed  Bool
+    pub cursor_line          Int
+    pub cursor_col           Int
+}
+
+impl CursorProofGoals {
+    pure fn push_jstr(b text.TextBuilder, s Text) {
+        b.push("\"")
+        let n = s.len()
+        var i = 0
+        while i < n {
+            let c = s.byte_at(i)
+            if c == b'"' {
+                b.push("\\\"")
+            } else if c == b'\\' {
+                b.push("\\\\")
+            } else if c == b'\n' {
+                b.push("\\n")
+            } else if c == b'\r' {
+                b.push("\\r")
+            } else if c == b'\t' {
+                b.push("\\t")
+            } else if i >= 0 && i < n {
+                b.push(s.slice(i, v_inc(i)))
+            }
+            i = v_inc(i)
+        }
+        b.push("\"")
+    }
+
+    pure fn push_goal_json(b text.TextBuilder, g ProofGoalItem) {
+        b.push("{\"id\":")
+        b.push_int(g.id)
+        b.push(",\"kind\":")
+        CursorProofGoals.push_jstr(b, g.kind)
+        b.push(",\"target\":")
+        CursorProofGoals.push_jstr(b, g.target)
+        b.push(",\"specializedTarget\":")
+        CursorProofGoals.push_jstr(b, g.specialized_target)
+        b.push(",\"status\":")
+        CursorProofGoals.push_jstr(b, g.status)
+        b.push(",\"reason\":")
+        CursorProofGoals.push_jstr(b, g.reason)
+        b.push("}")
+    }
+
+    pub pure fn to_json_text(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("{\"inProof\":")
+        b.push(if self.in_proof { "true" } else { "false" })
+        b.push(",\"theorem\":")
+        CursorProofGoals.push_jstr(b, self.theorem)
+        b.push(",\"declKind\":")
+        CursorProofGoals.push_jstr(b, self.decl_kind)
+        b.push(",\"pinTarget\":")
+        CursorProofGoals.push_jstr(b, self.pin_target)
+        b.push(",\"status\":")
+        CursorProofGoals.push_jstr(b, self.status)
+        b.push(",\"branch\":")
+        CursorProofGoals.push_jstr(b, self.branch)
+        b.push(",\"branchAssumptions\":[")
+        var bi = 0
+        while bi < len(self.branch_assumptions) {
+            if bi > 0 { b.push(",") }
+            CursorProofGoals.push_jstr(b, self.branch_assumptions[bi])
+            bi = v_inc(bi)
+        }
+        b.push("],\"clauses\":[")
+        var ci = 0
+        while ci < len(self.clauses) {
+            if ci > 0 { b.push(",") }
+            CursorProofGoals.push_jstr(b, self.clauses[ci])
+            ci = v_inc(ci)
+        }
+        b.push("],\"hypotheses\":[")
+        var hi = 0
+        while hi < len(self.hypotheses) {
+            if hi > 0 { b.push(",") }
+            let h = self.hypotheses[hi]
+            b.push("{\"name\":")
+            CursorProofGoals.push_jstr(b, h.name)
+            b.push(",\"prop\":")
+            CursorProofGoals.push_jstr(b, h.prop)
+            b.push(",\"predicate\":")
+            CursorProofGoals.push_jstr(b, h.prop)
+            b.push(",\"kind\":")
+            CursorProofGoals.push_jstr(b, h.kind)
+            b.push(",\"line\":")
+            b.push_int(h.line)
+            b.push("}")
+            hi = v_inc(hi)
+        }
+        b.push("],\"goals\":[")
+        var gi = 0
+        while gi < len(self.goals) {
+            if gi > 0 { b.push(",") }
+            CursorProofGoals.push_goal_json(b, self.goals[gi])
+            gi = v_inc(gi)
+        }
+        b.push("],\"outstandingGoals\":[")
+        var oi = 0
+        while oi < len(self.outstanding_goals) {
+            if oi > 0 { b.push(",") }
+            CursorProofGoals.push_goal_json(b, self.outstanding_goals[oi])
+            oi = v_inc(oi)
+        }
+        b.push("],\"hasSorry\":")
+        b.push(if self.has_sorry { "true" } else { "false" })
+        b.push(",\"transitivelyTainted\":")
+        b.push(if self.transitively_tainted { "true" } else { "false" })
+        b.push(",\"taintChain\":[")
+        var ti = 0
+        while ti < len(self.taint_chain) {
+            if ti > 0 { b.push(",") }
+            CursorProofGoals.push_jstr(b, self.taint_chain[ti])
+            ti = v_inc(ti)
+        }
+        b.push("],\"depKernelReplayed\":")
+        b.push(if self.dep_kernel_replayed { "true" } else { "false" })
+        b.push(",\"cursorLine\":")
+        b.push_int(self.cursor_line)
+        b.push(",\"cursorCol\":")
+        b.push_int(self.cursor_col)
+        b.push("}")
+        b.finish()
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        if !self.in_proof && self.theorem.is_empty() {
+            b.push("No enclosing declaration at ")
+            b.push_int(self.cursor_line)
+            b.push(":")
+            b.push_int(self.cursor_col)
+            return b.finish()
+        }
+        b.push("Proof State for `")
+        b.push(self.theorem)
+        b.push("` at ")
+        b.push_int(self.cursor_line)
+        b.push(":")
+        b.push_int(self.cursor_col)
+        b.push(" [status=")
+        b.push(self.status)
+        if self.dep_kernel_replayed { b.push(", dep_kernel=REPLAYED") }
+        if self.has_sorry { b.push(", sorry=TAINTED") }
+        b.push("]\n")
+        if !self.branch.is_empty() {
+            b.push("  Branch: ")
+            b.push(self.branch)
+            b.push("\n")
+        }
+        if len(self.branch_assumptions) > 0 {
+            b.push("  Branch Assumptions:\n")
+            var bi = 0
+            while bi < len(self.branch_assumptions) {
+                b.push("    - ")
+                b.push(self.branch_assumptions[bi])
+                b.push("\n")
+                bi = v_inc(bi)
+            }
+        }
+        if len(self.hypotheses) > 0 {
+            b.push("  Hypotheses:\n")
+            var hi = 0
+            while hi < len(self.hypotheses) {
+                let h = self.hypotheses[hi]
+                b.push("    ")
+                if !h.name.is_empty() {
+                    b.push(h.name)
+                    b.push(" : ")
+                }
+                b.push(h.prop)
+                b.push("  (")
+                b.push(h.kind)
+                b.push(")\n")
+                hi = v_inc(hi)
+            }
+        }
+        if len(self.outstanding_goals) > 0 {
+            b.push("  Outstanding Unproved Goals (")
+            b.push_int(len(self.outstanding_goals))
+            b.push("):\n")
+            var oi = 0
+            while oi < len(self.outstanding_goals) {
+                let og = self.outstanding_goals[oi]
+                b.push("    |- ")
+                b.push(if !og.specialized_target.is_empty() { og.specialized_target } else { og.target })
+                if !og.reason.is_empty() {
+                    b.push("  [")
+                    b.push(og.reason)
+                    b.push("]")
+                }
+                b.push("\n")
+                oi = v_inc(oi)
+            }
+        } else if len(self.goals) > 0 {
+            b.push("  Goals (all discharged):\n")
+            var gi = 0
+            while gi < len(self.goals) {
+                let g = self.goals[gi]
+                b.push("    [")
+                b.push(g.status)
+                b.push("] ")
+                b.push(if !g.specialized_target.is_empty() { g.specialized_target } else { g.target })
+                b.push("\n")
+                gi = v_inc(gi)
+            }
+        }
+        b.finish()
+    }
+}
+
+pub record VerifierGoalEngine {}
+
+impl VerifierGoalEngine {
+    pure fn decl_clause_status(rep VerifyReport, fn_name Text) (Bool, Bool, Bool) {
+        var any_proved = false
+        var any_refuted = false
+        var any_unsup = false
+        var i = 0
+        while i < len(rep.clause_outcomes) {
+            let co = rep.clause_outcomes[i]
+            if co.fn_name == fn_name {
+                match co.status {
+                    ClauseStatus.Proved => { any_proved = true }
+                    ClauseStatus.Refuted => { any_refuted = true }
+                    ClauseStatus.Unsupported => { any_unsup = true }
+                }
+            }
+            i = v_inc(i)
+        }
+        (any_proved, any_refuted, any_unsup)
+    }
+
+    pure fn find_dep_cert_ok(rep VerifyReport, fn_name Text) Bool {
+        var i = 0
+        while i < len(rep.dep_certs) {
+            if rep.dep_certs[i].fn_name == fn_name && rep.dep_certs[i].replayed_ok {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn find_arm_failure_reason(rep VerifyReport, fn_name Text, arm_idx Int) Text {
+        var i = 0
+        while i < len(rep.dep_arm_failures) {
+            let f = rep.dep_arm_failures[i]
+            if f.fn_name == fn_name && f.arm_index == arm_idx {
+                return f.reason
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+
+    /// Queries the live verifier proof state at UTF-8 byte offset `off`.
+    pub pure fn query_at_offset(
+        parsed syntax.ParseOutput,
+        src Text,
+        rep VerifyReport,
+        off Int
+    ) CursorProofGoals {
+        let ctx = syntax.CursorContextExtractor.extract(parsed.arena, parsed.program, src, off)
+        if !ctx.found_decl {
+            return CursorProofGoals {
+                in_proof = false
+                theorem = ""
+                decl_kind = ""
+                status = "none"
+                pin_target = ""
+                branch = ""
+                branch_assumptions = []
+                clauses = []
+                hypotheses = []
+                goals = []
+                outstanding_goals = []
+                has_sorry = false
+                transitively_tainted = false
+                taint_chain = []
+                dep_kernel_replayed = false
+                cursor_line = ctx.cursor_line
+                cursor_col = ctx.cursor_col
+            }
+        }
+
+        let fn_name = ctx.decl_name
+        let dep_ok = VerifierGoalEngine.find_dep_cert_ok(rep, fn_name)
+        let is_tainted = rep.sorry_taint.is_tainted(fn_name)
+        let is_direct_sorry = rep.sorry_taint.is_direct(fn_name) || ctx.decl_has_sorry
+        let trans_tainted = is_tainted && !is_direct_sorry
+        let tchain = match rep.sorry_taint.find_chain(fn_name) {
+            Some(ch) => ch.chain
+            None => []
+        }
+        let active_arm = ctx.active_arm_index()
+        let arm_fail_reason = if active_arm >= 0 {
+            VerifierGoalEngine.find_arm_failure_reason(rep, fn_name, active_arm)
+        } else {
+            ""
+        }
+        let (any_proved, any_refuted, any_unsup) = VerifierGoalEngine.decl_clause_status(rep, fn_name)
+
+        var branch_assumptions List[Text] = []
+        var bsi = 0
+        while bsi < len(ctx.branch_steps) {
+            branch_assumptions.push(ctx.branch_steps[bsi].assumption)
+            bsi = v_inc(bsi)
+        }
+
+        var goals List[ProofGoalItem] = []
+        var outstanding List[ProofGoalItem] = []
+        var gid = 0
+
+        if !ctx.pin_target.is_empty() {
+            goals.push(ProofGoalItem {
+                    id = gid
+                    kind = "verify.lean"
+                    target = ctx.pin_target
+                    specialized_target = ctx.pin_target
+                    status = "pinned"
+                    reason = ""
+            })
+            gid = v_inc(gid)
+        }
+
+        var hi = 0
+        while hi < len(ctx.hypotheses) {
+            let h = ctx.hypotheses[hi]
+            if h.kind.match("param_where" | "requires" | "requires_named") {
+                let lbl = if !h.name.is_empty() { h.prop ++ " as " ++ h.name } else { h.prop }
+                goals.push(ProofGoalItem {
+                        id = gid
+                        kind = if h.kind == "requires_named" { "requires" } else { h.kind }
+                        target = lbl
+                        specialized_target = lbl
+                        status = "assumption"
+                        reason = ""
+                })
+                gid = v_inc(gid)
+            }
+            hi = v_inc(hi)
+        }
+
+        var ei = 0
+        while ei < len(ctx.ensures_targets) {
+            let tgt = ctx.ensures_targets[ei]
+            let spec_t = if ei < len(ctx.specialized_targets) { ctx.specialized_targets[ei] } else { tgt }
+            var gstatus = "proved"
+            var greason = ""
+            if ctx.cursor_in_sorry_branch {
+                gstatus = "unfinished"
+                greason = "unfinished branch contains `sorry()` hole"
+            } else if !arm_fail_reason.is_empty() {
+                gstatus = "unfinished"
+                greason = arm_fail_reason
+            } else if is_tainted {
+                gstatus = "unfinished"
+                greason = if is_direct_sorry {
+                    "declaration contains `sorry()` hole"
+                } else {
+                    "transitively tainted by `sorry()`: " ++ SorryTaintReport.format_chain(tchain)
+                }
+            } else if any_refuted {
+                gstatus = "refuted"
+                greason = "goal refuted by verifier"
+            } else if dep_ok || (any_proved && !any_unsup) {
+                gstatus = "proved"
+                greason = if dep_ok { "replayed offline by taut-kernel DepKernel" } else { "discharged by L0Verifier" }
+            } else {
+                gstatus = "unfinished"
+                greason = "outstanding unproved obligation"
+            }
+            let item = ProofGoalItem {
+                id = gid
+                kind = "ensures"
+                target = tgt
+                specialized_target = spec_t
+                status = gstatus
+                reason = greason
+            }
+            goals.push(item)
+            if gstatus != "proved" {
+                outstanding.push(item)
+            }
+            gid = v_inc(gid)
+            ei = v_inc(ei)
+        }
+
+        var bpi = 0
+        while bpi < len(ctx.body_proof_goals) {
+            let bpg = ctx.body_proof_goals[bpi]
+            let bp_st = if ctx.cursor_in_sorry_branch || is_tainted { "unfinished" } else { "proved" }
+            let bp_item = ProofGoalItem {
+                id = gid
+                kind = bpg.kind
+                target = bpg.target
+                specialized_target = bpg.target
+                status = bp_st
+                reason = if bp_st == "unfinished" { "unfinished proof block (`sorry()`)" } else { "" }
+            }
+            goals.push(bp_item)
+            if bp_st != "proved" {
+                outstanding.push(bp_item)
+            }
+            gid = v_inc(gid)
+            bpi = v_inc(bpi)
+        }
+
+        let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || len(ctx.clauses_summary) > 0
+            || len(ctx.body_proof_goals) > 0 || is_direct_sorry
+        let overall = if !ctx.pin_target.is_empty() {
+            "pinned"
+        } else if len(outstanding) > 0 {
+            if any_refuted && !ctx.cursor_in_sorry_branch && !is_tainted { "refuted" } else { "unfinished" }
+        } else if dep_ok {
+            "proved"
+        } else if has_spec && any_proved && !any_refuted && !any_unsup && !is_tainted {
+            "proved"
+        } else if has_spec {
+            "verified-spec"
+        } else {
+            "none"
+        }
+
+        CursorProofGoals {
+            in_proof = has_spec
+            theorem = fn_name
+            decl_kind = ctx.decl_kind
+            status = overall
+            pin_target = ctx.pin_target
+            branch = ctx.active_branch_label()
+            branch_assumptions = branch_assumptions
+            clauses = ctx.clauses_summary
+            hypotheses = ctx.hypotheses
+            goals = goals
+            outstanding_goals = outstanding
+            has_sorry = is_direct_sorry || ctx.cursor_in_sorry_branch
+            transitively_tainted = trans_tainted
+            taint_chain = tchain
+            dep_kernel_replayed = dep_ok
+            cursor_line = ctx.cursor_line
+            cursor_col = ctx.cursor_col
+        }
+    }
+
+    /// Queries the live verifier proof state at 1-based `(line, col)` source coordinates.
+    pub pure fn query_at_line_col(
+        parsed syntax.ParseOutput,
+        src Text,
+        rep VerifyReport,
+        line_1based Int,
+        col_1based Int
+    ) CursorProofGoals {
+        let off = syntax.CursorContextExtractor.line_col_1based_to_offset(src, line_1based, col_1based)
+        VerifierGoalEngine.query_at_offset(parsed, src, rep, off)
+    }
+}

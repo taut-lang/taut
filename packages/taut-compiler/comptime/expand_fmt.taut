@@ -1074,6 +1074,10 @@ impl ExpandFmt {
                     b.push(ck)
                     b.push(" ")
                     ExpandFmt.fmt_expr(arena, d.clauses[ci], b, ct_step_inc(indent), ct_step_inc(depth))
+                    if ck == "requires" && ci < len(d.clause_names) && !d.clause_names[ci].is_empty() {
+                        b.push(" as ")
+                        b.push(d.clause_names[ci])
+                    }
                     ci = ct_step_inc(ci)
                 }
                 b.push(" {\n")

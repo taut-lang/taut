@@ -30,6 +30,7 @@ pub record FnDepMeta {
     pub is_proof            Bool
     pub is_test             Bool
     pub has_ensures         Bool
+    pub has_sorry           Bool
     pub is_uncacheable      Bool
     pub has_dynamic_call    Bool
     pub own_body_text       Text
@@ -804,6 +805,10 @@ impl FnDepAnalyzer {
             }
             None => {}
         }
+        // Soundness: ALWAYS record `sorry()` presence in interface text (even for `pub fn` and `@verify.opaque`!)
+        // so injecting `sorry()` into an imported library ALWAYS invalidates every dependent caller's warm cache!
+        b.push("|sorry=")
+        b.push(if SorryTaintAnalyzer.decl_has_direct_sorry(arena, d) { "1" } else { "0" })
         // Soundness: transparent `pure` functions and non-pub helpers expose their body to callers!
         if !is_opaque && (d.is_pure || !is_pub) {
             b.push("|body="); b.push(own_body_text)
@@ -890,7 +895,8 @@ impl FnDepAnalyzer {
             k = v_inc(k)
         }
         let iface_txt = FnDepAnalyzer.build_fn_iface_text(arena, src, d, owner_type, qn, frames, own_body)
-        let uncacheable = len(d.body) == 0 || own_body.is_empty() || d.is_ghost || d.is_proof || is_test
+        let has_s = SorryTaintAnalyzer.decl_has_direct_sorry(arena, d)
+        let uncacheable = len(d.body) == 0 || own_body.is_empty() || d.is_ghost || d.is_proof || is_test || has_s
         FnDepMeta {
             fn_name = qn
             owner_type = owner_type
@@ -904,6 +910,7 @@ impl FnDepAnalyzer {
             is_proof = d.is_proof
             is_test = is_test
             has_ensures = has_ens
+            has_sorry = has_s
             is_uncacheable = uncacheable
             has_dynamic_call = has_dyn
             own_body_text = own_body
@@ -1164,6 +1171,10 @@ impl FnDepAnalyzer {
                     Some(cf) => {
                         if cf.has_dynamic_call {
                             graph.fn_metas[fi].has_dynamic_call = true
+                        }
+                        if cf.has_sorry {
+                            graph.fn_metas[fi].has_sorry = true
+                            graph.fn_metas[fi].is_uncacheable = true
                         }
                         var k = 0
                         while k < len(cf.callee_deps) {

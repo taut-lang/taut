@@ -383,6 +383,11 @@ impl ViewInterfaceLoader {
                 l0_proofs = 0
                 farkas_certified = 0
                 bv_certified = 0
+                dep_kernel_certs = 0
+                dep_kernel_theorems = 0
+                dep_certs = []
+                dep_arm_failures = []
+                sorry_taint = tv.SorryTaintReport.empty()
                 clauses_proved = 0
                 clauses_refuted = 0
                 clauses_unsupported = 0
@@ -409,6 +414,11 @@ impl ViewInterfaceLoader {
                     l0_proofs = 0
                     farkas_certified = 0
                     bv_certified = 0
+                    dep_kernel_certs = 0
+                    dep_kernel_theorems = 0
+                    dep_certs = []
+                    dep_arm_failures = []
+                    sorry_taint = tv.SorryTaintReport.empty()
                     clauses_proved = 0
                     clauses_refuted = 0
                     clauses_unsupported = 0
@@ -487,6 +497,11 @@ impl ViewInterfaceLoader {
                         l0_proofs = 0
                         farkas_certified = 0
                         bv_certified = 0
+                        dep_kernel_certs = 0
+                        dep_kernel_theorems = 0
+                        dep_certs = []
+                        dep_arm_failures = []
+                        sorry_taint = tv.SorryTaintReport.empty()
                         clauses_proved = 0
                         clauses_refuted = 0
                         clauses_unsupported = 0

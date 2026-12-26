@@ -400,12 +400,13 @@ impl ThreeSurfaceReceiptEmitter {
                                 } else {
                                     taut_kernel.ReceiptVerdict.ProvedClean
                                 }
+                                let (dk_certs, dk_thms) = Layer3ReceiptHelper.live_dep_kernel_counts(rep, false, rep.sorry_taint.has_any_taint())
                                 let pcc_ps = json.JsonValue.object()
                                 .set("l0_fast", json.JInt(receipt_clamp_nonneg(rep.l0_proofs)))
                                 .set("l1_smt", json.JInt(0))
                                 .set("lean4_certified", json.JInt(pcc_theorems))
-                                .set("dep_kernel_certs", json.JInt(0))
-                                .set("dep_kernel_theorems", json.JInt(0))
+                                .set("dep_kernel_certs", json.JInt(dk_certs))
+                                .set("dep_kernel_theorems", json.JInt(dk_thms))
                                 .set("total_proofs", json.JInt(pcc_theorems))
                                 .set("diagnostics_count", json.JInt(0))
                                 .set("disk_cache_hit", json.JBool(false))
@@ -573,9 +574,11 @@ impl ThreeSurfaceReceiptEmitter {
         while si < len(rep.hir.fn_safety) {
             let fs = rep.hir.fn_safety[si]
             if fs.has_safety_proof || fs.has_safety_diag {
-                let accepted = !fs.has_safety_diag
+                let accepted = !fs.has_safety_diag && !rep.sorry_taint.is_tainted(fs.fn_name)
                 let clayer = if !accepted {
                     taut_kernel.CheckerLayerKind.Unproved
+                } else if fs.best_tier.tag() == tv.ProofTier.TierDepKernel.tag() {
+                    taut_kernel.CheckerLayerKind.TautLeanReplay
                 } else if fs.best_tier.tag() == tv.ProofTier.TierKernelFarkas.tag() {
                     taut_kernel.CheckerLayerKind.KernelFarkas
                 } else if fs.best_tier.tag() == tv.ProofTier.TierKernelBvBounds.tag() {

@@ -117,6 +117,7 @@ pub record Parser {
     pub recursion_depth        Int
     pub quote_items_depth      Int
     pub in_record_lit_comptime Bool
+    pub allow_top_requires_as  Bool
     pub recover                Bool
     pub errors            List[SyntaxError]
 }
@@ -134,6 +135,7 @@ impl Parser {
             recursion_depth = 0
             quote_items_depth = 0
             in_record_lit_comptime = false
+            allow_top_requires_as = false
             recover = recover
             errors = []
         }
@@ -151,9 +153,21 @@ impl Parser {
             recursion_depth = 0
             quote_items_depth = 0
             in_record_lit_comptime = false
+            allow_top_requires_as = false
             recover = recover
             errors = []
         }
+    }
+
+    pub pure fn prev_span(self) Span {
+        let p = self.pos.raw()
+        if p > 0 {
+            let prev = p - 1
+            if prev >= 0 && prev < len(self.tokens) {
+                return self.tokens[prev].span
+            }
+        }
+        self.peek().span
     }
 
     pub pure fn parse_source(src Text) Result[ParseOutput, SyntaxError]

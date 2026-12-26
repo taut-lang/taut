@@ -842,6 +842,7 @@ pub record DeclNode {
     pub expr          ExprId
     pub clauses       List[ExprId]
     pub clause_kinds  List[Text]
+    pub clause_names  List[Text]
     pub span          Span
 }
 
@@ -1056,6 +1057,7 @@ impl DeclNode {
             expr = ExprId.none()
             clauses = []
             clause_kinds = []
+            clause_names = []
             span = span
         }
     }

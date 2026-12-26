@@ -327,6 +327,7 @@ pub record CompileOptions {
     pub z3_rlimit                  Int
     pub watchdog_enabled           Bool
     pub watchdog_heartbeat_ms      Int
+    pub show_goals_spec            Text
 }
 
 impl CompileOptions {
@@ -412,6 +413,7 @@ impl CompileOptions {
             z3_rlimit = 0
             watchdog_enabled = true
             watchdog_heartbeat_ms = 5000
+            show_goals_spec = ""
         }
     }
 }

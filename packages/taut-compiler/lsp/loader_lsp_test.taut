@@ -483,3 +483,54 @@ fn test_v08_rc2_loader_ancestor_manifest_discovery_bounded_at_git_root() {
 
     discard process.Process.spawn_capture("rm", ["-rf", base])
 }
+
+@test
+fn test_layer3_p1_cursor_proof_goals_match_arms_requires_as_and_sorry() {
+    let uri = "file:///ws/layer3_p1_goals.taut"
+    let src = "import std.proof\n"
+        ++ "pub enum IList { INil\n ICons(Int, IList) }\n"
+        ++ "pub pure fn irev_demo(xs IList)\n"
+        ++ "    ensures xs == xs\n"
+        ++ "{\n"
+        ++ "    match xs {\n"
+        ++ "        IList.INil => {}\n"
+        ++ "        IList.ICons(h, t) => {\n"
+        ++ "            sorry()\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn req_as_demo(a Int, b Int) Int\n"
+        ++ "    requires a > 0 && b > 0 as h\n"
+        ++ "    ensures result > 0\n"
+        ++ "{\n"
+        ++ "    a + b\n"
+        ++ "}\n"
+    var srv = LspServer.new()
+    discard srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    var td = json.JsonValue.object()
+    td.put("uri", json.JStr(uri))
+    td.put("version", json.JInt(1))
+    td.put("text", json.JStr(src))
+    var p_open = json.JsonValue.object()
+    p_open.put("textDocument", td)
+    discard srv.handle_message(JsonRpcCodec.notification("textDocument/didOpen", p_open))
+
+    // 1. Arm 1 (`IList.INil`, 0-based line 7, col 23) vs Arm 2 (`IList.ICons(h, t)`, line 9, col 14)
+    let r_arm1 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/layer3_p1_goals.taut\"},\"position\":{\"line\":7,\"character\":23}}}")
+    assert len(r_arm1) == 1
+    assert r_arm1[0].contains("xs == IList.INil")
+    assert !r_arm1[0].contains("xs == IList.ICons(h, t)")
+
+    let r_arm2 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/layer3_p1_goals.taut\"},\"position\":{\"line\":9,\"character\":14}}}")
+    assert len(r_arm2) == 1
+    assert r_arm2[0].contains("xs == IList.ICons(h, t)")
+    assert !r_arm2[0].contains("xs == IList.INil")
+    assert r_arm2[0].contains("\"hasSorry\":true")
+    assert r_arm2[0].contains("\"status\":\"unfinished\"")
+
+    // 2. Named `requires a > 0 && b > 0 as h` surfaces hypothesis `h` bound to full conjunction!
+    let r_req = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/layer3_p1_goals.taut\"},\"position\":{\"line\":17,\"character\":5}}}")
+    assert len(r_req) == 1
+    assert r_req[0].contains("\"name\":\"h\"")
+    assert r_req[0].contains("((a > 0) && (b > 0))")
+}

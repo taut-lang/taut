@@ -1165,6 +1165,7 @@ impl SyntaxFmt {
                     b.push(" ")
                     SyntaxFmt.fmt_type(arena, d.ret_ty, b, step_inc(depth))
                 }
+                SyntaxFmt.fmt_fn_clauses(arena, d, b, indent, depth)
                 b.push(" { /* ")
                 b.push_int(len(d.body))
                 b.push(" stmt(s) */ }\n")

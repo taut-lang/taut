@@ -386,4 +386,215 @@ impl DepBundleCodec {
         }
         Err(KernelErr.new(InvalidFormat, "unrecognized KernelDecl variant"))
     }
+
+    // =========================================================================
+    // Canonical `taut-dep-kernel-cert-v1` Serializers & Offline Bundle Builders
+    // =========================================================================
+
+    pure fn encode_level(levels LevelArena, id LevelId, depth Int) json.JsonValue {
+        if depth > 64 {
+            return json.JStr("Zero")
+        }
+        let nd = levels.node(id)
+        match nd.tag {
+            Zero => json.JStr("Zero")
+            Param => json.JsonValue.object().set("Param", json.JStr(nd.name))
+            Succ => json.JsonValue.object().set("Succ", DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)))
+            Max => json.JsonValue.object().set(
+                "Max",
+                json.JArr([
+                        DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.b, step_inc(depth)),
+                ])
+            )
+            IMax => json.JsonValue.object().set(
+                "IMax",
+                json.JArr([
+                        DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.b, step_inc(depth)),
+                ])
+            )
+        }
+    }
+
+    pure fn encode_level_list(levels LevelArena, lvs List[LevelId]) json.JsonValue {
+        var out List[json.JsonValue] = []
+        let n = lvs.len()
+        var i = 0
+        while i < n {
+            out.push(DepBundleCodec.encode_level(levels, lvs[i], 0))
+            i = step_inc(i)
+        }
+        json.JArr(out)
+    }
+
+    pure fn encode_str_list(xs List[Text]) json.JsonValue {
+        var out List[json.JsonValue] = []
+        let n = xs.len()
+        var i = 0
+        while i < n {
+            out.push(json.JStr(xs[i]))
+            i = step_inc(i)
+        }
+        json.JArr(out)
+    }
+
+    pure fn encode_term(levels LevelArena, terms TermArena, id TermId, depth Int) json.JsonValue {
+        if depth > 128 {
+            return json.JsonValue.object().set("Sort", json.JStr("Zero"))
+        }
+        let nd = terms.node(id)
+        match nd.tag {
+            Sort => json.JsonValue.object().set("Sort", DepBundleCodec.encode_level(levels, nd.level, 0))
+            BVar => json.JsonValue.object().set("BVar", json.JInt(nd.idx))
+            FVar => json.JsonValue.object().set("FVar", json.JInt(nd.idx))
+            Const | Ind | Ctor | Rec => json.JsonValue.object().set(
+                "Const",
+                json.JArr([json.JStr(nd.name), DepBundleCodec.encode_level_list(levels, nd.levels)])
+            )
+            App => json.JsonValue.object().set(
+                "App",
+                json.JArr([
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                ])
+            )
+            Lam => json.JsonValue.object().set(
+                "Lam",
+                json.JArr([
+                        json.JStr(nd.name),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                ])
+            )
+            Pi => json.JsonValue.object().set(
+                "Pi",
+                json.JArr([
+                        json.JStr(nd.name),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                ])
+            )
+            Let => json.JsonValue.object().set(
+                "Let",
+                json.JArr([
+                        json.JStr(nd.name),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t2, step_inc(depth)),
+                ])
+            )
+            Fix => json.JsonValue.object().set(
+                "Fix",
+                json.JsonValue.object()
+                .set("name", json.JStr(nd.name))
+                .set("rec_arg", json.JInt(nd.idx))
+                .set("ty", DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)))
+                .set("body", DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)))
+            )
+        }
+    }
+
+    pure fn encode_ctors_list(levels LevelArena, terms TermArena, ctors List[DepCtorInput]) json.JsonValue {
+        var ctors_j List[json.JsonValue] = []
+        let n = ctors.len()
+        var i = 0
+        while i < n {
+            let c = ctors[i]
+            ctors_j.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(c.name))
+                .set("ty", DepBundleCodec.encode_term(levels, terms, c.ty, 0))
+            )
+            i = step_inc(i)
+        }
+        json.JArr(ctors_j)
+    }
+
+    pub pure fn encode_inductive(levels LevelArena, terms TermArena, decl DepIndInput) json.JsonValue {
+        let body = json.JsonValue.object()
+        .set("name", json.JStr(decl.name))
+        .set("level_params", DepBundleCodec.encode_str_list(decl.level_params))
+        .set("num_params", json.JInt(decl.num_params))
+        .set("ty", DepBundleCodec.encode_term(levels, terms, decl.ty, 0))
+        .set("ctors", DepBundleCodec.encode_ctors_list(levels, terms, decl.ctors))
+        json.JsonValue.object().set("Inductive", body)
+    }
+
+    pub pure fn encode_def(levels LevelArena, terms TermArena, decl DepDefInput) json.JsonValue {
+        let body = json.JsonValue.object()
+        .set("name", json.JStr(decl.name))
+        .set("level_params", DepBundleCodec.encode_str_list(decl.level_params))
+        .set("ty", DepBundleCodec.encode_term(levels, terms, decl.ty, 0))
+        .set("val", DepBundleCodec.encode_term(levels, terms, decl.val, 0))
+        .set("is_theorem", json.JBool(decl.is_theorem))
+        json.JsonValue.object().set("Def", body)
+    }
+
+    /// Builds a canonically domain-separated SHA-256-sealed `taut-dep-kernel-cert-v1` JSON object.
+    pub pure fn build_sealed_bundle(decls List[json.JsonValue]) json.JsonValue {
+        let decls_arr = json.JArr(decls)
+        let sha = ReceiptAuditor.compute_dep_bundle_sha256(decls_arr)
+        json.JsonValue.object()
+        .set("format", json.JStr(DEP_KERNEL_CERT_FORMAT))
+        .set("decls", decls_arr)
+        .set("bundle_sha256", json.JStr(sha))
+    }
+
+    pure fn decl_json_name(decl json.JsonValue) Text {
+        match decl.get("Def") {
+            Some(d) => { return d.get_str("name") ?? "" }
+            None => {}
+        }
+        match decl.get("Inductive") {
+            Some(ind) => { return ind.get_str("name") ?? "" }
+            None => {}
+        }
+        match decl.get("Axiom") {
+            Some(ax) => { return ax.get_str("name") ?? "" }
+            None => {}
+        }
+        ""
+    }
+
+    /// Removes the named declaration from a `taut-dep-kernel-cert-v1` bundle and re-seals SHA-256
+    /// so offline replay tests can verify dependency removal invalidates replay of recorded certificates.
+    pub pure fn remove_decl_and_reseal(bundle_json Text, target_name Text) Result[Text, KernelErr]
+        ensures match result {
+        Ok(_) => target_name.len() > 0 && bundle_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if target_name.len() == 0 || bundle_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "empty bundle_json or target_name"))
+        }
+        let root = match json.JsonValue.parse(bundle_json) {
+            Ok(v) => v
+            Err(_) => { return Err(KernelErr.new(InvalidFormat, "invalid JSON in dep-kernel bundle")) }
+        }
+        let decls_val = match root.get("decls") {
+            Some(v) => v
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel bundle missing `decls`")) }
+        }
+        let arr = match json_as_array(decls_val) {
+            Some(a) => a
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel `decls` is not an array")) }
+        }
+        var kept List[json.JsonValue] = []
+        var removed = false
+        let n = arr.len()
+        var i = 0
+        while i < n {
+            if DepBundleCodec.decl_json_name(arr[i]) == target_name {
+                removed = true
+            } else {
+                kept.push(arr[i])
+            }
+            i = step_inc(i)
+        }
+        if !removed {
+            return Err(KernelErr.new(UnknownConst, "declaration `" ++ target_name ++ "` not found in bundle"))
+        }
+        Ok(DepBundleCodec.build_sealed_bundle(kept).stringify())
+    }
 }

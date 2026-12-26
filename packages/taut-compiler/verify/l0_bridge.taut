@@ -3,7 +3,10 @@
 // L0 abstract environment (`L0Env`), branch condition refinement, constant folding,
 // and sound zero-Z3 concrete counterexample probe (`E0414`).
 
+import std.encoding.json
 import std.math.bigint as bi
+import std.text
+import taut_compiler.syntax
 import taut_kernel as tk
 
 // ============================================================================
@@ -116,5 +119,1305 @@ impl KernelProofBridge {
         let cert = tk.BvBoundsCert.from_ints(64, true, tk.BvOpTag.Add, d_lo, d_hi, 0, 0, true)
         .with_forbid(bi.BigInt.zero(), bi.BigInt.zero())
         tk.BvBoundsChecker.new().verify(cert).is_verified()
+    }
+}
+
+// ============================================================================
+// 2. Native Layer-3 `taut-kernel` Dependent Type Elaborator & Offline Replayer (P1)
+//    Elaborates production Taut ADTs (`enum`), structural recursive pure functions
+//    (`match` -> `I.rec.{1}`), and inductive equality lemmas/theorems (`match` +
+//    lemma calls -> `I.rec.{0}` + `Eq.{refl,symm,trans,congrArg}`) into
+//    self-contained zero-axiom `taut-dep-kernel-cert-v1` bundles and replays them
+//    offline in a fresh `tk.DepKernel` via `tk.DepBundleCodec.audit_bundle`!
+// ============================================================================
+
+record DepLocalBind {
+    name Text
+    fv   tk.FVarId
+    ty   Text
+}
+
+record DepRecBind {
+    field_name Text
+    ih_fv      tk.FVarId
+}
+
+record DepElabState {
+    kernel     tk.DepKernel
+    decls_json List[json.JsonValue]
+    ind_names  List[Text]
+    ctors      List[DepElabCtorInfo]
+    fns        List[DepElabFnInfo]
+}
+
+impl DepElabState {
+    pure fn mk_pi_fv(
+        inout self,
+        fv tk.FVarId,
+        name Text,
+        dom tk.TermId,
+        body tk.TermId
+    ) tk.TermId {
+        let abs = self.kernel.terms.abstract_fvar(body, fv, 0, 0)
+        self.kernel.terms.mk_pi(name, dom, abs)
+    }
+
+    pure fn mk_lam_fv(
+        inout self,
+        fv tk.FVarId,
+        name Text,
+        dom tk.TermId,
+        body tk.TermId
+    ) tk.TermId {
+        let abs = self.kernel.terms.abstract_fvar(body, fv, 0, 0)
+        self.kernel.terms.mk_lam(name, dom, abs)
+    }
+
+    pure fn register_ind(inout self, ind tk.DepIndInput) Result[Bool, tk.KernelErr] {
+        match tk.DepIndVerifier.add_inductive(self.kernel, ind) {
+            Err(e) => Err(e)
+            Ok(_) => {
+                self.decls_json.push(
+                    tk.DepBundleCodec.encode_inductive(self.kernel.levels, self.kernel.terms, ind)
+                )
+                self.ind_names.push(ind.name)
+                Ok(true)
+            }
+        }
+    }
+
+    pure fn register_def(inout self, def tk.DepDefInput) Result[Bool, tk.KernelErr] {
+        match self.kernel.add_def(def) {
+            Err(e) => Err(e)
+            Ok(_) => {
+                self.decls_json.push(
+                    tk.DepBundleCodec.encode_def(self.kernel.levels, self.kernel.terms, def)
+                )
+                Ok(true)
+            }
+        }
+    }
+
+    pure fn has_ind(self, name Text) Bool {
+        list_has_text(self.ind_names, name)
+    }
+
+    pure fn find_fn(self, name Text) Option[DepElabFnInfo] {
+        var i = 0
+        while i < len(self.fns) {
+            if self.fns[i].name == name {
+                return Some(self.fns[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn ctors_for_ind(self, ind_name Text) List[DepElabCtorInfo] {
+        var out List[DepElabCtorInfo] = []
+        var i = 0
+        while i < len(self.ctors) {
+            if self.ctors[i].ind_name == ind_name {
+                out.push(self.ctors[i])
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pure fn find_ctor(self, full_or_short Text) Option[DepElabCtorInfo] {
+        var i = 0
+        while i < len(self.ctors) {
+            if self.ctors[i].ctor_name == full_or_short || self.ctors[i].short_name == full_or_short {
+                return Some(self.ctors[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Elaborates a non-generic `enum E { V0(...); V1(...) }` AST decl into `DepIndInput` + `E.rec`.
+    pure fn try_elab_enum(inout self, arena syntax.AstArena, d syntax.DeclNode) Bool {
+        if len(d.type_params) > 0 || len(d.variants) == 0 || self.has_ind(d.name) {
+            return false
+        }
+        let type0 = self.kernel.mk_type0()
+        let ind_c = self.kernel.terms.mk_c(d.name)
+        var ctor_inputs List[tk.DepCtorInput] = []
+        var ctor_infos List[DepElabCtorInfo] = []
+        var vi = 0
+        while vi < len(d.variants) {
+            let v = d.variants[vi]
+            if len(v.fields) > 0 { return false }
+            var ftys List[Text] = []
+            var rpos List[Int] = []
+            var pi = 0
+            while pi < len(v.payload) {
+                let ptn = dep_ast_type_name(arena, v.payload[pi])
+                if ptn.is_empty() || (ptn != d.name && !self.has_ind(ptn)) {
+                    return false
+                }
+                if ptn == d.name {
+                    rpos.push(pi)
+                }
+                ftys.push(ptn)
+                pi = v_inc(pi)
+            }
+            var cty = ind_c
+            var ri = len(ftys)
+            while ri > 0 {
+                ri = v_dec(ri)
+                let dom = self.kernel.terms.mk_c(ftys[ri])
+                cty = self.kernel.terms.mk_arrow(dom, cty)
+            }
+            let full_cname = d.name ++ "." ++ v.name
+            ctor_inputs.push(tk.DepCtorInput.new(full_cname, cty))
+            ctor_infos.push(DepElabCtorInfo {
+                    ind_name = d.name
+                    ctor_name = full_cname
+                    short_name = v.name
+                    field_tys = ftys
+                    rec_positions = rpos
+                    ctor_index = vi
+            })
+            vi = v_inc(vi)
+        }
+        let empty_lp List[Text] = []
+        match self.register_ind(tk.DepIndInput.new(d.name, empty_lp, 0, type0, ctor_inputs)) {
+            Ok(_) => {
+                var ci = 0
+                while ci < len(ctor_infos) {
+                    self.ctors.push(ctor_infos[ci])
+                    ci = v_inc(ci)
+                }
+                true
+            }
+            // @allow(silent_err_swallow: unsupported enum fails closed by returning false without registering inductive)
+            Err(_) => false
+        }
+    }
+
+    pure fn lookup_local(locals List[DepLocalBind], name Text) Option[DepLocalBind] {
+        var i = len(locals)
+        while i > 0 {
+            i = v_dec(i)
+            if locals[i].name == name {
+                return Some(locals[i])
+            }
+        }
+        None
+    }
+
+    pure fn lookup_rec_ih(recs List[DepRecBind], field_name Text) Option[tk.FVarId] {
+        var i = 0
+        while i < len(recs) {
+            if recs[i].field_name == field_name {
+                return Some(recs[i].ih_fv)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn elab_ctor_app(
+        inout self,
+        arena syntax.AstArena,
+        ci DepElabCtorInfo,
+        args List[syntax.ExprId],
+        locals List[DepLocalBind],
+        rec_fn_name Text,
+        rec_param_idx Int,
+        recs List[DepRecBind],
+        depth Int
+    ) Result[(tk.TermId, Text), Text] {
+        if len(args) != len(ci.field_tys) {
+            return Err("constructor `" ++ ci.ctor_name ++ "` arity mismatch")
+        }
+        var arg_terms List[tk.TermId] = []
+        var ai = 0
+        while ai < len(args) {
+            let (at, aty) = self.elab_expr(
+                arena, args[ai], locals, rec_fn_name, rec_param_idx, recs, v_inc(depth)
+            )?
+            if aty != ci.field_tys[ai] {
+                return Err("constructor `" ++ ci.ctor_name ++ "` argument type mismatch")
+            }
+            arg_terms.push(at)
+            ai = v_inc(ai)
+        }
+        let head = self.kernel.terms.mk_c(ci.ctor_name)
+        Ok((self.kernel.terms.mk_apps(head, arg_terms), ci.ind_name))
+    }
+
+    /// Elaborates a pure expression (variables, ADT constructors, pure functions, structural recursive calls)
+    /// into `(DepTerm, TypeName)`.
+    pure fn elab_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        locals List[DepLocalBind],
+        rec_fn_name Text,
+        rec_param_idx Int,
+        recs List[DepRecBind],
+        depth Int
+    ) Result[(tk.TermId, Text), Text] {
+        if !eid.is_some() || depth > 48 {
+            return Err("invalid or deeply nested expression")
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return Err("missing AST expression") }
+        }
+        match en.kind {
+            syntax.ExprKind.ExIdent => {
+                match DepElabState.lookup_local(locals, en.text) {
+                    Some(b) => Ok((self.kernel.terms.mk_fvar(b.fv), b.ty))
+                    None => match self.find_ctor(en.text) {
+                        Some(ci) => if len(ci.field_tys) == 0 {
+                            Ok((self.kernel.terms.mk_c(ci.ctor_name), ci.ind_name))
+                        } else {
+                            Err("constructor `" ++ ci.ctor_name ++ "` requires arguments")
+                        }
+                        None => Err("unknown identifier `" ++ en.text ++ "` in DepKernel elaboration")
+                    }
+                }
+            }
+            syntax.ExprKind.ExBool => {
+                let cname = if en.text == "true" { "Bool.true" } else { "Bool.false" }
+                Ok((self.kernel.terms.mk_c(cname), "Bool"))
+            }
+            syntax.ExprKind.ExField => {
+                // Qualified nullary constructor like `IList.INil`
+                let qual = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text ++ "." ++ en.text } else { "" }
+                    None => ""
+                }
+                if !qual.is_empty() {
+                    match self.find_ctor(qual) {
+                        Some(ci) => if len(ci.field_tys) == 0 {
+                            return Ok((self.kernel.terms.mk_c(ci.ctor_name), ci.ind_name))
+                        } else {
+                            return Err("constructor `" ++ qual ++ "` requires arguments")
+                        }
+                        None => {}
+                    }
+                }
+                Err("unsupported field expression `" ++ en.text ++ "`")
+            }
+            syntax.ExprKind.ExCall => {
+                let cal = match arena_get_expr(arena, en.lhs) {
+                    Some(c) => c
+                    None => { return Err("missing call callee") }
+                }
+                var full_name = ""
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    full_name = cal.text
+                } else if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    match arena_get_expr(arena, cal.lhs) {
+                        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            full_name = ln.text ++ "." ++ cal.text
+                        }
+                        None => {}
+                    }
+                }
+                if full_name.is_empty() {
+                    return Err("unsupported complex call head")
+                }
+                // 1. Constructor application: `IList.ICons(h, t)`
+                match self.find_ctor(full_name) {
+                    Some(ci) => {
+                        return self.elab_ctor_app(
+                            arena, ci, en.args, locals, rec_fn_name, rec_param_idx, recs, depth
+                        )
+                    }
+                    None => {}
+                }
+                // 2. Structural recursive self-call inside `Ind.rec.{1}`: `iappend(t, ys)` -> `ih_t ys`
+                if !rec_fn_name.is_empty() && full_name == rec_fn_name
+                    && rec_param_idx >= 0 && rec_param_idx < len(en.args) {
+                    match arena_get_expr(arena, en.args[rec_param_idx]) {
+                        Some(rec_arg) => {
+                            if rec_arg.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                match DepElabState.lookup_rec_ih(recs, rec_arg.text) {
+                                    Some(ih_fv) => {
+                                        var other_terms List[tk.TermId] = []
+                                        var ai = 0
+                                        while ai < len(en.args) {
+                                            if ai != rec_param_idx {
+                                                let (at, _) = self.elab_expr(
+                                                    arena, en.args[ai], locals, rec_fn_name, rec_param_idx,
+                                                    recs, v_inc(depth)
+                                                )?
+                                                other_terms.push(at)
+                                            }
+                                            ai = v_inc(ai)
+                                        }
+                                        let ret_tn = match self.find_fn(rec_fn_name) {
+                                            Some(fi) => fi.ret_ty
+                                            None => ""
+                                        }
+                                        let ih_head = self.kernel.terms.mk_fvar(ih_fv)
+                                        return Ok((self.kernel.terms.mk_apps(ih_head, other_terms), ret_tn))
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    return Err("non-structural recursive call to `" ++ rec_fn_name ++ "`")
+                }
+                // 3. Previously elaborated pure function call: `iappend(a, b)`
+                match self.find_fn(full_name) {
+                    Some(fi) => {
+                        if fi.is_theorem || len(en.args) != len(fi.param_tys) {
+                            return Err("function `" ++ full_name ++ "` arity/kind mismatch")
+                        }
+                        var arg_terms List[tk.TermId] = []
+                        var ai = 0
+                        while ai < len(en.args) {
+                            let (at, aty) = self.elab_expr(
+                                arena, en.args[ai], locals, rec_fn_name, rec_param_idx, recs, v_inc(depth)
+                            )?
+                            if aty != fi.param_tys[ai] {
+                                return Err("function `" ++ full_name ++ "` argument type mismatch")
+                            }
+                            arg_terms.push(at)
+                            ai = v_inc(ai)
+                        }
+                        let head = self.kernel.terms.mk_c(fi.name)
+                        return Ok((self.kernel.terms.mk_apps(head, arg_terms), fi.ret_ty))
+                    }
+                    None => {}
+                }
+                Err("unknown callee `" ++ full_name ++ "`")
+            }
+            syntax.ExprKind.ExMethodCall => {
+                // Handle qualified `IList.ICons(h, t)` when parsed as `ExMethodCall`!
+                let qual = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text ++ "." ++ en.text } else { "" }
+                    None => ""
+                }
+                if !qual.is_empty() {
+                    match self.find_ctor(qual) {
+                        Some(ci) => {
+                            return self.elab_ctor_app(
+                                arena, ci, en.args, locals, rec_fn_name, rec_param_idx, recs, depth
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                Err("unsupported method call `" ++ en.text ++ "`")
+            }
+            syntax.ExprKind.ExBlock => {
+                if len(en.stmts) == 1 {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return self.elab_expr(
+                                arena, st.expr, locals, rec_fn_name, rec_param_idx, recs, v_inc(depth)
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                Err("unsupported multi-statement block in pure expression")
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExBinary
+                | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+                Err("unsupported expression kind in DepKernel elaboration")
+            }
+        }
+    }
+
+    /// Elaborates a structural recursive `pure fn f(p0 T0, ...) RetTy { match p_k { ... } }`
+    /// into an `Ind.rec.{1}` `DeclDef` and verifies it in `DepKernel`.
+    pure fn try_elab_pure_rec_fn(inout self, arena syntax.AstArena, d syntax.DeclNode) Bool {
+        if !d.is_pure || len(d.type_params) > 0 || len(d.params) == 0 || !d.ret_ty.is_some() {
+            return false
+        }
+        if self.find_fn(d.name).is_some() {
+            return false
+        }
+        // Only pure data-returning functions (not proof theorems returning Unit)
+        let ret_tn = dep_ast_type_name(arena, d.ret_ty)
+        if ret_tn.is_empty() || !self.has_ind(ret_tn) {
+            return false
+        }
+        var pnames List[Text] = []
+        var ptys List[Text] = []
+        var pi = 0
+        while pi < len(d.params) {
+            let ptn = dep_ast_type_name(arena, d.params[pi].ty)
+            if ptn.is_empty() || !self.has_ind(ptn) {
+                return false
+            }
+            pnames.push(d.params[pi].name)
+            ptys.push(ptn)
+            pi = v_inc(pi)
+        }
+        let me = match dep_extract_body_match(arena, d.body) {
+            Some(m) => m
+            None => { return false }
+        }
+        let scrut_name = match arena_get_expr(arena, me.lhs) {
+            Some(sn) => if sn.kind.tag() == syntax.ExprKind.ExIdent.tag() { sn.text } else { "" }
+            None => ""
+        }
+        var rec_idx = -1
+        pi = 0
+        while pi < len(pnames) {
+            if pnames[pi] == scrut_name {
+                rec_idx = pi
+                break
+            }
+            pi = v_inc(pi)
+        }
+        if rec_idx < 0 || rec_idx >= len(ptys) {
+            return false
+        }
+        let ind_name = ptys[rec_idx]
+        let ind_ctors = self.ctors_for_ind(ind_name)
+        if len(ind_ctors) == 0 {
+            return false
+        }
+
+        // Pre-register fn info so recursive calls inside arms know `ret_ty`
+        self.fns.push(DepElabFnInfo {
+                name = d.name
+                param_names = pnames
+                param_tys = ptys
+                ret_ty = ret_tn
+                is_theorem = false
+                eq_ty = ""
+        })
+
+        // Build `other_ret_ty = other_params -> RetTy` (motive codomain)
+        let ret_c = self.kernel.terms.mk_c(ret_tn)
+        var other_ret_ty = ret_c
+        var oi = len(ptys)
+        while oi > 0 {
+            oi = v_dec(oi)
+            if oi != rec_idx {
+                let dom = self.kernel.terms.mk_c(ptys[oi])
+                other_ret_ty = self.kernel.terms.mk_arrow(dom, other_ret_ty)
+            }
+        }
+        // Motive: `λ _ : Ind. other_ret_ty`
+        let ind_c = self.kernel.terms.mk_c(ind_name)
+        let fv_m = self.kernel.fresh_fvar()
+        let motive = self.mk_lam_fv(fv_m, "x", ind_c, other_ret_ty)
+
+        // Build each minor premise in constructor declaration order
+        var minors List[tk.TermId] = []
+        var ci = 0
+        while ci < len(ind_ctors) {
+            let ctor = ind_ctors[ci]
+            let matched = match dep_match_arm_for_ctor(arena, me.arms, ctor) {
+                Some(m) => m
+                None => {
+                    discard self.fns.pop()
+                    return false
+                }
+            }
+            let arm = matched.1
+            let bnames = matched.2
+
+            var field_fvs List[tk.FVarId] = []
+            var locals List[DepLocalBind] = []
+            var fi = 0
+            while fi < len(ctor.field_tys) {
+                let ffv = self.kernel.fresh_fvar()
+                field_fvs.push(ffv)
+                let bnm = if fi < len(bnames) { bnames[fi] } else { "_" }
+                if !bnm.is_empty() && bnm != "_" {
+                    locals.push(DepLocalBind { name = bnm, fv = ffv, ty = ctor.field_tys[fi] })
+                }
+                fi = v_inc(fi)
+            }
+            var ih_fvs List[tk.FVarId] = []
+            var recs List[DepRecBind] = []
+            var rpi = 0
+            while rpi < len(ctor.rec_positions) {
+                let fpos = ctor.rec_positions[rpi]
+                let ifv = self.kernel.fresh_fvar()
+                ih_fvs.push(ifv)
+                let bnm = if fpos >= 0 && fpos < len(bnames) { bnames[fpos] } else { "_" }
+                if !bnm.is_empty() && bnm != "_" {
+                    recs.push(DepRecBind { field_name = bnm, ih_fv = ifv })
+                }
+                rpi = v_inc(rpi)
+            }
+            var other_fvs List[tk.FVarId] = []
+            var other_names List[Text] = []
+            var other_ty_names List[Text] = []
+            var opi = 0
+            while opi < len(pnames) {
+                if opi != rec_idx {
+                    let ofv = self.kernel.fresh_fvar()
+                    other_fvs.push(ofv)
+                    other_names.push(pnames[opi])
+                    other_ty_names.push(ptys[opi])
+                    locals.push(DepLocalBind { name = pnames[opi], fv = ofv, ty = ptys[opi] })
+                }
+                opi = v_inc(opi)
+            }
+
+            let body_res = self.elab_expr(arena, arm.body, locals, d.name, rec_idx, recs, 0)
+            let body_term = match body_res {
+                Ok(pair) => if pair.1 == ret_tn { pair.0 } else {
+                    discard self.fns.pop()
+                    return false
+                }
+                Err(_) => {
+                    discard self.fns.pop()
+                    return false
+                }
+            }
+
+            // Abstract other_params, then ih_fvs, then field_fvs
+            var minor = body_term
+            var or_i = len(other_fvs)
+            while or_i > 0 {
+                or_i = v_dec(or_i)
+                let dom = self.kernel.terms.mk_c(other_ty_names[or_i])
+                minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
+            }
+            var ir_i = len(ih_fvs)
+            while ir_i > 0 {
+                ir_i = v_dec(ir_i)
+                minor = self.mk_lam_fv(ih_fvs[ir_i], "ih", other_ret_ty, minor)
+            }
+            var fr_i = len(field_fvs)
+            while fr_i > 0 {
+                fr_i = v_dec(fr_i)
+                let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
+                let fnm = if fr_i < len(bnames) { bnames[fr_i] } else { "f" }
+                minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
+            }
+            minors.push(minor)
+            ci = v_inc(ci)
+        }
+
+        // Assemble `f_ty = p0 -> ... -> RetTy` and `f_val = λ p0 ... pn. Ind.rec.{1} motive minors... p_k other_params...`
+        var param_fvs List[tk.FVarId] = []
+        pi = 0
+        while pi < len(pnames) {
+            param_fvs.push(self.kernel.fresh_fvar())
+            pi = v_inc(pi)
+        }
+        let lv1 = self.kernel.levels.one()
+        let rec_head = self.kernel.terms.mk_rec(ind_name ++ ".rec", [lv1])
+        var rec_args List[tk.TermId] = [motive]
+        var mi = 0
+        while mi < len(minors) {
+            rec_args.push(minors[mi])
+            mi = v_inc(mi)
+        }
+        rec_args.push(self.kernel.terms.mk_fvar(param_fvs[rec_idx]))
+        pi = 0
+        while pi < len(param_fvs) {
+            if pi != rec_idx {
+                rec_args.push(self.kernel.terms.mk_fvar(param_fvs[pi]))
+            }
+            pi = v_inc(pi)
+        }
+        var f_val = self.kernel.terms.mk_apps(rec_head, rec_args)
+        var f_ty = ret_c
+        var pr = len(param_fvs)
+        while pr > 0 {
+            pr = v_dec(pr)
+            let dom = self.kernel.terms.mk_c(ptys[pr])
+            f_val = self.mk_lam_fv(param_fvs[pr], pnames[pr], dom, f_val)
+            f_ty = self.mk_pi_fv(param_fvs[pr], pnames[pr], dom, f_ty)
+        }
+
+        let empty_lp List[Text] = []
+        match self.register_def(tk.DepDefInput.new(d.name, empty_lp, f_ty, f_val, false)) {
+            Ok(_) => true
+            Err(_) => {
+                discard self.fns.pop()
+                false
+            }
+        }
+    }
+
+    /// Extracts `(lhs_term, rhs_term, eq_ty_term)` from a term whose WHNF type is `Eq.{0} A l r`.
+    pure fn extract_eq_endpoints(
+        inout self,
+        ctx tk.LocalCtx,
+        ev tk.TermId,
+        fuel Int
+    ) Option[(tk.TermId, tk.TermId, tk.TermId)]
+        requires fuel >= 0
+    {
+        let ety = match self.kernel.infer_type(ctx, ev, fuel) {
+            Ok(t) => t
+            Err(_) => { return None }
+        }
+        let ety_w = match self.kernel.whnf(ctx, ety, fuel) {
+            Ok(t) => t
+            Err(_) => { return None }
+        }
+        let (hd, args) = self.kernel.terms.split_app(ety_w)
+        match self.kernel.terms.as_named_ref(hd) {
+            Some((nm, _)) => {
+                if nm == "Eq" && len(args) == 3 {
+                    return Some((args[1], args[2], args[0]))
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Tries to rewrite `cur` into a new term using a single equality evidence `ev : Eq A src dst`
+    /// either directly (`is_def_eq(cur, src)`) OR inside a WHNF application argument via `Eq.congrArg`!
+    pure fn try_apply_eq_step(
+        inout self,
+        ctx tk.LocalCtx,
+        cur tk.TermId,
+        eq_ty_t tk.TermId,
+        ev tk.TermId,
+        src_t tk.TermId,
+        dst_t tk.TermId,
+        ev_ty_t tk.TermId,
+        fuel Int,
+        depth Int
+    ) Option[(tk.TermId, tk.TermId)]
+        requires fuel >= 0
+    {
+        if depth > 6 {
+            return None
+        }
+        // 1. Direct match: `cur ≡ src_t`
+        match self.kernel.is_def_eq(ctx, cur, src_t, fuel) {
+            Ok(true) => { return Some((dst_t, ev)) }
+            _ => {}
+        }
+        // 2. Contextual match inside WHNF application arguments (`Eq.congrArg`)!
+        let cur_w = match self.kernel.whnf(ctx, cur, fuel) {
+            Ok(w) => w
+            Err(_) => { return None }
+        }
+        let (hd, args) = self.kernel.terms.split_app(cur_w)
+        if len(args) == 0 {
+            return None
+        }
+        var ai = 0
+        while ai < len(args) {
+            let sub_res = self.try_apply_eq_step(
+                ctx, args[ai], ev_ty_t, ev, src_t, dst_t, ev_ty_t, fuel, v_inc(depth)
+            )
+            match sub_res {
+                Some((new_arg, sub_pf)) => {
+                    // Build `ctx_lam = λ z : ev_ty_t. hd args[0] ... z ... args[n-1]`
+                    let z_fv = self.kernel.fresh_fvar()
+                    let z_t = self.kernel.terms.mk_fvar(z_fv)
+                    var lam_args List[tk.TermId] = []
+                    var next_args List[tk.TermId] = []
+                    var k = 0
+                    while k < len(args) {
+                        if k == ai {
+                            lam_args.push(z_t)
+                            next_args.push(new_arg)
+                        } else {
+                            lam_args.push(args[k])
+                            next_args.push(args[k])
+                        }
+                        k = v_inc(k)
+                    }
+                    let lam_body = self.kernel.terms.mk_apps(hd, lam_args)
+                    let ctx_lam = self.mk_lam_fv(z_fv, "z", ev_ty_t, lam_body)
+                    // Verify `ctx_lam` is well-typed in `DepKernel` before wrapping with `Eq.congrArg`!
+                    match self.kernel.infer_type(ctx, ctx_lam, fuel) {
+                        Ok(_) => {
+                            let cong_c = self.kernel.terms.mk_c("Eq.congrArg")
+                            let step_pf = self.kernel.terms.mk_apps(
+                                cong_c,
+                                [ev_ty_t, eq_ty_t, ctx_lam, args[ai], new_arg, sub_pf]
+                            )
+                            let next_term = self.kernel.terms.mk_apps(hd, next_args)
+                            match self.kernel.infer_type(ctx, step_pf, fuel) {
+                                Ok(_) => { return Some((next_term, step_pf)) }
+                                Err(_) => {}
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+                None => {}
+            }
+            ai = v_inc(ai)
+        }
+        None
+    }
+
+    /// Builds a kernel-checked equality proof `Eq eq_ty goal_lhs goal_rhs` STRICTLY using
+    /// `Eq.refl` + the exact user-provided `evidence` terms (recursive IH / lemma calls in the arm).
+    /// NEVER performs global lemma search: missing a required lemma call fails closed!
+    pure fn prove_arm_from_evidence(
+        inout self,
+        ctx tk.LocalCtx,
+        eq_ty_t tk.TermId,
+        goal_lhs tk.TermId,
+        goal_rhs tk.TermId,
+        evidence List[tk.TermId],
+        fuel Int
+    ) Result[tk.TermId, Text]
+        requires fuel >= 0
+    {
+        let lv0 = self.kernel.levels.zero()
+        let eq_refl0 = self.kernel.terms.mk_const("Eq.refl", [lv0])
+        let eq_symm = self.kernel.terms.mk_c("Eq.symm")
+        let eq_trans = self.kernel.terms.mk_c("Eq.trans")
+
+        var cur = goal_lhs
+        var has_pf = false
+        var acc_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_t, goal_lhs])
+        var used = List.filled(len(evidence), false)
+
+        let max_steps = v_inc(len(evidence))
+        var step = 0
+        while step <= max_steps {
+            match self.kernel.is_def_eq(ctx, cur, goal_rhs, fuel) {
+                Ok(true) => { return Ok(acc_pf) }
+                _ => {}
+            }
+            var advanced = false
+            var ei = 0
+            while ei < len(evidence) {
+                if !used[ei] {
+                    match self.extract_eq_endpoints(ctx, evidence[ei], fuel) {
+                        Some((e_lhs, e_rhs, e_ty)) => {
+                            // Try forward orientation (`e_lhs -> e_rhs`)
+                            var applied = self.try_apply_eq_step(
+                                ctx, cur, eq_ty_t, evidence[ei], e_lhs, e_rhs, e_ty, fuel, 0
+                            )
+                            // Try reverse orientation (`Eq.symm`: `e_rhs -> e_lhs`)
+                            if applied.is_none() {
+                                let rev_ev = self.kernel.terms.mk_apps(eq_symm, [e_ty, e_lhs, e_rhs, evidence[ei]])
+                                applied = self.try_apply_eq_step(
+                                    ctx, cur, eq_ty_t, rev_ev, e_rhs, e_lhs, e_ty, fuel, 0
+                                )
+                            }
+                            match applied {
+                                Some((nxt, step_pf)) => {
+                                    if !has_pf {
+                                        acc_pf = step_pf
+                                        has_pf = true
+                                    } else {
+                                        acc_pf = self.kernel.terms.mk_apps(
+                                            eq_trans,
+                                            [eq_ty_t, goal_lhs, cur, nxt, acc_pf, step_pf]
+                                        )
+                                    }
+                                    cur = nxt
+                                    used[ei] = true
+                                    advanced = true
+                                    break
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ei = v_inc(ei)
+            }
+            if !advanced {
+                break
+            }
+            step = v_inc(step)
+        }
+        match self.kernel.is_def_eq(ctx, cur, goal_rhs, fuel) {
+            Ok(true) => Ok(acc_pf)
+            _ => Err("arm goal not discharged by provided lemma/IH calls")
+        }
+    }
+
+    pure fn collect_arm_evidence_calls(
+        inout self,
+        arena syntax.AstArena,
+        arm_body syntax.ExprId,
+        thm_name Text,
+        rec_idx Int,
+        locals List[DepLocalBind],
+        recs List[DepRecBind],
+        inout evidence List[tk.TermId],
+        inout used_deps List[Text]
+    ) Result[Bool, Text] {
+        var call_eids List[syntax.ExprId] = []
+        match arena_get_expr(arena, arm_body) {
+            Some(be) => {
+                if be.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                    var si = 0
+                    while si < len(be.stmts) {
+                        match arena_get_stmt(arena, be.stmts[si]) {
+                            Some(st) => {
+                                if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                                    call_eids.push(st.expr)
+                                }
+                            }
+                            None => {}
+                        }
+                        si = v_inc(si)
+                    }
+                } else if be.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    call_eids.push(arm_body)
+                }
+            }
+            None => {}
+        }
+        var ci = 0
+        while ci < len(call_eids) {
+            let ceid = call_eids[ci]
+            if syntax.CursorContextExtractor.expr_is_sorry_call(arena, ceid) {
+                return Err("unfinished branch contains `sorry()`")
+            }
+            match arena_get_expr(arena, ceid) {
+                Some(cn) => {
+                    if cn.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                        let callee = match arena_get_expr(arena, cn.lhs) {
+                            Some(hd) => if hd.kind.tag() == syntax.ExprKind.ExIdent.tag() { hd.text } else { "" }
+                            None => ""
+                        }
+                        if callee == thm_name && rec_idx >= 0 && rec_idx < len(cn.args) {
+                            // Recursive inductive hypothesis call `thm(..., rec_field, ...)`
+                            let rec_arg_nm = match arena_get_expr(arena, cn.args[rec_idx]) {
+                                Some(ra) => if ra.kind.tag() == syntax.ExprKind.ExIdent.tag() { ra.text } else { "" }
+                                None => ""
+                            }
+                            let ih_fv = match DepElabState.lookup_rec_ih(recs, rec_arg_nm) {
+                                Some(fv) => fv
+                                None => { return Err("non-structural recursive proof call to `" ++ thm_name ++ "`") }
+                            }
+                            var other_args List[tk.TermId] = []
+                            var ai = 0
+                            while ai < len(cn.args) {
+                                if ai != rec_idx {
+                                    let (at, _) = self.elab_expr(arena, cn.args[ai], locals, "", -1, [], 0)?
+                                    other_args.push(at)
+                                }
+                                ai = v_inc(ai)
+                            }
+                            let ih_head = self.kernel.terms.mk_fvar(ih_fv)
+                            let ih_t = self.kernel.terms.mk_apps(ih_head, other_args)
+                            evidence.push(ih_t)
+                        } else if !callee.is_empty() {
+                            match self.find_fn(callee) {
+                                Some(linfo) => {
+                                    if !linfo.is_theorem || len(cn.args) != len(linfo.param_tys) {
+                                        return Err("callee `" ++ callee ++ "` is not a matching verified lemma")
+                                    }
+                                    var largs List[tk.TermId] = []
+                                    var ai = 0
+                                    while ai < len(cn.args) {
+                                        let (at, aty) = self.elab_expr(arena, cn.args[ai], locals, "", -1, [], 0)?
+                                        if aty != linfo.param_tys[ai] {
+                                            return Err("lemma `" ++ callee ++ "` argument type mismatch")
+                                        }
+                                        largs.push(at)
+                                        ai = v_inc(ai)
+                                    }
+                                    let lhead = self.kernel.terms.mk_c(callee)
+                                    let lterm = self.kernel.terms.mk_apps(lhead, largs)
+                                    evidence.push(lterm)
+                                    if !list_has_text(used_deps, callee) {
+                                        used_deps.push(callee)
+                                    }
+                                }
+                                None => {
+                                    return Err("missing or unverified dependency lemma `" ++ callee ++ "`")
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            ci = v_inc(ci)
+        }
+        Ok(true)
+    }
+
+    /// Elaborates an inductive equality lemma/theorem `fn thm(...) ensures lhs == rhs { match p_k { ... } }`,
+    /// checks it in live `DepKernel`, serializes a SHA-256-sealed `taut-dep-kernel-cert-v1` bundle,
+    /// and replays that bundle OFFLINE in a brand-new `DepKernel` via `DepBundleCodec.audit_bundle`!
+    pure fn try_elab_and_replay_theorem(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        inout rep DepElabReport
+    ) {
+        if len(d.type_params) > 0 || len(d.params) == 0 || len(d.clauses) == 0 {
+            return
+        }
+        if self.find_fn(d.name).is_some() {
+            return
+        }
+        // Find unique `ensures lhs == rhs` clause (strictly require exactly 1 `ensures` so we never
+        // shadow an unrelated unproved `ensures` clause on the same declaration!)
+        var ens_eid = syntax.ExprId.none()
+        var ens_count = 0
+        var ci = 0
+        while ci < len(d.clauses) {
+            if ci < len(d.clause_kinds) && d.clause_kinds[ci] == "ensures" {
+                ens_eid = d.clauses[ci]
+                ens_count = v_inc(ens_count)
+            }
+            ci = v_inc(ci)
+        }
+        if !ens_eid.is_some() || ens_count != 1 { return }
+        let ens_node = match arena_get_expr(arena, ens_eid) {
+            Some(en) => en
+            None => { return }
+        }
+        if ens_node.kind.tag() != syntax.ExprKind.ExBinary.tag()
+            || ens_node.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
+            return
+        }
+        let me = match dep_extract_body_match(arena, d.body) {
+            Some(m) => m
+            None => { return }
+        }
+        let scrut_name = match arena_get_expr(arena, me.lhs) {
+            Some(sn) => if sn.kind.tag() == syntax.ExprKind.ExIdent.tag() { sn.text } else { "" }
+            None => ""
+        }
+        var pnames List[Text] = []
+        var ptys List[Text] = []
+        var rec_idx = -1
+        var pi = 0
+        while pi < len(d.params) {
+            let ptn = dep_ast_type_name(arena, d.params[pi].ty)
+            if ptn.is_empty() || !self.has_ind(ptn) { return }
+            pnames.push(d.params[pi].name)
+            ptys.push(ptn)
+            if d.params[pi].name == scrut_name { rec_idx = pi }
+            pi = v_inc(pi)
+        }
+        if rec_idx < 0 || rec_idx >= len(ptys) { return }
+        let ind_name = ptys[rec_idx]
+        let ind_ctors = self.ctors_for_ind(ind_name)
+        if len(ind_ctors) == 0 { return }
+
+        // Elaborate theorem goal `∀ p0 ... pn, Eq.{0} EqTy lhs rhs`
+        var param_fvs List[tk.FVarId] = []
+        var goal_locals List[DepLocalBind] = []
+        pi = 0
+        while pi < len(pnames) {
+            let fv = self.kernel.fresh_fvar()
+            param_fvs.push(fv)
+            goal_locals.push(DepLocalBind { name = pnames[pi], fv = fv, ty = ptys[pi] })
+            pi = v_inc(pi)
+        }
+        let lhs_res = self.elab_expr(arena, ens_node.lhs, goal_locals, "", -1, [], 0)
+        let rhs_res = self.elab_expr(arena, ens_node.rhs, goal_locals, "", -1, [], 0)
+        let (glhs, eq_ty_name) = match lhs_res { Ok(v) => v, Err(_) => { return } }
+        let (grhs, rhs_ty_name) = match rhs_res { Ok(v) => v, Err(_) => { return } }
+        if eq_ty_name != rhs_ty_name || eq_ty_name.is_empty() { return }
+
+        let lv0 = self.kernel.levels.zero()
+        let eq0 = self.kernel.terms.mk_const("Eq", [lv0])
+        let eq_ty_c = self.kernel.terms.mk_c(eq_ty_name)
+        let eq_goal_body = self.kernel.terms.mk_apps(eq0, [eq_ty_c, glhs, grhs])
+
+        // Motive over `p_k`: `λ pk : Ind. ∀ other_params, Eq.{0} EqTy lhs rhs`
+        var motive_inner = eq_goal_body
+        var oi = len(param_fvs)
+        while oi > 0 {
+            oi = v_dec(oi)
+            if oi != rec_idx {
+                let dom = self.kernel.terms.mk_c(ptys[oi])
+                motive_inner = self.mk_pi_fv(param_fvs[oi], pnames[oi], dom, motive_inner)
+            }
+        }
+        let ind_c = self.kernel.terms.mk_c(ind_name)
+        let motive = self.mk_lam_fv(param_fvs[rec_idx], pnames[rec_idx], ind_c, motive_inner)
+
+        // Full theorem Pi type: `∀ p0 ... pn, Eq.{0} EqTy lhs rhs`
+        var full_goal_ty = eq_goal_body
+        var pr = len(param_fvs)
+        while pr > 0 {
+            pr = v_dec(pr)
+            let dom = self.kernel.terms.mk_c(ptys[pr])
+            full_goal_ty = self.mk_pi_fv(param_fvs[pr], pnames[pr], dom, full_goal_ty)
+        }
+
+        // Elaborate each match arm into a kernel-checked minor proof term
+        let fuel = tk.DEP_DEFAULT_FUEL
+        var minors List[tk.TermId] = []
+        var used_deps List[Text] = []
+        var all_arms_ok = true
+        var ci_k = 0
+        while ci_k < len(ind_ctors) {
+            let ctor = ind_ctors[ci_k]
+            let matched = match dep_match_arm_for_ctor(arena, me.arms, ctor) {
+                Some(m) => m
+                None => {
+                    rep.arm_failures.push(DepArmFailure {
+                            fn_name = d.name
+                            arm_index = ci_k
+                            arm_label = scrut_name ++ " == " ++ ctor.ctor_name
+                            reason = "missing match arm for constructor `" ++ ctor.ctor_name ++ "`"
+                    })
+                    all_arms_ok = false
+                    ci_k = v_inc(ci_k)
+                    continue
+                }
+            }
+            let arm_idx = matched.0
+            let arm = matched.1
+            let bnames = matched.2
+
+            var ctx = tk.LocalCtx.new()
+            var field_fvs List[tk.FVarId] = []
+            var field_terms List[tk.TermId] = []
+            var arm_locals List[DepLocalBind] = []
+            var fi = 0
+            while fi < len(ctor.field_tys) {
+                let ffv = self.kernel.fresh_fvar()
+                let fdom = self.kernel.terms.mk_c(ctor.field_tys[fi])
+                let bnm = if fi < len(bnames) { bnames[fi] } else { "_" }
+                ctx.push_var(ffv, bnm, fdom)
+                field_fvs.push(ffv)
+                field_terms.push(self.kernel.terms.mk_fvar(ffv))
+                if !bnm.is_empty() && bnm != "_" {
+                    arm_locals.push(DepLocalBind { name = bnm, fv = ffv, ty = ctor.field_tys[fi] })
+                }
+                fi = v_inc(fi)
+            }
+
+            // IH FVars: `ih_r : motive field_r` (type = `∀ other_params, Eq EqTy lhs[field_r] rhs[field_r]`)
+            var ih_fvs List[tk.FVarId] = []
+            var ih_tys List[tk.TermId] = []
+            var recs List[DepRecBind] = []
+            var rpi = 0
+            while rpi < len(ctor.rec_positions) {
+                let fpos = ctor.rec_positions[rpi]
+                let ifv = self.kernel.fresh_fvar()
+                let rf_t = field_terms[fpos]
+                let ih_ty_raw = self.kernel.terms.mk_app(motive, rf_t)
+                let ih_ty = match self.kernel.whnf(ctx, ih_ty_raw, fuel) { Ok(w) => w, Err(_) => ih_ty_raw }
+                ctx.push_var(ifv, "ih", ih_ty)
+                ih_fvs.push(ifv)
+                ih_tys.push(ih_ty)
+                let bnm = if fpos >= 0 && fpos < len(bnames) { bnames[fpos] } else { "_" }
+                if !bnm.is_empty() && bnm != "_" {
+                    recs.push(DepRecBind { field_name = bnm, ih_fv = ifv })
+                }
+                rpi = v_inc(rpi)
+            }
+
+            // Other parameter FVars inside minor body
+            var other_fvs List[tk.FVarId] = []
+            var other_names List[Text] = []
+            var other_tys List[Text] = []
+            var opi = 0
+            while opi < len(pnames) {
+                if opi != rec_idx {
+                    let ofv = self.kernel.fresh_fvar()
+                    let odom = self.kernel.terms.mk_c(ptys[opi])
+                    ctx.push_var(ofv, pnames[opi], odom)
+                    other_fvs.push(ofv)
+                    other_names.push(pnames[opi])
+                    other_tys.push(ptys[opi])
+                    arm_locals.push(DepLocalBind { name = pnames[opi], fv = ofv, ty = ptys[opi] })
+                }
+                opi = v_inc(opi)
+            }
+
+            // Instantiate arm goal `Eq EqTy lhs[ctor(fields...)] rhs[ctor(fields...)]`
+            let ctor_head = self.kernel.terms.mk_c(ctor.ctor_name)
+            let ctor_term = self.kernel.terms.mk_apps(ctor_head, field_terms)
+            var arm_glhs = self.kernel.terms.abstract_fvar(glhs, param_fvs[rec_idx], 0, 0)
+            arm_glhs = self.kernel.terms.subst(arm_glhs, 0, ctor_term, 0)
+            var arm_grhs = self.kernel.terms.abstract_fvar(grhs, param_fvs[rec_idx], 0, 0)
+            arm_grhs = self.kernel.terms.subst(arm_grhs, 0, ctor_term, 0)
+            var ok_i = 0
+            var op_cursor = 0
+            while ok_i < len(param_fvs) {
+                if ok_i != rec_idx && op_cursor < len(other_fvs) {
+                    let ofv_t = self.kernel.terms.mk_fvar(other_fvs[op_cursor])
+                    arm_glhs = self.kernel.terms.abstract_fvar(arm_glhs, param_fvs[ok_i], 0, 0)
+                    arm_glhs = self.kernel.terms.subst(arm_glhs, 0, ofv_t, 0)
+                    arm_grhs = self.kernel.terms.abstract_fvar(arm_grhs, param_fvs[ok_i], 0, 0)
+                    arm_grhs = self.kernel.terms.subst(arm_grhs, 0, ofv_t, 0)
+                    op_cursor = v_inc(op_cursor)
+                }
+                ok_i = v_inc(ok_i)
+            }
+
+            var evidence List[tk.TermId] = []
+            match self.collect_arm_evidence_calls(
+                arena, arm.body, d.name, rec_idx, arm_locals, recs, evidence, used_deps
+            ) {
+                Err(emsg) => {
+                    rep.arm_failures.push(DepArmFailure {
+                            fn_name = d.name
+                            arm_index = arm_idx
+                            arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat)
+                            reason = emsg
+                    })
+                    all_arms_ok = false
+                    ci_k = v_inc(ci_k)
+                    continue
+                }
+                Ok(_) => {}
+            }
+
+            let arm_pf = match self.prove_arm_from_evidence(ctx, eq_ty_c, arm_glhs, arm_grhs, evidence, fuel) {
+                Ok(pf) => pf
+                Err(emsg) => {
+                    rep.arm_failures.push(DepArmFailure {
+                            fn_name = d.name
+                            arm_index = arm_idx
+                            arm_label = scrut_name ++ " == " ++ syntax.SyntaxFmt.pat_to_text(arena, arm.pat)
+                            reason = emsg
+                    })
+                    all_arms_ok = false
+                    ci_k = v_inc(ci_k)
+                    continue
+                }
+            }
+
+            // Abstract other_fvs, then ih_fvs, then field_fvs to form minor premise
+            var minor = arm_pf
+            var or_i = len(other_fvs)
+            while or_i > 0 {
+                or_i = v_dec(or_i)
+                let dom = self.kernel.terms.mk_c(other_tys[or_i])
+                minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
+            }
+            var ir_i = len(ih_fvs)
+            while ir_i > 0 {
+                ir_i = v_dec(ir_i)
+                minor = self.mk_lam_fv(ih_fvs[ir_i], "ih", ih_tys[ir_i], minor)
+            }
+            var fr_i = len(field_fvs)
+            while fr_i > 0 {
+                fr_i = v_dec(fr_i)
+                let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
+                let fnm = if fr_i < len(bnames) { bnames[fr_i] } else { "f" }
+                minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
+            }
+            minors.push(minor)
+            ci_k = v_inc(ci_k)
+        }
+
+        let goal_txt = syntax.SyntaxFmt.expr_to_text(arena, ens_eid)
+        // `L0Verifier.check_ensures_clause` records `ClauseOutcome` and `E0411` at `d.span.line`
+        let ens_line = d.span.line
+        if !all_arms_ok || len(minors) != len(ind_ctors) {
+            rep.certs.push(DepKernelCertRecord {
+                    fn_name = d.name
+                    goal_text = goal_txt
+                    ens_line = ens_line
+                    used_deps = used_deps
+                    bundle_json = ""
+                    bundle_sha256 = ""
+                    decl_count = 0
+                    replayed_ok = false
+                    error_detail = "one or more match arms failed kernel elaboration"
+            })
+            return
+        }
+
+        // Assemble full theorem proof term via `Ind.rec.{0}` (Prop elimination)
+        let rec_head = self.kernel.terms.mk_rec(ind_name ++ ".rec", [lv0])
+        var rec_args List[tk.TermId] = [motive]
+        var mi = 0
+        while mi < len(minors) {
+            rec_args.push(minors[mi])
+            mi = v_inc(mi)
+        }
+        rec_args.push(self.kernel.terms.mk_fvar(param_fvs[rec_idx]))
+        pi = 0
+        while pi < len(param_fvs) {
+            if pi != rec_idx {
+                rec_args.push(self.kernel.terms.mk_fvar(param_fvs[pi]))
+            }
+            pi = v_inc(pi)
+        }
+        var thm_val = self.kernel.terms.mk_apps(rec_head, rec_args)
+        var pr2 = len(param_fvs)
+        while pr2 > 0 {
+            pr2 = v_dec(pr2)
+            let dom = self.kernel.terms.mk_c(ptys[pr2])
+            thm_val = self.mk_lam_fv(param_fvs[pr2], pnames[pr2], dom, thm_val)
+        }
+
+        let empty_lp List[Text] = []
+        match self.register_def(tk.DepDefInput.new(d.name, empty_lp, full_goal_ty, thm_val, true)) {
+            Err(e) => {
+                rep.certs.push(DepKernelCertRecord {
+                        fn_name = d.name
+                        goal_text = goal_txt
+                        ens_line = ens_line
+                        used_deps = used_deps
+                        bundle_json = ""
+                        bundle_sha256 = ""
+                        decl_count = 0
+                        replayed_ok = false
+                        error_detail = "DepKernel check_type rejected proof: " ++ e.detail
+                })
+                return
+            }
+            Ok(_) => {}
+        }
+
+        // Build self-contained SHA-256-sealed `taut-dep-kernel-cert-v1` bundle AND replay it
+        // OFFLINE in a brand-new empty `DepKernel` via `DepBundleCodec.audit_bundle` (zero Lean)!
+        let bundle_val = tk.DepBundleCodec.build_sealed_bundle(self.decls_json)
+        let bundle_sha = bundle_val.get_str("bundle_sha256") ?? ""
+        let bundle_str = bundle_val.stringify()
+        let audit_res = tk.DepBundleCodec.audit_bundle(bundle_val)
+        if !audit_res.result.is_verified() {
+            rep.certs.push(DepKernelCertRecord {
+                    fn_name = d.name
+                    goal_text = goal_txt
+                    ens_line = ens_line
+                    used_deps = used_deps
+                    bundle_json = bundle_str
+                    bundle_sha256 = bundle_sha
+                    decl_count = len(self.decls_json)
+                    replayed_ok = false
+                    error_detail = "offline DepBundleCodec replay failed: " ++ audit_res.result.err_message()
+            })
+            return
+        }
+
+        self.fns.push(DepElabFnInfo {
+                name = d.name
+                param_names = pnames
+                param_tys = ptys
+                ret_ty = "Unit"
+                is_theorem = true
+                eq_ty = eq_ty_name
+        })
+        rep.certs.push(DepKernelCertRecord {
+                fn_name = d.name
+                goal_text = goal_txt
+                ens_line = ens_line
+                used_deps = used_deps
+                bundle_json = bundle_str
+                bundle_sha256 = bundle_sha
+                decl_count = len(self.decls_json)
+                replayed_ok = true
+                error_detail = ""
+        })
+        rep.replayed_certs = v_inc(rep.replayed_certs)
+        rep.replayed_theorems = v_inc(rep.replayed_theorems)
     }
 }

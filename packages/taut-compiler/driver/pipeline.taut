@@ -683,14 +683,16 @@ impl CompilerPipeline {
             i = d_inc(i)
         }
         var psites List[mir.MirProvedSiteHint] = []
-        var pi = 0
-        while pi < len(hir.proved_sites) {
-            let ps = hir.proved_sites[pi]
-            let bit = CompilerPipeline.mir_proved_bit_from_kind(ps.kind)
-            if ps.expr_id.is_some() && bit != 0 {
-                psites.push(mir.MirProvedSiteHint { expr_id = ps.expr_id, flags = bit })
+        if !hir.has_sorry_taint {
+            var pi = 0
+            while pi < len(hir.proved_sites) {
+                let ps = hir.proved_sites[pi]
+                let bit = CompilerPipeline.mir_proved_bit_from_kind(ps.kind)
+                if ps.expr_id.is_some() && bit != 0 {
+                    psites.push(mir.MirProvedSiteHint { expr_id = ps.expr_id, flags = bit })
+                }
+                pi = d_inc(pi)
             }
-            pi = d_inc(pi)
         }
         var rcalls List[mir.MirResolvedCallHint] = []
         var ci = 0
@@ -918,12 +920,11 @@ impl CompilerPipeline {
             warnings = []
             proofs = []
             clause_outcomes = []
-            l0_proofs = 0
-            farkas_certified = 0
-            bv_certified = 0
-            clauses_proved = 0
-            clauses_refuted = 0
-            clauses_unsupported = 0
+            l0_proofs = 0, farkas_certified = 0, bv_certified = 0
+            dep_kernel_certs = 0, dep_kernel_theorems = 0
+            dep_certs = [], dep_arm_failures = []
+            sorry_taint = taut_verify_pure.SorryTaintReport.empty()
+            clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0
             hir = hir
         }
         var has_report = false

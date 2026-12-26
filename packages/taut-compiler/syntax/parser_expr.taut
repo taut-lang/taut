@@ -134,6 +134,9 @@ impl Parser {
     }
 
     pure fn can_start_range_end(self) Bool {
+        if self.at_top_requires_as_binder() {
+            return false
+        }
         let k = self.peek_kind()
         match k {
             Newline | Semi | RBrace | RParen | RBracket | Comma | Colon | FatArrow | Implies | Eof | DocComment => false
@@ -276,9 +279,30 @@ impl Parser {
         self.parse_cast_tail(expr_id)
     }
 
+    /// Returns `true` iff `self` sits at the optional top-level `as <ident>` proof-local
+    /// hypothesis binder at the very end of a `requires` contract clause (`requires P as h`).
+    /// Never fires inside parenthesized/nested expressions (`requires (x as Int) > 0` -> `E0454`)
+    /// or before continuing operators (`requires x as Int > 0` -> `E0454`).
+    pub pure fn at_top_requires_as_binder(self) Bool {
+        if !self.allow_top_requires_as || self.paren_depth != 0 || !self.at(TokKind.KwAs) {
+            return false
+        }
+        let t1 = self.peek_offset(1)
+        if !t1.is_kind(TokKind.Ident) {
+            return false
+        }
+        let t2 = self.peek_offset(2)
+        t2.is_kind(TokKind.Newline) || t2.is_kind(TokKind.LBrace) || t2.is_kind(TokKind.Semi)
+            || t2.is_kind(TokKind.Eof) || t2.is_kind(TokKind.KwWhere)
+            || (t2.is_kind(TokKind.Ident) && t2.text.match("requires" | "ensures" | "decreases"))
+    }
+
     pub pure fn parse_cast_tail(inout self, expr_id ExprId) Result[ExprId, SyntaxError]
         ensures len(self.tokens) == old(len(self.tokens))
     {
+        if self.at_top_requires_as_binder() {
+            return Ok(expr_id)
+        }
         if self.at(TokKind.KwAs) {
             let as_tok = self.bump()
             let fallible = self.eat(TokKind.Question)

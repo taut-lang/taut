@@ -1,0 +1,316 @@
+// packages/taut-compiler/verify/dep_elab_types.taut
+// Pure DTOs, AST helpers, and constant-integer parsing for Native Layer-3 `taut-kernel`
+// Dependent Type Elaboration & Offline Replay (P1).
+// Lives in the pure self-hosting verifier slice (zero `taut_kernel` import) so `VerifyReport`
+// and `VerifierGoalEngine` carry live kernel replay certificates and per-arm failure diagnostics.
+
+import std.text
+import taut_compiler.syntax
+
+/// Evaluates a constant integer expression (including `-N`, `a + b`, `a - b`, `a * b`).
+pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+    if depth > 16 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match eval_const_int_expr(arena, en.lhs, v_inc(depth)) {
+            Some(v) => {
+                if v > VERIFY_I64_MIN {
+                    return Some(wrapping { 0 - v })
+                }
+                return None
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let lv = eval_const_int_expr(arena, en.lhs, v_inc(depth))
+        let rv = eval_const_int_expr(arena, en.rhs, v_inc(depth))
+        match lv {
+            Some(a) => match rv {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                        return v_checked_add(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                        return v_checked_sub(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                        return v_checked_mul(a, b)
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Parses a decimal/hex/binary/octal integer literal string (with optional `_` separators and leading `-`).
+pub pure fn parse_int_lit(raw Text) Option[Int]
+    ensures match result {
+    Some(_) => raw.len() > 0
+    None => true
+}
+{
+    let n = raw.len()
+    if n == 0 {
+        return None
+    }
+    var i = 0
+    var neg = false
+    if raw.byte_at(0) == b'-' {
+        neg = true
+        i = 1
+    }
+    if i >= n {
+        return None
+    }
+    var base = 10
+    if i + 1 < n && raw.byte_at(i) == b'0' {
+        let p = raw.byte_at(i + 1)
+        if p == b'x' || p == b'X' {
+            base = 16
+            i = v_inc(v_inc(i))
+        } else if p == b'b' || p == b'B' {
+            base = 2
+            i = v_inc(v_inc(i))
+        } else if p == b'o' || p == b'O' {
+            base = 8
+            i = v_inc(v_inc(i))
+        }
+    }
+    var acc = 0
+    var digits = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        if ch == b'_' {
+            i = v_inc(i)
+            continue
+        }
+        // Stop at type suffix like `u64` / `i32` / `wu32` / `su8`
+        if ch.match(b'i' | b'u' | b'w' | b's' | b'I' | b'U' | b'W' | b'S') {
+            break
+        }
+        let d = if ch >= b'0' && ch <= b'9' {
+            (ch.as(Int)) - (b'0'.as(Int))
+        } else if base == 16 && ch >= b'a' && ch <= b'f' {
+            10 + ((ch.as(Int)) - (b'a'.as(Int)))
+        } else if base == 16 && ch >= b'A' && ch <= b'F' {
+            10 + ((ch.as(Int)) - (b'A'.as(Int)))
+        } else {
+            -1
+        }
+        if d < 0 || d >= base {
+            return None
+        }
+        if neg {
+            if acc > 0 {
+                return None
+            }
+            let next_acc = match v_checked_mul(acc, base) {
+                Some(prod) => match v_checked_sub(prod, d) {
+                    Some(diff) => diff
+                    None => { return None }
+                }
+                None => { return None }
+            }
+            acc = next_acc
+        } else {
+            if acc < 0 {
+                return None
+            }
+            let next_acc = match v_checked_mul(acc, base) {
+                Some(prod) => match v_checked_add(prod, d) {
+                    Some(sum) => sum
+                    None => { return None }
+                }
+                None => { return None }
+            }
+            acc = next_acc
+        }
+        digits = v_inc(digits)
+        i = v_inc(i)
+    }
+    if digits == 0 {
+        return None
+    }
+    if neg {
+        if acc > 0 { return None }
+        Some(acc)
+    } else {
+        if acc < 0 { return None }
+        Some(acc)
+    }
+}
+
+/// Record of a single theorem/lemma elaborated into `taut-kernel` and replayed offline with zero Lean.
+pub record DepKernelCertRecord {
+    pub fn_name       Text
+    pub goal_text     Text
+    pub ens_line      Int
+    pub used_deps     List[Text]
+    pub bundle_json   Text
+    pub bundle_sha256 Text
+    pub decl_count    Int
+    pub replayed_ok   Bool
+    pub error_detail  Text
+}
+
+/// Record of a specific `match` arm that failed to discharge during `DepKernel` elaboration
+/// (e.g., missing dependency lemma call, false conclusion, or `sorry()` hole).
+pub record DepArmFailure {
+    pub fn_name   Text
+    pub arm_index Int
+    pub arm_label Text
+    pub reason    Text
+}
+
+/// Aggregated result of running `DepKernelElabReplayer` across a compilation unit.
+pub record DepElabReport {
+    pub certs             List[DepKernelCertRecord]
+    pub replayed_certs    Int
+    pub replayed_theorems Int
+    pub arm_failures      List[DepArmFailure]
+}
+
+impl DepElabReport {
+    pub pure fn empty() DepElabReport {
+        DepElabReport {
+            certs = []
+            replayed_certs = 0
+            replayed_theorems = 0
+            arm_failures = []
+        }
+    }
+
+    pub pure fn find_cert(self, fn_name Text) Option[DepKernelCertRecord] {
+        var i = 0
+        while i < len(self.certs) {
+            if self.certs[i].fn_name == fn_name {
+                return Some(self.certs[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn has_replayed_cert(self, fn_name Text) Bool {
+        match self.find_cert(fn_name) {
+            Some(c) => c.replayed_ok
+            None => false
+        }
+    }
+
+    pub pure fn find_arm_failure(self, fn_name Text, arm_idx Int) Option[DepArmFailure] {
+        var i = 0
+        while i < len(self.arm_failures) {
+            let f = self.arm_failures[i]
+            if f.fn_name == fn_name && (f.arm_index == arm_idx || arm_idx < 0) {
+                return Some(f)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+record DepElabCtorInfo {
+    ind_name      Text
+    ctor_name     Text
+    short_name    Text
+    field_tys     List[Text]
+    rec_positions List[Int]
+    ctor_index    Int
+}
+
+record DepElabFnInfo {
+    name        Text
+    param_names List[Text]
+    param_tys   List[Text]
+    ret_ty      Text
+    is_theorem  Bool
+    eq_ty       Text
+}
+
+pure fn dep_ast_type_name(arena syntax.AstArena, tid syntax.TypeId) Text {
+    if !tid.is_some() { return "" }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) { return "" }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() { tn.name } else { "" }
+}
+
+pure fn dep_match_arm_for_ctor(
+    arena syntax.AstArena,
+    arms List[syntax.MatchArmNode],
+    ci DepElabCtorInfo
+) Option[(Int, syntax.MatchArmNode, List[Text])] {
+    var ai = 0
+    while ai < len(arms) {
+        let arm = arms[ai]
+        if arm.guard.is_some() {
+            ai = v_inc(ai)
+            continue
+        }
+        if arm.pat.is_some() {
+            let pidx = arm.pat.raw() - 1
+            if pidx >= 0 && pidx < len(arena.pats) {
+                let pn = arena.pats[pidx]
+                if pn.kind.tag() == syntax.PatKind.PatVariant.tag()
+                    && (pn.name == ci.ctor_name || pn.name == ci.short_name)
+                    && len(pn.sub_pats) == len(ci.field_tys) {
+                    var bnames List[Text] = []
+                    var si = 0
+                    while si < len(pn.sub_pats) {
+                        let spidx = pn.sub_pats[si].raw() - 1
+                        if spidx >= 0 && spidx < len(arena.pats) {
+                            let sp = arena.pats[spidx]
+                            if sp.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                                bnames.push(sp.name)
+                            } else {
+                                bnames.push("_")
+                            }
+                        } else {
+                            bnames.push("_")
+                        }
+                        si = v_inc(si)
+                    }
+                    return Some((ai, arm, bnames))
+                }
+                if pn.kind.tag() == syntax.PatKind.PatIdent.tag()
+                    && (pn.name == ci.ctor_name || pn.name == ci.short_name)
+                    && len(ci.field_tys) == 0 {
+                    return Some((ai, arm, []))
+                }
+            }
+        }
+        ai = v_inc(ai)
+    }
+    None
+}
+
+pure fn dep_extract_body_match(arena syntax.AstArena, body List[syntax.StmtId]) Option[syntax.ExprNode] {
+    if len(body) != 1 { return None }
+    match arena_get_stmt(arena, body[0]) {
+        Some(st) => {
+            if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                match arena_get_expr(arena, st.expr) {
+                    Some(en) => if en.kind.tag() == syntax.ExprKind.ExMatch.tag() { Some(en) } else { None }
+                    None => None
+                }
+            } else {
+                None
+            }
+        }
+        None => None
+    }
+}

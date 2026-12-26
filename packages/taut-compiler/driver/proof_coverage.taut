@@ -1325,6 +1325,9 @@ impl ProofCoverageReporter {
 
     fn classify_impl_aware(ctx CovCtx, d sx.DeclNode, qn Text, nxt Int, ridx Int, mc_step Bool) ProofCoverageEntry {
         let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn, file = ctx.target, line = d.span.line }
+        if ctx.rep.sorry_taint.is_tainted(qn) || ctx.rep.sorry_taint.is_tainted(d.name) {
+            return m.gap(CoverageGapReason.UnprovedObligation, "unfinished proof goal (`sorry()`) or transitive `sorry()` dependency")
+        }
         var sc = FnScan {
             has_unsafe = d.is_unsafe, depth_exceeded = false, has_loop = false, has_unproved_loop = false
             unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false, has_io_call = false

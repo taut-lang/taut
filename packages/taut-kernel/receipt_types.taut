@@ -901,7 +901,7 @@ impl PropertyKind {
 @ffi.repr(UInt8)
 @derive(Eq)
 pub enum PropertySolverKind {
-    L0Interval = 0, KernelFarkas = 1, KernelBvBounds = 2, L1Smt = 3, Lean4 = 4, TautLean = 5, MirVerify = 6, KovaTv = 7, Unproved = 8
+    L0Interval = 0, KernelFarkas = 1, KernelBvBounds = 2, L1Smt = 3, Lean4 = 4, TautLean = 5, MirVerify = 6, KovaTv = 7, DepKernel = 8, Unproved = 9
 }
 
 impl PropertySolverKind {
@@ -911,7 +911,7 @@ impl PropertySolverKind {
             "kernel_bv_bounds" => Some(PropertySolverKind.KernelBvBounds), "l1_smt" => Some(PropertySolverKind.L1Smt)
             "lean4" => Some(PropertySolverKind.Lean4), "taut_lean" => Some(PropertySolverKind.TautLean)
             "mir_verify" => Some(PropertySolverKind.MirVerify), "kova_tv" => Some(PropertySolverKind.KovaTv)
-            "unproved" => Some(PropertySolverKind.Unproved), _ => None
+            "unproved" => Some(PropertySolverKind.Unproved), "dep_kernel" => Some(PropertySolverKind.DepKernel), _ => None
         }
     }
     @deny(wildcard_match)
@@ -921,7 +921,7 @@ impl PropertySolverKind {
             PropertySolverKind.KernelBvBounds => "kernel_bv_bounds", PropertySolverKind.L1Smt => "l1_smt"
             PropertySolverKind.Lean4 => "lean4", PropertySolverKind.TautLean => "taut_lean"
             PropertySolverKind.MirVerify => "mir_verify", PropertySolverKind.KovaTv => "kova_tv"
-            PropertySolverKind.Unproved => "unproved"
+            PropertySolverKind.Unproved => "unproved", PropertySolverKind.DepKernel => "dep_kernel"
         }
     }
     @deny(wildcard_match)

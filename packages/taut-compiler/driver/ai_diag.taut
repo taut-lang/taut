@@ -185,6 +185,7 @@ impl AiDiagEmitter {
             tv.DiagCode.E0622 => ("checkfree", "discharge runtime check statically")
             tv.DiagCode.E0701 => ("invariant", "strengthen loop invariant")
             tv.DiagCode.E0703 => ("ghost", "remove ghost value from runtime path")
+            tv.DiagCode.E0751 => ("unfinished_proof", "replace sorry() with a completed proof or lemma")
             tv.DiagCode.E0763 => ("gate", "call @verify.gate before gated callee")
             tv.DiagCode.E0821 => ("linear", "consume @linear value exactly once")
             tv.DiagCode.E0823 => ("capability", "validate capability gate before mint")

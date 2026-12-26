@@ -784,105 +784,157 @@ impl DocAnalyzer {
         None
     }
 
-    /// Handles `taut/proofGoals` returning structured proof/contract/@verify.lean summary at cursor.
+    /// Handles `taut/proofGoals` returning cursor-local proof/contract/branch/hypothesis state.
     pure fn proof_goals_json(doc OpenDoc, pos LspPos) json.JsonValue {
         let off = doc.mapper.pos_to_offset(pos)
         let arena = doc.parsed.arena
-        match DocAnalyzer.find_enclosing_decl(arena, doc.parsed.program, off.raw()) {
-            None => {
-                var out = json.JsonValue.object()
-                out.put("inProof", json.JBool(false))
-                out.put("goals", json.JsonValue.array())
-                out
-            }
-            Some(d) => {
-                var pin_target = ""
-                var ai = 0
-                while ai < len(d.attrs) {
-                    if d.attrs[ai].path == "verify.lean" && len(d.attrs[ai].args) > 0 {
-                        pin_target = DocAnalyzer.render_expr_short(arena, d.attrs[ai].args[0], 0)
-                    }
-                    ai = loader.sat_inc(ai)
-                }
-                var goals = json.JsonValue.array()
-                var clauses = json.JsonValue.array()
-                var gid = 0
-                if !pin_target.is_empty() {
-                    var g = json.JsonValue.object()
-                    g.put("id", json.JInt(gid))
-                    g.put("kind", json.JStr("verify.lean"))
-                    g.put("target", json.JStr(pin_target))
-                    goals.append(g)
-                    gid = loader.sat_inc(gid)
-                }
-                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.expr.is_some() {
-                    let w = DocAnalyzer.render_expr_short(arena, d.expr, 0)
-                    clauses.append(json.JStr("where " ++ w))
-                    var g = json.JsonValue.object()
-                    g.put("id", json.JInt(gid))
-                    g.put("kind", json.JStr("where"))
-                    g.put("target", json.JStr(w))
-                    goals.append(g)
-                    gid = loader.sat_inc(gid)
-                }
-                var has_param_where = false
-                var pwi = 0
-                while pwi < len(d.params) {
-                    let pm = d.params[pwi]
-                    if pm.where_expr.is_some() {
-                        let wtxt = DocAnalyzer.render_expr_short(arena, pm.where_expr, 0)
-                        let pclause = pm.name ++ " where " ++ wtxt
-                        clauses.append(json.JStr(pclause))
-                        var g = json.JsonValue.object()
-                        g.put("id", json.JInt(gid))
-                        g.put("kind", json.JStr("param_where"))
-                        g.put("target", json.JStr(pclause))
-                        goals.append(g)
-                        gid = loader.sat_inc(gid)
-                        has_param_where = true
-                    }
-                    pwi = loader.sat_inc(pwi)
-                }
-                var ci = 0
-                while ci < len(d.clauses) {
-                    let ctext = DocAnalyzer.render_expr_short(arena, d.clauses[ci], 0)
-                    let is_where = d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()
-                    let ckind = if is_where {
-                        "where"
-                    } else if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
-                        d.clause_kinds[ci]
-                    } else {
-                        "contract"
-                    }
-                    clauses.append(json.JStr(if is_where { "where " ++ ctext } else { ckind ++ " " ++ ctext }))
-                    var g = json.JsonValue.object()
-                    g.put("id", json.JInt(gid))
-                    g.put("kind", json.JStr(ckind))
-                    g.put("target", json.JStr(ctext))
-                    goals.append(g)
-                    gid = loader.sat_inc(gid)
-                    ci = loader.sat_inc(ci)
-                }
-                let has_body_proof = DocAnalyzer.collect_body_proof_goals(arena, d.body, goals, gid, 0)
-                let has_spec = d.is_proof || !pin_target.is_empty() || len(d.clauses) > 0 || has_param_where
-                    || has_body_proof || (d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.expr.is_some())
-                let status = if !pin_target.is_empty() {
-                    "pinned"
-                } else if has_spec {
-                    "verified-spec"
-                } else {
-                    "none"
-                }
-                var out = json.JsonValue.object()
-                out.put("inProof", json.JBool(has_spec))
-                out.put("theorem", json.JStr(d.name))
-                out.put("declKind", json.JStr(d.kind.name()))
-                out.put("pinTarget", json.JStr(pin_target))
-                out.put("clauses", clauses)
-                out.put("goals", goals)
-                out.put("status", json.JStr(status))
-                out
-            }
+        let ctx = syntax.CursorContextExtractor.extract(arena, doc.parsed.program, doc.text, off.raw())
+        if !ctx.found_decl {
+            var out = json.JsonValue.object()
+            out.put("inProof", json.JBool(false))
+            out.put("branch", json.JStr(""))
+            out.put("branchAssumptions", json.JsonValue.array())
+            out.put("hypotheses", json.JsonValue.array())
+            out.put("goals", json.JsonValue.array())
+            out.put("outstandingGoals", json.JsonValue.array())
+            out.put("hasSorry", json.JBool(false))
+            out.put("cursorLine", json.JInt(ctx.cursor_line))
+            out.put("cursorCol", json.JInt(ctx.cursor_col))
+            return out
         }
+        var goals = json.JsonValue.array()
+        var clauses = json.JsonValue.array()
+        var outstanding = json.JsonValue.array()
+        var hyps = json.JsonValue.array()
+        var bassumps = json.JsonValue.array()
+        var gid = 0
+        if !ctx.pin_target.is_empty() {
+            var g = json.JsonValue.object()
+            g.put("id", json.JInt(gid))
+            g.put("kind", json.JStr("verify.lean"))
+            g.put("target", json.JStr(ctx.pin_target))
+            g.put("status", json.JStr("pinned"))
+            goals.append(g)
+            gid = loader.sat_inc(gid)
+        }
+        var hi = 0
+        while hi < len(ctx.hypotheses) {
+            let h = ctx.hypotheses[hi]
+            var ho = json.JsonValue.object()
+            ho.put("name", json.JStr(h.name))
+            ho.put("kind", json.JStr(h.kind))
+            ho.put("prop", json.JStr(h.prop))
+            ho.put("predicate", json.JStr(h.prop))
+            ho.put("line", json.JInt(h.line))
+            hyps.append(ho)
+            hi = loader.sat_inc(hi)
+        }
+        var bi = 0
+        while bi < len(ctx.branch_steps) {
+            let bs = ctx.branch_steps[bi]
+            bassumps.append(json.JStr(bs.assumption))
+            bi = loader.sat_inc(bi)
+        }
+        var ci = 0
+        while ci < len(ctx.clauses_summary) {
+            let cdisp = ctx.clauses_summary[ci]
+            clauses.append(json.JStr(cdisp))
+            let ckind = if cdisp.starts_with("requires ") {
+                "requires"
+            } else if cdisp.starts_with("ensures ") {
+                "ensures"
+            } else if cdisp.starts_with("decreases ") {
+                "decreases"
+            } else if cdisp.starts_with("where ") {
+                "where"
+            } else if cdisp.contains(" where ") {
+                "param_where"
+            } else {
+                "contract"
+            }
+            if ckind != "ensures" {
+                var g = json.JsonValue.object()
+                g.put("id", json.JInt(gid))
+                g.put("kind", json.JStr(ckind))
+                g.put("target", json.JStr(cdisp))
+                g.put("status", json.JStr(if !ctx.pin_target.is_empty() { "pinned" } else { "verified-spec" }))
+                goals.append(g)
+                gid = loader.sat_inc(gid)
+            }
+            ci = loader.sat_inc(ci)
+        }
+        var ei = 0
+        while ei < len(ctx.ensures_targets) {
+            let etxt = ctx.ensures_targets[ei]
+            let stxt = if ei < len(ctx.specialized_targets) && !ctx.specialized_targets[ei].is_empty() {
+                ctx.specialized_targets[ei]
+            } else {
+                etxt
+            }
+            var g = json.JsonValue.object()
+            g.put("id", json.JInt(gid))
+            g.put("kind", json.JStr("ensures"))
+            g.put("target", json.JStr(etxt))
+            g.put("specializedTarget", json.JStr(stxt))
+            let unfinished = ctx.cursor_in_sorry_branch || ctx.decl_has_sorry
+            let st_lbl = if unfinished {
+                "unfinished"
+            } else if !ctx.pin_target.is_empty() {
+                "pinned"
+            } else {
+                "verified-spec"
+            }
+            g.put("status", json.JStr(st_lbl))
+            if unfinished {
+                g.put("reason", json.JStr("unfinished branch contains `sorry()` hole"))
+                outstanding.append(g)
+            }
+            goals.append(g)
+            gid = loader.sat_inc(gid)
+            ei = loader.sat_inc(ei)
+        }
+        var bpi = 0
+        while bpi < len(ctx.body_proof_goals) {
+            let bp = ctx.body_proof_goals[bpi]
+            var g = json.JsonValue.object()
+            g.put("id", json.JInt(gid))
+            g.put("kind", json.JStr(bp.kind))
+            g.put("target", json.JStr(bp.target))
+            let bp_st = if ctx.cursor_in_sorry_branch || ctx.decl_has_sorry { "unfinished" } else { "verified-spec" }
+            g.put("status", json.JStr(bp_st))
+            if bp_st == "unfinished" {
+                outstanding.append(g)
+            }
+            goals.append(g)
+            gid = loader.sat_inc(gid)
+            bpi = loader.sat_inc(bpi)
+        }
+        let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || len(ctx.clauses_summary) > 0
+            || len(ctx.ensures_targets) > 0 || len(ctx.body_proof_goals) > 0 || ctx.decl_has_sorry
+        let status = if ctx.cursor_in_sorry_branch || ctx.decl_has_sorry {
+            "unfinished"
+        } else if !ctx.pin_target.is_empty() {
+            "pinned"
+        } else if has_spec {
+            "verified-spec"
+        } else {
+            "none"
+        }
+        var out = json.JsonValue.object()
+        out.put("inProof", json.JBool(has_spec))
+        out.put("theorem", json.JStr(ctx.decl_name))
+        out.put("declKind", json.JStr(ctx.decl_kind))
+        out.put("pinTarget", json.JStr(ctx.pin_target))
+        out.put("branch", json.JStr(ctx.active_branch_label()))
+        out.put("branchAssumptions", bassumps)
+        out.put("hypotheses", hyps)
+        out.put("clauses", clauses)
+        out.put("goals", goals)
+        out.put("outstandingGoals", outstanding)
+        out.put("status", json.JStr(status))
+        out.put("hasSorry", json.JBool(ctx.cursor_in_sorry_branch || ctx.decl_has_sorry))
+        out.put("cursorLine", json.JInt(ctx.cursor_line))
+        out.put("cursorCol", json.JInt(ctx.cursor_col))
+        out
     }
 }

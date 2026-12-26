@@ -256,8 +256,9 @@ impl Parser {
         }
         if tok.is_kind(TokKind.LBrace) {
             let body = self.parse_block_stmts()?
+            let end_sp = self.prev_span()
             let nid = self.arena.alloc_node_id()
-            var node = ExprNode.make(nid, ExprKind.ExBlock, "{}", sp)
+            var node = ExprNode.make(nid, ExprKind.ExBlock, "{}", sp.merge(end_sp))
             node.stmts = body
             return Ok(self.arena.alloc_expr(node))
         }
@@ -435,13 +436,16 @@ impl Parser {
             discard self.expect(TokKind.Eq, "`=`")?
         }
         let prev_nsl = self.no_struct_lit
+        let prev_req_as = self.allow_top_requires_as
         self.no_struct_lit = true
+        self.allow_top_requires_as = false
         let cond_res = self.parse_expr()
         self.no_struct_lit = prev_nsl
+        self.allow_top_requires_as = prev_req_as
         let cond = cond_res?
         self.skip_newlines()
         let then_stmts = self.parse_block_stmts()?
-        Ok((kw.span, pat, cond, then_stmts))
+        Ok((kw.span.merge(self.prev_span()), pat, cond, then_stmts))
     }
 
     pure fn parse_if_expr(inout self) Result[ExprId, SyntaxError]
@@ -468,12 +472,13 @@ impl Parser {
         if !self.at(TokKind.KwIf) {
             let esp = self.peek().span
             let estmts = self.parse_block_stmts()?
+            let e_end = self.prev_span()
             let enid = self.arena.alloc_node_id()
-            var enode = ExprNode.make(enid, ExprKind.ExBlock, "else", esp)
+            var enode = ExprNode.make(enid, ExprKind.ExBlock, "else", esp.merge(e_end))
             enode.stmts = estmts
             let else_id = self.arena.alloc_expr(enode)
             let nid = self.arena.alloc_node_id()
-            var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0)
+            var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0.merge(e_end))
             node.pat = pat0
             node.cond = cond0
             node.stmts = then0
@@ -518,8 +523,9 @@ impl Parser {
             if !self.at(TokKind.KwIf) {
                 let esp = self.peek().span
                 let estmts = self.parse_block_stmts()?
+                let e_end = self.prev_span()
                 let enid = self.arena.alloc_node_id()
-                var enode = ExprNode.make(enid, ExprKind.ExBlock, "else", esp)
+                var enode = ExprNode.make(enid, ExprKind.ExBlock, "else", esp.merge(e_end))
                 enode.stmts = estmts
                 final_else = self.arena.alloc_expr(enode)
                 break
@@ -547,15 +553,22 @@ impl Parser {
     {
         let kw = self.bump()
         let prev_nsl = self.no_struct_lit
+        let prev_req_as = self.allow_top_requires_as
         self.no_struct_lit = true
+        self.allow_top_requires_as = false
         let scrut_res = self.parse_expr()
         self.no_struct_lit = prev_nsl
         let scrut = match scrut_res {
             Ok(e) => e
-            Err(e) => { return Err(e) }
+            Err(e) => {
+                self.allow_top_requires_as = prev_req_as
+                return Err(e)
+            }
         }
         self.skip_newlines()
-        self.parse_match_arms_after_lbrace(scrut, kw.span)
+        let mres = self.parse_match_arms_after_lbrace(scrut, kw.span)
+        self.allow_top_requires_as = prev_req_as
+        mres
     }
 
     pub pure fn parse_match_arms_after_lbrace(inout self, scrut ExprId, start_sp Span) Result[ExprId, SyntaxError]
@@ -675,7 +688,7 @@ impl Parser {
                     pat = pat
                     guard = guard_expr
                     body = body_expr
-                    span = arm_sp
+                    span = arm_sp.merge(self.prev_span())
             })
             discard self.eat(TokKind.Comma)
             self.skip_newlines()
@@ -1189,7 +1202,11 @@ impl Parser {
         } else if self.eat(TokKind.FatArrow) {
             // D-85 v0.8.0 cleanup: remove transitional `=> expr` quantifier body alias after comptime test migration
             self.skip_newlines()
-            match self.parse_expr() {
+            let prev_req_as = self.allow_top_requires_as
+            self.allow_top_requires_as = false
+            let qres = self.parse_expr()
+            self.allow_top_requires_as = prev_req_as
+            match qres {
                 Ok(e) => { body = e }
                 Err(e) => { return Err(e) }
             }

@@ -33,7 +33,9 @@ pub record CachedFnProofSeed {
 
 impl CachedFnProofSeed {
     pure fn tier_from_tag(tag Int) ProofTier {
-        if tag == ProofTier.TierKernelFarkas.tag().as(Int) {
+        if tag == ProofTier.TierDepKernel.tag().as(Int) {
+            ProofTier.TierDepKernel
+        } else if tag == ProofTier.TierKernelFarkas.tag().as(Int) {
             ProofTier.TierKernelFarkas
         } else if tag == ProofTier.TierKernelBvBounds.tag().as(Int) {
             ProofTier.TierKernelBvBounds
@@ -200,8 +202,9 @@ impl L0Verifier {
         self.verify_fn_decl(arena, d, types_idx)
         self.active_self_ty = ""
 
-        // Fail-closed: NEVER cache functions with diagnostics, refuted clauses, or unsupported clauses!
-        if len(self.diagnostics) > d_start || self.clauses_refuted > r_start || self.clauses_unsupported > u_start {
+        // Fail-closed: NEVER cache functions containing `sorry()` OR with diagnostics/refuted/unsupported clauses!
+        if SorryTaintAnalyzer.decl_has_direct_sorry(arena, d)
+            || len(self.diagnostics) > d_start || self.clauses_refuted > r_start || self.clauses_unsupported > u_start {
             return None
         }
         let fn_l0 = if self.l0_proofs >= l0_start { self.l0_proofs - l0_start } else { 0 }
