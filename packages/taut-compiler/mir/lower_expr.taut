@@ -487,6 +487,7 @@ impl AstLowerer {
         let lv = self.lower_expr(e.lhs, mir_inc(depth))?
         let rv = self.lower_expr(e.rhs, mir_inc(depth))?
         match self.try_lower_alg_binary(eid, e.bin_op, lv, rv)? { Some(v) => { return Ok(v) }, None => {} }
+        match self.try_lower_simd_binary(e.bin_op, lv, rv)? { Some(v) => { return Ok(v) }, None => {} }
         let is_text_cmp = self.val_type(lv).kind.tag() == MirTypeKind.MtText.tag()
             || self.val_type(rv).kind.tag() == MirTypeKind.MtText.tag()
         if is_text_cmp
@@ -1035,6 +1036,7 @@ impl AstLowerer {
                     return Ok(self.emit_const_unit())
                 }
             }
+            match self.try_lower_simd_or_hw_call(eid, cname, e.args, depth)? { Some(v) => { return Ok(v) }, None => {} }
             // Check payload enum constructor: `Some(x)`, `Ok(x)`, `Err(e)`
             let (ei, vi) = self.find_enum_variant("", cname)
             if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
@@ -1129,6 +1131,11 @@ impl AstLowerer {
             if lidx >= 0 && lidx < len(self.arena.exprs) {
                 let ln = self.arena.exprs[lidx]
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.find_local(ln.text) < 0 {
+                    if ln.text.match("Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16" | "V128") {
+                        let sv_args = self.lower_expr_list(e.args, depth)?
+                        let sv = self.try_lower_simd_static(eid, ln.text, e.text, sv_args)?
+                        if sv.is_some() { return Ok(sv) }
+                    }
                     let static_name = self.find_method_func(ln.text, e.text, 0)?
                     if !static_name.is_empty() {
                         let sargs = self.lower_bound_call_args_for_func(
@@ -1240,7 +1247,7 @@ impl AstLowerer {
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
             && (e.text == "push" || e.text == "pop"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
-            && e.text.match("push" | "set" | "set_byte" | "append" | "push_text"))
+            && e.text.match("push" | "set" | "set_byte" | "append" | "push_text" | "store_v128" | "store_u8x16"))
         if is_cow_container_place {
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let u_recv = self.ensure_place_unique(e.lhs, mir_inc(depth))?
@@ -1248,6 +1255,14 @@ impl AstLowerer {
             if bv.is_some() {
                 return Ok(bv)
             }
+        }
+        if (place_ty.is_v128() && e.text != "set_lane")
+            || ((place_ty.kind.tag() == MirTypeKind.MtBytes.tag() || place_ty.kind.tag() == MirTypeKind.MtText.tag())
+            && e.text.match("cmpeq_mask16" | "cmplt_mask16" | "cmpgt_mask16")) {
+            let s_recv = self.lower_expr(e.lhs, mir_inc(depth))?
+            let s_args = self.lower_expr_list(e.args, depth)?
+            let sv = self.try_lower_simd_method(eid, s_recv, e.text, s_args, MirCowGuard.CgNone)?
+            if sv.is_some() { return Ok(sv) }
         }
         if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
             let resolved_p = self.resolve_place_or_map_method(place_ty, e.text)?

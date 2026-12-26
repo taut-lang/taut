@@ -227,17 +227,22 @@ impl MirModule {
             if actual.kind.tag() == MirTypeKind.MtFloat.tag() {
                 return actual.name == expected.name
             }
+            if actual.kind.tag() == MirTypeKind.MtPtr.tag() && (actual.is_v128() || expected.is_v128()) {
+                return actual.is_v128() && expected.is_v128()
+                    && (actual.name == expected.name || actual.name == "V128" || expected.name == "V128")
+            }
             if actual.kind.tag() == MirTypeKind.MtRecord.tag()
                 && !actual.name.is_empty() && !expected.name.is_empty() {
                 return actual.name == expected.name
             }
             return true
         }
-        if (actual.kind.tag() == MirTypeKind.MtText.tag() && expected.kind.tag() == MirTypeKind.MtPtr.tag())
-            || (actual.kind.tag() == MirTypeKind.MtPtr.tag() && expected.kind.tag() == MirTypeKind.MtText.tag()) {
+        if !actual.is_v128() && !expected.is_v128()
+            && ((actual.kind.tag() == MirTypeKind.MtText.tag() && expected.kind.tag() == MirTypeKind.MtPtr.tag())
+            || (actual.kind.tag() == MirTypeKind.MtPtr.tag() && expected.kind.tag() == MirTypeKind.MtText.tag())) {
             return true
         }
-        expected.kind.tag() == MirTypeKind.MtPtr.tag()
+        expected.kind.tag() == MirTypeKind.MtPtr.tag() && !expected.is_v128()
             && actual.kind.tag() == MirTypeKind.MtRecord.tag()
             && actual.name.starts_with("__CoroFrame_")
     }
@@ -557,6 +562,9 @@ impl MirModule {
                     discard MirModule.validate_float_inst_types(f.name, ins, a0_ty, a1_ty)?
                     discard MirModule.validate_inst_cow_guard(f, bi, ins, a0_ty, a0_op, def_block, idom, reachable)?
                     discard d84_validate_inst(self, f.name, ins)?
+                    if ins.op.tag() == MirOpKind.OpIntrin.tag() {
+                        discard MirModule.validate_inst_intrin(f.name, ins, def_tys, def_ops)?
+                    }
                     cursor2 = mir_inc(cursor2)
                     ii = mir_inc(ii)
                 }
@@ -773,7 +781,7 @@ impl MirModule {
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
                 | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew => Ok(true)
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => Ok(true)
         }
     }
 
@@ -820,7 +828,7 @@ impl MirModule {
                 }
             }
             MirCowGuard.CgUnique => {
-                let allow_unique = a0_ty.kind.tag() == MirTypeKind.MtPtr.tag()
+                let allow_unique = (a0_ty.kind.tag() == MirTypeKind.MtPtr.tag() && !a0_ty.is_v128())
                     || a0_ty.name == "TextBuilder"
                     || ins.op.tag() == MirOpKind.OpTbPushStr.tag()
                 if allow_unique {
@@ -917,6 +925,12 @@ impl MirModule {
                     } else if ins.op.tag() == MirOpKind.OpCall.tag() {
                         b.push(" @")
                         b.push(ins.imm_str)
+                    } else if ins.op.tag() == MirOpKind.OpIntrin.tag() {
+                        b.push(" ")
+                        match MirIntrinKind.from_code(ins.imm_int) {
+                            Some(ik) => { b.push(ik.name()) }
+                            None => { b.push_int(ins.imm_int) }
+                        }
                     } else if ins.op.uses_local_slot() {
                         b.push(" local#")
                         b.push_int(ins.local_id.raw())
@@ -1067,6 +1081,10 @@ impl MirModule {
                 )
             }
             if f.is_extern {
+                if mir_is_hw_intrin_extern(f.name) {
+                    fi = mir_inc(fi)
+                    continue
+                }
                 if mir_is_freestanding_intrinsic(f.name) {
                     let bname = mir_intrinsic_blob_name(f.name)
                     if !bname.is_empty() {
@@ -1223,6 +1241,17 @@ impl MirModule {
                         )
                     }
                     discard mir_check_freestanding_target_ty(ins.ty, target_triple, allow_f64, allow_f32, f.name)?
+                    if ins.op.tag() == MirOpKind.OpIntrin.tag() {
+                        let Some(ik) = MirIntrinKind.from_code(ins.imm_int) else {
+                            return Err("freestanding --no-runtime unknown OpIntrin id in `" ++ f.name ++ "`")
+                        }
+                        if !ik.is_freestanding_zero_heap() {
+                            return Err("freestanding --no-runtime forbids heap OpIntrin `" ++ ik.name() ++ "` in `" ++ f.name ++ "`")
+                        }
+                        if kbc_target_ptr_bytes(target_triple) == 4 && ik.requires_simd_or_crypto_hw() {
+                            return Err("freestanding 32-bit target `" ++ target_triple ++ "` forbids SIMD/crypto OpIntrin `" ++ ik.name() ++ "` in `" ++ f.name ++ "`")
+                        }
+                    }
                     if ins.op.tag() == MirOpKind.OpConstStr.tag() {
                         if ins.imm_int < 0 {
                             if ins.imm_str.is_empty() || self.find_data_blob(ins.imm_str).is_none() {

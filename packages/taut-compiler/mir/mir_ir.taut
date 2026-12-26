@@ -417,7 +417,7 @@ impl MirIntMeta {
                 | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
                 | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
                 | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew => MirIntMeta.none()
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => MirIntMeta.none()
         }
     }
 
@@ -577,6 +577,7 @@ pub enum MirOpKind {
     OpDynPack = 79
     OpVtableLoad = 80
     OpClosureNew = 81
+    OpIntrin = 82
 }
 
 /// Explicit, non-droppable MVS Copy-on-Write write guard carried on every mutating MIR op.
@@ -625,7 +626,7 @@ impl MirOpKind {
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
                 | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew => false
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
         }
     }
 
@@ -651,7 +652,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
                 | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
                 | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
-                | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew => false
+                | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
+                | MirOpKind.OpIntrin => false
         }
     }
 
@@ -678,7 +680,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
-                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad => false
+                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad
+                | MirOpKind.OpIntrin => false
         }
     }
 
@@ -704,7 +707,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
-                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad => false
+                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad
+                | MirOpKind.OpIntrin => false
         }
     }
 
@@ -730,7 +734,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
                 | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
-                | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew => false
+                | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
+                | MirOpKind.OpIntrin => false
         }
     }
 
@@ -757,7 +762,7 @@ impl MirOpKind {
                 | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
                 | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
                 | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew => false
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
         }
     }
 }

@@ -295,7 +295,7 @@ impl MirModule {
                             ci = mir_inc(ci)
                         }
                     }
-                    MirOpKind.OpListNew | MirOpKind.OpListSet => {
+                    MirOpKind.OpListNew | MirOpKind.OpListSet | MirOpKind.OpIntrin => {
                         mir_mark_val_flag(escaped, ins.a0)
                         mir_mark_val_flag(escaped, ins.a1)
                         mir_mark_val_list_flags(escaped, ins.args)

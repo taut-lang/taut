@@ -1210,4 +1210,48 @@ impl AstLowerer {
         discard d
         Ok(true)
     }
+
+    /// Lowers first-class vector arithmetic & bitwise operators (`+`, `-`, `*`, `/`, `&`, `|`, `^`) on `V128` types.
+    pure fn try_lower_simd_binary(
+        inout self,
+        op syntax.BinOpKind,
+        lv MirValId,
+        rv MirValId
+    ) Result[Option[MirValId], Text] {
+        let lt = self.val_type(lv)
+        if !lt.is_v128() {
+            return Ok(None)
+        }
+        let kind_opt = match op {
+            syntax.BinOpKind.BinAdd => if lt.name == "Float32x4" { Some(MirIntrinKind.MiSimdF32x4Add) }
+            else if lt.name == "Float64x2" { Some(MirIntrinKind.MiSimdF64x2Add) }
+            else if lt.name == "Int32x4" { Some(MirIntrinKind.MiSimdI32x4Add) }
+            else if lt.name == "Int64x2" { Some(MirIntrinKind.MiSimdI64x2Add) }
+            else { None }
+            syntax.BinOpKind.BinSub => if lt.name == "Float32x4" { Some(MirIntrinKind.MiSimdF32x4Sub) }
+            else if lt.name == "Float64x2" { Some(MirIntrinKind.MiSimdF64x2Sub) }
+            else if lt.name == "Int32x4" { Some(MirIntrinKind.MiSimdI32x4Sub) }
+            else if lt.name == "Int64x2" { Some(MirIntrinKind.MiSimdI64x2Sub) }
+            else { None }
+            syntax.BinOpKind.BinMul => if lt.name == "Float32x4" { Some(MirIntrinKind.MiSimdF32x4Mul) }
+            else if lt.name == "Float64x2" { Some(MirIntrinKind.MiSimdF64x2Mul) }
+            else if lt.name == "Int32x4" { Some(MirIntrinKind.MiSimdI32x4Mul) }
+            else if lt.name == "Int64x2" { Some(MirIntrinKind.MiSimdI64x2Mul) }
+            else { None }
+            syntax.BinOpKind.BinDiv => if lt.name == "Float32x4" { Some(MirIntrinKind.MiSimdF32x4Div) }
+            else if lt.name == "Float64x2" { Some(MirIntrinKind.MiSimdF64x2Div) }
+            else { None }
+            syntax.BinOpKind.BinBitAnd => Some(MirIntrinKind.MiV128And)
+            syntax.BinOpKind.BinBitOr => Some(MirIntrinKind.MiV128Or)
+            syntax.BinOpKind.BinBitXor => Some(MirIntrinKind.MiV128Xor)
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+                | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul => None
+        }
+        match kind_opt {
+            Some(k) => Ok(Some(self.emit_mir_intrin(k, lt, [lv, rv], false, MirCowGuard.CgNone)))
+            None => Err("unsupported binary operator on SIMD vector type `" ++ lt.name ++ "`")
+        }
+    }
 }

@@ -483,6 +483,12 @@ impl AstLowerer {
         if tname == "Text" || tname == "CStr" {
             return MirType.text_ty()
         }
+        if tname == "V128" { return MirType.v128() }
+        if tname == "Float32x4" { return MirType.f32x4() }
+        if tname == "Float64x2" { return MirType.f64x2() }
+        if tname == "Int32x4" { return MirType.i32x4() }
+        if tname == "Int64x2" { return MirType.i64x2() }
+        if tname == "UInt8x16" { return MirType.u8x16() }
         let alg_info = mir_parse_alg_type_name(tname, self.ptr_bits)
         if alg_info.is_some() { return alg_info.erased_ty }
         match self.try_resolve_ptr_or_span_name(tname) { Some(pt) => { return pt }, None => {} }

@@ -240,7 +240,7 @@ pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes,
     while fi < user_nf {
         let mf = m.funcs[fi]
         fn_sret_slots.push(m.fn_pod_sret_slots(mf, opts.target_c_main))
-        if mf.is_extern && mir_is_freestanding_intrinsic(mf.name) {
+        if mf.is_extern && (mir_is_freestanding_intrinsic(mf.name) || mir_is_hw_intrin_extern(mf.name)) {
             fn_to_kbc.push(-1)
         } else {
             fn_to_kbc.push(len(emitted_fn_sections))
@@ -433,8 +433,8 @@ pure fn emit_freestanding_func(
             loc_slots.push(pslot)
             loc_pod_bufs.push(-1)
         } else {
-            let slot_sz = if is_32 && lty.fits_32bit_word() { 4 } else { 8 }
-            let slot_al = if is_32 && kbc_type_of_mir(lty) != K_TY_I64 { 4 } else { 8 }
+            let slot_sz = if lty.is_v128() { 16 } else if is_32 && lty.fits_32bit_word() { 4 } else { 8 }
+            let slot_al = if lty.is_v128() { 16 } else if is_32 && kbc_type_of_mir(lty) != K_TY_I64 { 4 } else { 8 }
             let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, slot_sz, slot_al, MK_RAW)
             loc_slots.push(slot)
             if pslots > 0 {
@@ -533,6 +533,7 @@ pure fn emit_freestanding_func(
         bi = mir_inc(bi)
     }
 
+    let (const_has, const_vals) = mir_collect_const_ints(mf)
     var site_idx = 0
     bi = 0
     while bi < len(mf.blocks) {
@@ -584,6 +585,8 @@ pure fn emit_freestanding_func(
                     sv_eslots,
                     fn_sret_slots,
                     fn_to_kbc,
+                    const_has,
+                    const_vals,
                     rt
                 )?
                 if ins.dst.is_some() {
@@ -717,6 +720,8 @@ pure fn emit_freestanding_inst(
     site_eslots Int,
     fn_sret_slots List[Int],
     fn_to_kbc List[Int],
+    const_has List[Bool],
+    const_vals List[Int],
     rt KbcRtSyms
 ) Result[Int, Text] {
     let a0 = kbc_map_v(m2k, ins.a0.raw())
@@ -801,6 +806,8 @@ pure fn emit_freestanding_inst(
                 let dst64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot, 0, MK_A0_VID)
                 let dst_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, dst64, 0, MK_A0_VID)
                 fb.emit_copy_pod_words(dst_p, src_p, pslots, is_enum, KBC_OBJ_NF_MASK)
+            } else if ins.ty.is_v128() || a0_ty == K_TY_V128 {
+                discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, a0])
             } else {
                 let v64 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
                 discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, v64, MK_A0_A1_VID)
@@ -906,6 +913,7 @@ pure fn emit_freestanding_inst(
             | MirOpKind.OpFloatParse | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
             Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.op.name())
         }
+        MirOpKind.OpIntrin => kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, rt)
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstUnit
             | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
             | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
@@ -946,7 +954,7 @@ pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
             | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
             | MirOpKind.OpTextByteAt | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
             | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
-            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew => ""
+            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => ""
     }
 }
 
@@ -974,9 +982,18 @@ pure fn mir_check_freestanding_target_ty(
             }
             Ok(true)
         }
+        MirTypeKind.MtPtr => {
+            if ty.is_v128() && kbc_target_ptr_bytes(target_triple) == 4 {
+                return Err(
+                    "freestanding 32-bit target `" ++ target_triple
+                    ++ "` forbids unsupported v128 SIMD type in `" ++ fn_name ++ "`"
+                )
+            }
+            Ok(true)
+        }
         MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
             | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-            | MirTypeKind.MtBool | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+            | MirTypeKind.MtBool | MirTypeKind.MtRecord | MirTypeKind.MtEnum
             | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes
             | MirTypeKind.MtDyn | MirTypeKind.MtClosure => Ok(true)
     }

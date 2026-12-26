@@ -1237,4 +1237,193 @@ impl AstLowerer {
         }
         Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
     }
+
+    pure fn try_lower_simd_hw_tail_call(
+        inout self,
+        cname Text,
+        arg_eids List[syntax.ExprId],
+        av List[MirValId],
+        bce Bool
+    ) Result[Option[MirValId], Text] {
+        let na = len(av)
+        if cname == "simd_i64x2_new" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2New, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i64x2_splat" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Splat, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i64x2_lane" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Lane, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("simd_i64x2_add" | "simd_i64x2_sub" | "simd_i64x2_mul") {
+            let k = if cname == "simd_i64x2_add" { MirIntrinKind.MiSimdI64x2Add } else if cname == "simd_i64x2_sub" { MirIntrinKind.MiSimdI64x2Sub } else { MirIntrinKind.MiSimdI64x2Mul }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i64x2_reduce_sum" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2ReduceSum, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_splat" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Splat, MirType.u8x16(), av, false, MirCowGuard.CgNone)))
+        }
+        if (cname == "simd_u8x16_load_bytes" || cname == "__mir_v128_load_bytes") && na == 2 {
+            let rty = if cname == "__mir_v128_load_bytes" { MirType.v128() } else { MirType.u8x16() }
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, rty, av, bce, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_lane" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Lane, MirType.uint8(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_set_lane" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16SetLane, MirType.u8x16(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_binop" && na == 3 {
+            let Some(op_c) = self.mir_const_int_expr(arg_eids[2]) else {
+                return Err("simd_u8x16_binop requires compile-time constant op tag")
+            }
+            if op_c == 2 {
+                return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128Xor, MirType.u8x16(), [av[0], av[1]], false, MirCowGuard.CgNone)))
+            }
+            return Err("unsupported simd_u8x16_binop tag")
+        }
+        if cname == "simd_u8x16_cmpeq_mask" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpeqMask, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_cmplt_mask" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpltMask, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_reduce_sum" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16ReduceSum, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_load" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128LoadPtr, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_store" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128StorePtr, MirType.unit(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("__mir_v128_and" | "__mir_v128_or" | "__mir_v128_xor") {
+            let k = if cname == "__mir_v128_and" { MirIntrinKind.MiV128And } else if cname == "__mir_v128_or" { MirIntrinKind.MiV128Or } else { MirIntrinKind.MiV128Xor }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_from_u64x2" && na == 2 {
+            let a0 = self.coerce_intrin_i64(av[0])
+            let a1 = self.coerce_intrin_i64(av[1])
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128FromU64x2, MirType.v128(), [a0, a1], false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_lane_u64" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128LaneU64, MirType.uint64(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last") {
+            let k = if cname == "__mir_aes_enc" { MirIntrinKind.MiAesEnc }
+            else if cname == "__mir_aes_enc_last" { MirIntrinKind.MiAesEncLast }
+            else if cname == "__mir_aes_dec" { MirIntrinKind.MiAesDec }
+            else { MirIntrinKind.MiAesDecLast }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_aes_imc" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiAesImc, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if (cname == "__mir_clmul_lo" || cname == "__mir_clmul_hi") && na == 2 {
+            let a0 = self.coerce_intrin_i64(av[0])
+            let a1 = self.coerce_intrin_i64(av[1])
+            let rty = if self.val_type(av[0]).kind.tag() == MirTypeKind.MtUInt64.tag() { MirType.uint64() } else { MirType.int64() }
+            let k = if cname == "__mir_clmul_lo" { MirIntrinKind.MiClmulLo } else { MirIntrinKind.MiClmulHi }
+            return Ok(Some(self.emit_mir_intrin(k, rty, [a0, a1], false, MirCowGuard.CgNone)))
+        }
+        if na == 1 && cname.match("clz" | "__mir_clz" | "ctz" | "__mir_ctz" | "popcnt" | "__mir_popcnt") {
+            let k = if cname.ends_with("clz") { MirIntrinKind.MiBitClz } else if cname.ends_with("ctz") { MirIntrinKind.MiBitCtz } else { MirIntrinKind.MiBitPopcnt }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 1 && cname.match("__mir_bitrev64" | "bswap" | "__mir_bswap") {
+            let k = if cname == "__mir_bitrev64" { MirIntrinKind.MiBitRev } else { MirIntrinKind.MiBitBswap }
+            let rty = if self.val_type(av[0]).kind.is_int() { self.val_type(av[0]) } else { MirType.int64() }
+            return Ok(Some(self.emit_mir_intrin(k, rty, av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("rotl" | "__mir_rotl" | "rotr" | "__mir_rotr") {
+            let k = if cname.ends_with("rotl") { MirIntrinKind.MiBitRotl } else { MirIntrinKind.MiBitRotr }
+            let rty = if self.val_type(av[0]).kind.is_int() { self.val_type(av[0]) } else { MirType.int64() }
+            return Ok(Some(self.emit_mir_intrin(k, rty, av, false, MirCowGuard.CgNone)))
+        }
+        Ok(None)
+    }
+
+    pure fn try_lower_simd_static(
+        inout self,
+        eid syntax.ExprId,
+        type_name Text,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) Result[MirValId, Text] {
+        let na = len(arg_vals)
+        let bce = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+        if type_name == "Float32x4" {
+            if method_name == "new" && na == 4 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float32())
+                let a1 = self.coerce_mir_float(arg_vals[1], MirType.float32())
+                let a2 = self.coerce_mir_float(arg_vals[2], MirType.float32())
+                let a3 = self.coerce_mir_float(arg_vals[3], MirType.float32())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4New, MirType.f32x4(), [a0, a1, a2, a3], false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float32())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Splat, MirType.f32x4(), [a0], false, MirCowGuard.CgNone))
+            }
+            if method_name == "load" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Load, MirType.f32x4(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "Float64x2" {
+            if method_name == "new" && na == 2 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float64())
+                let a1 = self.coerce_mir_float(arg_vals[1], MirType.float64())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2New, MirType.f64x2(), [a0, a1], false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float64())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Splat, MirType.f64x2(), [a0], false, MirCowGuard.CgNone))
+            }
+            if method_name == "load" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Load, MirType.f64x2(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "Int32x4" {
+            if method_name == "new" && na == 4 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4New, MirType.i32x4(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4Splat, MirType.i32x4(), arg_vals, false, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "Int64x2" {
+            if method_name == "new" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2New, MirType.i64x2(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Splat, MirType.i64x2(), arg_vals, false, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "UInt8x16" {
+            if method_name == "splat" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Splat, MirType.u8x16(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if (method_name == "load_bytes" || method_name == "load_text") && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, MirType.u8x16(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "V128" {
+            if method_name == "load" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128LoadPtr, MirType.v128(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if method_name == "store" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128StorePtr, MirType.unit(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if (method_name == "load_bytes" || method_name == "load_text") && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, MirType.v128(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+            if method_name == "from_u64x2" && na == 2 {
+                let a0 = self.coerce_intrin_i64(arg_vals[0])
+                let a1 = self.coerce_intrin_i64(arg_vals[1])
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128FromU64x2, MirType.v128(), [a0, a1], false, MirCowGuard.CgNone))
+            }
+        }
+        Ok(MirValId.none())
+    }
 }

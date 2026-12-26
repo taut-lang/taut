@@ -957,7 +957,7 @@ pure fn kbc_emit_d84_inst(
             | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
             | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
             | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
-            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => {
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpIntrin => {
             Err("KBC emit fail-closed: unexpected opcode dispatched to kbc_emit_d84_inst")
         }
     }

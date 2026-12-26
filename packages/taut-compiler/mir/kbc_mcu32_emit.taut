@@ -913,6 +913,16 @@ impl KbcFnBuf {
                 let cv = self.emit_call(kbc_cidx, call_rty, cargs)
                 Ok((cv, if call_rty == K_TY_VOID { K_TY_I32 } else { call_rty }))
             }
+            MirOpKind.OpIntrin => {
+                let Some(ik) = MirIntrinKind.from_code(ins.imm_int) else {
+                    return Err("KBC32 emit fail-closed: unknown OpIntrin id")
+                }
+                if ik.requires_simd_or_crypto_hw() || !ik.is_freestanding_zero_heap() {
+                    return Err("KBC32 emit fail-closed: unsupported OpIntrin `" ++ ik.name() ++ "` on 32-bit MCU")
+                }
+                let kv = kbc_emit_mir_intrin(self, ins, m2k, m2k_ty, m2k_mty, [], [], rt)?
+                Ok((kv, def_kty))
+            }
             MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits => {
                 Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
             }

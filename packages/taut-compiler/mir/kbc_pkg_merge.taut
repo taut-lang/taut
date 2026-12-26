@@ -7,6 +7,7 @@
 //   - Remaps `K_OP_CALL` (50) fn indices and `K_OP_SYM_ADDR` (45) blob indices fail-closed
 //   - Rejects duplicate user symbol definitions, truncated buffers, Wave7 conflicts, or u16 overflow.
 
+import std.ffi
 import std.text
 
 record ParsedKbcFn {
@@ -543,4 +544,756 @@ impl KbcPkgMerger {
         }
         Err("KBC merge fail-closed: truncated merged KBC output")
     }
+}
+
+// ============================================================================
+// Native Kova KBC SIMD (`K_OP_V128_*`), Hardware AES-CE/AES-NI, CLMUL/PMULL,
+// & Bit-Manipulation Intrinsic Lowering (`K_OP_INTRIN = 96`, `K_TY_V128 = 16`).
+// Zero closed-enum `_ =>` wildcards (`H22`), strict fail-closed validation.
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum KbcSimdOp {
+    OpSelect = 31
+    OpV128SplatI32 = 80
+    OpV128AddI32 = 81
+    OpV128MulI32 = 82
+    OpV128AddF32 = 83
+    OpV128ExtractI32 = 84
+}
+
+@ffi.repr(UInt8)
+pub enum KbcIntrinId {
+    Clz = 10
+    Ctz = 11
+    Popcnt = 12
+    Bitrev = 13
+    Bswap = 14
+    Rotl = 15
+    Rotr = 16
+    Fma = 30
+    Fmin = 38
+    Fmax = 39
+    AesEnc = 53
+    AesEncLast = 54
+    AesDec = 55
+    AesDecLast = 56
+    AesImc = 57
+    ClmulLo = 58
+    ClmulHi = 59
+    V128Load = 63
+    V128Store = 64
+    V128SubI32 = 65
+    V128And = 66
+    V128Or = 67
+    V128Xor = 68
+    V128AddI64 = 69
+    V128AddF64 = 70
+    V128MulF32 = 71
+    V128MulF64 = 72
+    V128FmaF32 = 73
+    V128CmpeqMask16 = 76
+    V128SplatF64 = 77
+    V128SubF64 = 78
+    V128ReduceAddI32 = 85
+    V128ReduceAddF64 = 86
+    V128SminI32 = 89
+    V128SmaxI32 = 90
+    V128Bitselect = 93
+    V128ReduceAddI64 = 97
+    V128SplatI8 = 98
+    V128SplatI64 = 99
+    V128FmaF64 = 100
+    V128UsumU8I64 = 103
+    V128ExtractF64Lo = 104
+    V128ExtractF64Hi = 105
+}
+
+/// Returns `true` for compiler-intercepted hardware SIMD/AES/CLMUL/bitop extern declarations
+/// (lowered directly to `MirOpKind.OpIntrin` so they never link against external symbols).
+pure fn mir_is_hw_intrin_extern(name Text) Bool {
+    name.match(
+        "__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last" | "__mir_aes_imc"
+        | "__mir_clmul_lo" | "__mir_clmul_hi" | "__mir_v128_load" | "__mir_v128_store"
+        | "__mir_v128_load_bytes" | "__mir_v128_store_bytes" | "__mir_v128_and" | "__mir_v128_or"
+        | "__mir_v128_xor" | "__mir_v128_from_u64x2" | "__mir_v128_lane_u64" | "__mir_clz" | "__mir_ctz"
+        | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
+    )
+}
+
+/// Scans `mf` for compile-time constant integer SSA values (through `OpCopy`) so `KbcEmitter`
+/// can lower constant-lane vector extraction & constant-byte `cmpeq_mask16` with 0 stack spills.
+pure fn mir_collect_const_ints(mf MirFunc) (List[Bool], List[Int]) {
+    let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+    var has_c = List.filled(cap, false)
+    var val_c = List.filled(cap, 0)
+    var bi = 0
+    while bi < len(mf.blocks) {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < len(blk.insts) {
+            let ins = blk.insts[ii]
+            if ins.dst.is_some() {
+                let dr = ins.dst.raw()
+                if dr >= 0 && dr < cap {
+                    if ins.op.tag() == MirOpKind.OpConstInt.tag() {
+                        has_c[dr] = true
+                        val_c[dr] = ins.imm_int
+                    } else if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some() {
+                        let sr = ins.a0.raw()
+                        if sr >= 0 && sr < cap && has_c[sr] {
+                            has_c[dr] = true
+                            val_c[dr] = val_c[sr]
+                        }
+                    }
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    (has_c, val_c)
+}
+
+impl KbcFnBuf {
+    /// Emits a Kova `OP_INTRIN` (`96`) with typed `KbcIntrinId` and uniform `MK_POOL` argument slice.
+    pure fn emit_intrin(inout self, intrin_id KbcIntrinId, rty Int, args List[Int]) Int {
+        let st = self.push_pool(args)
+        self.emit(K_OP_INTRIN, K_FLAG_NONE, rty, intrin_id.tag().as(Int), st, len(args), MK_POOL)
+    }
+
+    /// Emits a typed `KbcSimdOp` instruction (`OP_V128_*`).
+    pure fn emit_simd_op(inout self, op KbcSimdOp, ty Int, extra Int, a0 Int, a1 Int, mk Int) Int {
+        self.emit(op.tag().as(Int), K_FLAG_NONE, ty, extra, a0, a1, mk)
+    }
+
+    /// Emits a branchless Kova `OP_SELECT` (`31`) selecting `tv` when `cond_i1 != 0` else `fv`.
+    pure fn emit_select(inout self, rty Int, cond_i1 Int, tv Int, fv Int) Int {
+        let st = self.push_pool([cond_i1, tv, fv])
+        self.emit(KbcSimdOp.OpSelect.tag().as(Int), K_FLAG_NONE, rty, 0, st, 3, MK_POOL)
+    }
+
+    /// Overflow-proof `[off, off + span)` bounds check (`cur_len < span || off u> cur_len - span`).
+    pure fn emit_range_bounds_check(inout self, cur_len Int, off64 Int, span Int) {
+        let cspan = self.const_int(K_TY_I64, span)
+        let too_short = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, cur_len, cspan, MK_A0_A1_VID)
+        let lim = self.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, cur_len, cspan, MK_A0_A1_VID)
+        let oob = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGT, off64, lim, MK_A0_A1_VID)
+        let bad = self.emit(K_OP_OR, K_FLAG_NONE, K_TY_I1, 0, too_short, oob, MK_A0_A1_VID)
+        kbc_emit_trap_if(self, bad)
+    }
+
+    /// Computes checked byte pointer `&buf[off]` for a 16-byte SIMD read/write on `Bytes` or `Text`.
+    /// Traps fail-closed on OOB unless `proved_safe` was verified statically (`MpfBounds`).
+    pure fn emit_buf_ptr_checked_16(
+        inout self,
+        buf_v Int,
+        buf_ty Int,
+        buf_mty MirType,
+        off64 Int,
+        proved_safe Bool,
+        rt KbcRtSyms
+    ) Result[Int, Text] {
+        let bp = KbcEmitter.coerce_val_mir(self, buf_v, buf_ty, buf_mty, K_TY_PTR)
+        if buf_mty.kind.tag() == MirTypeKind.MtText.tag() {
+            if !proved_safe {
+                if rt.strlen_idx < 0 {
+                    return Err("KBC emit fail-closed: Text 16-byte bounds check requires strlen")
+                }
+                let cur_len = self.emit_call(rt.strlen_idx, K_TY_I64, [bp])
+                self.emit_range_bounds_check(cur_len, off64, 16)
+            }
+            return Ok(self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, bp, off64, MK_A0_A1_VID))
+        }
+        if !proved_safe {
+            let cur_len = self.emit_buf_len_inline(bp)
+            self.emit_range_bounds_check(cur_len, off64, 16)
+        }
+        let off32 = self.const_int(K_TY_I64, 32)
+        let p_dat = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, bp, off32, MK_A0_A1_VID)
+        let dat = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+        Ok(self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, off64, MK_A0_A1_VID))
+    }
+
+    /// Computes checked base element pointer `&lst[off]` for an `n_lanes`-element SIMD load on `List[T]`.
+    pure fn emit_list_ptr_checked_n(
+        inout self,
+        lst_v Int,
+        lst_ty Int,
+        lst_mty MirType,
+        off64 Int,
+        n_lanes Int,
+        proved_safe Bool
+    ) Int {
+        let lp = KbcEmitter.coerce_val_mir(self, lst_v, lst_ty, lst_mty, K_TY_PTR)
+        if !proved_safe {
+            let cur_len = self.emit_buf_len_inline(lp)
+            self.emit_range_bounds_check(cur_len, off64, n_lanes)
+        }
+        self.emit_list_elem_addr(lp, off64)
+    }
+
+    /// Exact branchless 8-lane unsigned byte `<` bitmask (`bits 0..7`, zero inter-lane carries).
+    pure fn emit_swar_u8x8_lt_mask(inout self, x Int, y Int) Int {
+        let h_c = self.const_int(K_TY_I64, (0x8080808080808080u64).wrapping_as(Int))
+        let l_c = self.const_int(K_TY_I64, 0x7F7F7F7F7F7F7F7F)
+        let m1 = self.const_int(K_TY_I64, -1)
+        let xl = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, x, l_c, MK_A0_A1_VID)
+        let yl = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, y, l_c, MK_A0_A1_VID)
+        let xlh = self.emit(K_OP_OR, K_FLAG_NONE, K_TY_I64, 0, xl, h_c, MK_A0_A1_VID)
+        let diff = self.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, xlh, yl, MK_A0_A1_VID)
+        let ndiff = self.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I64, 0, diff, m1, MK_A0_A1_VID)
+        let lt_lo = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, ndiff, h_c, MK_A0_A1_VID)
+        let xh = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, x, h_c, MK_A0_A1_VID)
+        let yh = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, y, h_c, MK_A0_A1_VID)
+        let nxh = self.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I64, 0, xh, m1, MK_A0_A1_VID)
+        let hi_lt = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, nxh, yh, MK_A0_A1_VID)
+        let xhy = self.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I64, 0, xh, yh, MK_A0_A1_VID)
+        let hi_eq = self.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I64, 0, xhy, m1, MK_A0_A1_VID)
+        let eq_lt = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, hi_eq, lt_lo, MK_A0_A1_VID)
+        let raw_h = self.emit(K_OP_OR, K_FLAG_NONE, K_TY_I64, 0, hi_lt, eq_lt, MK_A0_A1_VID)
+        let res_h = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, raw_h, h_c, MK_A0_A1_VID)
+        let c7 = self.const_int(K_TY_I64, 7)
+        let lane_bits = self.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I64, 0, res_h, c7, MK_A0_A1_VID)
+        let mul_c = self.const_int(K_TY_I64, 0x0102040810204080)
+        let prod = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, lane_bits, mul_c, MK_A0_A1_VID)
+        let c56 = self.const_int(K_TY_I64, 56)
+        self.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I64, 0, prod, c56, MK_A0_A1_VID)
+    }
+
+    /// Exact branchless 16-byte unsigned `<` (`is_gt == false`) or `>` (`is_gt == true`) bitmask.
+    pure fn emit_swar_u8x16_cmp_mask(inout self, w0 Int, w1 Int, bound64 Int, is_gt Bool) Int {
+        let m255 = self.const_int(K_TY_I64, 255)
+        let b_low = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, bound64, m255, MK_A0_A1_VID)
+        let rep_c = self.const_int(K_TY_I64, 0x0101010101010101)
+        let y = self.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, b_low, rep_c, MK_A0_A1_VID)
+        let m0 = if is_gt { self.emit_swar_u8x8_lt_mask(y, w0) } else { self.emit_swar_u8x8_lt_mask(w0, y) }
+        let m1 = if is_gt { self.emit_swar_u8x8_lt_mask(y, w1) } else { self.emit_swar_u8x8_lt_mask(w1, y) }
+        let c8 = self.const_int(K_TY_I64, 8)
+        let m1_hi = self.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, m1, c8, MK_A0_A1_VID)
+        let mask16 = self.emit(K_OP_OR, K_FLAG_NONE, K_TY_I64, 0, m0, m1_hi, MK_A0_A1_VID)
+        let c0 = self.const_int(K_TY_I64, 0)
+        let c65535 = self.const_int(K_TY_I64, 65535)
+        if is_gt {
+            let lt0 = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, bound64, c0, MK_A0_A1_VID)
+            let ge255 = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, bound64, m255, MK_A0_A1_VID)
+            let m_hi = self.emit_select(K_TY_I64, ge255, c0, mask16)
+            self.emit_select(K_TY_I64, lt0, c65535, m_hi)
+        } else {
+            let le0 = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLE, bound64, c0, MK_A0_A1_VID)
+            let c256 = self.const_int(K_TY_I64, 256)
+            let ge256 = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, bound64, c256, MK_A0_A1_VID)
+            let m_hi = self.emit_select(K_TY_I64, ge256, c65535, mask16)
+            self.emit_select(K_TY_I64, le0, c0, m_hi)
+        }
+    }
+
+    pure fn emit_v128_pack_4x32(inout self, v0 Int, v1 Int, v2 Int, v3 Int) Int {
+        let slot = self.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+        let o4 = self.const_int(K_TY_I64, 4)
+        let o8 = self.const_int(K_TY_I64, 8)
+        let o12 = self.const_int(K_TY_I64, 12)
+        let p1 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o4, MK_A0_A1_VID)
+        let p2 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o8, MK_A0_A1_VID)
+        let p3 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o12, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, v0, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p1, v1, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p2, v2, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p3, v3, MK_A0_A1_VID)
+        self.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [slot])
+    }
+
+    pure fn emit_v128_pack_2x64(inout self, lo Int, hi Int) Int {
+        let slot = self.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+        let o8 = self.const_int(K_TY_I64, 8)
+        let p1 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o8, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, lo, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p1, hi, MK_A0_A1_VID)
+        self.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [slot])
+    }
+
+    pure fn emit_v128_f32_lane_const(inout self, v Int, lane Int) Int {
+        let i32_v = self.emit_simd_op(KbcSimdOp.OpV128ExtractI32, K_TY_I32, lane, v, 0, MK_A0_VID)
+        self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i32_v, 0, MK_A0_VID)
+    }
+
+    pure fn emit_v128_f32_reduce_sum(inout self, v Int) Int {
+        let l0 = self.emit_v128_f32_lane_const(v, 0)
+        let l1 = self.emit_v128_f32_lane_const(v, 1)
+        let l2 = self.emit_v128_f32_lane_const(v, 2)
+        let l3 = self.emit_v128_f32_lane_const(v, 3)
+        let s01 = self.emit(K_OP_FADD, K_FLAG_NONE, K_TY_F32, 0, l0, l1, MK_A0_A1_VID)
+        let s23 = self.emit(K_OP_FADD, K_FLAG_NONE, K_TY_F32, 0, l2, l3, MK_A0_A1_VID)
+        self.emit(K_OP_FADD, K_FLAG_NONE, K_TY_F32, 0, s01, s23, MK_A0_A1_VID)
+    }
+
+    pure fn emit_v128_f32_scalar_lane_op(inout self, a Int, b Int, op_tag Int) Int {
+        var lanes List[Int] = []
+        var i = 0
+        while i < 4 {
+            let la = self.emit_v128_f32_lane_const(a, i)
+            let lb = self.emit_v128_f32_lane_const(b, i)
+            let r = if op_tag == 0 {
+                self.emit(K_OP_FDIV, K_FLAG_NONE, K_TY_F32, 0, la, lb, MK_A0_A1_VID)
+            } else if op_tag == 1 {
+                self.emit_intrin(KbcIntrinId.Fmin, K_TY_F32, [la, lb])
+            } else {
+                self.emit_intrin(KbcIntrinId.Fmax, K_TY_F32, [la, lb])
+            }
+            lanes.push(r)
+            i = mir_inc(i)
+        }
+        self.emit_v128_pack_4x32(lanes[0], lanes[1], lanes[2], lanes[3])
+    }
+
+    pure fn emit_v128_f64_scalar_lane_op(inout self, a Int, b Int, op_tag Int) Int {
+        let a0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [a])
+        let a1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [a])
+        let b0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [b])
+        let b1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [b])
+        let r0 = if op_tag == 0 {
+            self.emit(K_OP_FDIV, K_FLAG_NONE, K_TY_F64, 0, a0, b0, MK_A0_A1_VID)
+        } else if op_tag == 1 {
+            self.emit_intrin(KbcIntrinId.Fmin, K_TY_F64, [a0, b0])
+        } else {
+            self.emit_intrin(KbcIntrinId.Fmax, K_TY_F64, [a0, b0])
+        }
+        let r1 = if op_tag == 0 {
+            self.emit(K_OP_FDIV, K_FLAG_NONE, K_TY_F64, 0, a1, b1, MK_A0_A1_VID)
+        } else if op_tag == 1 {
+            self.emit_intrin(KbcIntrinId.Fmin, K_TY_F64, [a1, b1])
+        } else {
+            self.emit_intrin(KbcIntrinId.Fmax, K_TY_F64, [a1, b1])
+        }
+        self.emit_v128_pack_2x64(r0, r1)
+    }
+
+    pure fn emit_v128_lane_u64(inout self, v Int, idx64 Int, has_c Bool, c_val Int) Int {
+        if has_c && c_val == 0 {
+            let f0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [v])
+            return self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f0, 0, MK_A0_VID)
+        }
+        if has_c && c_val == 1 {
+            let f1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [v])
+            return self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f1, 0, MK_A0_VID)
+        }
+        let c2 = self.const_int(K_TY_I64, 2)
+        let oob = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, c2, MK_A0_A1_VID)
+        kbc_emit_trap_if(self, oob)
+        let f0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [v])
+        let f1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [v])
+        let u0 = self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f0, 0, MK_A0_VID)
+        let u1 = self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f1, 0, MK_A0_VID)
+        let c1 = self.const_int(K_TY_I64, 1)
+        let is1 = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, idx64, c1, MK_A0_A1_VID)
+        self.emit_select(K_TY_I64, is1, u1, u0)
+    }
+}
+
+pure fn kbc_intrin_const_arg(
+    ins MirInst,
+    arg_idx Int,
+    const_has List[Bool],
+    const_vals List[Int]
+) (Bool, Int) {
+    if arg_idx >= 0 && arg_idx < len(ins.args) {
+        let vr = ins.args[arg_idx].raw()
+        if vr >= 0 && vr < len(const_has) && vr < len(const_vals) && const_has[vr] {
+            return (true, const_vals[vr])
+        }
+    }
+    (false, 0)
+}
+
+/// Exhaustive 0-wildcard MIR `OpIntrin` -> Kova `.kbc` v1 emitter (`K_OP_INTRIN` / `KbcSimdOp`).
+pure fn kbc_emit_mir_intrin(
+    inout fb KbcFnBuf,
+    ins MirInst,
+    m2k List[Int],
+    m2k_ty List[Int],
+    m2k_mty List[MirType],
+    const_has List[Bool],
+    const_vals List[Int],
+    rt KbcRtSyms
+) Result[Int, Text] {
+    let Some(kind) = MirIntrinKind.from_code(ins.imm_int) else {
+        return Err("KBC emit fail-closed: unknown OpIntrin id " ++ text.from_int(ins.imm_int))
+    }
+    let exp_ar = kind.expected_arity()
+    if len(ins.args) != exp_ar {
+        return Err("KBC emit fail-closed: OpIntrin `" ++ kind.name() ++ "` arity mismatch")
+    }
+    let kty = kbc_type_of_mir(ins.ty)
+    let r0 = if exp_ar > 0 { ins.args[0].raw() } else { -1 }
+    let r1 = if exp_ar > 1 { ins.args[1].raw() } else { -1 }
+    let r2 = if exp_ar > 2 { ins.args[2].raw() } else { -1 }
+    let r3 = if exp_ar > 3 { ins.args[3].raw() } else { -1 }
+    let v0 = kbc_map_v(m2k, r0)
+    let t0 = kbc_map_v(m2k_ty, r0)
+    let mt0 = kbc_map_mty(m2k_mty, r0)
+    let v1 = kbc_map_v(m2k, r1)
+    let t1 = kbc_map_v(m2k_ty, r1)
+    let mt1 = kbc_map_mty(m2k_mty, r1)
+    let v2 = kbc_map_v(m2k, r2)
+    let t2 = kbc_map_v(m2k_ty, r2)
+    let mt2 = kbc_map_mty(m2k_mty, r2)
+    let v3 = kbc_map_v(m2k, r3)
+    let t3 = kbc_map_v(m2k_ty, r3)
+    let mt3 = kbc_map_mty(m2k_mty, r3)
+
+    let out_vid = match kind {
+        MirIntrinKind.MiSimdBytesCmpeqMask16 => {
+            let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let p = fb.emit_buf_ptr_checked_16(v0, t0, mt0, off64, ins.proved_safe, rt)?
+            let tgt64 = KbcEmitter.coerce_to_i64_mir(fb, v2, t2, mt2)
+            let (hc, cv) = kbc_intrin_const_arg(ins, 2, const_has, const_vals)
+            if hc && cv >= 0 && cv <= 255 {
+                fb.emit_intrin(KbcIntrinId.V128CmpeqMask16, K_TY_I64, [p, tgt64])
+            } else if hc {
+                fb.const_int(K_TY_I64, 0)
+            } else {
+                let raw = fb.emit_intrin(KbcIntrinId.V128CmpeqMask16, K_TY_I64, [p, tgt64])
+                let c255 = fb.const_int(K_TY_I64, 255)
+                let oor = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGT, tgt64, c255, MK_A0_A1_VID)
+                let c0 = fb.const_int(K_TY_I64, 0)
+                fb.emit_select(K_TY_I64, oor, c0, raw)
+            }
+        }
+        MirIntrinKind.MiSimdBytesCmpltMask16 | MirIntrinKind.MiSimdBytesCmpgtMask16 => {
+            let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let p = fb.emit_buf_ptr_checked_16(v0, t0, mt0, off64, ins.proved_safe, rt)?
+            let bnd64 = KbcEmitter.coerce_to_i64_mir(fb, v2, t2, mt2)
+            let w0 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 1, p, 0, MK_A0_VID)
+            let o8 = fb.const_int(K_TY_I64, 8)
+            let p8 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, p, o8, MK_A0_A1_VID)
+            let w1 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 1, p8, 0, MK_A0_VID)
+            fb.emit_swar_u8x16_cmp_mask(w0, w1, bnd64, kind.tag() == MirIntrinKind.MiSimdBytesCmpgtMask16.tag())
+        }
+        MirIntrinKind.MiSimdF32x4New => {
+            let f0 = kbc_coerce_to_float_kty(fb, v0, t0, mt0, K_TY_F32)
+            let f1 = kbc_coerce_to_float_kty(fb, v1, t1, mt1, K_TY_F32)
+            let f2 = kbc_coerce_to_float_kty(fb, v2, t2, mt2, K_TY_F32)
+            let f3 = kbc_coerce_to_float_kty(fb, v3, t3, mt3, K_TY_F32)
+            fb.emit_v128_pack_4x32(f0, f1, f2, f3)
+        }
+        MirIntrinKind.MiSimdF32x4Splat => {
+            let f0 = kbc_coerce_to_float_kty(fb, v0, t0, mt0, K_TY_F32)
+            let i32_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, f0, 0, MK_A0_VID)
+            fb.emit_simd_op(KbcSimdOp.OpV128SplatI32, K_TY_V128, 0, i32_v, 0, MK_A0_VID)
+        }
+        MirIntrinKind.MiSimdF32x4Load => {
+            let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let base = fb.emit_list_ptr_checked_n(v0, t0, mt0, off64, 4, ins.proved_safe)
+            let o8 = fb.const_int(K_TY_I64, 8)
+            let o16 = fb.const_int(K_TY_I64, 16)
+            let o24 = fb.const_int(K_TY_I64, 24)
+            let p1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o8, MK_A0_A1_VID)
+            let p2 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o16, MK_A0_A1_VID)
+            let p3 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base, o24, MK_A0_A1_VID)
+            let f0 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, base, 0, MK_A0_VID)
+            let f1 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, p1, 0, MK_A0_VID)
+            let f2 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, p2, 0, MK_A0_VID)
+            let f3 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, p3, 0, MK_A0_VID)
+            fb.emit_v128_pack_4x32(f0, f1, f2, f3)
+        }
+        MirIntrinKind.MiSimdF32x4Lane => {
+            let (hc, cv) = kbc_intrin_const_arg(ins, 1, const_has, const_vals)
+            if hc && cv >= 0 && cv <= 3 {
+                fb.emit_v128_f32_lane_const(v0, cv)
+            } else {
+                let idx64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+                let c4 = fb.const_int(K_TY_I64, 4)
+                let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, c4, MK_A0_A1_VID)
+                kbc_emit_trap_if(fb, oob)
+                let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+                discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, v0])
+                let sh2 = fb.const_int(K_TY_I64, 2)
+                let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, sh2, MK_A0_A1_VID)
+                let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, boff, MK_A0_A1_VID)
+                fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, ep, 0, MK_A0_VID)
+            }
+        }
+        MirIntrinKind.MiSimdF32x4Add => fb.emit_simd_op(KbcSimdOp.OpV128AddF32, K_TY_V128, 0, v0, v1, MK_A0_A1_VID)
+        MirIntrinKind.MiSimdF32x4Sub => {
+            let sbit = fb.const_int(K_TY_I32, 2147483648)
+            let sv = fb.emit_simd_op(KbcSimdOp.OpV128SplatI32, K_TY_V128, 0, sbit, 0, MK_A0_VID)
+            let nb = fb.emit_intrin(KbcIntrinId.V128Xor, K_TY_V128, [v1, sv])
+            fb.emit_simd_op(KbcSimdOp.OpV128AddF32, K_TY_V128, 0, v0, nb, MK_A0_A1_VID)
+        }
+        MirIntrinKind.MiSimdF32x4Mul => fb.emit_intrin(KbcIntrinId.V128MulF32, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdF32x4Div => fb.emit_v128_f32_scalar_lane_op(v0, v1, 0)
+        MirIntrinKind.MiSimdF32x4Min => fb.emit_v128_f32_scalar_lane_op(v0, v1, 1)
+        MirIntrinKind.MiSimdF32x4Max => fb.emit_v128_f32_scalar_lane_op(v0, v1, 2)
+        MirIntrinKind.MiSimdF32x4Fma => fb.emit_intrin(KbcIntrinId.V128FmaF32, K_TY_V128, [v0, v1, v2])
+        MirIntrinKind.MiSimdF32x4Select => {
+            let m64 = KbcEmitter.coerce_to_i64_mir(fb, v0, t0, mt0)
+            let z32 = fb.const_int(K_TY_I32, 0)
+            let one64 = fb.const_int(K_TY_I64, 1)
+            var mws List[Int] = []
+            var li = 0
+            while li < 4 {
+                let sh_v = if li == 0 {
+                    m64
+                } else {
+                    let shc = fb.const_int(K_TY_I64, li)
+                    fb.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I64, 0, m64, shc, MK_A0_A1_VID)
+                }
+                let bit64 = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, sh_v, one64, MK_A0_A1_VID)
+                let bit32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, bit64, 0, MK_A0_VID)
+                mws.push(fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I32, 0, z32, bit32, MK_A0_A1_VID))
+                li = mir_inc(li)
+            }
+            let mv = fb.emit_v128_pack_4x32(mws[0], mws[1], mws[2], mws[3])
+            fb.emit_intrin(KbcIntrinId.V128Bitselect, K_TY_V128, [mv, v1, v2])
+        }
+        MirIntrinKind.MiSimdF32x4ReduceSum => fb.emit_v128_f32_reduce_sum(v0)
+        MirIntrinKind.MiSimdF32x4Dot => {
+            let prod = fb.emit_intrin(KbcIntrinId.V128MulF32, K_TY_V128, [v0, v1])
+            fb.emit_v128_f32_reduce_sum(prod)
+        }
+        MirIntrinKind.MiSimdF64x2New => {
+            let d0 = kbc_coerce_to_float_kty(fb, v0, t0, mt0, K_TY_F64)
+            let d1 = kbc_coerce_to_float_kty(fb, v1, t1, mt1, K_TY_F64)
+            fb.emit_v128_pack_2x64(d0, d1)
+        }
+        MirIntrinKind.MiSimdF64x2Splat => {
+            let d0 = kbc_coerce_to_float_kty(fb, v0, t0, mt0, K_TY_F64)
+            fb.emit_intrin(KbcIntrinId.V128SplatF64, K_TY_V128, [d0])
+        }
+        MirIntrinKind.MiSimdF64x2Load => {
+            let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let base = fb.emit_list_ptr_checked_n(v0, t0, mt0, off64, 2, ins.proved_safe)
+            fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [base])
+        }
+        MirIntrinKind.MiSimdF64x2Lane => {
+            let (hc, cv) = kbc_intrin_const_arg(ins, 1, const_has, const_vals)
+            if hc && cv == 0 {
+                fb.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [v0])
+            } else if hc && cv == 1 {
+                fb.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [v0])
+            } else {
+                let idx64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+                let c2 = fb.const_int(K_TY_I64, 2)
+                let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, c2, MK_A0_A1_VID)
+                kbc_emit_trap_if(fb, oob)
+                let d0 = fb.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [v0])
+                let d1 = fb.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [v0])
+                let c1 = fb.const_int(K_TY_I64, 1)
+                let is1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, idx64, c1, MK_A0_A1_VID)
+                fb.emit_select(K_TY_F64, is1, d1, d0)
+            }
+        }
+        MirIntrinKind.MiSimdF64x2Add => fb.emit_intrin(KbcIntrinId.V128AddF64, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdF64x2Sub => fb.emit_intrin(KbcIntrinId.V128SubF64, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdF64x2Mul => fb.emit_intrin(KbcIntrinId.V128MulF64, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdF64x2Div => fb.emit_v128_f64_scalar_lane_op(v0, v1, 0)
+        MirIntrinKind.MiSimdF64x2Min => fb.emit_v128_f64_scalar_lane_op(v0, v1, 1)
+        MirIntrinKind.MiSimdF64x2Max => fb.emit_v128_f64_scalar_lane_op(v0, v1, 2)
+        MirIntrinKind.MiSimdF64x2Fma => fb.emit_intrin(KbcIntrinId.V128FmaF64, K_TY_V128, [v0, v1, v2])
+        MirIntrinKind.MiSimdF64x2ReduceSum => fb.emit_intrin(KbcIntrinId.V128ReduceAddF64, K_TY_F64, [v0])
+        MirIntrinKind.MiSimdF64x2Dot => {
+            let prod = fb.emit_intrin(KbcIntrinId.V128MulF64, K_TY_V128, [v0, v1])
+            fb.emit_intrin(KbcIntrinId.V128ReduceAddF64, K_TY_F64, [prod])
+        }
+        MirIntrinKind.MiSimdI32x4New => {
+            let i0 = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, K_TY_I32)
+            let i1 = KbcEmitter.coerce_val_mir(fb, v1, t1, mt1, K_TY_I32)
+            let i2 = KbcEmitter.coerce_val_mir(fb, v2, t2, mt2, K_TY_I32)
+            let i3 = KbcEmitter.coerce_val_mir(fb, v3, t3, mt3, K_TY_I32)
+            fb.emit_v128_pack_4x32(i0, i1, i2, i3)
+        }
+        MirIntrinKind.MiSimdI32x4Splat => {
+            let i0 = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, K_TY_I32)
+            fb.emit_simd_op(KbcSimdOp.OpV128SplatI32, K_TY_V128, 0, i0, 0, MK_A0_VID)
+        }
+        MirIntrinKind.MiSimdI32x4Lane => {
+            let (hc, cv) = kbc_intrin_const_arg(ins, 1, const_has, const_vals)
+            if hc && cv >= 0 && cv <= 3 {
+                fb.emit_simd_op(KbcSimdOp.OpV128ExtractI32, K_TY_I32, cv, v0, 0, MK_A0_VID)
+            } else {
+                let idx64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+                let c4 = fb.const_int(K_TY_I64, 4)
+                let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, c4, MK_A0_A1_VID)
+                kbc_emit_trap_if(fb, oob)
+                let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+                discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, v0])
+                let sh2 = fb.const_int(K_TY_I64, 2)
+                let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, sh2, MK_A0_A1_VID)
+                let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, boff, MK_A0_A1_VID)
+                fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, ep, 0, MK_A0_VID)
+            }
+        }
+        MirIntrinKind.MiSimdI32x4Add => fb.emit_simd_op(KbcSimdOp.OpV128AddI32, K_TY_V128, 0, v0, v1, MK_A0_A1_VID)
+        MirIntrinKind.MiSimdI32x4Sub => fb.emit_intrin(KbcIntrinId.V128SubI32, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdI32x4Mul => fb.emit_simd_op(KbcSimdOp.OpV128MulI32, K_TY_V128, 0, v0, v1, MK_A0_A1_VID)
+        MirIntrinKind.MiSimdI32x4Min => fb.emit_intrin(KbcIntrinId.V128SminI32, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdI32x4Max => fb.emit_intrin(KbcIntrinId.V128SmaxI32, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdI32x4ReduceSum => fb.emit_intrin(KbcIntrinId.V128ReduceAddI32, K_TY_I32, [v0])
+        MirIntrinKind.MiSimdI64x2New | MirIntrinKind.MiV128FromU64x2 => {
+            let l0 = KbcEmitter.coerce_to_i64_mir(fb, v0, t0, mt0)
+            let l1 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            fb.emit_v128_pack_2x64(l0, l1)
+        }
+        MirIntrinKind.MiSimdI64x2Splat => {
+            let l0 = KbcEmitter.coerce_to_i64_mir(fb, v0, t0, mt0)
+            fb.emit_intrin(KbcIntrinId.V128SplatI64, K_TY_V128, [l0])
+        }
+        MirIntrinKind.MiSimdI64x2Lane | MirIntrinKind.MiV128LaneU64 => {
+            let (hc, cv) = kbc_intrin_const_arg(ins, 1, const_has, const_vals)
+            let idx64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            fb.emit_v128_lane_u64(v0, idx64, hc, cv)
+        }
+        MirIntrinKind.MiSimdI64x2Add => fb.emit_intrin(KbcIntrinId.V128AddI64, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiSimdI64x2Sub | MirIntrinKind.MiSimdI64x2Mul => {
+            let a0 = fb.emit_v128_lane_u64(v0, 0, true, 0)
+            let a1 = fb.emit_v128_lane_u64(v0, 0, true, 1)
+            let b0 = fb.emit_v128_lane_u64(v1, 0, true, 0)
+            let b1 = fb.emit_v128_lane_u64(v1, 0, true, 1)
+            let kop = if kind.tag() == MirIntrinKind.MiSimdI64x2Sub.tag() { K_OP_SUB } else { K_OP_MUL }
+            let r0 = fb.emit(kop, K_FLAG_NONE, K_TY_I64, 0, a0, b0, MK_A0_A1_VID)
+            let r1 = fb.emit(kop, K_FLAG_NONE, K_TY_I64, 0, a1, b1, MK_A0_A1_VID)
+            fb.emit_v128_pack_2x64(r0, r1)
+        }
+        MirIntrinKind.MiSimdI64x2ReduceSum => fb.emit_intrin(KbcIntrinId.V128ReduceAddI64, K_TY_I64, [v0])
+        MirIntrinKind.MiSimdU8x16Splat => {
+            let b64 = KbcEmitter.coerce_to_i64_mir(fb, v0, t0, mt0)
+            fb.emit_intrin(KbcIntrinId.V128SplatI8, K_TY_V128, [b64])
+        }
+        MirIntrinKind.MiSimdU8x16LoadBytes => {
+            let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let p = fb.emit_buf_ptr_checked_16(v0, t0, mt0, off64, ins.proved_safe, rt)?
+            fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [p])
+        }
+        MirIntrinKind.MiSimdU8x16StoreBytes => {
+            discard kbc_require_cow_guard(ins.cow_guard, "MiSimdU8x16StoreBytes")?
+            let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let p = fb.emit_buf_ptr_checked_16(v0, t0, mt0, off64, ins.proved_safe, rt)?
+            discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [p, v2])
+            0
+        }
+        MirIntrinKind.MiSimdU8x16Lane => {
+            let idx64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let c16 = fb.const_int(K_TY_I64, 16)
+            let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, c16, MK_A0_A1_VID)
+            kbc_emit_trap_if(fb, oob)
+            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+            discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, v0])
+            let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, idx64, MK_A0_A1_VID)
+            let b8 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, ep, 0, MK_A0_VID)
+            if kty == K_TY_I8 {
+                b8
+            } else {
+                let z64 = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
+                KbcEmitter.coerce_from_i64(fb, z64, kty)
+            }
+        }
+        MirIntrinKind.MiSimdU8x16SetLane => {
+            let idx64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let c16 = fb.const_int(K_TY_I64, 16)
+            let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, c16, MK_A0_A1_VID)
+            kbc_emit_trap_if(fb, oob)
+            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+            discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, v0])
+            let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, idx64, MK_A0_A1_VID)
+            let b8 = KbcEmitter.coerce_val_mir(fb, v2, t2, mt2, K_TY_I8)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, ep, b8, MK_A0_A1_VID)
+            fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [slot])
+        }
+        MirIntrinKind.MiSimdU8x16CmpeqMask => {
+            let tgt64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+            discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, v0])
+            let raw = fb.emit_intrin(KbcIntrinId.V128CmpeqMask16, K_TY_I64, [slot, tgt64])
+            let c255 = fb.const_int(K_TY_I64, 255)
+            let oor = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGT, tgt64, c255, MK_A0_A1_VID)
+            let c0 = fb.const_int(K_TY_I64, 0)
+            fb.emit_select(K_TY_I64, oor, c0, raw)
+        }
+        MirIntrinKind.MiSimdU8x16CmpltMask => {
+            let bnd64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let w0 = fb.emit_v128_lane_u64(v0, 0, true, 0)
+            let w1 = fb.emit_v128_lane_u64(v0, 0, true, 1)
+            fb.emit_swar_u8x16_cmp_mask(w0, w1, bnd64, false)
+        }
+        MirIntrinKind.MiSimdU8x16ReduceSum => {
+            let z64 = fb.const_int(K_TY_I64, 0)
+            let acc0 = fb.emit_intrin(KbcIntrinId.V128SplatI64, K_TY_V128, [z64])
+            let acc1 = fb.emit_intrin(KbcIntrinId.V128UsumU8I64, K_TY_V128, [acc0, v0])
+            fb.emit_intrin(KbcIntrinId.V128ReduceAddI64, K_TY_I64, [acc1])
+        }
+        MirIntrinKind.MiV128And => fb.emit_intrin(KbcIntrinId.V128And, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiV128Or => fb.emit_intrin(KbcIntrinId.V128Or, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiV128Xor => fb.emit_intrin(KbcIntrinId.V128Xor, K_TY_V128, [v0, v1])
+        MirIntrinKind.MiV128LoadPtr => {
+            let p = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, K_TY_PTR)
+            fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [p])
+        }
+        MirIntrinKind.MiV128StorePtr => {
+            let p = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, K_TY_PTR)
+            discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [p, v1])
+            0
+        }
+        MirIntrinKind.MiAesEnc | MirIntrinKind.MiAesEncLast | MirIntrinKind.MiAesDec
+            | MirIntrinKind.MiAesDecLast => {
+            let iid = if kind.tag() == MirIntrinKind.MiAesEnc.tag() {
+                KbcIntrinId.AesEnc
+            } else if kind.tag() == MirIntrinKind.MiAesEncLast.tag() {
+                KbcIntrinId.AesEncLast
+            } else if kind.tag() == MirIntrinKind.MiAesDec.tag() {
+                KbcIntrinId.AesDec
+            } else {
+                KbcIntrinId.AesDecLast
+            }
+            // Isolate operands and result via 0-cycle `v128_or` copies so spilled inputs/outputs
+            // reloaded into Kova AArch64 scratch `v16` are never clobbered by `emit_a64_aes_round`.
+            let s_iso = fb.emit_intrin(KbcIntrinId.V128Or, K_TY_V128, [v0, v0])
+            let k_iso = fb.emit_intrin(KbcIntrinId.V128Or, K_TY_V128, [v1, v1])
+            let r_iso = fb.emit_intrin(iid, K_TY_V128, [s_iso, k_iso])
+            fb.emit_intrin(KbcIntrinId.V128Or, K_TY_V128, [r_iso, r_iso])
+        }
+        MirIntrinKind.MiAesImc => fb.emit_intrin(KbcIntrinId.AesImc, K_TY_V128, [v0])
+        MirIntrinKind.MiClmulLo => {
+            let a64 = KbcEmitter.coerce_to_i64_mir(fb, v0, t0, mt0)
+            let b64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            fb.emit_intrin(KbcIntrinId.ClmulLo, K_TY_I64, [a64, b64])
+        }
+        MirIntrinKind.MiClmulHi => {
+            let a64 = KbcEmitter.coerce_to_i64_mir(fb, v0, t0, mt0)
+            let b64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            fb.emit_intrin(KbcIntrinId.ClmulHi, K_TY_I64, [a64, b64])
+        }
+        MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt => {
+            let iid = if kind.tag() == MirIntrinKind.MiBitClz.tag() {
+                KbcIntrinId.Clz
+            } else if kind.tag() == MirIntrinKind.MiBitCtz.tag() {
+                KbcIntrinId.Ctz
+            } else {
+                KbcIntrinId.Popcnt
+            }
+            let op_kty = if t0.match(K_TY_I8 | K_TY_I16 | K_TY_I32 | K_TY_I64) { t0 } else { K_TY_I64 }
+            let raw = fb.emit_intrin(iid, op_kty, [v0])
+            let res_kty = if kty == K_TY_VOID { K_TY_I64 } else { kty }
+            if op_kty == res_kty {
+                raw
+            } else if op_kty != K_TY_I64 && res_kty == K_TY_I64 {
+                fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, raw, 0, MK_A0_VID)
+            } else {
+                KbcEmitter.coerce_val_mir(fb, raw, op_kty, MirType.uint64(), res_kty)
+            }
+        }
+        MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap => {
+            let iid = if kind.tag() == MirIntrinKind.MiBitRev.tag() { KbcIntrinId.Bitrev } else { KbcIntrinId.Bswap }
+            let res_kty = if kty.match(K_TY_I8 | K_TY_I16 | K_TY_I32 | K_TY_I64) { kty } else { K_TY_I64 }
+            let xv = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, res_kty)
+            fb.emit_intrin(iid, res_kty, [xv])
+        }
+        MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr => {
+            let iid = if kind.tag() == MirIntrinKind.MiBitRotl.tag() { KbcIntrinId.Rotl } else { KbcIntrinId.Rotr }
+            let res_kty = if kty.match(K_TY_I8 | K_TY_I16 | K_TY_I32 | K_TY_I64) { kty } else { K_TY_I64 }
+            let xv = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, res_kty)
+            let sv = KbcEmitter.coerce_val_mir(fb, v1, t1, mt1, res_kty)
+            fb.emit_intrin(iid, res_kty, [xv, sv])
+        }
+    }
+    Ok(out_vid)
 }

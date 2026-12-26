@@ -21,6 +21,7 @@ pub const K_TY_I64  Int = 5
 pub const K_TY_F32  Int = 8
 pub const K_TY_F64  Int = 9
 pub const K_TY_PTR  Int = 10
+pub const K_TY_V128 Int = 16
 
 pub const K_CC_C          Int = 1
 pub const K_FLAG_NONE     Int = 0
@@ -74,6 +75,7 @@ pub const K_OP_FTRUNC     Int = 79
 pub const K_OP_UITOFP     Int = 85
 pub const K_OP_FPTOUI     Int = 86
 pub const K_OP_BITCAST    Int = 87
+pub const K_OP_INTRIN     Int = 96
 
 pub const K_ICMP_EQ  Int = 0
 pub const K_ICMP_NE  Int = 1
@@ -414,8 +416,9 @@ pure fn kbc_type_of_mir(ty MirType) Int {
         MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => K_TY_I16
         MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => K_TY_I32
         MirTypeKind.MtFloat => if ty.is_float32() { K_TY_F32 } else { K_TY_F64 }
-        MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
-            | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => K_TY_PTR
+        MirTypeKind.MtPtr => if ty.is_v128() { K_TY_V128 } else { K_TY_PTR }
+        MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
+            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => K_TY_PTR
         MirTypeKind.MtInt | MirTypeKind.MtUInt64 => K_TY_I64
     }
 }

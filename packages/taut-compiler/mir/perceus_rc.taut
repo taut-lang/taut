@@ -194,7 +194,7 @@ impl PerceusPlanner {
             if pv >= 0 && pv < cap {
                 alias_count[pv] = 2
                 if f.params[p_i].ty.name == "TextBuilder"
-                    || f.params[p_i].ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                    || (f.params[p_i].ty.kind.tag() == MirTypeKind.MtPtr.tag() && !f.params[p_i].ty.is_v128()) {
                     is_interior_mut_val[pv] = true
                 }
                 if f.params[p_i].ty.is_managed() && !(pv < len(is_view_val) && is_view_val[pv]) {
@@ -212,7 +212,7 @@ impl PerceusPlanner {
                 let bpv = sblk.params[sbpi].val.raw()
                 if bpv >= 0 && bpv < cap
                     && (sblk.params[sbpi].ty.name == "TextBuilder"
-                    || sblk.params[sbpi].ty.kind.tag() == MirTypeKind.MtPtr.tag()) {
+                    || (sblk.params[sbpi].ty.kind.tag() == MirTypeKind.MtPtr.tag() && !sblk.params[sbpi].ty.is_v128())) {
                     is_interior_mut_val[bpv] = true
                 }
                 sbpi = mir_inc(sbpi)
@@ -227,7 +227,7 @@ impl PerceusPlanner {
                             is_cow_unique[sdv] = true
                         }
                         if sins.ty.name == "TextBuilder"
-                            || sins.ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                            || (sins.ty.kind.tag() == MirTypeKind.MtPtr.tag() && !sins.ty.is_v128()) {
                             is_interior_mut_val[sdv] = true
                         }
                     }

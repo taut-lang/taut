@@ -754,6 +754,8 @@ impl AstLowerer {
         if sp_v.is_some() { return Ok(sp_v) }
         let pt_v = self.try_lower_ptr_method(recv, method_name, arg_vals)?
         if pt_v.is_some() { return Ok(pt_v) }
+        let simd_v = self.try_lower_simd_method(eid, recv, method_name, arg_vals, cow_guard)?
+        if simd_v.is_some() { return Ok(simd_v) }
         let rty = self.val_type(recv)
         if method_name == "raw" && len(arg_vals) == 0 {
             let didx = self.module.find_distinct(rty.name)

@@ -212,7 +212,16 @@ impl KbcEmitter {
                 }
                 loc_slots.push(pslot)
             } else {
-                let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 8, 8, MK_RAW)
+                let is_v128 = mf.locals[li].ty.is_v128()
+                let slot = fb.emit(
+                    K_OP_STACK_SLOT,
+                    K_FLAG_NOESCAPE,
+                    K_TY_PTR,
+                    0,
+                    if is_v128 { 16 } else { 8 },
+                    if is_v128 { 16 } else { 8 },
+                    MK_RAW
+                )
                 if mf.locals[li].ty.is_rc_managed() {
                     let z64 = fb.const_int(K_TY_I64, 0)
                     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, z64, MK_A0_A1_VID)
@@ -225,6 +234,7 @@ impl KbcEmitter {
         // Pre-allocate static `OP_STACK_SLOT` buffers in `bb0` for non-escaping POD/dyn/closure sites
         let stack_slots = d84_prealloc_all_stack_slots(m, mf, m2k_len, fb)
 
+        let (const_has, const_vals) = mir_collect_const_ints(mf)
         bi = 0
         while bi < len(mf.blocks) {
             fb.switch_to(bi)
@@ -241,6 +251,8 @@ impl KbcEmitter {
                     m2k_mty,
                     loc_slots,
                     stack_slots,
+                    const_has,
+                    const_vals,
                     rt
                 )?
                 if ins.dst.is_some() {
@@ -368,7 +380,7 @@ impl KbcEmitter {
                 | MirOpKind.OpBytesPush | MirOpKind.OpBytesGet | MirOpKind.OpListPop | MirOpKind.OpBytesSet
                 | MirOpKind.OpTrap | MirOpKind.OpTbPushStr | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpCallIndirect | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
-                | MirOpKind.OpFloatFromF32Bits => {
+                | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpIntrin => {
                 let k = kbc_type_of_mir(ins.ty)
                 if k == K_TY_VOID { K_TY_I64 } else { k }
             }
@@ -689,7 +701,7 @@ impl KbcEmitter {
         loc_slots List[Int],
         rt KbcRtSyms
     ) Result[Int, Text] {
-        KbcEmitter.emit_inst_with_stack(fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, [], rt)
+        KbcEmitter.emit_inst_with_stack(fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, [], [], [], rt)
     }
 
     pure fn emit_inst_with_stack(
@@ -701,6 +713,8 @@ impl KbcEmitter {
         m2k_mty List[MirType],
         loc_slots List[Int],
         stack_slots List[Int],
+        const_has List[Bool],
+        const_vals List[Int],
         rt KbcRtSyms
     ) Result[Int, Text] {
         let kty = kbc_type_of_mir(ins.ty)
@@ -874,7 +888,9 @@ impl KbcEmitter {
             MirOpKind.OpLocalLoad => {
                 let slot = kbc_map_v(loc_slots, ins.local_id.raw())
                 let ld_ty = if kty == K_TY_VOID { K_TY_I64 } else { kty }
-                if ld_ty == K_TY_F32 {
+                if ld_ty == K_TY_V128 {
+                    fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [slot])
+                } else if ld_ty == K_TY_F32 {
                     fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, slot, 0, MK_A0_VID)
                 } else if ld_ty == K_TY_F64 {
                     fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, slot, 0, MK_A0_VID)
@@ -885,7 +901,9 @@ impl KbcEmitter {
             }
             MirOpKind.OpLocalStore => {
                 let slot = kbc_map_v(loc_slots, ins.local_id.raw())
-                if ins.ty.is_rc_managed() {
+                if ins.ty.is_v128() || a0_ty == K_TY_V128 {
+                    discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, a0])
+                } else if ins.ty.is_rc_managed() {
                     let vp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
                     KbcEmitter.emit_rc_slot_store(fb, rt, slot, vp)
                 } else if ins.ty.is_float32() {
@@ -1361,6 +1379,7 @@ impl KbcEmitter {
                 | MirOpKind.OpClosureNew => {
                 kbc_emit_d84_inst(m, ins, rt, kty, a0, a0_ty, a0_mty, m2k, m2k_ty, m2k_mty, stack_slots, fb)?
             }
+            MirOpKind.OpIntrin => kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, rt)?
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc => 0
         }
         Ok(res_vid)
