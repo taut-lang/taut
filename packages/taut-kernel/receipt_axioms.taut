@@ -1,0 +1,340 @@
+// packages/taut-kernel/receipt_axioms.taut
+// Fail-Closed Transitive Axiom Receipt Auditor, Property Endpoint Verifier,
+// and Coverage Mode Stamp Verifier (`taut-receipt-v1`, Layer-3 P3).
+
+import std.encoding.json
+import std.text
+
+pub record ReceiptAxiomAuditor {
+    pub strict Bool
+}
+
+impl ReceiptAxiomAuditor {
+    pub pure fn new() ReceiptAxiomAuditor {
+        ReceiptAxiomAuditor { strict = true }
+    }
+
+    @deny(wildcard_match)
+    pure fn check_optional_endpoint_field(
+        root json.JsonValue,
+        key Text,
+        expected Option[ProofEndpoint]
+    ) CheckResult {
+        match root.get(key) {
+            None => CheckResult.verified(1)
+            Some(v) => {
+                match v {
+                    json.JNull => {
+                        if expected.is_none() {
+                            CheckResult.verified(1)
+                        } else {
+                            CheckResult.tampered("`" ++ key ++ "` null contradicts `layer_coverage`")
+                        }
+                    }
+                    json.JStr(raw) => {
+                        let parsed = ProofEndpoint.parse(raw) ?? return CheckResult.rejected(
+                            InvalidFormat,
+                            "invalid `" ++ key ++ "` `" ++ raw ++ "`"
+                        )
+                        let ok = match expected {
+                            Some(ep) => ep == parsed
+                            None => false
+                        }
+                        if ok {
+                            CheckResult.verified(1)
+                        } else {
+                            CheckResult.tampered("`" ++ key ++ "` contradicts `layer_coverage`")
+                        }
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
+                        CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string or null")
+                    }
+                }
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn check_optional_verdict_field(
+        root json.JsonValue,
+        key Text,
+        expected CoverageVerdict
+    ) CheckResult {
+        match root.get(key) {
+            None => CheckResult.verified(1)
+            Some(v) => {
+                match v {
+                    json.JStr(raw) => {
+                        let parsed = CoverageVerdict.parse(raw) ?? return CheckResult.rejected(
+                            InvalidFormat,
+                            "invalid `" ++ key ++ "` `" ++ raw ++ "`"
+                        )
+                        if parsed == expected {
+                            CheckResult.verified(1)
+                        } else {
+                            CheckResult.tampered(
+                                "`" ++ key ++ "` `" ++ parsed.label()
+                                ++ "` contradicts expected `" ++ expected.label() ++ "`"
+                            )
+                        }
+                    }
+                    json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
+                        CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Validates top-level `axioms: [...]` consistency against `verdict`, `assumptions`,
+    /// and `layer_coverage[*].transitive_axioms` fail-closed.
+    ///   - `PROVED_CLEAN` MUST have `axioms: []` and zero `proof_axiom`/`sorry_hole` assumptions.
+    ///   - `PROVED_WITH_AXIOMS` MUST declare non-empty `axioms: [...]`.
+    ///   - Every layer `transitive_axioms` entry and every `proof_axiom` assumption target MUST
+    ///     appear in top-level `axioms` when `axioms` is present.
+    ///   - Under `strict == true`, any axiom not explicitly listed in `approved_axiom_policy`
+    ///     fails closed.
+    @deny(wildcard_match)
+    pub pure fn audit_top_level_axioms(
+        root json.JsonValue,
+        entries List[LayerCoverageRecord],
+        receipt_verdict ReceiptVerdict,
+        strict Bool
+    ) CheckResult
+        ensures result.checks >= 0
+    {
+        var has_axioms_field = false
+        var top_axioms List[Text] = []
+        match root.get("axioms") {
+            None => {}
+            Some(av) => {
+                has_axioms_field = true
+                match parse_nonblank_text_list(av, "axioms", true) {
+                    Err(e) => { return CheckResult.rejected(e.code, "invalid `axioms`: " ++ e.detail) }
+                    Ok(xs) => { top_axioms = xs }
+                }
+            }
+        }
+
+        if receipt_verdict == ReceiptVerdict.ProvedClean && top_axioms.len() > 0 {
+            return CheckResult.tampered("`PROVED_CLEAN` receipt cannot carry non-empty `axioms`")
+        }
+        if receipt_verdict == ReceiptVerdict.ProvedWithAxioms && top_axioms.len() == 0 {
+            return CheckResult.tampered("`PROVED_WITH_AXIOMS` receipt requires non-empty `axioms`")
+        }
+
+        // Check `assumptions` for `proof_axiom` / `sorry_hole` consistency against verdict and `axioms`
+        match root.get("assumptions") {
+            None => {}
+            Some(asv) => {
+                match json_as_array_strict(asv) {
+                    None => {}
+                    Some(aarr) => {
+                        var ai = 0
+                        while ai < aarr.len() {
+                            let item = aarr[ai]
+                            let kind = item.get_str("kind") ?? ""
+                            let tgt = item.get_str("target_symbol") ?? (item.get_str("symbol") ?? "")
+                            if kind == "proof_axiom" {
+                                if receipt_verdict == ReceiptVerdict.ProvedClean {
+                                    return CheckResult.tampered(
+                                        "`PROVED_CLEAN` receipt contradicts `proof_axiom` assumption `" ++ tgt ++ "`"
+                                    )
+                                }
+                                if has_axioms_field && tgt.len() > 0 && !text_list_contains(top_axioms, tgt) {
+                                    return CheckResult.tampered(
+                                        "`proof_axiom` assumption `" ++ tgt ++ "` omitted from top-level `axioms`"
+                                    )
+                                }
+                            } else if kind == "sorry_hole" {
+                                if receipt_verdict.claims_proved() {
+                                    return CheckResult.tampered(
+                                        "proved receipt contradicts `sorry_hole` assumption `" ++ tgt ++ "`"
+                                    )
+                                }
+                            }
+                            ai = step_inc(ai)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bidirectional consistency between top-level `axioms` and `layer_coverage[*].transitive_axioms`
+        var approved_union List[Text] = []
+        var ei = 0
+        while ei < entries.len() {
+            let e = entries[ei]
+            append_unique_texts(approved_union, e.approved_axiom_policy)
+            var ti = 0
+            while ti < e.transitive_axioms.len() {
+                let ax = e.transitive_axioms[ti]
+                if has_axioms_field && !text_list_contains(top_axioms, ax) {
+                    return CheckResult.tampered(
+                        "layer `" ++ e.layer ++ "` transitive axiom `" ++ ax ++ "` omitted from top-level `axioms`"
+                    )
+                }
+                ti = step_inc(ti)
+            }
+            ei = step_inc(ei)
+        }
+
+        if strict && top_axioms.len() > 0 {
+            var axi = 0
+            while axi < top_axioms.len() {
+                let ax = top_axioms[axi]
+                if !text_list_contains(approved_union, ax) {
+                    return CheckResult.rejected(
+                        InvalidFormat,
+                        "strict gate rejected unapproved proof axiom `" ++ ax ++ "`"
+                    )
+                }
+                axi = step_inc(axi)
+            }
+        }
+        CheckResult.verified(1)
+    }
+
+    @deny(wildcard_match)
+    pure fn check_property_endpoints_against_layers(
+        pv json.JsonValue,
+        es List[LayerCoverageRecord],
+        rv ReceiptVerdict,
+        strict Bool
+    ) CheckResult {
+        let eps = match PropertyEndpoint.parse_list(pv) {
+            Ok(xs) => xs
+            Err(e) => {
+                return if e.code == DigestMismatch {
+                    CheckResult.tampered(e.detail)
+                } else {
+                    CheckResult.rejected(e.code, e.detail)
+                }
+            }
+        }
+        var max_fs = -1
+        var max_sl = -1
+        var ei = 0
+        while ei < es.len() {
+            let e = es[ei]
+            if e.verified_obligations.raw() > 0 && !e.has_disallowed_axiom() && !e.has_incomplete_lean_replay() {
+                let er = e.endpoint.rank()
+                match e.role() {
+                    LayerRole.FunctionalSpec => {
+                        if er > max_fs { max_fs = er }
+                        if er > max_sl { max_sl = er }
+                    }
+                    LayerRole.LoweringTv => {
+                        if er > max_sl { max_sl = er }
+                    }
+                    LayerRole.ExportOnly | LayerRole.Unknown => {}
+                }
+            }
+            ei = step_inc(ei)
+        }
+        var pi = 0
+        while pi < eps.len() {
+            let p = eps[pi]
+            if !p.is_proved() {
+                if rv == ReceiptVerdict.ProvedClean {
+                    return CheckResult.tampered("`PROVED_CLEAN` has unproved `" ++ p.root_id ++ "`")
+                }
+                if strict {
+                    return CheckResult.rejected(InvalidFormat, "strict gate rejected unproved `" ++ p.root_id ++ "`")
+                }
+            } else {
+                let ep = p.endpoint_option() ?? return CheckResult.tampered("proved `" ++ p.root_id ++ "` missing endpoint")
+                let ceil = match p.kind {
+                    PropertyKind.FunctionalSpec | PropertyKind.Frame => max_fs
+                    PropertyKind.Safety => max_sl
+                }
+                if ep.rank() > ceil {
+                    return CheckResult.tampered("`" ++ p.root_id ++ "` exceeds layer ceiling")
+                }
+            }
+            pi = step_inc(pi)
+        }
+        CheckResult.verified(eps.len())
+    }
+
+    /// Validates cryptographically sealed proof-coverage stamps (`coverage_mode`,
+    /// `full_coverage_certified`, and exact `(auto, external_lean, needs)` tallies) fail-closed.
+    /// Opt-out receipts (`PartialCoverage` / `Unproved`) can NEVER pass strict audit or claim proved verdicts.
+    @deny(wildcard_match)
+    pure fn check_coverage_mode_stamp(
+        root json.JsonValue,
+        receipt_verdict ReceiptVerdict,
+        strict Bool
+    ) CheckResult {
+        let has_mode = root.get("coverage_mode").is_some()
+        let has_cert = root.get("full_coverage_certified").is_some()
+        let has_auto = root.get("coverage_auto_proved").is_some()
+        let has_ext = root.get("coverage_external_lean").is_some()
+        let has_needs = root.get("coverage_needs_proof").is_some()
+        if !has_mode && !has_cert && !has_auto && !has_ext && !has_needs {
+            return CheckResult.verified(0)
+        }
+        let mode_val = root.get("coverage_mode") ?? return CheckResult.tampered(
+            "coverage stamp missing required `coverage_mode`"
+        )
+        let mode_str = mode_val.as_str() ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`coverage_mode` must be a string"
+        )
+        let mode = ReceiptCoverageMode.parse(mode_str) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "invalid `coverage_mode` `" ++ mode_str ++ "`"
+        )
+        let cert_val = root.get("full_coverage_certified") ?? return CheckResult.tampered(
+            "coverage stamp missing required `full_coverage_certified`"
+        )
+        let cert = cert_val.as_bool() ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`full_coverage_certified` must be a boolean"
+        )
+        if cert != mode.is_full_certified() {
+            return CheckResult.tampered(
+                "`full_coverage_certified` contradicts `coverage_mode` `" ++ mode.label() ++ "`"
+            )
+        }
+        let auto_c = match get_opt_obligation_count(root, "coverage_auto_proved") {
+            Ok(v) => v
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        let ext_c = match get_opt_obligation_count(root, "coverage_external_lean") {
+            Ok(v) => v
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        let needs_c = match get_opt_obligation_count(root, "coverage_needs_proof") {
+            Ok(v) => v
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        match mode {
+            ReceiptCoverageMode.FullCertified => {
+                if needs_c.raw() > 0 {
+                    return CheckResult.tampered("`FullCertified` contradicts `coverage_needs_proof` > 0")
+                }
+                if (has_auto || has_ext) && auto_c.raw() == 0 && ext_c.raw() == 0 {
+                    return CheckResult.tampered("`FullCertified` contradicts vacuous 0 covered functions")
+                }
+                if receipt_verdict.is_failed() {
+                    return CheckResult.tampered("`FullCertified` contradicts `FAILED` verdict")
+                }
+            }
+            ReceiptCoverageMode.PartialCoverage | ReceiptCoverageMode.Unproved => {
+                if receipt_verdict.claims_proved() {
+                    return CheckResult.tampered(
+                        "opt-out `coverage_mode` `" ++ mode.label() ++ "` cannot claim proved verdict"
+                    )
+                }
+                if strict {
+                    return CheckResult.rejected(
+                        InvalidFormat,
+                        "strict gate rejected opt-out `coverage_mode` `" ++ mode.label() ++ "` (full_coverage_certified=false)"
+                    )
+                }
+            }
+        }
+        CheckResult.verified(1)
+    }
+}

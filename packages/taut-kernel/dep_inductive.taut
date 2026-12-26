@@ -133,16 +133,33 @@ impl DepIndVerifier {
         if ind_name.len() == 0 {
             return false
         }
-        match kernel.whnf(ctx, field_ty, if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }) {
-            Err(_) => false
-            Ok(w) => {
-                let (head, _) = kernel.terms.split_app(w)
-                match kernel.terms.as_named_ref(head) {
-                    Some((hname, _)) => hname == ind_name
-                    None => false
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        var cur = field_ty
+        var cur_ctx = ctx
+        var guard = 0
+        while guard < 32 {
+            match kernel.whnf(cur_ctx, cur, fuel) {
+                // @allow(silent_err_swallow: boolean predicate conservatively returns false on whnf error)
+                Err(_) => { return false }
+                Ok(w) => {
+                    let nd = kernel.terms.node(w)
+                    if nd.tag == Pi {
+                        let fv = kernel.fresh_fvar()
+                        cur_ctx.push_var(fv, nd.name, nd.t0)
+                        let fv_t = kernel.terms.mk_fvar(fv)
+                        cur = kernel.terms.subst(nd.t1, 0, fv_t, 0)
+                        guard = step_inc(guard)
+                        continue
+                    }
+                    let (head, _) = kernel.terms.split_app(w)
+                    return match kernel.terms.as_named_ref(head) {
+                        Some((hname, _)) => hname == ind_name
+                        None => false
+                    }
                 }
             }
         }
+        false
     }
 
     /// Registers a verified indexed inductive family, enforcing strict positivity,
@@ -740,14 +757,45 @@ impl DepIndVerifier {
                 let fld = pc.fields[fp]
                 if fld.is_rec {
                     rec_positions.push(fp)
-                    let (_, fargs) = kernel.terms.split_app(fld.ty)
+                    // Peel 0 or more leading `Pi` binders for higher-order strictly-positive
+                    // recursive fields (e.g., `AccNat.intro`'s `inv : Π y, Nat.lt y x -> AccNat y`).
+                    var ho_binders List[ParamBinder] = []
+                    var cur_fty = fld.ty
+                    var ho_guard = 0
+                    while ho_guard < 32 {
+                        let fnd = kernel.terms.node(cur_fty)
+                        if fnd.tag != Pi {
+                            break
+                        }
+                        let bfv = kernel.fresh_fvar()
+                        ho_binders.push(ParamBinder { fv = bfv, name = fnd.name, ty = fnd.t0 })
+                        let bfv_t = kernel.terms.mk_fvar(bfv)
+                        cur_fty = kernel.terms.subst(fnd.t1, 0, bfv_t, 0)
+                        ho_guard = step_inc(ho_guard)
+                    }
+                    let (_, fargs) = kernel.terms.split_app(cur_fty)
                     var ih_ty = kernel.terms.mk_fvar(motive_fv)
                     if fargs.len() >= decl.num_params {
                         let rf_indices = slice_term_ids(fargs, decl.num_params, fargs.len())
                         ih_ty = kernel.terms.mk_apps(ih_ty, rf_indices)
                     }
-                    let fld_fv = kernel.terms.mk_fvar(fld.fv)
-                    ih_ty = kernel.terms.mk_app(ih_ty, fld_fv)
+                    var fld_applied = kernel.terms.mk_fvar(fld.fv)
+                    var hbi = 0
+                    while hbi < ho_binders.len() {
+                        let hbt = kernel.terms.mk_fvar(ho_binders[hbi].fv)
+                        fld_applied = kernel.terms.mk_app(fld_applied, hbt)
+                        hbi = step_inc(hbi)
+                    }
+                    ih_ty = kernel.terms.mk_app(ih_ty, fld_applied)
+                    var hbr = ho_binders.len()
+                    while hbr > 0 {
+                        hbr = step_dec(hbr)
+                        if hbr < ho_binders.len() {
+                            let hb = ho_binders[hbr]
+                            let abs_hb = kernel.terms.abstract_fvar(ih_ty, hb.fv, 0, 0)
+                            ih_ty = kernel.terms.mk_pi(hb.name, hb.ty, abs_hb)
+                        }
+                    }
                     ih_fvs.push(ParamBinder {
                             fv = kernel.fresh_fvar(),
                             name = "ih_" ++ fld.name,

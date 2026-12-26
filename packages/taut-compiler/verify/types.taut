@@ -421,13 +421,14 @@ pub record RecordInfo {
 }
 
 pub record EnumInfo {
-    pub name             Text
-    pub ty_id            SemTypeId
-    pub variants         List[Text]
-    pub is_repr          Bool
-    pub has_discr_bounds Bool
-    pub discr_lo         Int
-    pub discr_hi         Int
+    pub name               Text
+    pub ty_id              SemTypeId
+    pub variants           List[Text]
+    pub is_repr            Bool
+    pub is_proof_inductive Bool
+    pub has_discr_bounds   Bool
+    pub discr_lo           Int
+    pub discr_hi           Int
 }
 
 pub record DistinctInfo {
@@ -1245,6 +1246,7 @@ pub record VerifyReport {
     pub proof_step_certs    List[ProofStepCertRecord]
     pub proof_step_replayed Int
     pub sorry_taint         SorryTaintReport
+    pub p3                  DepP3Report
     pub clauses_proved      Int
     pub clauses_refuted     Int
     pub clauses_unsupported Int
@@ -1278,6 +1280,7 @@ impl VerifyReport {
             proof_step_certs = []
             proof_step_replayed = 0
             sorry_taint = SorryTaintReport.empty()
+            p3 = DepP3Report.empty()
             clauses_proved = 0
             clauses_refuted = 0
             clauses_unsupported = 0

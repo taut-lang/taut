@@ -508,7 +508,8 @@ impl PkgKbcCache {
         var cfg = mir.MirLowerConfig.for_target(ptr_bits)
         cfg.embed_blobs = pkg.embeds
         cfg.extern_fn_names = upstream_externs
-        var m = match mir.AstLowerer.lower_program_with_config(pkg.mod_key, parsed.arena, parsed.program, cfg) {
+        let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
+        var m = match mir.AstLowerer.lower_program_with_config(pkg.mod_key, parsed.arena, erased_prog, cfg) {
             Ok(mm) => mm
             Err(_) => { return Ok(None) }
         }
@@ -872,6 +873,7 @@ impl PkgKbcCache {
             proof_step_certs = []
             proof_step_replayed = 0
             sorry_taint = tv.SorryTaintReport.empty()
+            p3 = tv.DepP3Report.empty()
             clauses_proved = 0
             clauses_refuted = 0
             clauses_unsupported = 0

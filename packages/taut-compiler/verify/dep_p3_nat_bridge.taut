@@ -1,0 +1,1222 @@
+// packages/taut-compiler/verify/dep_p3_nat_bridge.taut
+// Pure self-hostable Layer-3 P3 static verification passes:
+//   1. Strict `import std.proof` isolation gate (`E0750`) for `@proof.inductive`,
+//      `@proof.axiom`, and enum sort annotations (`: Prop`, `: Type[u]`).
+//   2. Sound Unbounded `Nat` -> D-08 Machine Integer Bridge (`E0413` / `E0751`):
+//      requires explicit range evidence (`n <= INT64_MAX`, `n < bound`, etc.) or
+//      checked boundary (`Nat.to_int_checked`), and rejects `Nat == -1`.
+//   3. Well-Founded (`decreases` on `Nat`) & Structural Recursion Termination Checker (`E0751`).
+//   4. Transitive `@proof.axiom` Dependency Closure Collector (for explicit axiom receipts).
+//   5. Indexed-Family Branch Hypothesis Extractor for `VerifierGoalEngine` (LSP + CLI parity).
+
+import std.text
+import taut_compiler.syntax
+
+pub record DepP3NatBridge {}
+
+record NatBoundFact {
+    pub var_name Text
+    pub upper    Int
+    pub sym_ub   Text
+}
+
+impl DepP3NatBridge {
+    /// Returns true iff `ty_name` is a bounded D-08 machine integer type.
+    pub pure fn is_machine_int_type(ty_name Text) Bool {
+        ty_name.match(
+            "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize"
+        )
+    }
+
+    pub pure fn machine_int_max_i64(ty_name Text) Int {
+        if ty_name == "Int8" { 127 }
+        else if ty_name == "UInt8" || ty_name == "Byte" { 255 }
+        else if ty_name == "Int16" { 32767 }
+        else if ty_name == "UInt16" { 65535 }
+        else if ty_name == "Int32" { 2147483647 }
+        else if ty_name == "UInt32" { 4294967295 }
+        else { VERIFY_I64_MAX }
+    }
+
+    pure fn sym_ub_satisfies_target(sym Text, target_ty Text) Bool {
+        if sym == "INT8_MAX" { true }
+        else if sym == "UINT8_MAX" { !target_ty.match("Int8") }
+        else if sym == "INT16_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte") }
+        else if sym == "UINT16_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte" | "Int16") }
+        else if sym == "INT32_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16") }
+        else if sym == "UINT32_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32") }
+        else if sym.match("INT64_MAX" | "I64_MAX" | "ISIZE_MAX") {
+            target_ty.match("Int" | "Int64" | "ISize" | "UInt64" | "USize")
+        } else if sym.match("UINT64_MAX" | "U64_MAX" | "USIZE_MAX") {
+            target_ty.match("UInt64" | "USize")
+        } else {
+            false
+        }
+    }
+
+    /// 1. Strict `import std.proof` isolation gate (`E0750`) for P3 dependent proof declarations.
+    pub pure fn check_p3_std_proof_gate(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) {
+        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+            return
+        }
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if attrs_has(d.attrs, "proof.inductive") {
+                        diags.push(Diag.new(
+                                DiagCode.E0750,
+                                "`@proof.inductive` declaration `" ++ d.name ++ "` requires `import std.proof`",
+                                "add `import std.proof` at the top of this file",
+                                d.span
+                        ))
+                    }
+                    if attrs_has(d.attrs, "proof.axiom") {
+                        diags.push(Diag.new(
+                                DiagCode.E0750,
+                                "`@proof.axiom` declaration `" ++ d.name ++ "` requires `import std.proof`",
+                                "add `import std.proof` at the top of this file",
+                                d.span
+                        ))
+                    }
+                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.ret_ty.is_some() {
+                        let srt = syntax.SyntaxFmt.type_to_text(arena, d.ret_ty)
+                        if srt == "Prop" || srt == "Type" || srt.starts_with("Type[") || srt.starts_with("Sort[") {
+                            diags.push(Diag.new(
+                                    DiagCode.E0750,
+                                    "dependent universe sort annotation `: " ++ srt ++ "` on enum `" ++ d.name ++ "` requires `import std.proof`",
+                                    "add `import std.proof` at the top of this file",
+                                    d.span
+                            ))
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+
+    /// Returns true iff the file declares its own user `Nat` type (e.g., P1 custom ADT tests).
+    pub pure fn program_declares_user_nat(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+        var i = 0
+        while i < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.name == "Nat" && (d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()) {
+                        return true
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn parse_nonneg_int_lit(s Text) Option[Int] {
+        let n = s.len()
+        if n == 0 || n > 19 { return None }
+        var acc = 0
+        var i = 0
+        while i < n {
+            let b = s.byte_at(i)
+            if b == b'_' {
+                i = v_inc(i)
+                continue
+            }
+            if b < b'0' || b > b'9' { return None }
+            let d = b - b'0'
+            if acc > (VERIFY_I64_MAX - d) / 10 { return None }
+            acc = acc * 10 + d
+            i = v_inc(i)
+        }
+        Some(acc)
+    }
+
+    pure fn extract_nat_bounds_from_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        nat_vars List[Text],
+        inout facts List[NatBoundFact],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 24 { return }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            DepP3NatBridge.extract_nat_bounds_from_expr(arena, en.lhs, nat_vars, facts, v_inc(depth))
+            DepP3NatBridge.extract_nat_bounds_from_expr(arena, en.rhs, nat_vars, facts, v_inc(depth))
+            return
+        }
+        let l_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+        let r_txt = syntax.SyntaxFmt.expr_to_text(arena, en.rhs)
+        if en.bin_op.tag() == syntax.BinOpKind.BinLe.tag() || en.bin_op.tag() == syntax.BinOpKind.BinLt.tag() {
+            if list_has_text(nat_vars, l_txt) {
+                let strict_off = if en.bin_op.tag() == syntax.BinOpKind.BinLt.tag() { 1 } else { 0 }
+                match DepP3NatBridge.parse_nonneg_int_lit(r_txt) {
+                    Some(ub) => {
+                        let eff = if ub >= strict_off { ub - strict_off } else { 0 }
+                        facts.push(NatBoundFact { var_name = l_txt, upper = eff, sym_ub = "" })
+                    }
+                    None => {
+                        facts.push(NatBoundFact { var_name = l_txt, upper = -1, sym_ub = r_txt })
+                    }
+                }
+            }
+        } else if en.bin_op.tag() == syntax.BinOpKind.BinGe.tag() || en.bin_op.tag() == syntax.BinOpKind.BinGt.tag() {
+            if list_has_text(nat_vars, r_txt) {
+                let strict_off = if en.bin_op.tag() == syntax.BinOpKind.BinGt.tag() { 1 } else { 0 }
+                match DepP3NatBridge.parse_nonneg_int_lit(l_txt) {
+                    Some(ub) => {
+                        let eff = if ub >= strict_off { ub - strict_off } else { 0 }
+                        facts.push(NatBoundFact { var_name = r_txt, upper = eff, sym_ub = "" })
+                    }
+                    None => {
+                        facts.push(NatBoundFact { var_name = r_txt, upper = -1, sym_ub = l_txt })
+                    }
+                }
+            }
+        }
+    }
+
+    pure fn expr_is_nat_typed(arena syntax.AstArena, eid syntax.ExprId, nat_vars List[Text], depth Int) Bool {
+        if !eid.is_some() || depth > 16 { return false }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return false }
+        }
+        match en.kind {
+            syntax.ExprKind.ExIdent => list_has_text(nat_vars, en.text)
+            syntax.ExprKind.ExField => {
+                let recv_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                if recv_txt == "Nat" && en.text == "zero" { return true }
+                if en.text == "val" {
+                    return list_has_text(nat_vars, recv_txt ++ ".val")
+                }
+                false
+            }
+            syntax.ExprKind.ExCall => {
+                let cal = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                cal.starts_with("Nat.") && cal != "Nat.to_int" && cal != "Nat.to_int_checked"
+            }
+            syntax.ExprKind.ExMethodCall => {
+                let recv_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                if recv_txt == "Nat" && en.text.match("succ" | "add" | "sub" | "mul" | "pred") {
+                    return true
+                }
+                false
+            }
+            syntax.ExprKind.ExBinary => {
+                en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul)
+                    && (DepP3NatBridge.expr_is_nat_typed(arena, en.lhs, nat_vars, v_inc(depth))
+                    || DepP3NatBridge.expr_is_nat_typed(arena, en.rhs, nat_vars, v_inc(depth)))
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+        }
+    }
+
+    pure fn expr_is_neg_int_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+        match arena_get_expr(arena, eid) {
+            Some(e) => e.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                && e.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
+                && match arena_get_expr(arena, e.lhs) {
+                Some(inner) => inner.kind.tag() == syntax.ExprKind.ExInt.tag()
+                None => false
+            }
+            None => false
+        }
+    }
+
+    pure fn has_range_evidence_for(var_txt Text, target_ty Text, facts List[NatBoundFact]) Bool {
+        let max_val = DepP3NatBridge.machine_int_max_i64(target_ty)
+        var i = 0
+        while i < len(facts) {
+            let f = facts[i]
+            if f.var_name == var_txt {
+                if f.upper >= 0 && f.upper <= max_val {
+                    return true
+                }
+                if !f.sym_ub.is_empty() && DepP3NatBridge.sym_ub_satisfies_target(f.sym_ub, target_ty) {
+                    return true
+                }
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn check_nat_expr_bridge(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        nat_vars List[Text],
+        facts List[NatBoundFact],
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 40 { return }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        // Negative literal equality/comparison against Nat (`0 - 1 == -1` or `n == -1`) -> FAIL CLOSED!
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.match(
+            syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+            | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+            | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+        ) {
+            let l_nat = DepP3NatBridge.expr_is_nat_typed(arena, en.lhs, nat_vars, 0)
+            let r_nat = DepP3NatBridge.expr_is_nat_typed(arena, en.rhs, nat_vars, 0)
+            if (l_nat && DepP3NatBridge.expr_is_neg_int_lit(arena, en.rhs))
+                || (r_nat && DepP3NatBridge.expr_is_neg_int_lit(arena, en.lhs)) {
+                diags.push(Diag.new(
+                        DiagCode.E0751,
+                        "unbounded `Nat` cannot be compared with negative integer literal (truncated subtraction satisfies `0 - 1 == 0`)",
+                        "use non-negative `Nat` terms (`0`, `Nat.zero`, `Nat.succ(...)`)",
+                        en.span
+                ))
+            }
+        }
+        // Cast `n.as(Int)` / `n.as!(Int64)` / `n.wrapping_as(UInt64)` from unbounded `Nat` -> requires range evidence!
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text != ".as?" {
+            let tgt = syntax.SyntaxFmt.type_to_text(arena, en.ty)
+            if DepP3NatBridge.is_machine_int_type(tgt)
+                && DepP3NatBridge.expr_is_nat_typed(arena, en.lhs, nat_vars, 0) {
+                let vtxt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                if !DepP3NatBridge.has_range_evidence_for(vtxt, tgt, facts) {
+                    diags.push(Diag.new(
+                            DiagCode.E0413,
+                            "cannot convert unbounded proof `Nat` `" ++ vtxt ++ "` to bounded D-08 machine integer `"
+                            ++ tgt ++ "` without range evidence or checked conversion",
+                            "add explicit range evidence (e.g. `requires " ++ vtxt
+                            ++ " <= INT64_MAX`) or call `Nat.to_int_checked(" ++ vtxt ++ ")`",
+                            en.span
+                    ))
+                }
+            }
+        }
+        // `Nat.to_int(n)` / `n.to_int()` -> requires range evidence! (`Nat.to_int_checked(n)` is always safe!)
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            let recv_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+            if recv_txt == "Nat" && en.text == "to_int" && len(en.args) == 1 {
+                let vtxt = syntax.SyntaxFmt.expr_to_text(arena, en.args[0])
+                if !DepP3NatBridge.has_range_evidence_for(vtxt, "Int", facts) {
+                    diags.push(Diag.new(
+                            DiagCode.E0413,
+                            "`Nat.to_int(" ++ vtxt ++ ")` crosses from unbounded `Nat` to bounded D-08 `Int` without range evidence",
+                            "prove `" ++ vtxt ++ " <= INT64_MAX` (or `< bound`) or use `Nat.to_int_checked(" ++ vtxt ++ ")`",
+                            en.span
+                    ))
+                }
+            } else if en.text == "to_int" && len(en.args) == 0
+                && DepP3NatBridge.expr_is_nat_typed(arena, en.lhs, nat_vars, 0) {
+                if !DepP3NatBridge.has_range_evidence_for(recv_txt, "Int", facts) {
+                    diags.push(Diag.new(
+                            DiagCode.E0413,
+                            "`" ++ recv_txt ++ ".to_int()` crosses from unbounded `Nat` to bounded D-08 `Int` without range evidence",
+                            "prove `" ++ recv_txt ++ " <= INT64_MAX` or use `Nat.to_int_checked(" ++ recv_txt ++ ")`",
+                            en.span
+                    ))
+                }
+            }
+        }
+        // Recurse into sub-expressions, refining facts inside `if cond { ... }`
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            DepP3NatBridge.check_nat_expr_bridge(arena, en.cond, nat_vars, facts, diags, v_inc(depth))
+            var then_facts = facts
+            DepP3NatBridge.extract_nat_bounds_from_expr(arena, en.cond, nat_vars, then_facts, 0)
+            var t_vars = nat_vars
+            DepP3NatBridge.check_nat_stmts_bridge(arena, en.stmts, t_vars, then_facts, "", diags, v_inc(depth))
+            if en.rhs.is_some() {
+                DepP3NatBridge.check_nat_expr_bridge(arena, en.rhs, nat_vars, facts, diags, v_inc(depth))
+            }
+            return
+        }
+        if en.lhs.is_some() {
+            DepP3NatBridge.check_nat_expr_bridge(arena, en.lhs, nat_vars, facts, diags, v_inc(depth))
+        }
+        if en.rhs.is_some() {
+            DepP3NatBridge.check_nat_expr_bridge(arena, en.rhs, nat_vars, facts, diags, v_inc(depth))
+        }
+        if en.cond.is_some() {
+            DepP3NatBridge.check_nat_expr_bridge(arena, en.cond, nat_vars, facts, diags, v_inc(depth))
+        }
+        var ai = 0
+        while ai < len(en.args) {
+            DepP3NatBridge.check_nat_expr_bridge(arena, en.args[ai], nat_vars, facts, diags, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        var blk_vars = nat_vars
+        var blk_facts = facts
+        DepP3NatBridge.check_nat_stmts_bridge(arena, en.stmts, blk_vars, blk_facts, "", diags, v_inc(depth))
+        var mi = 0
+        while mi < len(en.arms) {
+            if en.arms[mi].guard.is_some() {
+                DepP3NatBridge.check_nat_expr_bridge(arena, en.arms[mi].guard, nat_vars, facts, diags, v_inc(depth))
+            }
+            DepP3NatBridge.check_nat_expr_bridge(arena, en.arms[mi].body, nat_vars, facts, diags, v_inc(depth))
+            mi = v_inc(mi)
+        }
+    }
+
+    pure fn check_nat_stmts_bridge(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout nat_vars List[Text],
+        inout facts List[NatBoundFact],
+        ret_ty_txt Text,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > 40 { return }
+        let n = len(stmts)
+        var i = 0
+        while i < n {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag() {
+                        let ann_ty = if st.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, st.ty) } else { "" }
+                        let init_is_nat = DepP3NatBridge.expr_is_nat_typed(arena, st.expr, nat_vars, 0)
+                        if DepP3NatBridge.is_machine_int_type(ann_ty) && init_is_nat {
+                            diags.push(Diag.new(
+                                    DiagCode.E0413,
+                                    "cannot coerce unbounded proof `Nat` directly to bounded D-08 machine integer `" ++ ann_ty ++ "`",
+                                    "prove range bounds and cast `.as(" ++ ann_ty ++ ")` or use `Nat.to_int_checked(...)`",
+                                    st.span
+                            ))
+                        } else if ann_ty == "Nat" || (ann_ty.is_empty() && init_is_nat) {
+                            if !st.name.is_empty() && !list_has_text(nat_vars, st.name) {
+                                nat_vars.push(st.name)
+                            }
+                        }
+                        DepP3NatBridge.check_nat_expr_bridge(arena, st.expr, nat_vars, facts, diags, v_inc(depth))
+                    } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                        if DepP3NatBridge.is_machine_int_type(ret_ty_txt)
+                            && DepP3NatBridge.expr_is_nat_typed(arena, st.expr, nat_vars, 0) {
+                            diags.push(Diag.new(
+                                    DiagCode.E0413,
+                                    "cannot return unbounded proof `Nat` directly as bounded D-08 `" ++ ret_ty_txt ++ "`",
+                                    "prove range bounds and cast `.as(" ++ ret_ty_txt ++ ")` or use `Nat.to_int_checked(...)`",
+                                    st.span
+                            ))
+                        }
+                        DepP3NatBridge.check_nat_expr_bridge(arena, st.expr, nat_vars, facts, diags, v_inc(depth))
+                    } else if st.kind.tag() == syntax.StmtKind.StAssert.tag() {
+                        DepP3NatBridge.check_nat_expr_bridge(arena, st.expr, nat_vars, facts, diags, v_inc(depth))
+                        DepP3NatBridge.extract_nat_bounds_from_expr(arena, st.expr, nat_vars, facts, 0)
+                    } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        if i == v_dec(n) && DepP3NatBridge.is_machine_int_type(ret_ty_txt)
+                            && DepP3NatBridge.expr_is_nat_typed(arena, st.expr, nat_vars, 0) {
+                            diags.push(Diag.new(
+                                    DiagCode.E0413,
+                                    "cannot coerce unbounded proof `Nat` directly to bounded D-08 return type `" ++ ret_ty_txt ++ "`",
+                                    "prove range bounds and cast `.as(" ++ ret_ty_txt ++ ")` or use `Nat.to_int_checked(...)`",
+                                    st.span
+                            ))
+                        }
+                        DepP3NatBridge.check_nat_expr_bridge(arena, st.expr, nat_vars, facts, diags, v_inc(depth))
+                    } else {
+                        if st.expr.is_some() {
+                            DepP3NatBridge.check_nat_expr_bridge(arena, st.expr, nat_vars, facts, diags, v_inc(depth))
+                        }
+                        DepP3NatBridge.check_nat_stmts_bridge(arena, st.body, nat_vars, facts, "", diags, v_inc(depth))
+                        DepP3NatBridge.check_nat_stmts_bridge(
+                            arena,
+                            st.else_body,
+                            nat_vars,
+                            facts,
+                            "",
+                            diags,
+                            v_inc(depth)
+                        )
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// 2. Enforces the sound unbounded `Nat` -> D-08 machine integer bridge across `prog`.
+    pub pure fn check_nat_d08_bridge(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) {
+        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+            return
+        }
+        if DepP3NatBridge.program_declares_user_nat(arena, prog) {
+            return
+        }
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        var nat_vars List[Text] = []
+                        var facts List[NatBoundFact] = []
+                        var pi = 0
+                        while pi < len(d.params) {
+                            let pm = d.params[pi]
+                            let pty = if pm.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, pm.ty) } else { "" }
+                            if pty == "Nat" {
+                                nat_vars.push(pm.name)
+                                if pm.where_expr.is_some() {
+                                    DepP3NatBridge.extract_nat_bounds_from_expr(
+                                        arena,
+                                        pm.where_expr,
+                                        nat_vars,
+                                        facts,
+                                        0
+                                    )
+                                }
+                            } else if pty.starts_with("Fin[") && pty.ends_with("]") {
+                                let inner = p3_v_slice(pty, 4, v_dec(pty.len()))
+                                let val_key = pm.name ++ ".val"
+                                nat_vars.push(val_key)
+                                match DepP3NatBridge.parse_nonneg_int_lit(inner) {
+                                    Some(k) => {
+                                        let ub = if k > 0 { v_dec(k) } else { 0 }
+                                        facts.push(NatBoundFact { var_name = val_key, upper = ub, sym_ub = "" })
+                                    }
+                                    None => {
+                                        facts.push(NatBoundFact { var_name = val_key, upper = -1, sym_ub = inner })
+                                    }
+                                }
+                            }
+                            pi = v_inc(pi)
+                        }
+                        var ci = 0
+                        while ci < len(d.clauses) {
+                            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+                            if ck == "requires" || ck == "where" {
+                                DepP3NatBridge.extract_nat_bounds_from_expr(arena, d.clauses[ci], nat_vars, facts, 0)
+                            }
+                            DepP3NatBridge.check_nat_expr_bridge(arena, d.clauses[ci], nat_vars, facts, diags, 0)
+                            ci = v_inc(ci)
+                        }
+                        let ret_ty = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty) } else { "" }
+                        DepP3NatBridge.check_nat_stmts_bridge(arena, d.body, nat_vars, facts, ret_ty, diags, 0)
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+
+    // ========================================================================
+    // 3. Well-Founded (`decreases`) & Structural Recursion Termination Checker
+    // ========================================================================
+
+    pure fn cond_guards_pos_nat(arena syntax.AstArena, cond_eid syntax.ExprId, vname Text) Bool {
+        let s = syntax.SyntaxFmt.expr_to_text(arena, cond_eid)
+        s.contains(vname ++ " > 0") || s.contains("0 < " ++ vname)
+            || s.contains(vname ++ " >= 1") || s.contains("1 <= " ++ vname)
+            || s.contains(vname ++ " != 0") || s.contains("0 != " ++ vname)
+    }
+
+    pure fn expr_is_strict_sub_of(arena syntax.AstArena, arg_eid syntax.ExprId, vname Text) Bool {
+        match arena_get_expr(arena, arg_eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                    let lt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                    if lt == vname {
+                        match DepP3NatBridge.parse_nonneg_int_lit(syntax.SyntaxFmt.expr_to_text(arena, en.rhs)) {
+                            Some(k) => { return k >= 1 }
+                            None => {}
+                        }
+                    }
+                }
+                if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                    && syntax.SyntaxFmt.expr_to_text(arena, en.lhs) == "Nat" && en.text == "sub"
+                    && len(en.args) == 2 {
+                    let lt = syntax.SyntaxFmt.expr_to_text(arena, en.args[0])
+                    if lt == vname {
+                        match DepP3NatBridge.parse_nonneg_int_lit(syntax.SyntaxFmt.expr_to_text(arena, en.args[1])) {
+                            Some(k) => { return k >= 1 }
+                            None => {}
+                        }
+                    }
+                }
+                false
+            }
+            None => false
+        }
+    }
+
+    pure fn check_rec_calls_in_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        fn_name Text,
+        measure_idx Int,
+        measure_var Text,
+        param_names List[Text],
+        pos_vars List[Text],
+        smaller_pairs List[(Text, Text)],
+        inout saw_rec Bool,
+        inout all_valid Bool,
+        inout bad_reason Text,
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 40 { return }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            let cal = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+            if cal == fn_name {
+                saw_rec = true
+                var call_ok = false
+                if measure_idx >= 0 && measure_idx < len(en.args) {
+                    let arg = en.args[measure_idx]
+                    let arg_txt = syntax.SyntaxFmt.expr_to_text(arena, arg)
+                    // 1. Structurally smaller subterm (`Nat.succ(k)` -> `k`, `VCons(..., tail)` -> `tail`)
+                    var si = 0
+                    while si < len(smaller_pairs) {
+                        if smaller_pairs[si].0 == measure_var && smaller_pairs[si].1 == arg_txt {
+                            call_ok = true
+                            break
+                        }
+                        si = v_inc(si)
+                    }
+                    // 2. Guarded truncated subtraction (`n > 0` / `n >= 1` / `n != 0` AND `n - k` with `k >= 1`)
+                    if !call_ok && list_has_text(pos_vars, measure_var)
+                        && DepP3NatBridge.expr_is_strict_sub_of(arena, arg, measure_var) {
+                        call_ok = true
+                    }
+                    if !call_ok {
+                        all_valid = false
+                        if DepP3NatBridge.expr_is_strict_sub_of(arena, arg, measure_var) {
+                            bad_reason = "recursive argument `" ++ arg_txt ++ "` is unguarded on `Nat` (when `"
+                                ++ measure_var ++ " == 0`, `0 - 1 == 0` does not decrease)"
+                        } else {
+                            bad_reason = "recursive argument `" ++ arg_txt ++ "` does not strictly decrease `"
+                                ++ measure_var ++ "`"
+                        }
+                    }
+                } else {
+                    // Structural recursion check across ANY parameter
+                    var pi = 0
+                    while pi < len(param_names) && pi < len(en.args) {
+                        let atxt = syntax.SyntaxFmt.expr_to_text(arena, en.args[pi])
+                        var si = 0
+                        while si < len(smaller_pairs) {
+                            if smaller_pairs[si].0 == param_names[pi] && smaller_pairs[si].1 == atxt {
+                                call_ok = true
+                                break
+                            }
+                            si = v_inc(si)
+                        }
+                        if call_ok { break }
+                        pi = v_inc(pi)
+                    }
+                    if !call_ok {
+                        all_valid = false
+                        bad_reason = "recursive call to `" ++ fn_name
+                            ++ "` has no structurally decreasing subterm and no proved `decreases` measure"
+                    }
+                }
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            DepP3NatBridge.check_rec_calls_in_expr(
+                arena, en.cond, fn_name, measure_idx, measure_var, param_names,
+                pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+            )
+            var t_pos = pos_vars
+            if !measure_var.is_empty() && DepP3NatBridge.cond_guards_pos_nat(arena, en.cond, measure_var) {
+                t_pos.push(measure_var)
+            }
+            DepP3NatBridge.check_rec_calls_in_stmts(
+                arena, en.stmts, fn_name, measure_idx, measure_var, param_names,
+                t_pos, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+            )
+            var e_pos = pos_vars
+            let ctxt = syntax.SyntaxFmt.expr_to_text(arena, en.cond)
+            if !measure_var.is_empty()
+                && (ctxt == measure_var ++ " == 0" || ctxt == "0 == " ++ measure_var
+                || ctxt == measure_var ++ " == Nat.zero") {
+                e_pos.push(measure_var)
+            }
+            DepP3NatBridge.check_rec_calls_in_expr(
+                arena, en.rhs, fn_name, measure_idx, measure_var, param_names,
+                e_pos, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+            )
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+            let scrut_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+            var ai = 0
+            while ai < len(en.arms) {
+                let arm = en.arms[ai]
+                var arm_small = smaller_pairs
+                var arm_pos = pos_vars
+                if arm.pat.is_some() {
+                    var bvs List[Text] = []
+                    syntax.CursorContextExtractor.collect_pat_bound_vars(arena, arm.pat, bvs, 0)
+                    var bi = 0
+                    while bi < len(bvs) {
+                        arm_small.push((scrut_txt, bvs[bi]))
+                        bi = v_inc(bi)
+                    }
+                    let ptxt = syntax.SyntaxFmt.pat_to_text(arena, arm.pat)
+                    if ptxt.contains("succ(") || ptxt.contains("Succ(") {
+                        arm_pos.push(scrut_txt)
+                    }
+                }
+                DepP3NatBridge.check_rec_calls_in_expr(
+                    arena, arm.body, fn_name, measure_idx, measure_var, param_names,
+                    arm_pos, arm_small, saw_rec, all_valid, bad_reason, v_inc(depth)
+                )
+                ai = v_inc(ai)
+            }
+            return
+        }
+        if en.lhs.is_some() {
+            DepP3NatBridge.check_rec_calls_in_expr(
+                arena, en.lhs, fn_name, measure_idx, measure_var, param_names,
+                pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+            )
+        }
+        if en.rhs.is_some() {
+            DepP3NatBridge.check_rec_calls_in_expr(
+                arena, en.rhs, fn_name, measure_idx, measure_var, param_names,
+                pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+            )
+        }
+        var ai = 0
+        while ai < len(en.args) {
+            DepP3NatBridge.check_rec_calls_in_expr(
+                arena, en.args[ai], fn_name, measure_idx, measure_var, param_names,
+                pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+            )
+            ai = v_inc(ai)
+        }
+        DepP3NatBridge.check_rec_calls_in_stmts(
+            arena, en.stmts, fn_name, measure_idx, measure_var, param_names,
+            pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+        )
+    }
+
+    pure fn check_rec_calls_in_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        fn_name Text,
+        measure_idx Int,
+        measure_var Text,
+        param_names List[Text],
+        pos_vars List[Text],
+        smaller_pairs List[(Text, Text)],
+        inout saw_rec Bool,
+        inout all_valid Bool,
+        inout bad_reason Text,
+        depth Int
+    ) {
+        if depth > 40 { return }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if st.expr.is_some() {
+                        DepP3NatBridge.check_rec_calls_in_expr(
+                            arena, st.expr, fn_name, measure_idx, measure_var, param_names,
+                            pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+                        )
+                    }
+                    DepP3NatBridge.check_rec_calls_in_stmts(
+                        arena, st.body, fn_name, measure_idx, measure_var, param_names,
+                        pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+                    )
+                    DepP3NatBridge.check_rec_calls_in_stmts(
+                        arena, st.else_body, fn_name, measure_idx, measure_var, param_names,
+                        pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
+                    )
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Checks termination of all recursive `proof fn`s (structural & well-founded `decreases`).
+    pub pure fn check_proof_fn_termination(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) List[DepP3WfCheck] {
+        var out List[DepP3WfCheck] = []
+        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+            return out
+        }
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.is_proof
+                        && len(d.body) > 0 && !attrs_has(d.attrs, "proof.axiom") {
+                        var pnames List[Text] = []
+                        var pi = 0
+                        while pi < len(d.params) {
+                            pnames.push(d.params[pi].name)
+                            pi = v_inc(pi)
+                        }
+                        var measure_var = ""
+                        var measure_idx = -1
+                        var ci = 0
+                        while ci < len(d.clauses) {
+                            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+                            if ck == "decreases" {
+                                measure_var = syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci])
+                                var j = 0
+                                while j < len(pnames) {
+                                    if pnames[j] == measure_var {
+                                        measure_idx = j
+                                        break
+                                    }
+                                    j = v_inc(j)
+                                }
+                            }
+                            ci = v_inc(ci)
+                        }
+                        var pos_vars List[Text] = []
+                        var ri = 0
+                        while ri < len(d.clauses) {
+                            let ck = if ri < len(d.clause_kinds) { d.clause_kinds[ri] } else { "" }
+                            if ck == "requires" && !measure_var.is_empty()
+                                && DepP3NatBridge.cond_guards_pos_nat(arena, d.clauses[ri], measure_var) {
+                                pos_vars.push(measure_var)
+                            }
+                            ri = v_inc(ri)
+                        }
+                        var saw_rec = false
+                        var all_valid = true
+                        var bad_reason = ""
+                        DepP3NatBridge.check_rec_calls_in_stmts(
+                            arena, d.body, d.name, measure_idx, measure_var, pnames,
+                            pos_vars, [], saw_rec, all_valid, bad_reason, 0
+                        )
+                        if saw_rec || !measure_var.is_empty() {
+                            out.push(DepP3WfCheck {
+                                    fn_name = d.name
+                                    valid_decrease = all_valid
+                                    reason = bad_reason
+                                    span = d.span
+                            })
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        out
+    }
+
+    // ========================================================================
+    // 4. Transitive `@proof.axiom` Dependency Collector
+    // ========================================================================
+
+    pure fn collect_refs_in_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        known List[Text],
+        inout refs List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 40 { return }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            if list_has_text(known, en.text) && !list_has_text(refs, en.text) {
+                refs.push(en.text)
+            }
+        }
+        if en.lhs.is_some() { DepP3NatBridge.collect_refs_in_expr(arena, en.lhs, known, refs, v_inc(depth)) }
+        if en.rhs.is_some() { DepP3NatBridge.collect_refs_in_expr(arena, en.rhs, known, refs, v_inc(depth)) }
+        if en.cond.is_some() { DepP3NatBridge.collect_refs_in_expr(arena, en.cond, known, refs, v_inc(depth)) }
+        var ai = 0
+        while ai < len(en.args) {
+            DepP3NatBridge.collect_refs_in_expr(arena, en.args[ai], known, refs, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        DepP3NatBridge.collect_refs_in_stmts(arena, en.stmts, known, refs, v_inc(depth))
+        var mi = 0
+        while mi < len(en.arms) {
+            if en.arms[mi].guard.is_some() {
+                DepP3NatBridge.collect_refs_in_expr(arena, en.arms[mi].guard, known, refs, v_inc(depth))
+            }
+            DepP3NatBridge.collect_refs_in_expr(arena, en.arms[mi].body, known, refs, v_inc(depth))
+            mi = v_inc(mi)
+        }
+    }
+
+    pure fn collect_refs_in_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        known List[Text],
+        inout refs List[Text],
+        depth Int
+    ) {
+        if depth > 40 { return }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if st.lhs.is_some() {
+                        DepP3NatBridge.collect_refs_in_expr(arena, st.lhs, known, refs, v_inc(depth))
+                    }
+                    if st.expr.is_some() {
+                        DepP3NatBridge.collect_refs_in_expr(arena, st.expr, known, refs, v_inc(depth))
+                    }
+                    DepP3NatBridge.collect_refs_in_stmts(arena, st.body, known, refs, v_inc(depth))
+                    DepP3NatBridge.collect_refs_in_stmts(arena, st.else_body, known, refs, v_inc(depth))
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Computes declared + transitive `@proof.axiom` dependencies across the whole program.
+    pub pure fn collect_transitive_axioms(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) (List[Text], List[Text], List[DepP3AxiomDep]) {
+        var declared List[Text] = []
+        var fn_names List[Text] = []
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if attrs_has(d.attrs, "proof.axiom") && !d.name.is_empty() {
+                        if !list_has_text(declared, d.name) {
+                            declared.push(d.name)
+                        }
+                    }
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
+                        fn_names.push(d.name)
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        if len(declared) == 0 {
+            return ([], [], [])
+        }
+        // Build adjacency list: fn_idx -> referenced fn/axiom names
+        var adj List[List[Text]] = []
+        var known = fn_names
+        var ki = 0
+        while ki < len(declared) {
+            if !list_has_text(known, declared[ki]) { known.push(declared[ki]) }
+            ki = v_inc(ki)
+        }
+        var fi = 0
+        while fi < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[fi]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
+                        var refs List[Text] = []
+                        DepP3NatBridge.collect_refs_in_stmts(arena, d.body, known, refs, 0)
+                        var ci = 0
+                        while ci < len(d.clauses) {
+                            DepP3NatBridge.collect_refs_in_expr(arena, d.clauses[ci], known, refs, 0)
+                            ci = v_inc(ci)
+                        }
+                        adj.push(refs)
+                    }
+                }
+                None => {}
+            }
+            fi = v_inc(fi)
+        }
+        // Transitive closure over `fn_names`
+        var deps List[DepP3AxiomDep] = []
+        var used_axioms List[Text] = []
+        var si = 0
+        while si < len(fn_names) {
+            let start_fn = fn_names[si]
+            if !list_has_text(declared, start_fn) {
+                var visited List[Text] = [start_fn]
+                var queue List[Text] = [start_fn]
+                var parents List[Text] = [""]
+                var qh = 0
+                while qh < len(queue) {
+                    let cur = queue[qh]
+                    // Find cur index in fn_names
+                    var cidx = -1
+                    var j = 0
+                    while j < len(fn_names) {
+                        if fn_names[j] == cur {
+                            cidx = j
+                            break
+                        }
+                        j = v_inc(j)
+                    }
+                    if cidx >= 0 && cidx < len(adj) {
+                        let nbrs = adj[cidx]
+                        var ni = 0
+                        while ni < len(nbrs) {
+                            let nb = nbrs[ni]
+                            if list_has_text(declared, nb) {
+                                if !list_has_text(used_axioms, nb) { used_axioms.push(nb) }
+                                let is_trans = cur != start_fn
+                                let chain = if is_trans { [start_fn, cur, nb] } else { [start_fn, nb] }
+                                deps.push(DepP3AxiomDep {
+                                        fn_name = start_fn
+                                        axiom_name = nb
+                                        transitive = is_trans
+                                        chain = chain
+                                })
+                            } else if !list_has_text(visited, nb) {
+                                visited.push(nb)
+                                queue.push(nb)
+                                parents.push(cur)
+                            }
+                            ni = v_inc(ni)
+                        }
+                    }
+                    qh = v_inc(qh)
+                }
+            }
+            si = v_inc(si)
+        }
+        (declared, used_axioms, deps)
+    }
+
+    // ========================================================================
+    // 5. Indexed-Family Branch Hypothesis Extractor (for LSP & CLI Goal View!)
+    // ========================================================================
+
+    pure fn split_ty_head_args(ty_str Text) (Text, List[Text]) {
+        let s = ty_str.trim()
+        let n = s.len()
+        var open_idx = -1
+        var i = 0
+        while i < n {
+            if s.byte_at(i) == b'[' {
+                open_idx = i
+                break
+            }
+            i = v_inc(i)
+        }
+        if open_idx <= 0 || s.byte_at(v_dec(n)) != b']' {
+            return (s, [])
+        }
+        let head = p3_v_slice(s, 0, open_idx).trim()
+        let inner = p3_v_slice(s, v_inc(open_idx), v_dec(n))
+        var args List[Text] = []
+        var depth = 0
+        var start = 0
+        var j = 0
+        while j < inner.len() {
+            let ch = inner.byte_at(j)
+            if ch == b'[' || ch == b'(' { depth = v_inc(depth) }
+            else if ch == b']' || ch == b')' { if depth > 0 { depth = v_dec(depth) } }
+            else if ch == b',' && depth == 0 {
+                args.push(p3_v_slice(inner, start, j).trim())
+                start = v_inc(j)
+            }
+            j = v_inc(j)
+        }
+        if start < inner.len() {
+            let tail = p3_v_slice(inner, start, inner.len()).trim()
+            if !tail.is_empty() { args.push(tail) }
+        }
+        (head, args)
+    }
+
+    pure fn pat_ctor_and_args(pat_text Text) (Text, List[Text]) {
+        let s = pat_text.trim()
+        let n = s.len()
+        var open_idx = -1
+        var i = 0
+        while i < n {
+            if s.byte_at(i) == b'(' {
+                open_idx = i
+                break
+            }
+            i = v_inc(i)
+        }
+        var raw_head = s
+        var args List[Text] = []
+        if open_idx > 0 && s.byte_at(v_dec(n)) == b')' {
+            raw_head = p3_v_slice(s, 0, open_idx).trim()
+            let inner = p3_v_slice(s, v_inc(open_idx), v_dec(n))
+            var depth = 0
+            var start = 0
+            var j = 0
+            while j < inner.len() {
+                let ch = inner.byte_at(j)
+                if ch == b'(' || ch == b'[' { depth = v_inc(depth) }
+                else if ch == b')' || ch == b']' { if depth > 0 { depth = v_dec(depth) } }
+                else if ch == b',' && depth == 0 {
+                    args.push(p3_v_slice(inner, start, j).trim())
+                    start = v_inc(j)
+                }
+                j = v_inc(j)
+            }
+            if start < inner.len() {
+                let tail = p3_v_slice(inner, start, inner.len()).trim()
+                if !tail.is_empty() { args.push(tail) }
+            }
+        }
+        // Strip qualifier (`Vec.VCons` -> `VCons`)
+        var last_dot = -1
+        var k = 0
+        while k < raw_head.len() {
+            if raw_head.byte_at(k) == b'.' { last_dot = k }
+            k = v_inc(k)
+        }
+        let short_head = if last_dot >= 0 && v_inc(last_dot) < raw_head.len() {
+            p3_v_slice(raw_head, v_inc(last_dot), raw_head.len())
+        } else {
+            raw_head
+        }
+        (short_head, args)
+    }
+
+    pure fn subst_ident_in_text(src Text, from_id Text, to_id Text) Text {
+        if from_id.is_empty() || from_id == to_id || to_id.is_empty() || to_id == "_" {
+            return src
+        }
+        let b = text.TextBuilder.new()
+        let n = src.len()
+        var i = 0
+        while i < n {
+            let ch = src.byte_at(i)
+            let is_id = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_'
+            if is_id {
+                let start = i
+                i = v_inc(i)
+                while i < n {
+                    let c2 = src.byte_at(i)
+                    let ok2 = (c2 >= b'a' && c2 <= b'z') || (c2 >= b'A' && c2 <= b'Z')
+                        || (c2 >= b'0' && c2 <= b'9') || c2 == b'_'
+                    if !ok2 { break }
+                    i = v_inc(i)
+                }
+                let tok = p3_v_slice(src, start, i)
+                if tok == from_id { b.push(to_id) } else { b.push(tok) }
+            } else {
+                b.push_byte(ch)
+                i = v_inc(i)
+            }
+        }
+        b.finish()
+    }
+
+    /// Extracts indexed-family branch equality hypotheses (e.g. `n == Nat.succ(k)` in a `VCons` arm,
+    /// `n == Nat.zero` in a `VNil` arm, or `val < N` in a `Fin.mk` arm) for Goal View parity.
+    pub pure fn extract_indexed_branch_hyps(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        ctx syntax.CursorContext
+    ) List[Text] {
+        var out List[Text] = []
+        if !ctx.found_decl || !ctx.decl_id.is_some() || len(ctx.branch_steps) == 0 {
+            return out
+        }
+        let fn_d = match arena_get_decl(arena, ctx.decl_id) {
+            Some(d) => d
+            None => { return out }
+        }
+        var bsi = 0
+        while bsi < len(ctx.branch_steps) {
+            let step = ctx.branch_steps[bsi]
+            if step.kind == "match_arm" {
+                // Find scrutinee type from enclosing function params
+                var scrut_ty = ""
+                var pi = 0
+                while pi < len(fn_d.params) {
+                    if fn_d.params[pi].name == step.scrut && fn_d.params[pi].ty.is_some() {
+                        scrut_ty = syntax.SyntaxFmt.type_to_text(arena, fn_d.params[pi].ty)
+                        break
+                    }
+                    pi = v_inc(pi)
+                }
+                if !scrut_ty.is_empty() {
+                    let (ty_head, ty_args) = DepP3NatBridge.split_ty_head_args(scrut_ty)
+                    let (ctor_short, pat_args) = DepP3NatBridge.pat_ctor_and_args(step.pat_text)
+                    if ty_head == "Fin" && len(ty_args) == 1 && (ctor_short == "mk" || ctor_short == "Fin") {
+                        let v_nm = if len(pat_args) >= 1
+                            && pat_args[0] != "_" { pat_args[0] } else { step.scrut ++ ".val" }
+                        out.push(v_nm ++ " < " ++ ty_args[0])
+                    } else {
+                        // Look up `@proof.inductive` enum declaration
+                        var di = 0
+                        while di < len(prog.decls) {
+                            match arena_get_decl(arena, prog.decls[di]) {
+                                Some(ed) => {
+                                    if ed.kind.tag() == syntax.DeclKind.DkEnum.tag() && ed.name == ty_head {
+                                        var vi = 0
+                                        while vi < len(ed.variants) {
+                                            let vn = ed.variants[vi]
+                                            if vn.name == ctor_short && vn.ret_ty.is_some() {
+                                                let ret_str = syntax.SyntaxFmt.type_to_text(arena, vn.ret_ty)
+                                                let (_, ret_args) = DepP3NatBridge.split_ty_head_args(ret_str)
+                                                var ai = 0
+                                                while ai < len(ty_args) && ai < len(ret_args) {
+                                                    var rhs = ret_args[ai]
+                                                    var fi = 0
+                                                    while fi < len(vn.payload_names) && fi < len(pat_args) {
+                                                        rhs = DepP3NatBridge.subst_ident_in_text(
+                                                            rhs,
+                                                            vn.payload_names[fi],
+                                                            pat_args[fi]
+                                                        )
+                                                        fi = v_inc(fi)
+                                                    }
+                                                    if ty_args[ai] != rhs {
+                                                        let eq_h = ty_args[ai] ++ " == " ++ rhs
+                                                        if !list_has_text(out, eq_h) {
+                                                            out.push(eq_h)
+                                                        }
+                                                    }
+                                                    ai = v_inc(ai)
+                                                }
+                                            }
+                                            vi = v_inc(vi)
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            di = v_inc(di)
+                        }
+                    }
+                }
+            }
+            bsi = v_inc(bsi)
+        }
+        out
+    }
+}

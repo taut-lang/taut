@@ -759,6 +759,7 @@ impl L0Verifier {
             }
             let p_is_int = pty.is_int_scalar() || is_scalar_int_type_head(p_under, types)
                 || pty.is_repr_unit_enum(types)
+                || (raw_ty_name == "Nat" && pty.kind.tag() == TyKind.TyEnum.tag())
             let p_is_i64 = (p_under == "Int" || p_under == "Int64")
                 || (p_under.is_empty() && pty.kind.match(TyKind.TyInt | TyKind.TyInt64))
             let p_is_int_arr = pty.kind.tag() == TyKind.TyBytes.tag()
@@ -841,6 +842,9 @@ impl L0Verifier {
                     env.add_eq_len("#old_len:" ++ p.name, p.name)
                     env.add_le_len("#old_len:" ++ p.name, p.name)
                 }
+            }
+            if raw_ty_name == "Nat" && pty.kind.tag() == TyKind.TyEnum.tag() {
+                env.set(p.name, Interval.range(0, VERIFY_I64_MAX))
             }
             if pty.is_int_scalar() || pty.is_distinct() {
                 int_params.push(p.name)

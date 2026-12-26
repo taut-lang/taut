@@ -26,6 +26,7 @@ pub record Resolver {
     pub matmul_impls     List[MatMulImplInfo]
     pub active_ret_ty    SemTypeId
     pub expected_call_ty SemTypeId
+    pub has_std_proof    Bool
 }
 
 impl Resolver {
@@ -42,6 +43,7 @@ impl Resolver {
             matmul_impls = []
             active_ret_ty = SemTypeId.from(0)
             expected_call_ty = SemTypeId.from(0)
+            has_std_proof = false
         }
     }
 
@@ -136,6 +138,7 @@ impl Resolver {
     pub pure fn resolve_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode) VerifiedHir
         ensures len(prog.decls) == 0 => len(result.expr_types) == 0 && len(result.resolved_calls) == 0
     {
+        self.has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
         if len(prog.decls) == 0 {
             self.types.index_arena(arena)
             let empty_hir = VerifiedHir.new(self.types)
@@ -223,11 +226,12 @@ impl Resolver {
                                 ty_id = tid
                                 variants = vs
                                 is_repr = attrs_has(d.attrs, "ffi.repr")
+                                is_proof_inductive = attrs_has(d.attrs, "proof.inductive")
                                 has_discr_bounds = has_db
                                 discr_lo = if has_db { d_lo } else { 0 }
                                 discr_hi = if has_db { d_hi } else { 0 }
                         })
-                        if len(d.generic_params) > 0 {
+                        if len(d.generic_params) > 0 && !attrs_has(d.attrs, "proof.inductive") {
                             self.types.register_generic_decl(d.name, TyKind.TyEnum, tid, prog.decls[i])
                             self.check_generic_decl_defaults(arena, d)
                         }
@@ -281,10 +285,27 @@ impl Resolver {
             i = v_inc(i)
         }
 
+        // Pre-register Layer-3 P3 proof-mode built-ins (`Nat`, `Fin`, `Prop`, `Type`) ONLY when `import std.proof` is present!
+        if self.has_std_proof {
+            self.register_p3_proof_builtins()
+        }
         // Index Pass 1a nominal types (`records`/`enums`/`distincts`) for O(1) lookup in Pass 1b
         self.types.rebuild_indexes()
         // Pass 1b: resolve record field types, top-level fn signatures, consts, and impl methods
         let root_scope = self.syms.enter_scope()
+        if self.has_std_proof {
+            let nat_t = self.types.lookup_named_type("Nat")
+            let p3_consts List[Text] = [
+                "INT64_MAX", "INT32_MAX", "INT16_MAX", "INT8_MAX",
+                "UINT64_MAX", "UINT32_MAX", "UINT16_MAX", "UINT8_MAX",
+                "I64_MAX", "U64_MAX"
+            ]
+            var pci = 0
+            while pci < len(p3_consts) {
+                discard self.syms.insert(root_scope, SymKind.SymConst, p3_consts[pci], nat_t, false, true)
+                pci = v_inc(pci)
+            }
+        }
         var j = 0
         while j < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[j]) {
@@ -551,7 +572,7 @@ impl Resolver {
         self.types.fns.push(FnSigInfo {
                 name = d.name
                 is_pure = d.is_pure
-                is_ghost = d.is_ghost
+                is_ghost = d.is_ghost || d.is_proof
                 is_gate = attrs_has(d.attrs, "verify.gate")
                 gate_ok_tag = ok_tag
                 is_sink = attrs_has(d.attrs, "verify.sink")
@@ -760,6 +781,21 @@ impl Resolver {
             }
             tpi = v_inc(tpi)
         }
+        if self.has_std_proof {
+            var gi = 0
+            while gi < len(d.generic_params) {
+                let gp = d.generic_params[gi]
+                if !gp.name.is_empty() && gp.name != "__comptime_splice" {
+                    let gty = if gp.bound_text.trim() == "Nat" {
+                        self.types.lookup_named_type("Nat")
+                    } else {
+                        self.types.ty_unknown()
+                    }
+                    discard self.syms.insert(sc, SymKind.SymVar, gp.name, gty, false, true)
+                }
+                gi = v_inc(gi)
+            }
+        }
         self.check_fn_param_defaults_scope(arena, owner, d, sc)
         if len(d.body) == 0 {
             self.syms.truncate_to(mark)
@@ -924,7 +960,8 @@ impl Resolver {
                     } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         let prev_exp = self.expected_call_ty
                         if v_inc(i) == len(stmts)
-                            && (self.alg_info_of(ret_ty).is_some() || self.types.get(ret_ty).name.contains("[")) {
+                            && (self.alg_info_of(ret_ty).is_some() || self.types.get(ret_ty).name.contains("[")
+                            || (self.has_std_proof && self.types.get(ret_ty).name == "Nat")) {
                             self.expected_call_ty = ret_ty
                         }
                         last_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
@@ -1039,6 +1076,144 @@ impl Resolver {
         self.syms.truncate_to(mark)
         last_ty
     }
+
+    pure fn register_p3_proof_builtins(inout self) {
+        let unk_t = self.types.ty_unknown()
+        let int_t = self.types.ty_int()
+        let bool_t = self.types.ty_bool()
+        if self.types.find_enum("Nat").is_none() && self.types.find_record("Nat").is_none()
+            && self.types.find_distinct("Nat").is_none() {
+            let nat_tid = self.types.intern_compound(TyKind.TyEnum, "Nat", unk_t, unk_t)
+            self.types.enums.push(EnumInfo {
+                    name = "Nat", ty_id = nat_tid, variants = ["zero", "succ"],
+                    is_repr = false, is_proof_inductive = true, has_discr_bounds = false, discr_lo = 0, discr_hi = 0,
+            })
+            let opt_int = self.types.intern_compound(TyKind.TyOption, "Option", int_t, unk_t)
+            let nat_unary List[Text] = ["succ", "pred"]
+            var ui = 0
+            while ui < len(nat_unary) {
+                self.types.methods.push(MethodInfo {
+                        owner = "Nat", name = nat_unary[ui], has_self = false, is_inout_self = false, is_pure = true,
+                        param_names = ["n"], param_tys = [nat_tid], ret_ty = nat_tid, decl_id = syntax.DeclId.none(),
+                })
+                ui = v_inc(ui)
+            }
+            let nat_bin List[Text] = ["add", "sub", "mul"]
+            var bi = 0
+            while bi < len(nat_bin) {
+                self.types.methods.push(MethodInfo {
+                        owner = "Nat", name = nat_bin[bi], has_self = false, is_inout_self = false, is_pure = true,
+                        param_names = ["a", "b"], param_tys = [nat_tid, nat_tid], ret_ty = nat_tid, decl_id = syntax.DeclId.none(),
+                })
+                bi = v_inc(bi)
+            }
+            self.types.methods.push(MethodInfo {
+                    owner = "Nat", name = "to_int", has_self = false, is_inout_self = false, is_pure = true,
+                    param_names = ["n"], param_tys = [nat_tid], ret_ty = int_t, decl_id = syntax.DeclId.none(),
+            })
+            self.types.methods.push(MethodInfo {
+                    owner = "Nat", name = "to_int_checked", has_self = false, is_inout_self = false, is_pure = true,
+                    param_names = ["n"], param_tys = [nat_tid], ret_ty = opt_int, decl_id = syntax.DeclId.none(),
+            })
+        }
+        let nat_tid = self.types.lookup_named_type("Nat")
+        if self.types.find_enum("Fin").is_none() && self.types.find_record("Fin").is_none() {
+            let fin_tid = self.types.intern_compound(TyKind.TyEnum, "Fin", nat_tid, unk_t)
+            self.types.enums.push(EnumInfo {
+                    name = "Fin", ty_id = fin_tid, variants = ["mk"],
+                    is_repr = false, is_proof_inductive = true, has_discr_bounds = false, discr_lo = 0, discr_hi = 0,
+            })
+            self.types.methods.push(MethodInfo {
+                    owner = "Fin", name = "mk", has_self = false, is_inout_self = false, is_pure = true,
+                    param_names = ["val", "is_lt"], param_tys = [nat_tid, bool_t], ret_ty = fin_tid, decl_id = syntax.DeclId.none(),
+            })
+            self.types.methods.push(MethodInfo {
+                    owner = "Fin", name = "elim0", has_self = false, is_inout_self = false, is_pure = true,
+                    param_names = ["f"], param_tys = [fin_tid], ret_ty = unk_t, decl_id = syntax.DeclId.none(),
+            })
+            self.types.methods.push(MethodInfo {
+                    owner = "Fin", name = "zero", has_self = false, is_inout_self = false, is_pure = true,
+                    param_names = [], param_tys = [], ret_ty = fin_tid, decl_id = syntax.DeclId.none(),
+            })
+            self.types.methods.push(MethodInfo {
+                    owner = "Fin", name = "succ", has_self = false, is_inout_self = false, is_pure = true,
+                    param_names = ["f"], param_tys = [fin_tid], ret_ty = fin_tid, decl_id = syntax.DeclId.none(),
+            })
+        }
+        if self.types.find_record("Prop").is_none() && self.types.find_enum("Prop").is_none() {
+            let prop_tid = self.types.intern_compound(TyKind.TyRecord, "Prop", unk_t, unk_t)
+            self.types.records.push(RecordInfo {
+                    name = "Prop", ty_id = prop_tid, fields = [], is_linear = false, is_ghost = true,
+                    is_view = false, is_external = false, where_exprs = [],
+            })
+        }
+        if self.types.find_record("Type").is_none() && self.types.find_enum("Type").is_none() {
+            let ty_tid = self.types.intern_compound(TyKind.TyRecord, "Type", unk_t, unk_t)
+            self.types.records.push(RecordInfo {
+                    name = "Type", ty_id = ty_tid, fields = [], is_linear = false, is_ghost = true,
+                    is_view = false, is_external = false, where_exprs = [],
+            })
+        }
+    }
+
+    pure fn collect_comptime_match_covered(
+        self,
+        arena syntax.AstArena,
+        body_eid syntax.ExprId,
+        inout covered List[Text]
+    ) {
+        let ce = match arena_get_expr(arena, body_eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if ce.kind.tag() != syntax.ExprKind.ExComptime.tag() || len(ce.stmts) == 0 { return }
+        let fs = match arena_get_stmt(arena, ce.stmts[0]) {
+            Some(s) => s
+            None => { return }
+        }
+        if fs.kind.tag() != syntax.StmtKind.StFor.tag() { return }
+        let iter_n = match arena_get_expr(arena, fs.expr) {
+            Some(e) => e
+            None => { return }
+        }
+        var list_eid = fs.expr
+        if iter_n.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let ci = self.find_const_init(iter_n.text)
+            if ci.is_some() { list_eid = ci }
+        }
+        let ln = match arena_get_expr(arena, list_eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if ln.kind.tag() != syntax.ExprKind.ExList.tag() { return }
+        var i = 0
+        while i < len(ln.args) {
+            match arena_get_expr(arena, ln.args[i]) {
+                Some(elem) => {
+                    if elem.kind.tag() == syntax.ExprKind.ExTuple.tag() && len(elem.args) > 0 {
+                        match arena_get_expr(arena, elem.args[0]) {
+                            Some(t0) => if t0.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                                covered.push(unquote_str_lit(t0.text))
+                            }
+                            None => {}
+                        }
+                    } else if elem.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                        covered.push(unquote_str_lit(elem.text))
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+pure fn unquote_str_lit(raw Text) Text {
+    let n = raw.len()
+    if n >= 2 && raw.byte_at(0) == b'"' && raw.byte_at(v_dec(n)) == b'"' {
+        return raw.slice(1, v_dec(n))
+    }
+    raw
 }
 
 /// Checks if an attribute with `attr_path` contains an identifier argument matching `arg_name`.

@@ -24,7 +24,7 @@ impl SafetyChecker {
         let is_test_fn = attrs_has(d.attrs, "test")
         let is_consumer_fn = attrs_has(d.attrs, "mem.consume")
         let is_borrow_fn = attrs_has(d.attrs, "mem.borrow")
-        let in_ghost_fn = d.is_ghost || self.is_mc_invariant(d.name)
+        let in_ghost_fn = d.is_ghost || d.is_proof || self.is_mc_invariant(d.name)
         var has_prereq_linear = false
 
         var env = SafetyEnv.new()
@@ -767,7 +767,7 @@ impl SafetyChecker {
         let m_opt = if !recv_owner.is_empty() { types.find_method(recv_owner, en.text) } else { None }
         let m_is_ghost = match m_opt {
             Some(m) => match arena_get_decl(arena, m.decl_id) {
-                Some(md) => md.is_ghost
+                Some(md) => md.is_ghost || md.is_proof
                 None => false
             }
             None => false

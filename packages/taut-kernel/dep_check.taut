@@ -470,29 +470,79 @@ impl DepKernel {
                                                         let fpos = rule.rec_field_positions[rp]
                                                         if fpos >= 0 && fpos < field_args.len() {
                                                             let rfield = field_args[fpos]
-                                                            var ih_term = rec_base
-                                                            if entry.num_indices > 0 {
-                                                                match self.infer_type(ctx, rfield, rem) {
-                                                                    Ok(rf_ty) => {
-                                                                        match self.whnf(ctx, rf_ty, rem) {
-                                                                            Ok(rf_ty_w) => {
-                                                                                let (_, rf_ty_args) = self.terms.split_app(rf_ty_w)
-                                                                                if rf_ty_args.len() >= entry.num_params {
-                                                                                    let rf_indices = slice_term_ids(
-                                                                                        rf_ty_args,
-                                                                                        entry.num_params,
-                                                                                        rf_ty_args.len()
+                                                            var ho_fvs List[FVarId] = []
+                                                            var ho_names List[Text] = []
+                                                            var ho_tys List[TermId] = []
+                                                            var rf_indices List[TermId] = []
+                                                            match self.infer_type(ctx, rfield, rem) {
+                                                                Ok(rf_ty) => {
+                                                                    var rctx = ctx
+                                                                    var cur_rty = rf_ty
+                                                                    var hog = 0
+                                                                    while hog < 32 {
+                                                                        match self.whnf(rctx, cur_rty, rem) {
+                                                                            Ok(cur_w) => {
+                                                                                let cnd = self.terms.node(cur_w)
+                                                                                if cnd.tag == Pi {
+                                                                                    let hfv = self.fresh_fvar()
+                                                                                    rctx.push_var(hfv, cnd.name, cnd.t0)
+                                                                                    ho_fvs.push(hfv)
+                                                                                    ho_names.push(cnd.name)
+                                                                                    ho_tys.push(cnd.t0)
+                                                                                    let hfv_t = self.terms.mk_fvar(hfv)
+                                                                                    cur_rty = self.terms.subst(
+                                                                                        cnd.t1,
+                                                                                        0,
+                                                                                        hfv_t,
+                                                                                        0
                                                                                     )
-                                                                                    ih_term = self.terms.mk_apps(ih_term, rf_indices)
+                                                                                    hog = step_inc(hog)
+                                                                                    continue
                                                                                 }
+                                                                                if entry.num_indices > 0 {
+                                                                                    let (_, rf_ty_args) = self.terms.split_app(cur_w)
+                                                                                    if rf_ty_args.len() >= entry.num_params {
+                                                                                        rf_indices = slice_term_ids(
+                                                                                            rf_ty_args,
+                                                                                            entry.num_params,
+                                                                                            rf_ty_args.len()
+                                                                                        )
+                                                                                    }
+                                                                                }
+                                                                                break
                                                                             }
-                                                                            Err(_) => {}
+                                                                            Err(_) => { break }
                                                                         }
                                                                     }
-                                                                    Err(_) => {}
+                                                                }
+                                                                Err(_) => {}
+                                                            }
+                                                            var ih_term = self.terms.mk_apps(rec_base, rf_indices)
+                                                            var rfield_app = rfield
+                                                            var hfi = 0
+                                                            while hfi < ho_fvs.len() {
+                                                                let hf_t = self.terms.mk_fvar(ho_fvs[hfi])
+                                                                rfield_app = self.terms.mk_app(rfield_app, hf_t)
+                                                                hfi = step_inc(hfi)
+                                                            }
+                                                            ih_term = self.terms.mk_app(ih_term, rfield_app)
+                                                            var hfr = ho_fvs.len()
+                                                            while hfr > 0 {
+                                                                hfr = step_dec(hfr)
+                                                                if hfr < ho_names.len() && hfr < ho_tys.len() {
+                                                                    let abs_ih = self.terms.abstract_fvar(
+                                                                        ih_term,
+                                                                        ho_fvs[hfr],
+                                                                        0,
+                                                                        0
+                                                                    )
+                                                                    ih_term = self.terms.mk_lam(
+                                                                        ho_names[hfr],
+                                                                        ho_tys[hfr],
+                                                                        abs_ih
+                                                                    )
                                                                 }
                                                             }
-                                                            ih_term = self.terms.mk_app(ih_term, rfield)
                                                             call_args.push(ih_term)
                                                         }
                                                         rp = step_inc(rp)

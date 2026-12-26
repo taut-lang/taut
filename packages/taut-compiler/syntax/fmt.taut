@@ -1222,6 +1222,10 @@ impl SyntaxFmt {
                 b.push("enum ")
                 b.push(d.name)
                 SyntaxFmt.fmt_generic_params(arena, d, b, depth)
+                if d.ret_ty.is_some() {
+                    b.push(" : ")
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, step_inc(depth))
+                }
                 var has_vdoc = false
                 var vi = 0
                 while vi < len(d.variants) {

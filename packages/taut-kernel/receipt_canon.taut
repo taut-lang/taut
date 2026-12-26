@@ -1123,6 +1123,7 @@ impl ReceiptCanonicalizer {
             "coverage_auto_proved",
             "coverage_external_lean",
             "coverage_needs_proof",
+            "axioms",
         ]
         var i = 0
         while i < ext_keys.len() {

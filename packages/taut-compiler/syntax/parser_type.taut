@@ -21,6 +21,27 @@ impl Parser {
     pure fn parse_type_expr_inner(inout self) Result[TypeId, SyntaxError]
         ensures len(self.tokens) == old(len(self.tokens))
     {
+        let start_sp = self.peek().span
+        let lhs = self.parse_type_atom()?
+        // Right-associative arrow type `A -> B` (for dependent/proof function types, e.g. `Bad -> Prop`)
+        if self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.Gt)
+            && self.peek().span.end.raw() == self.peek_offset(1).span.start.raw() {
+            discard self.bump()
+            discard self.bump()
+            let rhs = self.parse_type_expr()?
+            let nid = self.arena.alloc_node_id()
+            var node = TypeNode.make(nid, TypeKind.TyFn, "fn", start_sp.merge(self.peek().span))
+            node.args = [lhs]
+            node.param_inout = [false]
+            node.ret_ty = rhs
+            return Ok(self.arena.alloc_type(node))
+        }
+        Ok(lhs)
+    }
+
+    pure fn parse_type_atom(inout self) Result[TypeId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
         let tok = self.peek()
         // 1. Function type: `fn(T1, T2) [RetTy] [/ Effects]`
         if tok.is_kind(TokKind.KwFn) {
@@ -318,8 +339,20 @@ impl Parser {
                 discard self.bump()
                 self.skip_newlines()
             }
+            let saved_pos = self.pos
             // Support const integer / negative integer generic args like `Matrix[3, 4, DType = Float16]`
-            if self.at(TokKind.IntLit) || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit)) {
+            let starts_int_lit = self.at(TokKind.IntLit)
+                || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit))
+            let int_lit_is_bare = if self.at(TokKind.IntLit) {
+                let nxt = self.peek_ahead_non_nl(1)
+                nxt.is_kind(TokKind.Comma) || nxt.is_kind(TokKind.RBracket)
+            } else if self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit) {
+                let nxt = self.peek_ahead_non_nl(2)
+                nxt.is_kind(TokKind.Comma) || nxt.is_kind(TokKind.RBracket)
+            } else {
+                false
+            }
+            if starts_int_lit && int_lit_is_bare {
                 var neg = false
                 let num_sp = self.peek().span
                 if self.eat(TokKind.Minus) {
@@ -351,7 +384,9 @@ impl Parser {
                         const_expr = ceid
                         span = item_sp.merge(lit.span)
                 })
-            } else if self.at(TokKind.KwTrue) || self.at(TokKind.KwFalse) {
+            } else if (self.at(TokKind.KwTrue) || self.at(TokKind.KwFalse))
+                && (self.peek_ahead_non_nl(1).is_kind(TokKind.Comma)
+                || self.peek_ahead_non_nl(1).is_kind(TokKind.RBracket)) {
                 let btok = self.bump()
                 let cnid = self.arena.alloc_node_id()
                 let ctid = self.arena.alloc_type(TypeNode.make(cnid, TypeKind.TyNamed, btok.text, btok.span))
@@ -387,20 +422,49 @@ impl Parser {
                         span = item_sp.merge(dtok.span)
                 })
             } else {
-                match self.parse_type_expr() {
-                    Ok(t) => {
-                        args.push(t)
-                        gargs.push(GenericArgNode {
-                                label = arg_label
-                                kind = GenericArgKind.GaType
-                                ty = t
-                                const_expr = ExprId.none()
-                                span = item_sp
-                        })
+                var parsed_as_type = false
+                if !starts_int_lit {
+                    match self.parse_type_expr() {
+                        Ok(t) => {
+                            let after = self.peek_non_nl()
+                            if after.is_kind(TokKind.Comma) || after.is_kind(TokKind.RBracket) {
+                                parsed_as_type = true
+                                args.push(t)
+                                gargs.push(GenericArgNode {
+                                        label = arg_label
+                                        kind = GenericArgKind.GaType
+                                        ty = t
+                                        const_expr = ExprId.none()
+                                        span = item_sp
+                                })
+                            }
+                        }
+                        Err(_) => {}
                     }
-                    Err(e) => {
-                        self.paren_depth = step_dec(self.paren_depth)
-                        return Err(e)
+                }
+                if !parsed_as_type {
+                    // Dependent/const index or universe expression inside `[...]`
+                    // (e.g. `Vec[T, Nat.succ(n)]`, `Fin[0 - 1]`, `Type[u + 1]`, `Type[max(u, v)]`)
+                    self.pos = saved_pos
+                    match self.parse_expr() {
+                        Ok(ce) => {
+                            let cnid = self.arena.alloc_node_id()
+                            var cnode = TypeNode.make(cnid, TypeKind.TyNamed, "__const_expr", item_sp)
+                            cnode.arr_len = ce
+                            let ctid = self.arena.alloc_type(cnode)
+                            args.push(ctid)
+                            gargs.push(GenericArgNode {
+                                    label = arg_label
+                                    kind = GenericArgKind.GaConst
+                                    ty = ctid
+                                    const_expr = ce
+                                    span = item_sp
+                            })
+                        }
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
                     }
                 }
             }

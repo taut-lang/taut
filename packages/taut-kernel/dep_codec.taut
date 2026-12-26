@@ -531,6 +531,59 @@ impl DepBundleCodec {
         json.JsonValue.object().set("Def", body)
     }
 
+    pub pure fn encode_axiom(
+        levels LevelArena,
+        terms TermArena,
+        name Text,
+        level_params List[Text],
+        ty TermId
+    ) json.JsonValue {
+        let body = json.JsonValue.object()
+        .set("name", json.JStr(name))
+        .set("level_params", DepBundleCodec.encode_str_list(level_params))
+        .set("ty", DepBundleCodec.encode_term(levels, terms, ty, 0))
+        json.JsonValue.object().set("Axiom", body)
+    }
+
+    /// Extracts all declared `Axiom` names from a serialized `taut-dep-kernel-cert-v1` bundle.
+    pub pure fn collect_bundle_axioms(bundle_json Text) Result[List[Text], KernelErr]
+        ensures match result {
+        Ok(_) => bundle_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if bundle_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "empty dep-kernel bundle JSON"))
+        }
+        let root = match json.JsonValue.parse(bundle_json) {
+            Ok(v) => v
+            Err(_) => { return Err(KernelErr.new(InvalidFormat, "invalid JSON in dep-kernel bundle")) }
+        }
+        let decls_val = match root.get("decls") {
+            Some(v) => v
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel bundle missing `decls`")) }
+        }
+        let arr = match json_as_array(decls_val) {
+            Some(a) => a
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel `decls` is not an array")) }
+        }
+        var out List[Text] = []
+        var i = 0
+        while i < arr.len() {
+            match arr[i].get("Axiom") {
+                Some(ax) => {
+                    let nm = ax.get_str("name") ?? ""
+                    if nm.len() > 0 && !text_list_contains(out, nm) {
+                        out.push(nm)
+                    }
+                }
+                None => {}
+            }
+            i = step_inc(i)
+        }
+        Ok(out)
+    }
+
     /// Builds a canonically domain-separated SHA-256-sealed `taut-dep-kernel-cert-v1` JSON object.
     pub pure fn build_sealed_bundle(decls List[json.JsonValue]) json.JsonValue {
         let decls_arr = json.JArr(decls)

@@ -773,7 +773,8 @@ impl CompilerPipeline {
         var cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
         cfg.embed_blobs = embeds
         cfg.prune_roots = prune_roots
-        var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, parsed.program, cfg) {
+        let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
+        var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
             Ok(mm) => mm
             Err(e) => { return Err("MIR lowering failed: " ++ e) }
         }
@@ -924,7 +925,7 @@ impl CompilerPipeline {
             l0_proofs = 0, farkas_certified = 0, bv_certified = 0
             dep_kernel_certs = 0, dep_kernel_theorems = 0
             dep_certs = [], dep_arm_failures = [], proof_step_certs = [], proof_step_replayed = 0
-            sorry_taint = taut_verify_pure.SorryTaintReport.empty()
+            sorry_taint = taut_verify_pure.SorryTaintReport.empty(), p3 = taut_verify_pure.DepP3Report.empty()
             clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0
             hir = hir
         }

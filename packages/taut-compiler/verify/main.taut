@@ -168,7 +168,13 @@ impl PureVerifier {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
-        let (sorry_taint, dep_rep, p2_certs, p2_replayed) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
+        let (
+            sorry_taint,
+            dep_rep,
+            p2_certs,
+            p2_replayed,
+            p3_rep
+        ) = PureVerifier.finalize_layer3_p1(np, src, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -216,7 +222,7 @@ impl PureVerifier {
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
         PureVerifier.build_verify_report(
-            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, hir
+            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
         )
     }
 
@@ -229,11 +235,12 @@ impl PureVerifier {
         p2_certs List[ProofStepCertRecord],
         p2_replayed Int,
         sorry_taint SorryTaintReport,
+        p3_rep DepP3Report,
         hir VerifiedHir
     ) VerifyReport
         ensures !result.ok || len(result.diagnostics) == 0
     {
-        if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() {
+        if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() && p3_rep.ok {
             VerifyReport {
                 ok = true
                 diagnostics = []
@@ -250,6 +257,7 @@ impl PureVerifier {
                 proof_step_certs = p2_certs
                 proof_step_replayed = p2_replayed
                 sorry_taint = sorry_taint
+                p3 = p3_rep
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
                 clauses_unsupported = l0.clauses_unsupported
@@ -272,6 +280,7 @@ impl PureVerifier {
                 proof_step_certs = p2_certs
                 proof_step_replayed = p2_replayed
                 sorry_taint = sorry_taint
+                p3 = p3_rep
                 clauses_proved = l0.clauses_proved
                 clauses_refuted = l0.clauses_refuted
                 clauses_unsupported = l0.clauses_unsupported
@@ -280,24 +289,22 @@ impl PureVerifier {
         }
     }
 
-    /// Runs Layer-3 P1 & P2 finalization:
-    ///   1. Proof-mode `import std.proof` isolation gate (`E0750`),
-    ///   2. `requires P as h` ghost non-interference (`E0703`),
-    ///   3. direct + transitive `sorry()` fail-closed taint (`E0751`),
-    ///   4. offline `taut-kernel` `DepKernel` elaboration & replay (incl. ADT `calc` chains),
-    ///   5. offline `taut-kernel` `ReceiptAuditor.audit_json_strict` replay of EVERY P2 `assert by` / `calc` cert!
+    /// Runs Layer-3 P1, P2 & P3 finalization (`E0750`, `sorry()`, P1/P2/P3 `taut-kernel` replay).
     pure fn finalize_layer3_p1(
         parsed syntax.ParseOutput,
+        src Text,
         inout l0 L0Verifier,
         inout hir VerifiedHir,
         inout diags List[Diag]
-    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int) {
+    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int, DepP3Report) {
         ProofStepGate.check_std_proof_gate(parsed.arena, parsed.program, diags)
+        DepP3NatBridge.check_p3_std_proof_gate(parsed.arena, parsed.program, diags)
+        DepP3NatBridge.check_nat_d08_bridge(parsed.arena, parsed.program, diags)
         let sorry_taint = SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
         SorryTaintAnalyzer.check_requires_binder_non_interference(parsed.arena, parsed.program, diags)
         SorryTaintAnalyzer.enforce_fail_closed_taint(parsed.arena, parsed.program, sorry_taint, l0, diags)
         hir.has_sorry_taint = sorry_taint.has_any_taint()
-        let dep_rep = DepKernelElabReplayer.elaborate_and_replay_program(parsed.arena, parsed.program, sorry_taint)
+        var dep_rep = DepKernelElabReplayer.elaborate_and_replay_program(parsed.arena, parsed.program, sorry_taint)
         var ci = 0
         while ci < len(dep_rep.certs) {
             let cert = dep_rep.certs[ci]
@@ -377,77 +384,42 @@ impl PureVerifier {
         }
         // Offline `taut-kernel` replay of EVERY P2 checked proof step & `calc` certificate!
         let (p2_certs, p2_replayed) = PureVerifier.replay_proof_step_certs(l0, sorry_taint, dep_rep, diags)
-        (sorry_taint, dep_rep, p2_certs, p2_replayed)
-    }
-
-    pure fn encode_kernel_step_spec(sp KernelStepSpec) json.JsonValue {
-        match sp.kind {
-            KernelStepSpecKind.SpecFarkas => {
-                var cs List[json.JsonValue] = []
-                var ri = 0
-                while ri < len(sp.farkas_rows) {
-                    let row = sp.farkas_rows[ri]
-                    var ts List[json.JsonValue] = []
-                    var ti = 0
-                    while ti < len(row.terms) {
-                        ts.push(json.JArr([json.JStr(row.terms[ti].var_name), json.JInt(row.terms[ti].coeff)]))
-                        ti = v_inc(ti)
-                    }
-                    cs.push(json.JsonValue.object().set("terms", json.JArr(ts)).set("rhs", json.JInt(row.rhs)))
-                    ri = v_inc(ri)
-                }
-                var ws List[json.JsonValue] = []
-                var wi = 0
-                while wi < len(sp.farkas_weights) {
-                    ws.push(json.JInt(sp.farkas_weights[wi]))
-                    wi = v_inc(wi)
-                }
-                json.JsonValue.object().set(
-                    "FarkasUnsat",
-                    json.JsonValue.object().set("constraints", json.JArr(cs)).set("multipliers", json.JArr(ws))
-                )
+        // Layer-3 P3: dependent types, `Nat`/`Fin[N]`, omitted matches, `AccNat` WF, explicit axiom receipts
+        let wf_checks = DepP3NatBridge.check_proof_fn_termination(parsed.arena, parsed.program)
+        let (decl_ax, trans_ax, ax_deps) = DepP3NatBridge.collect_transitive_axioms(parsed.arena, parsed.program)
+        let (p3_json, has_p3, mut_inds, mut_omits) = DepP3PlanBuilder.build_plan_json(
+            parsed.arena, parsed.program, wf_checks, sorry_taint
+        )
+        var p3_rep = DepP3Report.empty()
+        p3_rep.declared_axioms = decl_ax
+        p3_rep.transitive_axioms = trans_ax
+        p3_rep.axiom_deps = ax_deps
+        if has_p3 {
+            let ex = tk.DepP3KernelExecutor.execute_plan_json(p3_json)
+            var ik List[Text] = []
+            var ifn List[Text] = []
+            var ic List[Text] = []
+            var vi = 0
+            while vi < len(ex.verified_items) {
+                ik.push(ex.verified_items[vi].kind); ifn.push(ex.verified_items[vi].fn_name); ic.push(ex.verified_items[vi].cert_name)
+                vi = v_inc(vi)
             }
-            KernelStepSpecKind.SpecEuf => {
-                var eqs List[json.JsonValue] = []
-                var ei = 0
-                while ei < len(sp.euf_eqs) {
-                    eqs.push(json.JArr([json.JStr(sp.euf_eqs[ei].0), json.JStr(sp.euf_eqs[ei].1)]))
-                    ei = v_inc(ei)
-                }
-                json.JsonValue.object().set(
-                    "EufUnsat",
-                    json.JsonValue.object()
-                    .set("equalities", json.JArr(eqs))
-                    .set("diseq", json.JArr([json.JStr(sp.euf_diseq_lhs), json.JStr(sp.euf_diseq_rhs)]))
-                )
+            var ec List[Text] = []
+            var em List[Text] = []
+            var es List[Int] = []
+            var ei = 0
+            while ei < len(ex.errors) {
+                ec.push(ex.errors[ei].code); em.push(ex.errors[ei].message); es.push(ex.errors[ei].span_start)
+                ei = v_inc(ei)
             }
-            KernelStepSpecKind.SpecEqualSubst => {
-                json.JsonValue.object().set(
-                    "EqualSubst",
-                    json.JsonValue.object()
-                    .set("lhs", json.JStr(sp.subst_lhs))
-                    .set("rhs", json.JStr(sp.subst_rhs))
-                    .set("template", json.JStr(sp.subst_tmpl))
-                    .set("substituted", json.JStr(sp.subst_out))
-                )
-            }
-            KernelStepSpecKind.SpecBv => {
-                var body = json.JsonValue.object()
-                .set("bits", json.JInt(sp.bv_bits))
-                .set("signed", json.JBool(sp.bv_signed))
-                .set("op", json.JStr(sp.bv_op))
-                .set("a_lo", json.JInt(sp.bv_a_lo))
-                .set("a_hi", json.JInt(sp.bv_a_hi))
-                .set("b_lo", json.JInt(sp.bv_b_lo))
-                .set("b_hi", json.JInt(sp.bv_b_hi))
-                .set("require_no_wrap", json.JBool(sp.bv_require_nowrap))
-                if sp.bv_has_out_lo { body = body.set("out_lo", json.JInt(sp.bv_out_lo)) }
-                if sp.bv_has_out_hi { body = body.set("out_hi", json.JInt(sp.bv_out_hi)) }
-                if sp.bv_has_a_mask { body = body.set("a_mask", json.JInt(sp.bv_a_mask)) }
-                if sp.bv_has_b_mask { body = body.set("b_mask", json.JInt(sp.bv_b_mask)) }
-                json.JsonValue.object().set("BvBoundsUnsat", body)
-            }
+            let (pr, bump_cert) = p3_apply_exec_summary(
+                src, ex.ok, ik, ifn, ic, ec, em, es, ex.axioms, ex.bundle_json, ex.bundle_sha256, ex.decl_count,
+                decl_ax, trans_ax, ax_deps, mut_inds, mut_omits, sorry_taint, l0, diags
+            )
+            p3_rep = pr
+            if bump_cert { dep_rep.replayed_certs = v_inc(dep_rep.replayed_certs) }
         }
+        (sorry_taint, dep_rep, p2_certs, p2_replayed, p3_rep)
     }
 
     /// Replays every P2 checked proof step & `calc` certificate offline through `taut-kernel`
@@ -517,7 +489,7 @@ impl PureVerifier {
                 var jsteps List[json.JsonValue] = []
                 var si = 0
                 while si < len(c.spec_steps) {
-                    jsteps.push(PureVerifier.encode_kernel_step_spec(c.spec_steps[si]))
+                    jsteps.push(c.spec_steps[si].to_json_value())
                     si = v_inc(si)
                 }
                 let signed = tk.ReceiptAuditor.build_signed_cert(
@@ -697,7 +669,13 @@ impl PureVerifier {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
-        let (sorry_taint, dep_rep, p2_certs, p2_replayed) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
+        let (
+            sorry_taint,
+            dep_rep,
+            p2_certs,
+            p2_replayed,
+            p3_rep
+        ) = PureVerifier.finalize_layer3_p1(np, src, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -741,7 +719,7 @@ impl PureVerifier {
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
         PureVerifier.build_verify_report(
-            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, hir
+            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
         )
     }
 

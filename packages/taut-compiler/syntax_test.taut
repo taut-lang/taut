@@ -2270,3 +2270,76 @@ fn test_layer3_p2_calc_syntax_fmt_roundtrip_and_zero_keyword_regression() {
         }
     }
 }
+
+@test
+fn test_layer3_p3_dependent_proof_syntax_and_zero_keyword_leakage() {
+    let p3_src = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Vec[u, T: Type[u], n: Nat] : Type[u] {\n"
+        ++ "    VNil : Vec[T, Nat.zero]\n"
+        ++ "    VCons(head: T, k: Nat, tail: Vec[T, k]) : Vec[T, Nat.succ(k)]\n"
+        ++ "}\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Bad : Prop {\n"
+        ++ "    Mk(f: Bad -> Prop)\n"
+        ++ "}\n"
+        ++ "@proof.axiom\n"
+        ++ "pub proof fn prop_ext(p Prop, q Prop) Prop\n"
+        ++ "pub proof fn elim0(f Fin[0]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+        ++ "pub proof fn fin_sub(f Fin[0 - 1]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+    match syntax.Parser.parse_source(p3_src) {
+        Err(e) => {
+            io.println("P3 parse error: " ++ e.format("p3.taut"))
+            assert false
+        }
+        Ok(p) => {
+            assert len(p.program.decls) == 6
+            let d_vec = p.arena.decls[p.program.decls[1].raw() - 1]
+            assert d_vec.name == "Vec"
+            assert d_vec.ret_ty.is_some()
+            assert syntax.SyntaxFmt.type_to_text(p.arena, d_vec.ret_ty) == "Type[u]"
+            assert len(d_vec.variants) == 2
+            assert d_vec.variants[0].name == "VNil"
+            assert syntax.SyntaxFmt.type_to_text(p.arena, d_vec.variants[0].ret_ty) == "Vec[T, Nat.zero]"
+            assert d_vec.variants[1].name == "VCons"
+            assert len(d_vec.variants[1].payload) == 3
+            assert d_vec.variants[1].payload_names[0] == "head"
+            assert d_vec.variants[1].payload_names[1] == "k"
+            assert d_vec.variants[1].payload_names[2] == "tail"
+            assert syntax.SyntaxFmt.type_to_text(p.arena, d_vec.variants[1].ret_ty) == "Vec[T, Nat.succ(k)]"
+
+            let d_bad = p.arena.decls[p.program.decls[2].raw() - 1]
+            assert d_bad.name == "Bad"
+            assert syntax.SyntaxFmt.type_to_text(p.arena, d_bad.ret_ty) == "Prop"
+            let f_ty = p.arena.types[d_bad.variants[0].payload[0].raw() - 1]
+            assert f_ty.kind.tag() == syntax.TypeKind.TyFn.tag()
+
+            let d_ax = p.arena.decls[p.program.decls[3].raw() - 1]
+            assert d_ax.name == "prop_ext" && d_ax.is_proof && len(d_ax.body) == 0
+
+            let d_e0 = p.arena.decls[p.program.decls[4].raw() - 1]
+            assert syntax.SyntaxFmt.type_to_text(p.arena, d_e0.params[0].ty) == "Fin[0]"
+            let d_fs = p.arena.decls[p.program.decls[5].raw() - 1]
+            assert syntax.SyntaxFmt.type_to_text(p.arena, d_fs.params[0].ty) == "Fin[(0 - 1)]"
+        }
+    }
+
+    // Zero new lexer keywords: ordinary program using `Prop`, `Nat`, `Fin`, `Type` as identifiers
+    let ordinary = "pub fn use_names(Prop Int, Nat Int, Fin Int) Int {\n"
+        ++ "    let Type = Prop + Nat + Fin\n"
+        ++ "    Type\n"
+        ++ "}\n"
+    match syntax.Parser.parse_source(ordinary) {
+        Err(e) => {
+            io.println("ordinary keyword leakage error: " ++ e.format("ord.taut"))
+            assert false
+        }
+        Ok(po) => {
+            assert len(po.program.decls) == 1
+        }
+    }
+}

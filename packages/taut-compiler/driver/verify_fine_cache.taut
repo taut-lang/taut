@@ -752,6 +752,7 @@ impl VerifyFineCache {
                 proof_step_certs = []
                 proof_step_replayed = 0
                 sorry_taint = tv.SorryTaintReport.empty()
+                p3 = tv.DepP3Report.empty()
                 clauses_proved = tm_rec.clauses_proved
                 clauses_refuted = 0
                 clauses_unsupported = 0

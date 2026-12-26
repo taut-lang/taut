@@ -91,6 +91,7 @@ impl ReceiptEmitter {
         match v {
             taut_kernel.ReceiptVerdict.ProvedClean => "PROVED_CLEAN"
             taut_kernel.ReceiptVerdict.ProvedWithAssumptions => "PROVED_WITH_ASSUMPTIONS"
+            taut_kernel.ReceiptVerdict.ProvedWithAxioms => "PROVED_WITH_AXIOMS"
             taut_kernel.ReceiptVerdict.Tainted => "TAINTED"
             taut_kernel.ReceiptVerdict.Failed => "FAILED"
         }
@@ -119,14 +120,7 @@ impl ReceiptEmitter {
         mir_verified Bool, strict_coverage Bool, skip_verify Bool
     ) DriverReceiptResult {
         ReceiptEmitter.emit_parsed_receipt_stamped(
-            target,
-            src,
-            parsed,
-            rep,
-            mir_verified,
-            strict_coverage,
-            skip_verify,
-            ReceiptCoverageStamp.none()
+            target, src, parsed, rep, mir_verified, strict_coverage, skip_verify, ReceiptCoverageStamp.none()
         )
     }
 
@@ -639,6 +633,8 @@ impl ReceiptEmitter {
         let sorry_taint = Layer3ReceiptHelper.effective_sorry_taint(parsed.arena, parsed.program, rep)
         let has_sorry = sorry_taint.has_any_taint()
         Layer3ReceiptHelper.append_sorry_assumptions(sorry_taint, assumptions)
+        let (eff_axioms, eff_ax_deps) = Layer3ReceiptHelper.effective_axioms(parsed.arena, parsed.program, rep)
+        Layer3ReceiptHelper.append_axiom_assumptions(eff_axioms, eff_ax_deps, assumptions)
 
         // Compute non-vacuous obligation tallies for closed `CanonicalLayer.FrontendSmt`
         let c_proved = if rep.clauses_proved < 0 { 0 } else { rep.clauses_proved }
@@ -693,8 +689,8 @@ impl ReceiptEmitter {
             skipped_count = taut_kernel.SkippedCount.from(0)
             unspec_pub_fns = unspec_pub_fns
             verdict = front_verdict
-            axiom_policy_status = taut_kernel.AxiomPolicyStatus.Unchecked
-            transitive_axioms = []
+            axiom_policy_status = if len(eff_axioms) > 0 { taut_kernel.AxiomPolicyStatus.DisallowedAxiom } else { taut_kernel.AxiomPolicyStatus.Compliant }
+            transitive_axioms = eff_axioms
             approved_axiom_policy = []
             lean_replayed_roots = taut_kernel.ObligationCount.from(0)
             lean_total_roots = taut_kernel.ObligationCount.from(0)
@@ -733,6 +729,8 @@ impl ReceiptEmitter {
             taut_kernel.ReceiptVerdict.Failed
         } else if len(taint_reasons) > 0 {
             taut_kernel.ReceiptVerdict.Tainted
+        } else if len(eff_axioms) > 0 {
+            taut_kernel.ReceiptVerdict.ProvedWithAxioms
         } else if len(assumptions) > 0 {
             taut_kernel.ReceiptVerdict.ProvedWithAssumptions
         } else {
@@ -758,6 +756,7 @@ impl ReceiptEmitter {
         .set("skipped", json.JArr([]))
         .set("unspec_pub_fns", json.JArr(unspec_j))
         .set("verdict", json.JStr(front_verdict.label()))
+        front_j = Layer3ReceiptHelper.stamp_layer_axioms(front_j, eff_axioms)
 
         let (dk_certs, dk_thms) = Layer3ReceiptHelper.live_dep_kernel_counts(rep, skip_verify, has_sorry)
         let ps = json.JsonValue.object()
@@ -797,7 +796,7 @@ impl ReceiptEmitter {
             rep,
             mir_verified,
             false,
-            skip_verify
+            skip_verify || len(eff_axioms) > 0
         )
 
         var raw_doc = json.JsonValue.object()
@@ -806,6 +805,7 @@ impl ReceiptEmitter {
         .set("compiler_version", json.JStr("0.7.0"))
         .set("target", json.JStr(target))
         .set("verdict", json.JStr(ReceiptEmitter.receipt_verdict_label(verdict)))
+        .set("axioms", Layer3ReceiptHelper.axioms_json_array(eff_axioms))
         .set("taint_reasons", json.JArr(taints_j))
         .set("proof_summary", ps)
         .set("obligation_classes", obl_cls)

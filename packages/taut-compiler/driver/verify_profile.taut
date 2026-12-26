@@ -354,7 +354,7 @@ impl CompilerPipeline {
             l0_proofs = 0, farkas_certified = 0, bv_certified = 0,
             dep_kernel_certs = 0, dep_kernel_theorems = 0, dep_certs = [], dep_arm_failures = [],
             proof_step_certs = [], proof_step_replayed = 0,
-            sorry_taint = taut_verify_pure.SorryTaintReport.empty(),
+            sorry_taint = taut_verify_pure.SorryTaintReport.empty(), p3 = taut_verify_pure.DepP3Report.empty(),
             clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0, hir = hir
         }
         var has_report = false

@@ -439,6 +439,7 @@ impl VerifierGoalEngine {
 
         let fn_name = ctx.decl_name
         let dep_ok = VerifierGoalEngine.find_dep_cert_ok(rep, fn_name)
+            || match rep.p3.find_omitted_witness(fn_name) { Some(w) => w.replayed_ok None => false }
         let is_tainted = rep.sorry_taint.is_tainted(fn_name)
         let is_direct_sorry = rep.sorry_taint.is_direct(fn_name) || ctx.decl_has_sorry
         let trans_tainted = is_tainted && !is_direct_sorry
@@ -459,6 +460,22 @@ impl VerifierGoalEngine {
         while bsi < len(ctx.branch_steps) {
             branch_assumptions.push(ctx.branch_steps[bsi].assumption)
             bsi = v_inc(bsi)
+        }
+        var all_hyps = ctx.hypotheses
+        let idx_hyps = DepP3NatBridge.extract_indexed_branch_hyps(parsed.arena, parsed.program, ctx)
+        var ihi = 0
+        while ihi < len(idx_hyps) {
+            let ih = idx_hyps[ihi]
+            if !list_has_text(branch_assumptions, ih) {
+                branch_assumptions.push(ih)
+            }
+            all_hyps.push(syntax.CursorHyp {
+                    name = "idx_" ++ text.from_int(ihi)
+                    prop = ih
+                    kind = "indexed_match"
+                    line = ctx.cursor_line
+            })
+            ihi = v_inc(ihi)
         }
 
         var goals List[ProofGoalItem] = []
@@ -498,7 +515,27 @@ impl VerifierGoalEngine {
         var ei = 0
         while ei < len(ctx.ensures_targets) {
             let tgt = ctx.ensures_targets[ei]
-            let spec_t = if ei < len(ctx.specialized_targets) { ctx.specialized_targets[ei] } else { tgt }
+            var spec_t = if ei < len(ctx.specialized_targets) { ctx.specialized_targets[ei] } else { tgt }
+            var si_h = 0
+            while si_h < len(idx_hyps) {
+                let h_s = idx_hyps[si_h]
+                let n_h = h_s.len()
+                var eq_p = -1
+                var k_h = 0
+                while k_h + 1 < n_h {
+                    if p3_v_slice(h_s, k_h, k_h + 2) == "==" {
+                        eq_p = k_h
+                        break
+                    }
+                    k_h = v_inc(k_h)
+                }
+                if eq_p > 0 && eq_p + 2 < n_h {
+                    let h_lhs = p3_v_slice(h_s, 0, eq_p).trim()
+                    let h_rhs = p3_v_slice(h_s, eq_p + 2, n_h).trim()
+                    spec_t = DepP3NatBridge.subst_ident_in_text(spec_t, h_lhs, h_rhs)
+                }
+                si_h = v_inc(si_h)
+            }
             var gstatus = "proved"
             var greason = ""
             if ctx.cursor_in_sorry_branch {
@@ -645,7 +682,7 @@ impl VerifierGoalEngine {
             branch = ctx.active_branch_label()
             branch_assumptions = branch_assumptions
             clauses = ctx.clauses_summary
-            hypotheses = ctx.hypotheses
+            hypotheses = all_hyps
             goals = goals
             outstanding_goals = outstanding
             has_sorry = is_direct_sorry || ctx.cursor_in_sorry_branch

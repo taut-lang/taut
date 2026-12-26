@@ -732,7 +732,9 @@ pub record VariantNode {
     pub name          Text
     pub discr         ExprId
     pub payload       List[TypeId]
+    pub payload_names List[Text]
     pub fields        List[FieldNode]
+    pub ret_ty        TypeId
     pub doc           Text
     pub comptime_expr ExprId
     pub span          Span

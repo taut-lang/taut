@@ -368,6 +368,7 @@ pub enum ReceiptVerdict {
     ProvedWithAssumptions = 1
     Tainted               = 2
     Failed                = 3
+    ProvedWithAxioms      = 4
 }
 
 impl ReceiptVerdict {
@@ -375,6 +376,7 @@ impl ReceiptVerdict {
         match s {
             "PROVED_CLEAN" => Some(ReceiptVerdict.ProvedClean)
             "PROVED_WITH_ASSUMPTIONS" => Some(ReceiptVerdict.ProvedWithAssumptions)
+            "PROVED_WITH_AXIOMS" => Some(ReceiptVerdict.ProvedWithAxioms)
             "TAINTED" => Some(ReceiptVerdict.Tainted)
             "FAILED" => Some(ReceiptVerdict.Failed)
             _ => None
@@ -391,10 +393,12 @@ impl ReceiptVerdict {
     @deny(wildcard_match)
     pub pure fn claims_proved(self) Bool
         ensures result == (self.tag() == ReceiptVerdict.ProvedClean.tag()
-        || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag())
+        || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
+        || self.tag() == ReceiptVerdict.ProvedWithAxioms.tag())
     {
         self.tag() == ReceiptVerdict.ProvedClean.tag()
             || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
+            || self.tag() == ReceiptVerdict.ProvedWithAxioms.tag()
     }
 }
 

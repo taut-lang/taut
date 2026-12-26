@@ -854,6 +854,14 @@ impl Parser {
         var body List[StmtId] = []
         var end_sp = name_tok.span
         let body_tok = self.peek_non_nl()
+        var is_proof_axiom = false
+        var axi = 0
+        while axi < len(attrs) {
+            if attrs[axi].path == "proof.axiom" {
+                is_proof_axiom = true
+            }
+            axi = step_inc(axi)
+        }
         if body_tok.is_kind(TokKind.LBrace) {
             self.skip_newlines()
             match self.parse_block_stmts() {
@@ -863,7 +871,7 @@ impl Parser {
                 }
                 Err(e) => { return Err(e) }
             }
-        } else if !allow_bodyless {
+        } else if !allow_bodyless && !(is_proof && is_proof_axiom) {
             return Err(SyntaxError.new("E0014", "expected `{` for function body of `" ++ name_tok.text ++ "`", body_tok.span))
         }
         let nid = self.arena.alloc_node_id()

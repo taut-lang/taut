@@ -176,12 +176,19 @@ impl ComptimeEvaluator {
                 } else {
                     syntax.ExprId.none()
                 }
+                let nret = if v.ret_ty.is_some() {
+                    self.instantiate_type(v.ret_ty, env, ct_step_inc(depth))?
+                } else {
+                    syntax.TypeId.none()
+                }
                 out.push(syntax.VariantNode {
                         attrs = v.attrs
                         name = new_name
                         discr = ndiscr
                         payload = npay
+                        payload_names = v.payload_names
                         fields = nfs
+                        ret_ty = nret
                         doc = v.doc
                         comptime_expr = syntax.ExprId.none()
                         span = v.span

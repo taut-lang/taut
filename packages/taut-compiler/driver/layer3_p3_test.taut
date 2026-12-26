@@ -1,0 +1,513 @@
+// packages/taut-compiler/driver/layer3_p3_test.taut
+// End-to-End Acceptance Suite for Native Layer-3 P3 (Dependent Proof Types, `Type[u]`/`Prop`,
+// `@proof.inductive`, Unbounded `Nat` with Truncated Subtraction, Checked D-08 Bridge,
+// `Fin[N]` & Replayable Omitted Match Branches, Well-Founded Recursion, Explicit Axiom Receipts,
+// Goal View Parity, and Bit-Exact 0-Byte Runtime KBC Erasure).
+
+import std.encoding.json
+import std.testing
+import taut_compiler.syntax
+import taut_kernel as tk
+import taut_verify_pure as tv
+
+fn p3_lsp_query_goals(uri Text, src Text, line0 Int, char0 Int) Text {
+    var sess = DriverLspSession.new()
+    let open_msg = json.JsonValue.object()
+    .set("jsonrpc", json.JStr("2.0"))
+    .set("method", json.JStr("textDocument/didOpen"))
+    .set(
+        "params",
+        json.JsonValue.object().set(
+            "textDocument",
+            json.JsonValue.object()
+            .set("uri", json.JStr(uri))
+            .set("languageId", json.JStr("taut"))
+            .set("version", json.JInt(1))
+            .set("text", json.JStr(src))
+        )
+    )
+    discard sess.handle_message(open_msg.stringify())
+
+    let req = json.JsonValue.object()
+    .set("jsonrpc", json.JStr("2.0"))
+    .set("id", json.JInt(77))
+    .set("method", json.JStr("taut/proofGoals"))
+    .set(
+        "params",
+        json.JsonValue.object()
+        .set("textDocument", json.JsonValue.object().set("uri", json.JStr(uri)))
+        .set("position", json.JsonValue.object().set("line", json.JInt(line0)).set("character", json.JInt(char0)))
+    )
+    let replies = sess.handle_message(req.stringify())
+    assert len(replies) == 1
+    match json.JsonValue.parse(replies[0]) {
+        Ok(root) => match root.get("result") {
+            Some(r) => r.stringify()
+            None => ""
+        }
+        Err(_) => ""
+    }
+}
+
+@test
+fn test_p3_d1_universes_strict_positivity_and_indexed_inductive_families() {
+    // 1. Positive: inferred universe + explicit `Prop` + universe-polymorphic indexed `Vec[u, T: Type[u], n: Nat] : Type[u]`
+    let ok_src = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum PBox[T] {\n"
+        ++ "    Mk(val: T)\n"
+        ++ "}\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Le[m: Nat, n: Nat] : Prop {\n"
+        ++ "    LeRefl(x: Nat) : Le[x, x]\n"
+        ++ "    LeStep(x: Nat, y: Nat, h: Le[x, y]) : Le[x, Nat.succ(y)]\n"
+        ++ "}\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Vec[u, T: Type[u], n: Nat] : Type[u] {\n"
+        ++ "    VNil : Vec[T, Nat.zero]\n"
+        ++ "    VCons(head: T, k: Nat, tail: Vec[T, k]) : Vec[T, Nat.succ(k)]\n"
+        ++ "}\n"
+        ++ "pub pure fn id_pos(x Int) Int requires x >= 0 ensures result == x { x }\n"
+    let rep = tv.PureVerifier.check_source(ok_src, false)
+    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "" }
+    testing.assert_true(rep.ok, "valid P3 inductives must pass: " ++ d0)
+    testing.assert_true(rep.p3.ok, "p3 report must be ok")
+    testing.assert_eq(len(rep.p3.inductives), 3, "expected 3 verified inductives")
+    testing.assert_true(rep.p3.inductives[0].verified_ok && rep.p3.inductives[1].verified_ok && rep.p3.inductives[2].verified_ok, "all 3 inductives must replay cleanly in DepKernel")
+    testing.assert_eq(len(rep.p3.all_axioms()), 0, "clean inductives must have 0 axioms")
+    testing.assert_true(
+        tk.DepP3KernelExecutor.verify_bundle_json(rep.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        "sealed P3 inductive bundle must replay offline"
+    )
+
+    // 2. Negative control: non-strictly-positive `Bad(f: Bad -> Prop)` -> MUST REJECT (`E0751`)
+    let bad_pos = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Bad : Prop {\n"
+        ++ "    Mk(f: Bad -> Prop)\n"
+        ++ "}\n"
+    let r_pos = tv.PureVerifier.check_source(bad_pos, false)
+    testing.assert_true(!r_pos.ok && r_pos.has_code(tv.DiagCode.E0751), "non-strictly-positive Bad(f: Bad -> Prop) must reject with E0751")
+
+    // 3. Negative control: universe self-containment `SelfU[u] : Type[u] { Mk(x: Type[u]) }` -> MUST REJECT (`E0751`)
+    let bad_u1 = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum SelfU[u] : Type[u] {\n"
+        ++ "    Mk(x: Type[u])\n"
+        ++ "}\n"
+    let r_u1 = tv.PureVerifier.check_source(bad_u1, false)
+    testing.assert_true(!r_u1.ok && r_u1.has_code(tv.DiagCode.E0751), "SelfU[u] : Type[u] containing Type[u] must reject with E0751")
+
+    // 4. Negative control: explicit `Type[u] : Type[u]` & universe cycle `u < v && v < u` -> MUST REJECT (`E0751`)
+    let bad_u2 = "import std.proof\n"
+        ++ "pub proof fn bad_self[u]() Type[u] {\n"
+        ++ "    Type[u]\n"
+        ++ "}\n"
+    let r_u2 = tv.PureVerifier.check_source(bad_u2, false)
+    testing.assert_true(!r_u2.ok && r_u2.has_code(tv.DiagCode.E0751), "Type[u] : Type[u] must reject with E0751")
+
+    let bad_u3 = "import std.proof\n"
+        ++ "pub proof fn bad_cycle[u, v]()\n"
+        ++ "    requires u < v && v < u\n"
+        ++ "{}\n"
+    let r_u3 = tv.PureVerifier.check_source(bad_u3, false)
+    testing.assert_true(!r_u3.ok && r_u3.has_code(tv.DiagCode.E0751), "universe cycle u < v && v < u must reject with E0751")
+
+    // 5. Negative control: P3 constructs without `import std.proof` -> MUST REJECT (`E0750`)
+    let no_imp = "@proof.inductive\n"
+        ++ "pub enum Secret : Prop {\n"
+        ++ "    Unit\n"
+        ++ "}\n"
+    let r_noimp = tv.PureVerifier.check_source(no_imp, false)
+    testing.assert_true(!r_noimp.ok && r_noimp.has_code(tv.DiagCode.E0750), "@proof.inductive without import std.proof must reject with E0750")
+
+    // 6. Zero leakage: ordinary program without `import std.proof` using `Prop`/`Nat`/`Fin`/`Type` as identifiers
+    let ord_src = "pub pure fn ordinary(Prop Int, Nat Int, Fin Int) Int\n"
+        ++ "    requires Prop >= 0 && Prop < 100 && Nat >= 0 && Nat < 100 && Fin >= 0 && Fin < 100\n"
+        ++ "    ensures result == Prop + Nat + Fin\n"
+        ++ "{\n"
+        ++ "    let Type = Prop + Nat + Fin\n"
+        ++ "    Type\n"
+        ++ "}\n"
+    let r_ord = tv.PureVerifier.check_source(ord_src, false)
+    testing.assert_true(r_ord.ok, "ordinary code using Prop/Nat/Fin/Type as identifiers must remain 100% unaffected")
+}
+
+@test
+fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
+    // 1. Positive: unbounded `Nat` truncated subtraction (`0 - 1 == 0`, `succ(m) - succ(n) == m - n`)
+    let nat_ok = "import std.proof\n"
+        ++ "pub proof fn nat_sub_zero_one()\n"
+        ++ "    ensures Nat.sub(0, 1) == 0\n"
+        ++ "{}\n"
+        ++ "pub proof fn nat_sub_var_zero(z Nat)\n"
+        ++ "    requires z == 0\n"
+        ++ "    ensures z - 1 == 0\n"
+        ++ "{}\n"
+        ++ "pub proof fn nat_sub_succ_cancel(m Nat, n Nat)\n"
+        ++ "    ensures Nat.succ(m) - Nat.succ(n) == m - n\n"
+        ++ "{}\n"
+    let r_nat = tv.PureVerifier.check_source(nat_ok, false)
+    let e0 = if len(r_nat.diagnostics) > 0 { r_nat.diagnostics[0].format() } else { "" }
+    testing.assert_true(r_nat.ok, "unbounded Nat truncated subtraction theorems must pass: " ++ e0)
+    testing.assert_eq(len(r_nat.p3.nat_certs), 3, "all 3 Nat theorems must have kernel certs")
+    testing.assert_true(
+        tk.DepP3KernelExecutor.verify_bundle_json(r_nat.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        "Nat truncated subtraction bundle must replay offline"
+    )
+
+    // 2. Negative: proving `0 - 1 == -1` or `0 - 1 == 1` on `Nat` -> MUST REJECT!
+    let nat_neg1 = "import std.proof\n"
+        ++ "pub proof fn bad_neg()\n"
+        ++ "    ensures Nat.sub(0, 1) == -1\n"
+        ++ "{}\n"
+    testing.assert_true(!tv.PureVerifier.check_source(nat_neg1, false).ok, "Nat.sub(0, 1) == -1 must reject")
+
+    let nat_neg2 = "import std.proof\n"
+        ++ "pub proof fn bad_one()\n"
+        ++ "    ensures Nat.sub(0, 1) == 1\n"
+        ++ "{}\n"
+    testing.assert_true(!tv.PureVerifier.check_source(nat_neg2, false).ok, "Nat.sub(0, 1) == 1 must reject")
+
+    // 3. Positive: D-08 machine integer bridge WITH explicit range evidence OR `Nat.to_int_checked`
+    let bridge_ok = "import std.proof\n"
+        ++ "pub proof fn nat_to_i64_guarded(n Nat) Int\n"
+        ++ "    requires n <= INT64_MAX\n"
+        ++ "{\n"
+        ++ "    n.as(Int)\n"
+        ++ "}\n"
+        ++ "pub proof fn nat_to_u8_guarded(n Nat) UInt8\n"
+        ++ "    requires n < 256\n"
+        ++ "{\n"
+        ++ "    n.as(UInt8)\n"
+        ++ "}\n"
+        ++ "pub proof fn nat_to_i64_checked(n Nat) Option[Int] {\n"
+        ++ "    Nat.to_int_checked(n)\n"
+        ++ "}\n"
+    let r_br = tv.PureVerifier.check_source(bridge_ok, false)
+    let be0 = if len(r_br.diagnostics) > 0 { r_br.diagnostics[0].format() } else { "" }
+    testing.assert_true(r_br.ok, "range-guarded and checked Nat->Int bridges must pass: " ++ be0)
+
+    // 4. Negative: direct coercion `Nat -> Int` without range evidence -> MUST REJECT!
+    let br_direct = "import std.proof\n"
+        ++ "pub proof fn bad_direct(n Nat) Int {\n"
+        ++ "    n\n"
+        ++ "}\n"
+    testing.assert_true(!tv.PureVerifier.check_source(br_direct, false).ok, "direct Nat->Int coercion must reject")
+
+    // 5. Negative: unguarded `n.as(Int)` without range evidence -> MUST REJECT (`E0413`)!
+    let br_cast = "import std.proof\n"
+        ++ "pub proof fn bad_cast(n Nat) Int {\n"
+        ++ "    n.as(Int)\n"
+        ++ "}\n"
+    let r_bc = tv.PureVerifier.check_source(br_cast, false)
+    testing.assert_true(!r_bc.ok && r_bc.has_code(tv.DiagCode.E0413), "unguarded Nat.as(Int) must reject with E0413")
+
+    // 6. Negative: unguarded `Nat.to_int(n)` without range evidence -> MUST REJECT (`E0413`)!
+    let br_toint = "import std.proof\n"
+        ++ "pub proof fn bad_toint(n Nat) Int {\n"
+        ++ "    Nat.to_int(n)\n"
+        ++ "}\n"
+    let r_bt = tv.PureVerifier.check_source(br_toint, false)
+    testing.assert_true(!r_bt.ok && r_bt.has_code(tv.DiagCode.E0413), "unguarded Nat.to_int(n) must reject with E0413")
+
+    // 7. Negative: insufficient range evidence (`n <= INT64_MAX` into `UInt8`) -> MUST REJECT (`E0413`)!
+    let br_narrow = "import std.proof\n"
+        ++ "pub proof fn bad_narrow(n Nat) UInt8\n"
+        ++ "    requires n <= INT64_MAX\n"
+        ++ "{\n"
+        ++ "    n.as(UInt8)\n"
+        ++ "}\n"
+    let r_bn = tv.PureVerifier.check_source(br_narrow, false)
+    testing.assert_true(!r_bn.ok && r_bn.has_code(tv.DiagCode.E0413), "insufficient range bound for UInt8 must reject with E0413")
+}
+
+@test
+fn test_p3_d3_fin_n_and_replayable_omitted_match_branches_and_tamper_controls() {
+    // 1. Positive: `Fin[0]` empty match, `Fin[n]` under `n == 0`, and `Vec[T, Nat.succ(n)]` omitting `VNil`
+    let ok_src = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Vec[u, T: Type[u], n: Nat] : Type[u] {\n"
+        ++ "    VNil : Vec[T, Nat.zero]\n"
+        ++ "    VCons(head: T, k: Nat, tail: Vec[T, k]) : Vec[T, Nat.succ(k)]\n"
+        ++ "}\n"
+        ++ "pub proof fn elim_fin0(f Fin[0]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+        ++ "pub proof fn elim_fin_eq0(n Nat, f Fin[n]) Int\n"
+        ++ "    requires n == 0\n"
+        ++ "{\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+        ++ "pub proof fn vec_head[u, T: Type[u], n: Nat](v Vec[T, Nat.succ(n)]) T {\n"
+        ++ "    match v {\n"
+        ++ "        Vec.VCons(h, k, t) => h\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let rep = tv.PureVerifier.check_source(ok_src, false)
+    let e0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "" }
+    testing.assert_true(rep.ok, "provably impossible omitted match branches must pass: " ++ e0)
+    testing.assert_eq(len(rep.p3.omitted_witnesses), 3, "expected 3 replayable impossibility witnesses")
+    testing.assert_true(
+        rep.p3.omitted_witnesses[0].replayed_ok && rep.p3.omitted_witnesses[1].replayed_ok
+        && rep.p3.omitted_witnesses[2].replayed_ok,
+        "all 3 omitted-match impossibility witnesses must replay offline"
+    )
+    testing.assert_true(
+        tk.DepP3KernelExecutor.verify_bundle_json(rep.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        "sealed omitted-match bundle must replay offline cleanly"
+    )
+
+    // 2. Tamper control: removing `Fin.elim0` or `Nat.zero_ne_succ` from sealed bundle MUST fail offline replay!
+    match tk.DepBundleCodec.remove_decl_and_reseal(rep.p3.bundle_json, "Fin.elim0") {
+        Err(_) => { assert false }
+        Ok(tampered1) => {
+            testing.assert_true(
+                tk.DepP3KernelExecutor.verify_bundle_json(tampered1).status() != tk.AuditStatus.Verified,
+                "tampered bundle missing Fin.elim0 must be rejected offline"
+            )
+        }
+    }
+    match tk.DepBundleCodec.remove_decl_and_reseal(rep.p3.bundle_json, "Nat.zero_ne_succ") {
+        Err(_) => { assert false }
+        Ok(tampered2) => {
+            testing.assert_true(
+                tk.DepP3KernelExecutor.verify_bundle_json(tampered2).status() != tk.AuditStatus.Verified,
+                "tampered bundle missing Nat.zero_ne_succ must be rejected offline"
+            )
+        }
+    }
+
+    // 3. Negative: empty match on `Fin[1]` -> MUST REJECT (`E0301`)!
+    let bad_f1 = "import std.proof\n"
+        ++ "pub proof fn bad_fin1(f Fin[1]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+    let r_f1 = tv.PureVerifier.check_source(bad_f1, false)
+    testing.assert_true(!r_f1.ok && r_f1.has_code(tv.DiagCode.E0301), "empty match on Fin[1] must reject with E0301")
+
+    // 4. Negative: empty match on `Fin[n]` without `n == 0` -> MUST REJECT (`E0301`)!
+    let bad_fn = "import std.proof\n"
+        ++ "pub proof fn bad_finn(n Nat, f Fin[n]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+    let r_fn = tv.PureVerifier.check_source(bad_fn, false)
+    testing.assert_true(!r_fn.ok && r_fn.has_code(tv.DiagCode.E0301), "empty match on Fin[n] without n == 0 must reject with E0301")
+
+    // 5. Negative: omitting genuinely reachable `VCons` on `Vec[T, Nat.succ(n)]` -> MUST REJECT (`E0301`)!
+    let bad_vec = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Vec[u, T: Type[u], n: Nat] : Type[u] {\n"
+        ++ "    VNil : Vec[T, Nat.zero]\n"
+        ++ "    VCons(head: T, k: Nat, tail: Vec[T, k]) : Vec[T, Nat.succ(k)]\n"
+        ++ "}\n"
+        ++ "pub proof fn bad_omit_vcons[u, T: Type[u], n: Nat](v Vec[T, Nat.succ(n)]) Int {\n"
+        ++ "    match v {\n"
+        ++ "        Vec.VNil => 0\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let r_bv = tv.PureVerifier.check_source(bad_vec, false)
+    testing.assert_true(!r_bv.ok && r_bv.has_code(tv.DiagCode.E0301), "omitting reachable VCons on Vec[T, Nat.succ(n)] must reject with E0301")
+}
+
+@test
+fn test_p3_d4_well_founded_recursion_and_explicit_axiom_receipts() {
+    // 1. Positive: well-founded `decreases n` (with `n > 0` guard) & structural recursion
+    let wf_ok = "import std.proof\n"
+        ++ "pub proof fn countdown(n Nat) Nat\n"
+        ++ "    decreases n\n"
+        ++ "{\n"
+        ++ "    if n > 0 {\n"
+        ++ "        countdown(n - 1)\n"
+        ++ "    } else {\n"
+        ++ "        0\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub proof fn struct_rec(n Nat) Nat {\n"
+        ++ "    match n {\n"
+        ++ "        Nat.zero => 0\n"
+        ++ "        Nat.succ(k) => struct_rec(k)\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn clean_rt(x Int) Int requires x >= 0 ensures result >= 0 { x }\n"
+    let r_wf = tv.PureVerifier.check_source(wf_ok, false)
+    let wfe = if len(r_wf.diagnostics) > 0 { r_wf.diagnostics[0].format() } else { "" }
+    testing.assert_true(r_wf.ok, "valid well-founded & structural proof recursion must pass: " ++ wfe)
+    testing.assert_eq(len(r_wf.p3.wf_certs), 2, "expected 2 kernel AccNat WF certs")
+
+    // Clean receipt: `PROVED_CLEAN` with `axioms: []`, strict audit == `Verified`!
+    let clean_rec = ReceiptEmitter.emit_source_receipt("wf_clean.taut", wf_ok, r_wf, false, true, false)
+    testing.assert_true(clean_rec.verdict == tk.ReceiptVerdict.ProvedClean, "clean P3 module must emit PROVED_CLEAN receipt")
+    testing.assert_true(clean_rec.receipt_json.contains("\"axioms\":[]"), "PROVED_CLEAN receipt must have axioms: []")
+    let aud = tk.ReceiptAuditor.new()
+    testing.assert_true(aud.audit_json_strict(clean_rec.receipt_json).status() == tk.AuditStatus.Verified, "clean P3 receipt must pass strict audit")
+
+    // 2. Negative: unguarded `countdown(n - 1)` on `Nat` (when `n == 0`, `0 - 1 == 0`) -> MUST REJECT (`E0751`)!
+    let wf_unguarded = "import std.proof\n"
+        ++ "pub proof fn bad_sub_rec(n Nat) Nat\n"
+        ++ "    decreases n\n"
+        ++ "{\n"
+        ++ "    bad_sub_rec(n - 1)\n"
+        ++ "}\n"
+    let r_ug = tv.PureVerifier.check_source(wf_unguarded, false)
+    testing.assert_true(!r_ug.ok && r_ug.has_code(tv.DiagCode.E0751), "unguarded Nat n - 1 recursion must reject with E0751")
+
+    // 3. Negative: non-decreasing `grow(Nat.succ(n))` -> MUST REJECT (`E0751`)!
+    let wf_grow = "import std.proof\n"
+        ++ "pub proof fn grow(n Nat) Nat\n"
+        ++ "    decreases n\n"
+        ++ "{\n"
+        ++ "    grow(Nat.succ(n))\n"
+        ++ "}\n"
+    let r_gr = tv.PureVerifier.check_source(wf_grow, false)
+    testing.assert_true(!r_gr.ok && r_gr.has_code(tv.DiagCode.E0751), "non-decreasing grow(Nat.succ(n)) must reject with E0751")
+
+    // 4. Explicit Transitive Axiom Receipts (`PROVED_WITH_AXIOMS` + `axioms: ["prop_ext"]` + tamper rejection)
+    let ax_src = "import std.proof\n"
+        ++ "@proof.axiom\n"
+        ++ "pub proof fn prop_ext(p Prop, q Prop) Prop\n"
+        ++ "pub proof fn lemma_a(p Prop, q Prop) Prop {\n"
+        ++ "    prop_ext(p, q)\n"
+        ++ "}\n"
+        ++ "pub proof fn lemma_b(p Prop, q Prop) Prop {\n"
+        ++ "    lemma_a(p, q)\n"
+        ++ "}\n"
+        ++ "pub pure fn rt_fn(x Int) Int requires x >= 0 ensures result >= 0 { x }\n"
+    let r_ax = tv.PureVerifier.check_source(ax_src, false)
+    let axe = if len(r_ax.diagnostics) > 0 { r_ax.diagnostics[0].format() } else { "" }
+    testing.assert_true(r_ax.ok, "explicit @proof.axiom module must verify structurally: " ++ axe)
+    testing.assert_true(len(r_ax.p3.all_axioms()) == 1 && r_ax.p3.all_axioms()[0] == "prop_ext", "prop_ext must be recorded in p3 axioms")
+    var saw_trans = false
+    var di = 0
+    while di < len(r_ax.p3.axiom_deps) {
+        if r_ax.p3.axiom_deps[di].fn_name == "lemma_b" && r_ax.p3.axiom_deps[di].axiom_name == "prop_ext"
+            && r_ax.p3.axiom_deps[di].transitive {
+            saw_trans = true
+        }
+        di = d_inc(di)
+    }
+    testing.assert_true(saw_trans, "lemma_b must record transitive axiom dependency on prop_ext")
+
+    let ax_rec = ReceiptEmitter.emit_source_receipt("ax_mod.taut", ax_src, r_ax, false, false, false)
+    testing.assert_true(ax_rec.verdict == tk.ReceiptVerdict.ProvedWithAxioms, "module with @proof.axiom must emit PROVED_WITH_AXIOMS")
+    testing.assert_true(ax_rec.receipt_json.contains("\"axioms\":[\"prop_ext\"]"), "receipt must list prop_ext in top-level axioms")
+    testing.assert_true(aud.audit_json(ax_rec.receipt_json).status() == tk.AuditStatus.Verified, "honest PROVED_WITH_AXIOMS receipt passes structural audit")
+    testing.assert_true(aud.audit_json_strict(ax_rec.receipt_json).status() == tk.AuditStatus.Rejected, "strict audit must reject unapproved prop_ext axiom")
+
+    // Tamper control: forging PROVED_CLEAN while axioms is non-empty (even re-sealed!) -> Tampered!
+    match json.JsonValue.parse(ax_rec.receipt_json) {
+        Err(_) => { assert false }
+        Ok(doc) => {
+            let forged = tk.ReceiptSealVerifier.seal_verification_receipt(
+                doc.set("verdict", json.JStr("PROVED_CLEAN"))
+            )
+            testing.assert_true(
+                aud.audit_json_strict(forged.stringify()).status() == tk.AuditStatus.Tampered,
+                "forged PROVED_CLEAN receipt with non-empty axioms must be Tampered"
+            )
+            let stripped = tk.ReceiptSealVerifier.seal_verification_receipt(
+                doc.set("axioms", json.JArr([]))
+            )
+            testing.assert_true(
+                aud.audit_json_strict(stripped.stringify()).status() == tk.AuditStatus.Tampered,
+                "receipt stripping prop_ext from top-level axioms must be Tampered"
+            )
+        }
+    }
+}
+
+@test
+fn test_p3_d5_goal_view_parity_indexed_branch_hyps_and_zero_byte_kbc_erasure() {
+    // 1. Goal View Parity: indexed-family branch hypothesis (`n == Nat.succ(k)`) & remaining goals
+    //    on unfinished dependent branch — identical across CLI (`GoalsCliRunner`) and LSP (`DriverLspSession`)!
+    let goal_src = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Vec[u, T: Type[u], n: Nat] : Type[u] {\n"
+        ++ "    VNil : Vec[T, Nat.zero]\n"
+        ++ "    VCons(head: T, k: Nat, tail: Vec[T, k]) : Vec[T, Nat.succ(k)]\n"
+        ++ "}\n"
+        ++ "pub proof fn vec_nonempty_len[u, T: Type[u], n: Nat](v Vec[T, n])\n"
+        ++ "    ensures n > 0\n"
+        ++ "{\n"
+        ++ "    match v {\n"
+        ++ "        Vec.VNil => sorry()\n"
+        ++ "        Vec.VCons(h, k, t) => sorry()\n"
+        ++ "    }\n"
+        ++ "}\n"
+    // Line 12 (1-based) is `        Vec.VCons(h, k, t) => sorry()` (col 31 inside `sorry()`)
+    let cli_goals = match GoalsCliRunner.query_source_goals(goal_src, 12, 31, false) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cli_json = cli_goals.to_json_text()
+    let lsp_json = p3_lsp_query_goals("file:///p3_goals.taut", goal_src, 11, 30)
+    testing.assert_true(cli_goals.in_proof, "cursor in VCons arm must be in_proof")
+    testing.assert_true(cli_json.contains("n == Nat.succ(k)"), "CLI goal view must show indexed branch hypothesis `n == Nat.succ(k)`: " ++ cli_json)
+    testing.assert_true(lsp_json.contains("n == Nat.succ(k)"), "LSP goal view must show indexed branch hypothesis `n == Nat.succ(k)`: " ++ lsp_json)
+    testing.assert_true(len(cli_goals.outstanding_goals) >= 1, "unfinished dependent branch must have remaining goal")
+    testing.assert_true(cli_goals.outstanding_goals[0].specialized_target.contains("Nat.succ(k)"), "specialized goal must substitute n -> Nat.succ(k)")
+    testing.assert_eq(cli_json, lsp_json, "CLI --proof-goals and LSP taut/proofGoals MUST produce identical JSON")
+
+    // 2. Bit-Exact 0-Byte / 0-Symbol Runtime KBC Erasure!
+    let plain_rt = "pub pure fn add_one(x Int) Int\n"
+        ++ "    requires x >= 0 && x < 100\n"
+        ++ "    ensures result == x + 1\n"
+        ++ "{\n"
+        ++ "    x + 1\n"
+        ++ "}\n"
+    let p3_accompanied = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum Vec[u, T: Type[u], n: Nat] : Type[u] {\n"
+        ++ "    VNil : Vec[T, Nat.zero]\n"
+        ++ "    VCons(head: T, k: Nat, tail: Vec[T, k]) : Vec[T, Nat.succ(k)]\n"
+        ++ "}\n"
+        ++ "pub proof fn elim_fin0(f Fin[0]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+        ++ "pub proof fn nat_sub_zero()\n"
+        ++ "    ensures Nat.sub(0, 1) == 0\n"
+        ++ "{}\n"
+        ++ "pub proof fn countdown(n Nat) Nat\n"
+        ++ "    decreases n\n"
+        ++ "{\n"
+        ++ "    if n > 0 { countdown(n - 1) } else { 0 }\n"
+        ++ "}\n"
+        ++ plain_rt
+
+    let (
+        kbc_plain,
+        fns_plain,
+        _,
+        _,
+        _
+    ) = match CompilerPipeline.compile_source_to_kbc("erasure_mod", plain_rt, false, false) {
+        Ok(v) => v
+        Err(e) => {
+            testing.assert_true(false, "plain KBC compile failed: " ++ e)
+            return
+        }
+    }
+    let (
+        kbc_p3,
+        fns_p3,
+        _,
+        _,
+        _
+    ) = match CompilerPipeline.compile_source_to_kbc("erasure_mod", p3_accompanied, false, false) {
+        Ok(v) => v
+        Err(e) => {
+            testing.assert_true(false, "P3 accompanied KBC compile failed: " ++ e)
+            return
+        }
+    }
+    testing.assert_eq(fns_plain, fns_p3, "P3 proof decls must emit 0 runtime functions")
+    testing.assert_eq(kbc_plain.len(), kbc_p3.len(), "P3 proof decls must erase to 0 runtime KBC bytes")
+    var bi = 0
+    while bi < kbc_plain.len() {
+        assert kbc_plain.get(bi) == kbc_p3.get(bi)
+        bi = d_inc(bi)
+    }
+}

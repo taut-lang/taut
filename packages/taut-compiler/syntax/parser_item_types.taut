@@ -403,7 +403,9 @@ impl Parser {
                             name = "__comptime_splice"
                             discr = ExprId.none()
                             payload = []
+                            payload_names = []
                             fields = []
+                            ret_ty = TypeId.none()
                             doc = vdoc_pre
                             comptime_expr = ce
                             span = ct_sp
@@ -419,6 +421,7 @@ impl Parser {
             let vname = self.expect_name_or_unquote(false)?
             var discr = ExprId.none()
             var payload List[TypeId] = []
+            var payload_names List[Text] = []
             var vfields List[FieldNode] = []
             if self.eat(TokKind.LParen) {
                 self.paren_depth = step_inc(self.paren_depth)
@@ -426,8 +429,18 @@ impl Parser {
                 while !self.at(TokKind.RParen) && !self.at_eof()
                     invariant len(self.tokens) == old(len(self.tokens))
                 {
+                    var pname = ""
+                    if self.peek().is_kind(TokKind.Ident) && self.peek_ahead_non_nl(1).is_kind(TokKind.Colon) {
+                        pname = self.bump().text
+                        self.skip_newlines()
+                        discard self.bump()
+                        self.skip_newlines()
+                    }
                     match self.parse_type_expr() {
-                        Ok(ty) => { payload.push(ty) }
+                        Ok(ty) => {
+                            payload.push(ty)
+                            payload_names.push(pname)
+                        }
                         Err(e) => {
                             self.paren_depth = step_dec(self.paren_depth)
                             return Err(e)
@@ -458,6 +471,14 @@ impl Parser {
                     Err(e) => { return Err(e) }
                 }
             }
+            var vret_ty = TypeId.none()
+            if self.eat(TokKind.Colon) {
+                self.skip_newlines()
+                match self.parse_type_expr() {
+                    Ok(rt) => { vret_ty = rt }
+                    Err(e) => { return Err(e) }
+                }
+            }
             if self.eat(TokKind.Eq) {
                 self.skip_newlines()
                 match self.parse_expr() {
@@ -484,7 +505,9 @@ impl Parser {
                     name = vname.text
                     discr = discr
                     payload = payload
+                    payload_names = payload_names
                     fields = vfields
+                    ret_ty = vret_ty
                     doc = vdoc
                     comptime_expr = ExprId.none()
                     span = v_start.merge(vname.span)
@@ -676,6 +699,11 @@ impl Parser {
         discard self.bump()
         let name_tok = self.expect_name_or_unquote(false)?
         let tp_res = self.parse_type_params_with_effects()?
+        var enum_sort_ty = TypeId.none()
+        if self.eat(TokKind.Colon) {
+            self.skip_newlines()
+            enum_sort_ty = self.parse_type_expr()?
+        }
         self.skip_newlines()
         match self.expect(TokKind.LBrace, "`{`") {
             Ok(_) => {}
@@ -698,6 +726,7 @@ impl Parser {
         node.type_param_splices = tp_res.type_param_splices
         node.effect_params = tp_res.effect_params
         node.generic_params = tp_res.generic_params
+        node.ret_ty = enum_sort_ty
         node.variants = variants
         node.clauses = clauses
         Ok(self.arena.alloc_decl(node))

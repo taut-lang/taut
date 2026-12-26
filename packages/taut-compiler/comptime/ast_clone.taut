@@ -390,7 +390,9 @@ impl AstCloner {
             name = v.name
             discr = self.clone_expr_m(src, dst, v.discr, ct_step_inc(depth))
             payload = npay
+            payload_names = v.payload_names
             fields = nfs
+            ret_ty = self.clone_type_m(src, dst, v.ret_ty, ct_step_inc(depth))
             doc = v.doc
             comptime_expr = self.clone_expr_m(src, dst, v.comptime_expr, ct_step_inc(depth))
             span = v.span
