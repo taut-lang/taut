@@ -1,0 +1,544 @@
+// packages/taut-kernel/dep_soundness_test.taut
+// FTDD Red->Green Soundness Regression Suite for `taut-kernel` (`K1`-`K6`, `K8`):
+//   - K1: `Sort u` / `Sort (IMax u v)` impredicative field bypass rejected
+//   - K2: Undeclared & duplicate universe parameters rejected across Ind/Def/Axiom
+//   - K3: Constructor return-head & recursive-field universe level mismatch rejected
+//   - K4: Intra-inductive duplicate constructors & recursor name collisions rejected
+//   - K5: Strict `no-sorry` & default-deny axiom policy on `DepKernel` and `DepBundleCodec`
+//   - K6: `is_theorem: true` requires type living strictly in `Prop` (`Sort 0`)
+//   - K8: Inductive occurring inside its own constructor return type indices rejected
+
+import std.encoding.json
+import std.testing
+
+pure fn seal_dep_bundle(decls List[json.JsonValue]) Text {
+    let decls_j = json.JArr(decls)
+    let sha = ReceiptAuditor.compute_dep_bundle_sha256(decls_j)
+    json.JsonValue.object()
+    .set("format", json.JStr(DEP_KERNEL_CERT_FORMAT))
+    .set("decls", decls_j)
+    .set("bundle_sha256", json.JStr(sha))
+    .stringify()
+}
+
+@test
+fn test_k1_sort_u_impredicative_field_bypass_rejected() {
+    var dk = DepKernel.new()
+    match DepIndVerifier.add_std_prelude(dk) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
+    }
+    let u = dk.levels.param("u")
+    let v = dk.levels.param("v")
+    let zero_lv = dk.levels.zero()
+    let type0 = dk.mk_type0()
+    let sort_u = dk.terms.mk_sort(u)
+
+    // K1a (Adversarial): `Ind K1Bad.{u} : Sort u` with `K1Bad.mk : Type 0 -> K1Bad.{u}`
+    // Violates universe predicativity at `u = 1` (`Type 0 : Type 1` cannot live in `Type 0`)!
+    let k1_head = dk.terms.mk_const("K1Bad", [u])
+    let k1_ctor_ty = dk.terms.mk_arrow(type0, k1_head)
+    let k1_decl = DepIndInput.new("K1Bad", ["u"], 0, sort_u, [DepCtorInput.new("K1Bad.mk", k1_ctor_ty)])
+    match DepIndVerifier.add_inductive(dk, k1_decl) {
+        Ok(_) => testing.assert_true(false, "K1a: Sort u inductive with Type 0 field MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K1a: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K1b (Adversarial): `Ind K1IMax.{u, v} : Sort (IMax u v)` with `K1IMax.mk : Type 0 -> K1IMax.{u, v}`
+    let imax_uv = dk.levels.mk_imax(u, v)
+    let sort_imax = dk.terms.mk_sort(imax_uv)
+    let k1im_head = dk.terms.mk_const("K1IMax", [u, v])
+    let k1im_ctor_ty = dk.terms.mk_arrow(type0, k1im_head)
+    let k1im_decl = DepIndInput.new("K1IMax", ["u", "v"], 0, sort_imax, [DepCtorInput.new("K1IMax.mk", k1im_ctor_ty)])
+    match DepIndVerifier.add_inductive(dk, k1im_decl) {
+        Ok(_) => testing.assert_true(false, "K1b: Sort (IMax u v) with Type 0 field MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K1b: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K1c (Positive control): `Ind BoxSort.{u} (A : Sort u) : Sort u` with `mk : A -> BoxSort.{u} A`
+    let b0 = dk.terms.mk_bvar(0)
+    let b1 = dk.terms.mk_bvar(1)
+    let box_ty = dk.terms.mk_pi("A", sort_u, sort_u)
+    let box_head = dk.terms.mk_const("BoxSort", [u])
+    let box_ret = dk.terms.mk_app(box_head, b1)
+    let box_ctor_inner = dk.terms.mk_pi("x", b0, box_ret)
+    let box_ctor_ty = dk.terms.mk_pi("A", sort_u, box_ctor_inner)
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("BoxSort", ["u"], 1, box_ty, [DepCtorInput.new("BoxSort.mk", box_ctor_ty)])) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K1c: valid BoxSort.{u} must succeed: " ++ e.format())
+    }
+
+    // K1d (Positive control): True `Prop` (`Sort 0`) IS impredicative (`Type 0 -> ImpredProp`)
+    // but its non-subsingleton recursor MUST reject large elimination into `Type 0`!
+    let prop = dk.terms.mk_prop()
+    let imp_head = dk.terms.mk_c("ImpredProp")
+    let imp_ctor_ty = dk.terms.mk_arrow(type0, imp_head)
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("ImpredProp", [], 0, prop, [DepCtorInput.new("ImpredProp.mk", imp_ctor_ty)])) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K1d: impredicative Prop inductive must succeed: " ++ e.format())
+    }
+    let one_lv = dk.levels.one()
+    let bad_imp_rec = dk.terms.mk_rec("ImpredProp.rec", [one_lv])
+    match dk.infer_type(LocalCtx.new(), bad_imp_rec, DEP_DEFAULT_FUEL) {
+        Ok(_) => testing.assert_true(false, "K1d: ImpredProp large elimination MUST be rejected")
+        Err(e) => testing.assert_true(e.code == PropLargeElim, "K1d: expected PropLargeElim, got " ++ e.format())
+    }
+
+    // K1e (Positive control): `Sort (IMax u 0)` normalizes to `Prop` (`Zero`), so it IS impredicative!
+    let imax_u0 = dk.levels.mk_imax(u, zero_lv)
+    let sort_im0 = dk.terms.mk_sort(imax_u0)
+    let im0_head = dk.terms.mk_const("ImpredIMaxZero", [u])
+    let im0_ctor = dk.terms.mk_arrow(type0, im0_head)
+    match DepIndVerifier.add_inductive(
+        dk,
+        DepIndInput.new("ImpredIMaxZero", ["u"], 0, sort_im0, [DepCtorInput.new("ImpredIMaxZero.mk", im0_ctor)])
+    ) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K1e: Sort (IMax u 0) normalizes to Prop: " ++ e.format())
+    }
+}
+
+@test
+fn test_k2_undeclared_and_duplicate_universe_params_rejected() {
+    var dk = DepKernel.new()
+    match DepIndVerifier.add_std_prelude(dk) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
+    }
+    let u = dk.levels.param("u")
+    let sort_u = dk.terms.mk_sort(u)
+    let sort_u1 = dk.mk_type_u(u)
+    let prop = dk.terms.mk_prop()
+    let true_c = dk.terms.mk_c("True")
+    let true_i = dk.terms.mk_c("True.intro")
+
+    // K2a: `Def k2_bad : Sort (u+1) := Sort u` with `level_params: []`
+    match dk.add_def(DepDefInput.new("k2_bad", [], sort_u1, sort_u, false)) {
+        Ok(_) => testing.assert_true(false, "K2a: undeclared Param u in Def MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K2a: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K2b: Duplicate `level_params: ["u", "u"]` on Def
+    match dk.add_def(DepDefInput.new("k2_dup", ["u", "u"], sort_u1, sort_u, false)) {
+        Ok(_) => testing.assert_true(false, "K2b: duplicate level_params on Def MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K2b: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K2c: Undeclared `Param u` in Def value only (`(λ _ : Sort u. True.intro) True`)
+    let lam_u = dk.terms.mk_lam("_", sort_u, true_i)
+    let val_undef = dk.terms.mk_app(lam_u, true_c)
+    match dk.add_def(DepDefInput.new("k2_val_undef", [], true_c, val_undef, false)) {
+        Ok(_) => testing.assert_true(false, "K2c: undeclared Param u in Def val MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K2c: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K2d: Undeclared `Param u` in Axiom
+    match dk.add_axiom("k2_ax_undef", [], sort_u) {
+        Ok(_) => testing.assert_true(false, "K2d: undeclared Param u in Axiom MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K2d: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K2e: Undeclared `Param u` in Inductive type
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("K2Ind", [], 0, sort_u, [])) {
+        Ok(_) => testing.assert_true(false, "K2e: undeclared Param u in Inductive ty MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K2e: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K2f: Undeclared `Param u` in Inductive constructor type only
+    let k2c_head = dk.terms.mk_c("K2CtorInd")
+    let k2c_ctor = dk.terms.mk_arrow(sort_u, k2c_head)
+    match DepIndVerifier.add_inductive(
+        dk,
+        DepIndInput.new("K2CtorInd", [], 0, prop, [DepCtorInput.new("K2CtorInd.mk", k2c_ctor)])
+    ) {
+        Ok(_) => testing.assert_true(false, "K2f: undeclared Param u in Ctor ty MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K2f: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K2g: Duplicate `level_params: ["u", "u"]` on Inductive
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("K2DupInd", ["u", "u"], 0, sort_u1, [])) {
+        Ok(_) => testing.assert_true(false, "K2g: duplicate level_params on Inductive MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K2g: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K2h (Positive control): Properly declared `level_params: ["u"]` succeeds!
+    match dk.add_def(DepDefInput.new("k2_ok", ["u"], sort_u1, sort_u, false)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K2h: declared Param u must succeed: " ++ e.format())
+    }
+}
+
+@test
+fn test_k3_ctor_return_head_universe_mismatch_rejected() {
+    var dk = DepKernel.new()
+    let u = dk.levels.param("u")
+    let v = dk.levels.param("v")
+    let u1 = dk.levels.succ(u)
+    let type_u = dk.mk_type_u(u)
+
+    // K3a: `Ind K3U.{u} : Type u` with `K3U.mk : K3U.{u+1}`
+    let k3_bad_ret = dk.terms.mk_const("K3U", [u1])
+    let k3_decl = DepIndInput.new("K3U", ["u"], 0, type_u, [DepCtorInput.new("K3U.mk", k3_bad_ret)])
+    match DepIndVerifier.add_inductive(dk, k3_decl) {
+        Ok(_) => testing.assert_true(false, "K3a: ctor return head K3U.{u+1} MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K3a: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K3b: Swapped universe params `Ind K3Swap.{u, v} : Sort (Succ (Max u v))` with `K3Swap.mk : K3Swap.{v, u}`
+    let max_uv = dk.levels.mk_max(u, v)
+    let sort_max = dk.mk_type_u(max_uv)
+    let k3_swap_ret = dk.terms.mk_const("K3Swap", [v, u])
+    let k3_swap = DepIndInput.new("K3Swap", ["u", "v"], 0, sort_max, [DepCtorInput.new("K3Swap.mk", k3_swap_ret)])
+    match DepIndVerifier.add_inductive(dk, k3_swap) {
+        Ok(_) => testing.assert_true(false, "K3b: swapped ctor return levels [v, u] MUST be rejected")
+        Err(e) => testing.assert_true(e.code == UniverseMismatch, "K3b: expected UniverseMismatch, got " ++ e.format())
+    }
+
+    // K3c: Non-uniform universe level on recursive field in `Prop` (`I.{u+1} -> I.{u}`)
+    let prop = dk.terms.mk_prop()
+    let k3r_u1 = dk.terms.mk_const("K3RecProp", [u1])
+    let k3r_u = dk.terms.mk_const("K3RecProp", [u])
+    let k3r_ctor = dk.terms.mk_arrow(k3r_u1, k3r_u)
+    let k3r_decl = DepIndInput.new("K3RecProp", ["u"], 0, prop, [DepCtorInput.new("K3RecProp.mk", k3r_ctor)])
+    match DepIndVerifier.add_inductive(dk, k3r_decl) {
+        Ok(_) => testing.assert_true(false, "K3c: recursive field K3RecProp.{u+1} -> K3RecProp.{u} MUST be rejected")
+        Err(e) => testing.assert_true(
+            e.code == UniverseMismatch || e.code == NonPositiveInductive,
+            "K3c: expected UniverseMismatch/NonPositiveInductive, got " ++ e.format()
+        )
+    }
+
+    // K3d (Positive control): Exact uniform `[u]` return head succeeds!
+    let k3_ok_ret = dk.terms.mk_const("K3Ok", [u])
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("K3Ok", ["u"], 0, type_u, [DepCtorInput.new("K3Ok.mk", k3_ok_ret)])) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K3d: exact uniform K3Ok.{u} must succeed: " ++ e.format())
+    }
+}
+
+@test
+fn test_k4_duplicate_ctor_names_and_recursor_collision_rejected() {
+    var dk = DepKernel.new()
+    let type0 = dk.mk_type0()
+
+    // K4a: Two constructors both named `K4.mk` inside one inductive
+    let k4_head = dk.terms.mk_c("K4")
+    let k4_decl = DepIndInput.new(
+        "K4",
+        [],
+        0,
+        type0,
+        [DepCtorInput.new("K4.mk", k4_head), DepCtorInput.new("K4.mk", k4_head)]
+    )
+    match DepIndVerifier.add_inductive(dk, k4_decl) {
+        Ok(_) => testing.assert_true(false, "K4a: intra-inductive duplicate ctor K4.mk MUST be rejected")
+        Err(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "K4a: expected InvalidInput, got " ++ e.format())
+    }
+
+    // K4b: Constructor named identically to inductive `K4Self`
+    let k4s_head = dk.terms.mk_c("K4Self")
+    let k4s_decl = DepIndInput.new("K4Self", [], 0, type0, [DepCtorInput.new("K4Self", k4s_head)])
+    match DepIndVerifier.add_inductive(dk, k4s_decl) {
+        Ok(_) => testing.assert_true(false, "K4b: ctor colliding with inductive name MUST be rejected")
+        Err(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "K4b: expected InvalidInput, got " ++ e.format())
+    }
+
+    // K4c: Constructor named identically to synthesized recursor `K4Rec.rec`
+    let k4r_head = dk.terms.mk_c("K4Rec")
+    let k4r_decl = DepIndInput.new("K4Rec", [], 0, type0, [DepCtorInput.new("K4Rec.rec", k4r_head)])
+    match DepIndVerifier.add_inductive(dk, k4r_decl) {
+        Ok(_) => testing.assert_true(false, "K4c: ctor colliding with synthesized recursor MUST be rejected")
+        Err(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "K4c: expected InvalidInput, got " ++ e.format())
+    }
+
+    // K4d: Pre-existing declaration colliding with synthesized recursor `K4Pre.rec`
+    let prop = dk.terms.mk_prop()
+    match dk.add_def(DepDefInput.new("K4Pre.rec", [], type0, prop, false)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K4d setup failed: " ++ e.format())
+    }
+    let k4p_head = dk.terms.mk_c("K4Pre")
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("K4Pre", [], 0, type0, [DepCtorInput.new("K4Pre.mk", k4p_head)])) {
+        Ok(_) => testing.assert_true(false, "K4d: pre-existing K4Pre.rec collision MUST be rejected")
+        Err(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "K4d: expected InvalidInput, got " ++ e.format())
+    }
+
+    // K4e (Positive control): Distinct constructor names succeed!
+    let k4g_head = dk.terms.mk_c("K4Good")
+    match DepIndVerifier.add_inductive(
+        dk,
+        DepIndInput.new(
+            "K4Good",
+            [],
+            0,
+            type0,
+            [DepCtorInput.new("K4Good.a", k4g_head), DepCtorInput.new("K4Good.b", k4g_head)]
+        )
+    ) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K4e: distinct ctors must succeed: " ++ e.format())
+    }
+}
+
+@test
+fn test_k5_strict_no_sorry_and_axiom_policy_rejected() {
+    var dk = DepKernel.new()
+    let prop = dk.terms.mk_prop()
+    let b0 = dk.terms.mk_bvar(0)
+    let sorry_ty = dk.terms.mk_pi("P", prop, b0)
+
+    // K5a: Direct `DepKernel.add_axiom("sorryAx", ...)` MUST ALWAYS fail closed!
+    match dk.add_axiom("sorryAx", [], sorry_ty) {
+        Ok(_) => testing.assert_true(false, "K5a: sorryAx MUST NEVER be accepted by DepKernel")
+        Err(_) => {}
+    }
+
+    // K5b: Signed `taut-dep-kernel-cert-v1` bundle containing `Axiom sorryAx : ∀ P : Prop, P`
+    let sorry_decl_j = json.JsonValue.object().set(
+        "Axiom",
+        json.JsonValue.object()
+        .set("name", json.JStr("sorryAx"))
+        .set("level_params", json.JArr([]))
+        .set(
+            "ty",
+            json.JsonValue.object()
+            .set("Pi", json.JArr([json.JStr("P"), json.JsonValue.object().set("Sort", json.JStr("Zero")), json.JsonValue.object().set("BVar", json.JInt(0))]))
+        )
+    )
+    let aud = ReceiptAuditor.new()
+    let rep_sorry = aud.audit_json(seal_dep_bundle([sorry_decl_j]))
+    testing.assert_true(!rep_sorry.result.is_verified(), "K5b: signed sorryAx bundle MUST be rejected by default")
+
+    // K5c: Signed bundle with unapproved custom `Axiom custom_ax : True` MUST be rejected in default strict mode!
+    let true_ind_j = json.JsonValue.object().set(
+        "Inductive",
+        json.JsonValue.object()
+        .set("name", json.JStr("True"))
+        .set("level_params", json.JArr([]))
+        .set("num_params", json.JInt(0))
+        .set("ty", json.JsonValue.object().set("Sort", json.JStr("Zero")))
+        .set(
+            "ctors",
+            json.JArr([
+                    json.JsonValue.object()
+                    .set("name", json.JStr("True.intro"))
+                    .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])]))),
+            ])
+        )
+    )
+    let custom_ax_j = json.JsonValue.object().set(
+        "Axiom",
+        json.JsonValue.object()
+        .set("name", json.JStr("custom_ax"))
+        .set("level_params", json.JArr([]))
+        .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])])))
+    )
+    let rep_custom = aud.audit_json(seal_dep_bundle([true_ind_j, custom_ax_j]))
+    testing.assert_true(!rep_custom.result.is_verified(), "K5c: unapproved custom_ax MUST be rejected in default strict mode")
+    match rep_custom.result.error {
+        Some(e) => testing.assert_true(e.code == ForbiddenAxiom, "K5c: expected ForbiddenAxiom, got " ++ e.format())
+        None => testing.assert_true(false, "K5c: expected error")
+    }
+
+    // K5d: Even when explicitly passing `["sorryAx"]` to allowlist, strict no-sorry STILL rejects `sorryAx`!
+    let rep_sorry_allow = aud.audit_json_with_axioms(seal_dep_bundle([sorry_decl_j]), false, ["sorryAx"])
+    testing.assert_true(!rep_sorry_allow.result.is_verified(), "K5d: sorryAx cannot be allowlisted in strict no-sorry mode")
+    match rep_sorry_allow.result.error {
+        Some(e) => testing.assert_true(e.code == ForbiddenAxiom, "K5d: expected ForbiddenAxiom, got " ++ e.format())
+        None => testing.assert_true(false, "K5d: expected error")
+    }
+
+    // K5e (Positive control): Explicitly allowlisting `["custom_ax"]` accepts well-typed `Axiom custom_ax : True`,
+    // while still rejecting a second unlisted axiom AND rejecting an ill-typed allowlisted axiom!
+    let rep_custom_ok = aud.audit_json_with_axioms(seal_dep_bundle([true_ind_j, custom_ax_j]), false, ["custom_ax"])
+    testing.assert_true(rep_custom_ok.result.is_verified(), "K5e: explicitly allowlisted custom_ax must pass: " ++ rep_custom_ok.result.err_message())
+    let other_ax_j = json.JsonValue.object().set(
+        "Axiom",
+        json.JsonValue.object()
+        .set("name", json.JStr("other_ax"))
+        .set("level_params", json.JArr([]))
+        .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])])))
+    )
+    let rep_other = aud.audit_json_with_axioms(seal_dep_bundle([true_ind_j, other_ax_j]), false, ["custom_ax"])
+    testing.assert_true(!rep_other.result.is_verified(), "K5e: unlisted other_ax must still be rejected")
+    let ill_ax_j = json.JsonValue.object().set(
+        "Axiom",
+        json.JsonValue.object()
+        .set("name", json.JStr("custom_ax"))
+        .set("level_params", json.JArr([]))
+        .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True.intro"), json.JArr([])])))
+    )
+    let rep_ill = aud.audit_json_with_axioms(seal_dep_bundle([true_ind_j, ill_ax_j]), false, ["custom_ax"])
+    testing.assert_true(!rep_ill.result.is_verified(), "K5e: ill-typed allowlisted axiom must still be rejected")
+}
+
+@test
+fn test_cic_fragment_v1_envelope_and_k1_to_k8_json_probes() {
+    let aud = ReceiptAuditor.new()
+    let true_ind_j = json.JsonValue.object().set(
+        "Inductive",
+        json.JsonValue.object()
+        .set("name", json.JStr("True"))
+        .set("level_params", json.JArr([]))
+        .set("num_params", json.JInt(0))
+        .set("ty", json.JsonValue.object().set("Sort", json.JStr("Zero")))
+        .set(
+            "ctors",
+            json.JArr([
+                    json.JsonValue.object()
+                    .set("name", json.JStr("True.intro"))
+                    .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])]))),
+            ])
+        )
+    )
+    let decls_ok = json.JArr([true_ind_j])
+    let sha_ok = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, decls_ok)
+
+    // 1. Valid `taut-cic-fragment-v1` with `schema_version: 1` passes!
+    let frag_ok = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("decls", decls_ok)
+    .set("bundle_sha256", json.JStr(sha_ok))
+    .stringify()
+    let rep_ok = aud.audit_json(frag_ok)
+    testing.assert_true(rep_ok.result.is_verified(), "valid taut-cic-fragment-v1 must pass: " ++ rep_ok.result.err_message())
+    testing.assert_eq_text(rep_ok.format, CIC_FRAGMENT_FORMAT, "format preserved as taut-cic-fragment-v1")
+
+    // 2. Wrong `schema_version: 2` or missing `schema_version` fails closed!
+    let frag_bad_ver = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(2))
+    .set("decls", decls_ok)
+    .set("bundle_sha256", json.JStr(sha_ok))
+    .stringify()
+    testing.assert_true(!aud.audit_json(frag_bad_ver).result.is_verified(), "schema_version=2 must fail closed")
+
+    let frag_no_ver = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("decls", decls_ok)
+    .set("bundle_sha256", json.JStr(sha_ok))
+    .stringify()
+    testing.assert_true(!aud.audit_json(frag_no_ver).result.is_verified(), "missing schema_version must fail closed")
+
+    // 3. Tampered digest on `taut-cic-fragment-v1` returns Tampered!
+    let frag_tamp = frag_ok.replace_all("True.intro", "True.hack")
+    testing.assert_true(aud.audit_json(frag_tamp).result.is_tampered(), "tampered taut-cic-fragment-v1 must be Tampered")
+
+    // 4. `DepAxiomPolicy` & `dep_axiom_policy_permits` direct invariant checks
+    testing.assert_true(!dep_axiom_policy_permits(true, true, true), "strict no-sorry rejects forbidden axiom even if allowlisted")
+    testing.assert_true(!dep_axiom_policy_permits(true, false, false), "unlisted axiom rejected")
+    testing.assert_true(dep_axiom_policy_permits(true, false, true), "allowlisted non-sorry axiom permitted")
+    let strict_pol = DepAxiomPolicy.strict()
+    testing.assert_true(!strict_pol.is_permitted("sorryAx"), "strict policy rejects sorryAx")
+    testing.assert_true(!strict_pol.is_permitted("propext"), "strict default policy rejects unlisted propext")
+    let allow_pol = strict_pol.with_allow_axioms(["propext", "sorryAx"])
+    testing.assert_true(allow_pol.is_permitted("propext"), "allowlisted propext permitted")
+    testing.assert_true(!allow_pol.is_permitted("sorryAx"), "sorryAx still rejected even if placed in allowlist")
+}
+
+@test
+fn test_k6_non_prop_theorem_rejected() {
+    var dk = DepKernel.new()
+    match DepIndVerifier.add_std_prelude(dk) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
+    }
+    let nat = dk.terms.mk_c("Nat")
+    let zero = dk.terms.mk_c("Nat.zero")
+    let u = dk.levels.param("u")
+    let sort_u = dk.terms.mk_sort(u)
+    let sort_u1 = dk.mk_type_u(u)
+    let b0 = dk.terms.mk_bvar(0)
+    let b1 = dk.terms.mk_bvar(1)
+
+    // K6a: `Def k6_thm : Nat := Nat.zero` with `is_theorem: true`
+    match dk.add_def(DepDefInput.new("k6_thm", [], nat, zero, true)) {
+        Ok(_) => testing.assert_true(false, "K6a: non-Prop theorem (Nat) MUST be rejected")
+        Err(e) => testing.assert_true(
+            e.code == TypeMismatch || e.code == KernelErrCode.InvalidInput || e.detail.contains("Prop"),
+            "K6a: unexpected error " ++ e.format()
+        )
+    }
+
+    // K6b: `Def k6_sort.{u} : Sort (u+1) := Sort u` with `is_theorem: true`
+    match dk.add_def(DepDefInput.new("k6_sort", ["u"], sort_u1, sort_u, true)) {
+        Ok(_) => testing.assert_true(false, "K6b: non-Prop theorem (Sort (u+1)) MUST be rejected")
+        Err(_) => {}
+    }
+
+    // K6c: Polymorphic `Def k6_id.{u} (A : Sort u) (a : A) : A := a` with `is_theorem: true` (not always Prop!)
+    let id_inner_ty = dk.terms.mk_pi("a", b0, b1)
+    let id_ty = dk.terms.mk_pi("A", sort_u, id_inner_ty)
+    let id_inner_val = dk.terms.mk_lam("a", b0, b0)
+    let id_val = dk.terms.mk_lam("A", sort_u, id_inner_val)
+    match dk.add_def(DepDefInput.new("k6_id", ["u"], id_ty, id_val, true)) {
+        Ok(_) => testing.assert_true(false, "K6c: Sort u polymorphic non-Prop theorem MUST be rejected")
+        Err(_) => {}
+    }
+
+    // K6d (Positive control): `True` theorem succeeds!
+    let true_c = dk.terms.mk_c("True")
+    let true_i = dk.terms.mk_c("True.intro")
+    match dk.add_def(DepDefInput.new("k6_ok", [], true_c, true_i, true)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K6d: valid Prop theorem must succeed: " ++ e.format())
+    }
+
+    // K6e (Positive control): Polymorphic `∀ (A : Type u) (a : A), Eq A a a` theorem lives in `Prop` and succeeds!
+    let eq_u = dk.terms.mk_const("Eq", [u])
+    let refl_u = dk.terms.mk_const("Eq.refl", [u])
+    let eq_aa = dk.terms.mk_apps(eq_u, [b1, b0, b0])
+    let poly_thm_inner_ty = dk.terms.mk_pi("a", b0, eq_aa)
+    let poly_thm_ty = dk.terms.mk_pi("A", sort_u1, poly_thm_inner_ty)
+    let refl_aa = dk.terms.mk_apps(refl_u, [b1, b0])
+    let poly_thm_inner_val = dk.terms.mk_lam("a", b0, refl_aa)
+    let poly_thm_val = dk.terms.mk_lam("A", sort_u1, poly_thm_inner_val)
+    match dk.add_def(DepDefInput.new("k6_poly_ok", ["u"], poly_thm_ty, poly_thm_val, true)) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K6e: valid polymorphic Prop theorem must succeed: " ++ e.format())
+    }
+}
+
+@test
+fn test_k8_inductive_in_ctor_return_index_rejected() {
+    var dk = DepKernel.new()
+    match DepIndVerifier.add_std_prelude(dk) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
+    }
+    let prop = dk.terms.mk_prop()
+    let true_c = dk.terms.mk_c("True")
+    let type0 = dk.mk_type0()
+    let nat = dk.terms.mk_c("Nat")
+
+    // K8a: `Ind SelfIdx : Prop -> Prop` with `SelfIdx.mk : SelfIdx (SelfIdx True)`
+    let si_ty = dk.terms.mk_arrow(prop, prop)
+    let si_c = dk.terms.mk_c("SelfIdx")
+    let si_true = dk.terms.mk_app(si_c, true_c)
+    let si_ctor_ty = dk.terms.mk_app(si_c, si_true)
+    let si_decl = DepIndInput.new("SelfIdx", [], 0, si_ty, [DepCtorInput.new("SelfIdx.mk", si_ctor_ty)])
+    match DepIndVerifier.add_inductive(dk, si_decl) {
+        Ok(_) => testing.assert_true(false, "K8a: inductive in its own ctor return index MUST be rejected")
+        Err(e) => testing.assert_true(e.code == NonPositiveInductive, "K8a: expected NonPositiveInductive, got " ++ e.format())
+    }
+
+    // K8b: `Ind SelfIdxType : Type 0 -> Type 0` with `SelfIdxType.mk : SelfIdxType (SelfIdxType Nat)`
+    let sit_ty = dk.terms.mk_arrow(type0, type0)
+    let sit_c = dk.terms.mk_c("SelfIdxType")
+    let sit_nat = dk.terms.mk_app(sit_c, nat)
+    let sit_ctor_ty = dk.terms.mk_app(sit_c, sit_nat)
+    let sit_decl = DepIndInput.new("SelfIdxType", [], 0, sit_ty, [DepCtorInput.new("SelfIdxType.mk", sit_ctor_ty)])
+    match DepIndVerifier.add_inductive(dk, sit_decl) {
+        Ok(_) => testing.assert_true(false, "K8b: Type-level inductive in its own ctor return index MUST be rejected")
+        Err(e) => testing.assert_true(e.code == NonPositiveInductive, "K8b: expected NonPositiveInductive, got " ++ e.format())
+    }
+
+    // K8c (Positive control): `Ind GoodIdx : Prop -> Prop` with `GoodIdx.mk : GoodIdx True` succeeds!
+    let gi_c = dk.terms.mk_c("GoodIdx")
+    let gi_ctor = dk.terms.mk_app(gi_c, true_c)
+    match DepIndVerifier.add_inductive(dk, DepIndInput.new("GoodIdx", [], 0, si_ty, [DepCtorInput.new("GoodIdx.mk", gi_ctor)])) {
+        Ok(_) => {}
+        Err(e) => testing.assert_true(false, "K8c: valid indexed Prop inductive must succeed: " ++ e.format())
+    }
+}

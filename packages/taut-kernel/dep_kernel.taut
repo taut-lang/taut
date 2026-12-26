@@ -646,6 +646,49 @@ impl TermArena {
         }
     }
 
+    /// Returns `true` iff every `Level.Param` occurring anywhere in `tid` is declared in `lps` (`K2`).
+    pub pure fn all_level_params_defined(
+        self,
+        levels LevelArena,
+        tid TermId,
+        lps List[Text],
+        depth Int
+    ) Bool
+        ensures depth > 256 => !result
+    {
+        if depth > 256 {
+            return false
+        }
+        let nd = self.node(tid)
+        match nd.tag {
+            BVar => true
+            FVar => true
+            Sort => levels.all_params_defined(nd.level, lps, 0)
+            Const | Ind | Ctor | Rec => {
+                let n = nd.levels.len()
+                var i = 0
+                while i < n {
+                    if !levels.all_params_defined(nd.levels[i], lps, 0) {
+                        return false
+                    }
+                    i = step_inc(i)
+                }
+                true
+            }
+            App => self.all_level_params_defined(levels, nd.t0, lps, step_inc(depth))
+                && self.all_level_params_defined(levels, nd.t1, lps, step_inc(depth))
+            Lam => self.all_level_params_defined(levels, nd.t0, lps, step_inc(depth))
+                && self.all_level_params_defined(levels, nd.t1, lps, step_inc(depth))
+            Pi => self.all_level_params_defined(levels, nd.t0, lps, step_inc(depth))
+                && self.all_level_params_defined(levels, nd.t1, lps, step_inc(depth))
+            Let => self.all_level_params_defined(levels, nd.t0, lps, step_inc(depth))
+                && self.all_level_params_defined(levels, nd.t1, lps, step_inc(depth))
+                && self.all_level_params_defined(levels, nd.t2, lps, step_inc(depth))
+            Fix => self.all_level_params_defined(levels, nd.t0, lps, step_inc(depth))
+                && self.all_level_params_defined(levels, nd.t1, lps, step_inc(depth))
+        }
+    }
+
     pub pure fn struct_eq(self, inout levels LevelArena, a TermId, b TermId, depth Int) Bool
         ensures depth > 128 => !result
     {

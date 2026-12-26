@@ -24,12 +24,30 @@ impl KernelCli {
     pub pure fn usage() Text {
         "taut-kernel — Formally Verified Pure-Taut Proof Kernel & Formal Engines (Zero-Z3, Zero-Dep)\n"
             ++ "USAGE:\n"
-            ++ "  taut-kernel verify <path-to-bundle.json> [--json]\n"
+            ++ "  taut-kernel verify <path-to-bundle.json> [--json] [--strict] [--allow-axiom <name[,name...]>]\n"
             ++ "  taut-kernel trust-report <input.json> [--json]\n"
             ++ "  taut-kernel spec-mutate-gen <source.taut> [--file <name>] [--max-per-fn <N>]\n"
             ++ "  taut-kernel spec-mutate-score <outcomes.json> [--json]\n"
             ++ "  taut-kernel --self-test\n"
             ++ "  taut-kernel --help\n"
+    }
+
+    pure fn parse_allow_axiom_list(raw Text) List[Text] {
+        var out List[Text] = []
+        if raw.len() == 0 {
+            return out
+        }
+        let parts = raw.split(",")
+        let n = parts.len()
+        var i = 0
+        while i < n {
+            let item = parts[i].trim()
+            if item.len() > 0 {
+                out.push(item)
+            }
+            i = step_inc(i)
+        }
+        out
     }
 
     /// Runs built-in positive + adversarial verification checks across all 4 kernel engines
@@ -245,7 +263,7 @@ impl KernelCli {
     pub fn run(self, argv List[Text]) Int
         ensures result >= 0 && result <= 2
     {
-        let parsed = args.parse_args(argv, ["file", "max-per-fn"])
+        let parsed = args.parse_args(argv, ["file", "max-per-fn", "allow-axiom"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
             io.println(KernelCli.usage())
             return 0
@@ -345,11 +363,9 @@ impl KernelCli {
             }
             Ok(data) => data
         }
-        let report = if parsed.has_flag("strict") {
-            self.auditor.audit_json_strict(raw)
-        } else {
-            self.auditor.audit_json(raw)
-        }
+        let allow_raw = parsed.get_opt_or("allow-axiom", "")
+        let allow_axioms = KernelCli.parse_allow_axiom_list(allow_raw)
+        let report = self.auditor.audit_json_with_axioms(raw, parsed.has_flag("strict"), allow_axioms)
         if parsed.has_flag("json") {
             io.println(report.to_json())
         } else if report.result.is_verified() {

@@ -81,6 +81,8 @@ pub enum KernelErrCode {
     DigestMismatch       = 20
     EmptyCertificate     = 21
     IoFailure            = 22
+    ForbiddenAxiom       = 23
+    NonPropTheorem       = 24
 }
 
 @ffi.repr(UInt8)
@@ -172,6 +174,8 @@ impl KernelErr {
             DigestMismatch => "DigestMismatch"
             EmptyCertificate => "EmptyCertificate"
             IoFailure => "IoFailure"
+            ForbiddenAxiom => "ForbiddenAxiom"
+            NonPropTheorem => "NonPropTheorem"
         }
     }
 

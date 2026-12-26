@@ -379,7 +379,7 @@ impl DepP3KernelExecutor {
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_f, "f", fin_n, wval)
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_r, "R", sort_u, wval)
                 let cname = "p3_omit_" ++ fn_name ++ "_Fin0_" ++ text.from_int(seq_idx)
-                discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cname, ["u"], wty, wval, true))?
+                discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cname, ["u"], wty, wval, false))?
                 return Ok(cname)
             }
             var found_zero_hyp = false
@@ -428,7 +428,7 @@ impl DepP3KernelExecutor {
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, wval)
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_r, "R", sort_u, wval)
                 let cname = "p3_omit_" ++ fn_name ++ "_FinEq0_" ++ text.from_int(seq_idx)
-                discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cname, ["u"], wty, wval, true))?
+                discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cname, ["u"], wty, wval, false))?
                 return Ok(cname)
             }
             return Err(
@@ -561,7 +561,7 @@ impl DepP3KernelExecutor {
                                         match DepP3Prelude.reg_def(
                                             kernel,
                                             decls,
-                                            DepDefInput.new(cname, ["u"], wty, wval, true)
+                                            DepDefInput.new(cname, ["u"], wty, wval, false)
                                         ) {
                                             Ok(_) => {
                                                 proved_impossible = true

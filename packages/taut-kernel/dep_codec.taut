@@ -16,64 +16,78 @@ impl DepBundleCodec {
     }
 
     /// Independently verifies domain-separated SHA-256 and replays every declaration
-    /// in a `taut-dep-kernel-cert-v1` JSON object with zero Z3.
+    /// in a `taut-dep-kernel-cert-v1` or `taut-cic-fragment-v1` JSON object with zero Z3
+    /// under strict fail-closed `no-sorry` / empty-allowlist axiom policy (`K5`).
     pub pure fn audit_bundle(root json.JsonValue) AuditReport
         ensures result.total >= 0 && result.verified >= 0
     {
-        let decls_val = match root.get("decls") {
-            Some(v) => v
-            None => {
+        DepBundleCodec.audit_bundle_with_policy(root, DepAxiomPolicy.strict())
+    }
+
+    /// Independently verifies domain-separated SHA-256 and replays every declaration
+    /// under an explicit `DepAxiomPolicy` (`K5`).
+    pub pure fn audit_bundle_with_policy(root json.JsonValue, policy DepAxiomPolicy) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
+        let fmt = root.get_str("format") ?? DEP_KERNEL_CERT_FORMAT
+        if fmt != DEP_KERNEL_CERT_FORMAT && fmt != CIC_FRAGMENT_FORMAT {
+            return AuditReport.fail(
+                fmt,
+                0,
+                0,
+                CheckResult.rejected(InvalidFormat, "unsupported dep-kernel bundle format `" ++ fmt ++ "`")
+            )
+        }
+        if fmt == CIC_FRAGMENT_FORMAT {
+            let ver = root.get_int("schema_version") ?? -1
+            if ver != 1 {
                 return AuditReport.fail(
-                    DEP_KERNEL_CERT_FORMAT,
+                    fmt,
                     0,
                     0,
-                    CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+                    CheckResult.rejected(InvalidFormat, "taut-cic-fragment-v1 requires integer `schema_version: 1`")
                 )
             }
         }
-        let bundle_sha = match root.get_str("bundle_sha256") {
-            Some(s) => s
-            None => {
-                return AuditReport.fail(
-                    DEP_KERNEL_CERT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `bundle_sha256`")
-                )
-            }
-        }
+        let decls_val = root.get("decls") ?? return AuditReport.fail(
+            fmt,
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+        )
+        let bundle_sha = root.get_str("bundle_sha256") ?? return AuditReport.fail(
+            fmt,
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `bundle_sha256`")
+        )
         if !is_lower_hex_digest(bundle_sha) {
             return AuditReport.fail(
-                DEP_KERNEL_CERT_FORMAT,
+                fmt,
                 0,
                 0,
                 CheckResult.tampered("dep-kernel `bundle_sha256` malformed")
             )
         }
-        let expected = ReceiptAuditor.compute_dep_bundle_sha256(decls_val)
+        let expected = ReceiptAuditor.compute_dep_bundle_sha256_for_format(fmt, decls_val)
         if !crypto.ct_eq(bundle_sha, expected) {
             return AuditReport.fail(
-                DEP_KERNEL_CERT_FORMAT,
+                fmt,
                 0,
                 0,
                 CheckResult.tampered("dep-kernel `bundle_sha256` mismatch (tampered)")
             )
         }
-        let decls = match json_as_array(decls_val) {
-            Some(a) => a
-            None => {
-                return AuditReport.fail(
-                    DEP_KERNEL_CERT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
-                )
-            }
-        }
+        let decls = json_as_array(decls_val) ?? return AuditReport.fail(
+            fmt,
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
+        )
         let n = decls.len()
         if n == 0 {
             return AuditReport.fail(
-                DEP_KERNEL_CERT_FORMAT,
+                fmt,
                 0,
                 0,
                 CheckResult.rejected(EmptyCertificate, "dep-kernel bundle has zero declarations")
@@ -84,11 +98,11 @@ impl DepBundleCodec {
         var verified = 0
         var i = 0
         while i < n {
-            match DepBundleCodec.replay_decl(kernel, decls[i]) {
+            match DepBundleCodec.replay_decl_with_policy(kernel, decls[i], policy) {
                 Err(e) => {
                     let v_nn = if verified >= 0 { verified } else { 0 }
                     return AuditReport.fail(
-                        DEP_KERNEL_CERT_FORMAT,
+                        fmt,
                         n,
                         v_nn,
                         CheckResult.rejected(e.code, e.detail)
@@ -101,7 +115,7 @@ impl DepBundleCodec {
             i = step_inc(i)
         }
         let v_fin = if verified >= 0 { verified } else { 0 }
-        AuditReport.ok(DEP_KERNEL_CERT_FORMAT, n, v_fin)
+        AuditReport.ok(fmt, n, v_fin)
     }
 
     pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, KernelErr]
@@ -310,77 +324,95 @@ impl DepBundleCodec {
         Err(_) => true
     }
     {
+        discard DepBundleCodec.replay_decl_with_policy(kernel, decl, DepAxiomPolicy.strict())?
+        if kernel.entries.len() == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "decl entry missing"))
+        }
+        Ok(true)
+    }
+
+    pub pure fn replay_decl_with_policy(
+        inout kernel DepKernel,
+        decl json.JsonValue,
+        policy DepAxiomPolicy
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => kernel.entries.len() >= 1
+        Err(_) => true
+    }
+    {
         if !json_is_object(decl) {
             return Err(KernelErr.new(InvalidFormat, "KernelDecl must be a JSON object"))
         }
         match decl.get("Inductive") {
             Some(ind) => {
-                let name = match ind.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing name")) } }
-                let lps = match DepBundleCodec.parse_str_list(ind, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
-                let num_params = match ind.get_int("num_params") { Some(n) => n None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing num_params")) } }
-                if num_params < 0 { return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params")) }
-                let ty_j = match ind.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing ty")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                let ctors_v = match ind.get("ctors") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing ctors")) } }
-                let ctors_arr = match json_as_array(ctors_v) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Inductive ctors not array")) } }
+                let name = ind.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing name"))
+                let lps = DepBundleCodec.parse_str_list(ind, "level_params")?
+                let num_params = match ind.get_int("num_params") {
+                    Some(n) => {
+                        if n < 0 {
+                            return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params"))
+                        }
+                        n
+                    }
+                    None => {
+                        return Err(KernelErr.new(InvalidFormat, "Inductive missing num_params"))
+                    }
+                }
+                if num_params < 0 {
+                    return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params"))
+                }
+                let ty_j = ind.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing ty"))
+                let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
+                let ctors_v = ind.get("ctors") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing ctors"))
+                let ctors_arr = json_as_array(ctors_v) ?? return Err(KernelErr.new(InvalidFormat, "Inductive ctors not array"))
                 var ctors List[DepCtorInput] = []
                 var i = 0
                 while i < ctors_arr.len() {
                     let cj = ctors_arr[i]
-                    let cn = match cj.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Ctor missing name")) } }
-                    let cty_j = match cj.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Ctor missing ty")) } }
-                    let cty = match DepBundleCodec.parse_term(kernel, cty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                    let cn = cj.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Ctor missing name"))
+                    let cty_j = cj.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Ctor missing ty"))
+                    let cty = DepBundleCodec.parse_term(kernel, cty_j, 0)?
                     ctors.push(DepCtorInput.new(cn, cty))
                     i = step_inc(i)
                 }
-                match DepIndVerifier.add_inductive(kernel, DepIndInput.new(name, lps, num_params, ty, ctors)) {
-                    Ok(_) => {
-                        if kernel.entries.len() == 0 {
-                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive entry missing"))
-                        }
-                        return Ok(true)
-                    }
-                    Err(e) => { return Err(e) }
+                let ind_in = DepIndInput.new(name, lps, num_params, ty, ctors)
+                discard DepIndVerifier.add_inductive(kernel, ind_in)?
+                if kernel.entries.len() == 0 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive entry missing"))
                 }
+                return Ok(true)
             }
             None => {}
         }
         match decl.get("Def") {
             Some(def) => {
-                let name = match def.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Def missing name")) } }
-                let lps = match DepBundleCodec.parse_str_list(def, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
-                let ty_j = match def.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Def missing ty")) } }
-                let val_j = match def.get("val") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Def missing val")) } }
-                let is_thm = match def.get_bool("is_theorem") { Some(b) => b None => false }
-                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                let val = match DepBundleCodec.parse_term(kernel, val_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                match kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm)) {
-                    Ok(_) => {
-                        if kernel.entries.len() == 0 {
-                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "def entry missing"))
-                        }
-                        return Ok(true)
-                    }
-                    Err(e) => { return Err(e) }
+                let name = def.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Def missing name"))
+                let lps = DepBundleCodec.parse_str_list(def, "level_params")?
+                let ty_j = def.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Def missing ty"))
+                let val_j = def.get("val") ?? return Err(KernelErr.new(InvalidFormat, "Def missing val"))
+                let is_thm = def.get_bool("is_theorem") ?? false
+                let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
+                let val = DepBundleCodec.parse_term(kernel, val_j, 0)?
+                discard kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm))?
+                if kernel.entries.len() == 0 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "def entry missing"))
                 }
+                return Ok(true)
             }
             None => {}
         }
         match decl.get("Axiom") {
             Some(ax) => {
-                let name = match ax.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Axiom missing name")) } }
-                let lps = match DepBundleCodec.parse_str_list(ax, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
-                let ty_j = match ax.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Axiom missing ty")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                match kernel.add_axiom(name, lps, ty) {
-                    Ok(_) => {
-                        if kernel.entries.len() == 0 {
-                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "axiom entry missing"))
-                        }
-                        return Ok(true)
-                    }
-                    Err(e) => { return Err(e) }
+                let name = ax.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Axiom missing name"))
+                let lps = DepBundleCodec.parse_str_list(ax, "level_params")?
+                let ty_j = ax.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Axiom missing ty"))
+                let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
+                discard kernel.add_axiom_with_policy(name, lps, ty, policy)?
+                if kernel.entries.len() == 0 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "axiom entry missing"))
                 }
+                return Ok(true)
             }
             None => {}
         }

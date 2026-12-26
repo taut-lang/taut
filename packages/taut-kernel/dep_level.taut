@@ -477,4 +477,115 @@ impl LevelArena {
             Param => false
         }
     }
+
+    /// Returns `true` iff `id` is provably equal to `Zero` (`Prop`) for ALL instantiations
+    /// of universe parameters (`K1` / `K6` soundness guard: `Param("u")` and `IMax(u, v)` return `false`).
+    pub pure fn is_definitely_zero(inout self, id LevelId, depth Int) Bool
+        ensures depth > 64 => !result
+    {
+        if depth > 64 {
+            return false
+        }
+        let norm = self.normalize(id, 0)
+        let nd = self.node(norm)
+        match nd.tag {
+            Zero => true
+            Succ => false
+            Param => false
+            Max => self.is_definitely_zero(nd.a, step_inc(depth))
+                && self.is_definitely_zero(nd.b, step_inc(depth))
+            IMax => self.is_definitely_zero(nd.b, step_inc(depth))
+        }
+    }
+
+    /// Returns `true` iff every `Level.Param(name)` occurring inside `id` is declared in `lps` (`K2`).
+    pub pure fn all_params_defined(self, id LevelId, lps List[Text], depth Int) Bool
+        ensures depth > 64 => !result
+    {
+        if depth > 64 {
+            return false
+        }
+        let nd = self.node(id)
+        match nd.tag {
+            Zero => true
+            Param => level_param_list_contains(lps, nd.name)
+            Succ => self.all_params_defined(nd.a, lps, step_inc(depth))
+            Max => self.all_params_defined(nd.a, lps, step_inc(depth))
+                && self.all_params_defined(nd.b, lps, step_inc(depth))
+            IMax => self.all_params_defined(nd.a, lps, step_inc(depth))
+                && self.all_params_defined(nd.b, lps, step_inc(depth))
+        }
+    }
+
+    /// Rejects empty or duplicate universe level parameter declarations (`K2`).
+    pub pure fn check_params_unique(lps List[Text]) Result[Bool, KernelErr] {
+        let n = lps.len()
+        var i = 0
+        while i < n {
+            if lps[i].len() == 0 {
+                return Err(KernelErr.new(UniverseMismatch, "empty universe level parameter name"))
+            }
+            var j = step_inc(i)
+            while j < n {
+                if lps[i] == lps[j] {
+                    return Err(KernelErr.new(
+                            UniverseMismatch,
+                            "duplicate universe level parameter `" ++ lps[i] ++ "`"
+                    ))
+                }
+                j = step_inc(j)
+            }
+            i = step_inc(i)
+        }
+        Ok(true)
+    }
+
+    /// Returns `true` iff `args` normalizes element-by-element to `[Param(p) for p in expected_params]` (`K3`).
+    pub pure fn levels_match_params(
+        inout self,
+        args List[LevelId],
+        expected_params List[Text]
+    ) Bool
+        ensures args.len() != expected_params.len() => !result
+    {
+        if args.len() != expected_params.len() {
+            return false
+        }
+        let n = args.len()
+        var i = 0
+        var ok = true
+        while i < n
+            invariant args.len() == expected_params.len()
+        {
+            let norm = self.normalize(args[i], 0)
+            let nd = self.node(norm)
+            if nd.tag != Param || nd.name != expected_params[i] {
+                ok = false
+                break
+            }
+            i = step_inc(i)
+        }
+        ok
+    }
+}
+
+pure fn level_param_list_contains(xs List[Text], target Text) Bool
+    ensures xs.len() == 0 => !result
+{
+    if xs.len() == 0 {
+        return false
+    }
+    let n = xs.len()
+    var i = 0
+    var found = false
+    while i < n
+        invariant xs.len() > 0
+    {
+        if xs[i] == target {
+            found = true
+            break
+        }
+        i = step_inc(i)
+    }
+    found
 }

@@ -1405,6 +1405,127 @@ theorem thm_klevel_imax_zero (u : KLevel) :
   intro env
   simp [KLevel.eval]
 
+/-- Semantic mirror of `LevelArena.is_definitely_zero` (`K1` / `K6` soundness guard). -/
+def KLevel.isDefinitelyZero : KLevel → Bool
+  | .zero => true
+  | .succ _ => false
+  | .param _ => false
+  | .max u v => u.isDefinitelyZero && v.isDefinitelyZero
+  | .imax _ v => v.isDefinitelyZero
+
+/-- Semantic mirror of `LevelArena.is_definitely_nonzero` (DEF-160 / `K1` large-elim guard). -/
+def KLevel.isDefinitelyNonZero : KLevel → Bool
+  | .zero => false
+  | .succ _ => true
+  | .param _ => false
+  | .max u v => u.isDefinitelyNonZero || v.isDefinitelyNonZero
+  | .imax _ v => v.isDefinitelyNonZero
+
+/-- Soundness of `is_definitely_zero`: only levels evaluating to `0` (`Prop`) under ALL
+    universe assignments return `true`. -/
+theorem thm_klevel_definitely_zero_sound (u : KLevel)
+    (h : u.isDefinitelyZero = true) :
+    ∀ env, u.eval env = 0 := by
+  induction u with
+  | zero => intro _; rfl
+  | succ _ => simp [KLevel.isDefinitelyZero] at h
+  | param _ => simp [KLevel.isDefinitelyZero] at h
+  | max a b iha ihb =>
+    simp only [KLevel.isDefinitelyZero, Bool.and_eq_true] at h
+    intro env
+    simp [KLevel.eval, iha h.1 env, ihb h.2 env]
+  | imax a b _ ihb =>
+    simp only [KLevel.isDefinitelyZero] at h
+    intro env
+    simp [KLevel.eval, ihb h env]
+
+/-- Soundness of `is_definitely_nonzero`: every level returning `true` evaluates strictly `> 0`
+    under ALL universe assignments. -/
+theorem thm_klevel_definitely_nonzero_sound (u : KLevel)
+    (h : u.isDefinitelyNonZero = true) :
+    ∀ env, u.eval env > 0 := by
+  induction u with
+  | zero => simp [KLevel.isDefinitelyNonZero] at h
+  | succ _ => intro env; simp [KLevel.eval]
+  | param _ => simp [KLevel.isDefinitelyNonZero] at h
+  | max a b iha ihb =>
+    simp only [KLevel.isDefinitelyNonZero, Bool.or_eq_true] at h
+    intro env
+    simp only [KLevel.eval]
+    cases h with
+    | inl ha => exact Nat.lt_of_lt_of_le (iha ha env) (Nat.le_max_left _ _)
+    | inr hb => exact Nat.lt_of_lt_of_le (ihb hb env) (Nat.le_max_right _ _)
+  | imax a b _ ihb =>
+    simp only [KLevel.isDefinitelyNonZero] at h
+    intro env
+    have hb := ihb h env
+    simp only [KLevel.eval]
+    have hne : b.eval env ≠ 0 := by omega
+    simp only [hne, ↓reduceIte]
+    exact Nat.lt_of_lt_of_le hb (Nat.le_max_right _ _)
+
+/-- `K1` Witness Theorem: `Param("u")` and `IMax(u, Param("v"))` are NEVER definitely zero,
+    and `Type 0` (`Sort 1`, whose sort is `2`) violates predicativity in `Sort u` at `u = 1`. -/
+theorem thm_k1_sort_u_field_type0_unsound (u : String) :
+    (KLevel.param u).isDefinitelyZero = false ∧
+    (KLevel.imax (KLevel.param u) (KLevel.param "v")).isDefinitelyZero = false ∧
+    ¬ KLevel.leqSem (.succ (.succ .zero)) (.param u) := by
+  refine ⟨rfl, rfl, ?_⟩
+  intro hleq
+  have h1 := hleq (fun _ => 1)
+  simp only [KLevel.eval] at h1
+  omega
+
+/-- Semantic mirror of `LevelArena.all_params_defined` (`K2` universe parameter closure). -/
+def KLevel.allParamsDefined (lps : List String) : KLevel → Bool
+  | .zero => true
+  | .param s => lps.contains s
+  | .succ u => u.allParamsDefined lps
+  | .max u v => u.allParamsDefined lps && v.allParamsDefined lps
+  | .imax u v => u.allParamsDefined lps && v.allParamsDefined lps
+
+/-- `K2` Closure Invariance Theorem: if `allParamsDefined lps u = true`, then `u.eval`
+    depends ONLY on assignments to parameters declared in `lps`. -/
+theorem thm_k2_klevel_all_params_defined_env_irrel (lps : List String) (u : KLevel)
+    (hdef : u.allParamsDefined lps = true)
+    (env1 env2 : String → Nat)
+    (hagree : ∀ p ∈ lps, env1 p = env2 p) :
+    u.eval env1 = u.eval env2 := by
+  induction u with
+  | zero => rfl
+  | param s =>
+    simp only [KLevel.allParamsDefined] at hdef
+    have hmem : s ∈ lps := List.contains_iff_mem.mp hdef
+    exact hagree s hmem
+  | succ a iha =>
+    simp only [KLevel.allParamsDefined] at hdef
+    simp only [KLevel.eval, iha hdef]
+  | max a b iha ihb =>
+    simp only [KLevel.allParamsDefined, Bool.and_eq_true] at hdef
+    simp only [KLevel.eval, iha hdef.1, ihb hdef.2]
+  | imax a b iha ihb =>
+    simp only [KLevel.allParamsDefined, Bool.and_eq_true] at hdef
+    simp only [KLevel.eval, iha hdef.1, ihb hdef.2]
+
+/-- `K6` Soundness Theorem: `Type 0` (`Succ Zero`) and `Sort u` (`Param u`) fail
+    `isDefinitelyZero`, so non-`Prop` definitions are rejected when `is_theorem = true`. -/
+theorem thm_k6_non_prop_theorem_rejected (u : String) :
+    (KLevel.succ .zero).isDefinitelyZero = false ∧
+    (KLevel.param u).isDefinitelyZero = false :=
+  ⟨rfl, rfl⟩
+
+/-- `K5` Strict No-Sorry Axiom Policy Theorem: mirrors `dep_axiom_policy_permits`. -/
+def depAxiomPolicyPermits (strictNoSorry isForbidden inAllowlist : Bool) : Bool :=
+  !(strictNoSorry && isForbidden) && inAllowlist
+
+theorem thm_k5_strict_no_sorry_never_permits_forbidden (inAllowlist : Bool) :
+    depAxiomPolicyPermits true true inAllowlist = false := by
+  rfl
+
+theorem thm_k5_empty_allowlist_rejects_all (strictNoSorry isForbidden : Bool) :
+    depAxiomPolicyPermits strictNoSorry isForbidden false = false := by
+  cases strictNoSorry <;> cases isForbidden <;> rfl
+
 /-- Full 12-constructor De Bruijn dependent term AST mirroring `TermTag` (`dep_kernel.taut`). -/
 inductive KTerm where
   | sort (u : KLevel)
