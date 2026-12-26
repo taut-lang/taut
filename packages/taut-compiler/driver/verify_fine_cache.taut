@@ -930,9 +930,10 @@ impl VerifyFineCache {
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport
     ) (tv.VerifyReport, List[tv.CachedFnProofSeed], List[Text]) {
-        var sess = tv.PureVerifier.begin_incremental(parsed, exp_src, vopts, [], [])
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
         let dep_graph = if !fns_dir.is_empty() {
-            tv.FnDepAnalyzer.build(parsed, exp_src, sess.hir.frames)
+            tv.FnDepAnalyzer.build(norm_p, exp_src, sess.hir.frames)
         } else {
             tv.ProgramDepGraph.empty()
         }
@@ -949,30 +950,30 @@ impl VerifyFineCache {
                 all_ifaces_sha = ""
             }
         }
-        var wd = VerifyWatchdogRunner.new_watchdog(opts, parsed)
+        var wd = VerifyWatchdogRunner.new_watchdog(opts, norm_p)
         let run_t0 = time.Instant.now()
         var saved_seeds List[tv.CachedFnProofSeed] = []
         var saved_mods List[Text] = []
         var fns_dir_ready = false
 
         var di = 0
-        while di < len(parsed.program.decls) && !wd.budget_tripped {
-            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+        while di < len(norm_p.program.decls) && !wd.budget_tripped {
+            match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         VerifyFineCache.process_one_fn(
-                            parsed.arena, "", d, dep_graph, htbl, target_key, opts,
+                            norm_p.arena, "", d, dep_graph, htbl, target_key, opts,
                             ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map, default_module,
                             want_profile, sorry_taint, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods
                         )
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
                         while mi < len(d.methods) && !wd.budget_tripped {
-                            match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                         VerifyFineCache.process_one_fn(
-                                            parsed.arena, d.name, md, dep_graph, htbl, target_key, opts,
+                                            norm_p.arena, d.name, md, dep_graph, htbl, target_key, opts,
                                             ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map,
                                             default_module, want_profile, sorry_taint, run_t0, wd, sess, stats, prof,
                                             saved_seeds, saved_mods
@@ -1000,7 +1001,7 @@ impl VerifyFineCache {
                     col = 1
             })
         }
-        let rep = tv.PureVerifier.finish_incremental(parsed, exp_src, [], sess)
+        let rep = tv.PureVerifier.finish_incremental(norm_p, exp_src, [], sess)
         if wd.config.enabled {
             let end_ms = run_t0.elapsed_ns() / 1000000
             stats.watchdog_advisory = VerifyWatchdogRunner.finalize_report(wd, end_ms, opts)

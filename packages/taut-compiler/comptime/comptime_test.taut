@@ -1710,3 +1710,67 @@ pub pure fn slice_mid(xs Text) Text {
     )
     testing.assert_true(out.contains("(-1).wrapping_sub"), "unary receiver stays parenthesized")
 }
+
+@test
+fn test_d88_file_attr_comptime_clone_expand_and_fmt_roundtrip() {
+    let src = """
+@file(mem.no_heap, mem.no_cow, verify.checkfree)
+@file(mem.max_stack(4096))
+
+pub comptime fn make_const(nm Text, val Int) {
+    quote items {
+        import std.text
+        pub const unquote_ident(nm) Int = unquote(val)
+    }
+}
+
+make_const!("LIMIT", 40 + 2)
+
+pub pure fn bounded(x Int) Int
+    requires x >= 0 && x < LIMIT
+{
+    x + 1
+}
+"""
+    // 1. `AstCloner` preserves top-of-file `@file(...)` declarations and args verbatim
+    match syntax.Parser.parse_source(src) {
+        Ok(parsed) => {
+            var dst = syntax.AstArena.new()
+            match AstCloner.import_program_decls(parsed.arena, parsed.program, dst) {
+                Ok(cloned_decls) => {
+                    testing.assert_true(len(cloned_decls) == len(parsed.program.decls), "AstCloner keeps @file decl count")
+                    let cd0 = dst.decls[cloned_decls[0].raw() - 1]
+                    let cd1 = dst.decls[cloned_decls[1].raw() - 1]
+                    testing.assert_true(cd0.is_file_attr() && len(cd0.attrs) == 1 && len(cd0.attrs[0].args) == 3, "AstCloner keeps 3 args on @file #0")
+                    testing.assert_true(cd1.is_file_attr() && len(cd1.attrs) == 1 && len(cd1.attrs[0].args) == 1, "AstCloner keeps arg on @file #1")
+                }
+                Err(e) => { testing.assert_true(false, "AstCloner failed: " ++ e.format("d88_ct.taut")) }
+            }
+        }
+        Err(pe) => { testing.assert_true(false, "parse failed: " ++ pe.message) }
+    }
+
+    // 2. `ComptimeExpander` + `ExpandFmt` keep `@file(...)` strictly BEFORE macro-injected `import` & decls!
+    let out = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "D-88 comptime expansion failed: " ++ e.format("d88_ct.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("@file(mem.no_heap, mem.no_cow, verify.checkfree)"), "ExpandFmt preserves @file #0")
+    testing.assert_true(out.contains("@file(mem.max_stack(4096))"), "ExpandFmt preserves @file #1")
+    testing.assert_true(out.contains("pub const LIMIT Int = 42"), "comptime item still expanded")
+    let pos_file = out.find("@file(mem.no_heap") ?? 999999
+    let pos_imp = out.find("import std.text") ?? 0
+    testing.assert_true(pos_file < pos_imp, "@file(...) MUST remain strictly before macro-injected imports")
+    testing.assert_true(syntax.Parser.parse_source(out).is_ok(), "D-88 expanded output reparses cleanly")
+    let out2 = match expand_program_to_source_with_opts(out, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(_) => {
+            testing.assert_true(false, "second expand pass failed")
+            ""
+        }
+    }
+    testing.assert_true(out2 == out, "D-88 ExpandFmt roundtrip is strictly idempotent")
+}

@@ -496,12 +496,13 @@ pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d 
     let tgt = if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
         && expr_is_ident_named(a, en.lhs, "len") { en.args[0] }
     else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len"
-        && len(en.args) == 0 { en.lhs } else { return None }
+        && len(en.args) == 0 && env_allows_builtin_len(a, en.lhs, env) { en.lhs } else { return None }
     if !bare {
         let tn = arena_get_expr(a, tgt) ?? return None
         let tk = expr_arr_key_env_d(a, tgt, env, v_inc(d)) ?? return None
         if tn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExIndex)
-            && env.ext.views.get_e(tk, false).is_none() {
+            && env.ext.views.get_e(tk, false).is_none()
+            && env.get_sym_len_lin(tk).is_none() {
             return None
         }
     }

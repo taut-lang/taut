@@ -1074,6 +1074,39 @@ pub record TopMacroExpandOut {
     pub injected List[ImportBinding]
 }
 
+/// Concatenates `prefix` ahead of `body` while keeping any top-of-file `@file(...)`
+/// directives in `body` strictly first (preserving `D-88` top-of-file placement).
+pure fn prepend_decls_after_file_attrs(
+    arena syntax.AstArena,
+    prefix List[syntax.DeclId],
+    body List[syntax.DeclId]
+) List[syntax.DeclId] {
+    if len(prefix) == 0 {
+        return body
+    }
+    var out List[syntax.DeclId] = []
+    var b_idx = 0
+    while b_idx < len(body) {
+        let did = body[b_idx].raw()
+        if did > 0 && did <= len(arena.decls) && arena.decls[did - 1].is_file_attr() {
+            out.push(body[b_idx])
+            b_idx = ct_step_inc(b_idx)
+        } else {
+            break
+        }
+    }
+    var i = 0
+    while i < len(prefix) {
+        out.push(prefix[i])
+        i = ct_step_inc(i)
+    }
+    while b_idx < len(body) {
+        out.push(body[b_idx])
+        b_idx = ct_step_inc(b_idx)
+    }
+    out
+}
+
 /// Concatenates `prefix` ahead of `body` without mutating either slice during iteration.
 pure fn prepend_decls(prefix List[syntax.DeclId], body List[syntax.DeclId]) List[syntax.DeclId] {
     if len(prefix) == 0 {

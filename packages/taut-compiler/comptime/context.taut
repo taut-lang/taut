@@ -589,13 +589,15 @@ impl ComptimeContext {
                 self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
             }
             DkAttr => {
-                let canon = if pkg_name.is_empty() { d.name } else { pkg_name ++ "." ++ d.name }
-                self.attr_decls.push(AttrScopeEntry {
-                        short_name = d.name
-                        canonical_name = canon
-                        pkg_name = pkg_name
-                })
-                self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+                if !d.is_file_attr() {
+                    let canon = if pkg_name.is_empty() { d.name } else { pkg_name ++ "." ++ d.name }
+                    self.attr_decls.push(AttrScopeEntry {
+                            short_name = d.name
+                            canonical_name = canon
+                            pkg_name = pkg_name
+                    })
+                    self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+                }
             }
             DkImpl => {
                 self.impl_decls.push(entry)

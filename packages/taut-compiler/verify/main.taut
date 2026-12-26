@@ -101,9 +101,18 @@ impl PureVerifier {
             pe = v_inc(pe)
         }
 
+        // Pass 0: Canonical D-88 `@file(...)` & `impl`-block attribute validation + normalization
+        let (np, fa_diags) = FileAttrNormalizer.normalize_parsed(parsed)
+        var fai = 0
+        while fai < len(fa_diags) {
+            diags.push(fa_diags[fai])
+            fai = v_inc(fai)
+        }
+        FileAttrNormalizer.check_deny_wildcard_program(np.arena, np.program, diags)
+
         // Pass 1 & 2: Symbol & Type resolution -> VerifiedHir
         var resolver = Resolver.new()
-        var hir = resolver.resolve_program(parsed.arena, parsed.program)
+        var hir = resolver.resolve_program(np.arena, np.program)
         var ri = 0
         while ri < len(resolver.diagnostics) {
             diags.push(resolver.diagnostics[ri])
@@ -111,7 +120,7 @@ impl PureVerifier {
         }
 
         // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
-        let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        let frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
         hir.frames = frames
 
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
@@ -126,7 +135,7 @@ impl PureVerifier {
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
-        l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+        l0.with_hir_expr_types(hir.expr_types, len(np.arena.exprs))
         // Pre-seed verified callee `ensures` ONLY from cryptographically verified separate-compilation interfaces!
         var vi_l0 = 0
         while vi_l0 < len(view_ifaces) {
@@ -153,13 +162,13 @@ impl PureVerifier {
             }
             sf_i = v_inc(sf_i)
         }
-        l0.verify_program(parsed.arena, parsed.program, hir.types)
+        l0.verify_program(np.arena, np.program, hir.types)
         var li = 0
         while li < len(l0.diagnostics) {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
-        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(parsed, l0, hir, diags)
+        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -169,7 +178,7 @@ impl PureVerifier {
 
         // Pass 4: Safety rules (E0821 linear, D-72 E0763/E0823 gate/provenance, E0703 ghost)
         var safety = SafetyChecker.new()
-        safety.check_program(parsed.arena, parsed.program, hir)
+        safety.check_program(np.arena, np.program, hir)
         var si = 0
         while si < len(safety.diagnostics) {
             diags.push(safety.diagnostics[si])
@@ -178,7 +187,7 @@ impl PureVerifier {
 
         // Pass 4b: Milestone 1 Cross-Module Compiler-Checked Borrow Views (`@mem.view` + `@mem.borrows`, `E0880`–`E0886`)
         var bv = BorrowViewChecker.with_verified_ifaces_and_sig_fns(view_ifaces, sig_verified_fns, enforce_sig_witness)
-        bv.check_program(parsed.arena, parsed.program, hir)
+        bv.check_program(np.arena, np.program, hir)
         var bvi = 0
         while bvi < len(bv.diagnostics) {
             diags.push(bv.diagnostics[bvi])
@@ -187,7 +196,7 @@ impl PureVerifier {
 
         // Pass 4c: Compile-Time `@mem.no_cow` Static Zero-CoW Hot-Path Gate (`Gate P1`, `E0860`)
         var nocow = NoCowChecker.new()
-        nocow.check_program(parsed.arena, parsed.program, hir)
+        nocow.check_program(np.arena, np.program, hir)
         var nci = 0
         while nci < len(nocow.diagnostics) {
             diags.push(nocow.diagnostics[nci])
@@ -196,7 +205,7 @@ impl PureVerifier {
 
         // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
         var eff_analyzer = EffectAnalyzer.with_source(src)
-        eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
+        eff_analyzer.analyze_program(np.arena, np.program, l0.fn_may_trap)
         hir.effects = eff_analyzer.summaries
         var ei = 0
         while ei < len(eff_analyzer.diagnostics) {
@@ -205,7 +214,7 @@ impl PureVerifier {
         }
 
         let all_clauses_ok = l0.all_clauses_proved()
-        let warnings = collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
+        let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
         if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() {
             VerifyReport {
                 ok = true
@@ -357,9 +366,26 @@ impl PureVerifier {
             })
             pe = v_inc(pe)
         }
+        let (np, fa_diags) = FileAttrNormalizer.normalize_parsed(parsed)
+        var dw_diags List[Diag] = []
+        FileAttrNormalizer.check_deny_wildcard_program(np.arena, np.program, dw_diags)
         var resolver = Resolver.new()
-        var hir = resolver.resolve_program(parsed.arena, parsed.program)
+        var hir = resolver.resolve_program(np.arena, np.program)
         if len(parsed.errors) > 0 {
+            var fai1 = 0
+            while fai1 < len(fa_diags)
+                invariant fai1 >= 0 && fai1 <= len(fa_diags) && len(diags) >= 1
+            {
+                diags.push(fa_diags[fai1])
+                fai1 = v_inc(fai1)
+            }
+            var dwi1 = 0
+            while dwi1 < len(dw_diags)
+                invariant dwi1 >= 0 && dwi1 <= len(dw_diags) && len(diags) >= 1
+            {
+                diags.push(dw_diags[dwi1])
+                dwi1 = v_inc(dwi1)
+            }
             var ri1 = 0
             while ri1 < len(resolver.diagnostics)
                 invariant ri1 >= 0 && ri1 <= len(resolver.diagnostics) && len(diags) >= 1
@@ -368,6 +394,20 @@ impl PureVerifier {
                 ri1 = v_inc(ri1)
             }
         } else {
+            var fai2 = 0
+            while fai2 < len(fa_diags)
+                invariant fai2 >= 0 && fai2 <= len(fa_diags)
+            {
+                diags.push(fa_diags[fai2])
+                fai2 = v_inc(fai2)
+            }
+            var dwi2 = 0
+            while dwi2 < len(dw_diags)
+                invariant dwi2 >= 0 && dwi2 <= len(dw_diags)
+            {
+                diags.push(dw_diags[dwi2])
+                dwi2 = v_inc(dwi2)
+            }
             var ri2 = 0
             while ri2 < len(resolver.diagnostics)
                 invariant ri2 >= 0 && ri2 <= len(resolver.diagnostics)
@@ -376,7 +416,7 @@ impl PureVerifier {
                 ri2 = v_inc(ri2)
             }
         }
-        let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        let frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
         hir.frames = frames
 
         var l0 = L0Verifier.with_source(opts.strict_overflow, src)
@@ -390,7 +430,7 @@ impl PureVerifier {
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
-        l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+        l0.with_hir_expr_types(hir.expr_types, len(np.arena.exprs))
         var vi_l0 = 0
         while vi_l0 < len(view_ifaces)
             invariant vi_l0 >= 0 && vi_l0 <= len(view_ifaces)
@@ -409,7 +449,7 @@ impl PureVerifier {
             }
             vi_l0 = v_inc(vi_l0)
         }
-        let types_idx = l0.init_program_state(parsed.arena, parsed.program, hir.types)
+        let types_idx = l0.init_program_state(np.arena, np.program, hir.types)
         IncrVerifySession { diags = diags, hir = hir, l0 = l0, types_idx = types_idx }
     }
 
@@ -422,16 +462,17 @@ impl PureVerifier {
     ) VerifyReport
         ensures !result.ok || len(result.diagnostics) == 0
     {
+        let (np, _) = FileAttrNormalizer.normalize_parsed(parsed)
         var diags = sess.diags
         var hir = sess.hir
         var l0 = sess.l0
-        l0.finish_program_incremental(parsed.arena, parsed.program, sess.types_idx)
+        l0.finish_program_incremental(np.arena, np.program, sess.types_idx)
         var li = 0
         while li < len(l0.diagnostics) {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
-        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(parsed, l0, hir, diags)
+        let (sorry_taint, dep_rep) = PureVerifier.finalize_layer3_p1(np, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
@@ -440,7 +481,7 @@ impl PureVerifier {
         hir.fn_metrics = l0.fn_metrics
 
         var safety = SafetyChecker.new()
-        safety.check_program(parsed.arena, parsed.program, hir)
+        safety.check_program(np.arena, np.program, hir)
         var si = 0
         while si < len(safety.diagnostics) {
             diags.push(safety.diagnostics[si])
@@ -448,7 +489,7 @@ impl PureVerifier {
         }
 
         var bv = BorrowViewChecker.with_verified_ifaces(view_ifaces)
-        bv.check_program(parsed.arena, parsed.program, hir)
+        bv.check_program(np.arena, np.program, hir)
         var bvi = 0
         while bvi < len(bv.diagnostics) {
             diags.push(bv.diagnostics[bvi])
@@ -456,7 +497,7 @@ impl PureVerifier {
         }
 
         var nocow = NoCowChecker.new()
-        nocow.check_program(parsed.arena, parsed.program, hir)
+        nocow.check_program(np.arena, np.program, hir)
         var nci = 0
         while nci < len(nocow.diagnostics) {
             diags.push(nocow.diagnostics[nci])
@@ -464,7 +505,7 @@ impl PureVerifier {
         }
 
         var eff_analyzer = EffectAnalyzer.with_source(src)
-        eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
+        eff_analyzer.analyze_program(np.arena, np.program, l0.fn_may_trap)
         hir.effects = eff_analyzer.summaries
         var ei = 0
         while ei < len(eff_analyzer.diagnostics) {
@@ -473,7 +514,7 @@ impl PureVerifier {
         }
 
         let all_clauses_ok = l0.all_clauses_proved()
-        let warnings = collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
+        let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
         if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() {
             VerifyReport {
                 ok = true

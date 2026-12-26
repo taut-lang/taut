@@ -1966,3 +1966,174 @@ fn test_layer3_p1_requires_as_binder_fmt_and_e0454_negatives() {
         Err(e) => { assert e.code == "E0454" }
     }
 }
+
+@test
+fn test_d88_file_attr_parse_fmt_and_negative_controls() {
+    // 1. Positive: single-line grouped `@file(...)`, multi-line with trailing comma & args,
+    //    and multiple consecutive top-of-file `@file(...)` directives before `import` + decls.
+    let ok_src = "@file(mem.no_heap, mem.no_cow, verify.checkfree)\n"
+        ++ "@file(\n    mem.max_stack(4096),\n    deny(wildcard_match),\n    allow(legacy_wrapping_block),\n)\n"
+        ++ "import std.text\n\n"
+        ++ "pub pure fn add_one(x Int) Int { x + 1 }\n"
+    match syntax.Parser.parse_source(ok_src) {
+        Err(e) => {
+            io.println("D-88 @file parse failed: " ++ e.format("d88.taut"))
+            assert false
+        }
+        Ok(p1) => {
+            assert len(p1.program.decls) == 4
+            let d0 = p1.arena.decls[p1.program.decls[0].raw() - 1]
+            let d1 = p1.arena.decls[p1.program.decls[1].raw() - 1]
+            assert d0.is_file_attr() && len(d0.attrs) == 1 && d0.attrs[0].path == "file" && len(d0.attrs[0].args) == 3
+            assert d1.is_file_attr() && len(d1.attrs) == 1 && d1.attrs[0].path == "file" && len(d1.attrs[0].args) == 3
+
+            // `SyntaxFmt.format_program` roundtrip & idempotence (`format_program` summarizes fn bodies as comments)
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("@file(mem.no_heap, mem.no_cow, verify.checkfree)")
+            assert f1.contains("@file(mem.max_stack(4096), deny(wildcard_match), allow(legacy_wrapping_block))")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    assert len(p2.program.decls) == 4
+                    assert p2.arena.decls[p2.program.decls[0].raw() - 1].is_file_attr()
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2.contains("@file(mem.no_heap, mem.no_cow, verify.checkfree)")
+                    match syntax.Parser.parse_source(f2) {
+                        Err(_) => { assert false }
+                        Ok(p3) => {
+                            assert syntax.SyntaxFmt.format_program(p3.arena, p3.program) == f2
+                        }
+                    }
+                }
+            }
+
+            // `SyntaxFmt.format_source` lossless roundtrip & idempotence
+            match syntax.SyntaxFmt.format_source(ok_src) {
+                Err(_) => { assert false }
+                Ok(sf1) => {
+                    assert sf1.contains("@file(mem.no_heap, mem.no_cow, verify.checkfree)")
+                    assert syntax.Parser.parse_source(sf1).is_ok()
+                    match syntax.SyntaxFmt.format_source(sf1) {
+                        Ok(sf2) => { assert sf2 == sf1 }
+                        Err(_) => { assert false }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Negative controls: ALL malformed / misplaced `@file` & rejected `@!` forms MUST fail closed!
+    let bad_cases = [
+        "import std.text\n@file(mem.no_heap)\npub fn f() {}\n",
+        "pub fn f() {}\n@file(mem.no_heap)\npub fn g() {}\n",
+        "@file(mem.no_heap) pub fn f() {}\n",
+        "@test\n@file(mem.no_heap)\nfn t() {}\n",
+        "record R { x Int }\nimpl R {\n    @file(mem.no_heap)\n    fn f(self) Int { self.x }\n}\n",
+        "@file()\npub fn f() {}\n",
+        "@file\npub fn f() {}\n",
+        "@file(123)\npub fn f() {}\n",
+        "@!mem.no_heap\npub fn f() {}\n",
+    ]
+    var i = 0
+    while i < len(bad_cases) {
+        match syntax.Parser.parse_source(bad_cases[i]) {
+            Ok(_) => {
+                io.println("D-88 negative case unexpectedly parsed: " ++ bad_cases[i])
+                assert false
+            }
+            Err(_) => {}
+        }
+        i = syntax.step_inc(i)
+    }
+}
+
+@test
+fn test_syntax_fmt_semicolon_splitting_and_idempotence() {
+    // 1. Multi-statement inline block & else-branch & match arm & top-level statements split canonically
+    let raw = "pub pure fn step(ok Bool, opt Option[Int]) Result[Int, Text] {\n"
+        ++ "    var x = 0\n"
+        ++ "    if ok { x = 1; return Ok(x) } else { x = 2; return Ok(x) }\n"
+        ++ "    match opt {\n"
+        ++ "        Some(v) => { discard v; Ok(v) }\n"
+        ++ "        None => Ok(0)\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let f1 = match syntax.SyntaxFmt.format_source(raw) {
+        Ok(s) => s
+        Err(e) => {
+            io.println("format_source failed: " ++ e)
+            assert false
+            ""
+        }
+    }
+    assert !f1.contains("x = 1; return")
+    assert !f1.contains("x = 2; return")
+    assert !f1.contains("discard v; Ok(v)")
+    assert f1.contains("if ok {\n        x = 1\n        return Ok(x)\n    } else {\n        x = 2\n        return Ok(x)\n    }\n")
+    assert f1.contains("Some(v) => {\n            discard v\n            Ok(v)\n        }\n")
+    assert f1.contains("None => Ok(0)\n")
+    assert syntax.Parser.parse_source(f1).is_ok()
+    match syntax.SyntaxFmt.format_source(f1) {
+        Ok(f2) => { assert f2 == f1 }
+        Err(_) => { assert false }
+    }
+
+    // 2. Same-line statement pair inside block body (`discard ev; Ok(x)`) + trailing comment preservation
+    let body_semi = "pub pure fn handle(ev Int, ok Bool) Int {\n"
+        ++ "    var x = 0\n"
+        ++ "    if ok { x = 1; return x } // inline note\n"
+        ++ "    discard ev; x // tail note\n"
+        ++ "}\n"
+    let b1 = match syntax.SyntaxFmt.format_source(body_semi) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert !b1.contains("discard ev; x")
+    assert b1.contains("    discard ev\n    x // tail note\n")
+    assert b1.contains("// inline note")
+    assert syntax.Parser.parse_source(b1).is_ok()
+    match syntax.SyntaxFmt.format_source(b1) {
+        Ok(b2) => { assert b2 == b1 }
+        Err(_) => { assert false }
+    }
+
+    // 3. Preservation: single-stmt inline `if`, array repeats `[0; 16]`, `[UInt8; 64]`,
+    //    string/byte/multiline literals with `;`, comments with `;`, and loop labels `'outer`.
+    let tq = "\"\"\""
+    let keep = "pub const FIXED [Int; 4] = [0; 4]\n"
+        ++ "pub pure fn preserve_all(ok Bool) Int {\n"
+        ++ "    let s = \"a; b\"\n"
+        ++ "    let ch = b';'\n"
+        ++ "    let ml = " ++ tq ++ "\n        keep; semi\n        " ++ tq ++ "\n"
+        ++ "    if ok { return 1 } // single stmt; stays inline\n"
+        ++ "    'outer: while ok {\n"
+        ++ "        break 'outer\n"
+        ++ "    }\n"
+        ++ "    discard s\n"
+        ++ "    discard ch\n"
+        ++ "    discard ml\n"
+        ++ "    0\n"
+        ++ "}\n"
+    let k1 = match syntax.SyntaxFmt.format_source(keep) {
+        Ok(s) => s
+        Err(e) => {
+            io.println("preserve format_source failed: " ++ e)
+            assert false
+            ""
+        }
+    }
+    assert k1.contains("pub const FIXED [Int; 4] = [0; 4]")
+    assert k1.contains("let s = \"a; b\"")
+    assert k1.contains("let ch = b';'")
+    assert k1.contains("keep; semi")
+    assert k1.contains("if ok { return 1 } // single stmt; stays inline")
+    assert k1.contains("'outer: while ok {")
+    assert syntax.Parser.parse_source(k1).is_ok()
+    match syntax.SyntaxFmt.format_source(k1) {
+        Ok(k2) => { assert k2 == k1 }
+        Err(_) => { assert false }
+    }
+}

@@ -609,6 +609,16 @@ pure fn emit_lean_expr(
     as_prop Bool,
     depth Int
 ) Option[Text] {
+    emit_lean_expr_with_containers(arena, eid, as_prop, [], depth)
+}
+
+pure fn emit_lean_expr_with_containers(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    as_prop Bool,
+    container_params List[Text],
+    depth Int
+) Option[Text] {
     if depth > 24 || !eid.is_some() {
         return None
     }
@@ -639,11 +649,11 @@ pure fn emit_lean_expr(
             if as_prop { Some("(" ++ id ++ " = true)") } else { Some(id) }
         }
         syntax.ExprKind.ExUnary => match en.un_op {
-            syntax.UnOpKind.UnNeg => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+            syntax.UnOpKind.UnNeg => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
                 Some(s) => Some("(-(" ++ s ++ "))")
                 None => None
             }
-            syntax.UnOpKind.UnNot => match emit_lean_expr(arena, en.lhs, as_prop, v_inc(depth)) {
+            syntax.UnOpKind.UnNot => match emit_lean_expr_with_containers(arena, en.lhs, as_prop, container_params, v_inc(depth)) {
                 Some(s) => Some(if as_prop { "(¬" ++ s ++ ")" } else { "(!" ++ s ++ ")" })
                 None => None
             }
@@ -653,8 +663,8 @@ pure fn emit_lean_expr(
             if !as_prop {
                 return None
             }
-            match emit_lean_expr(arena, en.lhs, true, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, true, v_inc(depth)) {
+            match emit_lean_expr_with_containers(arena, en.lhs, true, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, true, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ " → " ++ rs ++ ")")
                     None => None
                 }
@@ -662,78 +672,78 @@ pure fn emit_lean_expr(
             }
         }
         syntax.ExprKind.ExBinary => match en.bin_op {
-            syntax.BinOpKind.BinAdd => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinAdd => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ " + " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinSub => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinSub => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ " - " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinMul => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinMul => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ " * " ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinAnd => match emit_lean_expr(arena, en.lhs, as_prop, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, as_prop, v_inc(depth)) {
+            syntax.BinOpKind.BinAnd => match emit_lean_expr_with_containers(arena, en.lhs, as_prop, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, as_prop, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∧ " } else { " && " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinOr => match emit_lean_expr(arena, en.lhs, as_prop, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, as_prop, v_inc(depth)) {
+            syntax.BinOpKind.BinOr => match emit_lean_expr_with_containers(arena, en.lhs, as_prop, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, as_prop, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∨ " } else { " || " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinEq => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinEq => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " = " } else { " == " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinNe => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinNe => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some("(" ++ ls ++ (if as_prop { " ≠ " } else { " != " }) ++ rs ++ ")")
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinLt => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinLt => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " < " ++ rs ++ ")" } else { "decide (" ++ ls ++ " < " ++ rs ++ ")" })
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinLe => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinLe => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≤ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≤ " ++ rs ++ ")" })
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinGt => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinGt => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " > " ++ rs ++ ")" } else { "decide (" ++ ls ++ " > " ++ rs ++ ")" })
                     None => None
                 }
                 None => None
             }
-            syntax.BinOpKind.BinGe => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
-                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+            syntax.BinOpKind.BinGe => match emit_lean_expr_with_containers(arena, en.lhs, false, container_params, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr_with_containers(arena, en.rhs, false, container_params, v_inc(depth)) {
                     Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≥ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≥ " ++ rs ++ ")" })
                     None => None
                 }
@@ -753,9 +763,9 @@ pure fn emit_lean_expr(
                 None => syntax.ExprId.none()
             }
             let else_eid = unwrap_single_stmt_block_expr(arena, en.rhs)
-            match emit_lean_expr(arena, en.cond, true, v_inc(depth)) {
-                Some(cs) => match emit_lean_expr(arena, then_eid, as_prop, v_inc(depth)) {
-                    Some(ts) => match emit_lean_expr(arena, else_eid, as_prop, v_inc(depth)) {
+            match emit_lean_expr_with_containers(arena, en.cond, true, container_params, v_inc(depth)) {
+                Some(cs) => match emit_lean_expr_with_containers(arena, then_eid, as_prop, container_params, v_inc(depth)) {
+                    Some(ts) => match emit_lean_expr_with_containers(arena, else_eid, as_prop, container_params, v_inc(depth)) {
                         Some(es) => Some("(if " ++ cs ++ " then " ++ ts ++ " else " ++ es ++ ")")
                         None => None
                     }
@@ -768,24 +778,31 @@ pure fn emit_lean_expr(
             if len(en.stmts) == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                        return emit_lean_expr(arena, st.expr, as_prop, v_inc(depth))
+                        return emit_lean_expr_with_containers(arena, st.expr, as_prop, container_params, v_inc(depth))
                     }
                     None => {}
                 }
             }
             None
         }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall => {
+            if as_prop {
+                None
+            } else {
+                lean_emit_builtin_len_opt(arena, eid, container_params)
+            }
+        }
         syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
             | syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
-            | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
-            | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
-            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
-            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
-            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
-            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
-            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
-            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
-            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+            | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => None
     }
 }
 
@@ -1010,16 +1027,18 @@ pure fn export_single_pure_fn_obligations(
     var pb = text.TextBuilder.new()
     var cb = text.TextBuilder.new()
     var bool_params List[Text] = []
+    var container_params List[Text] = []
     var pi = 0
     while pi < len(d.params) {
         let p = d.params[pi]
         if p.is_inout {
             return Err("FAIL-CLOSED: `inout` parameter `" ++ p.name ++ "` on `" ++ d.name ++ "` with contracts cannot be exported to Lean 4")
         }
-        match lean_scalar_type_opt(arena, p.ty) {
-            Some(pt) => {
+        match lean_param_type_with_containers_opt(arena, p.ty) {
+            Some((pt, is_c)) => {
                 let pn = lean_sanitize_ident(p.name)
                 if pt == "Bool" { bool_params.push(pn) }
+                if is_c { container_params.push(p.name) }
                 pb.push(" (")
                 pb.push(pn)
                 pb.push(" : ")
@@ -1041,7 +1060,7 @@ pure fn export_single_pure_fn_obligations(
     if !body_eid.is_some() {
         return Err("FAIL-CLOSED: non-expression body on `" ++ d.name ++ "` cannot be exported to Lean 4")
     }
-    let body_lean = match emit_lean_expr(arena, body_eid, false, 0) {
+    let body_lean = match emit_lean_expr_with_containers(arena, body_eid, false, container_params, 0) {
         Some(bl) => bl
         None => {
             return Err("FAIL-CLOSED: unsupported body expression in `" ++ d.name ++ "` (e.g. div/rem/float/wrapping) cannot be exported to Lean 4")
@@ -1062,7 +1081,7 @@ pure fn export_single_pure_fn_obligations(
         let cid = d.clauses[ci]
         let ck = classify_fn_clause(src, arena, cid)
         if ck.tag() == FnClauseKind.FnRequires.tag() {
-            match emit_lean_expr(arena, cid, true, 0) {
+            match emit_lean_expr_with_containers(arena, cid, true, container_params, 0) {
                 Some(rp) => {
                     req_hyps.push(rp)
                     req_cids.push(cid)
@@ -1072,7 +1091,7 @@ pure fn export_single_pure_fn_obligations(
                 }
             }
         } else if ck.tag() == FnClauseKind.FnEnsures.tag() {
-            match emit_lean_expr(arena, cid, true, 0) {
+            match emit_lean_expr_with_containers(arena, cid, true, container_params, 0) {
                 Some(ep) => {
                     let is_trivial = ep == ("(result = " ++ body_lean ++ ")")
                     ens_props.push(ep)
@@ -1178,6 +1197,7 @@ pure fn export_single_pure_fn_obligations(
             arena,
             d.name,
             ret_lean_ty,
+            container_params,
             body_eid,
             body_lean,
             req_cids,

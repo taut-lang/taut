@@ -547,7 +547,8 @@ impl CompilerPipeline {
             var idx = 0
             while idx < len(visited_paths) && idx < len(visited_srcs) {
                 if visited_paths[idx] == target {
-                    let lines = visited_srcs[idx].lines()
+                    let eff_src = lower_local_file_attrs_source(visited_paths[idx], visited_srcs[idx])?
+                    let lines = eff_src.lines()
                     var li = 0
                     while li < len(lines) {
                         let t = lines[li].trim()

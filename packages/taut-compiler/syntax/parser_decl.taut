@@ -11,6 +11,38 @@ impl Parser {
     {
         let start_sp = self.peek().span
         var decls List[DeclId] = []
+        // D-88: Parse zero or more top-of-file `@file(...)` directives strictly before
+        // `import` and any top-level declaration (disabled inside `quote items { ... }`).
+        if self.quote_items_depth == 0 {
+            while !self.peek_non_nl().is_kind(TokKind.Eof)
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
+                let hidx = self.peek_non_nl_idx(self.pos.raw())
+                let t0 = self.tok_at(hidx)
+                let t1 = self.tok_at(step_inc(hidx))
+                if !(t0.is_kind(TokKind.At) && t1.is_kind(TokKind.Ident) && t1.text == "file") {
+                    break
+                }
+                let before_pos = self.pos.raw()
+                match self.parse_file_attr_directive() {
+                    Ok(fdid) => { decls.push(fdid) }
+                    Err(e) => {
+                        if self.recover {
+                            self.errors.push(e)
+                            if self.pos.raw() == before_pos {
+                                discard self.bump()
+                            }
+                            self.sync_to_top_level_item()
+                        } else {
+                            return Err(e)
+                        }
+                    }
+                }
+                while self.eat(TokKind.Semi)
+                    invariant len(self.tokens) == old(len(self.tokens))
+                {}
+            }
+        }
         while !self.peek_non_nl().is_kind(TokKind.Eof)
             invariant len(self.tokens) == old(len(self.tokens))
         {

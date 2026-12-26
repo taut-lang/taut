@@ -650,8 +650,14 @@ pure fn refine_rel_from_cmp(
     op_tag UInt8,
     inout env L0Env
 ) {
-    let l_opt = expr_to_lin(arena, lhs_eid, env, None, false, 0)
-    let r_opt = expr_to_lin(arena, rhs_eid, env, None, false, 0)
+    let l_opt = match expr_to_lin(arena, lhs_eid, env, None, false, 0) {
+        Some(v) => Some(v)
+        None => expr_to_lin_with_len(arena, lhs_eid, env, 0)
+    }
+    let r_opt = match expr_to_lin(arena, rhs_eid, env, None, false, 0) {
+        Some(v) => Some(v)
+        None => expr_to_lin_with_len(arena, rhs_eid, env, 0)
+    }
     let l_lin = match l_opt {
         Some(v) => v
         None => { return }

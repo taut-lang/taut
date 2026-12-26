@@ -1072,6 +1072,7 @@ impl SyntaxFmt {
         let d = arena.decls[idx]
         SyntaxFmt.fmt_doc_lines(d.doc, b, indent)
         SyntaxFmt.fmt_attrs(arena, d.attrs, b, indent, depth)
+        if d.is_file_attr() { return }
         SyntaxFmt.push_indent(b, indent)
         let vp = SyntaxFmt.vis_prefix(d.vis)
         if !vp.is_empty() {

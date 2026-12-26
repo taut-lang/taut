@@ -159,6 +159,8 @@ impl L0Env {
         out.nominal_raw_vars = self.nominal_raw_vars
         out.consts = self.consts
         out.repr_enums = self.repr_enums
+        out.ext.custom_len_vars = self.ext.custom_len_vars
+        out.ext.custom_len_elem_vars = self.ext.custom_len_elem_vars
         out
     }
 
@@ -396,6 +398,7 @@ impl L0Env {
             rfi = v_inc(rfi)
         }
         self.copy_record_where_floats(prefix, rec_fields, out)
+        project_record_where_len_facts(self, prefix, rec_fields, out)
         out
     }
 

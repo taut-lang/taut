@@ -397,11 +397,11 @@ pure fn lean_collect_cmp_rows(
     let op_tag = if polarity { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
     if op_tag == syntax.BinOpKind.BinNone.tag() || op_tag == syntax.BinOpKind.BinNe.tag() { return false }
     let empty_env = L0Env.new()
-    let llin = match expr_to_lin(arena, en.lhs, empty_env, None, true, 0) {
+    let llin = match expr_to_lin_with_len_ex(arena, en.lhs, empty_env, true, 0) {
         Some(l) => l
         None => { return false }
     }
-    let rlin = match expr_to_lin(arena, en.rhs, empty_env, None, true, 0) {
+    let rlin = match expr_to_lin_with_len_ex(arena, en.rhs, empty_env, true, 0) {
         Some(r) => r
         None => { return false }
     }
@@ -474,13 +474,27 @@ pure fn synthesize_farkas_step_json(assumps List[LeanFarkasRow], neg_goal LeanFa
         let target_v = cur_lin.terms[0].name
         let target_c = cur_lin.terms[0].coeff
         var found = -1
+        var best_rem = 999
         var best_extra = 999
+        let abs_c0 = if target_c < 0 { 0 - target_c } else { target_c }
         var ai = 0
         while ai < len(assumps) {
             let rc = lean_row_var_coeff(assumps[ai], target_v)
             if (target_c > 0 && rc < 0) || (target_c < 0 && rc > 0) {
+                let abs_rc0 = if rc < 0 { 0 - rc } else { rc }
+                let rem_cnt = match cur_lin.scale(abs_rc0) {
+                    Some(cl_s) => match assumps[ai].lin.scale(abs_c0) {
+                        Some(al_s) => match cl_s.add(al_s) {
+                            Some(comb) => len(comb.terms)
+                            None => 998
+                        }
+                        None => 998
+                    }
+                    None => 998
+                }
                 let extra = len(assumps[ai].lin.terms)
-                if extra < best_extra {
+                if rem_cnt < best_rem || (rem_cnt == best_rem && extra < best_extra) {
+                    best_rem = rem_cnt
                     best_extra = extra
                     found = ai
                 }
@@ -1036,6 +1050,7 @@ pure fn build_contract_kernel_steps_json(
     arena syntax.AstArena,
     fn_name Text,
     ret_lean_ty Text,
+    container_params List[Text],
     body_eid syntax.ExprId,
     body_lean Text,
     req_cids List[syntax.ExprId],
@@ -1057,6 +1072,15 @@ pure fn build_contract_kernel_steps_json(
     }
     if ret_lean_ty == "Int" {
         var base_rows List[LeanFarkasRow] = []
+        var cpi = 0
+        while cpi < len(container_params) {
+            let cn = "#len:" ++ lean_sanitize_ident(container_params[cpi])
+            base_rows.push(canonicalize_farkas_row(LeanFarkasRow {
+                        lin = LinExpr { const_val = 0, terms = [LinTerm { name = cn, coeff = -1 }] }
+                        rhs = 0
+            }))
+            cpi = v_inc(cpi)
+        }
         var ri = 0
         while ri < len(req_cids) {
             discard lean_collect_cmp_rows(arena, req_cids[ri], true, base_rows, 0)
@@ -1094,8 +1118,8 @@ pure fn build_contract_kernel_steps_json(
                         None => syntax.ExprId.none()
                     }
                     let e_eid = unwrap_single_stmt_block_expr(arena, be.rhs)
-                    match expr_to_lin(arena, t_eid, empty_env, None, false, 0) {
-                        Some(tl) => match expr_to_lin(arena, e_eid, empty_env, None, false, 0) {
+                    match expr_to_lin_with_len_ex(arena, t_eid, empty_env, false, 0) {
+                        Some(tl) => match expr_to_lin_with_len_ex(arena, e_eid, empty_env, false, 0) {
                             Some(el) => {
                                 var r1 List[LeanFarkasRow] = []
                                 var bi = 0
@@ -1123,7 +1147,7 @@ pure fn build_contract_kernel_steps_json(
                         None => {}
                     }
                 } else {
-                    match expr_to_lin(arena, body_eid, empty_env, None, false, 0) {
+                    match expr_to_lin_with_len_ex(arena, body_eid, empty_env, false, 0) {
                         Some(bl) => {
                             var r1 List[LeanFarkasRow] = []
                             var bi = 0
@@ -1154,8 +1178,8 @@ pure fn build_contract_kernel_steps_json(
                 }
                 if is_eq_conj {
                     match arena_get_expr(arena, ens_conj[ci]) {
-                        Some(ce) => match expr_to_lin(arena, ce.lhs, empty_env, None, true, 0) {
-                            Some(ll) => match expr_to_lin(arena, ce.rhs, empty_env, None, true, 0) {
+                        Some(ce) => match expr_to_lin_with_len_ex(arena, ce.lhs, empty_env, true, 0) {
+                            Some(ll) => match expr_to_lin_with_len_ex(arena, ce.rhs, empty_env, true, 0) {
                                 Some(rl) => {
                                     match lean_row_from_lin_le(rl, ll, true) {
                                         Some(g1) => match lean_row_from_lin_le(ll, rl, true) {

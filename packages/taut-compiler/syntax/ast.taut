@@ -1061,6 +1061,10 @@ impl DeclNode {
             span = span
         }
     }
+
+    pub pure fn is_file_attr(self) Bool {
+        self.kind.tag() == DeclKind.DkAttr.tag() && self.name == "@file"
+    }
 }
 
 /// Returns true iff `suf` is a hex-safe D-86 algebraic integer literal suffix

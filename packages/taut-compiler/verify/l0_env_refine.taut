@@ -158,7 +158,7 @@ pure fn refine_env_from_cond(
                 None => {}
             }
             // Form 1b: `idx < arr.len()` / `idx <= arr.len()` / `idx < len(arr)`
-            let arr_opt = extract_len_target_name(arena, cn.rhs)
+            let arr_opt = extract_len_target_name_in_env(arena, cn.rhs, env)
             match arr_opt {
                 Some(aname) => {
                     refine_idx_len_local_rel(aname, lname, op_tag, env)
@@ -203,7 +203,7 @@ pure fn refine_env_from_cond(
                             match eval_const_int_in_env(arena, rn.rhs, env, 0) {
                                 Some(k) => {
                                     if k >= 0 {
-                                        match extract_len_target_name(arena, rn.lhs) {
+                                        match extract_len_target_name_in_env(arena, rn.lhs, env) {
                                             Some(aname) => {
                                                 env.add_lt_len(lname, aname)
                                             }
@@ -285,7 +285,7 @@ pure fn refine_env_from_cond(
                 }
                 None => {}
             }
-            let arr_l_opt = extract_len_target_name(arena, cn.lhs)
+            let arr_l_opt = extract_len_target_name_in_env(arena, cn.lhs, env)
             match arr_l_opt {
                 Some(aname) => {
                     refine_idx_len_local_rel(aname, rname, flip_cmp_op(op_tag), env)
@@ -331,8 +331,8 @@ pure fn refine_env_from_cond(
     discard refine_offset_add_lt_len(arena, cn.lhs, cn.rhs, op_tag, env)
 
     // Form 1d: `len(a) == len(b)` / `len(a) != len(b)`
-    match extract_len_target_name(arena, cn.lhs) {
-        Some(a1) => match extract_len_target_name(arena, cn.rhs) {
+    match extract_len_target_name_in_env(arena, cn.lhs, env) {
+        Some(a1) => match extract_len_target_name_in_env(arena, cn.rhs, env) {
             Some(a2) => if refine_len_eq_ne_pair(a1, a2, op_tag, env) { return }
             None => {}
         }
@@ -340,7 +340,7 @@ pure fn refine_env_from_cond(
     }
 
     // Form 1c: `len(arr) op const_int` (e.g. `len(buf) >= 28`, `len(t.args) > 0`, `!(len(slots) < 1)`)
-    match extract_len_target_name(arena, cn.lhs) {
+    match extract_len_target_name_in_env(arena, cn.lhs, env) {
         Some(aname) => {
             match eval_const_int_in_env(arena, cn.rhs, env, 0) {
                 Some(c) => {
@@ -364,7 +364,7 @@ pure fn refine_env_from_cond(
     }
 
     // Form 2c: `const_int op len(arr)` (e.g. `0 < len(t.args)`, `28 <= len(buf)`)
-    match extract_len_target_name(arena, cn.rhs) {
+    match extract_len_target_name_in_env(arena, cn.rhs, env) {
         Some(aname) => {
             match eval_const_int_in_env(arena, cn.lhs, env, 0) {
                 Some(c) => {
@@ -617,33 +617,27 @@ pure fn refine_env_from_record_where(
     // Record `where` container length constraints (`self.nodes.len() >= 1`, `len(nodes) >= 1`)
     match extract_len_target_name(arena, en.lhs) {
         Some(raw_arr) => {
-            let mapped = if raw_arr == "self" {
-                prefix
-            } else if raw_arr.starts_with("self.") {
-                prefix ++ text_tail_from(raw_arr, 4)
-            } else if list_has_text(rec_fields, key_root_ident(raw_arr)) {
-                prefix ++ "." ++ raw_arr
-            } else {
-                ""
-            }
-            if !mapped.is_empty() {
-                match eval_const_int_in_env(arena, en.rhs, env, v_inc(depth)) {
-                    Some(c) => {
-                        let cur = env.get_len(mapped)
-                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set_len(mapped, cur.refine_lt(c)) }
-                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set_len(mapped, cur.refine_le(c)) }
-                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set_len(mapped, cur.refine_gt(c)) }
-                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set_len(mapped, cur.refine_ge(c)) }
-                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                            env.set_len(mapped, cur.intersect(Interval.point(c)))
+            match map_record_where_arr_key(raw_arr, prefix, rec_fields, env) {
+                Some(mapped) => {
+                    match eval_const_int_in_env(arena, en.rhs, env, v_inc(depth)) {
+                        Some(c) => {
+                            let cur = env.get_len(mapped)
+                            if op_tag == syntax.BinOpKind.BinLt.tag() { env.set_len(mapped, cur.refine_lt(c)) }
+                            else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set_len(mapped, cur.refine_le(c)) }
+                            else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set_len(mapped, cur.refine_gt(c)) }
+                            else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set_len(mapped, cur.refine_ge(c)) }
+                            else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                                env.set_len(mapped, cur.intersect(Interval.point(c)))
+                            }
+                            else if op_tag == syntax.BinOpKind.BinNe.tag() && c == 0 {
+                                env.set_len(mapped, cur.refine_ge(1))
+                            }
+                            return
                         }
-                        else if op_tag == syntax.BinOpKind.BinNe.tag() && c == 0 {
-                            env.set_len(mapped, cur.refine_ge(1))
-                        }
-                        return
+                        None => {}
                     }
-                    None => {}
                 }
+                None => {}
             }
         }
         None => {}
@@ -711,6 +705,7 @@ pure fn refine_env_from_record_where(
         }
         None => {}
     }
+    refine_record_where_len_cmp(arena, en, op_tag, prefix, rec_fields, env)
 }
 
 /// Extracts variable/field place name from `x`, `x.f`, or unoverridden nominal `x.raw()`.
@@ -772,7 +767,8 @@ pure fn eval_const_int_in_env(
         return None
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || en.kind.tag() == syntax.ExprKind.ExCast.tag() {
-        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0
+            && env_allows_builtin_len(arena, en.lhs, env) {
             match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
                 Some(ak) => {
                     let liv = env.get_len(ak)
@@ -1402,7 +1398,7 @@ pure fn check_ret_var_len_bound(
     let rhs_is_r = match extract_ident_or_raw_in_env(arena, rhs_eid, env) { Some(v) => v == "result", None => false }
     if !lhs_is_r && !rhs_is_r { return None }
     let other_eid = if lhs_is_r { rhs_eid } else { lhs_eid }
-    let arr = match extract_len_target_name(arena, other_eid) { Some(a) => a, None => { return None } }
+    let arr = match extract_len_target_name_in_env(arena, other_eid, env) { Some(a) => a, None => { return None } }
     let want_lt = (lhs_is_r && op_tag == syntax.BinOpKind.BinLt.tag())
         || (rhs_is_r && op_tag == syntax.BinOpKind.BinGt.tag())
     let want_le = (lhs_is_r && op_tag == syntax.BinOpKind.BinLe.tag())

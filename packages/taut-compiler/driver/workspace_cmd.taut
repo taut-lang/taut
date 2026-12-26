@@ -302,6 +302,28 @@ pure fn ws_apply_byte_cuts(src Text, cuts List[ByteCut]) Text {
     ws_apply_byte_edits(src, edits)
 }
 
+/// Lowers per-file `@file(...)` directives into item-level attributes on a single local-import
+/// source slice so File A's `@file(...)` never leaks onto File B during relative-import bundling.
+pub pure fn lower_local_file_attrs_source(fpath Text, src Text) Result[Text, Text] {
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(se) => { return Err(se.format(fpath)) }
+    }
+    let edits = taut_verify_pure.FileAttrNormalizer.lower_file_attrs_for_bundle(
+        fpath, src, parsed.arena, parsed.program
+    )?
+    if len(edits) == 0 {
+        return Ok(src)
+    }
+    var ws_edits List[WsByteEdit] = []
+    var i = 0
+    while i < len(edits) {
+        ws_edits.push(WsByteEdit { start = edits[i].start, end = edits[i].end, repl = edits[i].repl })
+        i = d_inc(i)
+    }
+    Ok(ws_apply_byte_edits(src, ws_edits))
+}
+
 pure fn ws_apply_byte_edits(src Text, cuts List[WsByteEdit]) Text {
     if len(cuts) == 0 {
         return src
@@ -619,8 +641,14 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
         }
     }
 
-    // 2. Collect exact byte spans of every top-level `DkImport` (and non-entry `fn main`) declaration
+    // 2. Collect exact byte spans of every top-level `DkImport` (and non-entry `fn main`) declaration,
+    //    and lower this file's `@file(...)` directives strictly onto THIS file's own declarations (`D-88`)
+    //    so `@file(...)` in File A NEVER leaks onto File B!
+    let file_attr_edits = taut_verify_pure.FileAttrNormalizer.lower_file_attrs_for_bundle(
+        lf.path, lf.source, lf.arena, lf.program
+    )?
     var init_cuts List[WsByteEdit] = []
+    var dropped_starts List[Int] = []
     var di = 0
     while di < len(lf.program.decls) {
         let did = lf.program.decls[di].raw()
@@ -633,10 +661,29 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
                 let e = d.span.end.raw()
                 if s >= 0 && e > s && e <= lf.source.len() {
                     init_cuts.push(WsByteEdit { start = s, end = e, repl = "" })
+                    if is_drop_main {
+                        dropped_starts.push(s)
+                    }
                 }
             }
         }
         di = d_inc(di)
+    }
+    var faei = 0
+    while faei < len(file_attr_edits) {
+        let fe = file_attr_edits[faei]
+        var is_dropped = false
+        if fe.start == fe.end {
+            var dsi = 0
+            while dsi < len(dropped_starts) {
+                if dropped_starts[dsi] == fe.start { is_dropped = true }
+                dsi = d_inc(dsi)
+            }
+        }
+        if !is_dropped {
+            init_cuts.push(WsByteEdit { start = fe.start, end = fe.end, repl = fe.repl })
+        }
+        faei = d_inc(faei)
     }
 
     let has_foreign_private = sym_tbl.has_foreign_private_candidates(cur_mod)

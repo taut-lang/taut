@@ -2099,3 +2099,119 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
 
     remove_temp_dir_best_effort(tmp)
 }
+
+@test
+fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
+    let tmp = match make_unique_temp_dir("tautc_d88_ergo") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. Multi-file scoping isolation (relative import): File A has `@file(mem.no_heap)`;
+    //    File B imports File A and allocates on heap -> MUST PASS (File A MUST NOT leak onto File B!).
+    let file_a = loader.PathUtil.join(tmp, "file_a.taut")
+    let file_b = loader.PathUtil.join(tmp, "file_b.taut")
+    assert fs.write(
+        file_a,
+        "@file(mem.no_heap)\npub pure fn a_ok(x Int) Int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
+    ).is_ok()
+    assert fs.write(
+        file_b,
+        "import \"./file_a.taut\"\npub fn b_alloc() List[Int] {\n    var xs List[Int] = []\n    xs.push(a_ok(1))\n    xs\n}\n"
+    ).is_ok()
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.no_cache = true
+    let (s_iso, _, _, _, _) = VerifyFineCache.check_file_with_policy_and_profile(file_b, opts)
+    assert s_iso.ok
+
+    // Verify bundled File B still keeps `a_ok` marked `is_no_heap` and `b_alloc` NOT marked `is_no_heap`!
+    let bundled_b = match CompilerPipeline.bundle_entry_path(file_b, "", false) {
+        Ok(bp) => bp.source
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let rep_b = taut_verify_pure.PureVerifier.check_source(bundled_b, false)
+    assert rep_b.ok
+    let a_no_heap = match rep_b.hir.find_effect("a_ok") { Some(ef) => ef.is_no_heap, None => false }
+    let b_no_heap = match rep_b.hir.find_effect("b_alloc") { Some(ef) => ef.is_no_heap, None => true }
+    assert a_no_heap && !b_no_heap
+
+    // 2. Negative control: File C has `@file(mem.no_heap)` and calls heap-allocating `b_helper` -> FAILS E0701!
+    let file_bh = loader.PathUtil.join(tmp, "b_helper.taut")
+    let file_c = loader.PathUtil.join(tmp, "file_c.taut")
+    assert fs.write(
+        file_bh,
+        "pub fn b_make() List[Int] {\n    var xs List[Int] = []\n    xs.push(1)\n    xs\n}\n"
+    ).is_ok()
+    assert fs.write(
+        file_c,
+        "@file(mem.no_heap)\nimport \"./b_helper.taut\"\npub fn c_calls_heap() List[Int] {\n    b_make()\n}\n"
+    ).is_ok()
+    let (s_bad_c, _, _, _, _) = VerifyFineCache.check_file_with_policy_and_profile(file_c, opts)
+    assert !s_bad_c.ok
+
+    // 3. Multi-file scoping isolation (same package directory): `pkg/a.taut` (`@file(mem.no_heap)`) + `pkg/b.taut` (heap alloc)
+    let pkg_dir = loader.PathUtil.join(tmp, "pkg_iso")
+    assert fs.mkdir_all(pkg_dir)
+    assert fs.write(
+        loader.PathUtil.join(pkg_dir, "a.taut"),
+        "@file(mem.no_heap)\npub pure fn pa_pure(x Int) Int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(pkg_dir, "b.taut"),
+        "pub fn pb_heap() List[Int] {\n    var xs List[Int] = []\n    xs.push(pa_pure(2))\n    xs\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_package_dir(pkg_dir, "", false) {
+        Ok(bp_pkg) => {
+            let r_pkg = taut_verify_pure.PureVerifier.check_source(bp_pkg.source, false)
+            assert r_pkg.ok
+            let pa_nh = match r_pkg.hir.find_effect("pa_pure") { Some(ef) => ef.is_no_heap, None => false }
+            let pb_nh = match r_pkg.hir.find_effect("pb_heap") { Some(ef) => ef.is_no_heap, None => true }
+            assert pa_nh && !pb_nh
+        }
+        Err(_) => { assert false }
+    }
+
+    // 4. Scheme A `xs.len()` Lean 4 Export + `tautc verify-proofs --solver kernel` semantic binding E2E!
+    let len_f = loader.PathUtil.join(tmp, "dot_len_lean.taut")
+    let exp_dir = loader.PathUtil.join(tmp, "dot_len_exp")
+    assert fs.write(
+        len_f,
+        "pub pure fn len_plus_one(xs List[Int]) Int\n    requires xs.len() <= 1000\n    ensures result == xs.len() + 1 && result >= 1\n{\n    xs.len() + 1\n}\n"
+    ).is_ok()
+    var eopts = CompileOptions.default()
+    eopts.export_lean4_dir = exp_dir
+    eopts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.check_and_export_lean4(len_f, eopts) {
+        Ok(_) => {
+            let vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
+            assert vp.ok
+        }
+        Err(_) => { assert false }
+    }
+
+    // 5. `SourceFormatter.format_source` (`tautc fmt`) semicolon statement splitting E2E + idempotence
+    let unfmt = "pub pure fn f(ok Bool, ev Int) Int {\n    var x = 0\n    if ok { x = 1; return x }\n    discard ev; x\n}\n"
+    match SourceFormatter.format_source(unfmt) {
+        Ok(fmted) => {
+            assert !fmted.contains("x = 1; return x")
+            assert !fmted.contains("discard ev; x")
+            assert fmted.contains("    if ok {\n        x = 1\n        return x\n    }\n")
+            assert fmted.contains("    discard ev\n    x\n")
+            assert syntax.Parser.parse_source(fmted).is_ok()
+            match SourceFormatter.format_source(fmted) {
+                Ok(fmted2) => { assert fmted2 == fmted }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    remove_temp_dir_best_effort(tmp)
+}

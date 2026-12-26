@@ -241,7 +241,7 @@ impl ComptimeExpander {
                 }
                 di = ct_step_inc(di)
             }
-            cur_mod.decls = prepend_decls(stage1_imps, next_decls)
+            cur_mod.decls = prepend_decls_after_file_attrs(ctx.arena, stage1_imps, next_decls)
             modules[m1] = cur_mod
             m1 = ct_step_inc(m1)
         }
@@ -378,7 +378,7 @@ impl ComptimeExpander {
                     }
                     di = ct_step_inc(di)
                 }
-                cur_mod2.decls = prepend_decls(stage2_imps, next_decls)
+                cur_mod2.decls = prepend_decls_after_file_attrs(ctx.arena, stage2_imps, next_decls)
                 modules[m2] = cur_mod2
                 m2 = ct_step_inc(m2)
             }
@@ -457,7 +457,7 @@ impl ComptimeExpander {
                     di = ct_step_inc(di)
                 }
                 if len(derived_imps) > 0 {
-                    cur_mod3.decls = prepend_decls(derived_imps, cur_mod3.decls)
+                    cur_mod3.decls = prepend_decls_after_file_attrs(ctx.arena, derived_imps, cur_mod3.decls)
                 }
                 var ddi = 0
                 while ddi < len(derived_decls) {

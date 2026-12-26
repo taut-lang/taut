@@ -170,9 +170,8 @@ pure fn find_audited_def(defs List[AuditedLeanDef], name Text) Option[AuditedLea
 
 pure fn binder_ty_is_prop(ty_toks List[LeanLexTok]) Bool {
     if len(ty_toks) == 0 { return false }
-    if len(ty_toks) == 1 && ty_toks[0].is_ident {
-        return false
-    }
+    if len(ty_toks) == 1 && ty_toks[0].is_ident { return false }
+    if len(ty_toks) == 2 && ty_toks[0].is_ident && ty_toks[0].text == "List" && ty_toks[1].is_ident { return false }
     true
 }
 
@@ -652,8 +651,12 @@ pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
     if depth > 24 { return None }
     let s = bound_strip_parens(raw)
     if s.is_empty() { return None }
-    // Typed Lean Int literal `n : Int`
+    // Typed Lean Int literal `n : Int` or Nat length cast `((xs).length : Int)`
     if s.ends_with(" : Int") {
+        match taut_verify_pure.parse_lean_len_var_name(s) {
+            Some(lv) => { return Some(BoundLinExpr { const_val = 0, terms = [BoundLinTerm { name = lv, coeff = 1 }] }) }
+            None => {}
+        }
         let num_s = s[0..(s.len() - 6)].trim()
         match bound_parse_signed_int(num_s) {
             Some(v) => { return Some(BoundLinExpr { const_val = v, terms = [] }) }
@@ -779,75 +782,37 @@ pure fn bound_collect_lean_cmp_rows(raw Text, polarity Bool, inout out List[Boun
         }
     }
     // Identify comparison operator at depth 0
+    let ops List[(Text, Text, Int)] = [
+        (" ≤ ", "le", 5),
+        (" <= ", "le", 4),
+        (" ≥ ", "ge", 5),
+        (" >= ", "ge", 4),
+        (" < ", "lt", 3),
+        (" > ", "gt", 3),
+        (" = ", "eq", 3)
+    ]
     var op_kind = ""
     var split_pos = -1
     var op_len = 0
-    match bound_find_op_d0(s, " ≤ ") {
-        Some(p) => {
-            op_kind = "le"
-            split_pos = p
-            op_len = 5
-        }
-        None => match bound_find_op_d0(s, " <= ") {
+    var oi = 0
+    while oi < len(ops) {
+        match bound_find_op_d0(s, ops[oi].0) {
             Some(p) => {
-                op_kind = "le"
+                op_kind = ops[oi].1
                 split_pos = p
-                op_len = 4
+                op_len = ops[oi].2
+                break
             }
-            None => match bound_find_op_d0(s, " ≥ ") {
-                Some(p) => {
-                    op_kind = "ge"
-                    split_pos = p
-                    op_len = 5
-                }
-                None => match bound_find_op_d0(s, " >= ") {
-                    Some(p) => {
-                        op_kind = "ge"
-                        split_pos = p
-                        op_len = 4
-                    }
-                    None => match bound_find_op_d0(s, " < ") {
-                        Some(p) => {
-                            op_kind = "lt"
-                            split_pos = p
-                            op_len = 3
-                        }
-                        None => match bound_find_op_d0(s, " > ") {
-                            Some(p) => {
-                                op_kind = "gt"
-                                split_pos = p
-                                op_len = 3
-                            }
-                            None => match bound_find_op_d0(s, " = ") {
-                                Some(p) => {
-                                    op_kind = "eq"
-                                    split_pos = p
-                                    op_len = 3
-                                }
-                                None => {}
-                            }
-                        }
-                    }
-                }
-            }
+            None => {}
         }
+        oi = d_inc(oi)
     }
     if split_pos < 0 { return false }
     let l = match bound_parse_lin_expr(s[0..split_pos], 0) { Some(v) => v, None => { return false } }
     let r = match bound_parse_lin_expr(s[d_add(split_pos, op_len)..s.len()], 0) { Some(v) => v, None => { return false } }
-    let eff_op = if polarity {
-        op_kind
-    } else if op_kind == "le" {
-        "gt"
-    } else if op_kind == "lt" {
-        "ge"
-    } else if op_kind == "ge" {
-        "lt"
-    } else if op_kind == "gt" {
-        "le"
-    } else {
-        ""
-    }
+    let eff_op = if polarity { op_kind }
+    else if op_kind == "le" { "gt" } else if op_kind == "lt" { "ge" }
+    else if op_kind == "ge" { "lt" } else if op_kind == "gt" { "le" } else { "" }
     if eff_op == "le" {
         match bound_lin_canonical_row(l, r, false) { Some(row) => { out.push(row); return true } None => { return false } }
     }
@@ -1279,7 +1244,25 @@ pure fn verify_single_cert_semantic_steps(
             }
             k = d_inc(k)
         }
-        // Require EVERY `(branch, neg_goal)` pair to be refuted using ONLY rows from `branch ∪ {neg_goal}`!
+        // Seed Lean `Int.natCast_nonneg` (`-1 * #len:xs <= 0`) for every `((xs).length : Int)` occurring in branches/goals
+        var bbi = 0
+        while bbi < len(branches) {
+            var len_seen List[Text] = []
+            var bri = 0
+            while bri < len(branches[bbi]) {
+                var ti = 0
+                while ti < len(branches[bbi][bri].terms) {
+                    let tn = branches[bbi][bri].terms[ti].name
+                    if tn.starts_with("#len:") && !lean_text_list_contains(len_seen, tn) {
+                        len_seen.push(tn)
+                        branches[bbi].push(BoundLinRow { terms = [BoundLinTerm { name = tn, coeff = -1 }], rhs = 0 })
+                    }
+                    ti = d_inc(ti)
+                }
+                bri = d_inc(bri)
+            }
+            bbi = d_inc(bbi)
+        }
         var bi = 0
         while bi < len(branches) {
             var ni = 0

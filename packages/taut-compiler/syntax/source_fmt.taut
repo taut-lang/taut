@@ -1,0 +1,646 @@
+// packages/taut-compiler/syntax/source_fmt.taut
+// Lossless, idempotent canonical source formatter (`SyntaxFmt.format_source`) with:
+//   - Canonical 4-space indentation, LF line endings, zero trailing whitespace
+//   - Semicolon statement auto-splitting (`a; b` & `if ok { x = 1; return x }` -> multi-line blocks)
+//   - Verbatim preservation of single-expression arms (`Some(v) => v`), array repeats (`[0; N]`),
+//     comments (`//`, `///`), strings, char/byte literals, loop labels (`'outer`), and `"""..."""`
+//   - Fail-closed round-trip parse check (`Parser.parse_source` before AND after formatting).
+
+import std.text
+
+impl SyntaxFmt {
+    pure fn sf_trim_right_ws(line Text) Text {
+        var end = line.len()
+        while end > 0 && line.byte_at(step_dec(end)).match(b' ' | b'\t' | b'\r') {
+            end = step_dec(end)
+        }
+        if end == 0 { "" } else { line[0..end] }
+    }
+
+    pure fn sf_strip_leading_ws(line Text) Text {
+        let n = line.len()
+        var start = 0
+        while start < n && line.byte_at(start).match(b' ' | b'\t') {
+            start = step_inc(start)
+        }
+        if start >= n { "" } else { line[start..n] }
+    }
+
+    pure fn sf_is_continuation_prefix(trimmed Text) Bool {
+        trimmed.starts_with("requires ")
+            || trimmed.starts_with("ensures ")
+            || trimmed.starts_with("invariant ")
+            || trimmed.starts_with("decreases ")
+            || trimmed.starts_with("where ")
+            || trimmed.starts_with("&& ")
+            || trimmed.starts_with("|| ")
+            || trimmed.starts_with("++ ")
+            || trimmed.starts_with("| ")
+            || trimmed.starts_with("== ")
+            || trimmed.starts_with("!= ")
+            || trimmed.starts_with("? ")
+    }
+
+    pure fn sf_is_opener_byte(b Int) Bool {
+        b.match(b'{' | b'(' | b'[')
+    }
+
+    pure fn sf_is_closer_byte(b Int) Bool {
+        b.match(b'}' | b')' | b']')
+    }
+
+    /// Returns index immediately after closing `'` if `s[pos]` starts a char/byte literal
+    /// (`'a'`, `'\n'`, `'\x41'`), or `-1` if `'` introduces a loop label (`'outer`).
+    pure fn sf_char_lit_end(s Text, pos Int) Int {
+        let n = s.len()
+        if pos < 0 || pos >= n || s.byte_at(pos) != b'\'' {
+            return -1
+        }
+        let p1 = step_inc(pos)
+        if p1 >= n {
+            return -1
+        }
+        let b1 = s.byte_at(p1)
+        if b1 == b'\\' {
+            let p2 = step_inc(p1)
+            if p2 >= n {
+                return -1
+            }
+            let p3 = step_inc(p2)
+            if p3 < n && s.byte_at(p3) == b'\'' {
+                return step_inc(p3)
+            }
+            if s.byte_at(p2) == b'x' {
+                let p5 = step_inc(step_inc(p3))
+                if p5 < n && s.byte_at(p5) == b'\'' {
+                    return step_inc(p5)
+                }
+            }
+            return -1
+        }
+        let p2 = step_inc(p1)
+        if b1 != b'\'' && p2 < n && s.byte_at(p2) == b'\'' {
+            return step_inc(p2)
+        }
+        -1
+    }
+
+    /// Returns true iff `trimmed` contains a triple-quoted delimiter `"""` outside strings/comments.
+    pure fn sf_line_has_triple_delim(trimmed Text) Bool {
+        let n = trimmed.len()
+        var i = 0
+        var in_str = false
+        var esc = false
+        while i < n
+            invariant i >= 0
+        {
+            let b = trimmed.byte_at(i)
+            if in_str {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'"' {
+                    in_str = false
+                }
+                i = step_inc(i)
+                continue
+            }
+            if b == b'/' && step_inc(i) < n && trimmed.byte_at(step_inc(i)) == b'/' {
+                return false
+            }
+            let i2 = step_inc(step_inc(i))
+            if i2 < n && b == b'"' && trimmed.byte_at(step_inc(i)) == b'"' && trimmed.byte_at(i2) == b'"' {
+                return true
+            }
+            if b == b'"' {
+                in_str = true
+                i = step_inc(i)
+                continue
+            }
+            if b == b'\'' {
+                let ce = SyntaxFmt.sf_char_lit_end(trimmed, i)
+                if ce > i {
+                    i = ce
+                    continue
+                }
+            }
+            i = step_inc(i)
+        }
+        false
+    }
+
+    /// Splits `trimmed` into `(code_part, trailing_line_comment)` outside strings and char literals.
+    pure fn sf_split_line_comment(trimmed Text) (Text, Text) {
+        let n = trimmed.len()
+        var i = 0
+        var in_str = false
+        var esc = false
+        while i < n
+            invariant i >= 0
+        {
+            let b = trimmed.byte_at(i)
+            if in_str {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'"' {
+                    in_str = false
+                }
+                i = step_inc(i)
+                continue
+            }
+            if b == b'/' && step_inc(i) < n && trimmed.byte_at(step_inc(i)) == b'/' {
+                let code = if i == 0 { "" } else { SyntaxFmt.sf_trim_right_ws(trimmed[0..i]) }
+                return (code, trimmed[i..n])
+            }
+            if b == b'"' {
+                in_str = true
+                i = step_inc(i)
+                continue
+            }
+            if b == b'\'' {
+                let ce = SyntaxFmt.sf_char_lit_end(trimmed, i)
+                if ce > i {
+                    i = ce
+                    continue
+                }
+            }
+            i = step_inc(i)
+        }
+        (trimmed, "")
+    }
+
+    /// Returns true iff `code` contains a statement-level `;` outside strings, char literals,
+    /// parentheses `(...)`, and brackets `[...]` (so `[0; 10]` and `[UInt8; 64]` return `false`).
+    pure fn sf_code_has_stmt_semi(code Text) Bool {
+        let n = code.len()
+        var i = 0
+        var in_str = false
+        var esc = false
+        var paren_d = 0
+        var brack_d = 0
+        while i < n
+            invariant i >= 0
+        {
+            let b = code.byte_at(i)
+            if in_str {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'"' {
+                    in_str = false
+                }
+                i = step_inc(i)
+                continue
+            }
+            if b == b'"' {
+                in_str = true
+                i = step_inc(i)
+                continue
+            }
+            if b == b'\'' {
+                let ce = SyntaxFmt.sf_char_lit_end(code, i)
+                if ce > i {
+                    i = ce
+                    continue
+                }
+            }
+            if b == b'(' {
+                paren_d = step_inc(paren_d)
+            } else if b == b')' {
+                paren_d = step_dec(paren_d)
+            } else if b == b'[' {
+                brack_d = step_inc(brack_d)
+            } else if b == b']' {
+                brack_d = step_dec(brack_d)
+            } else if b == b';' && paren_d == 0 && brack_d == 0 {
+                return true
+            }
+            i = step_inc(i)
+        }
+        false
+    }
+
+    /// Splits `code` on every `;` at top level (`paren == 0 && brack == 0 && brace == 0`).
+    pure fn sf_split_top_level_semis(code Text) List[Text] {
+        let n = code.len()
+        var out List[Text] = []
+        var seg_start = 0
+        var i = 0
+        var in_str = false
+        var esc = false
+        var paren_d = 0
+        var brack_d = 0
+        var brace_d = 0
+        while i < n
+            invariant i >= 0
+        {
+            let b = code.byte_at(i)
+            if in_str {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'"' {
+                    in_str = false
+                }
+                i = step_inc(i)
+                continue
+            }
+            if b == b'"' {
+                in_str = true
+                i = step_inc(i)
+                continue
+            }
+            if b == b'\'' {
+                let ce = SyntaxFmt.sf_char_lit_end(code, i)
+                if ce > i {
+                    i = ce
+                    continue
+                }
+            }
+            if b == b'(' {
+                paren_d = step_inc(paren_d)
+            } else if b == b')' {
+                paren_d = step_dec(paren_d)
+            } else if b == b'[' {
+                brack_d = step_inc(brack_d)
+            } else if b == b']' {
+                brack_d = step_dec(brack_d)
+            } else if b == b'{' {
+                brace_d = step_inc(brace_d)
+            } else if b == b'}' {
+                brace_d = step_dec(brace_d)
+            } else if b == b';' && paren_d == 0 && brack_d == 0 && brace_d == 0 {
+                let part = SyntaxFmt.sf_strip_leading_ws(SyntaxFmt.sf_trim_right_ws(code[seg_start..i]))
+                if !part.is_empty() {
+                    out.push(part)
+                }
+                seg_start = step_inc(i)
+            }
+            i = step_inc(i)
+        }
+        if seg_start <= n {
+            let tail = SyntaxFmt.sf_strip_leading_ws(SyntaxFmt.sf_trim_right_ws(code[seg_start..n]))
+            if !tail.is_empty() {
+                out.push(tail)
+            }
+        }
+        out
+    }
+
+    /// Finds the first `{ ... }` span at `paren == 0 && brack == 0` whose interior contains
+    /// a statement `;`. Returns `(open_pos, close_pos)` where `close_pos == -1` if unclosed.
+    pure fn sf_find_brace_with_semi(seg Text) (Int, Int) {
+        let n = seg.len()
+        var i = 0
+        var in_str = false
+        var esc = false
+        var paren_d = 0
+        var brack_d = 0
+        while i < n
+            invariant i >= 0
+        {
+            let b = seg.byte_at(i)
+            if in_str {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'"' {
+                    in_str = false
+                }
+                i = step_inc(i)
+                continue
+            }
+            if b == b'"' {
+                in_str = true
+                i = step_inc(i)
+                continue
+            }
+            if b == b'\'' {
+                let ce = SyntaxFmt.sf_char_lit_end(seg, i)
+                if ce > i {
+                    i = ce
+                    continue
+                }
+            }
+            if b == b'(' {
+                paren_d = step_inc(paren_d)
+            } else if b == b')' {
+                paren_d = step_dec(paren_d)
+            } else if b == b'[' {
+                brack_d = step_inc(brack_d)
+            } else if b == b']' {
+                brack_d = step_dec(brack_d)
+            } else if b == b'{' && paren_d == 0 && brack_d == 0 {
+                // Scan forward to matching `}` (or end of line if unclosed)
+                var j = step_inc(i)
+                var bd = 1
+                var j_str = false
+                var j_esc = false
+                var close_pos = -1
+                while j < n
+                    invariant j >= 0
+                {
+                    let jb = seg.byte_at(j)
+                    if j_str {
+                        if j_esc {
+                            j_esc = false
+                        } else if jb == b'\\' {
+                            j_esc = true
+                        } else if jb == b'"' {
+                            j_str = false
+                        }
+                        j = step_inc(j)
+                        continue
+                    }
+                    if jb == b'"' {
+                        j_str = true
+                        j = step_inc(j)
+                        continue
+                    }
+                    if jb == b'\'' {
+                        let ce2 = SyntaxFmt.sf_char_lit_end(seg, j)
+                        if ce2 > j {
+                            j = ce2
+                            continue
+                        }
+                    }
+                    if jb == b'{' {
+                        bd = step_inc(bd)
+                    } else if jb == b'}' {
+                        bd = step_dec(bd)
+                        if bd == 0 {
+                            close_pos = j
+                            break
+                        }
+                    }
+                    j = step_inc(j)
+                }
+                let inner_end = if close_pos >= 0 { close_pos } else { n }
+                let inner = seg[step_inc(i)..inner_end]
+                if SyntaxFmt.sf_code_has_stmt_semi(inner) {
+                    return (i, close_pos)
+                }
+                if close_pos >= 0 {
+                    i = step_inc(close_pos)
+                    continue
+                }
+                return (-1, -1)
+            }
+            i = step_inc(i)
+        }
+        (-1, -1)
+    }
+
+    pure fn sf_rest_attaches_tight(rest Text) Bool {
+        if rest.is_empty() {
+            return false
+        }
+        rest.byte_at(0).match(b'.' | b')' | b']' | b',' | b'?')
+    }
+
+    pure fn sf_rest_attaches_spaced(rest Text) Bool {
+        if rest.is_empty() {
+            return false
+        }
+        rest.starts_with("else ")
+            || rest.starts_with("else{")
+            || rest == "else"
+            || rest.byte_at(0).match(b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' | b'&' | b'|' | b'^')
+    }
+
+    pure fn sf_expand_seg_braces(seg Text, depth Int, inout out List[Text]) {
+        if seg.is_empty() {
+            return
+        }
+        if depth > 24 || !SyntaxFmt.sf_code_has_stmt_semi(seg) {
+            out.push(seg)
+            return
+        }
+        let (open_pos, close_pos) = SyntaxFmt.sf_find_brace_with_semi(seg)
+        if open_pos < 0 {
+            out.push(seg)
+            return
+        }
+        let prefix = SyntaxFmt.sf_trim_right_ws(seg[0..open_pos])
+        if prefix.is_empty() {
+            out.push("{")
+        } else {
+            out.push(prefix ++ " {")
+        }
+        if close_pos >= 0 {
+            let inner = SyntaxFmt.sf_strip_leading_ws(SyntaxFmt.sf_trim_right_ws(seg[step_inc(open_pos)..close_pos]))
+            SyntaxFmt.sf_expand_code_semis(inner, step_inc(depth), out)
+            let rest = SyntaxFmt.sf_strip_leading_ws(seg[step_inc(close_pos)..seg.len()])
+            if rest.is_empty() {
+                out.push("}")
+            } else if SyntaxFmt.sf_rest_attaches_tight(rest) {
+                SyntaxFmt.sf_expand_code_semis("}" ++ rest, step_inc(depth), out)
+            } else if SyntaxFmt.sf_rest_attaches_spaced(rest) {
+                SyntaxFmt.sf_expand_code_semis("} " ++ rest, step_inc(depth), out)
+            } else {
+                out.push("}")
+                SyntaxFmt.sf_expand_code_semis(rest, step_inc(depth), out)
+            }
+        } else {
+            let tail = SyntaxFmt.sf_strip_leading_ws(seg[step_inc(open_pos)..seg.len()])
+            SyntaxFmt.sf_expand_code_semis(tail, step_inc(depth), out)
+        }
+    }
+
+    pure fn sf_expand_code_semis(code Text, depth Int, inout out List[Text]) {
+        if code.is_empty() {
+            return
+        }
+        if depth > 24 || !SyntaxFmt.sf_code_has_stmt_semi(code) {
+            out.push(code)
+            return
+        }
+        let segs = SyntaxFmt.sf_split_top_level_semis(code)
+        var si = 0
+        while si < len(segs) {
+            SyntaxFmt.sf_expand_seg_braces(segs[si], step_inc(depth), out)
+            si = step_inc(si)
+        }
+    }
+
+    /// Expands one trimmed non-multiline-string source line by splitting statement-level `;`
+    /// onto separate canonical lines while preserving trailing comments verbatim.
+    pure fn sf_expand_line_semis(trimmed Text) List[Text] {
+        if trimmed.is_empty() || trimmed.starts_with("//") || SyntaxFmt.sf_line_has_triple_delim(trimmed) {
+            return [trimmed]
+        }
+        let (code, comment) = SyntaxFmt.sf_split_line_comment(trimmed)
+        if code.is_empty() || !SyntaxFmt.sf_code_has_stmt_semi(code) {
+            return [trimmed]
+        }
+        var lines List[Text] = []
+        SyntaxFmt.sf_expand_code_semis(code, 0, lines)
+        if len(lines) == 0 {
+            return if comment.is_empty() { [] } else { [comment] }
+        }
+        if !comment.is_empty() {
+            let last_i = step_dec(len(lines))
+            if last_i < len(lines) {
+                lines[last_i] = lines[last_i] ++ " " ++ comment
+            }
+        }
+        lines
+    }
+
+    /// Scans code characters of `trimmed` outside strings/comments/labels and returns
+    /// `(leading_closers, net_delta, next_in_triple_str)`.
+    pure fn sf_scan_line_delims(trimmed Text, in_triple Bool) (Int, Int, Bool) {
+        let n = trimmed.len()
+        var i = 0
+        var leading_closers = 0
+        var seen_non_closer = false
+        var delta = 0
+        var triple = in_triple
+        var in_str = false
+        var esc = false
+
+        while i < n
+            invariant i >= 0
+        {
+            let b = trimmed.byte_at(i)
+            if triple {
+                let i2 = step_inc(step_inc(i))
+                if i2 < n && b == b'"' && trimmed.byte_at(step_inc(i)) == b'"' && trimmed.byte_at(i2) == b'"' {
+                    triple = false
+                    i = step_inc(i2)
+                    continue
+                }
+                i = step_inc(i)
+                continue
+            }
+            if in_str {
+                if esc {
+                    esc = false
+                } else if b == b'\\' {
+                    esc = true
+                } else if b == b'"' {
+                    in_str = false
+                }
+                i = step_inc(i)
+                continue
+            }
+            if b == b'/' && step_inc(i) < n && trimmed.byte_at(step_inc(i)) == b'/' {
+                break
+            }
+            let i2 = step_inc(step_inc(i))
+            if i2 < n && b == b'"' && trimmed.byte_at(step_inc(i)) == b'"' && trimmed.byte_at(i2) == b'"' {
+                seen_non_closer = true
+                triple = true
+                i = step_inc(i2)
+                continue
+            }
+            if b == b'"' {
+                seen_non_closer = true
+                in_str = true
+                i = step_inc(i)
+                continue
+            }
+            if b == b'\'' {
+                let ce = SyntaxFmt.sf_char_lit_end(trimmed, i)
+                if ce > i {
+                    seen_non_closer = true
+                    i = ce
+                    continue
+                }
+                seen_non_closer = true
+                i = step_inc(i)
+                continue
+            }
+            if SyntaxFmt.sf_is_closer_byte(b) {
+                if !seen_non_closer {
+                    leading_closers = step_inc(leading_closers)
+                }
+                delta = delta - 1
+            } else if SyntaxFmt.sf_is_opener_byte(b) {
+                seen_non_closer = true
+                delta = delta + 1
+            } else if !b.match(b' ' | b'\t' | b',' | b';') {
+                seen_non_closer = true
+            }
+            i = step_inc(i)
+        }
+        (leading_closers, delta, triple)
+    }
+
+    /// Formats a `.taut` source string losslessly and idempotently with canonical 4-space
+    /// indentation, same-line semicolon statement splitting, LF line endings, zero trailing
+    /// whitespace, comment/multiline-string preservation, and fail-closed round-trip parse validation.
+    pub pure fn format_source(src Text) Result[Text, Text] {
+        match Parser.parse_source(src) {
+            Ok(_) => {}
+            Err(se) => { return Err("parse error: " ++ se.message) }
+        }
+        if src.trim().is_empty() {
+            return Ok("")
+        }
+        let raw_lines = src.lines()
+        let out = text.TextBuilder.new()
+        var depth = 0
+        var in_triple = false
+        var prev_blank = true
+        var emitted_any = false
+        var i = 0
+        while i < len(raw_lines) {
+            let raw = raw_lines[i]
+            if in_triple {
+                let no_cr = if raw.ends_with("\r") { raw[0..step_dec(raw.len())] } else { raw }
+                out.push_line(no_cr)
+                let (_, delta, next_triple) = SyntaxFmt.sf_scan_line_delims(no_cr, true)
+                in_triple = next_triple
+                depth = depth + delta
+                if depth < 0 { depth = 0 }
+                prev_blank = false
+                emitted_any = true
+                i = step_inc(i)
+                continue
+            }
+            let rtrimmed = SyntaxFmt.sf_trim_right_ws(raw)
+            let trimmed = SyntaxFmt.sf_strip_leading_ws(rtrimmed)
+            if trimmed.is_empty() {
+                if emitted_any && !prev_blank {
+                    out.push_line("")
+                    prev_blank = true
+                }
+                i = step_inc(i)
+                continue
+            }
+            let expanded = SyntaxFmt.sf_expand_line_semis(trimmed)
+            var ei = 0
+            while ei < len(expanded) {
+                let eline = expanded[ei]
+                let (lead_close, delta, next_triple) = SyntaxFmt.sf_scan_line_delims(eline, false)
+                var line_depth = depth - lead_close
+                if line_depth < 0 { line_depth = 0 }
+                let extra = if SyntaxFmt.sf_is_continuation_prefix(eline) { 1 } else { 0 }
+                SyntaxFmt.push_indent(out, line_depth + extra)
+                out.push_line(eline)
+                depth = depth + delta
+                if depth < 0 { depth = 0 }
+                in_triple = next_triple
+                prev_blank = false
+                emitted_any = true
+                ei = step_inc(ei)
+            }
+            i = step_inc(i)
+        }
+        var formatted = out.finish()
+        while formatted.ends_with("\n\n") {
+            formatted = formatted[0..step_dec(formatted.len())]
+        }
+        match Parser.parse_source(formatted) {
+            Ok(_) => Ok(formatted)
+            Err(se) => Err("formatter internal parse error: " ++ se.message)
+        }
+    }
+}

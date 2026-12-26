@@ -545,6 +545,11 @@ impl L0Verifier {
                 || rhs_non_refl
                 || (!b_is_int && list_has_text(self.active_tparam_names, bound_ty_name))
             env.record_var_type_tags(st.name, b_is_int, b_is_i64, b_is_int_arr, b_is_non_int)
+            env.record_custom_len_tags(
+                st.name,
+                type_has_custom_len(bound_ty_name, types),
+                bound_ty_name == "List" && type_has_custom_len(b_el, types)
+            )
             if b_is_int && st.expr.is_some() {
                 match extract_field_path_key(arena, st.expr) {
                     Some(fp) => {

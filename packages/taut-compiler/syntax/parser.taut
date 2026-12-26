@@ -799,7 +799,8 @@ impl Parser {
         self.parse_attrs_with_doc(ignored)
     }
 
-    /// Rejects retired attributes (`@distinct` -> `E0452`, batch-A `@ghost`/`@bitfield`/`@bits` -> `E0018`).
+    /// Rejects retired attributes (`@distinct` -> `E0452`, batch-A `@ghost`/`@bitfield`/`@bits` -> `E0018`)
+    /// and misplaced item-attached `@file(...)` directives (`D-88`).
     pub pure fn check_retired_attrs(self, attrs List[AttrNode]) Result[Bool, SyntaxError]
         ensures match result { Ok(_) => true, Err(_) => len(attrs) > 0 }
     {
@@ -809,6 +810,9 @@ impl Parser {
         var i = 0
         while i < len(attrs) {
             let p = attrs[i].path
+            if p == "file" {
+                return Err(SyntaxError.new("E0018", "`@file(...)` must appear at the top of the file before `import` and all declarations, and cannot be attached to an item", attrs[i].span))
+            }
             if p == "distinct" {
                 return Err(SyntaxError.new("E0452", "`@distinct` has been retired (D-54): `type Name = Base` is nominal distinct by default; remove `@distinct` or use `alias Name = Base` for a transparent alias", attrs[i].span))
             }
@@ -818,5 +822,165 @@ impl Parser {
             i = step_inc(i)
         }
         Ok(true)
+    }
+
+    /// Parses one attribute spec inside `@file(...)`, accepting identifiers or keywords
+    /// as path segments (`mem.no_heap`, `mem.max_stack(4096)`, `deny(wildcard_match)`, `unsafe`)
+    /// so forbidden specs parse cleanly for semantic fail-closed diagnostics while rejecting literals.
+    pub pure fn parse_file_attr_arg(inout self) Result[ExprId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
+        let first = match self.expect_word_segment() {
+            Ok(t) => t
+            Err(_) => {
+                let tk = self.peek()
+                return Err(SyntaxError.new("E0018", "expected attribute name inside `@file(...)`, found `" ++ tk.text ++ "`", tk.span))
+            }
+        }
+        let fnid = self.arena.alloc_node_id()
+        var cur = self.arena.alloc_expr(ExprNode.make(fnid, ExprKind.ExIdent, first.text, first.span))
+        var cur_sp = first.span
+        var has_dot = false
+        var last_seg = first.text
+        var base_before_last = cur
+        while self.at(TokKind.Dot)
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
+            discard self.bump()
+            let seg = self.expect_word_segment()?
+            has_dot = true
+            base_before_last = cur
+            last_seg = seg.text
+            cur_sp = cur_sp.merge(seg.span)
+            let nid = self.arena.alloc_node_id()
+            var fld = ExprNode.make(nid, ExprKind.ExField, seg.text, cur_sp)
+            fld.lhs = base_before_last
+            cur = self.arena.alloc_expr(fld)
+        }
+        if self.eat(TokKind.LParen) {
+            self.paren_depth = step_inc(self.paren_depth)
+            self.skip_newlines()
+            var call_args List[ExprId] = []
+            var call_names List[Text] = []
+            while !self.at(TokKind.RParen) && !self.at_eof()
+                invariant len(self.tokens) == old(len(self.tokens))
+            {
+                var aname = ""
+                let ctok = self.peek()
+                let ntok = self.peek_ahead_non_nl(1)
+                if (ctok.is_kind(TokKind.Ident) || ctok.kind.tag() <= 34) && ntok.is_kind(TokKind.Eq) {
+                    aname = ctok.text
+                    discard self.bump()
+                    self.skip_newlines()
+                    discard self.bump()
+                    self.skip_newlines()
+                }
+                match self.parse_expr() {
+                    Ok(eid) => {
+                        call_args.push(eid)
+                        call_names.push(aname)
+                    }
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                self.skip_newlines()
+                if !self.eat(TokKind.Comma) {
+                    break
+                }
+                self.skip_newlines()
+            }
+            let close = match self.expect(TokKind.RParen, "`)`") {
+                Ok(t) => t
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.paren_depth = step_dec(self.paren_depth)
+            cur_sp = cur_sp.merge(close.span)
+            let cnid = self.arena.alloc_node_id()
+            if has_dot {
+                var mc = ExprNode.make(cnid, ExprKind.ExMethodCall, last_seg, cur_sp)
+                mc.lhs = base_before_last
+                mc.args = call_args
+                mc.arg_names = call_names
+                cur = self.arena.alloc_expr(mc)
+            } else {
+                var cl = ExprNode.make(cnid, ExprKind.ExCall, first.text, cur_sp)
+                cl.lhs = cur
+                cl.args = call_args
+                cl.arg_names = call_names
+                cur = self.arena.alloc_expr(cl)
+            }
+        }
+        Ok(cur)
+    }
+
+    /// Parses one top-of-file `@file(...)` directive (`D-88`), requiring at least one spec and
+    /// a statement boundary (newline / `;` / EOF) after `)` so `@file(...)` can never attach inline.
+    pub pure fn parse_file_attr_directive(inout self) Result[DeclId, SyntaxError]
+        ensures len(self.tokens) == old(len(self.tokens))
+    {
+        let doc = self.take_leading_doc()
+        let at_tok = self.expect(TokKind.At, "`@`")?
+        let kw_tok = self.expect_ident()?
+        if kw_tok.text != "file" {
+            return Err(SyntaxError.new("E0018", "expected `@file(...)`, found `@" ++ kw_tok.text ++ "`", kw_tok.span))
+        }
+        if !self.eat(TokKind.LParen) {
+            return Err(SyntaxError.new("E0018", "`@file` requires a parenthesized list of file attributes, e.g. `@file(mem.no_heap)`", kw_tok.span))
+        }
+        self.paren_depth = step_inc(self.paren_depth)
+        self.skip_newlines()
+        var args List[ExprId] = []
+        var arg_names List[Text] = []
+        while !self.at(TokKind.RParen) && !self.at_eof()
+            invariant len(self.tokens) == old(len(self.tokens))
+        {
+            match self.parse_file_attr_arg() {
+                Ok(eid) => {
+                    args.push(eid)
+                    arg_names.push("")
+                }
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.skip_newlines()
+            if !self.eat(TokKind.Comma) {
+                break
+            }
+            self.skip_newlines()
+        }
+        let close = match self.expect(TokKind.RParen, "`)`") {
+            Ok(t) => t
+            Err(e) => {
+                self.paren_depth = step_dec(self.paren_depth)
+                return Err(e)
+            }
+        }
+        self.paren_depth = step_dec(self.paren_depth)
+        let full_sp = at_tok.span.merge(close.span)
+        if len(args) == 0 {
+            return Err(SyntaxError.new("E0018", "`@file(...)` requires at least one file-level attribute", full_sp))
+        }
+        if !self.at(TokKind.Newline) && !self.at(TokKind.Semi) && !self.at(TokKind.DocComment) && !self.at_eof() {
+            return Err(SyntaxError.new("E0018", "`@file(...)` is a file-level directive and cannot be attached inline to an item; place it on its own line at the top of the file", full_sp))
+        }
+        let aid = self.arena.alloc_node_id()
+        let attr = AttrNode {
+            id = aid
+            path = "file"
+            args = args
+            arg_names = arg_names
+            span = full_sp
+        }
+        let dnid = self.arena.alloc_node_id()
+        var dn = DeclNode.make(dnid, DeclKind.DkAttr, VisKind.VisPrivate, [attr], "@file", full_sp)
+        dn.doc = doc
+        Ok(self.arena.alloc_decl(dn))
     }
 }

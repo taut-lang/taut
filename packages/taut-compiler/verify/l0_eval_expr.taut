@@ -375,7 +375,7 @@ impl L0Verifier {
                                     match eval_const_int_in_env(arena, rn.rhs, env, 0) {
                                         Some(k) => {
                                             if k >= 1 {
-                                                match extract_len_target_name(arena, rn.lhs) {
+                                                match extract_len_target_name_in_env(arena, rn.lhs, env) {
                                                     Some(aname) => {
                                                         if aname == arr_name {
                                                             sym_lt_ok = true
@@ -601,7 +601,8 @@ impl L0Verifier {
                 let has_user_method = !owner_tn.is_empty()
                     && (self.find_frame_summary(owner_tn ++ "." ++ en.text).is_some()
                     || types.find_method(owner_tn, en.text).is_some())
-                if en.text == "len" && len(en.args) == 0 && !has_user_method {
+                if en.text == "len" && len(en.args) == 0 && !has_user_method
+                    && env_allows_builtin_len(arena, en.lhs, env) {
                     match expr_arr_key_in_env(arena, en.lhs, env) {
                         Some(key) => { return env.get_len(key) }
                         None => {}
@@ -1298,14 +1299,25 @@ impl L0Verifier {
                     }
                     None => {}
                 }
+                let f_clen = type_has_custom_len(self.infer_l0_ty_name(arena, feid, types, 0), types)
+                if f_clen {
+                    lit_env.record_custom_len_tags(fnm, true, false)
+                    lit_env.record_custom_len_tags(sfn, true, false)
+                }
                 match expr_arr_key_in_env(arena, feid, env) {
                     Some(ak) => {
                         let lv = env.get_len(ak)
                         lit_env.set_len(fnm, lv)
                         lit_env.set_len(sfn, lv)
-                        let ak_len_lin = LinExpr.var_term("$arg:#len:" ++ ak)
-                        lit_env.set_sym_lin("#len:" ++ fnm, ak_len_lin)
-                        lit_env.set_sym_lin("#len:" ++ sfn, ak_len_lin)
+                        if !f_clen {
+                            let arg_len_sym = "$arg:#len:" ++ ak
+                            lit_env.set(arg_len_sym, lv)
+                            lit_env.set_sym_len_lin(fnm, LinExpr.var_term(arg_len_sym))
+                            lit_env.set_sym_len_lin(sfn, LinExpr.var_term(arg_len_sym))
+                            let ak_len_lin = LinExpr.var_term(arg_len_sym)
+                            lit_env.set_sym_lin("#len:" ++ fnm, ak_len_lin)
+                            lit_env.set_sym_lin("#len:" ++ sfn, ak_len_lin)
+                        }
                         var ni = 0
                         while ni < len(env.ne_consts) {
                             if env.ne_consts[ni].name == ak {

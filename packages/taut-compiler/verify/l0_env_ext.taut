@@ -86,6 +86,8 @@ pub record L0EnvExt {
     pub i64_vars           List[Text]
     pub int_elem_arrs      List[Text]
     pub non_int_vars       List[Text]
+    pub custom_len_vars      List[Text]
+    pub custom_len_elem_vars List[Text]
     pub pure_bool_seeded   Bool
     pub pure_bool_decls    List[Int]
     pub non_inout_fns      List[Text]
@@ -197,6 +199,8 @@ impl L0EnvExt {
             i64_vars = []
             int_elem_arrs = []
             non_int_vars = []
+            custom_len_vars = []
+            custom_len_elem_vars = []
             pure_bool_seeded = false
             pure_bool_decls = []
             non_inout_fns = []
@@ -413,6 +417,8 @@ impl L0EnvExt {
         let j_i64s = join_text_list_fast(self.i64_vars, other.i64_vars)
         let j_iarrs = join_text_list_fast(self.int_elem_arrs, other.int_elem_arrs)
         let j_nonints = merge_text_list_fast(self.non_int_vars, other.non_int_vars)
+        let j_clen = merge_text_list_fast(self.custom_len_vars, other.custom_len_vars)
+        let j_clen_el = merge_text_list_fast(self.custom_len_elem_vars, other.custom_len_elem_vars)
         let joined_views = self.views.join(other.views, mutated)
         let joined_snaps = self.span_snaps.join(other.span_snaps, mutated)
         let joined_floats = self.floats.join(other.floats, mutated)
@@ -425,6 +431,8 @@ impl L0EnvExt {
             out.i64_vars = j_i64s
             out.int_elem_arrs = j_iarrs
             out.non_int_vars = j_nonints
+            out.custom_len_vars = j_clen
+            out.custom_len_elem_vars = j_clen_el
             out.pure_bool_seeded = pb_seeded
             out.pure_bool_decls = pb_decls
             out.non_inout_fns = ni_fns
@@ -667,6 +675,8 @@ impl L0EnvExt {
             i64_vars = j_i64s
             int_elem_arrs = j_iarrs
             non_int_vars = j_nonints
+            custom_len_vars = j_clen
+            custom_len_elem_vars = j_clen_el
             pure_bool_seeded = pb_seeded
             pure_bool_decls = pb_decls
             non_inout_fns = ni_fns
@@ -787,7 +797,7 @@ impl L0Env {
         while i < len(self.ext.lin_le_facts) {
             match diff.sub(self.ext.lin_le_facts[i].lin) {
                 Some(rem) => {
-                    if rem.is_const() && rem.const_val <= 0 {
+                    if (rem.is_const() && rem.const_val <= 0) || rem.proves_scaled_rel_le_in_env(self) {
                         return true
                     }
                 }
@@ -1109,6 +1119,32 @@ impl L0Env {
         }
     }
 
+    pure fn record_custom_len_tags(inout self, name Text, has_custom_len Bool, elem_has_custom_len Bool) {
+        if name.is_empty() { return }
+        if list_has_text(self.ext.custom_len_vars, name) && !has_custom_len {
+            var k List[Text] = []
+            var i = 0
+            while i < len(self.ext.custom_len_vars) {
+                if self.ext.custom_len_vars[i] != name { k.push(self.ext.custom_len_vars[i]) }
+                i = v_inc(i)
+            }
+            self.ext.custom_len_vars = k
+        } else if has_custom_len && !list_has_text(self.ext.custom_len_vars, name) {
+            self.ext.custom_len_vars.push(name)
+        }
+        if list_has_text(self.ext.custom_len_elem_vars, name) && !elem_has_custom_len {
+            var k2 List[Text] = []
+            var i2 = 0
+            while i2 < len(self.ext.custom_len_elem_vars) {
+                if self.ext.custom_len_elem_vars[i2] != name { k2.push(self.ext.custom_len_elem_vars[i2]) }
+                i2 = v_inc(i2)
+            }
+            self.ext.custom_len_elem_vars = k2
+        } else if elem_has_custom_len && !list_has_text(self.ext.custom_len_elem_vars, name) {
+            self.ext.custom_len_elem_vars.push(name)
+        }
+    }
+
     pure fn clear_var_type_tags(inout self, name Text) {
         if list_has_text(self.ext.int_scalar_vars, name) {
             var k List[Text] = []
@@ -1211,7 +1247,7 @@ pure fn expr_is_proven_i64_in_env(
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
                 || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
             syntax.ExprKind.ExMethodCall => {
-                (en.text == "len" && len(en.args) == 0)
+                (en.text == "len" && len(en.args) == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && len(en.args) == 1)
                     || (en.text == "raw" && len(en.args) == 0
                     && env.allows_raw_identity(arena, en.lhs)
@@ -1298,7 +1334,7 @@ pure fn expr_is_proven_int_in_env(
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
                 || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
             syntax.ExprKind.ExMethodCall => {
-                (en.text == "len" && len(en.args) == 0)
+                (en.text == "len" && len(en.args) == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && len(en.args) == 1)
                     || (en.text == "tag" && len(en.args) == 0
                     && (resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()

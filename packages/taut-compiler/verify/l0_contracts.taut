@@ -683,6 +683,9 @@ impl L0Verifier {
             if self.active_ret_ty_name.match("Float" | "Float32" | "Float64") {
                 ens_eval_env.record_var_type_tags("result", false, false, false, true)
             }
+            if type_has_custom_len(self.active_ret_ty_name, types) {
+                ens_eval_env.record_custom_len_tags("result", true, false)
+            }
         }
 
         // 1. Pure structural AST equivalence
@@ -865,18 +868,27 @@ impl L0Verifier {
         let ret_lin_opt = if lin_int_ok && allow_result && ret_eid.is_some() {
             match expr_to_lin(arena, ret_eid, env, None, false, 0) {
                 Some(rl) => Some(rl)
-                None => env.get_sym_lin("$result")
+                None => match expr_to_lin_ret_with_len(arena, ret_eid, env, 0) {
+                    Some(rl2) => Some(rl2)
+                    None => env.get_sym_lin("$result")
+                }
             }
         } else {
             None
         }
         let l_lin_opt = if lin_int_ok {
-            expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0)
+            match expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0) {
+                Some(v) => Some(v)
+                None => if !allow_result { expr_to_lin_with_len(arena, en.lhs, lin_env, 0) } else { None }
+            }
         } else {
             None
         }
         let r_lin_opt = if lin_int_ok {
-            expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0)
+            match expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0) {
+                Some(v) => Some(v)
+                None => if !allow_result { expr_to_lin_with_len(arena, en.rhs, lin_env, 0) } else { None }
+            }
         } else {
             None
         }
@@ -925,6 +937,13 @@ impl L0Verifier {
                                 cli = v_inc(cli)
                             }
                             env_with_res.set("$result", ret_iv)
+                        } else {
+                            var cli2 = 0
+                            while cli2 < len(lin_env.len_map) {
+                                let cl2 = lin_env.len_map[cli2]
+                                env_with_res.set("#len:" ++ cl2.name, lin_env.get_len(cl2.name))
+                                cli2 = v_inc(cli2)
+                            }
                         }
                         match diff.as_diff_pair() {
                             Some(dp) => {
@@ -1081,7 +1100,7 @@ impl L0Verifier {
 
         // 4. Symbolic length comparison (`idx < len(arr)` / `idx <= len(arr)` / `result < len(arr)`)
         match extract_ident_or_raw_in_env(arena, en.lhs, env) {
-            Some(lname) => match extract_len_target_name(arena, en.rhs) {
+            Some(lname) => match extract_len_target_name_in_env(arena, en.rhs, env) {
                 Some(aname) => {
                     let aroot = key_root_ident(aname)
                     let lroot = key_root_ident(lname)

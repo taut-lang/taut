@@ -766,6 +766,11 @@ impl L0Verifier {
                 || raw_ty_name.match("Finite" | "UnitInterval")
                 || (!p_is_int && list_has_text(self.active_tparam_names, raw_ty_name) && !list_has_text(int_params, p.name))
             env.record_var_type_tags(p.name, p_is_int, p_is_i64, p_is_int_arr, p_is_non_int)
+            env.record_custom_len_tags(
+                p.name,
+                type_has_custom_len(effective_tn, types),
+                p_is_list && type_has_custom_len(p_resolved_elem, types)
+            )
             self.seed_param_inline_where(arena, p, all_params, env)
             if p.where_expr.is_some() { self.active_param_wheres.push((p.name, p.where_expr)) }
             self.seed_param_ag_where(arena, p.name, p.ty, types, env)
@@ -822,7 +827,8 @@ impl L0Verifier {
                     None => {}
                 }
             }
-            if p_is_list || pty.kind.match(TyKind.TyBytes | TyKind.TyText) || raw_ty_name == "Map" {
+            if p_is_list || pty.kind.match(TyKind.TyBytes | TyKind.TyText)
+                || raw_ty_name.match("Map" | "Set" | "Span" | "MutSpan") {
                 // Physical address-space machine axiom (`0 <= len(xs) <= MAX_ALLOC_LEN = 2^48`,
                 // tightened to `2^28 - 1` on 32-bit targets for 8-byte element lists).
                 let is_8b_32 = self.ptr_width_bits == 32 && p_is_list

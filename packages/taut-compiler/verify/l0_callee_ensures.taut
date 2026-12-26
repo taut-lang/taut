@@ -1070,8 +1070,8 @@ impl L0Verifier {
         types TypeTable
     ) Option[AtomicCheckRes] {
         // 1. Direct `len(a) op len(b)` via 3-hop flow-sensitive `#len:` relational closure
-        match extract_len_target_name(arena, en.lhs) {
-            Some(a1) => match extract_len_target_name(arena, en.rhs) {
+        match extract_len_target_name_in_env(arena, en.lhs, ens_eval_env) {
+            Some(a1) => match extract_len_target_name_in_env(arena, en.rhs, ens_eval_env) {
                 Some(a2) => {
                     let s1 = "#len:" ++ a1
                     let s2 = "#len:" ++ a2
@@ -1279,7 +1279,7 @@ impl L0Verifier {
         if !ctr_eiv.is_point() || ctr_eiv.lo != 0 { return exit_eqs }
         var lim_is_len = false
         var lim_key = ""
-        match extract_len_target_name(arena, ce.rhs) {
+        match extract_len_target_name_in_env(arena, ce.rhs, entry_env) {
             Some(sa) => {
                 lim_is_len = true
                 lim_key = sa

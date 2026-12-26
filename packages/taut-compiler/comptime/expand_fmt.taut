@@ -18,21 +18,10 @@ pub record ExpandFormatOptions {
 
 impl ExpandFormatOptions {
     pub pure fn default() ExpandFormatOptions {
-        ExpandFormatOptions {
-            include_origin_comments = true
-            show_erased_comptime = false
-            show_spans = false
-            indent_width = 4
-        }
+        ExpandFormatOptions { include_origin_comments = true, show_erased_comptime = false, show_spans = false, indent_width = 4 }
     }
-
     pub pure fn clean() ExpandFormatOptions {
-        ExpandFormatOptions {
-            include_origin_comments = false
-            show_erased_comptime = false
-            show_spans = false
-            indent_width = 4
-        }
+        ExpandFormatOptions { include_origin_comments = false, show_erased_comptime = false, show_spans = false, indent_width = 4 }
     }
 }
 
@@ -952,6 +941,7 @@ impl ExpandFmt {
         }
         ExpandFmt.push_doc(d.doc, b, indent)
         ExpandFmt.fmt_attrs(arena, d.attrs, b, indent, ct_step_inc(depth))
+        if d.is_file_attr() { return }
         ExpandFmt.push_indent(b, indent)
         b.push(ExpandFmt.vis_str(d.vis))
         match d.kind {

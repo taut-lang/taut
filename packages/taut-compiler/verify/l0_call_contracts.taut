@@ -175,7 +175,7 @@ pure fn resolve_subst_len_target(
         return None
     }
     if len(snames) == 0 {
-        return extract_len_target_name(arena, eid)
+        return extract_len_target_name_in_env(arena, eid, env)
     }
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
@@ -185,7 +185,7 @@ pure fn resolve_subst_len_target(
         var i = 0
         while i < len(snames) && i < len(sexprs) {
             if snames[i] == en.text {
-                return extract_len_target_name(arena, sexprs[i])
+                return extract_len_target_name_in_env(arena, sexprs[i], env)
             }
             i = v_inc(i)
         }
@@ -201,7 +201,8 @@ pure fn resolve_subst_len_target(
             None => {}
         }
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0
+        && env_allows_builtin_len(arena, en.lhs, env) {
         return resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, 0)
     }
     None
@@ -271,7 +272,7 @@ pure fn eval_subst_lin(
         return None
     }
     if len(snames) == 0 {
-        return expr_to_lin(arena, eid, env, None, false, 0)
+        return expr_to_lin_with_len(arena, eid, env, 0)
     }
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
@@ -445,7 +446,7 @@ pure fn expr_is_pure_subst_arg(
                     return resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
                         || expr_is_proven_int_in_env(arena, en.lhs, env, 0)
                 }
-                if en.text == "len" {
+                if en.text == "len" && env_allows_builtin_len(arena, en.lhs, env) {
                     return call_is_known_non_inout(
                         "len",
                         env.ext.non_inout_fns,
@@ -552,18 +553,13 @@ pure fn eval_subst_interval_pure(
                 }
                 return Interval.top()
             }
-            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0
+                && subst_allows_builtin_len(arena, en.lhs, snames, sexprs, is_callee_expr, env) {
                 return Interval.alloc_len()
             }
-            if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
-                match arena_get_expr(arena, en.lhs) {
-                    Some(cn) => {
-                        if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" {
-                            return Interval.alloc_len()
-                        }
-                    }
-                    None => {}
-                }
+            if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+                && expr_is_ident_named(arena, en.lhs, "len") {
+                return Interval.alloc_len()
             }
             if en.kind.tag() == syntax.ExprKind.ExField.tag() {
                 match resolve_subst_arr_key(arena, eid, snames, sexprs, env, v_inc(depth)) {

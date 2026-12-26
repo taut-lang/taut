@@ -6948,3 +6948,425 @@ pure fn bad_match_alias(inout b BoxM) Result[Int, Text]
     let r_min = PureVerifier.check_source(match_inout_neg, false)
     testing.assert_true(!r_min.ok, "A-08 NEG3: aliased inout arg in compositional Result match ensures MUST fail closed")
 }
+
+@test
+fn test_d88_file_attrs_and_impl_propagation_pos_and_neg() {
+    // 1. Positive: `@file(mem.no_heap, mem.no_cow, verify.checkfree)` + `mem.max_stack(4096)`
+    //    applies cleanly to pure stack fns & `impl` methods, isolates `ghost`/`proof`, and publishes `is_no_heap` summary!
+    let pos_src = """
+@file(mem.no_heap, mem.no_cow, verify.checkfree)
+@file(mem.max_stack(4096))
+
+pub record Counter {
+    pub val Int
+}
+
+impl Counter {
+    @mem.max_stack(1024)
+    pub pure fn inc(inout self)
+        requires self.val >= 0 && self.val < 100
+    {
+        self.val = self.val + 1
+    }
+}
+
+pub pure fn safe_inc(x Int) Int
+    requires x >= 0 && x < 100
+    ensures result == x + 1
+{
+    x + 1
+}
+
+pub ghost fn ghost_ok(xs List[Int]) Int {
+    xs.len()
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok && r_pos.all_clauses_proved(), "D-88 POS1: clean @file(mem.no_heap, mem.no_cow, verify.checkfree) must pass")
+    let eff_ok = match r_pos.hir.find_effect("safe_inc") {
+        Some(ef) => ef.is_no_heap && !ef.total_effects.heap_alloc
+        None => false
+    }
+    testing.assert_true(eff_ok, "D-88 POS1b: caller effect summary sees is_no_heap on safe_inc")
+
+    // 2. Positive: `@file(deny(wildcard_match))` on exhaustive enum match + `@file(allow(legacy_wrapping_block))` suppresses W0460
+    let pos_deny = """
+@file(deny(wildcard_match))
+@file(allow(legacy_wrapping_block))
+
+pub enum Color { Red, Green, Blue }
+
+pub pure fn color_code(c Color) Int {
+    let base = match c {
+        Color.Red => 1
+        Color.Green => 2
+        Color.Blue => 3
+    }
+    wrapping { base + 1 }
+}
+"""
+    let r_pd = PureVerifier.check_source(pos_deny, false)
+    testing.assert_true(r_pd.ok, "D-88 POS2: exhaustive match with @file(deny(wildcard_match)) must pass")
+    let parsed_pd = match syntax.Parser.parse_source(pos_deny) { Ok(p) => p, Err(_) => { testing.assert_true(false, "parse"); return } }
+    let (norm_pd, nd_pd) = FileAttrNormalizer.normalize_parsed(parsed_pd)
+    testing.assert_true(len(nd_pd) == 0, "D-88 POS2a: normalize_parsed produces 0 diags")
+    let w_pd = collect_legacy_wrapping_warnings(norm_pd.arena, norm_pd.program)
+    testing.assert_true(len(w_pd) == 0, "D-88 POS2b: @file(allow(legacy_wrapping_block)) suppresses W0460 warnings")
+
+    // 3. Positive: `impl`-level `@mem.no_heap` and `@mem.no_cow` propagate cleanly to methods
+    let pos_impl = """
+pub record Acc { pub n Int }
+@mem.no_heap
+@mem.no_cow
+impl Acc {
+    pub pure fn add(inout self, d Int)
+        requires self.n >= 0 && self.n < 100 && d >= 0 && d < 100
+    {
+        self.n = self.n + d
+    }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(pos_impl, false).ok, "D-88 POS3: clean impl-level @mem.no_heap/@mem.no_cow must pass")
+
+    // 4. NEG-1: `@file(mem.no_heap)` on heap-allocating fn (`List.push` / string concat) MUST fail closed E0701!
+    let neg_heap_fn = """
+@file(mem.no_heap)
+pub fn bad_push() List[Int] {
+    var xs List[Int] = []
+    xs.push(1)
+    xs
+}
+"""
+    let r_nh1 = PureVerifier.check_source(neg_heap_fn, false)
+    testing.assert_true(!r_nh1.ok && r_nh1.has_code(DiagCode.E0701), "D-88 NEG1a: @file(mem.no_heap) MUST reject List.push with E0701")
+
+    let neg_heap_cat = """
+@file(mem.no_heap)
+pub pure fn bad_concat(a Text, b Text) Text {
+    a ++ b
+}
+"""
+    let r_nh2 = PureVerifier.check_source(neg_heap_cat, false)
+    testing.assert_true(!r_nh2.ok && r_nh2.has_code(DiagCode.E0701), "D-88 NEG1b: @file(mem.no_heap) MUST reject Text concat with E0701")
+
+    // 5. NEG-2: `@file(mem.no_heap)` applies to `impl` methods AND `@test` functions (zero exemption!)
+    let neg_heap_impl = """
+@file(mem.no_heap)
+pub record Bag { pub n Int }
+impl Bag {
+    pub fn alloc_it(self) List[Int] {
+        var xs List[Int] = []
+        xs.push(self.n)
+        xs
+    }
+}
+"""
+    let r_nhi = PureVerifier.check_source(neg_heap_impl, false)
+    testing.assert_true(!r_nhi.ok && r_nhi.has_code(DiagCode.E0701), "D-88 NEG2a: @file(mem.no_heap) MUST reject heap-allocating impl method")
+
+    let neg_heap_test = """
+@file(mem.no_heap)
+@test
+fn test_alloc_not_exempt() {
+    var xs List[Int] = []
+    xs.push(1)
+    assert xs.len() == 1
+}
+"""
+    let r_nht = PureVerifier.check_source(neg_heap_test, false)
+    testing.assert_true(!r_nht.ok && r_nht.has_code(DiagCode.E0701), "D-88 NEG2b: @test inside @file(mem.no_heap) MUST NOT be exempted")
+
+    // 6. NEG-3: `@file(mem.no_cow)` on shared-alias CoW mutation (fn AND impl method) MUST fail E0860!
+    let neg_cow = """
+@file(mem.no_cow)
+pub fn bad_cow() Int {
+    var a List[Int] = [1, 2]
+    let b = a
+    a[0] = 99
+    b[0]
+}
+"""
+    let r_nc = PureVerifier.check_source(neg_cow, false)
+    testing.assert_true(!r_nc.ok && r_nc.has_code(DiagCode.E0860), "D-88 NEG3a: @file(mem.no_cow) MUST reject aliased CoW mutation with E0860")
+
+    let neg_impl_cow = """
+pub record Holder { pub id Int }
+@mem.no_cow
+impl Holder {
+    pub fn bad_m(self) Int {
+        var a List[Int] = [1, 2]
+        let b = a
+        a[0] = 7
+        b[0]
+    }
+}
+"""
+    let r_nic = PureVerifier.check_source(neg_impl_cow, false)
+    testing.assert_true(!r_nic.ok && r_nic.has_code(DiagCode.E0860), "D-88 NEG3b: impl-level @mem.no_cow MUST reject aliased CoW mutation with E0860")
+
+    // 7. NEG-4: `@file(verify.checkfree)` on unproved overflow MUST fail E0622!
+    let neg_cf = """
+@file(verify.checkfree)
+pub pure fn bad_add(a Int, b Int) Int {
+    a + b
+}
+"""
+    let r_ncf = PureVerifier.check_source(neg_cf, false)
+    testing.assert_true(!r_ncf.ok && r_ncf.has_code(DiagCode.E0622), "D-88 NEG4: @file(verify.checkfree) MUST reject unproved overflow with E0622")
+
+    // 8. NEG-5: Monotonicity (`M > N` max_stack loosening & inner `@allow(heap_alloc)` opt-out) MUST fail E0701!
+    let neg_stack_loosen = """
+@file(mem.max_stack(4096))
+@mem.max_stack(8192)
+pub pure fn looser(x Int) Int { x }
+"""
+    let r_nsl = PureVerifier.check_source(neg_stack_loosen, false)
+    testing.assert_true(!r_nsl.ok && r_nsl.has_code(DiagCode.E0701), "D-88 NEG5a: inner @mem.max_stack(8192) > file 4096 MUST fail closed E0701")
+
+    let neg_opt_out = """
+@file(mem.no_heap)
+@allow(heap_alloc)
+pub fn try_opt_out() List[Int] {
+    var xs List[Int] = []
+    xs.push(1)
+    xs
+}
+"""
+    let r_noo = PureVerifier.check_source(neg_opt_out, false)
+    testing.assert_true(!r_noo.ok && r_noo.has_code(DiagCode.E0701), "D-88 NEG5b: inner @allow(heap_alloc) under @file(mem.no_heap) MUST fail closed E0701")
+
+    // 9. NEG-6: `@file(deny(wildcard_match))` on enum match with `_ =>` MUST fail E0301!
+    let neg_wc = """
+@file(deny(wildcard_match))
+pub enum Color { Red, Green, Blue }
+pub pure fn bad_wc(c Color) Int {
+    match c {
+        Color.Red => 1
+        _ => 2
+    }
+}
+"""
+    let r_nwc = PureVerifier.check_source(neg_wc, false)
+    testing.assert_true(!r_nwc.ok && r_nwc.has_code(DiagCode.E0301), "D-88 NEG6: @file(deny(wildcard_match)) MUST reject enum wildcard arm with E0301")
+
+    // 10. NEG-7: Forbidden / unknown `@file(...)` attributes MUST ALL fail closed with E0701!
+    let forbidden_cases = [
+        "@file(unsafe)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.trusted)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.assume)\npub pure fn f() Int { 0 }\n",
+        "@file(ffi.export)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.lean(\"t\"))\npub pure fn f() Int { 0 }\n",
+        "@file(mem.fip)\npub pure fn f() Int { 0 }\n",
+        "@file(test)\npub pure fn f() Int { 0 }\n",
+        "@file(allow(heap_alloc))\npub pure fn f() Int { 0 }\n",
+        "@file(bogus.unknown)\npub pure fn f() Int { 0 }\n",
+    ]
+    var fi = 0
+    while fi < len(forbidden_cases) {
+        let rf = PureVerifier.check_source(forbidden_cases[fi], false)
+        testing.assert_true(!rf.ok && rf.has_code(DiagCode.E0701), "D-88 NEG7 forbidden @file MUST fail E0701: " ++ forbidden_cases[fi])
+        fi = v_inc(fi)
+    }
+}
+
+@test
+fn test_scheme_a_dot_len_full_verification_and_lean4_parity() {
+    // 1. Positive parity: `while i < xs.len()` BCE (`@verify.checkfree`), `requires idx < xs.len()`,
+    //    `ensures result.len() == xs.len()`, and `ensures xs.len() == old(xs.len()) + 1` after `xs.push(v)`.
+    let pos_dot_len = """
+@verify.checkfree
+pub pure fn scan_dot(xs List[Int]) Int {
+    var i = 0
+    while i < xs.len() {
+        let v = xs[i]
+        discard v
+        i += 1
+    }
+    i
+}
+
+@verify.checkfree
+pub pure fn scan_proc(xs List[Int]) Int {
+    var i = 0
+    while i < len(xs) {
+        let v = xs[i]
+        discard v
+        i += 1
+    }
+    i
+}
+
+@verify.checkfree
+pub pure fn get_in_bounds(xs List[Int], bs Bytes, idx Int) Int
+    requires idx >= 0 && idx < xs.len() && idx < bs.len()
+{
+    let a = xs[idx]
+    let b = bs[idx]
+    discard b
+    a
+}
+
+pub pure fn id_copy_dot(xs List[Int]) List[Int]
+    ensures result.len() == xs.len()
+{
+    var out List[Int] = []
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0 && i <= xs.len()
+    {
+        out.push(xs[i])
+        i = i + 1
+    }
+    out
+}
+
+pub pure fn push_one_dot(inout xs List[Int], v Int)
+    ensures xs.len() == old(xs.len()) + 1
+{
+    xs.push(v)
+}
+"""
+    let r_p1 = PureVerifier.check_source(pos_dot_len, false)
+    var p1_all = ""
+    var p1i = 0
+    while p1i < len(r_p1.diagnostics) {
+        p1_all = p1_all ++ " | " ++ r_p1.diagnostics[p1i].message
+        p1i = v_inc(p1i)
+    }
+    testing.assert_true(r_p1.ok && r_p1.all_clauses_proved(), "Scheme A POS1 failed:" ++ p1_all)
+
+    // 2. Positive & negative parity on `record Slice ... where off >= 0 && count >= 0 && off + count <= data.len()`
+    let slice_dot = """
+pub record Slice {
+    pub data  Bytes
+    pub off   Int
+    pub count Int
+} where off >= 0 && count >= 0 && off + count <= data.len()
+
+pub pure fn make_slice(bs Bytes, o Int, c Int) Slice
+    requires o >= 0 && c >= 0 && o + c <= bs.len()
+{
+    Slice { data = bs, off = o, count = c }
+}
+
+@verify.checkfree
+pub pure fn slice_at(s Slice, i Int) UInt8
+    requires i >= 0 && i < s.count
+{
+    s.data[s.off + i]
+}
+"""
+    let r_sd = PureVerifier.check_source(slice_dot, false)
+    var sd_all = ""
+    var sdi = 0
+    while sdi < len(r_sd.diagnostics) {
+        sd_all = sd_all ++ " | " ++ r_sd.diagnostics[sdi].message
+        sdi = v_inc(sdi)
+    }
+    testing.assert_true(r_sd.ok && r_sd.all_clauses_proved(), "Scheme A POS2 failed:" ++ sd_all)
+
+    let slice_oob = """
+pub record Slice {
+    pub data  Bytes
+    pub off   Int
+    pub count Int
+} where off >= 0 && count >= 0 && off + count <= data.len()
+
+pub pure fn slice_oob_read(s Slice) UInt8 {
+    s.data[s.off + s.count]
+}
+"""
+    let r_soob = PureVerifier.check_source(slice_oob, false)
+    testing.assert_true(!r_soob.ok && r_soob.has_code(DiagCode.E0410), "Scheme A NEG-Slice1: s.data[s.off + s.count] MUST fail closed E0410")
+
+    let slice_bad_ctor = """
+pub record Slice {
+    pub data  Bytes
+    pub off   Int
+    pub count Int
+} where off >= 0 && count >= 0 && off + count <= data.len()
+
+pub pure fn bad_slice(bs Bytes, o Int, c Int) Slice
+    requires o >= 0 && c >= 0 && o + c <= bs.len()
+{
+    Slice { data = bs, off = o, count = c + 1 }
+}
+"""
+    let r_sbc = PureVerifier.check_source(slice_bad_ctor, false)
+    testing.assert_true(!r_sbc.ok, "Scheme A NEG-Slice2: violating off + count <= data.len() on construction MUST fail closed")
+
+    // 3. Lean 4 Export Parity: `xs.len()` and `len(xs)` MUST produce character-for-character IDENTICAL Lean 4 & Farkas certs!
+    let lean_dot = """
+pub pure fn len_plus_one(xs List[Int]) Int
+    requires xs.len() <= 1000
+    ensures result == xs.len() + 1 && result >= 1
+{
+    xs.len() + 1
+}
+"""
+    let lean_proc = """
+pub pure fn len_plus_one(xs List[Int]) Int
+    requires len(xs) <= 1000
+    ensures result == len(xs) + 1 && result >= 1
+{
+    len(xs) + 1
+}
+"""
+    let r_ld = PureVerifier.check_source(lean_dot, false)
+    let r_lp = PureVerifier.check_source(lean_proc, false)
+    let ld_msg = if len(r_ld.diagnostics) > 0 { r_ld.diagnostics[0].message } else { "ok" }
+    let lp_msg = if len(r_lp.diagnostics) > 0 { r_lp.diagnostics[0].message } else { "ok" }
+    testing.assert_true(r_ld.ok && r_lp.ok, "Scheme A Lean4 inputs verify cleanly: ld=" ++ ld_msg ++ " | lp=" ++ lp_msg)
+    match LeanExporter.export_lean4_bundle(lean_dot, r_ld) {
+        Ok(bd) => match LeanExporter.export_lean4_bundle(lean_proc, r_lp) {
+            Ok(bp) => {
+                testing.assert_true(bd.spec_lean == bp.spec_lean, "Scheme A Lean4 parity: xs.len() and len(xs) MUST emit byte-identical spec_lean")
+                testing.assert_true(bd.spec_lean.contains("((xs).length : Int)"), "Scheme A Lean4 emits ((xs).length : Int)")
+                testing.assert_true(len(bd.obligations) == 1 && bd.obligations[0].kernel_steps_json.contains("\"farkas_unsat\""), "Scheme A Lean4 synthesizes real Farkas cert")
+                testing.assert_true(bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json, "Scheme A Lean4 Farkas cert identical for xs.len() vs len(xs)")
+            }
+            Err(e) => { testing.assert_true(false, "len(xs) Lean export failed: " ++ e) }
+        }
+        Err(e) => { testing.assert_true(false, "xs.len() Lean export failed: " ++ e) }
+    }
+
+    let cv_dot = "pub pure fn push_inc(inout xs List[Int], v Int)\n    ensures xs.len() == old(xs.len()) + 1\n{\n    xs.push(v)\n}\n"
+    let cv_proc = "pub pure fn push_inc(inout xs List[Int], v Int)\n    ensures len(xs) == old(len(xs)) + 1\n{\n    xs.push(v)\n}\n"
+    match LeanExporter.emit_container_view_lean_checked(cv_dot, PureVerifier.check_source(cv_dot, false)) {
+        Ok(ld) => match LeanExporter.emit_container_view_lean_checked(cv_proc, PureVerifier.check_source(cv_proc, false)) {
+            Ok(lp) => { testing.assert_true(ld == lp && ld.contains(".length"), "Scheme A ContainerView Lean4 emits identical Lean for xs.len() vs len(xs)") }
+            Err(e) => { testing.assert_true(false, "cv proc failed: " ++ e) }
+        }
+        Err(e) => { testing.assert_true(false, "cv dot failed: " ++ e) }
+    }
+
+    // 4. NEGATIVE CONTROL A: User record with custom `pub pure fn len(self) Int { -1 }`
+    //    MUST NOT falsely assume `b.len() >= 0`, make `b.len() < 0` vacuous, or elide bounds!
+    let custom_hdr = "pub record BadLen { pub x Int }\nimpl BadLen { pub pure fn len(self) Int { -1 } }\n"
+    let bad_c1 = custom_hdr ++ "pub pure fn c1(b BadLen) Int ensures result >= 0 { b.len() }\n"
+    let bad_c2 = custom_hdr ++ "pub pure fn c2(b BadLen) Int ensures result >= 0 { let n = b.len(); n }\n"
+    let bad_c3 = custom_hdr ++ "pub pure fn c3(b BadLen) Int ensures b.len() >= 0 { 0 }\n"
+    let bad_c4 = custom_hdr ++ "pub pure fn c4(b BadLen) Int requires b.len() < 0 ensures false { 0 }\n"
+    let bad_c5 = custom_hdr ++ "pub pure fn c5(xs List[BadLen]) Int requires xs.len() > 0 ensures result >= 0 { xs[0].len() }\n"
+    testing.assert_true(!PureVerifier.check_source(bad_c1, false).ok, "Scheme A NEG-Custom1: custom BadLen.len() returning -1 MUST NOT prove result >= 0")
+    testing.assert_true(!PureVerifier.check_source(bad_c2, false).ok, "Scheme A NEG-Custom2: let n = b.len() MUST NOT prove n >= 0")
+    testing.assert_true(!PureVerifier.check_source(bad_c3, false).ok, "Scheme A NEG-Custom3: ensures b.len() >= 0 MUST NOT pass for custom len()")
+    testing.assert_true(!PureVerifier.check_source(bad_c4, false).ok, "Scheme A NEG-Custom4: requires b.len() < 0 MUST NOT be falsely vacuous")
+    testing.assert_true(!PureVerifier.check_source(bad_c5, false).ok, "Scheme A NEG-Custom5: xs[0].len() on List[BadLen] MUST NOT prove >= 0")
+
+    // 5. NEGATIVE CONTROL B: Off-by-one OOB loop `while i <= xs.len()` MUST still fail closed!
+    let bad_oob_loop = """
+@verify.checkfree
+pub pure fn oob_loop(xs List[Int]) Int {
+    var i = 0
+    while i <= xs.len() {
+        let v = xs[i]
+        discard v
+        i = i + 1
+    }
+    i
+}
+"""
+    let r_oob = PureVerifier.check_source(bad_oob_loop, false)
+    testing.assert_true(!r_oob.ok && (r_oob.has_code(DiagCode.E0410) || r_oob.has_code(DiagCode.E0622)), "Scheme A NEG-OOB: off-by-one `while i <= xs.len()` MUST fail closed")
+}

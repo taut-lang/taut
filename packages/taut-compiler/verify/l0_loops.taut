@@ -227,7 +227,7 @@ impl L0Verifier {
             } else { init_eid }
             None => init_eid
         }
-        match extract_len_target_name(arena, len_src) {
+        match extract_len_target_name_in_env(arena, len_src, env) {
             Some(aname) => { env.add_eq_len(name, aname) }
             None => {}
         }
@@ -356,7 +356,7 @@ impl L0Verifier {
                     match eval_const_int_in_env(arena, in_e.rhs, env, 0) {
                         Some(k) => {
                             if k >= 1 {
-                                match extract_len_target_name(arena, in_e.lhs) {
+                                match extract_len_target_name_in_env(arena, in_e.lhs, env) {
                                     Some(aname) => { env.add_lt_len(name, aname) }
                                     None => match extract_ident_or_raw_in_env(arena, in_e.lhs, env) {
                                         Some(vname) => {
@@ -735,7 +735,7 @@ impl L0Verifier {
                         idx_name = st.name
                     }
                     if !iter_e.flag && iter_e.rhs.is_some() {
-                        match extract_len_target_name(arena, iter_e.rhs) {
+                        match extract_len_target_name_in_env(arena, iter_e.rhs, env) {
                             Some(aname) => { idx_lt_arr = aname }
                             None => match extract_ident_or_raw_in_env(arena, iter_e.rhs, env) {
                                 Some(rlim) => {
