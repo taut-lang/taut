@@ -12,7 +12,7 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -133,50 +133,50 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
     env:
       TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
+      LEAN_BIN: /opt/taut-ci-env/elan/bin/lean
     steps:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
-        uses: ./.github/actions/setup-kova
-      - name: Configure `TAUT_CACHE_DIR`
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/taut-cache"
-          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          # Fail-closed isolation: repo Stage-0 & live `std/` MUST shadow `/opt/taut-ci-env`.
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          test -x "${LEAN_BIN}"
+          "${KOVA_BIN}" --version
+          "${LEAN_BIN}" --version
+          lake --version
+          z3 --version
       - name: Restore `TAUT_CACHE_DIR` (Pure-Taut unit & runtime cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-pure-compiler-unit-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-linux-pure-compiler-unit-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
             taut-cache-v4-linux-pure-compiler-unit-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-unit-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Install Z3, Clang, LLVM & LLD (Linux)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld
-      - name: Restore cached Lean 4 (elan v4.36.0)
-        id: elan_cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.elan
-          key: elan-v1-${{ runner.os }}-${{ runner.arch }}-leanprover-lean4-v4.36.0
-      - name: Install Lean 4 v4.36.0 (for metatheory proofs)
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -x "$HOME/.elan/bin/lean" ]; then
-            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
-          fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          echo "LEAN_BIN=$HOME/.elan/bin/lean" >> "$GITHUB_ENV"
-          "$HOME/.elan/bin/lean" --version
       - name: Run Pure-Taut Compiler, Kernel & Runtime Test Suites (Kova)
         shell: bash
         run: |
@@ -190,6 +190,13 @@ jobs:
           ./target/release/taut test --backend kova packages/taut-kernel/kernel_test.taut
           ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
           ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
+      - name: Save early warm `TAUT_CACHE_DIR` checkpoint
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-unit-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
       - name: Verify Pure-Taut Compiler & Kernel Lean 4 Metatheory Workspaces (0 sorry, parallel)
         shell: bash
         run: |
@@ -212,216 +219,300 @@ jobs:
           for pid in "${pids[@]}"; do
             wait "$pid"
           done
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-unit-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
 
   pure-taut-driver-unit-linux:
     name: Pure-Taut Driver Gate C2/C3, PCC & Proof Coverage Suite (ubuntu-latest)
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
     env:
       TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
+      LEAN_BIN: /opt/taut-ci-env/elan/bin/lean
     steps:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
-        uses: ./.github/actions/setup-kova
-      - name: Configure `TAUT_CACHE_DIR`
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/taut-cache"
-          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          # Fail-closed isolation: repo Stage-0 & live `std/` MUST shadow `/opt/taut-ci-env`.
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          test -x "${LEAN_BIN}" && test -x "${TAUT_LEAN_BIN}"
+          "${KOVA_BIN}" --version
+          "${LEAN_BIN}" --version
+          "${TAUT_LEAN_BIN}" --help >/dev/null
+          z3 --version
       - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-pure-compiler-driver-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-linux-pure-compiler-driver-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
             taut-cache-v4-linux-pure-compiler-driver-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-driver-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Install Z3, Clang, LLVM & LLD (Linux)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld
-      - name: Restore cached Lean 4 (elan v4.36.0)
-        id: elan_cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.elan
-          key: elan-v1-${{ runner.os }}-${{ runner.arch }}-leanprover-lean4-v4.36.0
-      - name: Install Lean 4 v4.36.0 (for Gate C3 3-solver & PCC proofs)
+      - name: Build Standalone Native `tautc` (-O0, warming driver test cache) & Verify Skill Examples
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -x "$HOME/.elan/bin/lean" ]; then
-            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
-          fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          echo "LEAN_BIN=$HOME/.elan/bin/lean" >> "$GITHUB_ENV"
-          "$HOME/.elan/bin/lean" --version
-      - name: Install prebuilt taut-lean nightly (Linux x86_64, SHA-256 verified)
-        shell: bash
-        run: |
-          set -euo pipefail
-          BASE_URL="https://github.com/taut-lang/taut-lean/releases/download/nightly"
-          ASSET="taut-lean-nightly-x86_64-unknown-linux-gnu.tar.gz"
-          DL_DIR="$RUNNER_TEMP/taut-lean-dl"
-          BIN_DIR="$RUNNER_TEMP/taut-lean-bin"
-          mkdir -p "$DL_DIR" "$BIN_DIR"
-          curl --retry 3 --retry-delay 2 -fsSL "${BASE_URL}/${ASSET}" -o "${DL_DIR}/${ASSET}"
-          curl --retry 3 --retry-delay 2 -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${DL_DIR}/SHA256SUMS.txt"
-          (
-            cd "$DL_DIR"
-            EXPECTED=$(grep -E "^[0-9a-f]{64} [ *]${ASSET}$" SHA256SUMS.txt || true)
-            if [ -z "$EXPECTED" ]; then
-              echo "ERROR: ${ASSET} missing from SHA256SUMS.txt" >&2
-              exit 1
-            fi
-            printf '%s\n' "$EXPECTED" | sha256sum -c -
-          )
-          tar -xzf "${DL_DIR}/${ASSET}" -C "$DL_DIR"
-          cp "${DL_DIR}/taut-lean-nightly-x86_64-unknown-linux-gnu/bin/taut-lean" "${BIN_DIR}/taut-lean"
-          chmod +x "${BIN_DIR}/taut-lean"
-          "${BIN_DIR}/taut-lean" --help >/dev/null
-          echo "Installed prebuilt taut-lean ($(cat "${DL_DIR}/taut-lean-nightly-x86_64-unknown-linux-gnu/COMMIT_SHA" 2>/dev/null || echo unknown))"
-          echo "$BIN_DIR" >> "$GITHUB_PATH"
-          echo "TAUT_LEAN_BIN=${BIN_DIR}/taut-lean" >> "$GITHUB_ENV"
-      - name: Build Standalone Native `tautc` & Run Driver Gate C2/C3/PCC Suite (60+ tests)
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          # Build standalone `tautc` at -O0 (matching driver_test's own fallback and warming the exact -O0 Kova
+          # object cache reused by `taut test --backend kova` below; -O2 `tautc` is also built & verified in
+          # `pure-taut-cli-selfhost-linux` and `pure-taut-driver-selfhost-linux`).
+          ./target/release/taut build --backend kova --opt O0 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
           "$RUNNER_TEMP/tautc" --self-test
           "$RUNNER_TEMP/tautc" skill --verify-examples
-          ./target/release/taut test --backend kova packages/taut-compiler/driver/skill_cmd_test.taut
+      - name: Save early warm `TAUT_CACHE_DIR` checkpoint
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-driver-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+      - name: Run Full Driver Gate C2/C3, Skill, PCC & Proof Coverage Suite (all 105+ package tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `driver_test.taut` loads the full `packages/taut-compiler/driver` package (including all 5
+          # `skill_cmd_test.taut` tests + Gate C2/C3 + PCC + Proof Coverage = 105+ tests in one pass,
+          # eliminating the redundant 105-test duplicate run previously caused by invoking `skill_cmd_test.taut`).
           TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc" \
-            ./target/release/taut test --backend kova packages/taut-compiler/driver/driver_test.taut
+            ./target/release/taut test --backend kova packages/taut-compiler/driver/driver_test.taut \
+            | tee "$RUNNER_TEMP/driver_test.log"
+          grep -Fq "test_skill_gold_gate_all_embedded_examples_pass_pure_verifier ... ok" "$RUNNER_TEMP/driver_test.log"
+          grep -Fq "test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed ... ok" "$RUNNER_TEMP/driver_test.log"
+          grep -Fq "test_taut_kernel_all_19_modules_100pct_default_on_coverage ... ok" "$RUNNER_TEMP/driver_test.log"
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-driver-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
 
-  pure-taut-driver-selfhost-linux:
-    name: Pure-Taut 101-Mod Compiler Self-Host & S2->S3 Fixed-Point Suite (ubuntu-latest)
+  pure-taut-selfhost-gate-c1-linux:
+    name: Pure-Taut 134-Mod Compiler Self-Host Gate C1 DDC Suite (ubuntu-latest)
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
     env:
       TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
     steps:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
-        uses: ./.github/actions/setup-kova
-      - name: Configure `TAUT_CACHE_DIR`
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/taut-cache"
-          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost cache, Stage-0 scoped)
-        uses: actions/cache@v4
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          "${KOVA_BIN}" --version
+          z3 --version
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost Gate C1 cache, Stage-0 scoped)
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-selfhost-c1-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v4-linux-pure-compiler-selfhost-c1-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-selfhost-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-${{ steps.stage0.outputs.stage0-cache-key }}-
+      - name: Run 134-Mod Self-Host Gate C1 Comptime + DDC Witness (full 4 vCPU, zero `cli.taut` overhead)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Fail-closed shard completeness guard: ensure every `@test` in `driver_selfhost_test.taut` is covered across the 2 shards.
+          TEST_COUNT=$(grep -c '^@test' packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut)
+          if [ "$TEST_COUNT" -ne 2 ]; then
+            echo "ERROR: expected exactly 2 @test functions in driver_selfhost_test.taut (found ${TEST_COUNT}); update selfhost CI shards!" >&2
+            exit 1
+          fi
+          ./target/release/taut test --backend kova --exact \
+            --filter test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc \
+            packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-selfhost-c1-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+
+  pure-taut-driver-selfhost-linux:
+    name: Pure-Taut 134-Mod Compiler Self-Host S2->S3 Fixed-Point Suite (ubuntu-latest)
+    needs: [changes]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
+    env:
+      TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
+        id: stage0
+        uses: ./.github/actions/setup-stage0
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          "${KOVA_BIN}" --version
+          z3 --version
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost S2->S3 cache, Stage-0 scoped)
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-pure-compiler-selfhost-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-linux-pure-compiler-selfhost-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
             taut-cache-v4-linux-pure-compiler-selfhost-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-selfhost-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Install Z3, Clang, LLVM & LLD (Linux)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld
-      - name: Build Standalone Native `tautc` (-O2) & Run 101-Mod Self-Host Bootstrap Suite (2 E2E witnesses, parallel)
+      - name: Build Standalone Native `tautc` (-O2) & Self-Test
         shell: bash
         run: |
           set -euo pipefail
           ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
           "$RUNNER_TEMP/tautc" --self-test
-          # Run both 101-mod self-host E2E witnesses in parallel with isolated TAUT_CACHE_DIR copies (0 lock race, 2 vCPU each).
-          # Copy cache race-safely: Stage-0 spawns a background GC (.gc.lock) that may unlink expired entries mid-walk.
-          python3 - "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-p2" <<'PY'
-          import os, shutil, sys
-          src_root, dst_root = sys.argv[1], sys.argv[2]
-          shutil.rmtree(dst_root, ignore_errors=True)
-          for dirpath, _, filenames in os.walk(src_root):
-              rel = os.path.relpath(dirpath, src_root)
-              out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
-              os.makedirs(out_dir, exist_ok=True)
-              for fn in filenames:
-                  if fn.endswith(".lock") or fn.endswith(".tmp"):
-                      continue
-                  try:
-                      shutil.copy2(os.path.join(dirpath, fn), os.path.join(out_dir, fn))
-                  except FileNotFoundError:
-                      pass
-          PY
-          (
-            TAUT_KOVA_JOBS=2 \
-              ./target/release/taut test --backend kova --exact \
-                --filter test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc \
-                packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut \
-                > "$RUNNER_TEMP/gate_c1.log" 2>&1
-          ) &
-          pid_c1=$!
-          (
-            TAUT_KOVA_JOBS=2 TAUT_CACHE_DIR="$RUNNER_TEMP/taut-cache-p2" \
-              TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc" \
-              ./target/release/taut test --backend kova --exact \
-                --filter test_genuine_s2_to_s3_bootstrap_fixed_point_witness \
-                packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut \
-                > "$RUNNER_TEMP/s2_to_s3.log" 2>&1
-          ) &
-          pid_s2=$!
-          rc1=0; wait "$pid_c1" || rc1=$?
-          rc2=0; wait "$pid_s2" || rc2=$?
-          echo "=== test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc (rc=$rc1) ==="
-          cat "$RUNNER_TEMP/gate_c1.log"
-          echo "=== test_genuine_s2_to_s3_bootstrap_fixed_point_witness (rc=$rc2) ==="
-          cat "$RUNNER_TEMP/s2_to_s3.log"
-          rm -rf "$RUNNER_TEMP/taut-cache-p2"
-          [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ]
+      - name: Save early warm `TAUT_CACHE_DIR` checkpoint
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-selfhost-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+      - name: Run 134-Mod Genuine `S2 -> S3` Bootstrap Fixed-Point Witness (full 4 vCPU)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAUT_PREBUILT_S2_BIN="$RUNNER_TEMP/tautc" \
+            ./target/release/taut test --backend kova --exact \
+            --filter test_genuine_s2_to_s3_bootstrap_fixed_point_witness \
+            packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-selfhost-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
 
   pure-taut-cli-selfhost-linux:
     name: True Production CLI (`cli.taut`) S1->S2->S3 Bit-Exact Self-Rebuild & S3 Kernel Certification (ubuntu-latest)
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
     env:
       TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
     steps:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
-        uses: ./.github/actions/setup-kova
-      - name: Configure `TAUT_CACHE_DIR`
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/taut-cache"
-          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          "${KOVA_BIN}" --version
+          z3 --version
       - name: Restore `TAUT_CACHE_DIR` (Pure-Taut CLI self-rebuild cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
             taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Install Z3, Clang, LLVM & LLD (Linux)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld
-      - name: True Production CLI (`cli.taut`) S1->S2->S3 Bit-Exact Self-Rebuild & File/Package Parity
+      - name: Build Stage-1 Production `tautc` (-O2) & Self-Test
         shell: bash
         run: |
           set -euo pipefail
           ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
           "$RUNNER_TEMP/tautc" --self-test
+          "$RUNNER_TEMP/tautc" skill --verify-examples
+      - name: Save early warm `TAUT_CACHE_DIR` checkpoint
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+      - name: True Production CLI (`cli.taut`) S1->S2->S3 Bit-Exact Self-Rebuild & File/Package Parity
+        shell: bash
+        run: |
+          set -euo pipefail
           "$RUNNER_TEMP/tautc" build --allow-partial-coverage --opt O2 \
             --emit-kbc "$RUNNER_TEMP/cli_s2.kbc" --emit-obj "$RUNNER_TEMP/cli_s2.o" \
             packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-s2"
@@ -461,6 +552,13 @@ jobs:
             receipt_canon receipt_coverage receipt_seal receipt_surfaces receipt_types \
             spec_mutate spec_mutate_score trust_report types \
           | xargs -P 4 -I {} "$RUNNER_TEMP/tautc-s3" check --proof-coverage "packages/taut-kernel/{}.taut"
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
 
   gpu-and-targets-linux:
     name: GPU Shaders, Proofs, Targets & Shims (ubuntu-latest)
@@ -808,7 +906,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
@@ -820,15 +918,17 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/taut-cache"
           echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'examples/**/*.taut') }}
           restore-keys: |
             taut-cache-v4-linux-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Cache compiled `lint_style` binary (pinned `taut-kit` + Stage-0 + `std/`)
+      - name: Restore cached `lint_style` binary (pinned `taut-kit` + Stage-0 + `std/`)
+        id: lint_cache
         if: github.event_name == 'pull_request'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/lint-style-bin
           key: lint-style-v3-${{ runner.os }}-${{ runner.arch }}-5aa97b80ccbb-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut') }}
@@ -838,6 +938,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
       - name: Incremental Style Lint PR Gate (`lint_style` S001–S048)
+        id: lint_gate
         if: github.event_name == 'pull_request'
         shell: bash
         env:
@@ -863,8 +964,16 @@ jobs:
             git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
             git -C "$KIT_DIR" checkout -q FETCH_HEAD
             (cd "$KIT_DIR" && TAUT_STD_DIR="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" build tools/lint_style/main.taut --backend llvm --opt O2 -o "$LINT_BIN")
+            echo "built=true" >> "$GITHUB_OUTPUT"
           fi
           "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings .
+      - name: Save compiled `lint_style` binary cache checkpoint
+        if: github.event_name == 'pull_request' && steps.lint_cache.outputs.cache-hit != 'true' && steps.lint_gate.outputs.built == 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/lint-style-bin
+          key: lint-style-v3-${{ runner.os }}-${{ runner.arch }}-5aa97b80ccbb-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut') }}
       - name: Verify standalone ecosystem workspace packages (taut-ai, taut-web, taut-desktop, taut-game, taut-math-proofs)
         run: |
           set -euo pipefail
@@ -956,13 +1065,20 @@ jobs:
         run: |
           cd editors/vscode
           npm test
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'examples/**/*.taut') }}
 
   apps-and-site-wasm-linux:
     name: Industrial Apps, WASM Playground, Browser AI Demo & Site (ubuntu-latest)
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -978,45 +1094,112 @@ jobs:
           echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
           git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
       - name: Restore `TAUT_CACHE_DIR` (apps, Wasm32 playground & site cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-apps-site-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-linux-apps-site-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
             taut-cache-v4-linux-apps-site-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-apps-site-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
       - name: Install Z3, LLVM & LLD (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - name: Verify industrial validation apps (Prism Tempo 3D + Wasm32, Taut Forge, Taut AI Studio & Pure-Taut AI/WebGPU)
+      - name: Verify industrial validation apps & build Pure-Taut Wasm32 Playground in parallel
         if: github.event_name != 'pull_request' || needs.changes.outputs.apps_and_demo == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          ./target/release/taut check --mir-verify apps/prism-tempo
-          ./target/release/taut test apps/prism-tempo
-          ./target/release/taut check --mir-verify apps/taut-forge
-          ./target/release/taut test apps/taut-forge
-          ./target/release/taut build --opt O3 -o "$RUNNER_TEMP/taut_forge_srv" apps/taut-forge/server/main.taut
-          FORGE_SELF_BENCH=1 "$RUNNER_TEMP/taut_forge_srv"
-          ./target/release/taut check --mir-verify apps/taut-ai-studio
-          ./target/release/taut test apps/taut-ai-studio
-          python3 -m py_compile apps/taut-ai-studio/diffusion_worker.py
-          ./target/release/taut check --mir-verify apps/taut-ai-bench/kernels/ai_kernels.taut
-          ./target/release/taut test apps/taut-ai-bench/formats
-          ./target/release/taut check apps/taut-ai-bench/webgpu/webgpu_llama.taut
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_cli" examples/showcase/taut_llm_cli.taut
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_server" examples/showcase/taut_llm_server.taut
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/llm_moe_bench" examples/showcase/llm_moe_bench.taut
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_py_client" apps/taut-ai-bench/python_interop/taut_py_client.taut
-          python3 -m py_compile apps/taut-ai-bench/python_interop/py_llm_worker.py apps/taut-ai-bench/python_interop/py_sd_worker.py
-          bash apps/prism-tempo/build_web.sh
-          ./target/release/taut build --target wasm32 --emit-mjs "$RUNNER_TEMP/openui.mjs" -o "$RUNNER_TEMP/openui.wasm" examples/dogfood/openui_wasm_kernel.taut
-          test -s "$RUNNER_TEMP/openui.wasm" && node --check "$RUNNER_TEMP/openui.mjs"
-          ./target/release/taut build --target wasm32 --opt O2 -o "$RUNNER_TEMP/webgpu_llama.wasm" apps/taut-ai-bench/webgpu/webgpu_llama.taut
-          test -s "$RUNNER_TEMP/webgpu_llama.wasm"
+          # Overlap single-threaded Wasm32 Playground build (~259s) concurrently with industrial validation apps (~96s)
+          # using an isolated TAUT_CACHE_DIR snapshot to prevent lock races, then merge new cache entries back.
+          python3 - "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-wasm" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          shutil.rmtree(dst_root, ignore_errors=True)
+          os.makedirs(dst_root, exist_ok=True)
+          for dirpath, _, filenames in os.walk(src_root):
+              rel = os.path.relpath(dirpath, src_root)
+              out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+              os.makedirs(out_dir, exist_ok=True)
+              for fn in filenames:
+                  if fn.endswith(".lock") or fn.endswith(".tmp"):
+                      continue
+                  try:
+                      shutil.copy2(os.path.join(dirpath, fn), os.path.join(out_dir, fn))
+                  except FileNotFoundError:
+                      pass
+          PY
+
+          (
+            set -euo pipefail
+            TAUT_CACHE_DIR="$RUNNER_TEMP/taut-cache-wasm" bash scripts/build_wasm_playground.sh
+          ) > "$RUNNER_TEMP/playground_wasm.log" 2>&1 &
+          pid_wasm=$!
+
+          rc_apps=0
+          (
+            set -euo pipefail
+            ./target/release/taut check --mir-verify apps/prism-tempo
+            ./target/release/taut test apps/prism-tempo
+            ./target/release/taut check --mir-verify apps/taut-forge
+            ./target/release/taut test apps/taut-forge
+            ./target/release/taut build --opt O3 -o "$RUNNER_TEMP/taut_forge_srv" apps/taut-forge/server/main.taut
+            FORGE_SELF_BENCH=1 "$RUNNER_TEMP/taut_forge_srv"
+            ./target/release/taut check --mir-verify apps/taut-ai-studio
+            ./target/release/taut test apps/taut-ai-studio
+            python3 -m py_compile apps/taut-ai-studio/diffusion_worker.py
+            ./target/release/taut check --mir-verify apps/taut-ai-bench/kernels/ai_kernels.taut
+            ./target/release/taut test apps/taut-ai-bench/formats
+            ./target/release/taut check apps/taut-ai-bench/webgpu/webgpu_llama.taut
+            clang -O2 -Wall -Wextra -Werror -c packages/taut-gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_cli" examples/showcase/taut_llm_cli.taut
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_server" examples/showcase/taut_llm_server.taut
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/llm_moe_bench" examples/showcase/llm_moe_bench.taut
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_py_client" apps/taut-ai-bench/python_interop/taut_py_client.taut
+            python3 -m py_compile apps/taut-ai-bench/python_interop/py_llm_worker.py apps/taut-ai-bench/python_interop/py_sd_worker.py
+            bash apps/prism-tempo/build_web.sh
+            ./target/release/taut build --target wasm32 --emit-mjs "$RUNNER_TEMP/openui.mjs" -o "$RUNNER_TEMP/openui.wasm" examples/dogfood/openui_wasm_kernel.taut
+            test -s "$RUNNER_TEMP/openui.wasm" && node --check "$RUNNER_TEMP/openui.mjs"
+            ./target/release/taut build --target wasm32 --opt O2 -o "$RUNNER_TEMP/webgpu_llama.wasm" apps/taut-ai-bench/webgpu/webgpu_llama.taut
+            test -s "$RUNNER_TEMP/webgpu_llama.wasm"
+          ) || rc_apps=$?
+
+          rc_wasm=0
+          wait "$pid_wasm" || rc_wasm=$?
+          echo "=== Pure-Taut Wasm32 Playground build (rc=$rc_wasm) ==="
+          cat "$RUNNER_TEMP/playground_wasm.log"
+
+          python3 - "$RUNNER_TEMP/taut-cache-wasm" "$RUNNER_TEMP/taut-cache" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          if os.path.isdir(src_root):
+              for dirpath, _, filenames in os.walk(src_root):
+                  rel = os.path.relpath(dirpath, src_root)
+                  out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+                  os.makedirs(out_dir, exist_ok=True)
+                  for fn in filenames:
+                      if fn.endswith(".lock") or fn.endswith(".tmp"):
+                          continue
+                      dst = os.path.join(out_dir, fn)
+                      if not os.path.exists(dst):
+                          try:
+                              shutil.copy2(os.path.join(dirpath, fn), dst)
+                          except FileNotFoundError:
+                              pass
+              shutil.rmtree(src_root, ignore_errors=True)
+          PY
+
+          [ "$rc_apps" -eq 0 ] && [ "$rc_wasm" -eq 0 ] && test -s site/playground/taut_playground.wasm
+      - name: Save early warm `TAUT_CACHE_DIR` checkpoint
+        if: (github.event_name != 'pull_request' || needs.changes.outputs.apps_and_demo == 'true') && steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-apps-site-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
       - name: Verify README examples, website AI/LLM/Python Cookbook, WASM Playground & Browser AI Demo
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ needs.changes.outputs.apps_and_demo }}" = "true" ]; then
@@ -1024,13 +1207,20 @@ jobs:
           else
             python3 scripts/verify_site_and_examples.py --fast
           fi
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-apps-site-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
 
   macos-metal-pr:
     needs: [changes]
     if: github.event_name == 'pull_request' && needs.changes.outputs.macos_native == 'true'
     name: macOS Metal, Pure-Taut Runtime & Native Apps (macos-latest)
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     env:
       TAUT_KOVA_JOBS: "3"
     steps:
@@ -1055,38 +1245,99 @@ jobs:
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
       - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-macos-pr-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'tests/gpu/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-macos-pr-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'tests/gpu/**/*.taut') }}
             taut-cache-v4-macos-pr-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Run macOS Pure-Taut Runtime & Standalone `tautc` Self-Test
-        shell: bash
-        env:
-          KOVA_BIN: ${{ steps.kova.outputs.kova-bin }}
-          KOVA_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
-          TAUT_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
-        run: |
-          set -euo pipefail
-          ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
-          ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
-          "$RUNNER_TEMP/tautc" --self-test
-      - name: Verify macOS Metal shaders & Objective-C shims
+            taut-cache-v4-macos-pr-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
+      - name: Run macOS Pure-Taut Runtime/`tautc` & Metal Shaders/ObjC Shims in parallel
         shell: bash
         run: |
           set -euo pipefail
-          python3 tests/gpu/differential.py
-          ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-msl "$RUNNER_TEMP/bounded.metal"
-          clang -O2 -fobjc-arc tests/gpu/managed_metal.m packages/taut-gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
-          "$RUNNER_TEMP/managed" "$RUNNER_TEMP/bounded.metal" || test "$?" -eq 77
-          ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
-          python3 tests/gpu/dense_stages.py --metal
-          swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
-          python3 tests/gpu/check_mlp.py --expect auto
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o"
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
+          python3 - "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-metal" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          shutil.rmtree(dst_root, ignore_errors=True)
+          os.makedirs(dst_root, exist_ok=True)
+          for dirpath, _, filenames in os.walk(src_root):
+              rel = os.path.relpath(dirpath, src_root)
+              out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+              os.makedirs(out_dir, exist_ok=True)
+              for fn in filenames:
+                  if fn.endswith(".lock") or fn.endswith(".tmp"):
+                      continue
+                  try:
+                      shutil.copy2(os.path.join(dirpath, fn), os.path.join(out_dir, fn))
+                  except FileNotFoundError:
+                      pass
+          PY
+
+          (
+            set -euo pipefail
+            export KOVA_BIN="${{ steps.kova.outputs.kova-bin }}"
+            export KOVA_LIBKOVA="${{ steps.kova.outputs.libkova-path }}"
+            export TAUT_LIBKOVA="${{ steps.kova.outputs.libkova-path }}"
+            export TAUT_KOVA_JOBS=2
+            ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
+            ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
+            ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+            "$RUNNER_TEMP/tautc" --self-test
+          ) > "$RUNNER_TEMP/macos_rt_tautc.log" 2>&1 &
+          pid_rt=$!
+
+          rc_metal=0
+          (
+            set -euo pipefail
+            export TAUT_CACHE_DIR="$RUNNER_TEMP/taut-cache-metal"
+            python3 tests/gpu/differential.py
+            ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-msl "$RUNNER_TEMP/bounded.metal"
+            clang -O2 -fobjc-arc tests/gpu/managed_metal.m packages/taut-gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
+            "$RUNNER_TEMP/managed" "$RUNNER_TEMP/bounded.metal" || test "$?" -eq 77
+            ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
+            python3 tests/gpu/dense_stages.py --metal
+            swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
+            python3 tests/gpu/check_mlp.py --expect auto
+            clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o"
+            clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
+          ) || rc_metal=$?
+
+          rc_rt=0
+          wait "$pid_rt" || rc_rt=$?
+          echo "=== macOS Pure-Taut Runtime & Standalone tautc Self-Test (rc=$rc_rt) ==="
+          cat "$RUNNER_TEMP/macos_rt_tautc.log"
+
+          python3 - "$RUNNER_TEMP/taut-cache-metal" "$RUNNER_TEMP/taut-cache" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          if os.path.isdir(src_root):
+              for dirpath, _, filenames in os.walk(src_root):
+                  rel = os.path.relpath(dirpath, src_root)
+                  out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+                  os.makedirs(out_dir, exist_ok=True)
+                  for fn in filenames:
+                      if fn.endswith(".lock") or fn.endswith(".tmp"):
+                          continue
+                      dst = os.path.join(out_dir, fn)
+                      if not os.path.exists(dst):
+                          try:
+                              shutil.copy2(os.path.join(dirpath, fn), dst)
+                          except FileNotFoundError:
+                              pass
+              shutil.rmtree(src_root, ignore_errors=True)
+          PY
+
+          [ "$rc_rt" -eq 0 ] && [ "$rc_metal" -eq 0 ]
+      - name: Save early warm `TAUT_CACHE_DIR` checkpoint
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-macos-pr-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'tests/gpu/**/*.taut') }}
       - name: Verify macOS flagship Metal desktop & AI apps (on apps/site/packages PRs)
         if: needs.changes.outputs.apps_and_demo == 'true'
         shell: bash
@@ -1127,13 +1378,20 @@ jobs:
           else
             echo "Skipping standalone Taut -> Python E2E: runner has no shared libpython"
           fi
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-macos-pr-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'tests/gpu/**/*.taut') }}
 
   metal-and-stdlib-macos:
     if: github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true')
     name: Metal Shaders, Pure-Taut Runtime, Stdlib, Benchmarks & Stage-3 Bootstrap (macos-latest)
     needs: [changes]
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     env:
       TAUT_KOVA_JOBS: "3"
     steps:
@@ -1152,151 +1410,215 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/taut-cache"
           echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-macos-metal-stdlib-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/gpu/**/*.taut', 'tests/stdlib/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-macos-metal-stdlib-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/gpu/**/*.taut', 'tests/stdlib/**/*.taut') }}
             taut-cache-v4-macos-metal-stdlib-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-macos-metal-stdlib-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
       - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
-      - name: Run macOS Pure-Taut Runtime & Standalone `tautc` Self-Test
-        shell: bash
-        env:
-          KOVA_BIN: ${{ steps.kova.outputs.kova-bin }}
-          KOVA_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
-          TAUT_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
-        run: |
-          set -euo pipefail
-          ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
-          ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
-          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
-          "$RUNNER_TEMP/tautc" --self-test
-      - name: Execute Metal shader differential & dense stage tests
+      - name: Run macOS Pure-Taut Runtime/`tautc` in parallel with Metal Shaders, MLP, Stdlib, Benchmarks & Stage-3 Bootstrap
         shell: bash
         run: |
-          python3 tests/gpu/differential.py
-          ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-msl "$RUNNER_TEMP/bounded.metal"
-          clang -O2 -fobjc-arc tests/gpu/managed_metal.m packages/taut-gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
-          "$RUNNER_TEMP/managed" "$RUNNER_TEMP/bounded.metal" || test "$?" -eq 77
-          ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
-          python3 tests/gpu/dense_stages.py --metal
-          swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
-      - name: Execute MLP, tensor reference, snapshot & C-ABI shim suites
-        env:
-          TAUT_PRINT_STATS: "1"
-        run: |
           set -euo pipefail
-          python3 tests/gpu/check_mlp.py --expect auto
-          for fixture in linear_precision host_elementwise host_rmsnorm scalar_math wasm_precision; do
-            source_file="tests/gpu/$fixture.taut"
-            ./target/release/taut run "$source_file" | tee "$RUNNER_TEMP/$fixture-jit.log"
-            ./target/release/taut build "$source_file" --opt O2 -o "$RUNNER_TEMP/$fixture"
-            "$RUNNER_TEMP/$fixture" | tee "$RUNNER_TEMP/$fixture-aot.log"
-            for mode in jit aot; do
-              grep -Fxq 'main() => 0' "$RUNNER_TEMP/$fixture-$mode.log"
-              case "$fixture" in
-                linear_precision|host_elementwise|host_rmsnorm)
-                  grep -q 'live_objects=0,' "$RUNNER_TEMP/$fixture-$mode.log" ;;
-              esac
+          # Overlap Kova runtime/`tautc` (-O2) build (~216s cold) with Metal shaders, MLP, C-ABI shims, stdlib,
+          # benchmarks & Stage-3 bootstrap (~141s) on the multi-core M1 runner using an isolated cache snapshot.
+          python3 - "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-metal" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          shutil.rmtree(dst_root, ignore_errors=True)
+          os.makedirs(dst_root, exist_ok=True)
+          for dirpath, _, filenames in os.walk(src_root):
+              rel = os.path.relpath(dirpath, src_root)
+              out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+              os.makedirs(out_dir, exist_ok=True)
+              for fn in filenames:
+                  if fn.endswith(".lock") or fn.endswith(".tmp"):
+                      continue
+                  try:
+                      shutil.copy2(os.path.join(dirpath, fn), os.path.join(out_dir, fn))
+                  except FileNotFoundError:
+                      pass
+          PY
+
+          (
+            set -euo pipefail
+            export KOVA_BIN="${{ steps.kova.outputs.kova-bin }}"
+            export KOVA_LIBKOVA="${{ steps.kova.outputs.libkova-path }}"
+            export TAUT_LIBKOVA="${{ steps.kova.outputs.libkova-path }}"
+            export TAUT_KOVA_JOBS=2
+            ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
+            ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
+            ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+            "$RUNNER_TEMP/tautc" --self-test
+          ) > "$RUNNER_TEMP/macos_rt_tautc.log" 2>&1 &
+          pid_rt=$!
+
+          rc_suites=0
+          (
+            set -euo pipefail
+            export TAUT_CACHE_DIR="$RUNNER_TEMP/taut-cache-metal"
+            export TAUT_PRINT_STATS="1"
+
+            # 1. Metal shader differential & dense stage tests
+            python3 tests/gpu/differential.py
+            ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-msl "$RUNNER_TEMP/bounded.metal"
+            clang -O2 -fobjc-arc tests/gpu/managed_metal.m packages/taut-gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
+            "$RUNNER_TEMP/managed" "$RUNNER_TEMP/bounded.metal" || test "$?" -eq 77
+            ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
+            python3 tests/gpu/dense_stages.py --metal
+            swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
+
+            # 2. MLP, tensor reference, snapshot & C-ABI shim suites
+            python3 tests/gpu/check_mlp.py --expect auto
+            for fixture in linear_precision host_elementwise host_rmsnorm scalar_math wasm_precision; do
+              source_file="tests/gpu/$fixture.taut"
+              ./target/release/taut run "$source_file" | tee "$RUNNER_TEMP/$fixture-jit.log"
+              ./target/release/taut build "$source_file" --opt O2 -o "$RUNNER_TEMP/$fixture"
+              "$RUNNER_TEMP/$fixture" | tee "$RUNNER_TEMP/$fixture-aot.log"
+              for mode in jit aot; do
+                grep -Fxq 'main() => 0' "$RUNNER_TEMP/$fixture-$mode.log"
+                case "$fixture" in
+                  linear_precision|host_elementwise|host_rmsnorm)
+                    grep -q 'live_objects=0,' "$RUNNER_TEMP/$fixture-$mode.log" ;;
+                esac
+              done
             done
-          done
-          python3 benchmarks/snapshots/run.py --rounds 1
-          clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o /tmp/webview_linux.o
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o /tmp/webview_windows.o
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o /tmp/nccl_shim.o
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o /tmp/webview_macos.o
-          clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o /tmp/rocm-self-test
-          /tmp/rocm-self-test
-          rm -f /tmp/vulkan_shim.o /tmp/webview_linux.o /tmp/webview_windows.o /tmp/nccl_shim.o /tmp/webview_macos.o /tmp/rocm-self-test
-      - name: Verify Taut stdlib, container benchmarks, shape negative control & Stage-3 bootstrap
-        run: |
-          set -euo pipefail
-          ./target/release/taut fmt --check std packages
-          ./target/release/taut test tests/stdlib/stdlib_r3_test.taut
-          ./target/release/taut test packages/taut-db/db_test.taut
-          ./target/release/taut test std/net/http_test.taut
-          ./target/release/taut test packages/taut-nn/nn_test.taut
-          ./target/release/taut test packages/taut-ui/gpui_app_test.taut
-          ./target/release/taut test packages/taut-gpu/tensor_test.taut
-          ./target/release/taut test packages/taut-gpu/shader/shader_test.taut
-          ./target/release/taut test packages/taut-gpu/graph/gpu_full_test.taut
-          ./target/release/taut test packages/taut-gpu/codegen/gpu_codegen_test.taut
-          ./target/release/taut test packages/taut-pkg/api/api_test.taut
-          ./target/release/taut test std/sync
-          ./target/release/taut test std/testing/sim_test.taut
-          ./target/release/taut test examples/web_app
-          for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
-          ./target/release/taut test packages/taut-math-proofs
-          ./target/release/taut doctest docs/formal-verification-best-practices.md
-          ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
-          ./target/release/taut build examples/refinements/percent.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
-          rm -f "$RUNNER_TEMP/taut_tv_ci"
+            python3 benchmarks/snapshots/run.py --rounds 1
+            clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
+            clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o /tmp/webview_linux.o
+            clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o /tmp/webview_windows.o
+            clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o /tmp/nccl_shim.o
+            clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o /tmp/webview_macos.o
+            clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o /tmp/rocm-self-test
+            /tmp/rocm-self-test
+            rm -f /tmp/vulkan_shim.o /tmp/webview_linux.o /tmp/webview_windows.o /tmp/nccl_shim.o /tmp/webview_macos.o /tmp/rocm-self-test
 
-          jit_out=$(./target/release/taut run tests/stdlib/stdlib_collections_test.taut)
-          echo "$jit_out" | grep -q "main() => 6"
-          echo "$jit_out" | grep -q "live_objects=0"
-          ./target/release/taut build tests/stdlib/stdlib_collections_test.taut -o /tmp/taut_stdlib_collections_test --opt O2
-          aot_out=$(/tmp/taut_stdlib_collections_test)
-          echo "$aot_out" | grep -q "main() => 6"
-          echo "$aot_out" | grep -q "live_objects=0"
-          rm -f /tmp/taut_stdlib_collections_test
+            # 3. Taut stdlib, container benchmarks, shape negative control & Stage-3 bootstrap
+            unset TAUT_PRINT_STATS
+            ./target/release/taut fmt --check std packages
+            ./target/release/taut test tests/stdlib/stdlib_r3_test.taut
+            ./target/release/taut test packages/taut-db/db_test.taut
+            ./target/release/taut test std/net/http_test.taut
+            ./target/release/taut test packages/taut-nn/nn_test.taut
+            ./target/release/taut test packages/taut-ui/gpui_app_test.taut
+            ./target/release/taut test packages/taut-gpu/tensor_test.taut
+            ./target/release/taut test packages/taut-gpu/shader/shader_test.taut
+            ./target/release/taut test packages/taut-gpu/graph/gpu_full_test.taut
+            ./target/release/taut test packages/taut-gpu/codegen/gpu_codegen_test.taut
+            ./target/release/taut test packages/taut-pkg/api/api_test.taut
+            ./target/release/taut test std/sync
+            ./target/release/taut test std/testing/sim_test.taut
+            ./target/release/taut test examples/web_app
+            for f in std/proof/*.taut; do ./target/release/taut check "$f"; done
+            ./target/release/taut test packages/taut-math-proofs
+            ./target/release/taut doctest docs/formal-verification-best-practices.md
+            ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
+            ./target/release/taut build examples/refinements/percent.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
+            rm -f "$RUNNER_TEMP/taut_tv_ci"
 
-          jit_p1=$(./target/release/taut run std/testing/stdlib_phase1_test.taut)
-          echo "$jit_p1" | grep -q "main() => 0"
-          echo "$jit_p1" | grep -q "live_objects=0"
-          ./target/release/taut build std/testing/stdlib_phase1_test.taut -o /tmp/taut_stdlib_phase1_test --opt O2
-          aot_p1=$(TAUT_PRINT_STATS=1 /tmp/taut_stdlib_phase1_test)
-          echo "$aot_p1" | head -n 1 | grep -qx "7"
-          echo "$aot_p1" | grep -q "live_objects=0"
-          rm -f /tmp/taut_stdlib_phase1_test
+            jit_out=$(./target/release/taut run tests/stdlib/stdlib_collections_test.taut)
+            echo "$jit_out" | grep -q "main() => 6"
+            echo "$jit_out" | grep -q "live_objects=0"
+            ./target/release/taut build tests/stdlib/stdlib_collections_test.taut -o /tmp/taut_stdlib_collections_test --opt O2
+            aot_out=$(/tmp/taut_stdlib_collections_test)
+            echo "$aot_out" | grep -q "main() => 6"
+            echo "$aot_out" | grep -q "live_objects=0"
+            rm -f /tmp/taut_stdlib_collections_test
 
-          check_bench() {
-            local name="$1"
-            local expected="$2"
-            local bin="/tmp/taut_ci_${name}"
-            ./target/release/taut check "benchmarks/taut/${name}.taut"
-            ./target/release/taut build "benchmarks/taut/${name}.taut" -o "$bin" --opt O3
-            local out
-            out=$("$bin")
-            rm -f "$bin"
-            local first_line
-            first_line=$(echo "$out" | head -n 1 | tr -d '\r')
-            if [ "$first_line" != "$expected" ]; then
-              echo "ERROR: $name checksum mismatch: got '$first_line', expected '$expected'"
+            jit_p1=$(./target/release/taut run std/testing/stdlib_phase1_test.taut)
+            echo "$jit_p1" | grep -q "main() => 0"
+            echo "$jit_p1" | grep -q "live_objects=0"
+            ./target/release/taut build std/testing/stdlib_phase1_test.taut -o /tmp/taut_stdlib_phase1_test --opt O2
+            aot_p1=$(TAUT_PRINT_STATS=1 /tmp/taut_stdlib_phase1_test)
+            echo "$aot_p1" | head -n 1 | grep -qx "7"
+            echo "$aot_p1" | grep -q "live_objects=0"
+            rm -f /tmp/taut_stdlib_phase1_test
+
+            check_bench() {
+              local name="$1"
+              local expected="$2"
+              local bin="/tmp/taut_ci_${name}"
+              ./target/release/taut check "benchmarks/taut/${name}.taut"
+              ./target/release/taut build "benchmarks/taut/${name}.taut" -o "$bin" --opt O3
+              local out
+              out=$("$bin")
+              rm -f "$bin"
+              local first_line
+              first_line=$(echo "$out" | head -n 1 | tr -d '\r')
+              if [ "$first_line" != "$expected" ]; then
+                echo "ERROR: $name checksum mismatch: got '$first_line', expected '$expected'"
+                exit 1
+              fi
+              echo "$out" | grep -q "cow_clones=0"
+              echo "$out" | grep -q "live_objects=0"
+            }
+            check_bench 11_int_hashmap 221245910483
+            check_bench 12_list_sort 11262112335
+            check_bench 13_deque_queue 5220070429432
+            check_bench 14_binary_heap 546211995804446
+            check_bench 15_ordered_map 8596145345
+            check_bench 16_pod_record_vec 42482301608634
+
+            if ./target/release/taut check examples/showcase/bad_nn_shape.taut; then
+              echo "ERROR: expected bad_nn_shape.taut to be rejected at compile time!"
               exit 1
             fi
-            echo "$out" | grep -q "cow_clones=0"
-            echo "$out" | grep -q "live_objects=0"
-          }
-          check_bench 11_int_hashmap 221245910483
-          check_bench 12_list_sort 11262112335
-          check_bench 13_deque_queue 5220070429432
-          check_bench 14_binary_heap 546211995804446
-          check_bench 15_ordered_map 8596145345
-          check_bench 16_pod_record_vec 42482301608634
+            ./examples/bootstrap/stage3/verify_fixed_point.sh
+            ./target/release/taut build examples/systems_test.taut --size --report-size -o "$RUNNER_TEMP/systems_size"
+            "$RUNNER_TEMP/systems_size"
+            python3 editors/lldb_taut.py
+            python3 editors/gdb_taut.py
+          ) || rc_suites=$?
 
-          if ./target/release/taut check examples/showcase/bad_nn_shape.taut; then
-            echo "ERROR: expected bad_nn_shape.taut to be rejected at compile time!"
-            exit 1
-          fi
-          ./examples/bootstrap/stage3/verify_fixed_point.sh
-          ./target/release/taut build examples/systems_test.taut --size --report-size -o "$RUNNER_TEMP/systems_size"
-          "$RUNNER_TEMP/systems_size"
-          python3 editors/lldb_taut.py
-          python3 editors/gdb_taut.py
+          rc_rt=0
+          wait "$pid_rt" || rc_rt=$?
+          echo "=== macOS Pure-Taut Runtime & Standalone tautc Self-Test (rc=$rc_rt) ==="
+          cat "$RUNNER_TEMP/macos_rt_tautc.log"
+
+          python3 - "$RUNNER_TEMP/taut-cache-metal" "$RUNNER_TEMP/taut-cache" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          if os.path.isdir(src_root):
+              for dirpath, _, filenames in os.walk(src_root):
+                  rel = os.path.relpath(dirpath, src_root)
+                  out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+                  os.makedirs(out_dir, exist_ok=True)
+                  for fn in filenames:
+                      if fn.endswith(".lock") or fn.endswith(".tmp"):
+                          continue
+                      dst = os.path.join(out_dir, fn)
+                      if not os.path.exists(dst):
+                          try:
+                              shutil.copy2(os.path.join(dirpath, fn), dst)
+                          except FileNotFoundError:
+                              pass
+              shutil.rmtree(src_root, ignore_errors=True)
+          PY
+
+          [ "$rc_rt" -eq 0 ] && [ "$rc_suites" -eq 0 ]
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-macos-metal-stdlib-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/gpu/**/*.taut', 'tests/stdlib/**/*.taut') }}
 
   ecosystem-apps-and-site-macos:
     if: ${{ always() && !cancelled() && needs.changes.result == 'success' && needs.metal-and-stdlib-macos.result != 'failure' && needs.metal-and-stdlib-macos.result != 'cancelled' && github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true' || needs.changes.outputs.apps_and_demo == 'true') }}
     name: Ecosystem, Metal/Pure-Taut AI Apps, Polyglot, LSP & Site (macos-latest)
     needs: [changes, metal-and-stdlib-macos]
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1312,12 +1634,15 @@ jobs:
           echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
           git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
       - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-macos-ecosystem-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
             taut-cache-v4-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-macos-ecosystem-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
       - name: Install Z3 & LLD (macOS; Xcode CLT provides clang & swift, LLD provides wasm-ld)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -1330,57 +1655,86 @@ jobs:
           if [ "${#missing[@]}" -gt 0 ]; then
             brew install "${missing[@]}"
           fi
-      - name: Verify ecosystem packages, industrial Metal/Pure-Taut AI apps, Polyglot, LSP & Site
+      - name: Verify ecosystem packages, industrial Metal/Pure-Taut AI apps, Polyglot & LSP in parallel with Wasm32 Playground build
         shell: bash
         run: |
           set -euo pipefail
-          ./target/release/taut check --mir-verify --workspace
-          ./target/release/taut test --workspace
-          ./target/release/taut pkg audit --workspace
-          ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
-          for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
-            (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
-          done
-          ./target/release/taut check examples/dogfood/quant_backtest.taut
-          ./target/release/taut check examples/showcase/language_tour.taut
-          ./target/release/taut run examples/showcase/language_tour.taut | grep -q "live_objects=0"
+          # Overlap single-threaded Wasm32 Playground build (~237s) concurrently with workspace, industrial apps,
+          # Polyglot, taut-python & VS Code LSP (~246s) using an isolated cache snapshot to eliminate 4m of serial wait.
+          python3 - "$RUNNER_TEMP/taut-cache" "$RUNNER_TEMP/taut-cache-wasm" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          shutil.rmtree(dst_root, ignore_errors=True)
+          os.makedirs(dst_root, exist_ok=True)
+          for dirpath, _, filenames in os.walk(src_root):
+              rel = os.path.relpath(dirpath, src_root)
+              out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+              os.makedirs(out_dir, exist_ok=True)
+              for fn in filenames:
+                  if fn.endswith(".lock") or fn.endswith(".tmp"):
+                      continue
+                  try:
+                      shutil.copy2(os.path.join(dirpath, fn), os.path.join(out_dir, fn))
+                  except FileNotFoundError:
+                      pass
+          PY
 
-          ./target/release/taut check --mir-verify apps/prism-tempo
-          ./target/release/taut test apps/prism-tempo
-          ./target/release/taut check --mir-verify apps/taut-forge
-          ./target/release/taut test apps/taut-forge
-          ./target/release/taut build --opt O3 -o "$RUNNER_TEMP/taut_forge_srv" apps/taut-forge/server/main.taut
-          FORGE_SELF_BENCH=1 "$RUNNER_TEMP/taut_forge_srv"
-          ./target/release/taut check --mir-verify apps/taut-ai-studio
-          ./target/release/taut test apps/taut-ai-studio
-          python3 -m py_compile apps/taut-ai-studio/diffusion_worker.py
-          ./target/release/taut check --mir-verify apps/taut-ai-bench/kernels/ai_kernels.taut
-          ./target/release/taut test apps/taut-ai-bench/formats
-          ./target/release/taut check apps/taut-ai-bench/webgpu/webgpu_llama.taut
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_cli" examples/showcase/taut_llm_cli.taut
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_server" examples/showcase/taut_llm_server.taut
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/llm_moe_bench" examples/showcase/llm_moe_bench.taut
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_py_client" apps/taut-ai-bench/python_interop/taut_py_client.taut
-          python3 -m py_compile apps/taut-ai-bench/python_interop/py_llm_worker.py apps/taut-ai-bench/python_interop/py_sd_worker.py
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c apps/prism-tempo/desktop/metal_3d_engine.m -o "$RUNNER_TEMP/metal_3d_engine.o"
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/prism_tempo_desktop" apps/prism-tempo/desktop/desktop_main.taut
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_ai_studio" apps/taut-ai-studio/metal_server/main.taut
-          ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/pure_taut_ai" apps/taut-ai-bench/pure_taut/main.taut
+          (
+            set -euo pipefail
+            TAUT_CACHE_DIR="$RUNNER_TEMP/taut-cache-wasm" bash scripts/build_wasm_playground.sh
+          ) > "$RUNNER_TEMP/playground_wasm.log" 2>&1 &
+          pid_wasm=$!
 
-          ./target/release/taut build packages/taut-ai/kernels.taut --export python --export-dir "$RUNNER_TEMP/export_kernels" --emit-abi-json "$RUNNER_TEMP/ai_abi.json"
-          ./target/release/taut build packages/taut-ai/kernels.taut --export cpp --export-dir "$RUNNER_TEMP/export_cpp"
-          clang++ -std=c++17 -Wall -Wextra -fsyntax-only -I"$RUNNER_TEMP/export_cpp" -x c++ - <<'CPP'
+          rc_eco=0
+          (
+            set -euo pipefail
+            ./target/release/taut check --mir-verify --workspace
+            ./target/release/taut test --workspace
+            ./target/release/taut pkg audit --workspace
+            ./target/release/taut pkg export-repo --workspace --out "$RUNNER_TEMP/split_repos"
+            for pkg in taut-ai taut-web taut-desktop taut-game taut-math-proofs; do
+              (cd "$RUNNER_TEMP/split_repos/$pkg" && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" pkg verify && TAUT_STD="$GITHUB_WORKSPACE/std" "$GITHUB_WORKSPACE/target/release/taut" test .)
+            done
+            ./target/release/taut check examples/dogfood/quant_backtest.taut
+            ./target/release/taut check examples/showcase/language_tour.taut
+            ./target/release/taut run examples/showcase/language_tour.taut | grep -q "live_objects=0"
+
+            ./target/release/taut check --mir-verify apps/prism-tempo
+            ./target/release/taut test apps/prism-tempo
+            ./target/release/taut check --mir-verify apps/taut-forge
+            ./target/release/taut test apps/taut-forge
+            ./target/release/taut build --opt O3 -o "$RUNNER_TEMP/taut_forge_srv" apps/taut-forge/server/main.taut
+            FORGE_SELF_BENCH=1 "$RUNNER_TEMP/taut_forge_srv"
+            ./target/release/taut check --mir-verify apps/taut-ai-studio
+            ./target/release/taut test apps/taut-ai-studio
+            python3 -m py_compile apps/taut-ai-studio/diffusion_worker.py
+            ./target/release/taut check --mir-verify apps/taut-ai-bench/kernels/ai_kernels.taut
+            ./target/release/taut test apps/taut-ai-bench/formats
+            ./target/release/taut check apps/taut-ai-bench/webgpu/webgpu_llama.taut
+            clang -O2 -Wall -Wextra -Werror -c packages/taut-gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_cli" examples/showcase/taut_llm_cli.taut
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_server" examples/showcase/taut_llm_server.taut
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/llm_moe_bench" examples/showcase/llm_moe_bench.taut
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_py_client" apps/taut-ai-bench/python_interop/taut_py_client.taut
+            python3 -m py_compile apps/taut-ai-bench/python_interop/py_llm_worker.py apps/taut-ai-bench/python_interop/py_sd_worker.py
+            clang -O2 -fobjc-arc -Wall -Wextra -Werror -c apps/prism-tempo/desktop/metal_3d_engine.m -o "$RUNNER_TEMP/metal_3d_engine.o"
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/prism_tempo_desktop" apps/prism-tempo/desktop/desktop_main.taut
+            clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_ai_studio" apps/taut-ai-studio/metal_server/main.taut
+            ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/pure_taut_ai" apps/taut-ai-bench/pure_taut/main.taut
+
+            ./target/release/taut build packages/taut-ai/kernels.taut --export python --export-dir "$RUNNER_TEMP/export_kernels" --emit-abi-json "$RUNNER_TEMP/ai_abi.json"
+            ./target/release/taut build packages/taut-ai/kernels.taut --export cpp --export-dir "$RUNNER_TEMP/export_cpp"
+            clang++ -std=c++17 -Wall -Wextra -fsyntax-only -I"$RUNNER_TEMP/export_cpp" -x c++ - <<'CPP'
           #include "kernels.hpp"
           int main() { return 0; }
           CPP
-          ./target/release/taut build packages/taut-ai/kernels.taut --export rust --export-dir "$RUNNER_TEMP/export_rust"
-          test -s "$RUNNER_TEMP/export_rust/kernels.rs"
-          if command -v rustc >/dev/null 2>&1; then
-            rustc --edition 2024 --crate-type lib --emit=metadata -o "$RUNNER_TEMP/libkernels.rmeta" "$RUNNER_TEMP/export_rust/kernels.rs"
-          fi
-          python3 - "$RUNNER_TEMP" <<'PY'
+            ./target/release/taut build packages/taut-ai/kernels.taut --export rust --export-dir "$RUNNER_TEMP/export_rust"
+            test -s "$RUNNER_TEMP/export_rust/kernels.rs"
+            if command -v rustc >/dev/null 2>&1; then
+              rustc --edition 2024 --crate-type lib --emit=metadata -o "$RUNNER_TEMP/libkernels.rmeta" "$RUNNER_TEMP/export_rust/kernels.rs"
+            fi
+            python3 - "$RUNNER_TEMP" <<'PY'
           import json, os, sys
           tmp = sys.argv[1]
           abi = json.load(open(os.path.join(tmp, "ai_abi.json")))
@@ -1402,33 +1756,72 @@ jobs:
           print("Polyglot Python N-D DLPack + ABI JSON OK (live_objects=0)")
           PY
 
-          clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
-          rm -f "$RUNNER_TEMP/cpython_abi.o"
-          ./target/release/taut check packages/taut-python
-          ./target/release/taut test --backend aot packages/taut-python/tests/unit
-          if ./target/release/taut test --backend kova packages/taut-python/tests/unit >"$RUNNER_TEMP/taut_py_kova.log" 2>&1; then
-            cat "$RUNNER_TEMP/taut_py_kova.log"
-            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm,kova" python3 packages/taut-python/tests/test_python_imports_taut.py
-          elif grep -q "Kova backend unavailable" "$RUNNER_TEMP/taut_py_kova.log"; then
-            echo "Skipping --backend kova checks: Kova backend not installed on this runner"
-            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm" python3 packages/taut-python/tests/test_python_imports_taut.py
-          else
-            cat "$RUNNER_TEMP/taut_py_kova.log"
-            exit 1
-          fi
-          if python3 -c 'import sysconfig, os, sys
+            clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
+            rm -f "$RUNNER_TEMP/cpython_abi.o"
+            ./target/release/taut check packages/taut-python
+            ./target/release/taut test --backend aot packages/taut-python/tests/unit
+            if ./target/release/taut test --backend kova packages/taut-python/tests/unit >"$RUNNER_TEMP/taut_py_kova.log" 2>&1; then
+              cat "$RUNNER_TEMP/taut_py_kova.log"
+              TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm,kova" python3 packages/taut-python/tests/test_python_imports_taut.py
+            elif grep -q "Kova backend unavailable" "$RUNNER_TEMP/taut_py_kova.log"; then
+              echo "Skipping --backend kova checks: Kova backend not installed on this runner"
+              TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm" python3 packages/taut-python/tests/test_python_imports_taut.py
+            else
+              cat "$RUNNER_TEMP/taut_py_kova.log"
+              exit 1
+            fi
+            if python3 -c 'import sysconfig, os, sys
           ld = sysconfig.get_config_var("LDLIBRARY") or ""
           inst = sysconfig.get_config_var("INSTSONAME") or ""
           ldir = sysconfig.get_config_var("LIBDIR") or ""
           fw = sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX") or ""
           cands = [os.path.join(ldir, inst), os.path.join(ldir, ld), os.path.join(fw, ld)]
           sys.exit(0 if any(p and not p.endswith(".a") and os.path.isfile(p) for p in cands) else 1)'; then
-            ./target/release/taut test --backend aot packages/taut-python/tests/taut_to_python
-          else
-            echo "Skipping standalone Taut -> Python E2E: runner has no shared libpython"
-          fi
+              ./target/release/taut test --backend aot packages/taut-python/tests/taut_to_python
+            else
+              echo "Skipping standalone Taut -> Python E2E: runner has no shared libpython"
+            fi
 
-          (cd editors/vscode && npm test)
+            (cd editors/vscode && npm test)
+          ) || rc_eco=$?
+
+          rc_wasm=0
+          wait "$pid_wasm" || rc_wasm=$?
+          echo "=== Pure-Taut Wasm32 Playground build (rc=$rc_wasm) ==="
+          cat "$RUNNER_TEMP/playground_wasm.log"
+
+          python3 - "$RUNNER_TEMP/taut-cache-wasm" "$RUNNER_TEMP/taut-cache" <<'PY'
+          import os, shutil, sys
+          src_root, dst_root = sys.argv[1], sys.argv[2]
+          if os.path.isdir(src_root):
+              for dirpath, _, filenames in os.walk(src_root):
+                  rel = os.path.relpath(dirpath, src_root)
+                  out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+                  os.makedirs(out_dir, exist_ok=True)
+                  for fn in filenames:
+                      if fn.endswith(".lock") or fn.endswith(".tmp"):
+                          continue
+                      dst = os.path.join(out_dir, fn)
+                      if not os.path.exists(dst):
+                          try:
+                              shutil.copy2(os.path.join(dirpath, fn), dst)
+                          except FileNotFoundError:
+                              pass
+              shutil.rmtree(src_root, ignore_errors=True)
+          PY
+
+          [ "$rc_eco" -eq 0 ] && [ "$rc_wasm" -eq 0 ] && test -s site/playground/taut_playground.wasm
+      - name: Save early warm `TAUT_CACHE_DIR` checkpoint
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-macos-ecosystem-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
+      - name: Verify Site, Playground Presets, Browser AI Demo, Benchmarks Schema, Ecosystem Sync & `taut doc`
+        shell: bash
+        run: |
+          set -euo pipefail
           python3 scripts/verify_site_and_examples.py
           python3 benchmarks/track.py --verify-schema
           bash packaging/scripts/check-ecosystem-sync.sh
@@ -1436,6 +1829,13 @@ jobs:
           test -s "$RUNNER_TEMP/taut_doc_smoke/index.html"
           test -s "$RUNNER_TEMP/taut_doc_smoke/API.md"
           test -s "$RUNNER_TEMP/taut_doc_smoke/search-index.json"
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
 
   rocm-hiprtc:
     name: Compile ROCm kernels with HIPRTC
@@ -1460,20 +1860,21 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.windows_native == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Cache Z3 binary on Windows
+      - name: Restore cached Z3 binary on Windows
         id: z3-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: C:\taut-ci-z3
           key: windows-z3-bin-v1
       - name: Restore `TAUT_CACHE_DIR` (Windows verification & build cache, Stage-0 scoped)
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\taut-cache
           key: taut-cache-v4-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'tests/stdlib/**/*.taut', 'tests/targets/**/*.taut', 'packages/taut-compiler/syntax_test.taut', 'packages/taut-kernel/**/*.taut') }}
@@ -1498,6 +1899,13 @@ jobs:
           $env:PATH = "C:\taut-ci-z3;$env:PATH"
           clang --version
           z3 --version
+      - name: Save Z3 binary cache checkpoint (Windows)
+        if: steps.z3-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: C:\taut-ci-z3
+          key: windows-z3-bin-v1
       - name: Verify native Windows JIT + LLVM AOT build, Pure-Taut suites, cross-targets, formal & stdlib suites
         shell: pwsh
         env:
@@ -1546,6 +1954,13 @@ jobs:
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_doc_win\index.html")) { throw "missing index.html" }
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_doc_win\API.md")) { throw "missing API.md" }
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_qnt_win\FencedExecution.qnt")) { throw "missing FencedExecution.qnt" }
+      - name: Save final `TAUT_CACHE_DIR` (Windows)
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}\taut-cache
+          key: taut-cache-v4-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'tests/stdlib/**/*.taut', 'tests/targets/**/*.taut', 'packages/taut-compiler/syntax_test.taut', 'packages/taut-kernel/**/*.taut') }}
 
   nightly-continuous-fuzz:
     name: Nightly Continuous Differential Fuzzing & Formal Audit (D-30)
