@@ -1,0 +1,5 @@
+[package]
+name = "audit_std_formal_coverage"
+version = "0.8.0"
+edition = "2026"
+description = "Permanent fail-closed formal verification coverage regression gate for Taut std/ packages and standalone modules."

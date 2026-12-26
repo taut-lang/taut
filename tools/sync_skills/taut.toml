@@ -1,0 +1,5 @@
+[package]
+name = "sync_skills"
+version = "0.8.0"
+edition = "2026"
+description = "Deterministic Single-Source-of-Truth generator and CI drift guard for skills/*/SKILL.md -> packages/taut-compiler/driver/skill_data.taut."

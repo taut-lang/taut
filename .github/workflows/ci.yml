@@ -81,7 +81,7 @@ jobs:
             printf '%s\n' "$CHANGED" | grep -Eq "$1" && echo "true" || echo "false"
           }
 
-          COMPILER=$(match '^(packages/taut-(compiler|rt|rt-core|kernel)/|std/|api/|skills/|tests/|benchmarks/|scripts/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
+          COMPILER=$(match '^(packages/taut-(compiler|rt|rt-core|kernel)/|std/|api/|skills/|tests/|benchmarks/|scripts/|tools/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
           GPU_ROCM=$(match '^(packages/taut-gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
           APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|editors/|\.github/workflows/ci\.yml$)')
           MACOS_NATIVE=$(match '^(packages/(taut-compiler|taut-rt|taut-gpu|taut-wasm|taut-pkg|taut-desktop|taut-python|taut-polyglot|taut-evolve)/|tests/(gpu|targets)/|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova)/)')
@@ -109,6 +109,8 @@ jobs:
           fetch-depth: 0
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         uses: ./.github/actions/setup-stage0
+      - name: Setup Prebuilt Kova Backend (for Pure-Taut CLI tools)
+        uses: ./.github/actions/setup-kova
       - name: Install Z3 (for `taut api check` Pure-Taut tool L1 obligations)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -121,7 +123,10 @@ jobs:
           git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           python3 scripts/fetch_stage0.py --self-test
           python3 scripts/sync_site.py --check
-          python3 scripts/sync_skills.py --check
+          ./target/release/taut fmt --check tools/
+          ./target/release/taut build --backend kova --opt O2 tools/sync_skills/main.taut -o "$RUNNER_TEMP/sync_skills"
+          export TAUT_SYNC_SKILLS_BIN="$RUNNER_TEMP/sync_skills"
+          "$TAUT_SYNC_SKILLS_BIN" --check
           python3 scripts/audit_hygiene.py
           ./target/release/taut api check
           for js in $(find site -name '*.js' | sort); do
@@ -190,6 +195,10 @@ jobs:
           ./target/release/taut test --backend kova packages/taut-kernel/kernel_test.taut
           ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
           ./target/release/taut test --backend kova packages/taut-rt/sync/native/sync_test.taut
+          ./target/release/taut test --backend kova tools/sync_skills/sync_skills_test.taut
+          ./target/release/taut test --backend kova tools/audit_std_formal_coverage/audit_std_formal_coverage_test.taut
+          ./target/release/taut test --backend kova tools/bench_dev_loop/bench_dev_loop_test.taut
+          ./target/release/taut test --backend kova tools/sync_ecosystem_repos/sync_ecosystem_repos_test.taut
       - name: Save early warm `TAUT_CACHE_DIR` checkpoint
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
