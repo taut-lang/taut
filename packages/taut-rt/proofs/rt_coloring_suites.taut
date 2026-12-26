@@ -453,5 +453,24 @@ pub pure fn run_rt_coloring_self_test() Result[Int, Text] {
     }
     checks += 1
 
+    // 18. Universal CFG: Linux raw SYS_mmap syscall (nr=9) inside spinlock -> E_RT_LOCK_HEAP_ALLOC
+    let m18 = "fn @taut_fn_bad_spin_sys_mmap(i64) -> () cc(c) {\nbb0(i64 %v0):\n    %nr = const.i64 9\n    call.void @taut_fn_zc_spin_acquire(%v0)\n    %p = call.i64 @syscall(%nr, %v0, %v0, %v0, %v0, %v0, %v0)\n    call.void @taut_fn_zc_spin_release(%v0)\n    ret\n}\n"
+    discard assert_lock_err_contains(
+        audit_universal_lock_held_nonreentrancy(m18),
+        "E_RT_LOCK_HEAP_ALLOC",
+        "cfg_spin_linux_sys_mmap"
+    )?
+    checks += 1
+
+    // 19. Color 0 upper-bound: Linux raw SYS_futex FUTEX_WAIT_PRIVATE (nr=202, op=128) in PureLeaf -> E_RT_COLOR0_BLOCKING
+    let m19 = "fn @taut_clz(i64) -> (i64) cc(c) {\nbb0(i64 %v0):\n    %nr = const.i64 202\n    %op = const.i64 128\n    %r = call.i64 @syscall(%nr, %v0, %op, %v0, %v0, %v0, %v0)\n    ret %r\n}\n"
+    let g19 = KirCallGraph.parse(m19)?
+    discard assert_err_contains(
+        g19.audit_color0("test", "O2", "taut_clz"),
+        "E_RT_COLOR0_BLOCKING",
+        "c0_linux_sys_futex_wait"
+    )?
+    checks += 1
+
     Ok(checks)
 }

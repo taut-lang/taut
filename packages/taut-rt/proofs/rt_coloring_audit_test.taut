@@ -21,7 +21,7 @@ fn test_rt_coloring_negative_and_positive_controls() {
             0
         }
     }
-    testing.assert_eq_int(passed, 17, "all 17 A-09 coloring & CFG negative/positive controls must pass")
+    testing.assert_eq_int(passed, 19, "all 19 A-09 coloring & CFG negative/positive controls must pass")
 }
 
 fn read_kir_or_fail(path Text) Text {
