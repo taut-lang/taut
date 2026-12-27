@@ -62,13 +62,28 @@ impl DepCertCliHelper {
             }
             i = d_inc(i)
         }
+        if !skip_verify && rep.p3.ok && rep.p3.bundle_sha256.len() == 64 && rep.p3.decl_count > 0 {
+            let p3_goal = "p3_dep_kernel(inductives=" ++ text.from_int(rep.p3.inductives.len())
+                ++ ",nat=" ++ text.from_int(rep.p3.nat_certs.len())
+                ++ ",omitted=" ++ text.from_int(rep.p3.omitted_witnesses.len())
+                ++ ",wf=" ++ text.from_int(rep.p3.wf_certs.len()) ++ ")"
+            bindings.push(
+                json.JsonValue.object()
+                .set("declaration", json.JStr("__p3_dep_kernel__"))
+                .set("goal", json.JStr(p3_goal))
+                .set("used_deps", DepCertCliHelper.texts_to_json_arr(rep.p3.all_axioms()))
+                .set("bundle_sha256", json.JStr(rep.p3.bundle_sha256))
+                .set("decl_count", json.JInt(rep.p3.decl_count))
+            )
+        }
         if bindings.len() > 0 {
             doc = doc.set("dep_kernel_bindings", json.JArr(bindings))
         }
         doc
     }
 
-    /// Writes offline-replayable `taut-dep-kernel-cert-v1` JSON certificate(s) to `out_path`.
+    /// Writes offline-replayable `taut-dep-kernel-cert-v1` (P1/P3) or `taut-kernel-proof-cert-v1` (P2)
+    /// JSON certificate(s) to `out_path`.
     /// Strictly fail-closed: refuses to emit on failed verification, `sorry()` taint, or 0 replayed certs!
     pub fn write_dep_cert_out(
         out_path Text,
@@ -81,35 +96,49 @@ impl DepCertCliHelper {
         if !rep.ok {
             return Err("FAIL-CLOSED `--dep-cert-out`: verification failed; no certificate emitted")
         }
-        var replayed List[tv.DepKernelCertRecord] = []
+        var names List[Text] = []
+        var bundles List[Text] = []
         var i = 0
         while i < rep.dep_certs.len() {
             if rep.dep_certs[i].replayed_ok && !rep.dep_certs[i].bundle_json.is_empty() {
-                replayed.push(rep.dep_certs[i])
+                names.push(rep.dep_certs[i].fn_name ++ ".dep_cert.json")
+                bundles.push(rep.dep_certs[i].bundle_json)
             }
             i = d_inc(i)
         }
-        if replayed.len() == 0 {
-            return Err("FAIL-CLOSED `--dep-cert-out`: 0 offline-replayed `taut-kernel` dependent certificates available")
+        if rep.p3.ok && !rep.p3.bundle_json.is_empty() {
+            names.push("p3_dep_kernel.dep_cert.json")
+            bundles.push(rep.p3.bundle_json)
+        }
+        var pi = 0
+        while pi < rep.proof_step_certs.len() {
+            let pc = rep.proof_step_certs[pi]
+            if pc.replayed_ok && !pc.deferred_dep && !pc.bundle_json.is_empty() {
+                names.push(pc.fn_name ++ "_step" ++ text.from_int(pi) ++ ".proof_step.json")
+                bundles.push(pc.bundle_json)
+            }
+            pi = d_inc(pi)
+        }
+        if bundles.len() == 0 {
+            return Err("FAIL-CLOSED `--dep-cert-out`: 0 offline-replayed `taut-kernel` certificates available")
         }
         if out_path.ends_with("/") || fs.is_dir(out_path) {
             discard fs.mkdir_all(out_path)
             var wi = 0
-            while wi < replayed.len() {
-                let c = replayed[wi]
-                let fp = loader.PathUtil.join(out_path, c.fn_name ++ ".dep_cert.json")
-                match fs.write(fp, c.bundle_json) {
+            while wi < bundles.len() && wi < names.len() {
+                let fp = loader.PathUtil.join(out_path, names[wi])
+                match fs.write(fp, bundles[wi]) {
                     Ok(_) => {}
-                    Err(e) => { return Err("failed to write dep-kernel cert `" ++ fp ++ "`: " ++ e.message()) }
+                    Err(e) => { return Err("failed to write kernel cert `" ++ fp ++ "`: " ++ e.message()) }
                 }
                 wi = d_inc(wi)
             }
-            return Ok(replayed.len())
+            return Ok(bundles.len())
         }
-        let last = replayed[replayed.len() - 1]
-        match fs.write(out_path, last.bundle_json) {
-            Ok(_) => Ok(replayed.len())
-            Err(e) => Err("failed to write dep-kernel cert `" ++ out_path ++ "`: " ++ e.message())
+        let last_bundle = bundles[bundles.len() - 1]
+        match fs.write(out_path, last_bundle) {
+            Ok(_) => Ok(bundles.len())
+            Err(e) => Err("failed to write kernel cert `" ++ out_path ++ "`: " ++ e.message())
         }
     }
 

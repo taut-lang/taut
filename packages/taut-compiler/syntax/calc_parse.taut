@@ -91,6 +91,12 @@ impl Parser {
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
             }
+            // Accept optional Lean-style `_` continuation placeholder (`lhs == mid by { r1 }; _ == rhs by { r2 }`)
+            if self.peek().is_kind(TokKind.Ident) && self.peek().text == "_"
+                && !Parser.calc_rel_op_text(self.peek_ahead_non_nl(1).kind).is_empty() {
+                discard self.bump()
+                self.skip_newlines()
+            }
             let op_tok = self.peek()
             let op_txt = Parser.calc_rel_op_text(op_tok.kind)
             if op_txt.is_empty() {

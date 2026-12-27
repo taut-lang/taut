@@ -1029,29 +1029,28 @@ impl L0Verifier {
             self.analyze_bounded_recursion(arena, d)
         }
         self.fn_may_trap.push(FnTrapInfo { fn_name = qualified_fn, may_trap = self.active_may_trap })
+        let fn_clean = ens_clauses.len() > 0 && self.diagnostics.len() == fn_diag_start
+            && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start
         if !d.is_ghost && !d.is_proof && !self.active_in_test {
             self.fn_safety_summaries.push(
                 FnSafetySummary.from_slices(qualified_fn, self.proofs, fn_proof_start, self.diagnostics, fn_diag_start)
             )
             self.record_fn_verify_metric(qualified_fn, fn_proof_start, fn_diag_start, fn_unsup_start, d.span)
-            if ens_clauses.len() > 0 && self.diagnostics.len() == fn_diag_start
-                && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start {
+            if fn_clean {
                 self.mark_verified_ensures(qualified_fn)
             } else if (self.diagnostics.len() > fn_diag_start
                 || self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
                 && !self.has_failed_ensures(qualified_fn) {
                 self.mark_failed_ensures(qualified_fn)
                 self.failed_fn_spans.push(FailedFnSpanRec {
-                        qn = qualified_fn
-                        d0 = fn_diag_start
-                        d1 = self.diagnostics.len()
-                        c0 = fn_cl_start
-                        c1 = self.clause_outcomes.len()
-                        m_idx = fn_met_idx
-                        s_idx = fn_safe_idx
-                        t_idx = fn_trap_idx
+                        qn = qualified_fn, d0 = fn_diag_start, d1 = self.diagnostics.len(),
+                        c0 = fn_cl_start, c1 = self.clause_outcomes.len(),
+                        m_idx = fn_met_idx, s_idx = fn_safe_idx, t_idx = fn_trap_idx
                 })
             }
+        } else if !self.active_in_test && fn_clean && !attrs_has(d.attrs, "proof.axiom")
+            && !SorryTaintAnalyzer.decl_has_direct_sorry(arena, d) {
+            self.mark_verified_ensures(qualified_fn)
         }
 
         self.active_fn_name = ""

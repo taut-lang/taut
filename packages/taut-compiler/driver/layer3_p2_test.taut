@@ -510,3 +510,145 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
     testing.assert_true(rec_cold.verdict != tk.ReceiptVerdict.ProvedClean && rec_warm.verdict != tk.ReceiptVerdict.ProvedClean, "sorry() in calc MUST block PROVED_CLEAN receipt")
     testing.assert_true(rec_cold.receipt_json.contains("\"proof_step_certs\":0") && rec_warm.receipt_json.contains("\"proof_step_certs\":0"), "sorry-tainted receipt MUST stamp proof_step_certs=0")
 }
+
+@test
+fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export() {
+    // 1. D-80 IEEE-754 NaN negative controls (Float, Float32, sneaky `let` alias bypass, non-Eq PartialEq)
+    let nan_f64 = "import std.proof\npub pure fn bad_f64(x Float) Bool {\n    calc {\n        x\n        == x : refl()\n    }\n    true\n}\n"
+    let r_nf64 = tv.PureVerifier.check_source(nan_f64, false)
+    testing.assert_true(!r_nf64.ok && r_nf64.has_code(tv.DiagCode.E0751), "Float calc refl() MUST fail E0751")
+    testing.assert_true(r_nf64.diagnostics.len() > 0 && r_nf64.diagnostics[0].message.contains("NaN"), "Float diag must mention NaN")
+
+    let nan_let_bypass = "import std.proof\npub pure fn sneaky_nan(x Float) Bool {\n    assert x == x by {\n        let z = x\n        rw_rev(z)\n        rw(z)\n        rfl()\n    }\n    true\n}\n"
+    let r_nlb = tv.PureVerifier.check_source(nan_let_bypass, false)
+    testing.assert_true(!r_nlb.ok && r_nlb.has_code(tv.DiagCode.E0751), "let-alias NaN bypass MUST fail E0751")
+
+    let peq_neg = "import std.proof\npub pure fn bad_peq[T: PartialEq](x T) Bool {\n    assert x == x by { rfl() }\n    true\n}\n"
+    let r_peq = tv.PureVerifier.check_source(peq_neg, false)
+    testing.assert_true(!r_peq.ok && r_peq.has_code(tv.DiagCode.E0751), "unconstrained PartialEq rfl() MUST fail E0751")
+
+    // Positive: Finite[Float] & Finite[Float32] & `!x.is_nan()` pass and replay offline!
+    let ok_fin_flt = "import std.proof\n"
+        ++ "pub pure fn ok_flt(a Finite[Float], b Finite[Float32], c Float) Bool\n"
+        ++ "    requires !c.is_nan()\n"
+        ++ "{\n"
+        ++ "    calc { a == a by { refl() } }\n"
+        ++ "    calc { b == b by { rfl() } }\n"
+        ++ "    assert c == c by { rfl() }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_okf = tv.PureVerifier.check_source(ok_fin_flt, false)
+    testing.assert_true(r_okf.ok && r_okf.proof_step_replayed == 3, "Finite[Float]/Finite[Float32]/!is_nan must replay cleanly")
+
+    // 2. Lemma soundness negative controls: circular self-call & unverified lemma MUST FAIL CLOSED!
+    let circ_self = "import std.proof\n"
+        ++ "pub pure fn fake_thm(x Int) Bool\n"
+        ++ "    ensures x == x + 1\n"
+        ++ "{\n"
+        ++ "    assert x == x + 1 by { fake_thm(x) }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_cs = tv.PureVerifier.check_source(circ_self, false)
+    testing.assert_true(!r_cs.ok && r_cs.has_code(tv.DiagCode.E0751), "circular self-call fake_thm(x) MUST fail E0751")
+
+    let unverified_lem = "import std.proof\n"
+        ++ "pub pure fn bogus_lem(x Int) Bool\n"
+        ++ "    ensures x == x + 1\n"
+        ++ "{ true }\n"
+        ++ "pub pure fn use_bogus(x Int) Bool {\n"
+        ++ "    assert x == x + 1 by { bogus_lem(x) }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_ul = tv.PureVerifier.check_source(unverified_lem, false)
+    testing.assert_true(!r_ul.ok && r_ul.has_code(tv.DiagCode.E0751), "calling unverified/failed lemma MUST fail E0751")
+
+    let unsat_req_lem = "import std.proof\n"
+        ++ "pub pure fn pos_lem(x Int) Bool\n"
+        ++ "    requires x > 10\n"
+        ++ "    ensures x + 0 == x\n"
+        ++ "{ true }\n"
+        ++ "pub pure fn bad_call(x Int) Bool {\n"
+        ++ "    assert x + 0 == x by { pos_lem(x) }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_ur = tv.PureVerifier.check_source(unsat_req_lem, false)
+    testing.assert_true(!r_ur.ok && r_ur.has_code(tv.DiagCode.E0751), "lemma call with unsatisfied requires MUST fail E0751")
+
+    // 3. Lean-style `_ == rhs by { ... }` + multi-step `by { reveal(f); omega() }` + `proof fn` lemma + exact first failing edge!
+    let lean_ok = "import std.proof\n"
+        ++ "@verify.opaque\n"
+        ++ "pure fn dbl(n Int) Int { n + n }\n"
+        ++ "proof fn lemma_add_zero(n Int)\n"
+        ++ "    ensures n + 0 == n\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        n + 0 == n by { omega() }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn lean_chain_ok(x Int, y Int) Bool\n"
+        ++ "    requires x >= 0 && x <= 100 && y >= 0 && y <= 100\n"
+        ++ "    requires x == y as hxy\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        dbl(x) + 0 == dbl(x) by { lemma_add_zero(dbl(x)) }\n"
+        ++ "        _ == dbl(y) by { rw(hxy) }\n"
+        ++ "        _ == 2 * y by {\n"
+        ++ "            reveal(dbl)\n"
+        ++ "            omega()\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let p_lok = match syntax.Parser.parse_source(lean_ok) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "lean_ok parse failed: " ++ e.message)
+            return
+        }
+    }
+    let r_lok = tv.PureVerifier.check_parsed(p_lok, lean_ok, false)
+    let lok_d0 = if r_lok.diagnostics.len() > 0 { r_lok.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_lok.ok && r_lok.proof_step_replayed == 2, "lean_chain_ok failed: " ++ lok_d0)
+
+    // Multiple failing edges (#2 and #3 broken): MUST report exact FIRST failing edge (#2)!
+    let multi_fail = "import std.proof\n"
+        ++ "pub pure fn two_bad(a Int, b Int, c Int, d Int) Bool\n"
+        ++ "    requires a == b as h1\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a == b by { rw(h1) }\n"
+        ++ "        _ == c by { rfl() }\n"
+        ++ "        _ == d by { rfl() }\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_mf = tv.PureVerifier.check_source(multi_fail, false)
+    testing.assert_true(!r_mf.ok && r_mf.diagnostics.len() == 1, "two_bad MUST report exact single first failing edge")
+    testing.assert_true(r_mf.diagnostics[0].line == 7 && r_mf.diagnostics[0].message.contains("edge #2"), "two_bad MUST pinpoint line 7 edge #2")
+
+    // 4. `--dep-cert-out` CLI export of P2 `taut-kernel-proof-cert-v1` replays strictly offline!
+    let tmp_dir = match make_unique_temp_dir("taut_p2_cert_export") {
+        Ok(d) => d
+        Err(e) => {
+            testing.assert_true(false, "tmp_dir failed: " ++ e)
+            return
+        }
+    }
+    let cert_path = loader.PathUtil.join(tmp_dir, "p2_cert.json")
+    match DepCertCliHelper.write_dep_cert_out(cert_path, r_lok, false) {
+        Ok(_) => {
+            match fs.read(cert_path) {
+                Ok(cert_json) => {
+                    testing.assert_true(cert_json.contains("taut-kernel-proof-cert-v1"), "exported P2 cert schema mismatch")
+                    testing.assert_true(
+                        tk.ReceiptAuditor.new().audit_json_strict(cert_json).result.is_verified(),
+                        "exported P2 cert MUST verify strictly offline in taut-kernel"
+                    )
+                }
+                Err(e) => { testing.assert_true(false, "read exported P2 cert failed: " ++ e.message()) }
+            }
+        }
+        Err(e) => { testing.assert_true(false, "write_dep_cert_out failed for P2: " ++ e) }
+    }
+    remove_temp_dir_best_effort(tmp_dir)
+}

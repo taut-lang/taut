@@ -487,6 +487,11 @@ pure fn p3_parse_atom(
         None => {}
     }
 
+    if (name == "true" || name == "false") && args.len() == 0 {
+        let cname = if name == "true" { "Bool.true" } else { "Bool.false" }
+        return Ok(kernel.terms.mk_c(cname))
+    }
+
     if env.cur_ind.len() > 0 && name == env.cur_ind {
         let head = kernel.terms.mk_const(name, env.cur_lvs)
         return Ok(kernel.terms.mk_apps(head, args))

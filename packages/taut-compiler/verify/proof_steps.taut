@@ -378,6 +378,9 @@ impl L0Verifier {
                             let src_txt = if is_rev { eq.rhs_text } else { eq.lhs_text }
                             let dst_txt = if is_rev { eq.lhs_text } else { eq.rhs_text }
                             bctx.push_dep(eq.dep_name)
+                            if !eq.lhs_eid.is_some() {
+                                top_level_rw_only = false
+                            }
                             var applied = false
                             match p2_euf_try_replace(cur_lhs_euf, src_euf, dst_euf) {
                                 Some(next_l) => {
@@ -433,7 +436,12 @@ impl L0Verifier {
                                 return Err("`omega()` takes 0 arguments")
                             }
                             var om_steps List[KernelStepSpec] = []
-                            match self.p2_try_omega(arena, goal_eid, bctx, types, om_steps, 0) {
+                            let om_res = if !goal_eid.is_some() && is_eq_goal {
+                                self.p2_try_omega_eq(arena, eq_lhs_eid, eq_rhs_eid, bctx, types, om_steps)
+                            } else {
+                                self.p2_try_omega(arena, goal_eid, bctx, types, om_steps, 0)
+                            }
+                            match om_res {
                                 Err(oe) => {
                                     bctx.snapshots.push(ProofGoalStepSnapshot {
                                             step_index = si, line = st.span.line, col = st.span.col,
@@ -466,7 +474,14 @@ impl L0Verifier {
                                 return Err("`bv()` takes 0 arguments")
                             }
                             var bv_steps List[KernelStepSpec] = []
-                            match self.p2_try_bv(arena, goal_eid, bctx, types, bv_steps, 0) {
+                            let bv_res = if !goal_eid.is_some() && is_eq_goal {
+                                self.p2_try_bv_rel(
+                                    arena, syntax.BinOpKind.BinEq.tag(), eq_lhs_eid, eq_rhs_eid, bctx, types, bv_steps
+                                )
+                            } else {
+                                self.p2_try_bv(arena, goal_eid, bctx, types, bv_steps, 0)
+                            }
+                            match bv_res {
                                 Err(be) => {
                                     bctx.snapshots.push(ProofGoalStepSnapshot {
                                             step_index = si, line = st.span.line, col = st.span.col,
@@ -753,126 +768,6 @@ impl L0Verifier {
         if just_stmts.len() == 0 {
             return Err("missing justification for `calc` edge")
         }
-        // Special-case direct `omega()` on a `calc` edge since `lhs_eid == rhs_eid` has no combined `ExBinary` node!
-        if just_stmts.len() == 1 {
-            match arena_get_stmt(arena, just_stmts[0]) {
-                Some(jst) => {
-                    if jst.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                        match p2_extract_call_name_args(arena, jst.expr) {
-                            Some((cname, cargs)) => {
-                                if cname == "omega" && cargs.len() == 0 {
-                                    if self.is_float_expr(arena, lhs_eid, types, 0)
-                                        || self.is_float_expr(arena, rhs_eid, types, 0) {
-                                        return Err("`omega()` supports integer linear arithmetic only; float expressions rejected")
-                                    }
-                                    let ll = match self.p2_expr_to_lin_revealed(
-                                        arena,
-                                        lhs_eid,
-                                        ectx.env,
-                                        ectx.revealed_fns,
-                                        0
-                                    ) {
-                                        Some(l) => l
-                                        None => { return Err("`omega()` could not linearize LHS") }
-                                    }
-                                    let rl = match self.p2_expr_to_lin_revealed(
-                                        arena,
-                                        rhs_eid,
-                                        ectx.env,
-                                        ectx.revealed_fns,
-                                        0
-                                    ) {
-                                        Some(r) => r
-                                        None => { return Err("`omega()` could not linearize RHS") }
-                                    }
-                                    let s1 = match self.p2_build_farkas_for_le(arena, ll, rl, false, ectx) {
-                                        Some(s) => s
-                                        None => { return Err("`omega()` failed to certify LHS <= RHS via Farkas UNSAT") }
-                                    }
-                                    let s2 = match self.p2_build_farkas_for_le(arena, rl, ll, false, ectx) {
-                                        Some(s) => s
-                                        None => { return Err("`omega()` failed to certify RHS <= LHS via Farkas UNSAT") }
-                                    }
-                                    ectx.steps.push(s1)
-                                    ectx.steps.push(s2)
-                                    return Ok("FarkasUnsat")
-                                } else if cname == "bv" && cargs.len() == 0 {
-                                    var bv_steps List[KernelStepSpec] = []
-                                    discard self.p2_try_bv_rel(
-                                        arena, syntax.BinOpKind.BinEq.tag(), lhs_eid, rhs_eid, ectx, types, bv_steps
-                                    )?
-                                    var bi = 0
-                                    while bi < bv_steps.len() {
-                                        ectx.steps.push(bv_steps[bi])
-                                        bi = v_inc(bi)
-                                    }
-                                    return Ok("BvBoundsUnsat")
-                                }
-                            }
-                            None => {}
-                        }
-                    }
-                }
-                None => {}
-            }
-        }
-        // Check `by { reveal(...); omega() }` as well!
-        let last_is_omega = match arena_get_stmt(arena, just_stmts[just_stmts.len() - 1]) {
-            Some(ls) => ls.kind.tag() == syntax.StmtKind.StExpr.tag()
-                && match p2_extract_call_name_args(arena, ls.expr) {
-                Some((cn, ca)) => cn == "omega" && ca.len() == 0
-                None => false
-            }
-            None => false
-        }
-        if last_is_omega && just_stmts.len() > 1 {
-            var pi = 0
-            let lim = just_stmts.len() - 1
-            while pi < lim {
-                match arena_get_stmt(arena, just_stmts[pi]) {
-                    Some(ps) => {
-                        if ps.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                            match p2_extract_call_name_args(arena, ps.expr) {
-                                Some((cn, ca)) => if cn == "reveal" && ca.len() == 1 {
-                                    match arena_get_expr(arena, ca[0]) {
-                                        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                                            ectx.revealed_fns.push(rn.text)
-                                        }
-                                        None => {}
-                                    }
-                                }
-                                None => {}
-                            }
-                        }
-                    }
-                    None => {}
-                }
-                pi = v_inc(pi)
-            }
-            if self.is_float_expr(arena, lhs_eid, types, 0) || self.is_float_expr(arena, rhs_eid, types, 0) {
-                return Err("`omega()` supports integer linear arithmetic only; float expressions rejected")
-            }
-            let ll = match self.p2_expr_to_lin_revealed(arena, lhs_eid, ectx.env, ectx.revealed_fns, 0) {
-                Some(l) => l
-                None => { return Err("`omega()` could not linearize LHS") }
-            }
-            let rl = match self.p2_expr_to_lin_revealed(arena, rhs_eid, ectx.env, ectx.revealed_fns, 0) {
-                Some(r) => r
-                None => { return Err("`omega()` could not linearize RHS") }
-            }
-            let s1 = match self.p2_build_farkas_for_le(arena, ll, rl, false, ectx) {
-                Some(s) => s
-                None => { return Err("`omega()` failed to certify LHS <= RHS via Farkas UNSAT") }
-            }
-            let s2 = match self.p2_build_farkas_for_le(arena, rl, ll, false, ectx) {
-                Some(s) => s
-                None => { return Err("`omega()` failed to certify RHS <= LHS via Farkas UNSAT") }
-            }
-            ectx.steps.push(s1)
-            ectx.steps.push(s2)
-            return Ok("FarkasUnsat")
-        }
-
         discard self.p2_run_proof_stmts(
             arena, just_stmts, syntax.ExprId.none(), lhs_eid, rhs_eid, ectx, types
         )?
@@ -1119,6 +1014,7 @@ impl L0Verifier {
                         ++ " to prove `" ++ edges[ei].lhs_text ++ " == " ++ edges[ei].rhs_text ++ "`",
                         edge_sp
                     )
+                    break
                 }
                 ei = v_inc(ei)
             }

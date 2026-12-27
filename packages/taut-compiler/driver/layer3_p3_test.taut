@@ -5,6 +5,7 @@
 // Goal View Parity, and Bit-Exact 0-Byte Runtime KBC Erasure).
 
 import std.encoding.json
+import std.os.fs
 import std.testing
 import taut_kernel as tk
 import taut_verify_pure as tv
@@ -509,4 +510,116 @@ fn test_p3_d5_goal_view_parity_indexed_branch_hyps_and_zero_byte_kbc_erasure() {
         assert kbc_plain.get(bi) == kbc_p3.get(bi)
         bi = d_inc(bi)
     }
+}
+
+@test
+fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export() {
+    // 1. Positive: `Fin[0 - 1]` empty match (truncated sub + Fin.elim0), `else` branch `n != 0`,
+    //    non-Nat indexed `IsTrue[b: Bool] : Prop`, and checked `.as?(Int)` + guarded `UInt64`!
+    let adv_ok = "import std.proof\n"
+        ++ "@proof.inductive\n"
+        ++ "pub enum IsTrue[b: Bool] : Prop {\n"
+        ++ "    ReflTrue : IsTrue[true]\n"
+        ++ "}\n"
+        ++ "pub proof fn elim_fin_trunc_sub(f Fin[0 - 1]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+        ++ "pub proof fn elim_fin_else_eq0(n Nat, f Fin[n]) Int {\n"
+        ++ "    if n != 0 {\n"
+        ++ "        1\n"
+        ++ "    } else {\n"
+        ++ "        match f {}\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub proof fn checked_and_u64(n Nat) Option[Int] {\n"
+        ++ "    n.as?(Int)\n"
+        ++ "}\n"
+        ++ "pub proof fn guarded_u64(n Nat) UInt64\n"
+        ++ "    requires n <= 1000\n"
+        ++ "{\n"
+        ++ "    n.as(UInt64)\n"
+        ++ "}\n"
+    let r_ok = tv.PureVerifier.check_source(adv_ok, false)
+    let ok_e0 = if r_ok.diagnostics.len() > 0 { r_ok.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_ok.ok, "adv_ok P3 cases must pass: " ++ ok_e0)
+    testing.assert_eq(r_ok.p3.omitted_witnesses.len(), 2, "expected 2 omitted witnesses (Fin[0-1] and else n==0)")
+    testing.assert_true(
+        tk.DepP3KernelExecutor.verify_bundle_json(r_ok.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        "adv_ok P3 bundle must replay offline"
+    )
+
+    // 2. Adversarial omitted-match negative controls (`||`, `!`, guarded arm on `Fin[1]`) -> MUST reject `E0301`!
+    let bad_or = "import std.proof\npub proof fn bad_or(n Nat, f Fin[n]) Int\n    requires n == 0 || n == 1\n{\n    match f {}\n}\n"
+    let r_or = tv.PureVerifier.check_source(bad_or, false)
+    testing.assert_true(!r_or.ok && r_or.has_code(tv.DiagCode.E0301), "Fin[n] under `n == 0 || n == 1` MUST reject E0301")
+
+    let bad_not = "import std.proof\npub proof fn bad_not(n Nat, f Fin[n]) Int\n    requires !(n == 0)\n{\n    match f {}\n}\n"
+    let r_not = tv.PureVerifier.check_source(bad_not, false)
+    testing.assert_true(!r_not.ok && r_not.has_code(tv.DiagCode.E0301), "Fin[n] under `!(n == 0)` MUST reject E0301")
+
+    let bad_guard = "import std.proof\npub proof fn bad_guard(f Fin[1]) Int {\n    match f {\n        Fin.mk(v, h) if false => 0\n    }\n}\n"
+    let r_grd = tv.PureVerifier.check_source(bad_guard, false)
+    testing.assert_true(!r_grd.ok && r_grd.has_code(tv.DiagCode.E0301), "guarded Fin.mk arm on Fin[1] MUST reject E0301")
+
+    // 3. Adversarial unchecked D-08 machine-int casts -> ALL MUST reject `E0413`!
+    let bad_bang = "import std.proof\npub proof fn bad_bang(n Nat) Int { n.as!(Int) }\n"
+    testing.assert_true(tv.PureVerifier.check_source(bad_bang, false).has_code(tv.DiagCode.E0413), "n.as!(Int) MUST reject E0413")
+    let bad_wrap = "import std.proof\npub proof fn bad_wrap(n Nat) Int { n.wrapping_as(Int) }\n"
+    testing.assert_true(tv.PureVerifier.check_source(bad_wrap, false).has_code(tv.DiagCode.E0413), "n.wrapping_as(Int) MUST reject E0413")
+    let bad_u64 = "import std.proof\npub proof fn bad_u64(n Nat) UInt64 { n.as(UInt64) }\n"
+    testing.assert_true(tv.PureVerifier.check_source(bad_u64, false).has_code(tv.DiagCode.E0413), "unguarded n.as(UInt64) MUST reject E0413")
+    let bad_i32 = "import std.proof\npub proof fn bad_i32(n Nat) Int32 { n.as(Int32) }\n"
+    testing.assert_true(tv.PureVerifier.check_source(bad_i32, false).has_code(tv.DiagCode.E0413), "unguarded n.as(Int32) MUST reject E0413")
+    let bad_plus1 = "import std.proof\npub proof fn bad_plus1(n Nat) Int\n    requires n <= INT64_MAX\n{\n    (n + 1).as(Int)\n}\n"
+    testing.assert_true(tv.PureVerifier.check_source(bad_plus1, false).has_code(tv.DiagCode.E0413), "(n + 1).as(Int) under n <= INT64_MAX MUST reject E0413")
+
+    // 4. Combined P1 + P3 sealed receipt (`dep_kernel_bindings` == `dep_kernel_certs`) + `--dep-cert-out` export!
+    let p1_p3_src = "import std.proof\n"
+        ++ "pub enum MyList {\n    Nil\n    Cons(Int, MyList)\n}\n"
+        ++ "pure fn my_app(xs MyList, ys MyList) MyList {\n"
+        ++ "    match xs {\n        MyList.Nil => ys\n        MyList.Cons(h, t) => MyList.Cons(h, my_app(t, ys))\n    }\n"
+        ++ "}\n"
+        ++ "pub pure fn lemma_app_nil(xs MyList)\n"
+        ++ "    ensures my_app(xs, MyList.Nil) == xs\n"
+        ++ "{\n"
+        ++ "    match xs {\n        MyList.Nil => {}\n        MyList.Cons(_, t) => lemma_app_nil(t)\n    }\n"
+        ++ "}\n"
+        ++ "pub proof fn elim_fin0_combo(f Fin[0]) Int {\n    match f {}\n}\n"
+        ++ "pub proof fn nat_sub_combo()\n    ensures Nat.sub(0, 1) == 0\n{}\n"
+    let r_combo = tv.PureVerifier.check_source(p1_p3_src, false)
+    let ce0 = if r_combo.diagnostics.len() > 0 { r_combo.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_combo.ok && r_combo.dep_kernel_certs >= 2, "P1+P3 combo must verify: " ++ ce0)
+    let combo_rec = ReceiptEmitter.emit_source_receipt("combo_p1p3.taut", p1_p3_src, r_combo, false, true, false)
+    testing.assert_true(combo_rec.verdict == tk.ReceiptVerdict.ProvedClean, "P1+P3 combo receipt must be ProvedClean")
+    testing.assert_true(combo_rec.receipt_json.contains("__p3_dep_kernel__"), "P1+P3 combo receipt must bind __p3_dep_kernel__")
+    testing.assert_true(
+        tk.ReceiptAuditor.new().audit_json_strict(combo_rec.receipt_json).status() == tk.AuditStatus.Verified,
+        "P1+P3 combo sealed receipt must pass strict ReceiptAuditor"
+    )
+
+    // Verify `--dep-cert-out` exports pure P3 bundle cleanly and replays offline!
+    let tmp_dir = match make_unique_temp_dir("taut_p3_cert_export") {
+        Ok(d) => d
+        Err(e) => {
+            testing.assert_true(false, "tmp_dir failed: " ++ e)
+            return
+        }
+    }
+    let cert_path = tmp_dir ++ "/p3_cert.json"
+    match DepCertCliHelper.write_dep_cert_out(cert_path, r_ok, false) {
+        Ok(_) => {
+            match fs.read(cert_path) {
+                Ok(cert_json) => {
+                    testing.assert_true(cert_json.contains("taut-dep-kernel-cert-v1"), "exported P3 cert schema mismatch")
+                    testing.assert_true(
+                        tk.DepP3KernelExecutor.verify_bundle_json(cert_json).status() == tk.AuditStatus.Verified,
+                        "exported P3 cert MUST verify offline in DepP3KernelExecutor"
+                    )
+                }
+                Err(e) => { testing.assert_true(false, "read exported P3 cert failed: " ++ e.message()) }
+            }
+        }
+        Err(e) => { testing.assert_true(false, "write_dep_cert_out failed for P3: " ++ e) }
+    }
+    remove_temp_dir_best_effort(tmp_dir)
 }

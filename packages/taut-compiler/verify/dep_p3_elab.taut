@@ -90,6 +90,7 @@ impl DepP3PlanBuilder {
         var param_tys List[Text] = []
         var index_names List[Text] = []
         var index_tys List[Text] = []
+        var non_level_slot = 0
         var gi = 0
         while gi < d.generic_params.len() {
             let gp = d.generic_params[gi]
@@ -99,13 +100,29 @@ impl DepP3PlanBuilder {
                 continue
             }
             let eff_ty = if !btxt.is_empty() { btxt } else { "Type[0]" }
-            if has_gadt_ret && eff_ty == "Nat" {
+            var varies_in_gadt = false
+            if has_gadt_ret {
+                var vc = 0
+                while vc < d.variants.len() {
+                    if d.variants[vc].ret_ty.is_some() {
+                        let rtxt = DepP3PlanBuilder.render_type_for_kernel(arena, d.variants[vc].ret_ty)
+                        let (_, rargs) = DepP3NatBridge.split_ty_head_args(rtxt)
+                        if non_level_slot < rargs.len() && rargs[non_level_slot] != gp.name {
+                            varies_in_gadt = true
+                            break
+                        }
+                    }
+                    vc = v_inc(vc)
+                }
+            }
+            if has_gadt_ret && (eff_ty == "Nat" || varies_in_gadt || index_names.len() > 0) {
                 index_names.push(gp.name)
                 index_tys.push(eff_ty)
             } else {
                 param_names.push(gp.name)
                 param_tys.push(eff_ty)
             }
+            non_level_slot = v_inc(non_level_slot)
             gi = v_inc(gi)
         }
 
@@ -348,6 +365,77 @@ impl DepP3PlanBuilder {
         }
     }
 
+    /// Extracts ONLY sound conjunctive top-level equality hypotheses (`==`) from an AST condition
+    /// (recursing strictly into `&&`, never extracting from `||`, `!`, or `==>`).
+    pure fn collect_eq_hyps_from_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        negated Bool,
+        inout hyps List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 24 { return }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if !negated && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.lhs, false, hyps, v_inc(depth))
+                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.rhs, false, hyps, v_inc(depth))
+                return
+            }
+            if !negated && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                let lt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs).trim()
+                let rt = syntax.SyntaxFmt.expr_to_text(arena, en.rhs).trim()
+                if !lt.is_empty() && !rt.is_empty() {
+                    hyps.push(lt ++ " == " ++ rt)
+                }
+                return
+            }
+            if negated && en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+                let lt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs).trim()
+                let rt = syntax.SyntaxFmt.expr_to_text(arena, en.rhs).trim()
+                if !lt.is_empty() && !rt.is_empty() {
+                    hyps.push(lt ++ " == " ++ rt)
+                }
+                return
+            }
+        }
+    }
+
+    pure fn collect_nat_subst_from_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        nat_params List[Text],
+        inout subst_from List[Text],
+        inout subst_to List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 24 { return }
+        let ce = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if ce.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+        if ce.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            DepP3PlanBuilder.collect_nat_subst_from_expr(arena, ce.lhs, nat_params, subst_from, subst_to, v_inc(depth))
+            DepP3PlanBuilder.collect_nat_subst_from_expr(arena, ce.rhs, nat_params, subst_from, subst_to, v_inc(depth))
+            return
+        }
+        if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+            let lt = syntax.SyntaxFmt.expr_to_text(arena, ce.lhs).trim()
+            let rt = syntax.SyntaxFmt.expr_to_text(arena, ce.rhs).trim()
+            if list_has_text(nat_params, lt) {
+                subst_from.push(lt)
+                subst_to.push(rt)
+            } else if list_has_text(nat_params, rt) {
+                subst_from.push(rt)
+                subst_to.push(lt)
+            }
+        }
+    }
+
     pure fn collect_omitted_matches_in_expr(
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -384,7 +472,8 @@ impl DepP3PlanBuilder {
                     var ai = 0
                     while ai < en.arms.len() {
                         let arm = en.arms[ai]
-                        if arm.pat.is_some() {
+                        // Guarded arms (`Pat if guard => ...`) NEVER unconditionally cover a constructor or wildcard!
+                        if arm.pat.is_some() && !arm.guard.is_some() {
                             let ptxt = syntax.SyntaxFmt.pat_to_text(arena, arm.pat).trim()
                             if ptxt == "_" {
                                 has_wild = true
@@ -446,16 +535,15 @@ impl DepP3PlanBuilder {
         }
         if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
             var then_hyps = hyps
-            let ctxt = syntax.SyntaxFmt.expr_to_text(arena, en.cond).trim()
-            if ctxt.contains("==") {
-                then_hyps.push(ctxt)
-            }
+            DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.cond, false, then_hyps, 0)
             DepP3PlanBuilder.collect_omitted_matches_in_stmts(
                 arena, en.stmts, fn_name, param_names, param_tys, then_hyps, ind_names, out, recs, v_inc(depth)
             )
             if en.rhs.is_some() {
+                var else_hyps = hyps
+                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.cond, true, else_hyps, 0)
                 DepP3PlanBuilder.collect_omitted_matches_in_expr(
-                    arena, en.rhs, fn_name, param_names, param_tys, hyps, ind_names, out, recs, v_inc(depth)
+                    arena, en.rhs, fn_name, param_names, param_tys, else_hyps, ind_names, out, recs, v_inc(depth)
                 )
             }
             return
@@ -543,23 +631,7 @@ impl DepP3PlanBuilder {
         while ri < d.clauses.len() {
             let ck = if ri < d.clause_kinds.len() { d.clause_kinds[ri] } else { "" }
             if ck == "requires" {
-                match arena_get_expr(arena, d.clauses[ri]) {
-                    Some(ce) => {
-                        if ce.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                            && ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
-                            let lt = syntax.SyntaxFmt.expr_to_text(arena, ce.lhs).trim()
-                            let rt = syntax.SyntaxFmt.expr_to_text(arena, ce.rhs).trim()
-                            if list_has_text(nat_params, lt) {
-                                subst_from.push(lt)
-                                subst_to.push(rt)
-                            } else if list_has_text(nat_params, rt) {
-                                subst_from.push(rt)
-                                subst_to.push(lt)
-                            }
-                        }
-                    }
-                    None => {}
-                }
+                DepP3PlanBuilder.collect_nat_subst_from_expr(arena, d.clauses[ri], nat_params, subst_from, subst_to, 0)
             }
             ri = v_inc(ri)
         }
@@ -675,8 +747,7 @@ impl DepP3PlanBuilder {
                         while ci < d.clauses.len() {
                             let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
                             if ck == "requires" || ck == "where" {
-                                let ht = syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci]).trim()
-                                if ht.contains("==") { hyps.push(ht) }
+                                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, d.clauses[ci], false, hyps, 0)
                             }
                             ci = v_inc(ci)
                         }

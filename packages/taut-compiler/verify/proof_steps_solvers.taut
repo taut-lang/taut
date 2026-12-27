@@ -320,114 +320,6 @@ impl P2ByContext {
     }
 }
 
-pure fn p2_extract_call_name_args(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, List[syntax.ExprId])] {
-    if !eid.is_some() {
-        return None
-    }
-    let en = match arena_get_expr(arena, eid) {
-        Some(e) => e
-        None => { return None }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
-        let cal = match arena_get_expr(arena, en.lhs) {
-            Some(c) => c
-            None => { return None }
-        }
-        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            return Some((cal.text, en.args))
-        }
-        if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
-            return Some((cal.text, en.args))
-        }
-    }
-    None
-}
-
-pure fn p2_collect_rules(steps List[KernelStepSpec]) List[Text] {
-    var out List[Text] = []
-    var i = 0
-    while i < steps.len() {
-        let rn = steps[i].rule_name()
-        if !list_has_text(out, rn) {
-            out.push(rn)
-        }
-        i = v_inc(i)
-    }
-    out
-}
-
-pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
-    if !eid.is_some() || depth > 24 {
-        return false
-    }
-    let en = match arena_get_expr(arena, eid) {
-        Some(e) => e
-        None => { return false }
-    }
-    match en.kind {
-        syntax.ExprKind.ExIdent => {
-            types.find_enum(en.text).is_some()
-        }
-        syntax.ExprKind.ExField => {
-            match arena_get_expr(arena, en.lhs) {
-                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && types.find_enum(ln.text).is_some()
-                None => false
-            }
-        }
-        syntax.ExprKind.ExMethodCall => {
-            let head_enum = match arena_get_expr(arena, en.lhs) {
-                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && types.find_enum(ln.text).is_some()
-                None => false
-            }
-            if head_enum { return true }
-            if p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth)) { return true }
-            var ai = 0
-            while ai < en.args.len() {
-                if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
-                ai = v_inc(ai)
-            }
-            false
-        }
-        syntax.ExprKind.ExCall => {
-            let cal_enum = match arena_get_expr(arena, en.lhs) {
-                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    match types.find_fn(cn.text) {
-                        Some(fs) => types.get(fs.ret_ty).kind.tag() == TyKind.TyEnum.tag()
-                        None => false
-                    }
-                } else {
-                    p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
-                }
-                None => false
-            }
-            if cal_enum { return true }
-            var ai = 0
-            while ai < en.args.len() {
-                if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
-                ai = v_inc(ai)
-            }
-            false
-        }
-        syntax.ExprKind.ExBinary => {
-            p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
-                || p2_expr_uses_adt_enum(arena, en.rhs, types, v_inc(depth))
-        }
-        syntax.ExprKind.ExUnary => p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
-        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
-            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
-            | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
-            | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
-            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
-            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
-            | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
-            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
-            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
-            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
-            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
-            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
-    }
-}
-
 impl L0Verifier {
     /// Looks up a declared top-level pure/proof function by name.
     pure fn p2_find_fn_decl(self, arena syntax.AstArena, name Text) Option[syntax.DeclNode] {
@@ -971,6 +863,40 @@ impl L0Verifier {
         }
     }
 
+    /// Discharges an equality `lhs_eid == rhs_eid` into two `FarkasUnsat` specs (`lhs <= rhs` & `rhs <= lhs`).
+    pure fn p2_try_omega_eq(
+        self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        bctx P2ByContext,
+        types TypeTable,
+        inout out_steps List[KernelStepSpec]
+    ) Result[Bool, Text] {
+        if self.is_float_expr(arena, lhs_eid, types, 0) || self.is_float_expr(arena, rhs_eid, types, 0) {
+            return Err("`omega()` supports integer linear arithmetic only; IEEE-754 float expressions are rejected")
+        }
+        let ll = match self.p2_expr_to_lin_revealed(arena, lhs_eid, bctx.env, bctx.revealed_fns, 0) {
+            Some(l) => l
+            None => { return Err("`omega()` could not linearize LHS `" ++ syntax.SyntaxFmt.expr_to_text(arena, lhs_eid) ++ "`") }
+        }
+        let rl = match self.p2_expr_to_lin_revealed(arena, rhs_eid, bctx.env, bctx.revealed_fns, 0) {
+            Some(r) => r
+            None => { return Err("`omega()` could not linearize RHS `" ++ syntax.SyntaxFmt.expr_to_text(arena, rhs_eid) ++ "`") }
+        }
+        let s1 = match self.p2_build_farkas_for_le(arena, ll, rl, false, bctx) {
+            Some(s) => s
+            None => { return Err("`omega()` failed to certify LHS <= RHS via Farkas UNSAT") }
+        }
+        let s2 = match self.p2_build_farkas_for_le(arena, rl, ll, false, bctx) {
+            Some(s) => s
+            None => { return Err("`omega()` failed to certify RHS <= LHS via Farkas UNSAT") }
+        }
+        out_steps.push(s1)
+        out_steps.push(s2)
+        Ok(true)
+    }
+
     /// Discharges linear integer goals (`==`, `<=`, `<`, `>=`, `>`, `&&`) into real `FarkasUnsat` specs.
     pure fn p2_try_omega(
         self,
@@ -1201,6 +1127,12 @@ impl L0Verifier {
         }
         if SorryTaintAnalyzer.decl_has_direct_sorry(arena, fd) {
             return Err("lemma `" ++ cname ++ "` contains `sorry()` and cannot be used as proof evidence")
+        }
+        if cname == self.active_fn_name {
+            return Err("circular self-call to `" ++ cname ++ "` is forbidden inside proof steps")
+        }
+        if self.has_failed_ensures(cname) || !self.has_verified_ensures(cname) {
+            return Err("lemma `" ++ cname ++ "` has not been verified prior to use (fail-closed)")
         }
         // Build parameter substitution + verify EVERY `requires` clause of the lemma!
         var pnames List[Text] = []

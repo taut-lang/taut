@@ -1405,6 +1405,98 @@ theorem thm_klevel_imax_zero (u : KLevel) :
   intro env
   simp [KLevel.eval]
 
+/-- Semantic substitution of a single universe parameter `p := repl` mirroring `LevelArena.subst_params`. -/
+def KLevel.substParam : KLevel → String → KLevel → KLevel
+  | .zero, _, _ => .zero
+  | .succ u, p, repl => .succ (u.substParam p repl)
+  | .max u v, p, repl => .max (u.substParam p repl) (v.substParam p repl)
+  | .imax u v, p, repl => .imax (u.substParam p repl) (v.substParam p repl)
+  | .param s, p, repl => if s = p then repl else .param s
+
+theorem thm_klevel_eval_substParam (u repl : KLevel) (p : String) (env : String → Nat) :
+    (u.substParam p repl).eval env = u.eval (fun s => if s = p then repl.eval env else env s) := by
+  induction u with
+  | zero => rfl
+  | succ a iha => simp [KLevel.substParam, KLevel.eval, iha]
+  | max a b iha ihb => simp [KLevel.substParam, KLevel.eval, iha, ihb]
+  | imax a b iha ihb => simp [KLevel.substParam, KLevel.eval, iha, ihb]
+  | param s =>
+    by_cases h : s = p <;> simp [KLevel.substParam, KLevel.eval, h]
+
+/-- Exact universe normalization laws proved sound for `LevelArena.normalize` & `LevelArena.leq_core`. -/
+theorem thm_klevel_succ_max_dist (a b : KLevel) :
+    ∀ env, (KLevel.succ (.max a b)).eval env = (KLevel.max (.succ a) (.succ b)).eval env := by
+  intro env
+  simp only [KLevel.eval, Nat.max_def]
+  split <;> split <;> omega
+
+theorem thm_klevel_imax_zero_left (b : KLevel) :
+    ∀ env, (KLevel.imax .zero b).eval env = b.eval env := by
+  intro env
+  simp only [KLevel.eval, Nat.max_def]
+  repeat' (split <;> try omega)
+
+theorem thm_klevel_imax_dist_max_right (a b c : KLevel) :
+    ∀ env, (KLevel.imax a (.max b c)).eval env = (KLevel.max (.imax a b) (.imax a c)).eval env := by
+  intro env
+  simp only [KLevel.eval, Nat.max_def]
+  repeat' (split <;> try omega)
+
+theorem thm_klevel_imax_dist_max_left (a b c : KLevel) :
+    ∀ env, (KLevel.imax (.max a b) c).eval env = (KLevel.max (.imax a c) (.imax b c)).eval env := by
+  intro env
+  simp only [KLevel.eval, Nat.max_def]
+  repeat' (split <;> try omega)
+
+theorem thm_klevel_imax_assoc (a b c : KLevel) :
+    ∀ env, (KLevel.imax a (.imax b c)).eval env = (KLevel.imax (.max a b) c).eval env := by
+  intro env
+  simp only [KLevel.eval, Nat.max_def]
+  repeat' (split <;> try omega)
+
+theorem thm_klevel_leq_imax_right (a b1 b2 : KLevel) (h : KLevel.leqSem a b2) :
+    KLevel.leqSem a (.imax b1 b2) := by
+  intro env
+  have h2 := h env
+  simp only [KLevel.eval, Nat.max_def]
+  repeat' (split <;> try omega)
+
+/-- Exact soundness & completeness of `p = 0` vs `p = Succ p` case-splitting in `LevelArena.leq_core`. -/
+theorem thm_klevel_case_split_iff (a b : KLevel) (p : String) :
+    KLevel.leqSem a b ↔
+      (KLevel.leqSem (a.substParam p .zero) (b.substParam p .zero) ∧
+       KLevel.leqSem (a.substParam p (.succ (.param p))) (b.substParam p (.succ (.param p)))) := by
+  constructor
+  · intro h
+    constructor
+    · intro env
+      rw [thm_klevel_eval_substParam, thm_klevel_eval_substParam]
+      exact h _
+    · intro env
+      rw [thm_klevel_eval_substParam, thm_klevel_eval_substParam]
+      exact h _
+  · rintro ⟨h0, h1⟩ env
+    cases hp : env p with
+    | zero =>
+      have hspec := h0 env
+      rw [thm_klevel_eval_substParam, thm_klevel_eval_substParam] at hspec
+      have heq : (fun s => if s = p then KLevel.zero.eval env else env s) = env := by
+        funext s
+        split
+        · rename_i hs; subst hs; simp [KLevel.eval, hp]
+        · rfl
+      simpa [heq] using hspec
+    | succ k =>
+      let env' : String → Nat := fun s => if s = p then k else env s
+      have hspec := h1 env'
+      rw [thm_klevel_eval_substParam, thm_klevel_eval_substParam] at hspec
+      have heq : (fun s => if s = p then (KLevel.succ (.param p)).eval env' else env' s) = env := by
+        funext s
+        split
+        · rename_i hs; subst hs; simp [KLevel.eval, env', hp]
+        · rename_i hs; simp [env', hs]
+      simpa [heq] using hspec
+
 /-- Semantic mirror of `LevelArena.is_definitely_zero` (`K1` / `K6` soundness guard). -/
 def KLevel.isDefinitelyZero : KLevel → Bool
   | .zero => true

@@ -856,3 +856,112 @@ pub pure fn p2_euf_try_replace(hay Text, old_sub Text, new_sub Text) Option[Text
     }
     Some(out)
 }
+
+pub pure fn p2_extract_call_name_args(
+    arena syntax.AstArena,
+    eid syntax.ExprId
+) Option[(Text, List[syntax.ExprId])] {
+    if !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        let cal = match arena_get_expr(arena, en.lhs) {
+            Some(c) => c
+            None => { return None }
+        }
+        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            return Some((cal.text, en.args))
+        }
+        if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
+            return Some((cal.text, en.args))
+        }
+    }
+    None
+}
+
+pub pure fn p2_collect_rules(steps List[KernelStepSpec]) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < steps.len() {
+        let rn = steps[i].rule_name()
+        if !list_has_text(out, rn) {
+            out.push(rn)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pub pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
+    if !eid.is_some() || depth > 24 {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return false }
+    }
+    match en.kind {
+        syntax.ExprKind.ExIdent => types.find_enum(en.text).is_some()
+        syntax.ExprKind.ExField => {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && types.find_enum(ln.text).is_some()
+                None => false
+            }
+        }
+        syntax.ExprKind.ExMethodCall => {
+            let head_enum = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && types.find_enum(ln.text).is_some()
+                None => false
+            }
+            if head_enum { return true }
+            if p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth)) { return true }
+            var ai = 0
+            while ai < en.args.len() {
+                if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
+                ai = v_inc(ai)
+            }
+            false
+        }
+        syntax.ExprKind.ExCall => {
+            let cal_enum = match arena_get_expr(arena, en.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match types.find_fn(cn.text) {
+                        Some(fs) => types.get(fs.ret_ty).kind.tag() == TyKind.TyEnum.tag()
+                        None => false
+                    }
+                } else {
+                    p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
+                }
+                None => false
+            }
+            if cal_enum { return true }
+            var ai = 0
+            while ai < en.args.len() {
+                if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
+                ai = v_inc(ai)
+            }
+            false
+        }
+        syntax.ExprKind.ExBinary => {
+            p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
+                || p2_expr_uses_adt_enum(arena, en.rhs, types, v_inc(depth))
+        }
+        syntax.ExprKind.ExUnary => p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth))
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+            | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+    }
+}
