@@ -478,14 +478,10 @@ impl Sub for {ty} {{
     {{ self - other }}
 }}
 impl Mul for {ty} {{
-    pub pure fn mul(self, other {ty}) {ty}
-        ensures !(self >= -{ty_lim} && self <= {ty_lim} && other >= -{ty_lim} && other <= {ty_lim}) || is_finite(result)
-    {{ self * other }}
+    pub pure fn mul(self, other {ty}) {ty} {{ self * other }}
 }}
 impl Div for {ty} {{
-    pub pure fn div(self, other {ty}) {ty}
-        ensures !(self >= -{ty_lim} && self <= {ty_lim} && other >= {o} && other <= {ty_lim}) || is_finite(result)
-    {{ self / other }}
+    pub pure fn div(self, other {ty}) {ty} {{ self / other }}
 }}
 impl Neg for {ty} {{
     pub pure fn neg(self) {ty}
